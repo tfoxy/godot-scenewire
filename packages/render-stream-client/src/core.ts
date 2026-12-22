@@ -48,7 +48,6 @@ import {
 } from "./programs";
 import {
   StagingCounters,
-  type StagingKind,
   type StagingSample,
   type StagingStats,
   stagingSample,
@@ -992,7 +991,7 @@ export class WasmStreamCore implements StreamCore, ExtensionCore {
       "0",
     ];
     sample.bytesOut = Number(info[1]);
-    this.staging.record(info[0] as StagingKind, sample);
+    this.staging.record(info[0], sample);
   }
 
   stage(

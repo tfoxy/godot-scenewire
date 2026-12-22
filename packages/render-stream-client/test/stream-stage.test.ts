@@ -77,6 +77,8 @@ function wasmFake() {
     stream_count() {
       return streams.size;
     },
+    alloc_payload: (_len: number) => 0,
+    stage_payload: (_len: number, _hash: string) => 0,
     staged_info: (_hash: string) => "other,0",
     error() {
       return err;
@@ -233,6 +235,7 @@ describe("WasmStreamCore.stageStream", () => {
         "otherTexture",
         "mesh",
         "shader",
+        "opacityMap",
         "other",
       ] as const;
       for (const kind of kinds) {
@@ -282,6 +285,22 @@ describe("WasmStreamCore.stageStream", () => {
     } finally {
       vi.restoreAllMocks();
     }
+  });
+  it.each([
+    "futureKind",
+    "constructor",
+  ])("records unrecognized staged kind %s as other", (kind) => {
+    const w = wasmFake();
+    w.g.staged_info = () => `${kind},8`;
+    const stream = w.core.stageStream(HASH, 2);
+    stream.write(Uint8Array.of(1, 2));
+    expect(stream.finish()).toBeNull();
+    expect(w.core.stagingStats().other).toMatchObject({
+      payloads: 1,
+      wasmPayloads: 1,
+      bytesInSum: 2,
+      bytesOutSum: 8,
+    });
   });
   it("counts each digest path once through the worker response and staging pipeline", async () => {
     const w = wasmFake();
@@ -398,6 +417,21 @@ describe("WasmStreamCore.stageStream", () => {
     expect(r).toMatchObject({ bytes: 100_002, stage_error: null });
     expect(w.finished[0].bytes.length).toBe(100_002);
     expect(w.finished[0].hint).toBe(100_002);
+  });
+});
+
+describe("WasmStreamCore.stage", () => {
+  it("records a whole-body opacity map in the opacity map row", () => {
+    const w = wasmFake();
+    w.g.staged_info = () => "opacityMap,8";
+    expect(w.core.stage(HASH, Uint8Array.of(1, 2))).toBeNull();
+    expect(w.core.stagingStats().opacityMap).toMatchObject({
+      payloads: 1,
+      wasmPayloads: 1,
+      bytesInSum: 2,
+      bytesOutSum: 8,
+    });
+    expect(w.core.stagingStats().other.payloads).toBe(0);
   });
 });
 

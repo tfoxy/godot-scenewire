@@ -24,12 +24,15 @@ const metrics = [
   "bytesIn",
   "bytesOut",
 ] as const;
-export type StagingKind =
-  | "rgba8Texture"
-  | "otherTexture"
-  | "mesh"
-  | "shader"
-  | "other";
+const stagingKinds = [
+  "rgba8Texture",
+  "otherTexture",
+  "mesh",
+  "shader",
+  "opacityMap",
+  "other",
+] as const;
+export type StagingKind = (typeof stagingKinds)[number];
 export type StagingTotals = {
   payloads: number;
   nativePayloads: number;
@@ -59,7 +62,7 @@ export function stagingSample(): StagingSample {
 
 export class StagingCounters {
   private readonly totals = Object.fromEntries(
-    ["rgba8Texture", "otherTexture", "mesh", "shader", "other"].map((kind) => {
+    stagingKinds.map((kind) => {
       const row: Record<string, number> = {
         payloads: 0,
         nativePayloads: 0,
@@ -78,8 +81,10 @@ export class StagingCounters {
     }),
   ) as StagingStats;
 
-  record(kind: StagingKind, sample: StagingSample): void {
-    const row = this.totals[kind];
+  record(kind: string, sample: StagingSample): void {
+    const row = Object.hasOwn(this.totals, kind)
+      ? this.totals[kind as StagingKind]
+      : this.totals.other;
     row.payloads++;
     if (sample.digestPath === "native") row.nativePayloads++;
     else if (sample.digestPath === "js-incremental")
