@@ -868,13 +868,22 @@ export function evaluateFetchLatestOnly(
   return { problems, in_stall: inStall, current };
 }
 
+function lastAppliedBeforeReconnect(a: G6lApplied | undefined) {
+  return a?.transactions
+    ?.filter(
+      (t) => t.stream === 1 && typeof t.applied_us === "number" && !t.skipped,
+    )
+    .at(-1);
+}
+
 /**
- * The reconnect's fetches (pure): with RS_RECEIVER_RECONNECT_MEMORY=keep, connection 2 fetches
- * only payloads held neither in memory nor in the cache directory at the reconnect (live.reconnect
- * records both), never one fetched on connection 1, and hits the cache directory zero times (all
- * it holds is in memory too); its first transaction fetches nothing it already held.
+ * Connection 1's tap resolves which payloads are still needed at the receiver's close sequence.
+ * Obtained live payloads must survive in RAM. Released payloads can remain on disk.
  */
-export function evaluateReconnectFetches(a: G6lApplied | undefined): {
+export function evaluateReconnectFetches(
+  a: G6lApplied | undefined,
+  lastApplied: ResolvedTransaction | undefined,
+): {
   problems: string[];
   detail: string;
 } {
@@ -884,44 +893,101 @@ export function evaluateReconnectFetches(a: G6lApplied | undefined): {
     return { problems: ["applied.json live.reconnect missing"], detail: "" };
   if (rc.memory !== "keep")
     problems.push(`reconnect memory mode ${rc.memory}, expected keep`);
-  const held = new Set([
-    ...(rc.memory_hashes ?? []),
-    ...(rc.cache_hashes ?? []),
-  ]);
-  const disk = new Set(rc.cache_hashes ?? []);
+  if (!Array.isArray(rc.memory_hashes) || !Array.isArray(rc.cache_hashes))
+    problems.push("reconnect memory or disk snapshot missing");
   const memory = new Set(rc.memory_hashes ?? []);
-  for (const h of disk)
-    if (!memory.has(h))
-      problems.push(
-        `${h.slice(0, 12)} is in the cache but not in memory at the reconnect`,
-      );
+  const disk = new Set(rc.cache_hashes ?? []);
+  if (!Array.isArray(a?.fetches))
+    problems.push("applied.json fetch evidence missing");
   const http = (a?.fetches ?? []).filter((f) => f.source === "http");
-  const f1 = new Set(
-    http.filter((f) => (f.stream ?? 1) === 1).map((f) => f.hash),
+  // Fetches can belong to coalesced transactions, even when only the
+  // transaction at the close was applied.
+  const recorded = new Set(
+    (a?.transactions ?? [])
+      .filter(
+        (t) =>
+          t.stream === 1 &&
+          typeof t.seq === "number" &&
+          t.seq <= (rc.after_seq ?? 0),
+      )
+      .map((t) => t.seq),
   );
+  if (
+    http.some(
+      (f) =>
+        (f.stream !== 1 && f.stream !== 2) ||
+        (f.stream === 1 && !recorded.has(f.seq)) ||
+        !Number.isSafeInteger(f.seq) ||
+        (f.seq ?? 0) < 1 ||
+        !f.hash ||
+        f.verified !== true,
+    )
+  ) {
+    problems.push("incomplete HTTP fetch evidence at reconnect");
+  }
+  const f1 = new Set(http.filter((f) => f.stream === 1).map((f) => f.hash));
+  const close = lastAppliedBeforeReconnect(a);
+  if (!close || close.seq !== rc.after_seq || close.frame !== rc.after_frame)
+    problems.push(
+      "last applied transaction on connection 1 disagrees with reconnect",
+    );
+  let required = 0;
+  if (
+    !lastApplied ||
+    lastApplied.seq !== rc.after_seq ||
+    lastApplied.frame !== rc.after_frame
+  ) {
+    problems.push(
+      "connection 1 tap state missing at the reconnect sequence and frame",
+    );
+  } else {
+    for (const h of hashUnion(lastApplied)) {
+      if (!f1.has(h)) continue;
+      required++;
+      if (!memory.has(h))
+        problems.push(
+          `${h.slice(0, 12)} is a live payload missing from RAM at the reconnect`,
+        );
+    }
+    if (required === 0)
+      problems.push("no obtained live payloads at the reconnect");
+  }
   const f2 = http.filter((f) => f.stream === 2);
+  const fetchedAfter = new Set<string>();
   for (const f of f2) {
-    if (f.hash !== undefined && held.has(f.hash))
+    if (!f.hash) {
+      problems.push("connection 2 HTTP fetch hash missing");
+      continue;
+    }
+    if (memory.has(f.hash) || disk.has(f.hash))
       problems.push(
         `connection 2 fetched ${f.hash.slice(0, 12)}, held at the reconnect`,
       );
     if (f1.has(f.hash))
-      problems.push(`${f.hash?.slice(0, 12)} fetched on both connections`);
+      problems.push(`${f.hash.slice(0, 12)} fetched on both connections`);
+    if (fetchedAfter.has(f.hash))
+      problems.push(`${f.hash.slice(0, 12)} fetched twice on connection 2`);
+    fetchedAfter.add(f.hash);
   }
   const tx2 = (a?.transactions ?? []).filter((t) => t.stream === 2);
+  const applied2 = tx2.filter(
+    (t) => typeof t.applied_us === "number" && !t.skipped,
+  );
+  if (applied2.some((t) => typeof t.resources?.cache_hits !== "number"))
+    problems.push("connection 2 cache-hit evidence missing");
   const cacheHits2 = tx2.reduce(
     (n, t) => n + (t.resources?.cache_hits ?? 0),
     0,
   );
   if (cacheHits2 !== 0)
     problems.push(
-      `connection 2 hit the cache directory ${cacheHits2} times: memory did not survive`,
+      `connection 2 hit the cache directory ${cacheHits2} times, expected zero hits`,
     );
-  const first = tx2[0];
-  if (!first) problems.push("no transaction on connection 2");
+  const first = applied2[0];
+  if (!first) problems.push("no applied transaction on connection 2");
   return {
     problems,
-    detail: `memory kept (${memory.size} payloads, ${disk.size} in the cache), connection 2: ${f2.length} fetches, none held at the reconnect or fetched on connection 1, 0 cache hits; its first transaction fetched ${first?.resources?.fetched ?? "?"}`,
+    detail: `RAM retained all ${required} obtained live payloads (${memory.size} total in RAM, ${disk.size} on disk), connection 2: ${f2.length} new HTTP fetches, 0 cache hits; its first applied transaction fetched ${first?.resources?.fetched ?? "?"}`,
   };
 }
 
@@ -1202,6 +1268,7 @@ export interface G6lDigest {
     received_stream_id: string | null;
     first_received: { seq: number; encoding: string } | null;
   }[];
+  reconnect_fetches?: ReturnType<typeof evaluateReconnectFetches>;
   resolves: { problems: string[]; compared: number; stale: number };
   /** per connection, callbacks from each credit to the next send (creditToSend) */
   credit_to_send: {
@@ -1307,8 +1374,19 @@ export function digestLeg(
       fetches_after_applied: fetchesAfterApplied(ev.ev.applied),
     };
   }
+  let reconnectFetches: G6lDigest["reconnect_fetches"];
+  if (ev.leg.leg === "live-reconnect") {
+    const applied = ev.ev.applied;
+    const closeSeq = lastAppliedBeforeReconnect(applied)?.seq;
+    const streamOneTap = host.connections.find((c) => c.n === 1)?.tap;
+    const lastApplied = streamOneTap?.recording?.transactions.find(
+      (t) => t.seq === closeSeq,
+    );
+    reconnectFetches = evaluateReconnectFetches(applied, lastApplied);
+  }
   return {
     host_dir: host.dir,
+    reconnect_fetches: reconnectFetches,
     connections: host.connections.map((c) => {
       const t0 = c.received?.recording?.transactions[0];
       return {
@@ -1812,8 +1890,9 @@ export function checkReconnect(evals: Evals): Gate6Check {
       problems.push(
         `dispose freed ${rc.freed_rids}, created ${rc.created_rids} - freed while applying ${rc.freed_by_apply}`,
       );
-    const f = evaluateReconnectFetches(a);
-    problems.push(...f.problems.slice(0, 4));
+    const f = dg.reconnect_fetches;
+    if (f) problems.push(...f.problems.slice(0, 4));
+    else problems.push("reconnect fetch evaluation missing");
     const after = ev.checkpoints.filter((c) => c.stream === 2);
     if (after.length === 0) problems.push("no shot on connection 2");
     for (const c of after)
@@ -1828,14 +1907,17 @@ export function checkReconnect(evals: Evals): Gate6Check {
       first && typeof rc.closed_us === "number"
         ? (((first.applied_us as number) - rc.closed_us) / 1000).toFixed(1)
         : "?";
-    detail = `connection 1 closed (receiver, 1000) after seq ${rc.after_seq} (frame ${rc.after_frame}); connection 2 stream ${s2?.slice(0, 8)}, seq 1 full at frame ${first?.frame}, applied ${ms} ms after the dispose; dispose freed ${rc.freed_rids} RIDs, 0 left; ${f.detail}; ${after.length} shots on connection 2 equal the reference`;
+    detail = `connection 1 closed (receiver, 1000) after seq ${rc.after_seq} (frame ${rc.after_frame}); connection 2 stream ${s2?.slice(0, 8)}, seq 1 full at frame ${first?.frame}, applied ${ms} ms after the dispose; dispose freed ${rc.freed_rids} RIDs, 0 left; ${f?.detail ?? ""}; ${after.length} shots on connection 2 equal the reference`;
   }
   return check(
     "reconnect",
-    "live-reconnect: the receiver closes after its step-5 shot (1000), disposes every RID it owns (none left) and reconnects; connection 2 carries a new stream_id, seq 1 full; the memory cache survives (RS_RECEIVER_RECONNECT_MEMORY=keep), so connection 2 fetches only payloads held neither in memory nor on disk at that moment (none fetched on connection 1, zero cache-directory hits), and every shot on connection 2 equals the reference at its frame",
+    "live-reconnect: the receiver closes after its step-5 shot (1000), disposes every RID it owns (none left) and reconnects; connection 2 carries a new stream_id, seq 1 full; in keep mode, RAM retains every obtained payload required by the stream-one tap at the close sequence; connection 2 makes no repeat HTTP fetches, fetches nothing held in RAM or on disk at close, and records zero disk-cache hits, and every shot on connection 2 equals the reference at its frame",
     problems.slice(0, 10),
     detail,
-    [join(ev?.ev.receiverDir ?? "live-reconnect", "applied.json")],
+    [
+      join(ev?.ev.receiverDir ?? "live-reconnect", "applied.json"),
+      join(hostDirOf(evals, "live-reconnect"), "tap", "stream-1.rs24"),
+    ],
   );
 }
 

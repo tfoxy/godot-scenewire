@@ -564,16 +564,63 @@ export function selfTestG6l(e: Gate6Expected, h: SelfTestHooks): void {
       "no TEXA version",
     );
 
+    const lastApplied: ResolvedTransaction = {
+      seq: 2,
+      frame: 607,
+      encoding: "full",
+      state: {
+        status: "ok",
+        failures: [],
+        unsupported: [],
+        default_texture_filter: "nearest",
+        default_texture_repeat: "disabled",
+        canvases: [],
+        items: [],
+        textures: [
+          {
+            id: 1,
+            origin: "created",
+            kind: "image",
+            status: "ok",
+            reason: null,
+            version: 1,
+            hash: "h1",
+            format: "RGBA8",
+            width: 1,
+            height: 1,
+            mipmaps: false,
+            payload_bytes: 4,
+            canvas: null,
+          },
+        ],
+      },
+    };
     const applied = (
-      over: Partial<NonNullable<NonNullable<G6lApplied["live"]>["reconnect"]>>,
-      f2: string[],
+      over: Partial<
+        NonNullable<NonNullable<G6lApplied["live"]>["reconnect"]>
+      > = {},
+      f2: string[] = ["h9"],
       hits2 = 0,
     ): G6lApplied => ({
       fetches: [
-        { stream: 1, seq: 1, hash: "h1", source: "http" },
-        ...f2.map((h) => ({ stream: 2, seq: 3, hash: h, source: "http" })),
+        ...["h1", "old", "released"].map((hash) => ({
+          stream: 1,
+          seq: 1,
+          hash,
+          source: "http",
+          verified: true,
+        })),
+        ...f2.map((h) => ({
+          stream: 2,
+          seq: 3,
+          hash: h,
+          source: "http",
+          verified: true,
+        })),
       ],
       transactions: [
+        { stream: 1, seq: 1, frame: 606, skipped: "coalesced" },
+        { stream: 1, seq: 2, frame: 607, applied_us: 1 },
         {
           stream: 2,
           seq: 1,
@@ -584,30 +631,133 @@ export function selfTestG6l(e: Gate6Expected, h: SelfTestHooks): void {
       ],
       live: {
         reconnect: {
+          after_seq: 2,
+          after_frame: 607,
           memory: "keep",
           memory_hashes: ["h0", "h1"],
-          cache_hashes: ["h1"],
+          cache_hashes: ["h1", "old"],
           ...over,
         },
       },
     });
     passes(
-      "reconnect fetches: only payloads held nowhere",
-      evaluateReconnectFetches(applied({}, ["h9"])).problems,
+      "reconnect fetches: released disk history is allowed",
+      evaluateReconnectFetches(applied(), lastApplied).problems,
+    );
+    for (const first of [
+      [],
+      [{ stream: 1, seq: 3, frame: 608, applied_us: 2 }],
+    ]) {
+      fails(
+        "reconnect fetches: missing or mismatched last applied transaction",
+        evaluateReconnectFetches(
+          {
+            ...applied(),
+            transactions: [...first, ...applied().transactions!.slice(2)],
+          },
+          lastApplied,
+        ).problems,
+        "last applied transaction",
+      );
+    }
+    for (const seq of [undefined, 3]) {
+      const mixed = applied();
+      mixed.fetches!.push({
+        stream: 1,
+        seq,
+        hash: "h2",
+        source: "http",
+        verified: true,
+      });
+      fails(
+        "reconnect fetches: one valid live fetch cannot hide a missing or nonexistent sequence",
+        evaluateReconnectFetches(mixed, {
+          ...lastApplied,
+          state: {
+            ...lastApplied.state,
+            textures: [
+              ...lastApplied.state.textures,
+              { ...lastApplied.state.textures[0], id: 2, hash: "h2" },
+            ],
+          },
+        }).problems,
+        "incomplete HTTP fetch evidence",
+      );
+    }
+    fails(
+      "reconnect fetches: a live payload survives only on disk",
+      evaluateReconnectFetches(applied({ memory_hashes: ["h0"] }), lastApplied)
+        .problems,
+      "live payload missing from RAM",
     );
     fails(
-      "reconnect fetches: a payload held in memory fetched again",
-      evaluateReconnectFetches(applied({}, ["h0"])).problems,
-      "held at the reconnect",
+      "reconnect fetches: no state from the first connection's tap",
+      evaluateReconnectFetches(applied(), undefined).problems,
+      "tap state missing",
     );
+    fails(
+      "reconnect fetches: a nearby tap state cannot replace the close sequence",
+      evaluateReconnectFetches(applied(), { ...lastApplied, seq: 3 }).problems,
+      "tap state missing",
+    );
+    for (const snapshot of [
+      { memory_hashes: undefined },
+      { cache_hashes: undefined },
+    ]) {
+      fails(
+        "reconnect fetches: a cache snapshot is missing",
+        evaluateReconnectFetches(applied(snapshot), lastApplied).problems,
+        "snapshot missing",
+      );
+    }
+    fails(
+      "reconnect fetches: no fetch log",
+      evaluateReconnectFetches(
+        { ...applied(), fetches: undefined },
+        lastApplied,
+      ).problems,
+      "fetch evidence missing",
+    );
+    fails(
+      "reconnect fetches: no obtained live hashes",
+      evaluateReconnectFetches({ ...applied(), fetches: [] }, lastApplied)
+        .problems,
+      "no obtained live payloads",
+    );
+    fails(
+      "reconnect fetches: a released payload downloaded again",
+      evaluateReconnectFetches(applied({}, ["released"]), lastApplied).problems,
+      "fetched on both connections",
+    );
+    fails(
+      "reconnect fetches: a new payload downloaded twice",
+      evaluateReconnectFetches(applied({}, ["h9", "h9"]), lastApplied).problems,
+      "fetched twice on connection 2",
+    );
+    for (const held of ["h0", "old"]) {
+      fails(
+        `reconnect fetches: held payload ${held} fetched again`,
+        evaluateReconnectFetches(applied({}, [held]), lastApplied).problems,
+        "held at the reconnect",
+      );
+    }
     fails(
       "reconnect fetches: cache-directory hits on connection 2",
-      evaluateReconnectFetches(applied({}, [], 2)).problems,
-      "memory did not survive",
+      evaluateReconnectFetches(applied({}, [], 2), lastApplied).problems,
+      "expected zero hits",
+    );
+    fails(
+      "reconnect fetches: no cache-hit counters",
+      evaluateReconnectFetches(
+        { ...applied(), transactions: [{ stream: 2, applied_us: 1 }] },
+        lastApplied,
+      ).problems,
+      "cache-hit evidence missing",
     );
     fails(
       "reconnect fetches: memory dropped",
-      evaluateReconnectFetches(applied({ memory: "drop" }, [])).problems,
+      evaluateReconnectFetches(applied({ memory: "drop" }, []), lastApplied)
+        .problems,
       "expected keep",
     );
 
