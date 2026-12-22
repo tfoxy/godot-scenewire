@@ -440,7 +440,8 @@ class Mirror {
 
   // Whether diagnostics read the SHA-256 of dynamic mesh surfaces. Set before each snapshot,
   // true by default and after reset(). Without a reader, the surface uses a capture-local
-  // backing key (MeshSurface::hash_is_key). Static meshes always use a content hash.
+  // key (MeshSurface::hash_is_key) and is in no payload map, name index or serving view, only in
+  // Captured::keyed_bytes. Static meshes always use a content hash.
   // The stale-dynamic sabotage always hashes (its patches compare them, as before HC3).
   void set_dynamic_hash_readers(bool readers, bool serving = true);
 
@@ -1718,7 +1719,7 @@ class Mirror {
   void retire_mesh(std::uint32_t id);
   // W11b: with V11Options enabled, a dynamic mesh's entry carries `dynamic`, its serial and bodies.
   // HC3: publishes each `ok` surface's bytes into `payloads` (when non-null) under the surface's
-  // wire hash -- its SHA-256, or for a dynamic surface nobody hashes, its payload key.
+  // wire hash. A dynamic surface nobody hashes carries its key and publishes nothing there.
   // HC4b: `payloads` gets the (hash, bytes) pairs the entry puts in the payload map.
   rs2::MeshEntry wire_mesh(Mesh *mesh, std::vector<std::pair<std::string, PayloadPtr>> *payloads);
   // The shadow oracle's twin: the same entry and pairs without touching the mesh's caches.
@@ -1833,6 +1834,7 @@ class Mirror {
     std::map<std::string, NameCount> names;
     std::vector<std::uint32_t> jobs;  // the texture ids a worker still holds (Captured::pending)
     bool keyed_surfaces = false;
+    std::uint64_t keyed_bytes = 0;
     bool time_read = false;
   };
   void full_walk_items(const std::set<std::uint32_t> &withheld, FullWalk *out) const;
@@ -2133,7 +2135,8 @@ class Mirror {
   std::map<std::uint32_t, bool> material_verdicts_;
   // --- the published resource tables and what they derive ---
   // One resource entry's share of the payload map and the name index: the (hash, bytes) pairs it
-  // puts in the map, and the names it adds (rs_captured.h *_entry_names).
+  // puts in the map, the names it adds (rs_captured.h *_entry_names), and the bytes of its keyed
+  // surfaces, which are in neither.
   struct ResName {
     std::string hash;
     std::uint64_t payload_bytes = 0;
@@ -2143,6 +2146,7 @@ class Mirror {
     std::vector<std::pair<std::string, PayloadPtr>> payloads;
     std::vector<ResName> names;
     bool dynamic_mesh = false;
+    std::uint64_t keyed_bytes = 0;
   };
   rs2::SharedTable<rs2::TextureEntry> pub_textures_;
   rs2::SharedTable<rs2::MeshEntry> pub_meshes_;
@@ -2167,6 +2171,7 @@ class Mirror {
   std::uint64_t inline_count_ = 0;
   std::uint64_t inline_count_without_astc_ = 0;
   std::uint64_t inline_count_variants_ = 0;
+  std::uint64_t keyed_bytes_ = 0;  // Captured::keyed_bytes: the sum over mesh_share_
   // Textures a worker or a pending recovery still holds (revisited every snapshot), the ids of
   // the published meshes with keyed surfaces, the published `ok` shaders reading TIME, the
   // published shaders and materials with a /11 form, and the texture and mesh tombstones.

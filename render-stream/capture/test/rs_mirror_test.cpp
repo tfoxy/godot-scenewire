@@ -4216,16 +4216,17 @@ void test_hc3_lazy_mesh_surfaces() {
   const grc::rs2::MeshEntry *e = mesh(s1.state, 1);
   check(e != nullptr && e->dynamic && e->surfaces[0].hash_is_key &&
             e->surfaces[0].hash.rfind("hc3-key:", 0) == 0 && s1.keyed_surfaces,
-        "HC3: a dynamic surface nobody hashes carries a payload key");
-  check(s1.payloads.count(e->surfaces[0].hash) == 1 &&
-            s1.payloads.at(e->surfaces[0].hash).get() == a.bytes.get() &&
+        "HC3: a dynamic surface nobody hashes carries a capture-local key");
+  check(s1.payloads.empty() && s1.names.empty() && s1.keyed_bytes == a.bytes->size() &&
             e->surfaces[0].payload_bytes == a.bytes->size() && e->surfaces[0].body != nullptr,
-        "HC3: the key names the (shared) payload in the map; payload_bytes and body as before");
+        "HC3: the key names nothing; payload_bytes and body as before, the bytes in keyed_bytes");
+  const auto body1 = e->surfaces[0].body;
+  const std::vector<uint8_t> body1_bytes = *body1;
   check(m.stats().mesh_surface_hashes == 0 && m.stats().dynamic_surface_hashes == 0,
         "HC3: no SHA-256 for it");
   const std::string key1 = e->surfaces[0].hash;
-  check(s1.dynamic_only.count(key1) == 1 && s1.serving_payloads().empty(),
-        "a private dynamic backing key stays out of the serving map");
+  check(s1.dynamic_only.empty() && s1.serving_payloads().empty(),
+        "a private dynamic backing key stays out of the exclusion set and the serving map");
   const uint64_t serial1 = e->content_serial;
   const uint64_t changes1 = m.stats().mesh_content_changes;
 
@@ -4244,12 +4245,12 @@ void test_hc3_lazy_mesh_surfaces() {
   const grc::rs::MeshRegionWrite wc = vertex_write(c);
   m.mesh_surface_update_region(0x500, "mesh_surface_update_vertex_region", 0, true, &wb, 3);
   m.mesh_surface_update_region(0x500, "mesh_surface_update_attribute_region", 0, true, &wc, 3);
-  check(*s1.payloads.at(key1) == *a.bytes, "HC3: a published payload is never written (COW)");
+  check(*body1 == body1_bytes, "HC3: a published body is never written (COW)");
   grc::rs::Captured s3 = m.snapshot(3, 3);
   e = mesh(s3.state, 1);
   const std::vector<uint8_t> want_c = with_vertices(a, c);
   check(m.stats().mesh_payload_copies == 1 && e->content_serial == serial1 + 2 &&
-            e->surfaces[0].hash != key1 && *s3.payloads.at(e->surfaces[0].hash) == want_c,
+            e->surfaces[0].hash != key1 && s3.payloads.empty(),
         "HC3: two writes in a frame: one copy, a serial move each (as before), a new key over the new bytes");
   check(std::equal(e->surfaces[0].body->begin(), e->surfaces[0].body->end(),
                    want_c.begin() + (want_c.size() - e->surfaces[0].body->size())),
@@ -4341,6 +4342,182 @@ void test_hc3_lazy_mesh_surfaces() {
   pv.mesh_surface_update_region(0x800, "mesh_surface_update_vertex_region", 0, true, &same, 11);
   check(mesh(pv.snapshot(3, 11).state, 1)->content_serial == pserial + 1,
         "HC3 perturb-vertex: once perturbed, an equal write is no change");
+}
+
+// Keyed surfaces stay out of the payload map, the name index and the inline plan, whatever happens
+// to their mesh, and the transactions and record plans are the ones a hashed snapshot gives.
+void test_keyed_surfaces_leave_no_names() {
+  constexpr uint64_t kInlineMax = 1 << 16;
+  const auto fixed = mesh_input(1000, 5);
+  const uint64_t pose_bytes = mesh_input(0).bytes->size();
+  Mirror hashed;
+  Mirror keyed;
+  Mirror switched;  // its readers come and go
+  Mirror *const all[] = {&hashed, &keyed, &switched};
+  for (Mirror *m : all) {
+    m->set_hc_shadow(true);
+    bind_root(m);
+    m->set_v11(v11_options(grc::rs2::MeshDynamicMode::Auto, 4));
+    m->set_inline_max(kInlineMax);
+    m->mesh_create(0x500, 1);
+    m->mesh_add_surface(0x500, mesh_input(0), 1);
+    m->mesh_add_surface(0x500, mesh_input(50), 1);
+    m->mesh_create(0x600, 1);
+    m->mesh_add_surface(0x600, fixed, 1);
+    m->canvas_item_create(100, 1);
+    m->set_parent(100, kRootCanvas, 1);
+    m->add_mesh(100, 0x500, kRootXform, kRed, 0, 1);
+    m->add_mesh(100, 0x600, kRootXform, kRed, 0, 1);
+  }
+  std::shared_ptr<grc::rs::Captured> prev[3];
+  bool bytes_same = true;
+  bool plans_same = true;
+  bool names_same = true;
+  bool only_fixed = true;
+  bool map_shared = true;
+  bool sums = true;
+  uint64_t f = 2;
+  const auto step = [&](const std::string &what) {
+    std::shared_ptr<grc::rs::Captured> now[3];
+    std::vector<uint8_t> full[3];
+    std::vector<uint8_t> patch[3];
+    grc::rs2::InlinePolicy policy;
+    policy.inline_max_bytes = kInlineMax;
+    for (int i = 0; i < 3; ++i) {
+      const bool readers = i == 0 || (i == 2 && (f / 5) % 2 == 0);
+      all[i]->set_dynamic_hash_readers(readers);
+      now[i] = std::make_shared<grc::rs::Captured>(all[i]->snapshot(f, f));
+      const grc::rs::Captured &c = *now[i];
+      full[i] = grc::rs2::encode_transaction(grc::rs2::make_full(c.state));
+      if (prev[i] != nullptr) {
+        patch[i] = grc::rs2::encode_transaction(grc::rs2::make_patch(prev[i]->state, c.state));
+      }
+      const auto plan = grc::rs::plan_v11_records(prev[i].get(), c, policy);
+      const auto want = grc::rs::plan_v11_records(prev[0].get(), *now[0], policy);
+      plans_same = plans_same && plan.records.size() == want.records.size() &&
+                   plan.inline_count == want.inline_count;
+      for (size_t k = 0; plans_same && k < want.records.size(); ++k) {
+        plans_same = plan.records[k].hash == want.records[k].hash &&
+                     c.payloads.count(want.records[k].hash) == 1;
+      }
+      names_same = names_same && c.names.size() == now[0]->names.size() &&
+                   c.inline_count == now[0]->inline_count;
+      uint64_t want_sum = 0;
+      size_t want_payloads = 0;
+      for (const auto &entry : c.state.meshes) {
+        for (const auto &surface : entry.surfaces) {
+          want_sum += surface.hash_is_key ? surface.payload_bytes : 0;
+          want_payloads += surface.hash_is_key ? 0 : 1;
+          only_fixed = only_fixed && c.payloads.count(surface.hash) == (surface.hash_is_key ? 0u : 1u);
+        }
+      }
+      sums = sums && c.keyed_bytes == want_sum && c.keyed_surfaces == (want_sum != 0);
+      only_fixed = only_fixed && c.payloads.size() == want_payloads;
+    }
+    bytes_same = bytes_same && full[0] == full[1] && full[0] == full[2] && patch[0] == patch[1] &&
+                 patch[0] == patch[2];
+    if (what == "pose" && prev[1]->keyed_surfaces) {
+      map_shared = map_shared && now[1]->payloads.same(prev[1]->payloads);
+    }
+    for (int i = 0; i < 3; ++i) {
+      prev[i] = now[i];
+    }
+    ++f;
+  };
+  step("start");
+  for (int n = 0; n < 40; ++n) {
+    for (Mirror *m : all) {
+      m->mesh_surface_update_region(0x500, "mesh_surface_update_vertex_region", 0, true,
+                                    whole(mesh_input(static_cast<float>(n + 1))), f);
+    }
+    step("pose");
+  }
+  check(prev[1]->keyed_surfaces && prev[1]->keyed_bytes == 2 * pose_bytes &&
+            prev[1]->payloads.size() == 1 && prev[1]->payloads.count(fixed.copy.hash) == 1,
+        "keyed: after 40 poses the payload map holds the static mesh alone");
+  check(map_shared, "keyed: a pose leaves the shared payload map untouched");
+
+  for (Mirror *m : all) m->mesh_clear(0x500, f);
+  step("clear");
+  check(prev[1]->keyed_bytes == 0 && !prev[1]->keyed_surfaces, "keyed: a cleared mesh weighs nothing");
+  for (Mirror *m : all) m->mesh_add_surface(0x500, mesh_input(70), f);
+  step("refill");
+  check(prev[1]->keyed_bytes == pose_bytes, "keyed: a refilled mesh is still dynamic, and keyed");
+  for (Mirror *m : all) {
+    m->clear(100, f);
+    m->free_rid(0x500, f);
+  }
+  step("free");
+  check(prev[1]->keyed_bytes == 0 && prev[1]->payloads.size() == 1, "keyed: a freed mesh leaves nothing");
+  const auto reused = mesh_input(80);
+  for (Mirror *m : all) {
+    m->mesh_create(0x500, f);
+    m->mesh_add_surface(0x500, reused, f);
+    m->add_mesh(100, 0x500, kRootXform, kRed, 0, f);
+  }
+  step("reuse");
+  check(prev[1]->keyed_bytes == 0 && prev[1]->payloads.size() == 2 &&
+            prev[1]->payloads.count(reused.copy.hash) == 1,
+        "keyed: a new mesh on the same RID is static and named by its hash");
+
+  check(only_fixed, "keyed: the map holds exactly the hashed surfaces' payloads, in every mode");
+  check(sums, "keyed: keyed_bytes is the keyed surfaces' payload bytes");
+  check(names_same && plans_same, "keyed: names, inline counts and record plans as with hashes");
+  check(bytes_same, "keyed: full and patch transactions equal the hashed snapshots' byte for byte");
+  for (Mirror *m : all) {
+    check(m->hc_shadow_failure().empty(), "keyed: the full walk agrees (" + m->hc_shadow_failure() + ")");
+  }
+}
+
+// An animated mesh whose hashes nobody reads changes none of the maps a snapshot shares, also next
+// to a static mesh that names the same bytes. A reader brings the hashed entries and the exclusion
+// set back, and its leaving takes every one of them away again.
+void test_animated_mesh_changes_no_map() {
+  Mirror m;
+  m.set_hc_shadow(true);
+  bind_root(&m);
+  m.set_v11(v11_options(grc::rs2::MeshDynamicMode::Auto, 4));
+  const auto fixed = mesh_input(1);  // also the animated mesh's first pose
+  m.mesh_create(0x500, 1);
+  m.mesh_add_surface(0x500, mesh_input(0), 1);
+  m.mesh_create(0x600, 1);
+  m.mesh_add_surface(0x600, fixed, 1);
+  uint64_t f = 1;
+  const auto pose = [&](bool readers) {
+    m.set_dynamic_hash_readers(readers);
+    ++f;
+    m.mesh_surface_update_region(0x500, "mesh_surface_update_vertex_region", 0, true,
+                                 whole(mesh_input(static_cast<float>(f - 1))), f);
+    return m.snapshot(f, f);
+  };
+  while (f < 6) {
+    pose(false);
+  }
+  const auto unmoved = [&](const grc::rs::Captured &a, const grc::rs::Captured &b) {
+    return b.keyed_surfaces && b.payloads.same(a.payloads) && b.names.same(a.names) &&
+           b.dynamic_only.empty() && b.serving_source.empty() && b.serving_map.empty() &&
+           b.serving_payloads().same(b.payloads) && b.payloads.size() == 1 &&
+           b.payloads.count(fixed.copy.hash) == 1;
+  };
+  auto before = pose(false);
+  bool still = true;
+  for (int n = 0; n < 20; ++n) {
+    auto now = pose(false);
+    still = still && unmoved(before, now) &&
+            mesh(now.state, 1)->surfaces[0].hash != mesh(before.state, 1)->surfaces[0].hash;
+    before = std::move(now);
+  }
+  check(still, "animated: a pose changes no payload, name or serving map");
+  const auto read = pose(true);
+  const std::string sha = mesh(read.state, 1)->surfaces[0].hash;
+  check(read.payloads.count(sha) == 1 && read.dynamic_only.count(sha) == 1 &&
+            read.serving_payloads().size() == 1 && read.keyed_bytes == 0,
+        "animated: a hash reader brings the raw entry and its exclusion back");
+  const auto left = pose(false);
+  const auto after = pose(false);
+  check(unmoved(left, after) && left.payloads.count(sha) == 0 && left.dynamic_only.empty(),
+        "animated: the reader's entries leave with it");
+  check(m.hc_shadow_failure().empty(), "animated: the full walk agrees (" + m.hc_shadow_failure() + ")");
 }
 
 void test_v11_mesh_modes() {
@@ -6348,6 +6525,8 @@ int main() {
   test_hc2_shared_command_lists();
   test_mesh_serving_owners();
   test_hc3_lazy_mesh_surfaces();
+  test_keyed_surfaces_leave_no_names();
+  test_animated_mesh_changes_no_map();
   test_backbuffer_state();
   test_fresh_session();
   test_ids_and_recycled_rid();

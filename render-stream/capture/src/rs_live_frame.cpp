@@ -62,6 +62,7 @@ void Hub::sync() {
     complete(*job);
   }
   done.clear();  // the memo's snapshots and the jobs' inputs are released here, on this thread
+  forming_.clear();
 #if SCENEWIRE_DEV_PATHS
   for (auto &entry : conns_) {
     Conn &c = *entry.second;
@@ -626,6 +627,11 @@ bool publication_fits(const rs::Captured &current, const rs::Captured *previous,
     if (!view.same(current.payloads)) retained.insert(retained.begin(), &view);
     bytes += served->retained_bytes_beyond(retained);
   }
+  std::vector<const rs::Captured *> held;
+  if (hub) held = hub->held_snapshots();
+  held.push_back(previous);
+  held.push_back(&current);
+  bytes += rs::keyed_snapshot_bytes(held);
   return bytes <= limit;
 }
 
@@ -674,6 +680,28 @@ std::vector<const rs::PayloadMap *> Hub::outstanding_payloads() const {
     }
   }
   return raw_maps(captures);
+}
+
+std::vector<const rs::Captured *> Hub::held_snapshots() const {
+  std::vector<const rs::Captured *> out;
+  for (const auto &entry : conns_) {
+    const Conn &c = *entry.second;
+    if (c.state == State::Closed) {
+      continue;  // release_closed() dropped them
+    }
+    push_unique(out, c.base.get());
+    for (const auto &held : c.window_payloads) {
+      push_unique(out, held.second.get());
+    }
+    push_unique(out, c.stale.get());
+    push_unique(out, c.stale_held.get());
+    push_unique(out, c.preview_demand_base.get());
+  }
+  // A job may be the last holder of a base its connection has already replaced.
+  for (const auto &held : forming_) {
+    push_unique(out, held.get());
+  }
+  return out;
 }
 
 std::vector<rs::PayloadMap> Hub::outstanding_serving_payloads() const {

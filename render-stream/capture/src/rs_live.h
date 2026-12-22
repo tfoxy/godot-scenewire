@@ -762,6 +762,10 @@ class Hub {
   std::vector<const rs::PayloadMap *> base_payloads() const;
   std::vector<const rs::PayloadMap *> held_payloads() const;
   std::vector<const rs::PayloadMap *> outstanding_payloads() const;
+  // Every snapshot the hub keeps alive, each once: the connections' bases, send windows, stale
+  // targets and preview bases, and the inputs of transactions still being formed. The budget
+  // weighs their keyed surfaces, which are in no payload map (rs_captured.h keyed_snapshot_bytes()).
+  std::vector<const rs::Captured *> held_snapshots() const;
   // HTTP pinning before formation and retention after formation.
   std::vector<rs::PayloadMap> held_serving_payloads() const;
   std::vector<rs::PayloadMap> outstanding_serving_payloads() const;
@@ -964,9 +968,13 @@ class Hub {
   std::map<std::string, std::unique_ptr<rs::item_meta::GrantTable>> meta_tables_;
   std::vector<std::unique_ptr<Job>> batch_;
   std::unique_ptr<Former> former_;
+  // The snapshots of the jobs submitted to `former_` and not yet completed. Main thread only.
+  std::vector<std::shared_ptr<const rs::Captured>> forming_;
 };
 
-// Count raw published and outstanding backing once, then any HTTP-only retention.
+// Count raw published and outstanding backing once, then any HTTP-only retention, then the keyed
+// surfaces of `current`, `previous` and every snapshot the hub holds. A body that two snapshots
+// share may count once for each: the keyed part may overestimate and never undercounts.
 // The texture preparation queue precedes publication and has its own bounds.
 bool publication_fits(const rs::Captured &current, const rs::Captured *previous, const Hub *hub,
                       const rs::ServedResources *served, std::uint64_t limit,

@@ -42,6 +42,7 @@
 #include "rs_http_coding.h"
 #include "rs_carried.h"
 #include "rs_live.h"
+#include "rs_mesh_payload.h"
 #include "rs_mirror.h"
 #include "rs_texture_worker.h"
 #include "rs_live_internal.h"
@@ -2048,45 +2049,222 @@ void test_served_key() {
   }
   check(round_trip, "a content hash decodes and spells back identically");
 
-  // The only other key shape: a /11 dynamic surface's literal text, kept byte for byte.
-  std::vector<std::string> keys = hashes;
-  for (const char *text : {"hc3-key:0", "hc3-key:2", "hc3-key:10", "hc3-key:18446744073709551615",
-                           "hc3-key:7"}) {
-    keys.push_back(text);
-  }
-  std::vector<std::string> want = keys;
+  std::vector<std::string> want = hashes;
   std::sort(want.begin(), want.end());  // the std::string order the full walk's events use
   std::vector<std::string> got;
-  for (const std::string &key : keys) {
-    got.push_back(ServedKey::from(key).wire());
+  std::vector<ServedKey> keys;
+  for (const std::string &hash : hashes) {
+    keys.push_back(ServedKey::from(hash));
   }
-  std::sort(got.begin(), got.end(), [](const std::string &a, const std::string &b) {
-    return ServedKey::from(a) < ServedKey::from(b);
-  });
-  check(got == want, "ServedKey orders as std::string does (hashes first, texts byte for byte)");
-  check(ServedKey::from("hc3-key:10").wire() == "hc3-key:10" &&
-            ServedKey::from("hc3-key:10") < ServedKey::from("hc3-key:2"),
-        "a text key's spelling survives and sorts as its string does");
+  std::sort(keys.begin(), keys.end());
+  for (const ServedKey &key : keys) {
+    got.push_back(key.wire());
+  }
+  check(got == want, "ServedKey orders as std::string does");
 
-  // End to end: a keyed surface's text key is pinned, looked up and retired under its own spelling.
-  grc::rs::ServedResources served;
+  // Anything else a request or a map may spell is no key: never pinned, never found.
   const grc::rs::PayloadPtr payload = grt1(4, 16);
-  const std::string text_key = "hc3-key:12";
-  grc::rs::PayloadMap map = {{kH1, payload}, {text_key, payload}};
-  std::vector<grc::rs::ServeEvent> events;
-  served.pin({&map}, 1, &events);
-  check(served.lookup(text_key) == payload && served.lookup(kH1) == payload,
-        "a text key and a hash key are both servable");
-  check(served.retained_hashes().count(text_key) == 1, "retained_hashes spells a text key back");
-  served.retire(grc::rs::PayloadMap{}, {}, 2, &events);
-  std::string retired;
-  for (const grc::rs::ServeEvent &e : events) {
-    if (std::string(e.op) == "retire") {
-      retired += e.hash + " ";
+  bool refused = true;
+  for (const std::string &text : {std::string(), std::string("hc3-key:12"), std::string(63, '1'),
+                                  std::string(64, 'G'), std::string(64, '1') + "1"}) {
+    grc::rs::ServedResources served;
+    std::vector<grc::rs::ServeEvent> events;
+    const grc::rs::PayloadMap map = {{kH1, payload}, {text, payload}};
+    served.pin({&map}, 1, &events);
+    refused = refused && !ServedKey::from(text).is_hash() && events.size() == 1 &&
+              served.retained() == 1 && !served.contains(text) && served.lookup(text) == nullptr &&
+              served.lookup(kH1) == payload;
+  }
+  check(refused, "a text that is not a content hash is neither pinned nor found");
+}
+
+// One live run over a real mirror: a static mesh and an animated one, a viewer with a window of
+// two and a slower one with a window of one (so their bases differ), served as the host does it.
+struct KeyedRun {
+  enum class Readers { Always, Never, Switching };
+  std::vector<std::vector<std::uint8_t>> sent;  // every binary record but the sessions
+  std::uint64_t pinned = 0;                     // pin events
+  std::uint64_t pinned_early = 0;               // of which before the mesh is dynamic
+  std::uint64_t static_bytes = 0;
+  std::uint64_t pose_bytes = 0;
+  std::uint64_t most_held = 0;                  // snapshots alive at once
+  bool weighed = true;                          // the budget counts every snapshot alive
+
+  static grc::rs::MeshSurfaceInput surface(float x0, std::uint32_t n) {
+    std::vector<std::uint8_t> vertices(8 * n, 0);
+    for (std::uint32_t i = 0; i < n; ++i) {
+      const float xy[2] = {x0 + static_cast<float>(i), static_cast<float>(i % 2)};
+      std::memcpy(vertices.data() + 8 * i, xy, sizeof(xy));
+    }
+    const std::uint64_t format = grc::rs::kArrayFormatVertex | grc::rs::kArrayFlagUse2dVertices;
+    grc::rs::MeshSurfaceInput input;
+    auto payload = std::make_shared<grc::rs::PayloadBytes>(grc::rs::encode_payload(
+        3, format, n, 0, grc::AABB{{0, 0, 0}, {8, 8, 0}}, grc::Vector4{0, 0, 0, 0},
+        vertices.data(), vertices.size(), nullptr, 0, nullptr, 0, nullptr, 0));
+    input.copy.status = "ok";
+    input.copy.primitive = 3;
+    input.copy.format = format;
+    input.copy.vertex_count = static_cast<std::int32_t>(n);
+    input.copy.index_count = 0;
+    input.copy.hash = grc::sha256_hex(payload->data(), payload->size());
+    input.bytes = std::move(payload);
+    return input;
+  }
+
+  static std::vector<const grc::rs::PayloadMap *> refs(const std::vector<grc::rs::PayloadMap> &maps) {
+    std::vector<const grc::rs::PayloadMap *> out;
+    for (const auto &map : maps) {
+      out.push_back(&map);
+    }
+    return out;
+  }
+
+  static std::uint64_t budget(const Captured &current, const Hub &hub,
+                              const grc::rs::ServedResources &served) {
+    std::uint64_t bytes = 0;
+    grc::rs2::publication_fits(current, nullptr, &hub, &served, 0, bytes, nullptr);
+    return bytes;
+  }
+
+  explicit KeyedRun(Readers readers) {
+    Session tmpl = make_template(Delivery::Inline);
+    grc::rs::Mirror m;
+    m.set_hc_shadow(true);
+    m.reset();
+    m.set_root(0x1000, 0x2000, {1, 0, 0, 1, 0, 0});
+    m.set_v11(grc::rs::Mirror::V11Options());
+    m.set_inline_max(tmpl.resources.inline_max_bytes);
+    const auto fixed = surface(100, 5);
+    static_bytes = fixed.bytes->size();
+    pose_bytes = surface(0, 3).bytes->size();
+    m.mesh_create(0x500, 1);
+    m.mesh_add_surface(0x500, surface(0, 3), 1);
+    m.mesh_create(0x600, 1);
+    m.mesh_add_surface(0x600, fixed, 1);
+    m.canvas_item_create(100, 1);
+    m.set_parent(100, 0x2000, 1);
+    m.add_mesh(100, 0x500, {1, 0, 0, 1, 0, 0}, {1, 1, 1, 1}, 0, 1);
+    m.add_mesh(100, 0x600, {1, 0, 0, 1, 0, 0}, {1, 1, 1, 1}, 0, 1);
+
+    FakeTransport transport;
+    Hub hub(&transport, LiveConfig(), tmpl);
+    grc::rs::ServedResources served;
+    served.set_shadow(true);
+    hub.on_event(opened(1), 0);
+    hub.on_event(text(1, hello24("null", 2, "submitted")), 0);
+    hub.on_event(opened(2), 0);
+    hub.on_event(text(2, hello24("null", 1, "submitted")), 0);
+    std::vector<std::weak_ptr<const Captured>> made;
+    std::map<std::uint32_t, std::uint64_t> acked;
+    std::shared_ptr<const Captured> last;
+    for (std::uint64_t f = 1; f <= 40; ++f) {
+      if (f > 1) {
+        const auto pose = surface(static_cast<float>(f), 3);
+        grc::rs::MeshRegionWrite write;
+        write.offset = 0;
+        write.data = pose.bytes->data();
+        write.size = pose.bytes->size();
+        m.mesh_surface_update_region(0x500, "mesh_surface_update_vertex_region", 0, true, &write, f);
+      }
+      hub.sync();
+      // Viewer 1 returns one credit every other frame, so the budget is also taken with both of its
+      // sends in flight; viewer 2 returns its credit every fifth frame.
+      for (const ConnectionSummary &s : hub.summaries()) {
+        const bool due = f > 2 && f % (s.connection == 1 ? 2 : 5) == 0;
+        if (due && acked[s.connection] < s.sent) {
+          hub.on_event(text(s.connection, ack(s.stream_id, ++acked[s.connection], "submitted")), f);
+        }
+      }
+      m.set_dynamic_hash_readers(readers == Readers::Always ||
+                                 (readers == Readers::Switching && (f / 6) % 2 == 1));
+      last.reset();
+      last = std::make_shared<const Captured>(m.snapshot(0, f));
+      made.push_back(last);
+      const auto weigh = [&] {
+        std::uint64_t alive_bytes = 0;
+        std::uint64_t alive = 0;
+        for (const auto &weak : made) {
+          if (const auto snapshot = weak.lock()) {
+            alive_bytes += snapshot->keyed_surfaces ? pose_bytes : 0;
+            ++alive;
+          }
+        }
+        most_held = std::max(most_held, alive);
+        std::vector<const grc::rs::PayloadMap *> known = {&last->payloads};
+        for (const auto *map : hub.outstanding_payloads()) {
+          known.push_back(map);
+        }
+        weighed = weighed && budget(*last, hub, served) ==
+                                 grc::rs::payload_union_bytes_full(known) +
+                                     served.retained_bytes_beyond(known) + alive_bytes;
+      };
+      weigh();
+      const auto serving = last->serving_payloads();
+      const auto held = hub.held_serving_payloads();
+      auto sendable = refs(held);
+      sendable.insert(sendable.begin(), &serving);
+      served.pin(sendable, f, nullptr);
+      hub.on_frame_shared(f, f * 16000000ULL, last, m.epoch(), 1000);
+      weigh();  // before sync(): a job may be the last holder of a replaced base
+      const auto outstanding = hub.outstanding_serving_payloads();
+      served.retire(serving, refs(outstanding), f, nullptr);
+      if (f == 2) {
+        pinned_early = served.totals().pinned;
+      }
+    }
+    hub.sync();
+    pinned = served.totals().pinned;
+    check(m.hc_shadow_failure().empty(), "keyed run: the mirror's oracle: " + m.hc_shadow_failure());
+    check(served.shadow_failure().empty(), "keyed run: the serving oracle: " + served.shadow_failure());
+    if (readers == Readers::Never) {
+      check(last->payloads.size() == 1 && served.retained() == 1 &&
+                served.retained_hashes() == std::set{fixed.copy.hash} &&
+                served.retained_bytes() == static_bytes,
+            "keyed run: the static mesh alone is served");
+      // An over-budget recount once a departed viewer's extras are retired keeps the keyed bytes.
+      grc::rs::PayloadMap extras;
+      extras.set(kH1, grt1(4, 16));
+      served.pin({&extras}, 41, nullptr);
+      std::vector<const Captured *> held = hub.held_snapshots();
+      held.push_back(last.get());
+      const std::uint64_t keyed = grc::rs::keyed_snapshot_bytes(held);
+      const std::uint64_t over = budget(*last, hub, served);
+      std::uint64_t bytes = 0;
+      check(keyed >= 2 * pose_bytes && over == static_bytes + extras.weight() + keyed &&
+                !grc::rs2::publication_fits(*last, nullptr, &hub, &served, over - 1, bytes, nullptr) &&
+                grc::rs2::publication_fits(*last, nullptr, &hub, &served, over, bytes, nullptr),
+            "keyed run: the poses count against the limit");
+      const auto outstanding = hub.outstanding_serving_payloads();
+      served.retire(last->serving_payloads(), refs(outstanding), 41, nullptr);
+      check(budget(*last, hub, served) == static_bytes + keyed,
+            "keyed run: the recount drops the extras and keeps the keyed bytes");
+    }
+    for (const Sent &s : transport.of(Sent::Binary)) {
+      // The first message is the magic and the session, which carries a random stream id.
+      if (std::string(s.bytes.begin(), s.bytes.begin() + 4) != "GRSO") {
+        sent.push_back(s.bytes);
+      }
     }
   }
-  check(retired == kH1 + " " + text_key + " ",
-        "retirement events keep their key order and spelling: " + retired);
+};
+
+void test_keyed_surfaces_live() {
+  const KeyedRun hashed(KeyedRun::Readers::Always);
+  const KeyedRun keyed(KeyedRun::Readers::Never);
+  const KeyedRun switched(KeyedRun::Readers::Switching);
+  check(hashed.sent.size() > 25 && keyed.sent == hashed.sent,
+        "keyed run: both viewers get the hashed run's bytes (" + std::to_string(keyed.sent.size()) +
+            " messages)");
+  check(switched.sent == hashed.sent, "keyed run: readers coming and going change no byte");
+  check(hashed.weighed && keyed.weighed && switched.weighed,
+        "keyed run: the budget weighs the keyed bytes of every snapshot alive");
+  check(keyed.most_held >= 4, "keyed run: a window of two and a second base are held at once (" +
+                                  std::to_string(keyed.most_held) + ")");
+  check(keyed.pinned == keyed.pinned_early && hashed.pinned == hashed.pinned_early &&
+            switched.pinned == switched.pinned_early,
+        "keyed run: no pose of a dynamic mesh is pinned, with or without readers (" +
+            std::to_string(keyed.pinned) + ", " + std::to_string(hashed.pinned) + ", " +
+            std::to_string(switched.pinned) + " pins)");
 }
 
 
@@ -6496,6 +6674,41 @@ void test_flipbook_budget_after_last_grant() {
         "retiring the departed viewer's extra payload keeps the ungranted viewer within budget");
 }
 
+// Over budget, the granted viewers are closed and the budget is taken again: the keyed surfaces of
+// the snapshots only they held are gone from it, the other viewer's stay.
+void test_flipbook_close_releases_keyed_bytes() {
+  Session tmpl = make_template(Delivery::Inline);
+  FakeTransport transport;
+  Hub hub(&transport, LiveConfig(), tmpl);
+  hub.on_event(opened_with(1, kSubprotocolV24), 0);
+  hub.on_event(text(1, flipbook_hello(false)), 0);
+  hub.on_event(opened_with(2, kSubprotocolV24), 0);
+  hub.on_event(text(2, flipbook_hello(true)), 0);
+  const auto snapshot = [&hub](int n, std::uint64_t keyed_bytes) {
+    Captured c = captured_state(n);
+    c.keyed_surfaces = true;
+    c.keyed_bytes = keyed_bytes;
+    c.flipbook_time_us = 1;
+    c.flipbook_grant_epoch = hub.flipbooks().grant_epoch();
+    return std::make_shared<const Captured>(std::move(c));
+  };
+  hub.on_frame_shared(1, 16'000'000, snapshot(1, 100), 1, 0);
+  hub.sync();
+  hub.on_event(text(1, ack(hub.summaries().at(0).stream_id, 1, "submitted")), 1);
+  hub.on_frame_shared(2, 32'000'000, snapshot(2, 10), 2, 0);
+  hub.sync();
+  const auto current = snapshot(3, 1);
+  const auto budget = [&] {
+    std::uint64_t bytes = 0;
+    // `current` is also the previous publication: listed twice, weighed once.
+    grc::rs2::publication_fits(*current, current.get(), &hub, nullptr, 0, bytes, nullptr);
+    return bytes;
+  };
+  check(budget() == 111, "two viewers on different bases: both snapshots and the current one");
+  hub.close_flipbook_viewers(3);
+  check(budget() == 11 && hub.has_viewer(), "closing the granted viewer releases its base's bytes");
+}
+
 void test_loading_previews() {
   auto hello = [](const char *grant) {
     std::string h = hello24("null", 2, "submitted", 16777216, "gsw-canvas");
@@ -6780,6 +6993,7 @@ int main(int argc, char **argv) {
   test_flipbook_number_spelling();
   test_flipbook_retention();
   test_flipbook_budget_after_last_grant();
+  test_flipbook_close_releases_keyed_bytes();
   test_loading_preview_regions();
   test_preview_duplicate_hashes();
   test_loading_preview_credit_starvation();
@@ -6819,6 +7033,7 @@ int main(int argc, char **argv) {
   test_carried_index();
   test_served_resources();
   test_served_key();
+  test_keyed_surfaces_live();
   test_served_coded_bodies();
   test_hc4b_shared_maps_and_serving();
   test_rate_uncapped_unchanged();

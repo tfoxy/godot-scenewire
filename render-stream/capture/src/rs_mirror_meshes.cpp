@@ -371,7 +371,7 @@ MeshEntry Mirror::wire_mesh(Mesh *mesh_ptr,
         }
         wire.body = surface.body;
       }
-      if (payloads != nullptr && published != nullptr) {
+      if (payloads != nullptr && published != nullptr && !wire.hash_is_key) {
         payloads->emplace_back(wire.hash, std::move(published));
       }
       out.surfaces.push_back(std::move(wire));
@@ -428,7 +428,7 @@ MeshEntry Mirror::wire_mesh_peek(const Mesh &mesh,
       if (dynamic && published != nullptr) {
         wire.body = surface.body != nullptr ? surface.body : mesh_body(*published);
       }
-      if (payloads != nullptr && published != nullptr) {
+      if (payloads != nullptr && published != nullptr && !wire.hash_is_key) {
         payloads->emplace_back(wire.hash, std::move(published));
       }
       out.surfaces.push_back(std::move(wire));

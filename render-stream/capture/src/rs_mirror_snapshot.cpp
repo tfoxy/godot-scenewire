@@ -46,6 +46,7 @@ void Mirror::res_clear() {
   inline_count_ = 0;
   inline_count_without_astc_ = 0;
   inline_count_variants_ = 0;
+  keyed_bytes_ = 0;
   tex_jobbed_.clear();
   keyed_meshes_.clear();
   time_shaders_.clear();
@@ -126,6 +127,8 @@ void Mirror::res_refresh_serving(const std::string &hash) {
 }
 
 void Mirror::res_share_update(ResShare *old, ResShare now) {
+  keyed_bytes_ = keyed_bytes_ - old->keyed_bytes + now.keyed_bytes;
+  old->keyed_bytes = now.keyed_bytes;
   bool same_payloads = old->dynamic_mesh == now.dynamic_mesh &&
                        old->payloads.size() == now.payloads.size();
   for (std::size_t i = 0; same_payloads && i < now.payloads.size(); ++i) {
@@ -290,7 +293,8 @@ void Mirror::res_publish_resources(
     }
   }
 
-  // Meshes (G5e): each `ok` mesh's surfaces join the payload map under their wire hash (HC3).
+  // Meshes (G5e): each `ok` mesh's surfaces join the payload map under their wire hash (HC3). A
+  // keyed surface changes key with every content, so it stays out and only its bytes are summed.
   bool all = false;
   ResMap<Mesh>::Map &mesh_map = meshes_.unmarked();
   for (std::uint32_t id : meshes_.take(&all)) {
@@ -309,7 +313,10 @@ void Mirror::res_publish_resources(
     MeshEntry entry = wire_mesh(&it->second, &share.payloads);
     bool keyed = false;
     for (const MeshSurface &surface : entry.surfaces) {
-      keyed = keyed || surface.hash_is_key;
+      if (surface.hash_is_key) {
+        keyed = true;
+        share.keyed_bytes += surface.payload_bytes;
+      }
     }
     if (keyed) {
       keyed_meshes_.insert(id);
@@ -735,6 +742,7 @@ Captured Mirror::snapshot(std::uint64_t seq, std::uint64_t frame) {
     captured.serving_map = pub_serving_;
   }
   captured.keyed_surfaces = !keyed_meshes_.empty();
+  captured.keyed_bytes = keyed_bytes_;
   captured.names = pub_names_;
   captured.names_valid = true;
   captured.names_inline_max = inline_max_;

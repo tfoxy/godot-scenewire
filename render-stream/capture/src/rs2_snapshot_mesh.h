@@ -92,7 +92,8 @@ struct MeshSurface {
   // Shared, never copied by a snapshot (P3-CAP).
   std::shared_ptr<const std::vector<std::uint8_t>> body;
   // HC3, capture-side only, never encoded: true when `hash` is not the
-  // payload's SHA-256 but a capture-local key naming it in the snapshot's payload map. Only a
+  // payload's SHA-256 but a capture-local key: it tells one content from another and names no
+  // payload in any map, store or served set (the surface's bytes are `body`). Only a
   // dynamic surface of a /11 snapshot that nothing below /11 reads has one; no /11 transaction
   // encodes a dynamic surface's hash, and make_patch compares such a surface by its mesh's content
   // serial (rs2_diff.cpp mesh_surface_equal).

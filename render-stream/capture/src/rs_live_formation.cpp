@@ -1690,6 +1690,13 @@ void Hub::submit_batch() {
     }
     return;
   }
+  for (const auto &job : jobs) {
+    for (const auto *held : {&job->target, &job->record_base, &job->tx_base}) {
+      if (*held != nullptr && std::find(forming_.begin(), forming_.end(), *held) == forming_.end()) {
+        forming_.push_back(*held);
+      }
+    }
+  }
   former_->submit(std::move(jobs));
   if (config_.formation_wait) {
     sync();

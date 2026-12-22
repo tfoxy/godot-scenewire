@@ -1284,9 +1284,9 @@ void test_v11_file_sink() {
         old_pins.pin({&captured.payloads}, f, nullptr);
         grc::rs::ServedResources pins;
         pins.pin({&serving}, f, nullptr);
-        check(surface.hash_is_key == keep && captured.payloads.count(hash) == 1 &&
-                  old_pins.lookup(hash) != nullptr && pins.lookup(hash) == nullptr,
-              "a newly promoted mesh used to pin its GRM1 backing, with a SHA or private key");
+        check(surface.hash_is_key == keep && captured.payloads.count(hash) == (keep ? 0u : 1u) &&
+                  (old_pins.lookup(hash) != nullptr) == !keep && pins.lookup(hash) == nullptr,
+              "a newly promoted mesh's GRM1 backing is raw only with a SHA, and never served");
         captured.names_valid = false;  // Exercise the planner's table-walk fallback as well.
       }
       check(baseline.publish(std::move(raw_only), static_cast<std::uint64_t>(f), 0) &&
@@ -1351,6 +1351,51 @@ void test_v11_file_sink() {
   // s0, s100, s4 (frames 1-2, static), s200 (frame 5); s8 and s12 were dynamic.
   check(store.hashes() == 4, "the store holds the static surfaces only (" +
                                  std::to_string(store.hashes()) + ")");
+}
+
+// File sinks alone: with nobody reading dynamic hashes the files are the same, byte for byte, and
+// the budget still weighs the keyed surfaces of the last published snapshot.
+void test_keyed_surfaces_file_only() {
+  MemoryRecordSink full[2];
+  MemoryRecordSink patch[2];
+  for (int keyed = 0; keyed < 2; ++keyed) {
+    full[keyed].open("memory://keyed-full");
+    patch[keyed].open("memory://keyed-patch");
+    Publisher publisher(&full[keyed], &patch[keyed], SabotageConfig(), golden_policy(16777216), nullptr);
+    Session tmpl = make_template();
+    tmpl.resources.mesh_dynamic.frames = 4;
+    check(publisher.start(tmpl), "keyed files: the publisher starts");
+    V11Scene scene;
+    scene.m.set_hc_shadow(true);
+    scene.m.set_dynamic_hash_readers(keyed == 0);
+    const std::uint64_t pose = MeshScene::surface(0).bytes->size();
+    bool weighed = true;
+    for (int f = 1; f <= 16; ++f) {
+      const Captured now = scene.frame(f);
+      const Captured *last = publisher.last_published();
+      const std::uint64_t beyond = grc::rs::keyed_snapshot_bytes({last, &now});
+      // Mesh 600 is dynamic from frame 3 on.
+      const std::uint64_t want = keyed == 0 || f < 3 ? 0 : f == 3 ? pose : 2 * pose;
+      weighed = weighed && beyond == want &&
+                now.payloads.size() == (keyed != 0 && f >= 3 ? 1u : 2u);
+      check(publisher.publish(now, static_cast<std::uint64_t>(f), 0),
+            "keyed files: publish " + std::to_string(f));
+    }
+    check(weighed, "keyed files: the budget weighs the current and the last published snapshot");
+    check(scene.m.hc_shadow_failure().empty(), "keyed files: the full walk agrees");
+    publisher.finish(EndReason::Shutdown);
+  }
+  // Write 1 is the session record, with a random stream id; the last one is the end record, whose
+  // statistics carry times.
+  const auto same = [](const MemoryRecordSink &a, const MemoryRecordSink &b) {
+    bool out = a.writes.size() == b.writes.size() && a.writes.size() > 16;
+    for (std::size_t i = 0; out && i + 1 < a.writes.size(); ++i) {
+      out = i == 1 || nth_wire_write(a, i) == nth_wire_write(b, i);
+    }
+    return out;
+  };
+  check(same(full[0], full[1]) && same(patch[0], patch[1]),
+        "keyed files: every record equals the hashed run's");
 }
 
 // A file sink carries the particles table from a real mirror. An
@@ -2127,6 +2172,7 @@ int main() {
   test_stale_texture();
   test_stale_texture_keeps_proofs();
   test_v11_file_sink();
+  test_keyed_surfaces_file_only();
   if (g_failures != 0) {
     std::fprintf(stderr, "rs_publish_test: %d of %d checks failed\n", g_failures, g_checks);
     return 1;

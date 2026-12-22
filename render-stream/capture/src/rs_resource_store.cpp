@@ -322,6 +322,9 @@ bool ServedResources::add_locked(const std::string &hash, const PayloadPtr &payl
   }
   // SERVED-MAP: decode the key once per pin, then insert with it (one tree walk, no string node).
   const ServedKey key = ServedKey::from(hash);
+  if (!key.is_hash()) {
+    return false;  // only a content hash is servable
+  }
   const auto entry = served_.emplace(key, payload);
   if (!entry.second) {
     return false;
@@ -583,6 +586,9 @@ void ServedResources::retire_locked(const PayloadMap &current,
 PayloadPtr ServedResources::held_locked(std::string_view hash) const {
   // SERVED-MAP: the GET's key decodes in place; no std::string is built for the probe.
   const ServedKey key = ServedKey::from(hash);
+  if (!key.is_hash()) {
+    return nullptr;
+  }
   const auto it = served_.find(key);
   if (it == served_.end()) {
     if (!hinted_.empty()) {

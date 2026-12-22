@@ -997,7 +997,10 @@ void Mirror::full_walk_resources(FullWalk *out) const {
       out->payloads.emplace(pair.first, std::move(pair.second));
     }
     for (const MeshSurface &surface : out->meshes.back().surfaces) {
-      out->keyed_surfaces = out->keyed_surfaces || surface.hash_is_key;
+      if (surface.hash_is_key) {
+        out->keyed_surfaces = true;
+        out->keyed_bytes += surface.payload_bytes;
+      }
     }
     mesh_entry_names(out->meshes.back(), count_name);
   }
@@ -1178,6 +1181,9 @@ void Mirror::shadow_compare(const FullWalk &walk, const ItemsPublished &refs, Ca
       diff = "pending: the textures a worker holds differ";
     } else if (captured->keyed_surfaces != walk.keyed_surfaces) {
       diff = "flags: keyed_surfaces differs";
+    } else if (captured->keyed_bytes != walk.keyed_bytes) {
+      diff = "keyed: the keyed surfaces' bytes (" + u64(captured->keyed_bytes) +
+             ") differ from the full walk's (" + u64(walk.keyed_bytes) + ")";
     } else if (out->shader_time.has_value() != walk.time_read) {
       diff = "flags: shader_time differs";
     }

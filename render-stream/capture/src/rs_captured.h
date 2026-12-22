@@ -1,13 +1,15 @@
 // A captured frame holds its wire state and the resource bodies needed to publish it.
 // Bodies are shared across snapshots, so publication bases and stale snapshots keep their
-// versions alive. Inline dynamic mesh backing also stays in the raw map for updates and budget
-// accounting. The serving view limits which bodies are pinned for HTTP.
+// versions alive. Inline dynamic mesh backing stays in the raw map only while something reads its
+// hashes; otherwise its bytes are only summed for the budget. The serving view limits which bodies
+// are pinned for HTTP.
 //
 //// Engine-free, header-only.
 #ifndef GRC_RS_CAPTURED_H
 #define GRC_RS_CAPTURED_H
 
 #include "rs_page_allocator.h"
+#include <algorithm>
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -160,7 +162,10 @@ struct Captured {
   // The demand whose pending names `state` carries. A viewer wanting more must not be sent it.
   // It covers every demand where nothing is published as pending.
   BasisDemand generated_demand = BasisDemand::all();
-  // Ready resource bodies, including the backing for inline dynamic mesh surfaces.
+  // Ready resource bodies, including the backing for inline dynamic mesh surfaces that carry a
+  // content hash. A surface with a capture-local key (rs2::MeshSurface::hash_is_key) is in none of
+  // the maps below: nothing looks it up by name, its body travels in MeshSurface::body, and
+  // `keyed_bytes` weighs it. So a new pose of such a mesh changes none of them.
   PayloadMap payloads;
   // A copy inherits the exclusion set, even when projection or worker completion invalidates
   // its name index and adds bodies. The mirror shares the filtered map for its original state.
@@ -191,9 +196,12 @@ struct Captured {
   }
   // Empty unless GRC_TEXTURE_WORKERS=<N> left a texture's content to a worker (G8kw).
   std::vector<PendingTexture> pending;
-  // some dynamic mesh surface of `state` carries a payload key, not
+  // some dynamic mesh surface of `state` carries a capture-local key, not
   // its SHA-256 (rs2::MeshSurface::hash_is_key): only a /11-or-later connection may be sent it.
   bool keyed_surfaces = false;
+  // The payload_bytes of those surfaces, summed: the memory `payloads` does not account for
+  // (keyed_snapshot_bytes()).
+  std::uint64_t keyed_bytes = 0;
   // HC4b: the mirror's name index of `state` (NameIndex), valid only while `names_valid` (a
   // snapshot the mirror built). PassthroughView shares the index, excluding ASTC proofs when
   // counting main names. Other table rewrites invalidate it and force a full walk.
@@ -224,7 +232,9 @@ struct PayloadRef {
 // W11b (render-stream.md "Meshes"): with `skip_dynamic` (a /11 stream) the surfaces of a
 // dynamic `ok` mesh are left out -- they travel in the transaction's `mesh_u8`, so they take no
 // resource record, store file or HTTP route. Every older stream names them as payloads, as the
-// snapshot still holds their GRM1 payload and hash for a /10 connection on a /11 host.
+// snapshot still holds their GRM1 payload and hash while something reads dynamic hashes. Of a
+// snapshot with keyed surfaces (Captured::keyed_surfaces) only the `skip_dynamic` refs have a
+// payload in its map.
 inline std::vector<PayloadRef> payload_refs(const rs2::Snapshot &state, bool skip_dynamic = false) {
   std::vector<PayloadRef> out;
   for (const rs2::TextureEntry &entry : state.textures) {
@@ -302,6 +312,21 @@ inline std::uint64_t payload_union_bytes(const std::vector<const PayloadMap *> &
           }
         },
         [](const PayloadMap::value_type &, const PayloadMap::value_type &) {});
+  }
+  return total;
+}
+
+// The keyed surfaces' bytes of the snapshots still held, each distinct snapshot once (null ones
+// are skipped). Two snapshots may share a body, which then counts once per snapshot: the retained
+// budget may overestimate these bytes and never under-counts them. Telling shared bodies apart
+// would take a walk over every surface of every snapshot at each frame.
+inline std::uint64_t keyed_snapshot_bytes(const std::vector<const Captured *> &held) {
+  std::uint64_t total = 0;
+  for (std::size_t i = 0; i < held.size(); ++i) {
+    const auto end = held.begin() + static_cast<std::ptrdiff_t>(i);
+    if (held[i] != nullptr && std::find(held.begin(), end, held[i]) == end) {
+      total += held[i]->keyed_bytes;
+    }
   }
   return total;
 }
