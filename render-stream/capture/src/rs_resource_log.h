@@ -163,6 +163,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 namespace grc {
@@ -571,12 +572,32 @@ class ResourceLog {
   void multimesh_call(const TapContext &ctx, const char *call, std::uint64_t rid,
                       std::uint64_t id, bool accepted, std::uint64_t version,
                       const MultimeshArgs &args, bool omitted = false);
+  // The same with the arguments made by `make_args()` (returning MultimeshArgs), which is called
+  // only when a line is written: spelling floats costs far more than the hook's own work.
+  template <typename MakeArgs>
+    requires std::is_invocable_r_v<MultimeshArgs, const MakeArgs &>
+  void multimesh_call(const TapContext &ctx, const char *call, std::uint64_t rid,
+                      std::uint64_t id, bool accepted, std::uint64_t version,
+                      const MakeArgs &make_args, bool omitted = false) {
+    if (active() && wants_lines()) {
+      multimesh_call(ctx, call, rid, id, accepted, version, make_args(), omitted);
+    }
+  }
   void multimesh_state(const TapContext &ctx, const MultimeshState &state);
   // PM5: one hooked particles call, and one `state` line (`entry_json` is the entry's JSON fields
   // from "status" on, without braces, as particles_state_fields() writes them).
   void particles_call(const TapContext &ctx, const char *call, std::uint64_t rid,
                       std::uint64_t id, bool accepted, std::uint64_t version,
                       const MultimeshArgs &args, bool omitted = false);
+  template <typename MakeArgs>
+    requires std::is_invocable_r_v<MultimeshArgs, const MakeArgs &>
+  void particles_call(const TapContext &ctx, const char *call, std::uint64_t rid,
+                      std::uint64_t id, bool accepted, std::uint64_t version,
+                      const MakeArgs &make_args, bool omitted = false) {
+    if (active() && wants_lines()) {
+      particles_call(ctx, call, rid, id, accepted, version, make_args(), omitted);
+    }
+  }
   void particles_state(const TapContext &ctx, std::uint64_t frame, std::uint64_t rid,
                        std::uint64_t id, const std::string &entry_json);
 

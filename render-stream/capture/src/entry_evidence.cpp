@@ -855,14 +855,15 @@ void census_fields(JsonWriter *json, const rs::RestCensus &c) {
 #if SCENEWIRE_DEV_PATHS
 // PM1: the mirror's notes of the multimeshes whose
 // version moved, as the hook log's `state` lines (each stamped with the frame of the snapshot that
-// took it). Taken at every publication so they never accumulate; written only with the log open.
+// took it). Taken at every publication so they never accumulate; spelled only for a log that keeps
+// its lines.
 void multimesh_states_log() {
   if (!rs::mirror_instance().multimesh_options().state_notes) {
     return;
   }
   const std::vector<rs::Mirror::MultimeshStateNote> notes =
       rs::mirror_instance().take_multimesh_states();
-  if (notes.empty() || !rs::resource_log().active()) {
+  if (notes.empty() || !rs::resource_log().active() || !rs::resource_log().wants_lines()) {
     return;
   }
   rs::TapContext ctx;
@@ -949,7 +950,7 @@ void particles_states_log() {
   }
   const std::vector<rs::Mirror::ParticlesStateNote> notes =
       rs::mirror_instance().take_particles_states();
-  if (notes.empty() || !rs::resource_log().active()) {
+  if (notes.empty() || !rs::resource_log().active() || !rs::resource_log().wants_lines()) {
     return;
   }
   rs::TapContext ctx;

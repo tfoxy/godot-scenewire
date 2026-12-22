@@ -466,10 +466,11 @@ ResourceLog::Entry *ResourceLog::find(std::uint64_t rid) {
 void ResourceLog::start(std::uint64_t t0_ns, std::uint64_t root_viewport_rid,
                         [[maybe_unused]] bool keep_lines) {
   std::lock_guard<std::mutex> lock(mutex_);
-  active_.store(true, std::memory_order_seq_cst);
 #if SCENEWIRE_DEV_PATHS
+  // Before active_: a hook that sees the log active must also see whether it keeps lines.
   keep_lines_.store(keep_lines, std::memory_order_relaxed);
 #endif
+  active_.store(true, std::memory_order_seq_cst);
   formatted_.store(0, std::memory_order_relaxed);
   t0_ns_ = t0_ns;
   root_viewport_ = root_viewport_rid;

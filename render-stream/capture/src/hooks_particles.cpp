@@ -75,8 +75,10 @@ using FnParticlesEmit = void (*)(void *, RID, const Transform3D *, const Vector3
 #if SCENEWIRE_DEV_PATHS
 const char *hook_name(HookId id);
 
+// `make_args()` returns the line's own arguments; it runs only when the line is written.
+template <typename MakeArgs>
 void mm_record(HookId id, uint64_t rid, const rs::Mirror::MultimeshCall &r,
-               const rs::MultimeshArgs &args) {
+               const MakeArgs &make_args) {
   g_mm_seen[id].fetch_add(1, std::memory_order_relaxed);
   if (r.accepted && !r.omitted) {
     g_mm_accepted[id].fetch_add(1, std::memory_order_relaxed);
@@ -84,8 +86,10 @@ void mm_record(HookId id, uint64_t rid, const rs::Mirror::MultimeshCall &r,
   if (r.changed) {
     g_mm_changed[id].fetch_add(1, std::memory_order_relaxed);
   }
-  resources().multimesh_call(tap_context(), hook_name(id), rid, r.id, r.accepted, r.version, args,
-                             r.omitted);
+  if (!resources().active() || !resources().wants_lines()) return;
+  const auto args = make_args();  // before the context: a line carries the frame it is written in
+  resources().multimesh_call(tap_context(), hook_name(id), rid, r.id, r.accepted, r.version,
+                             args, r.omitted);
 }
 
 bool mm_logging() { return log_active(); }
@@ -103,7 +107,7 @@ RID hook_multimesh_create(void *self) {
     [[maybe_unused]] const rs::Mirror::MultimeshCall r = mirror().multimesh_create(result.id, current_frame());
 #if SCENEWIRE_DEV_PATHS
     if (mm_logging()) {
-      mm_record(kMultimeshCreate, result.id, r, rs::MultimeshArgs());
+      mm_record(kMultimeshCreate, result.id, r, [&] { return rs::MultimeshArgs(); });
     }
 #endif
   }
@@ -127,13 +131,14 @@ void hook_multimesh_allocate_data(void *self, RID multimesh, int instances, int3
         multimesh.id, instances, format, colors, custom, indirect, current_frame());
 #if SCENEWIRE_DEV_PATHS
     if (mm_logging()) {
-      mm_record(kMultimeshAllocateData, multimesh.id, r,
-                rs::MultimeshArgs()
-                    .i64("instances", instances)
-                    .i64("format", format)
-                    .boolean("colors", colors)
-                    .boolean("custom", custom)
-                    .boolean("indirect", indirect));
+      mm_record(kMultimeshAllocateData, multimesh.id, r, [&] {
+        return rs::MultimeshArgs()
+            .i64("instances", instances)
+            .i64("format", format)
+            .boolean("colors", colors)
+            .boolean("custom", custom)
+            .boolean("indirect", indirect);
+      });
     }
 #endif
   }
@@ -155,7 +160,9 @@ void hook_multimesh_set_mesh(void *self, RID multimesh, RID mesh) {
         mirror().multimesh_set_mesh(multimesh.id, mesh.id, current_frame());
 #if SCENEWIRE_DEV_PATHS
     if (mm_logging()) {
-      mm_record(kMultimeshSetMesh, multimesh.id, r, rs::MultimeshArgs().rid("mesh", mesh.id));
+      mm_record(kMultimeshSetMesh, multimesh.id, r, [&] {
+        return rs::MultimeshArgs().rid("mesh", mesh.id);
+      });
     }
 #endif
   }
@@ -183,8 +190,9 @@ void hook_multimesh_instance_set_transform(void *self, RID multimesh, int index,
         mirror().multimesh_instance_set_transform(multimesh.id, index, t, current_frame());
 #if SCENEWIRE_DEV_PATHS
     if (mm_logging()) {
-      mm_record(kMultimeshInstanceSetTransform, multimesh.id, r,
-                rs::MultimeshArgs().i64("index", index).floats("transform", t.data(), t.size()));
+      mm_record(kMultimeshInstanceSetTransform, multimesh.id, r, [&] {
+        return rs::MultimeshArgs().i64("index", index).floats("transform", t.data(), t.size());
+      });
     }
 #endif
   }
@@ -208,8 +216,9 @@ void hook_multimesh_instance_set_transform_2d(void *self, RID multimesh, int ind
         mirror().multimesh_instance_set_transform_2d(multimesh.id, index, t, current_frame());
 #if SCENEWIRE_DEV_PATHS
     if (mm_logging()) {
-      mm_record(kMultimeshInstanceSetTransform2d, multimesh.id, r,
-                rs::MultimeshArgs().i64("index", index).floats("transform", t.data(), t.size()));
+      mm_record(kMultimeshInstanceSetTransform2d, multimesh.id, r, [&] {
+        return rs::MultimeshArgs().i64("index", index).floats("transform", t.data(), t.size());
+      });
     }
 #endif
   }
@@ -231,8 +240,9 @@ void hook_multimesh_instance_set_color(void *self, RID multimesh, int index, con
         mirror().multimesh_instance_set_color(multimesh.id, index, c, current_frame());
 #if SCENEWIRE_DEV_PATHS
     if (mm_logging()) {
-      mm_record(kMultimeshInstanceSetColor, multimesh.id, r,
-                rs::MultimeshArgs().i64("index", index).floats("color", c.data(), c.size()));
+      mm_record(kMultimeshInstanceSetColor, multimesh.id, r, [&] {
+        return rs::MultimeshArgs().i64("index", index).floats("color", c.data(), c.size());
+      });
     }
 #endif
   }
@@ -255,8 +265,9 @@ void hook_multimesh_instance_set_custom_data(void *self, RID multimesh, int inde
         mirror().multimesh_instance_set_custom_data(multimesh.id, index, c, current_frame());
 #if SCENEWIRE_DEV_PATHS
     if (mm_logging()) {
-      mm_record(kMultimeshInstanceSetCustomData, multimesh.id, r,
-                rs::MultimeshArgs().i64("index", index).floats("color", c.data(), c.size()));
+      mm_record(kMultimeshInstanceSetCustomData, multimesh.id, r, [&] {
+        return rs::MultimeshArgs().i64("index", index).floats("color", c.data(), c.size());
+      });
     }
 #endif
   }
@@ -282,7 +293,7 @@ void hook_multimesh_set_custom_aabb(void *self, RID multimesh, const AABB *aabb)
 #if SCENEWIRE_DEV_PATHS
     if (mm_logging()) {
       mm_record(kMultimeshSetCustomAabb, multimesh.id, r,
-                rs::MultimeshArgs().floats("aabb", a.data(), a.size()));
+                [&] { return rs::MultimeshArgs().floats("aabb", a.data(), a.size()); });
     }
 #endif
   }
@@ -309,7 +320,7 @@ void hook_multimesh_set_buffer(void *self, RID multimesh, const Vector<float> *b
 #if SCENEWIRE_DEV_PATHS
     if (mm_logging()) {
       mm_record(kMultimeshSetBuffer, multimesh.id, r,
-                rs::MultimeshArgs().buffer("floats", "sha256", data, count));
+                [&] { return rs::MultimeshArgs().buffer("floats", "sha256", data, count); });
     }
 #endif
   }
@@ -341,10 +352,11 @@ void hook_multimesh_set_buffer_interpolated(void *self, RID multimesh, const Vec
         multimesh.id, data, count, prev_count, current_frame());
 #if SCENEWIRE_DEV_PATHS
     if (mm_logging()) {
-      mm_record(kMultimeshSetBufferInterpolated, multimesh.id, r,
-                rs::MultimeshArgs()
-                    .buffer("floats", "sha256", data, count)
-                    .buffer("prev_floats", "prev_sha256", prev_data, prev_count));
+      mm_record(kMultimeshSetBufferInterpolated, multimesh.id, r, [&] {
+        return rs::MultimeshArgs()
+            .buffer("floats", "sha256", data, count)
+            .buffer("prev_floats", "prev_sha256", prev_data, prev_count);
+      });
     }
 #endif
   }
@@ -363,7 +375,7 @@ void hook_multimesh_set_physics_interpolated(void *self, RID multimesh, bool int
 #if SCENEWIRE_DEV_PATHS
     if (mm_logging()) {
       mm_record(kMultimeshSetPhysicsInterpolated, multimesh.id, r,
-                rs::MultimeshArgs().boolean("interpolated", interpolated));
+                [&] { return rs::MultimeshArgs().boolean("interpolated", interpolated); });
     }
 #endif
   }
@@ -385,15 +397,16 @@ void hook_multimesh_set_visible_instances(void *self, RID multimesh, int visible
 #if SCENEWIRE_DEV_PATHS
     if (mm_logging()) {
       mm_record(kMultimeshSetVisibleInstances, multimesh.id, r,
-                rs::MultimeshArgs().i64("visible", visible));
+                [&] { return rs::MultimeshArgs().i64("visible", visible); });
     }
 #endif
   }
 }
 
 #if SCENEWIRE_DEV_PATHS
+template <typename MakeArgs>
 void pt_record(HookId id, uint64_t rid, const rs::Mirror::ParticlesCall &r,
-               const rs::MultimeshArgs &args, const char *call = nullptr) {
+               const MakeArgs &make_args, const char *call = nullptr) {
   g_pt_seen[id].fetch_add(1, std::memory_order_relaxed);
   if (r.accepted && !r.omitted) {
     g_pt_accepted[id].fetch_add(1, std::memory_order_relaxed);
@@ -401,7 +414,8 @@ void pt_record(HookId id, uint64_t rid, const rs::Mirror::ParticlesCall &r,
   if (r.changed) {
     g_pt_changed[id].fetch_add(1, std::memory_order_relaxed);
   }
-  if (log_active()) {
+  if (log_active() && resources().wants_lines()) {
+    const auto args = make_args();  // before the context, as in mm_record
     resources().particles_call(tap_context(), call != nullptr ? call : hook_name(id), rid, r.id,
                                r.accepted, r.version, args, r.omitted);
   }
@@ -451,14 +465,18 @@ void registry_particles(uint64_t rid, PtOp op, const rs::Mirror::ParticlesArgs &
 
 // One setter: forward, then the registry (LAR5), the mirror and the log line.
 #if SCENEWIRE_DEV_PATHS
-#define GRC_PARTICLES_LOG_ARGS(...) , __VA_ARGS__
+#define GRC_PARTICLES_LOG_ARGS(...) , [&] { return __VA_ARGS__; }
 #else
 #define GRC_PARTICLES_LOG_ARGS(...)
 #endif
 
-void pt_tap([[maybe_unused]] HookId id, RID particles, PtOp op,
-            const rs::Mirror::ParticlesArgs &args
-                GRC_PARTICLES_LOG_ARGS(const rs::MultimeshArgs &log_args)) {
+#if SCENEWIRE_DEV_PATHS
+template <typename MakeArgs>
+void pt_tap(HookId id, RID particles, PtOp op, const rs::Mirror::ParticlesArgs &args,
+            const MakeArgs &make_args) {
+#else
+void pt_tap(HookId, RID particles, PtOp op, const rs::Mirror::ParticlesArgs &args) {
+#endif
   if (rs::registry_on()) {
     registry_particles(particles.id, op, args);
   }
@@ -470,7 +488,7 @@ void pt_tap([[maybe_unused]] HookId id, RID particles, PtOp op,
   [[maybe_unused]] const rs::Mirror::ParticlesCall r = mirror().particles_call(particles.id, op, args,
                                                               current_frame());
 #if SCENEWIRE_DEV_PATHS
-  pt_record(id, particles.id, r, log_args);
+  pt_record(id, particles.id, r, make_args);
 #endif
 }
 
@@ -500,7 +518,7 @@ RID hook_particles_create(void *self) {
     if (!streaming()) return result;  // LS3: re-checked under the order lock
     [[maybe_unused]] const rs::Mirror::ParticlesCall r = mirror().particles_create(result.id, current_frame());
 #if SCENEWIRE_DEV_PATHS
-    pt_record(kParticlesCreate, result.id, r, rs::MultimeshArgs());
+    pt_record(kParticlesCreate, result.id, r, [&] { return rs::MultimeshArgs(); });
 #endif
   }
   return result;
@@ -653,8 +671,9 @@ void hook_particles_set_process_material(void *self, RID p, RID material) {
     [[maybe_unused]] const rs::Mirror::ParticlesCall r =
         mirror().particles_call(p.id, PtOp::SetProcessMaterial, a, current_frame());
 #if SCENEWIRE_DEV_PATHS
-    pt_record(kParticlesSetProcessMaterial, p.id, r,
-              rs::MultimeshArgs().id("material", r.ref_id).rid("material_rid", material.id));
+    pt_record(kParticlesSetProcessMaterial, p.id, r, [&] {
+      return rs::MultimeshArgs().id("material", r.ref_id).rid("material_rid", material.id);
+    });
 #endif
   }
 }
@@ -749,7 +768,7 @@ void hook_particles_set_trail_bind_poses(void *self, RID p, const Vector<Transfo
         mirror().particles_call(p.id, PtOp::SetTrailBindPoses, a, current_frame());
 #if SCENEWIRE_DEV_PATHS
     pt_record(kParticlesSetTrailBindPoses, p.id, r,
-              rs::MultimeshArgs().floats("bind_poses", a.f.data(), a.f.size()));
+              [&] { return rs::MultimeshArgs().floats("bind_poses", a.f.data(), a.f.size()); });
 #endif
   }
 }
@@ -789,10 +808,11 @@ void hook_particles_set_subemitter(void *self, RID p, RID sub) {
     [[maybe_unused]] const rs::Mirror::ParticlesCall r =
         mirror().particles_call(p.id, PtOp::SetSubemitter, a, current_frame());
 #if SCENEWIRE_DEV_PATHS
-    pt_record(kParticlesSetSubemitter, p.id, r,
-              rs::MultimeshArgs()
-                  .id("subemitter_particles", r.ref_id)
-                  .rid("subemitter_particles_rid", sub.id));
+    pt_record(kParticlesSetSubemitter, p.id, r, [&] {
+      return rs::MultimeshArgs()
+          .id("subemitter_particles", r.ref_id)
+          .rid("subemitter_particles_rid", sub.id);
+    });
 #endif
   }
 }
@@ -818,14 +838,15 @@ void hook_particles_emit(void *self, RID p, const Transform3D *transform, const 
     [[maybe_unused]] const rs::Mirror::ParticlesCall r =
         mirror().particles_call(p.id, PtOp::Emit, a, current_frame());
 #if SCENEWIRE_DEV_PATHS
-    pt_record(kParticlesEmit, p.id, r,
-              rs::MultimeshArgs()
-                  .floats("transform", a.f.data(), 12)
-                  .floats("velocity", a.f.data() + 12, 3)
-                  .floats("color", a.f.data() + 15, 4)
-                  .floats("custom", a.f.data() + 19, 4)
-                  .i64("emit_flags", flags)
-                  .i64("restarts", static_cast<int64_t>(r.restarts)));
+    pt_record(kParticlesEmit, p.id, r, [&] {
+      return rs::MultimeshArgs()
+          .floats("transform", a.f.data(), 12)
+          .floats("velocity", a.f.data() + 12, 3)
+          .floats("color", a.f.data() + 15, 4)
+          .floats("custom", a.f.data() + 19, 4)
+          .i64("emit_flags", flags)
+          .i64("restarts", static_cast<int64_t>(r.restarts));
+    });
 #endif
   }
 }
@@ -867,8 +888,9 @@ void hook_particles_set_draw_pass_mesh(void *self, RID p, int pass, RID mesh) {
     [[maybe_unused]] const rs::Mirror::ParticlesCall r =
         mirror().particles_call(p.id, PtOp::SetDrawPassMesh, a, current_frame());
 #if SCENEWIRE_DEV_PATHS
-    pt_record(kParticlesSetDrawPassMesh, p.id, r,
-              rs::MultimeshArgs().i64("pass", pass).id("mesh", r.ref_id).rid("mesh_rid", mesh.id));
+    pt_record(kParticlesSetDrawPassMesh, p.id, r, [&] {
+      return rs::MultimeshArgs().i64("pass", pass).id("mesh", r.ref_id).rid("mesh_rid", mesh.id);
+    });
 #endif
   }
 }

@@ -713,6 +713,36 @@ int main() {
     EXPECT(off.lines_formatted() == 0 && off.take_lines().empty());
   }
 
+  // A hook's own arguments are made only for a line that is written, and the line is the one the
+  // ready-made arguments give.
+  {
+    const float values[3] = {1.5f, -0.1f, 1e-7f};
+    int made = 0;
+    const auto make = [&] {
+      ++made;
+      return grc::rs::MultimeshArgs().i64("index", 7).floats("transform", values, 3);
+    };
+    for (const bool keep : {false, true}) {
+      ResourceLog lazy;
+      ResourceLog eager;
+      lazy.start(1000000, 900, keep);
+      eager.start(1000000, 900, keep);
+      made = 0;
+      lazy.multimesh_call(main_ctx, "multimesh_instance_set_transform", 5, 1, true, 2, make);
+      lazy.particles_call(main_ctx, "particles_emit", 6, 2, false, 3, make, true);
+      EXPECT(made == (keep ? 2 : 0));
+      eager.multimesh_call(main_ctx, "multimesh_instance_set_transform", 5, 1, true, 2, make());
+      eager.particles_call(main_ctx, "particles_emit", 6, 2, false, 3, make(), true);
+      const std::string text = lazy.take_lines();
+      EXPECT(text == eager.take_lines() && text.empty() == !keep);
+      EXPECT(lazy.lines_formatted() == eager.lines_formatted());
+      lazy.stop();
+      made = 0;
+      lazy.multimesh_call(main_ctx, "multimesh_instance_set_transform", 5, 1, true, 2, make);
+      EXPECT(made == 0);
+    }
+  }
+
   // PM5 ("Hook log and counters"): particles lines, the multimesh lines' shape.
   {
     const float f = 2.0f;
