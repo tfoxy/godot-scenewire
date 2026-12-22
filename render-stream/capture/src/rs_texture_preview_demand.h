@@ -25,9 +25,16 @@ struct PreviewSource {
 struct PreviewDemand {
   std::map<PreviewKey, std::vector<PreviewSource>> requests;
   std::set<std::string> retained;
+  // Changes whenever `retained` does. Zero makes no claim, so the producer always rechecks.
+  std::uint64_t retained_revision = 0;
 };
 struct PreviewCounters {
   std::uint64_t demand_rebuilds = 0;
+  // Texture bodies looked up in a published payload map, and requests the producer examined.
+  std::uint64_t body_lookups = 0, requests_examined = 0;
+  // Changes to the producer's in-flight keys, walks over every region draw or open region of a
+  // connection outside a demand rebuild, and connections consulted while rebuilding demand.
+  std::uint64_t pending_updates = 0, region_walks = 0, connection_visits = 0;
   std::uint64_t computed = 0, cache_hits = 0, records_sent = 0, bytes_sent = 0, stale_dropped = 0;
   std::vector<std::uint64_t> compute_us;
 };

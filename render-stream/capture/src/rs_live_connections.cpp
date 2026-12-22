@@ -137,6 +137,8 @@ void Hub::release_closed(Conn &c) {
     c.preview_demand_base.reset();
     c.preview_hint_table = nullptr;
     c.preview_hints.clear();
+    c.preview_inputs = {};
+    preview_retained_stale_ = true;
   }
   if (c.meta_grant != nullptr) {
     ++item_meta_version_;  // TAG1: the union may shrink to nothing

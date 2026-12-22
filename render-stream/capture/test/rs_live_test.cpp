@@ -59,6 +59,100 @@ struct PreviewDemandTestAccess {
     c.base = std::move(snapshot);
     hub.queue_previews(c, frame, frame * 16000000);
   }
+  // One hash's outbox keys, as (region, granted size).
+  static std::set<std::pair<PreviewRegion, std::uint32_t>> held(const Hub &hub, const std::string &hash) {
+    std::set<std::pair<PreviewRegion, std::uint32_t>> out;
+    const auto found = hub.previews_.find(hash);
+    if (found != hub.previews_.end()) for (const auto &v : found->second.values) out.insert(v.first);
+    return out;
+  }
+  // The demand computed from every table entry and draw of the published bases, with no state
+  // kept between calls: the reference for the hub's incremental demand.
+  static rs::PreviewDemand full_demand(const Hub &hub) {
+    constexpr std::size_t cap = Hub::kPreviewRegionsPerHash;
+    rs::PreviewDemand out;
+    std::map<std::string, std::uint64_t> first;
+    for (const auto &entry : hub.conns_) if (entry.second->state != Hub::State::Closed && entry.second->loading_previews)
+      for (const auto &p : entry.second->preview_first_frame) {
+        const auto at = first.emplace(p).first;
+        at->second = std::min(at->second, p.second);
+      }
+    for (const auto &entry : hub.conns_) {
+      const auto &c = *entry.second;
+      if (c.state != Hub::State::Streaming || !c.loading_previews || !c.s.sent) continue;
+      if (c.base) for (const auto &t : c.base->state.textures)
+        if (t.kind == TextureKind::Image && t.status == TextureStatus::Ok && t.has_hash) out.retained.insert(t.hash);
+      for (const auto &h : c.hint_sent.hinted) if (!h.second.spent) out.retained.insert(h.first);
+      const auto &resources = c.session.resources;
+      if (resources.delivery == Delivery::Inline) continue;
+      auto add = [&](const rs::PreviewSource &source, PreviewRegion region) {
+        const auto size = region ? c.loading_previews->region : c.loading_previews->page;
+        if (!source.body || !size) return;
+        const auto sent = c.previews_sent.find(source.hash);
+        if (sent != c.previews_sent.end() && (sent->second.count(region) ||
+            (region && sent->second.size() - sent->second.count(std::nullopt) >= cap))) return;
+        const auto outbox = held(hub, source.hash);
+        if (outbox.count({region, size}) || outbox.count({region, 0})) return;
+        const rs::PreviewKey key{source.hash, region, size};
+        if (region) {
+          std::size_t count = 0;
+          for (const auto &v : outbox) if (v.first && v.second == size) ++count;
+          if (count >= cap) return;
+          if (!out.requests.count(key)) {
+            for (const auto &r : out.requests) if (r.first.hash == key.hash && r.first.size == size && r.first.region) ++count;
+            if (count >= cap) return;
+          }
+        }
+        auto &candidates = out.requests[key];
+        for (const auto &v : candidates) if (std::tie(v.id, v.rid, v.version) == std::tie(source.id, source.rid, source.version)) return;
+        candidates.push_back(source);
+      };
+      std::map<std::uint32_t, rs::PreviewSource> sources;
+      const auto *state = !c.base ? nullptr : c.base->flipbook_unprojected_state ? c.base->flipbook_unprojected_state.get() : &c.base->state;
+      if (state) for (const auto &t : state->textures) {
+        if (t.kind != TextureKind::Image || t.status != TextureStatus::Ok || !t.has_hash || t.width <= 0 ||
+            t.height <= 0 || t.payload_bytes <= resources.inline_max_bytes) continue;
+        const auto body = c.base->payloads.find(t.hash);
+        if (body == c.base->payloads.end() || !body->second) continue;
+        rs::PreviewSource source;
+        source.body = body->second; source.id = t.id; source.version = t.version;
+        source.published_frame = first.at(t.hash); source.hash = t.hash; source.format = t.format;
+        source.width = std::uint32_t(t.width); source.height = std::uint32_t(t.height);
+        source.logical_width = t.size_override_w ? t.size_override_w : source.width;
+        source.logical_height = t.size_override_h ? t.size_override_h : source.height;
+        sources[t.id] = source;
+        add(source, std::nullopt);
+      }
+      if (state) for (const auto &item : state->items) for (const auto &cmd : item.commands) {
+        if (!cmd.has_tex || (cmd.kind != CommandKind::AddTextureRectRegion &&
+            cmd.kind != CommandKind::AddMsdfTextureRectRegion && cmd.kind != CommandKind::AddNinePatch)) continue;
+        auto id = cmd.tex;
+        for (std::size_t depth = 0; !sources.count(id) && depth < state->textures.size(); ++depth) {
+          const auto *t = state->textures.find(id);
+          if (!t || t->status != TextureStatus::Ok) break;
+          if (t->kind == TextureKind::Proxy && t->has_target) id = t->target;
+          else if (t->kind == TextureKind::Canvas && t->has_canvas && t->canvas.has_diffuse) id = t->canvas.diffuse;
+          else break;
+        }
+        const auto found = sources.find(id);
+        if (found == sources.end()) continue;
+        const auto region = rs::preview_region_key(cmd.src[0], cmd.src[1], cmd.src[2], cmd.src[3],
+            found->second.logical_width, found->second.logical_height);
+        if (region) add(found->second, region);
+      }
+      if (hub.hints_) for (const auto &named : c.hint_sent.hinted) {
+        const auto *h = named.second.spent ? nullptr : hub.hints_->held(named.first);
+        if (!h || h->hint.width <= 0 || h->hint.height <= 0 || h->hint.payload_bytes <= resources.inline_max_bytes) continue;
+        rs::PreviewSource source;
+        source.body = h->body; source.rid = h->rid; source.hash = h->hint.hash; source.format = h->hint.format;
+        source.width = source.logical_width = std::uint32_t(h->hint.width);
+        source.height = source.logical_height = std::uint32_t(h->hint.height);
+        source.published_frame = first.at(source.hash);
+        add(source, std::nullopt);
+      }
+    }
+    return out;
+  }
 };
 }  // namespace grc::rs2
 
@@ -4837,12 +4931,16 @@ void test_preview_duplicate_glyph_demand() {
   };
   frame(1);
   const auto rebuilds = hub.preview_counters().demand_rebuilds;
+  const auto walks = hub.preview_counters().region_walks;
+  Command inside_a = glyph_a; inside_a.src = {0.25f, 0, 7.5f, 8};  // rounds out to the same region
   for (std::uint64_t n = 2; n <= 101; ++n) {
+    item.commands.replace(0, n % 4 ? glyph_a : inside_a);
     item.commands.replace(2, n % 2 ? glyph_a : glyph_b);
     item.content_version = n;
     frame(n);
   }
   check(hub.preview_counters().demand_rebuilds == rebuilds, "100 alternating duplicate glyph frames reuse preview demand");
+  check(hub.preview_counters().region_walks == walks, "equivalent glyph draws never walk the whole table");
   check(hub.preview_counters().records_sent == 0, "both glyph regions remain unsatisfied");
 
   item.commands = {glyph_a, glyph_b}; ++item.content_version;
@@ -4923,6 +5021,330 @@ void test_preview_projected_demand() {
   check(publish(8).requests.at({b, second, 32}).front().version == image.version, "same hash with new source version updates candidate");
   unprojected.items.erase(item.id);
   check(publish(9).requests.size() == 2, "removing the last drawn region removes its request");
+}
+
+// Frames that change only what previews never read: poses, destinations, dynamic mesh payloads,
+// sent regions drawn in another order, and new versions of a texture whose previews were sent.
+void test_preview_quiet_frames() {
+  namespace rs = grc::rs;
+  std::string hello = hello24("null", 1, "submitted", 16777216, "gsw-canvas");
+  hello.pop_back(); hello += R"(,"loading_previews":{"page":32,"region":32}})";
+  Session tmpl = make_template(); tmpl.resources.inline_max_bytes = 0;
+  FakeTransport transport; Hub hub(&transport, LiveConfig(), tmpl);
+  hub.on_event(opened(1), 0); hub.on_event(text(1, hello), 0);
+  auto snapshot = captured_state(1);
+  snapshot.state.textures.clear(); snapshot.state.items.clear(); snapshot.payloads.clear();
+  const std::vector<std::uint8_t> pixels(64 * 64 * 4, 255);
+  const auto body = std::make_shared<rs::PayloadBytes>(
+      rs::encode_payload(5, 64, 64, false, pixels.data(), pixels.size()));
+  auto region_draw = [](std::uint32_t tex, float x) {
+    Command c; c.kind = CommandKind::AddTextureRectRegion; c.has_tex = true; c.tex = tex;
+    c.src = {x, 0, 8, 8};
+    return c;
+  };
+  for (std::uint32_t id = 1; id <= 200; ++id) {
+    char name[65]; std::snprintf(name, sizeof name, "%064x", id);
+    TextureEntry t; t.id = id; t.has_hash = t.has_format = true;
+    t.hash = name; t.format = "RGBA8"; t.width = t.height = 64; t.payload_bytes = pixels.size();
+    snapshot.state.textures.set(t); snapshot.payloads[name] = body;
+    ItemState item; item.id = id; item.content_version = 1;
+    item.commands = {region_draw(id, 0), region_draw(id, 8)};
+    snapshot.state.items.set(item);
+  }
+  hub.on_frame(1, 16000000, &snapshot, 1, 1000); hub.sync();
+  auto &counters = hub.preview_counters();
+  std::vector<std::function<void()>> jobs;
+  rs::TexturePreviewProducer producer(nullptr, [&](std::function<void()> work) {
+    jobs.push_back(std::move(work)); return true;
+  });
+  std::string mesh;
+  auto frame = [&](std::uint64_t n) {
+    for (std::uint32_t id = 1; id <= 200; ++id) {
+      ItemState item = *snapshot.state.items.find(id);
+      item.xform[4] = float(n);
+      if (id % 4 == 0) {
+        auto cmds = item.commands.vector();
+        for (auto &cmd : cmds) cmd.rect[0] = float(n);
+        if (counters.records_sent) std::swap(cmds[0].src, cmds[1].src);
+        item.commands = std::move(cmds); ++item.content_version;
+      }
+      snapshot.state.items.set(std::move(item));
+    }
+    if (!mesh.empty()) snapshot.payloads.erase(mesh);
+    mesh = "mesh-key-" + std::to_string(n);
+    snapshot.payloads[mesh] = body;
+    if (counters.records_sent) {
+      TextureEntry t = *snapshot.state.textures.find(7);
+      ++t.version; snapshot.state.textures.set(t);
+    }
+    PreviewDemandTestAccess::publish(hub, std::make_shared<const Captured>(snapshot), n);
+    producer.service_previews(n, hub.preview_demand_epoch(),
+        [&]() -> const rs::PreviewDemand & { return hub.preview_demand(); },
+        [](rs::PreviewSource &source) { return source.id != 3; },
+        [&](const rs::PreviewKey &k, const rs::TexturePreview &p) {
+          return hub.offer_preview(k.hash, k.region, p.width, p.height, p.rgba, k.size);
+        }, &counters, {}, hub.preview_publication_epoch());
+  };
+  auto quiet = [&](std::uint64_t first, std::size_t requests, std::uint64_t versions, const std::string &what) {
+    frame(first);
+    const auto rebuilds = counters.demand_rebuilds, lookups = counters.body_lookups;
+    const auto examined = counters.requests_examined, epoch = hub.preview_demand_epoch();
+    const auto submitted = jobs.size();
+    const auto pending = counters.pending_updates, walks = counters.region_walks;
+    const auto visits = counters.connection_visits;
+    for (std::uint64_t n = first + 1; n <= first + 100; ++n) frame(n);
+    check(hub.preview_demand().requests.size() == requests, what + ": demand keeps its requests");
+    check(counters.demand_rebuilds == rebuilds && hub.preview_demand_epoch() == epoch, what + ": no demand rebuild");
+    check(counters.body_lookups == lookups + versions, what + ": bodies looked up only for changed textures");
+    // Texture 3 stays unavailable, so its three requests alone are retried on each publication.
+    check(counters.requests_examined == examined + 300, what + ": only unavailable requests examined");
+    check(jobs.size() == submitted, what + ": no preview work");
+    check(counters.pending_updates == pending, what + ": in-flight keys are not indexed again");
+    check(counters.region_walks == walks, what + ": no walk over every region");
+    check(counters.connection_visits == visits, what + ": no connection consulted");
+  };
+  quiet(2, 600, 0, "pending previews");
+  check(jobs.size() == 199, "one job for each available texture");
+  for (auto &job : jobs) job();
+  jobs.clear();
+  frame(103);
+  for (std::uint64_t n = 104; n < 140; ++n) {
+    hub.on_frame(n, n * 16000000, &snapshot, n, 1000); hub.sync();
+  }
+  check(counters.records_sent == 597, "every available preview sent");
+  quiet(140, 3, 100, "sent previews");
+}
+
+// Closed connections stay in the hub for its summaries. A rebuild passes them once, not once for
+// each name or request.
+void test_preview_connection_history() {
+  namespace rs = grc::rs;
+  std::string hello = hello24("null", 1, "submitted", 16777216, "gsw-canvas");
+  hello.pop_back(); hello += R"(,"loading_previews":{"page":32,"region":0}})";
+  Session tmpl = make_template(); tmpl.resources.inline_max_bytes = 0;
+  FakeTransport transport; Hub hub(&transport, LiveConfig(), tmpl);
+  auto snapshot = captured_state(1);
+  snapshot.state.textures.clear(); snapshot.state.items.clear(); snapshot.payloads.clear();
+  const std::vector<std::uint8_t> pixels(64 * 64 * 4, 255);
+  const auto body = std::make_shared<rs::PayloadBytes>(
+      rs::encode_payload(5, 64, 64, false, pixels.data(), pixels.size()));
+  for (std::uint32_t id = 1; id <= 100; ++id) {
+    char name[65]; std::snprintf(name, sizeof name, "%064x", id);
+    TextureEntry t; t.id = id; t.has_hash = t.has_format = true;
+    t.hash = name; t.format = "RGBA8"; t.width = t.height = 64; t.payload_bytes = pixels.size();
+    snapshot.state.textures.set(t); snapshot.payloads[name] = body;
+  }
+  for (std::uint32_t id = 1; id <= 52; ++id) {
+    hub.on_event(opened(id), 0); hub.on_event(text(id, hello), 0);
+    if (id <= 50) hub.on_event(closed(id, 1000), 0);
+  }
+  hub.on_frame(1, 16000000, &snapshot, 1, 1000); hub.sync();
+  const auto visits = hub.preview_counters().connection_visits;
+  check(hub.connections() == 52 && hub.preview_demand().requests.size() == 100, "both live viewers share each page request");
+  // One pass over the history, one lookup for each new name, two for each page's first frame.
+  check(hub.preview_counters().connection_visits - visits == 52 + 100 + 200, "history passed once per rebuild");
+}
+
+// A seeded scene driven through the hub and the producer in the capture's order: finished
+// previews are offered before the frame publishes. The demand must always equal the full
+// computation, and the preview records must keep the recorded bytes, order and frames.
+std::string preview_transcript(std::uint32_t seed) {
+  namespace rs = grc::rs;
+  std::uint32_t rng = seed;
+  auto roll = [&](std::uint32_t n) {
+    rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5;
+    return rng % n;
+  };
+  Session tmpl = make_template(); tmpl.resources.inline_max_bytes = 16;
+  FakeTransport transport; LiveConfig cfg; cfg.credit_window_max = 2;
+  Hub hub(&transport, cfg, tmpl);
+  rs::hints::Table hints;
+  hub.set_hints(&hints, rs::hints::Sabotage::None);
+  auto snapshot = captured_state(1);
+  snapshot.state.textures.clear(); snapshot.state.items.clear(); snapshot.payloads.clear();
+  constexpr std::size_t pixel_bytes = 64 * 64 * 4;
+  // Texels vary with the position and the hash, so a wrong source or crop changes the record.
+  auto body_of = [&](const std::string &hash, bool valid) {
+    const auto salt = std::uint32_t(std::stoul(hash.substr(56), nullptr, 16));
+    std::vector<std::uint8_t> pixels(pixel_bytes);
+    for (std::uint32_t y = 0; y < 64; ++y) for (std::uint32_t x = 0; x < 64; ++x) {
+      auto *p = &pixels[(y * 64 + x) * 4];
+      p[0] = std::uint8_t(x * 4 + salt); p[1] = std::uint8_t(y * 4 + (salt >> 8));
+      p[2] = std::uint8_t((x ^ y) * 4 + (salt >> 16)); p[3] = std::uint8_t(128 + x + y);
+    }
+    auto bytes = rs::encode_payload(5, 64, 64, false, pixels.data(), pixels.size());
+    if (!valid) bytes.pop_back();
+    return std::make_shared<const rs::PayloadBytes>(std::move(bytes));
+  };
+  unsigned hashes = 0;
+  auto new_hash = [&] {
+    char name[65]; std::snprintf(name, sizeof name, "%064x", ++hashes * 2654435761u);
+    return std::string(name);
+  };
+  auto prune_payloads = [&] {
+    std::set<std::string> named;
+    for (const auto &t : snapshot.state.textures) if (t.has_hash) named.insert(t.hash);
+    std::vector<std::string> gone;
+    for (const auto &p : snapshot.payloads) if (!named.count(p.first)) gone.push_back(p.first);
+    for (const auto &h : gone) snapshot.payloads.erase(h);
+  };
+  auto image = [&](std::uint32_t id) {
+    const auto *old = snapshot.state.textures.find(id);
+    TextureEntry t; t.id = id; t.version = old ? old->version + 1 : 1;
+    t.has_hash = t.has_format = true; t.width = t.height = 64;
+    t.format = roll(12) ? "RGBA8" : "RF";
+    t.payload_bytes = roll(12) ? pixel_bytes : 8;
+    // Some entries share a hash, and so its requests.
+    const auto *twin = roll(6) ? nullptr : snapshot.state.textures.find(1 + roll(12));
+    if (twin && twin->has_hash) {
+      t.hash = twin->hash; t.format = twin->format; t.payload_bytes = twin->payload_bytes;
+    } else t.hash = new_hash();
+    if (!snapshot.payloads.count(t.hash)) snapshot.payloads[t.hash] = body_of(t.hash, roll(12) != 0);
+    if (!roll(4)) t.size_override_w = t.size_override_h = 128;
+    snapshot.state.textures.set(t);
+  };
+  auto alias = [&](std::uint32_t id) {
+    TextureEntry t; t.id = id; t.version = 1;
+    if (id % 2) { t.kind = TextureKind::Proxy; t.has_target = true; t.target = 1 + roll(id - 1); }
+    else { t.kind = TextureKind::Canvas; t.has_canvas = t.canvas.has_diffuse = true; t.canvas.diffuse = 1 + roll(id - 1); }
+    snapshot.state.textures.set(t);
+  };
+  auto draws = [&] {
+    std::vector<Command> out;
+    for (unsigned n = roll(5); n > 0; --n) {
+      Command c; c.kind = roll(5) ? CommandKind::AddTextureRectRegion : CommandKind::AddNinePatch;
+      c.has_tex = true; c.tex = 1 + roll(17);
+      c.src = {float(roll(6) * 8), float(roll(2) * 8), 8, 8};
+      if (!roll(4)) { c.src[0] += 0.25f; c.src[2] -= 0.5f; }  // the same region after rounding out
+      out.push_back(c);
+    }
+    return out;
+  };
+  for (std::uint32_t id = 1; id <= 12; ++id) image(id);
+  for (std::uint32_t id = 13; id <= 16; ++id) alias(id);
+  for (std::uint32_t id = 1; id <= 20; ++id) {
+    ItemState item; item.id = id; item.commands = draws(); snapshot.state.items.set(item);
+  }
+  std::vector<std::function<void()>> jobs;
+  rs::TexturePreviewProducer producer(nullptr, [&](std::function<void()> work) {
+    if (!roll(16)) return false;
+    jobs.push_back(std::move(work)); return true;
+  });
+  const char *grants[] = {R"({"page":32,"region":32})", R"({"page":16,"region":0})", R"({"page":64,"region":16})"};
+  unsigned next_conn = 0;
+  std::vector<unsigned> viewers;
+  auto join = [&](std::uint64_t n) {
+    const auto id = ++next_conn;
+    std::string hello = hello24("null", 2, "submitted", 16777216, "gsw-canvas");
+    hello.pop_back(); hello += std::string(R"(,"loading_previews":)") + grants[id % 3] + "}";
+    hub.on_event(opened(id), n); hub.on_event(text(id, hello), n);
+    viewers.push_back(id);
+  };
+  join(0); join(0);
+  std::map<std::uint32_t, std::string> records;  // per connection: only that order is defined
+  std::string hinted;
+  std::uint64_t hint_rid = 100;
+  bool equal = true;
+  std::size_t seen = 0;
+  // Reads the demand only where the service is about to: an earlier read would cache it earlier
+  // than the capture does.
+  auto compare = [&] {
+    const auto expected = PreviewDemandTestAccess::full_demand(hub);
+    const auto &demand = hub.preview_demand();
+    equal = equal && demand.retained == expected.retained &&
+        std::equal(demand.requests.begin(), demand.requests.end(), expected.requests.begin(), expected.requests.end(),
+            [](const auto &a, const auto &b) {
+              return !(a.first < b.first) && !(b.first < a.first) &&
+                  std::equal(a.second.begin(), a.second.end(), b.second.begin(), b.second.end(),
+                      [](const rs::PreviewSource &x, const rs::PreviewSource &y) {
+                        return std::tie(x.body, x.id, x.rid, x.version, x.published_frame, x.hash, x.format,
+                                        x.width, x.height, x.logical_width, x.logical_height) ==
+                               std::tie(y.body, y.id, y.rid, y.version, y.published_frame, y.hash, y.format,
+                                        y.width, y.height, y.logical_width, y.logical_height);
+                      });
+            });
+  };
+  for (std::uint64_t n = 1; n <= 400; ++n) {
+    for (std::uint32_t id = 1; id <= 20; ++id) if (roll(2)) {
+      ItemState item = *snapshot.state.items.find(id);
+      item.xform[4] = float(n);
+      if (!roll(8)) { item.commands = draws(); ++item.content_version; }
+      snapshot.state.items.set(item);
+    }
+    if (!roll(5)) image(1 + roll(12));
+    if (!roll(9)) alias(13 + roll(4));
+    if (!roll(9)) {  // the same content under a new version
+      TextureEntry t = *snapshot.state.textures.find(1 + roll(12));
+      ++t.version; snapshot.state.textures.set(t);
+    }
+    if (!roll(25)) snapshot.state.textures.erase(13 + roll(4));
+    prune_payloads();
+    if (seed % 2) snapshot.flipbook_unprojected_state = std::make_shared<const Snapshot>(snapshot.state);
+    // The hub reads a changed hint table at its next publication.
+    const bool hints_changed = !roll(12);
+    if (hints_changed) {
+      if (!hinted.empty()) hints.remove(hinted);
+      if (hinted.empty() || roll(2)) hinted = new_hash();
+      rs::hints::Source hint;
+      hint.hint.hash = hinted; hint.hint.format = "RGBA8"; hint.hint.width = hint.hint.height = 64;
+      hint.hint.payload_bytes = pixel_bytes; hint.body = body_of(hinted, true); hint.rid = ++hint_rid;
+      hints.add(std::move(hint)); hints.walk();
+    }
+    if (!roll(60)) {
+      const auto gone = viewers.begin() + roll(std::uint32_t(viewers.size()));
+      hub.on_event(closed(*gone, 1000), n); viewers.erase(gone); join(n);
+    }
+    if (!hints_changed) compare();
+    producer.service_previews(n, hub.preview_demand_epoch(),
+        [&]() -> const rs::PreviewDemand & { return hub.preview_demand(); },
+        [&](rs::PreviewSource &source) {
+          if (source.rid) { if (source.rid % 3 == 0) return false; source.version = source.rid; return true; }
+          const auto *t = snapshot.state.textures.find(source.id);
+          return t && t->version == source.version && t->hash == source.hash;
+        }, [&](const rs::PreviewKey &k, const rs::TexturePreview &p) {
+          return hub.offer_preview(k.hash, k.region, p.width, p.height, p.rgba, k.size);
+        }, &hub.preview_counters(), {}, hub.preview_publication_epoch());
+    hub.on_frame(n, n * 16000000, &snapshot, n, 1000); hub.sync();
+    if (roll(3)) {
+      auto done = std::move(jobs); jobs.clear();
+      for (auto &job : done) job();
+    }
+    for (; seen < transport.sent.size(); ++seen) {
+      const auto &s = transport.sent[seen];
+      if (s.kind != Sent::Binary || s.bytes.size() < 8 || u32le(s.bytes, 4) > s.bytes.size() - 8) continue;
+      const auto meta = meta_at(s.bytes, 0);
+      if (has(meta, R"("type":"loading_preview")"))
+        records[s.conn] += std::to_string(n) + " " + std::to_string(s.conn) + " " +
+            grc::sha256_hex(s.bytes.data(), s.bytes.size()) + "\n";
+    }
+    for (const auto &c : hub.summaries()) if (c.sent && roll(4) &&
+        std::find(viewers.begin(), viewers.end(), c.connection) != viewers.end())
+      hub.on_event(text(c.connection, ack(c.stream_id, c.sent, "submitted")), n);
+  }
+  check(equal, "incremental demand equals the full computation, seed " + std::to_string(seed));
+  std::string transcript;
+  for (const auto &r : records) transcript += r.second;
+  return transcript;
+}
+
+void test_preview_random_scenes() {
+  // Digests of the records a full demand computation on every change sends.
+  const std::pair<std::uint32_t, const char *> expected[] = {
+    {1, "0e271a3a66b72901ec9a1ede6a22556428c644b2afdf4e501117d47ee1bf1af0"},
+    {2, "63aecf18683eba18164ed981cb02737937e3bd502c816c731c482dda1b6c6c64"},
+    {3, "d348bdd35a77cf606bc0ac8043bb8db84530bfe7432860064dc7bea5eb5b5f46"},
+    {4, "a8fa58bdbda792b7ba8c8f8a7831cb45cada3f4b5b865dd53cf010a2d177ffc9"},
+    {5, "4699661a78c2c7f73816e7d04823a8f7947634aa1d9ac69367543be9dc45d321"},
+    {6, "14bfa7be1b59247649e884dab01eef4b8bfc5fd9aa2d7359080a54e4e1576d3a"},
+  };
+  for (const auto &[seed, digest] : expected) {
+    const auto transcript = preview_transcript(seed);
+    const auto actual = grc::sha256_hex(transcript.data(), transcript.size());
+    const auto records = std::count(transcript.begin(), transcript.end(), '\n');
+    check(records > 100, "random scene sends previews");
+    check(actual == digest, "preview records keep their bytes, order and frames, seed " + std::to_string(seed) + ": " +
+          actual + " over " + std::to_string(records));
+  }
 }
 
 // A pending-demand scene with shared texture chunks and changing item chunks. Measure the
@@ -6342,6 +6764,9 @@ int main(int argc, char **argv) {
   test_preview_animated_demand();
   test_preview_duplicate_glyph_demand();
   test_preview_projected_demand();
+  test_preview_quiet_frames();
+  test_preview_connection_history();
+  test_preview_random_scenes();
   test_preview_current_candidate();
   test_preview_hint_replacement();
   test_loading_previews();

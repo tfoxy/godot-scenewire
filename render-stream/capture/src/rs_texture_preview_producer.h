@@ -43,11 +43,16 @@ class TexturePreviewProducer {
   bool retry_on_publication_ = false;
   std::uint64_t epoch_ = 0;
   std::uint64_t publication_epoch_ = 0;
+  std::uint64_t retained_revision_ = 0;
+  // Requests whose outcome can change while the demand stays the same. Any other request of an
+  // unchanged demand is in a job, delivered or terminal.
+  std::set<PreviewKey> revisit_;
   std::map<PreviewKey, TexturePreview> cache_;
   // A failed source is terminal until its identity changes or its hash leaves demand.
   using SourceIdentity = std::tuple<std::uint32_t, std::uint64_t, std::uint64_t>;
   std::map<PreviewKey, std::set<SourceIdentity>> failed_;
   std::vector<std::shared_ptr<Job>> jobs_;
+  std::set<PreviewKey> pending_;  // every key of `jobs_`; a key is in one job at most
 };
 }  // namespace grc::rs
 #endif

@@ -19,6 +19,8 @@
 #include <mutex>
 #include <set>
 #include <thread>
+#include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 #include "report.h"
@@ -183,6 +185,32 @@ struct Hub::Conn {
   const rs::hints::Table *preview_hint_table = nullptr;
   std::map<std::string, std::optional<std::uint64_t>> preview_hints;
   std::map<std::string, std::uint64_t> preview_first_frame;
+  // Preview facts of `preview_demand_base`, updated from the entries that change between bases.
+  struct PreviewInputs {
+    using Source = std::shared_ptr<const rs::PreviewSource>;  // replaced only when a fact changes
+    struct Draw {
+      std::uint32_t tex = 0;
+      decltype(Command::src) src{};
+      bool operator==(const Draw &o) const { return tex == o.tex && src == o.src; }
+    };
+    struct Region { Source source; PreviewRegion region; };
+    std::unordered_map<std::string, std::uint32_t> names;   // image entries per hash, wire table
+    std::unordered_map<std::string, std::uint32_t> hashes;  // the same for the readback table
+    std::map<std::uint32_t, Source> sources;
+    std::map<std::uint32_t, std::vector<Draw>> draws;  // region draws of each item having any
+    // Every texture id met while resolving `draws`, including aliases and missing targets.
+    std::unordered_set<std::uint32_t> drawn;
+    std::size_t drawn_limit = 256;  // resolve everything again beyond this, dropping old ids
+    // Requests open when last evaluated; entries sent or held since are filtered on use.
+    std::map<std::uint32_t, Source> pages;
+    std::vector<Region> regions;  // distinct, in first-draw order
+    std::unordered_set<std::uint32_t> region_sources;  // the source ids of `regions`
+    void index_regions() {
+      region_sources.clear();
+      for (const auto &r : regions) region_sources.insert(r.source->id);
+    }
+  };
+  PreviewInputs preview_inputs;
   Session session;
   std::uint64_t next_seq = 1;
   // The credit window: the sent seqs that

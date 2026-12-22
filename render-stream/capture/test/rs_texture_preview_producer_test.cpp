@@ -90,6 +90,37 @@ void publication_retry() {
   f.service(p, 17, 1, 4);
   EXPECT(f.queries == 4 && f.offered.size() == 1 && f.counters.cache_hits == 1);
 }
+void unchanged_demand_visits() {
+  Fixture f; f.demand.retained_revision = 1;
+  f.page(32); f.source.id = 2; f.region(32,0,32,32); f.source.id = 3; f.region(0,0,32,32);
+  f.stale_ids = {3};
+  TexturePreviewProducer p(nullptr, f.submit());
+  f.service(p, 11, 1, 1);
+  EXPECT(f.counters.requests_examined == 3 && f.submissions == 1);
+  // Only the unavailable request is examined again, and only on a new publication.
+  f.service(p, 12, 1, 1); EXPECT(f.counters.requests_examined == 3);
+  f.service(p, 13, 1, 2); EXPECT(f.counters.requests_examined == 4 && f.submissions == 1);
+  f.stale_ids.clear();
+  f.service(p, 14, 1, 3); EXPECT(f.counters.requests_examined == 5 && f.submissions == 2);
+  EXPECT(f.counters.pending_updates == 3);
+  f.service(p, 15, 1, 4); EXPECT(f.counters.requests_examined == 5);
+  f.complete(); f.service(p, 16, 1, 4);
+  EXPECT(f.offered.size() == 3 && p.cached() == 3 && f.counters.pending_updates == 6);
+  // The retained names decide eviction whenever their revision moves.
+  f.demand.requests.clear(); f.demand.retained.clear(); ++f.demand.retained_revision;
+  f.service(p, 17, 2, 4); EXPECT(p.cached() == 0);
+}
+void refused_submission() {
+  Fixture f; f.page(32);
+  bool refuse = true;
+  TexturePreviewProducer p(nullptr, [&](std::function<void()> work) {
+    if (refuse) return false;
+    f.queue.push_back(std::move(work)); return true;
+  });
+  f.service(p, 11, 1, 1); refuse = false;
+  f.service(p, 12, 1, 1); EXPECT(f.queue.empty());
+  f.service(p, 13, 1, 2); EXPECT(f.queue.size() == 1);
+}
 void batching_and_cache(TextureCache *cache) {
   Fixture f; f.page(16); f.page(64); f.region(125,93,3,3);
   TexturePreviewProducer p(cache, f.submit());
@@ -249,7 +280,7 @@ int main() {
   std::filesystem::remove_all(dir);
   TextureCache cache; std::string error;
   EXPECT(cache.open({dir.string(), 0}, &error));
-  ungranted(); publication_frame(); publication_retry(); mapping(); batching_and_cache(&cache); warm(&cache); per_key_geometry(); per_key_stale(); stale(); unsupported_format(); failed_source(); pool();
+  ungranted(); publication_frame(); publication_retry(); unchanged_demand_visits(); refused_submission(); mapping(); batching_and_cache(&cache); warm(&cache); per_key_geometry(); per_key_stale(); stale(); unsupported_format(); failed_source(); pool();
   cache.close(); std::filesystem::remove_all(dir);
   std::printf("%d passed, %d failed\n", passed, failed);
   return failed ? 1 : 0;

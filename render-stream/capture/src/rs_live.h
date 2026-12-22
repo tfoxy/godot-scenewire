@@ -898,17 +898,37 @@ class Hub {
   void form_hints(Job &job);
   using PreviewKey = rs::PreviewKey;
   void queue_previews(Conn &c, std::uint64_t frame, std::uint64_t now_ns);
-  bool refresh_preview_hints(Conn &c);
-  bool preview_inputs_changed(const Conn &c) const;
-  // Number of held regions, or no value if this connection cannot request the key.
-  std::optional<std::size_t> preview_held_regions(const Conn &c, const PreviewKey &key) const;
-  void form_previews(Job &job);
+  // The hint names before and after a change, or no value when nothing changed.
+  std::optional<std::set<std::string>> refresh_preview_hints(Conn &c);
+  // Applies the entries that differ between the last indexed base and the current one. True when
+  // the requests this connection can still make differ.
+  bool update_preview_inputs(Conn &c, bool names_changed);
   // Size selects the granted producer result; wire width/height may be smaller.
   struct PreviewValue {
     std::uint32_t width = 0, height = 0;
     std::shared_ptr<const std::vector<std::uint8_t>> bytes;
   };
-  std::map<std::string, std::map<PreviewKey, PreviewValue>> previews_;
+  // One hash's outbox, in PreviewKey order.
+  struct HeldPreviews {
+    std::map<std::pair<PreviewRegion, std::uint32_t>, PreviewValue> values;
+    std::map<std::uint32_t, std::size_t> regions;  // region keys per granted size
+    std::size_t region_count(std::uint32_t size) const {
+      const auto found = regions.find(size);
+      return found == regions.end() ? 0 : found->second;
+    }
+  };
+  // Whether the connection can still request this key: neither sent nor held, within the caps.
+  bool preview_open(const Conn &c, const std::string &hash, const PreviewRegion &region) const;
+  // One hash's sent regions and outbox, null when absent. Valid until either map changes.
+  struct PreviewClosed {
+    const std::set<PreviewRegion> *sent = nullptr;
+    const HeldPreviews *held = nullptr;
+  };
+  PreviewClosed preview_closed(const Conn &c, const std::string &hash) const;
+  static bool preview_open(const PreviewClosed &closed, const PreviewRegion &region, std::uint32_t size);
+  void refresh_retained_previews(const std::vector<Conn *> &viewers);
+  void form_previews(Job &job);
+  std::map<std::string, HeldPreviews> previews_;
   std::set<std::string> preview_prune_;
   void prune_previews(const rs::Captured *snapshot);
   PreviewCounters preview_counters_;
@@ -916,6 +936,9 @@ class Hub {
   std::uint64_t preview_demand_epoch_ = 0, preview_demand_cached_epoch_ = ~std::uint64_t(0);
   std::uint64_t preview_publication_epoch_ = 0;
   rs::PreviewDemand preview_demand_;
+  // Names to recheck against the granted viewers before `retained` is read again.
+  std::set<std::string> preview_retained_dirty_;
+  bool preview_retained_stale_ = false;  // a viewer left: rebuild the whole set
   void set_basis_demand(Conn &c, rs::BasisDemand demand);
   bool astc_host() const { return template_.resources.texture_delivery.mode == "astc"; }
   // The views the connections without the ASTC grant share, of the plain snapshot and of its flip-book

@@ -19,6 +19,17 @@ std::string region_name(const rs2::PreviewRegion &region) {
   const auto &r = *region;
   return "[" + std::to_string(r[0]) + "," + std::to_string(r[1]) + "," + std::to_string(r[2]) + "," + std::to_string(r[3]) + "]";
 }
+// Keys of one hash are adjacent, so each hash is looked up once.
+template <typename T>
+void evict_unretained(std::map<PreviewKey, T> *entries, const std::set<std::string> &retained) {
+  const std::string *hash = nullptr;
+  bool keep = false;
+  for (auto it = entries->begin(); it != entries->end();) {
+    if (!hash || *hash != it->first.hash) keep = retained.count(it->first.hash) != 0;
+    if (keep) { hash = &it->first.hash; ++it; }
+    else { hash = nullptr; it = entries->erase(it); }
+  }
+}
 CacheKey persistent_key(const PreviewKey &k) { return {k.hash, "preview", "b1/" + std::to_string(k.size)}; }
 }
 TexturePreviewProducer::TexturePreviewProducer(TextureCache *cache, Submit submit)
@@ -78,24 +89,33 @@ void TexturePreviewProducer::service_previews(std::uint64_t frame, std::uint64_t
     const Offer &offer, PreviewCounters *counters, const Log &log, std::uint64_t publication_epoch) {
   bool ready = false;
   for (const auto &job : jobs_) if (job->done.load(std::memory_order_acquire)) { ready = true; break; }
-  const bool retry = retry_on_publication_ && publication_epoch != publication_epoch_;
-  if (epoch == epoch_ && !ready && !publication_deferred_ && !retry) return;
+  const bool retry_due = retry_on_publication_ && publication_epoch != publication_epoch_;
+  if (epoch == epoch_ && !ready && !publication_deferred_ && !retry_due) return;
   publication_deferred_ = false;
   retry_on_publication_ = false;
+  const bool demand_changed = epoch != epoch_;
   epoch_ = epoch;
   publication_epoch_ = publication_epoch;
   const auto &demand = get_demand();
-  for (auto it = cache_.begin(); it != cache_.end();) {
-    if (!demand.retained.count(it->first.hash)) it = cache_.erase(it); else ++it;
+  auto visit = std::move(revisit_);
+  revisit_.clear();
+  if (!demand.retained_revision || demand.retained_revision != retained_revision_) {
+    evict_unretained(&cache_, demand.retained);
+    evict_unretained(&failed_, demand.retained);
+    retained_revision_ = demand.retained_revision;
   }
-  for (auto it = failed_.begin(); it != failed_.end();) {
-    if (!demand.retained.count(it->first.hash)) it = failed_.erase(it); else ++it;
-  }
+  const auto retry = [&](const PreviewKey &key) {
+    retry_on_publication_ = true;
+    revisit_.insert(key);
+  };
   std::set<PreviewKey> completed;
   for (auto it = jobs_.begin(); it != jobs_.end();) {
     const auto &job = *it;
     if (!job->done.load(std::memory_order_acquire)) { ++it; continue; }
+    for (const auto &entry : job->sources) pending_.erase(entry.first);
+    counters->pending_updates += job->sources.size();
     for (auto &r : job->results) {
+      if (!demand_changed) visit.insert(r.key);
       const bool valid = current(r.source);
       if (r.failed) {
         if (valid && demand.retained.count(r.key.hash))
@@ -109,7 +129,7 @@ void TexturePreviewProducer::service_previews(std::uint64_t frame, std::uint64_t
       completed.insert(r.key);
       cache_[r.key] = std::move(r.preview);
       if (demand.requests.count(r.key)) {
-        if (!offer(r.key, cache_.at(r.key))) retry_on_publication_ = true;
+        if (!offer(r.key, cache_.at(r.key))) retry(r.key);
         else if (log) log("preview: hash=" + r.key.hash + " region=" + region_name(r.key.region) +
             " size=" + std::to_string(r.key.size) + " compute_ms=" + std::to_string(r.us / 1000.) +
             " publication_frames=" + std::to_string(frame - r.source.published_frame));
@@ -117,11 +137,10 @@ void TexturePreviewProducer::service_previews(std::uint64_t frame, std::uint64_t
     }
     it = jobs_.erase(it);
   }
-  std::set<PreviewKey> pending;
-  for (const auto &job : jobs_) for (const auto &entry : job->sources) pending.insert(entry.first);
   std::map<std::string, std::shared_ptr<Job>> batches;
-  for (const auto &[key, candidates] : demand.requests) {
-    if (!demand.retained.count(key.hash) || completed.count(key) || pending.count(key)) continue;
+  const auto examine = [&](const PreviewKey &key, const std::vector<PreviewSource> &candidates) {
+    ++counters->requests_examined;
+    if (!demand.retained.count(key.hash) || completed.count(key) || pending_.count(key)) return;
     PreviewSource source;
     bool found = false;
     for (const auto &published : candidates) {
@@ -129,24 +148,25 @@ void TexturePreviewProducer::service_previews(std::uint64_t frame, std::uint64_t
       if (published.published_frame >= frame) {
         // Revisit publication-frame demand on the next snapshot even at the same epoch.
         publication_deferred_ = true;
+        revisit_.insert(key);
         continue;
       }
       auto candidate = published;
       if (!current(candidate)) {
         // The mirror may make a version-zero hint current again without changing its published
         // demand. Preserve the retry on a new published base even when the demand is cached.
-        retry_on_publication_ = true;
+        retry(key);
         continue;
       }
       const auto failed = failed_.find(key);
       if (failed != failed_.end() && failed->second.count(
           SourceIdentity{candidate.id, candidate.rid, candidate.version})) {
-        if (!published.version) retry_on_publication_ = true;
+        if (!published.version) retry(key);
         continue;
       }
       source = std::move(candidate); found = true; break;
     }
-    if (!found) continue;
+    if (!found) return;
     const auto cached = cache_.find(key);
     if (cached != cache_.end()) {
       if (offer(key, cached->second)) {
@@ -154,22 +174,37 @@ void TexturePreviewProducer::service_previews(std::uint64_t frame, std::uint64_t
         if (log) log("preview: hash=" + key.hash + " region=" + region_name(key.region) +
             " size=" + std::to_string(key.size) + " compute_ms=0 publication_frames=" +
             std::to_string(frame - source.published_frame));
-      } else retry_on_publication_ = true;
-      continue;
+      } else retry(key);
+      return;
     }
     auto &job = batches[key.hash];
     if (!job) job = std::make_shared<Job>();
     job->sources.emplace(key, std::move(source));
+  };
+  if (demand_changed) {
+    for (const auto &[key, candidates] : demand.requests) examine(key, candidates);
+  } else for (const auto &key : visit) {
+    const auto request = demand.requests.find(key);
+    if (request != demand.requests.end()) examine(request->first, request->second);
   }
+  const auto unsubmitted = [&](const Job &job) {
+    for (const auto &entry : job.sources) retry(entry.first);
+  };
   for (const auto &[hash, job] : batches) {
     (void)hash;
     if (!started_) {
-      if (!submit_ && !pool_.start(1, 0)) { retry_on_publication_ = true; return; }
+      if (!submit_ && !pool_.start(1, 0)) {
+        for (const auto &batch : batches) unsubmitted(*batch.second);
+        return;
+      }
       started_ = true;
     }
     const auto work = [this, job] { compute(job); };
-    if (submit_ ? submit_(work) : pool_.submit(work)) jobs_.push_back(job);
-    else retry_on_publication_ = true;
+    if (submit_ ? submit_(work) : pool_.submit(work)) {
+      jobs_.push_back(job);
+      for (const auto &entry : job->sources) pending_.insert(entry.first);
+      counters->pending_updates += job->sources.size();
+    } else unsubmitted(*job);
   }
 }
 }  // namespace grc::rs

@@ -19,6 +19,7 @@
 #include <string_view>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 #include "report.h"
@@ -603,10 +604,8 @@ bool preview_image(const TextureEntry &t, std::uint64_t inline_max) {
       t.width > 0 && t.height > 0 && t.payload_bytes > inline_max;
 }
 
-const rs::PayloadPtr *preview_body(const rs::Captured &base, const TextureEntry *t, std::uint64_t inline_max) {
-  if (!t || !preview_image(*t, inline_max)) return nullptr;
-  const auto body = base.payloads.find(t->hash);
-  return body != base.payloads.end() && body->second ? &body->second : nullptr;
+bool preview_named(const TextureEntry &t) {
+  return t.kind == TextureKind::Image && t.status == TextureStatus::Ok && t.has_hash;
 }
 
 std::optional<std::uint32_t> preview_alias(const TextureEntry *t) {
@@ -621,14 +620,39 @@ bool preview_region_command(const Command &cmd) {
       cmd.kind == CommandKind::AddMsdfTextureRectRegion || cmd.kind == CommandKind::AddNinePatch);
 }
 
-bool same_preview_command(const Command &a, const Command &b) {
-  const bool region = preview_region_command(a);
-  return region == preview_region_command(b) && (!region || (a.tex == b.tex && a.src == b.src));
+bool same_preview_source(const rs::PreviewSource &s, const TextureEntry &t, const rs::PayloadPtr &body) {
+  return s.body == body && s.version == t.version &&
+      s.width == std::uint32_t(t.width) && s.height == std::uint32_t(t.height) &&
+      s.logical_width == std::uint32_t(t.size_override_w ? t.size_override_w : t.width) &&
+      s.logical_height == std::uint32_t(t.size_override_h ? t.size_override_h : t.height) &&
+      s.hash == t.hash && s.format == t.format;
+}
+
+const rs::Captured &preview_base(const std::shared_ptr<const rs::Captured> &base) {
+  static const rs::Captured kEmpty;
+  return base ? *base : kEmpty;
+}
+
+// Applies a table's differing entries to its image count per hash. `moved` collects every hash
+// that gained or lost an entry.
+void count_preview_names(const SharedTable<TextureEntry> &before, const SharedTable<TextureEntry> &after,
+                         std::unordered_map<std::string, std::uint32_t> *counts, std::set<std::string> *moved) {
+  rs::records_detail::differing_entries(before, after,
+      [&](const TextureEntry &t) {
+        if (!preview_named(t)) return;
+        const auto found = counts->find(t.hash);
+        if (found != counts->end() && --found->second == 0) counts->erase(found);
+        if (moved) moved->insert(t.hash);
+      }, [&](const TextureEntry &t) {
+        if (!preview_named(t)) return;
+        ++(*counts)[t.hash];
+        if (moved) moved->insert(t.hash);
+      });
 }
 
 }  // namespace
 
-bool Hub::refresh_preview_hints(Conn &c) {
+std::optional<std::set<std::string>> Hub::refresh_preview_hints(Conn &c) {
   // A held hint's priority identifies its immutable source within a table, including when a
   // removed hash is re-added before its unhint reaches this connection.
   auto priority = [&](const std::string &hash) -> std::optional<std::uint64_t> {
@@ -645,126 +669,246 @@ bool Hub::refresh_preview_hints(Conn &c) {
     }
     ++old;
   }
-  if (!changed && old == c.preview_hints.end()) return false;
+  if (!changed && old == c.preview_hints.end()) return std::nullopt;
+  std::set<std::string> names;
+  for (const auto &h : c.preview_hints) names.insert(h.first);
   c.preview_hint_table = hints_;
   c.preview_hints.clear();
-  for (const auto &h : c.hint_sent.hinted) if (!h.second.spent)
+  for (const auto &h : c.hint_sent.hinted) if (!h.second.spent) {
     c.preview_hints.emplace(h.first, priority(h.first));
-  return true;
+    names.insert(h.first);
+  }
+  return names;
 }
 
-std::optional<std::size_t> Hub::preview_held_regions(const Conn &c, const PreviewKey &key) const {
-  if (!key.size) return std::nullopt;
-  const auto sent = c.previews_sent.find(key.hash);
-  if (sent != c.previews_sent.end() && (sent->second.count(key.region) ||
-      (key.region && sent->second.size() - sent->second.count(std::nullopt) >= kPreviewRegionsPerHash))) return std::nullopt;
-  const auto held = previews_.find(key.hash);
-  if (held == previews_.end()) return 0;
-  if (held->second.count(key) || held->second.count(PreviewKey{key.hash, key.region, 0})) return std::nullopt;
-  std::size_t count = 0;
-  if (key.region) for (const auto &r : held->second)
-    if (r.first.region && r.first.size == key.size) ++count;
-  if (count >= kPreviewRegionsPerHash) return std::nullopt;
-  return count;
+Hub::PreviewClosed Hub::preview_closed(const Conn &c, const std::string &hash) const {
+  const auto sent = c.previews_sent.find(hash);
+  const auto held = previews_.find(hash);
+  return {sent == c.previews_sent.end() ? nullptr : &sent->second, held == previews_.end() ? nullptr : &held->second};
 }
 
-bool Hub::preview_inputs_changed(const Conn &c) const {
-  if (c.preview_demand_base == c.base) return false;
-  if (!c.preview_demand_base || !c.base) return true;
+bool Hub::preview_open(const PreviewClosed &closed, const PreviewRegion &region, std::uint32_t size) {
+  if (!size) return false;
+  if (closed.sent && (closed.sent->count(region) ||
+      (region && closed.sent->size() - closed.sent->count(std::nullopt) >= kPreviewRegionsPerHash))) return false;
+  return !closed.held || (!closed.held->values.count({region, size}) && !closed.held->values.count({region, 0}) &&
+      (!region || closed.held->region_count(size) < kPreviewRegionsPerHash));
+}
+
+bool Hub::preview_open(const Conn &c, const std::string &hash, const PreviewRegion &region) const {
+  return preview_open(preview_closed(c, hash), region, region ? c.loading_previews->region : c.loading_previews->page);
+}
+
+bool Hub::update_preview_inputs(Conn &c, bool names_changed) {
   if (c.session.resources.delivery == Delivery::Inline) return false;
-  const auto &previous = *c.preview_demand_base;
-  const auto &current = *c.base;
+  using Inputs = Conn::PreviewInputs;
+  auto &in = c.preview_inputs;
+  const auto &previous = preview_base(c.preview_demand_base);
+  const auto &current = preview_base(c.base);
   const auto &before = preview_state(previous);
   const auto &after = preview_state(current);
   const auto inline_max = c.session.resources.inline_max_bytes;
-  const auto region_size = c.loading_previews->region;
-  bool changed = false;
-  auto same_texture = [&](const TextureEntry *a, const TextureEntry *b) {
-    const auto *ab = preview_body(previous, a, inline_max);
-    const auto *bb = preview_body(current, b, inline_max);
-    if (ab || bb) {
-      if (!ab || !bb || *ab != *bb) return false;
-      if (std::tie(a->version, a->hash, a->format, a->width, a->height, a->size_override_w, a->size_override_h) !=
-          std::tie(b->version, b->hash, b->format, b->width, b->height, b->size_override_w, b->size_override_h)) return false;
+  const bool regions_granted = c.loading_previews->region != 0;
+  bool pages_changed = false, regions_stale = false;
+
+  auto place = [&](std::uint32_t id, Inputs::Source next) {
+    const auto held = in.sources.find(id);
+    const Inputs::Source old = held == in.sources.end() ? nullptr : held->second;
+    const bool open = next && preview_open(c, next->hash, std::nullopt);
+    const auto page = in.pages.find(id);
+    if (open || (page != in.pages.end() && preview_open(c, page->second->hash, std::nullopt))) pages_changed = true;
+    if (open) in.pages[id] = next;
+    else if (page != in.pages.end()) in.pages.erase(page);
+    if (old && next && old->hash == next->hash && old->logical_width == next->logical_width &&
+        old->logical_height == next->logical_height) {
+      // The same regions resolve to it, so only a region still open carries the changed facts.
+      regions_stale = regions_stale || in.region_sources.count(id);
+    } else {
+      regions_stale = regions_stale || in.drawn.count(id);
     }
-    return !region_size || preview_alias(a) == preview_alias(b);
+    if (next) in.sources[id] = std::move(next);
+    else in.sources.erase(id);
   };
+  auto refresh = [&](const TextureEntry &t) {
+    rs::PayloadPtr body;
+    if (preview_image(t, inline_max)) {
+      ++preview_counters_.body_lookups;
+      if (const auto *entry = current.payloads.find_entry(t.hash)) body = entry->second;
+    }
+    const auto held = in.sources.find(t.id);
+    if (!body) {
+      if (held != in.sources.end()) place(t.id, nullptr);
+      return;
+    }
+    if (held != in.sources.end() && same_preview_source(*held->second, t, body)) return;
+    auto source = std::make_shared<rs::PreviewSource>();
+    source->body = std::move(body); source->id = t.id; source->version = t.version;
+    source->hash = t.hash; source->format = t.format;
+    source->width = std::uint32_t(t.width); source->height = std::uint32_t(t.height);
+    source->logical_width = t.size_override_w ? t.size_override_w : source->width;
+    source->logical_height = t.size_override_h ? t.size_override_h : source->height;
+    place(t.id, std::move(source));
+  };
+
+  count_preview_names(before.textures, after.textures, &in.hashes, nullptr);
   rs::records_detail::differing_entries(before.textures, after.textures,
       [&](const TextureEntry &t) {
-        if (!changed) changed = !same_texture(&t, after.textures.find(t.id));
+        const auto *now = after.textures.find(t.id);
+        if (preview_alias(&t) != preview_alias(now) && in.drawn.count(t.id)) regions_stale = true;
+        if (!now && in.sources.count(t.id)) place(t.id, nullptr);
       }, [&](const TextureEntry &t) {
-        if (!changed && !before.textures.find(t.id)) changed = !same_texture(nullptr, &t);
+        if (!before.textures.find(t.id) && preview_alias(&t) && in.drawn.count(t.id)) regions_stale = true;
+        refresh(t);
       });
-  if (changed) return true;
   // A worker can attach a body without changing the texture table. Other payloads (meshes,
-  // variants, shaders) have no influence on preview demand.
-  if (!previous.payloads.same(current.payloads)) for (const auto &t : after.textures) {
-    if (!same_texture(&t, &t)) return true;
+  // variants, shaders) have no influence on preview demand, however often they change.
+  if (c.preview_demand_base && !previous.payloads.same(current.payloads)) {
+    std::unordered_set<std::string_view> attached;
+    auto visit = [&](const rs::PayloadMap::value_type &entry) {
+      if (in.hashes.count(entry.first)) attached.insert(entry.first);
+    };
+    rs::diff_shared_maps(previous.payloads, current.payloads, visit, visit,
+        [&](const rs::PayloadMap::value_type &a, const rs::PayloadMap::value_type &b) {
+          if (a.second != b.second) visit(b);
+        });
+    if (!attached.empty()) for (const auto &t : after.textures)
+      if (preview_named(t) && attached.count(t.hash)) refresh(t);
   }
-  if (!region_size) return false;
+  // A projected name can leave and return, reopening what was sent, while its readback entry
+  // stays the same.
+  const bool reopened = names_changed && current.flipbook_unprojected_state;
+  if (reopened) {
+    in.pages.clear();
+    for (const auto &s : in.sources) if (preview_open(c, s.second->hash, std::nullopt)) in.pages.insert(s);
+  }
+  if (!regions_granted) return pages_changed;
 
-  // The texture and body inputs are equivalent, so either command list can be resolved against
-  // the current state. Skip regions we cannot request, regardless of how often they are drawn.
-  using RegionSource = std::pair<std::uint32_t, PreviewRegion>;
-  auto requested_region = [&](const Command &cmd) -> std::optional<RegionSource> {
-    if (!preview_region_command(cmd)) return std::nullopt;
-    auto id = cmd.tex;
+  struct Resolved { const Inputs::Source *source = nullptr; PreviewClosed closed; };
+  std::unordered_map<std::uint32_t, Resolved> resolved;
+  auto resolve = [&](std::uint32_t tex) -> const Resolved & {
+    const auto known = resolved.find(tex);
+    if (known != resolved.end()) return known->second;
+    Resolved result;
+    auto id = tex;
     for (std::size_t depth = 0; depth <= after.textures.size(); ++depth) {
-      const auto *t = after.textures.find(id);
-      if (preview_body(current, t, inline_max)) {
-        const auto w = t->size_override_w ? t->size_override_w : t->width;
-        const auto h = t->size_override_h ? t->size_override_h : t->height;
-        const auto region = rs::preview_region_key(cmd.src[0], cmd.src[1], cmd.src[2], cmd.src[3], w, h);
-        if (region && preview_held_regions(c, PreviewKey{t->hash, region, region_size})) return RegionSource{id, region};
-        return std::nullopt;
-      }
-      const auto target = preview_alias(t);
+      in.drawn.insert(id);
+      const auto found = in.sources.find(id);
+      if (found != in.sources.end()) { result = {&found->second, preview_closed(c, found->second->hash)}; break; }
+      const auto target = preview_alias(after.textures.find(id));
       if (!target) break;
       id = *target;
     }
-    return std::nullopt;
+    return resolved.emplace(tex, result).first->second;
   };
-  auto same_commands = [&](const ItemState *a, const ItemState *b) {
-    const SharedVector<Command> empty;
-    const auto &ac = a ? a->commands : empty;
-    const auto &bc = b ? b->commands : empty;
-    if (ac.shares(bc) || std::equal(ac.begin(), ac.end(), bc.begin(), bc.end(), [&](const Command &x, const Command &y) {
-          return same_preview_command(x, y) || requested_region(x) == requested_region(y);
-        })) return true;
-    // Compare each distinct requestable source/region pair in first-occurrence order. Repeated
-    // draws cannot consume another region slot or add a candidate to the same request.
-    auto next = [&](auto &it, const auto end, std::set<RegionSource> &seen) -> std::optional<RegionSource> {
-      while (it != end) {
-        if (auto region = requested_region(*it++); region && seen.insert(*region).second) return region;
-      }
-      return std::nullopt;
-    };
-    std::set<RegionSource> a_seen, b_seen;
-    auto ai = ac.begin(), bi = bc.begin();
-    for (;;) {
-      const auto ar = next(ai, ac.end(), a_seen), br = next(bi, bc.end(), b_seen);
-      if (ar != br) return false;
-      if (!ar) return true;
+  auto draw_region = [&](const Inputs::Draw &draw) -> std::optional<Inputs::Region> {
+    const auto &[source, closed] = resolve(draw.tex);
+    if (!source) return std::nullopt;
+    const auto region = rs::preview_region_key(draw.src[0], draw.src[1], draw.src[2], draw.src[3],
+                                               (*source)->logical_width, (*source)->logical_height);
+    if (!region || !preview_open(closed, region, c.loading_previews->region)) return std::nullopt;
+    return Inputs::Region{*source, region};
+  };
+  // Whether an open region is drawn at a position where the two lists differ. Every differing
+  // draw is resolved even after one is found: `drawn` must name all their textures.
+  auto differing_open = [&](const std::vector<Inputs::Draw> &draws, const std::vector<Inputs::Draw> &other) {
+    bool open = false;
+    for (std::size_t i = 0; i < draws.size(); ++i) {
+      if (i < other.size() && draws[i] == other[i]) continue;
+      if (open) resolve(draws[i].tex);
+      else open = draw_region(draws[i]).has_value();
     }
+    return open;
+  };
+  using RegionId = std::pair<std::uint32_t, PreviewRegion>;
+  auto distinct_open = [&](const std::vector<Inputs::Draw> &draws) {
+    std::vector<RegionId> ordered;
+    std::set<RegionId> met;
+    for (const auto &draw : draws)
+      if (const auto r = draw_region(draw); r && met.emplace(r->source->id, r->region).second)
+        ordered.emplace_back(r->source->id, r->region);
+    return ordered;
   };
   rs::records_detail::differing_entries(before.items, after.items,
       [&](const ItemState &item) {
-        if (!changed) changed = !same_commands(&item, after.items.find(item.id));
+        if (after.items.find(item.id)) return;
+        const auto held = in.draws.find(item.id);
+        if (held == in.draws.end()) return;
+        regions_stale = regions_stale || differing_open(held->second, {});
+        in.draws.erase(held);
       }, [&](const ItemState &item) {
-        if (!changed && !before.items.find(item.id)) changed = !same_commands(nullptr, &item);
+        const auto *old = before.items.find(item.id);
+        if (old && old->commands.shares(item.commands)) return;
+        const auto held = in.draws.find(item.id);
+        const std::size_t count = held == in.draws.end() ? 0 : held->second.size();
+        std::size_t n = 0;
+        bool same = true;
+        for (const auto &cmd : item.commands) {
+          if (!preview_region_command(cmd)) continue;
+          if (n == count || !(held->second[n] == Inputs::Draw{cmd.tex, cmd.src})) { same = false; break; }
+          ++n;
+        }
+        if (same && n == count) return;
+        std::vector<Inputs::Draw> draws;
+        for (const auto &cmd : item.commands) if (preview_region_command(cmd)) draws.push_back({cmd.tex, cmd.src});
+        // Regions already sent or held cannot change the requests, however they are drawn, and
+        // neither can draws that name the same open regions in the same first-draw order.
+        if (!regions_stale) {
+          const std::vector<Inputs::Draw> none;
+          const auto &old_draws = held == in.draws.end() ? none : held->second;
+          const bool was_open = differing_open(old_draws, draws);
+          const bool is_open = differing_open(draws, old_draws);
+          regions_stale = (was_open || is_open) && distinct_open(old_draws) != distinct_open(draws);
+        }
+        if (draws.empty()) in.draws.erase(item.id);
+        else in.draws[item.id] = std::move(draws);
       });
-  if (!changed) return false;
-  // An item's changed regions may already be drawn by other items. Demand depends on the
-  // first occurrence of each distinct source/region pair across the whole table.
-  auto distinct_regions = [&](const auto &items) {
-    std::set<RegionSource> seen;
-    std::vector<RegionSource> ordered;
-    for (const auto &item : items) for (const auto &cmd : item.commands) {
-      if (auto region = requested_region(cmd); region && seen.insert(*region).second) ordered.push_back(*region);
-    }
-    return ordered;
+  if (!regions_stale && !reopened && in.drawn.size() <= in.drawn_limit) return pages_changed;
+
+  // Demand depends on the first occurrence of each distinct source and region across the whole
+  // table, so an item's change may leave it as it was.
+  ++preview_counters_.region_walks;
+  std::vector<Inputs::Region> regions;
+  std::set<RegionId> seen;
+  in.drawn.clear();
+  resolved.clear();
+  for (const auto &item : in.draws) for (const auto &draw : item.second) {
+    auto region = draw_region(draw);
+    if (region && seen.emplace(region->source->id, region->region).second) regions.push_back(std::move(*region));
+  }
+  in.drawn_limit = 2 * in.drawn.size() + 256;
+  auto old = in.regions.begin();
+  bool same = true;
+  for (const auto &r : regions) {
+    while (old != in.regions.end() && !preview_open(c, old->source->hash, old->region)) ++old;
+    if (old == in.regions.end() || old->source != r.source || old->region != r.region) { same = false; break; }
+    ++old;
+  }
+  if (same) same = std::none_of(old, in.regions.end(), [&](const Inputs::Region &r) {
+    return preview_open(c, r.source->hash, r.region);
+  });
+  in.regions = std::move(regions);
+  in.index_regions();
+  return pages_changed || !same;
+}
+
+void Hub::refresh_retained_previews(const std::vector<Conn *> &viewers) {
+  auto &retained = preview_demand_.retained;
+  auto named = [&](const std::string &hash) {
+    return std::any_of(viewers.begin(), viewers.end(), [&](const Conn *c) {
+      ++preview_counters_.connection_visits;
+      return c->state == State::Streaming && c->preview_names.count(hash);
+    });
   };
-  return distinct_regions(before.items) != distinct_regions(after.items);
+  bool changed = false;
+  if (preview_retained_stale_) for (auto it = retained.begin(); it != retained.end();) {
+    if (named(*it)) ++it;
+    else { it = retained.erase(it); changed = true; }
+  }
+  for (const auto &hash : preview_retained_dirty_)
+    changed = (named(hash) ? retained.insert(hash).second : retained.erase(hash) != 0) || changed;
+  preview_retained_stale_ = false;
+  preview_retained_dirty_.clear();
+  if (changed || !preview_demand_.retained_revision) ++preview_demand_.retained_revision;
 }
 
 const rs::PreviewDemand &Hub::preview_demand() {
@@ -772,85 +916,78 @@ const rs::PreviewDemand &Hub::preview_demand() {
   if (preview_demand_cached_epoch_ == preview_demand_epoch_) return preview_demand_;
   ++preview_counters_.demand_rebuilds;
   preview_demand_cached_epoch_ = preview_demand_epoch_;
-  preview_demand_ = {};
+  // Closed connections stay listed for the summaries, so look past them once.
+  std::vector<Conn *> viewers;
+  for (const auto &entry : conns_) if (entry.second->state != State::Closed && entry.second->loading_previews)
+    viewers.push_back(entry.second.get());
+  preview_counters_.connection_visits += conns_.size();
+  refresh_retained_previews(viewers);
+  auto &requests = preview_demand_.requests;
+  requests.clear();
   if (!has_preview_viewer()) return preview_demand_;
-  std::map<std::string, std::uint64_t> first_frames;
-  for (const auto &entry : conns_) if (entry.second->state != State::Closed && entry.second->loading_previews) {
-    for (const auto &p : entry.second->preview_first_frame) {
-      const auto inserted = first_frames.emplace(p.first, p.second);
-      inserted.first->second = std::min(inserted.first->second, p.second);
+  std::unordered_map<std::string, std::optional<std::uint64_t>> first_frames;
+  auto first_frame = [&](const std::string &hash) {
+    const auto [slot, added] = first_frames.try_emplace(hash);
+    auto &first = slot->second;
+    if (added) for (const auto *viewer : viewers) {
+      ++preview_counters_.connection_visits;
+      const auto found = viewer->preview_first_frame.find(hash);
+      if (found != viewer->preview_first_frame.end()) first = std::min(first.value_or(found->second), found->second);
     }
-  }
-  for (const auto &entry : conns_) {
-    const auto &c = *entry.second;
-    if (c.state != State::Streaming || !c.loading_previews || !c.s.sent) continue;
-    preview_demand_.retained.insert(c.preview_names.begin(), c.preview_names.end());
+    return first;
+  };
+  for (auto *viewer : viewers) {
+    auto &c = *viewer;
+    if (c.state != State::Streaming || !c.s.sent) continue;
     if (c.session.resources.delivery == Delivery::Inline) continue;
-    auto add = [&](const rs::PreviewSource &source, PreviewRegion region) {
+    auto add = [&](const rs::PreviewSource &source, const PreviewRegion &region) {
+      const auto published = first_frame(source.hash);
+      if (!published) return;
       const auto size = region ? c.loading_previews->region : c.loading_previews->page;
-      if (!source.body) return;
-      const rs::PreviewKey key{source.hash, region, size};
-      const auto held_regions = preview_held_regions(c, key);
-      if (!held_regions) return;
-      if (region && !preview_demand_.requests.count(key)) {
-        std::size_t count = *held_regions;
-        for (const auto &r : preview_demand_.requests) if (r.first.hash == key.hash && r.first.size == size && r.first.region) ++count;
-        if (count >= kPreviewRegionsPerHash) return;
+      rs::PreviewKey key{source.hash, region, size};
+      auto request = requests.find(key);
+      if (request == requests.end()) {
+        if (region) {
+          const auto held = previews_.find(key.hash);
+          std::size_t count = held == previews_.end() ? 0 : held->second.region_count(size);
+          for (auto r = requests.lower_bound({key.hash, std::nullopt, 0}); r != requests.end() && r->first.hash == key.hash; ++r)
+            if (r->first.region && r->first.size == size) ++count;
+          if (count >= kPreviewRegionsPerHash) return;
+        }
+        request = requests.emplace(std::move(key), std::vector<rs::PreviewSource>()).first;
       }
-      auto &candidates = preview_demand_.requests[key];
-      const auto same_source = [&](const rs::PreviewSource &candidate) {
-        return std::tie(candidate.id, candidate.rid, candidate.version) ==
-               std::tie(source.id, source.rid, source.version);
-      };
-      if (std::none_of(candidates.begin(), candidates.end(), same_source)) candidates.push_back(source);
+      auto &candidates = request->second;
+      if (std::any_of(candidates.begin(), candidates.end(), [&](const rs::PreviewSource &candidate) {
+            return std::tie(candidate.id, candidate.rid, candidate.version) ==
+                   std::tie(source.id, source.rid, source.version);
+          })) return;
+      candidates.push_back(source);
+      candidates.back().published_frame = *published;
     };
     // Preview readback resolves mirror ids. A grant may project different texture ids
     // onto the wire, while the hashes and resources of ordinary textures still match.
-    const auto *state = c.base ? &preview_state(*c.base) : nullptr;
-    std::map<std::uint32_t, rs::PreviewSource> sources;
-    if (state) for (const auto &t : state->textures) {
-      const auto *body = preview_body(*c.base, &t, c.session.resources.inline_max_bytes);
-      if (!body) continue;
-      rs::PreviewSource source;
-      source.body = *body; source.id = t.id; source.version = t.version;
-      source.published_frame = first_frames.at(t.hash);
-      source.hash = t.hash; source.format = t.format;
-      source.width = std::uint32_t(t.width); source.height = std::uint32_t(t.height);
-      source.logical_width = t.size_override_w ? t.size_override_w : source.width;
-      source.logical_height = t.size_override_h ? t.size_override_h : source.height;
-      sources[t.id] = source;
-      add(source, std::nullopt);
+    // A key sent or held stays closed until its name leaves, which evaluates its source again.
+    auto &pages = c.preview_inputs.pages;
+    for (auto it = pages.begin(); it != pages.end();) {
+      if (!preview_open(c, it->second->hash, std::nullopt)) { it = pages.erase(it); continue; }
+      add(*it->second, std::nullopt);
+      ++it;
     }
-    std::map<std::uint32_t, const TextureEntry *> textures;
-    if (c.loading_previews->region && state) for (const auto &t : state->textures) textures[t.id] = &t;
-    if (c.loading_previews->region && state) for (const auto &item : state->items) {
-      for (const auto &cmd : item.commands) {
-        if (!preview_region_command(cmd)) continue;
-        auto id = cmd.tex;
-        for (std::size_t depth = 0; !sources.count(id) && depth < textures.size(); ++depth) {
-          const auto texture = textures.find(id);
-          if (texture == textures.end()) break;
-          const auto target = preview_alias(texture->second);
-          if (!target) break;
-          id = *target;
-        }
-        const auto found = sources.find(id);
-        if (found == sources.end()) continue;
-        const auto &source = found->second;
-        const auto region = rs::preview_region_key(cmd.src[0], cmd.src[1], cmd.src[2], cmd.src[3],
-                                                   source.logical_width, source.logical_height);
-        if (region) add(source, region);
-      }
-    }
+    auto &regions = c.preview_inputs.regions;
+    if (std::erase_if(regions, [&](const Conn::PreviewInputs::Region &r) {
+          return !preview_open(c, r.source->hash, r.region);
+        })) c.preview_inputs.index_regions();
+    for (const auto &r : regions) add(*r.source, r.region);
     if (hints_) for (const auto &named : c.hint_sent.hinted) {
       if (named.second.spent) continue;
       const auto *h = hints_->held(named.first);
-      if (!h || h->hint.width <= 0 || h->hint.height <= 0 || h->hint.payload_bytes <= c.session.resources.inline_max_bytes) continue;
+      if (!h || !h->body || h->hint.width <= 0 || h->hint.height <= 0 ||
+          h->hint.payload_bytes <= c.session.resources.inline_max_bytes ||
+          !preview_open(c, h->hint.hash, std::nullopt)) continue;
       rs::PreviewSource source;
       source.body = h->body; source.rid = h->rid; source.hash = h->hint.hash; source.format = h->hint.format;
       source.width = source.logical_width = std::uint32_t(h->hint.width);
       source.height = source.logical_height = std::uint32_t(h->hint.height);
-      source.published_frame = first_frames.at(source.hash);
       add(source, std::nullopt);
     }
   }
@@ -870,7 +1007,7 @@ std::vector<PreviewGrant> Hub::preview_grants() const {
 
 std::size_t Hub::retained_preview_count() const {
   std::size_t n = 0;
-  for (const auto &entry : previews_) n += entry.second.size();
+  for (const auto &entry : previews_) n += entry.second.values.size();
   return n;
 }
 
@@ -888,11 +1025,9 @@ bool Hub::offer_preview(const std::string &hash, PreviewRegion region, std::uint
     })) return false;
   PreviewKey key{hash, region, size};
   auto &held = previews_[hash];
-  if (region && held.count(key) == 0) {
-    std::size_t count = 0;
-    for (const auto &v : held) if (v.first.region && v.first.size == size) ++count;
-    if (count >= kPreviewRegionsPerHash) return false;
-  }
+  const auto slot = std::make_pair(region, size);
+  const bool new_region = region && !held.values.count(slot);
+  if (new_region && held.region_count(size) >= kPreviewRegionsPerHash) return false;
   std::string rect = "null";
   if (region) { rect = "["; for (unsigned i=0;i<4;++i) { if(i) rect += ","; rect += std::to_string((*region)[i]); } rect += "]"; }
   const std::string meta = "{\"type\":\"loading_preview\",\"hash\":\"" + hash +
@@ -905,7 +1040,8 @@ bool Hub::offer_preview(const std::string &hash, PreviewRegion region, std::uint
   bytes.insert(bytes.end(), meta.begin(), meta.end()); u32(1); u32(static_cast<std::uint32_t>(rgba.size()));
   bytes.insert(bytes.end(), rgba.begin(), rgba.end());
   ++preview_demand_epoch_;
-  held[key] = PreviewValue{width, height, std::make_shared<const std::vector<std::uint8_t>>(std::move(bytes))};
+  if (new_region) ++held.regions[size];
+  held.values[slot] = PreviewValue{width, height, std::make_shared<const std::vector<std::uint8_t>>(std::move(bytes))};
   preview_prune_.insert(hash);
   for (auto &entry : conns_) {
     auto &c = *entry.second;
@@ -944,34 +1080,36 @@ void Hub::prune_previews(const rs::Captured *snapshot) {
 }
 
 void Hub::queue_previews(Conn &c, std::uint64_t frame, std::uint64_t now_ns) {
-  const bool hints_changed = refresh_preview_hints(c);
+  const auto hints = refresh_preview_hints(c);
+  const bool base_changed = c.preview_demand_base != c.base;
   // The delivered names use the wire texture table, while preview readback uses the
-  // unprojected table. Item-only updates share the wire table's chunks.
-  const bool textures_changed = c.preview_demand_base != c.base &&
-      (!c.preview_demand_base || !c.base || !c.preview_demand_base->state.textures.shares(c.base->state.textures));
+  // unprojected table.
+  std::set<std::string> moved;
+  if (hints) moved = *hints;
+  if (base_changed) count_preview_names(preview_base(c.preview_demand_base).state.textures,
+      preview_base(c.base).state.textures, &c.preview_inputs.names, &moved);
   bool names_changed = false;
-  if (hints_changed || textures_changed) {
-    std::set<std::string> names;
-    if (c.base) for (const auto &t : c.base->state.textures)
-      if (t.kind == TextureKind::Image && t.status == TextureStatus::Ok && t.has_hash) names.insert(t.hash);
-    for (const auto &h : c.preview_hints) names.insert(h.first);
-    names_changed = c.preview_names != names;
-    if (names_changed) {
-      for (const auto &h : c.preview_names) if (!names.count(h)) {
-        preview_prune_.insert(h);
-        c.previews_sent.erase(h);
-        c.preview_first_frame.erase(h);
-      }
-      for (const auto &h : names) if (!c.preview_names.count(h)) {
-        const auto found = previews_.find(h);
-        if (found != previews_.end()) for (const auto &p : found->second) c.previews_pending.insert(p.first);
-        c.preview_first_frame.emplace(h, frame);
-      }
-      c.preview_names = std::move(names);
+  for (const auto &h : moved) {
+    const bool named = c.preview_inputs.names.count(h) || c.preview_hints.count(h);
+    if (named == (c.preview_names.count(h) != 0)) continue;
+    names_changed = true;
+    preview_retained_dirty_.insert(h);
+    if (!named) {
+      c.preview_names.erase(h);
+      preview_prune_.insert(h);
+      c.previews_sent.erase(h);
+      c.preview_first_frame.erase(h);
+    } else {
+      c.preview_names.insert(h);
+      const auto found = previews_.find(h);
+      if (found != previews_.end()) for (const auto &p : found->second.values)
+        c.previews_pending.insert(PreviewKey{h, p.first.first, p.first.second});
+      c.preview_first_frame.emplace(h, frame);
     }
   }
-  if (c.preview_demand_base != c.base) ++preview_publication_epoch_;
-  if (names_changed || hints_changed || preview_inputs_changed(c)) ++preview_demand_epoch_;
+  if (base_changed) ++preview_publication_epoch_;
+  const bool inputs_changed = base_changed && update_preview_inputs(c, names_changed);
+  if (names_changed || hints || inputs_changed) ++preview_demand_epoch_;
   c.preview_demand_base = c.base;
   if (c.previews_pending.empty()) return;
   // Index every matching entry, including duplicate hashes with different logical sizes or
@@ -986,8 +1124,10 @@ void Hub::queue_previews(Conn &c, std::uint64_t frame, std::uint64_t now_ns) {
   for (auto it = c.previews_pending.begin(); it != c.previews_pending.end();) {
     const auto &key = *it;
     const auto found = previews_.find(key.hash);
-    if (!c.preview_names.count(key.hash) || found == previews_.end() || !found->second.count(key)) { it = c.previews_pending.erase(it); continue; }
-    const auto &p = found->second.at(key);
+    if (!c.preview_names.count(key.hash) || found == previews_.end()) { it = c.previews_pending.erase(it); continue; }
+    const auto value = found->second.values.find({key.region, key.size});
+    if (value == found->second.values.end()) { it = c.previews_pending.erase(it); continue; }
+    const auto &p = value->second;
     const auto max = key.region ? c.loading_previews->region : c.loading_previews->page;
     bool allowed = max >= std::max(p.width,p.height) && (key.size == 0 || max == key.size) && c.session.resources.delivery != Delivery::Inline;
     const auto sent = c.previews_sent.find(key.hash);
