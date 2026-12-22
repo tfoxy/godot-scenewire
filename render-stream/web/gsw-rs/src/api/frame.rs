@@ -2,6 +2,9 @@
 
 use crate::*;
 
+/// `getError` after a lost context: says nothing about the uploads, and a restore checks again.
+const CONTEXT_LOST_WEBGL: u32 = 0x9242;
+
 #[wasm_bindgen]
 impl GswRs {
     /// Step 3: the accepted transaction to the packed list.
@@ -224,6 +227,8 @@ impl GswRs {
         self.stats.draws = st.emitted_draws;
         self.stats.set_expected(a);
         prof::add(prof::ADAPTER, t);
+        let refused = a.take_refused_bodies();
+        self.note_refused_bodies(refused);
         0
     }
 
@@ -331,6 +336,7 @@ impl GswRs {
                 self.last_upload_bytes.1 += shared;
                 self.totals.restores += 1;
                 self.last_restore_draw = true;
+                self.astc_checked = false;
                 expected = expected_calls(a);
                 let result =
                     execute_lists::<LAT>(x, a, self.opts.transparent_clear, &deferred_surface_frees);
@@ -343,6 +349,7 @@ impl GswRs {
             }
         };
         let mut fallback = None;
+        let mut refused_bodies = None;
         if let (Err(ExecError::OversizedCompressedTexture { max_side }), Some(v)) =
             (&result, self.validator.as_ref())
         {
@@ -353,6 +360,7 @@ impl GswRs {
             replacements.retain(|hash| !self.payloads.has_pixels(hash));
             fallback = Some((refused, replacements));
             a.revisit(v.state(), &self.payloads);
+            refused_bodies = a.take_refused_bodies();
             a.settle_cover();
             self.stats.set_expected(a);
             self.stats.emitted_draws = a.stats.emitted_draws;
@@ -440,17 +448,25 @@ impl GswRs {
                 }
                 prof::add(prof::EXECUTE, t);
                 self.release_step(OPACITY_RESOLVE_SLICE_PX as u32);
+                // An apply since the last draw may have refused a body before its upload.
+                let mut code = i32::from(!self.upload_fallback.is_empty());
                 if let Some((refused, replacements)) = fallback.filter(|(r, _)| !r.is_empty()) {
-                    for &hash in &refused {
-                        self.remove_needed(hash);
-                    }
-                    let encode = |hashes: Vec<Hash>| -> String {
-                        hashes.into_iter().map(|hash| hash.to_hex()).collect()
-                    };
-                    self.upload_fallback = format!("{}\n{}", encode(refused), encode(replacements));
-                    return 1;
+                    code = self.set_upload_fallback(refused, replacements);
                 }
-                0
+                if refused_bodies.is_some() {
+                    self.note_refused_bodies(refused_bodies);
+                    code = 1;
+                }
+                if es.astc_uploads > 0 && !self.astc_checked {
+                    self.astc_checked = true;
+                    let error = self.executor.as_ref().map_or(0, |x| x.gl_error());
+                    if error != 0 && error != CONTEXT_LOST_WEBGL {
+                        // Drawn at most once from the rejected uploads: the shell's revisit drops
+                        // them, and the replacements draw as they arrive.
+                        code |= self.stop_astc();
+                    }
+                }
+                code
             }
             Err(e) => {
                 self.opacity_resolve.clear();

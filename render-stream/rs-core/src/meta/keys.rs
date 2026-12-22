@@ -66,11 +66,12 @@ pub(super) const TEXTURE_DECODES: &[&str] = &["off", "engine"];
 pub(super) const TEXTURE_DELIVERY_KEYS: &[&str] = &["mode", "encoder"];
 /// The session's delivery modes, and the
 /// variant encodings each offers beside `decoded`.
-pub const DELIVERY_MODES: &[&str] = &["rgba", "passthrough", "basis-uastc", "basis-etc1s"];
+pub const DELIVERY_MODES: &[&str] = &["rgba", "passthrough", "basis-uastc", "basis-etc1s", "astc"];
 pub fn mode_offers(mode: &str, encoding: VariantEncoding) -> bool {
     match mode {
         "passthrough" => encoding == VariantEncoding::Block,
-        "basis-uastc" => encoding != VariantEncoding::Etc1s,
+        "basis-uastc" => matches!(encoding, VariantEncoding::Block | VariantEncoding::Uastc),
+        "astc" => matches!(encoding, VariantEncoding::Block | VariantEncoding::Astc),
         "basis-etc1s" => encoding == VariantEncoding::Etc1s,
         _ => false,
     }

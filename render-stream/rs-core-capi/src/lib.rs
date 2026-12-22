@@ -254,6 +254,43 @@ pub unsafe extern "C" fn rsc_refuse_variant(h: *mut RsCore, hash: *const u8, hle
     guard(h, 0, |c| i32::from(c.refuse_variant(&hash)))
 }
 
+/// Whether the `len` payload bytes at `data` can be uploaded as the compressed variant whose hash
+/// is the `hlen` hex bytes at `hash`. 0 means the caller refuses the variant.
+///
+/// # Safety
+/// `hash` points to `hlen` bytes of UTF-8 and `data` to `len` bytes (or is null with `len` 0).
+#[no_mangle]
+pub unsafe extern "C" fn rsc_check_variant(
+    h: *mut RsCore,
+    hash: *const u8,
+    hlen: usize,
+    data: *const u8,
+    len: usize,
+) -> i32 {
+    let hash = text(hash, hlen).to_string();
+    let bytes: &[u8] = if data.is_null() || len == 0 {
+        &[]
+    } else {
+        std::slice::from_raw_parts(data, len)
+    };
+    guard(h, 0, |c| i32::from(c.check_variant(&hash, bytes)))
+}
+
+/// Godot refused `n` uploads of the last apply. Each word is a texture handle, with bit 31 set when
+/// it was left with no RID. The ops that stop drawing from them follow, and the text is the refused
+/// hashes, comma-separated.
+///
+/// # Safety
+/// `words` points to `n` words.
+#[no_mangle]
+pub unsafe extern "C" fn rsc_uploads_failed(h: *mut RsCore, words: *const u32, n: usize) {
+    let failed: Vec<(u32, bool)> = std::slice::from_raw_parts(words, n)
+        .iter()
+        .map(|w| (w & !(1 << 31), w >> 31 != 0))
+        .collect();
+    guard(h, (), |c| c.uploads_failed(&failed));
+}
+
 /// G8ku: the lowercase hex SHA-256 of `len` bytes at `data` into the 64 bytes at `out` (the
 /// executor's `transcode-oracle` log of the blocks it uploaded).
 ///

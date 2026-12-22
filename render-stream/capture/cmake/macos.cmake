@@ -84,6 +84,8 @@ function(grc_macos_engine_free_tests)
   include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/capture-deps.cmake)
   grc_macos_test(rs_basis_encode test/rs_basis_encode_test.cpp src/rs_basis_encode.cpp)
   target_link_libraries(rs_basis_encode_test PRIVATE grc_basisu)
+  grc_macos_test(rs_astc_encode test/rs_astc_encode_test.cpp src/rs_astc_encode.cpp src/rs_sha256.cpp)
+  target_link_libraries(rs_astc_encode_test PRIVATE grc_astcenc grc_basisu)
 
   # The Darwin platform has its own translation unit; Linux and Windows retain theirs.
   find_library(GRC_PROC_LIBRARY proc REQUIRED)
@@ -128,7 +130,7 @@ function(grc_macos_engine_free_tests)
   target_compile_definitions(render_stream_capture PRIVATE SCENEWIRE_DEV_PATHS=$<BOOL:${SCENEWIRE_DEV_PATHS}>)
   target_include_directories(render_stream_capture PRIVATE src vendor ${GRC_INJECT_GEN})
   add_dependencies(render_stream_capture grc_inject_script)
-  target_link_libraries(render_stream_capture PRIVATE grc_warnings grc_codecs grc_basisu grc_platform)
+  target_link_libraries(render_stream_capture PRIVATE grc_warnings grc_codecs grc_basisu grc_astcenc grc_platform)
   target_compile_options(render_stream_capture PRIVATE -fno-omit-frame-pointer)
   set_target_properties(render_stream_capture PROPERTIES
     CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON PREFIX "lib")

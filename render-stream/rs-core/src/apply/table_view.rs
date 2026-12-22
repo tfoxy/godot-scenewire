@@ -111,10 +111,14 @@ pub(super) fn pending_image(
     if t.status != EntryStatus::Ok || t.kind != TextureKind::Image {
         return None;
     }
-    let hash = kept
+    let Some(hash) = kept
         .get(&t.id)
         .copied()
-        .or_else(|| delivery.select(t).map(|s| s.hash))?;
+        .or_else(|| delivery.select(t).map(|s| s.hash))
+    else {
+        // No payload is chosen yet, but one is coming: loading, like a fetch in flight.
+        return delivery.awaits(t).then_some(t.id);
+    };
     // A released entry keeps its metadata while its pixels are fetched again: still pending.
     (!payloads.has_pixels(&hash)).then_some(t.id)
 }

@@ -51,6 +51,8 @@ const CORE_SABOTAGES: Array[String] = [
 	# W13d ("Sabotages"): a /13 full is un-predicted against
 	# the history like a patch.
 	"no-predict-reset",
+	# Godot refuses every ASTC image, so each falls back after its upload failed.
+	"short-astc-image",
 ]
 
 ## The seq of the last accepted transaction.
@@ -220,8 +222,9 @@ func begin_session() -> void:
 
 ## transcodes ahead of the apply every uastc file the stream
 ## as it stands needs and this process holds (in memory; `load_from_directory` also reads the
-## persisted cache's). A file Godot's KTX2 loader refuses is `delivery-transcode-failed`: the core
-## refuses that variant, so D3 chooses the entry's next preference (`decoded` at last) and
+## persisted cache's), and checks each astc payload (in a session of mode astc, each compressed one)
+## against the entries that chose it. A file Godot's KTX2 loader or that check refuses is
+## `delivery-transcode-failed`: the core refuses that variant, so D3 chooses the entry's next preference (`decoded` at last) and
 ## needed() names its payload. Returns one {hash} per variant refused (empty: nothing changed),
 ## after which the caller fetches what needed() now lists. Idempotent: a file already transcoded
 ## is not transcoded again, and the executor takes the image from here.
@@ -229,16 +232,21 @@ func screen_variants(cache: RsResourceCache, load_from_directory: bool = false) 
 	var out: Array[Dictionary] = []
 	var need: Dictionary = needed()
 	var listed: Array = need["ktx2_hashes"] if need.has("ktx2_hashes") else []
-	for value: Variant in listed:
+	var variants: Array = need["variant_hashes"] if need.has("variant_hashes") else []
+	for value: Variant in listed + variants.filter(func(hash: String) -> bool: return not listed.has(hash)):
 		var hash: String = value
+		var ktx2: bool = listed.has(hash)
 		if not cache.has_in_memory(hash):
-			if not load_from_directory or cache.ignore_cache or not cache.cache_has(hash, false, false, true):
+			if not load_from_directory or cache.ignore_cache or not cache.cache_has(hash, false, false, ktx2):
 				continue
-			var got: Dictionary = cache.obtain(hash, false, false, true)
+			var got: Dictionary = cache.obtain(hash, false, false, ktx2)
 			var obtain_error: String = got["error"]
 			if obtain_error != "":
 				continue  # _obtain_needed reports it with the transaction's seq
-		var ok: bool = _core.call("pretranscode", hash, cache.raw(hash))
+		var body: PackedByteArray = cache.raw(hash)
+		var ok: bool = not variants.has(hash) or _core.call("check_variant", hash, body)
+		if ok and ktx2:
+			ok = _core.call("pretranscode", hash, body)
 		if ok:
 			continue
 		_core.call("refuse_variant", hash)
@@ -301,6 +309,19 @@ func apply_state(cache: RsResourceCache) -> Dictionary:
 		if not ok and not _refused.has(row_hash):
 			return {"error": RsWire.err("delivery-transcode-failed", "Image.load_ktx_from_buffer refused KTX2 %s (error %s, %sx%s)" % [row["hash"], row["error"], row["width"], row["height"]])}
 	stats["transcodes"] = transcode_rows
+	# The variants Godot refused to upload: nothing draws from them, and needed() now names their
+	# fallbacks, which the next apply_state() uploads.
+	var refused_text: String = _core.call("take_refused_uploads")
+	var refused_uploads: Array[Dictionary] = []
+	for refused_hash: String in refused_text.split(",", false):
+		_refused[refused_hash] = true
+		refused_uploads.append({"hash": refused_hash})
+	stats["refused_uploads"] = refused_uploads
+	if not refused_uploads.is_empty():
+		_need = {}
+		if stats["uploads"] is Array:
+			var uploads: Array = stats["uploads"]
+			stats["uploads"] = uploads.filter(func(row: Dictionary) -> bool: return not _refused.has(row["hash"]))
 	# receiver.gd's _note_applied() reads a typed Array[Dictionary] here; the adapter's Arrays are
 	# untyped.
 	var listed: Array = stats["unsupported_commands"]

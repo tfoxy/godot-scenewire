@@ -36,6 +36,9 @@ mod items;
 mod stats;
 use stats::*;
 
+/// `texture_for`'s reason for an image awaiting its ASTC variant.
+const TEXTURE_AWAITED: &str = "texture-awaited";
+
 /// RS_RECEIVER_SABOTAGE values the applier implements (receiver.gd keeps the I/O ones).
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub struct Sabotage {
@@ -94,6 +97,8 @@ pub struct Sabotage {
     pub no_subparticle_stub: bool,
     /// Keep the shared process shader and its switch uniforms on GLES3.
     pub no_process_variants: bool,
+    /// Hand Godot each ASTC body one block short, so `Image.create_from_data` refuses it.
+    pub short_astc_image: bool,
 }
 
 impl Sabotage {
@@ -129,6 +134,7 @@ impl Sabotage {
             "gl-particle-colors" => s.gl_particle_colors = true,
             "no-subparticle-stub" => s.no_subparticle_stub = true,
             "no-process-variants" => s.no_process_variants = true,
+            "short-astc-image" => s.short_astc_image = true,
             _ => {}
         }
         s
@@ -698,6 +704,8 @@ pub struct Needed {
     pub shader_hashes: Vec<Hash>,
     /// G8ku: the hashes D3 chose a `uastc` variant for (KTX2 payloads, `<hash>.ktx2` on disk).
     pub ktx2_hashes: Vec<Hash>,
+    /// Every variant chosen (`DeliveryPrefs::checks_body`) whose body has to match its entry before an upload.
+    pub variant_hashes: Vec<Hash>,
     pub library: Vec<String>,
 }
 
@@ -927,6 +935,12 @@ pub struct Planner {
     mattex: BTreeSet<Id>,
     /// P3-CT: the texture ids whose entry was a canvas texture as of the last apply.
     canvas_ids: BTreeSet<Id>,
+    /// CanvasTexture -> the diffuse its draws wait for (`awaited_image`), as of the last apply.
+    /// Its own RID stays valid throughout, so a change here is what replays the items naming it.
+    awaited_diffuses: BTreeMap<Id, Id>,
+    /// Images whose upload Godot refused with nothing resident before it: loading, like an awaited
+    /// one, until the fallback uploads.
+    failed_uploads: BTreeSet<Id>,
     /// Resident image -> live CanvasTextures currently binding it (diffuse is the supported channel).
     canvas_channel_users: BTreeMap<Id, BTreeSet<Id>>,
     /// G8kf (render-stream.md "Textures and variants"): texture id -> the items whose last replay
@@ -1517,6 +1531,7 @@ impl Planner {
         let (tex, mesh) = self.candidates(st, &s, &mattex_now, &mm_meshes_now);
         let mut out = Needed::default();
         let mut seen: BTreeSet<Hash> = BTreeSet::new();
+        let mut variants: BTreeSet<Hash> = BTreeSet::new();
         for sid in &shaders {
             let e = &st.shaders[sid];
             let current = self.shaders.get(sid).is_some_and(|m| m.hash == e.hash);
@@ -1584,6 +1599,10 @@ impl Planner {
                 if sel.encoding == "uastc" {
                     out.ktx2_hashes.push(h);
                 }
+            }
+            // Apart from the fetch list: a use under another encoding may have named it first.
+            if self.delivery.checks_body(sel.encoding) && variants.insert(h) {
+                out.variant_hashes.push(h);
             }
         }
         out

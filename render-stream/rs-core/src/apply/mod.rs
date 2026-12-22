@@ -870,6 +870,8 @@ pub struct Applier {
     /// store and the client could not fetch it again): the next apply re-lowers what draws them,
     /// as `sync_textures`' `resized`.
     restore_resized: Vec<Id>,
+    /// [`Applier::take_refused_bodies`]: refused hashes, and their replacements to fetch.
+    refused_bodies: (Vec<Hash>, Vec<Hash>),
     attach: Vec<Attach>,
     vertex_holes: u32,
     /// The canvas, material, shader and canvas-texture entries the last walk used: a full
@@ -1148,6 +1150,7 @@ impl Applier {
             deferred: HashSet::default(),
             linking: HashSet::default(),
             restore_resized: Vec::new(),
+            refused_bodies: Default::default(),
             stream_version: crate::wire::LATEST,
             attach: Vec::new(),
             vertex_holes: 0,
@@ -1633,6 +1636,8 @@ mod w11c_tests;
 mod override_tests;
 #[cfg(test)]
 mod deferred_tests;
+#[cfg(test)]
+mod astc_tests;
 #[cfg(test)]
 mod rm_tests;
 #[cfg(test)]

@@ -7,10 +7,12 @@
 // jobs finish, to exactly what the synchronous copies give -- snapshot for snapshot (the full
 // transaction's bytes), line for line -- and nothing that names a pending hash is published.
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <filesystem>
 #include <future>
 #include <memory>
 #include <string>
@@ -19,7 +21,9 @@
 
 #include "rs2_codec.h"
 #include "rs2_diff.h"
+#include "rs_file.h"
 #include "rs_mirror.h"
+#include "rs_payload_rest.h"
 #include "rs_resource_log.h"
 #include "rs_sha256.h"
 #include "rs_texture_basis.h"
@@ -207,7 +211,7 @@ void test_basis_lookup_only(bool live_only) {
     check(warm_state.hash == warm.hash && warm_state.variants.size() == 1 &&
               warm_state.variants.front().encoding == grc::rs2::VariantEncoding::Uastc &&
               warm_state.variants.front().hash == seed.outcome().hash &&
-              payload != frame.payloads.end() && *payload->second == *seed.outcome().ktx2,
+              payload != frame.payloads.end() && *payload->second == *seed.outcome().body,
           "warm texture offers decoded and the verified UASTC variant");
     const auto &opacity = submitted[0]->outcome().opacity;
     check(opacity.body != nullptr && opacity.payload_bytes >= 18 &&
@@ -229,7 +233,7 @@ void test_basis_lookup_only(bool live_only) {
           "cold texture offers decoded and block");
   }
   const auto stats = texture_delivery_basis_stats();
-  check(stats.cache_hits == 1 && stats.encodes_run == 0 && stats.uastc_failed == 0 &&
+  check(stats.cache_hits == 1 && stats.encodes_run == 0 && stats.failed == 0 &&
             texture_cache().stats().entries == 2,
         "lookup-only records one hit, zero encodes, and no error on a miss");
   texture_encode_pool().stop();
@@ -237,6 +241,211 @@ void test_basis_lookup_only(bool live_only) {
   texture_delivery_set_policy(DeliveryPolicy());
   texture_cache().close();
   check(grc::test::remove_tree(dir), "remove Basis cache");
+}
+
+// A mipmapped RGBA8 texture whose colour varies and whose alpha is one value.
+PayloadCopy ramp_copy(int w, int h, std::uint8_t seed, std::uint8_t alpha, PayloadPtr *bytes) {
+  std::vector<std::uint8_t> data;
+  for (int lw = w, lh = h;; lw = std::max(1, lw / 2), lh = std::max(1, lh / 2)) {
+    for (int y = 0; y < lh; ++y) {
+      for (int x = 0; x < lw; ++x) {
+        const auto v = static_cast<std::uint8_t>(seed + x + 2 * y);
+        data.insert(data.end(), {v, static_cast<std::uint8_t>(v / 2), seed, alpha});
+      }
+    }
+    if (lw == 1 && lh == 1) break;
+  }
+  PayloadCopy copy = sync_copy(w, h, 0, bytes);
+  copy.mipmaps = true;
+  copy.data_bytes = static_cast<std::int64_t>(data.size());
+  auto payload = std::make_shared<grc::rs::PayloadBytes>(
+      grc::rs::encode_payload(5, w, h, true, data.data(), data.size()));
+  copy.payload_bytes = static_cast<std::int64_t>(payload->size());
+  copy.hash = grc::sha256_hex(payload->data(), payload->size());
+  copy.source_key = copy.hash;
+  *bytes = payload;
+  return copy;
+}
+
+grc::rs::BasisJobPtr run_astc(const PayloadCopy &copy, const PayloadPtr &bytes,
+                              const grc::rs::BasisConfig &config) {
+  auto job = std::make_shared<grc::rs::BasisJob>(1, 1, copy.hash, bytes, "RGBA8", copy.width, copy.height,
+                                                 true, copy.source_key);
+  grc::rs::run_basis_job(job.get(), config);
+  return job;
+}
+
+void test_astc_jobs() {
+  using namespace grc::rs;
+  const std::string dir = grc::test::temp_directory("grc-astc-jobs");
+  std::string error;
+  check(texture_cache().open({dir, 0}, &error), "open the ASTC cache");
+  BasisConfig config;
+  config.codec = GeneratedCodec::Astc;
+  config.astc_opacity = true;
+  config.min_px = 1;
+  texture_delivery_set_basis(true, config);
+  const auto encodes = [] { return texture_delivery_basis_stats().encodes_run; };
+
+  // Cold: an ASTC_4x4 GRT1 of the entry's shape. 10x6 with mips is 6 + 2 + 1 + 1 blocks.
+  PayloadPtr bytes;
+  const auto copy = ramp_copy(10, 6, 40, 255, &bytes);
+  BasisConfig lookup = config;
+  lookup.encode_workers = 0;
+  check(run_astc(copy, bytes, lookup)->outcome().lookup_miss && encodes() == 0, "a cold lookup never encodes");
+  const auto cold = run_astc(copy, bytes, config);
+  const auto &made = cold->outcome();
+  check(made.ok && made.cache == "miss" && !made.store_failed && encodes() == 1 && made.body != nullptr &&
+            made.params == "astcenc-5.3.0/4x4/ldr-linear/fastest",
+        "a cold job encodes and stores");
+  if (!made.ok || made.body == nullptr) return;
+  const auto identity = identity_of(made.body, InflateSite::Basis);
+  const std::string meta = payload_meta("ASTC_4x4", 10, 6, true, 160);
+  std::vector<std::uint8_t> header;
+  payload_header(meta, 160, &header);
+  check(identity != nullptr && identity->size() == header.size() + 160 &&
+            std::equal(header.begin(), header.end(), identity->begin()) &&
+            grc::sha256_hex(identity->data(), identity->size()) == made.hash,
+        "the body is the hashed ASTC_4x4 GRT1 payload");
+  check(made.opacity.body != nullptr && made.opacity.payload_bytes == 18, "an opaque image gets a proof");
+
+  // Warm, after a restart: zero encodes and the same bytes and proof.
+  texture_cache().close();
+  check(texture_cache().open({dir, 0}, &error) && texture_cache().stats().entries == 2, "body and proof persist");
+  const auto warm = run_astc(copy, bytes, lookup);
+  check(warm->outcome().ok && warm->outcome().cache == "hit" && warm->outcome().hash == made.hash &&
+            *warm->outcome().body == *made.body && warm->outcome().opacity.hash == made.opacity.hash &&
+            encodes() == 1,
+        "a warm restart serves the same body without an encode");
+
+  // Neither codec sees the other's entry or proof.
+  BasisConfig uastc = config;
+  uastc.codec = GeneratedCodec::Uastc;
+  const auto ktx2 = run_astc(copy, bytes, uastc);
+  check(ktx2->outcome().ok && ktx2->outcome().cache == "miss" && ktx2->outcome().hash != made.hash &&
+            texture_cache().stats().entries == 4,
+        "a UASTC job on the same source has its own entry and proof");
+  check(run_astc(copy, bytes, uastc)->outcome().cache == "hit" &&
+            run_astc(copy, bytes, lookup)->outcome().cache == "hit",
+        "both stay readable");
+
+  // A damaged file is replaced by a new encode.
+  const auto file = fs_path(dir + "/sha256/" + made.hash + ".grt.zst");
+  std::filesystem::resize_file(file, std::filesystem::file_size(file) - 3);
+  const auto repaired = run_astc(copy, bytes, config);
+  check(repaired->outcome().ok && repaired->outcome().cache == "corrupt" &&
+            repaired->outcome().hash == made.hash && !repaired->outcome().store_failed &&
+            run_astc(copy, bytes, lookup)->outcome().cache == "hit",
+        "a corrupt entry is encoded and stored again");
+
+  // A verified body of another shape under this key is not served.
+  PayloadPtr small_bytes;
+  const auto small = ramp_copy(8, 4, 40, 255, &small_bytes);
+  const CacheKey small_key{small.source_key, "astc", made.params};
+  check(texture_cache().put(small_key, made.hash, identity->data(), identity->size(), "grt.zst"),
+        "file the wrong body");
+  const auto reshaped = run_astc(small, small_bytes, config);
+  check(reshaped->outcome().ok && reshaped->outcome().cache == "corrupt" &&
+            reshaped->outcome().hash != made.hash && !reshaped->outcome().store_failed &&
+            run_astc(small, small_bytes, lookup)->outcome().cache == "hit",
+        "a body of another shape is not adopted, and the right one replaces it");
+  check(run_astc(copy, bytes, lookup)->outcome().cache == "hit", "the key that body belongs to keeps it");
+
+  // A failed encode reports an error and stores nothing.
+  auto bad = std::make_shared<BasisJob>(1, 1, copy.hash, bytes, "RGBA8", 11, 6, true, std::string(64, '1'));
+  run_basis_job(bad.get(), config);
+  check(!bad->outcome().ok && !bad->outcome().error.empty() &&
+            !texture_cache().has({std::string(64, '1'), "astc", made.params}),
+        "a source of the wrong shape fails the job");
+  texture_cache().close();
+  texture_delivery_set_basis(false, BasisConfig());
+  check(grc::test::remove_tree(dir), "remove the ASTC cache");
+}
+
+// Another process stores the key while this job encodes: its body is published, and the proof
+// describes that body and not the one this job made.
+void test_astc_winner() {
+  using namespace grc::rs;
+  const std::string dir = grc::test::temp_directory("grc-astc-winner");
+  std::string error;
+  BasisConfig config;
+  config.codec = GeneratedCodec::Astc;
+  config.astc_opacity = true;
+  PayloadPtr clear_bytes, opaque_bytes;
+  const auto clear = ramp_copy(1024, 1024, 3, 0, &clear_bytes);
+  const auto opaque = ramp_copy(1024, 1024, 90, 255, &opaque_bytes);
+  texture_cache().close();
+  const auto winner = run_astc(opaque, opaque_bytes, config);
+  const auto body = identity_of(winner->outcome().body, InflateSite::Basis);
+  check(winner->outcome().ok && body != nullptr, "encode the winner's body");
+  if (body == nullptr) return;
+  TextureCache peer;
+  check(texture_cache().open({dir, 0}, &error) && peer.open({dir, 0}, &error), "open two writers");
+  // The job's lookup is its first cache call; its encode then takes far longer than one small put.
+  std::thread writer([&] {
+    while (texture_cache().stats().misses == 0) std::this_thread::yield();
+    check(peer.put({clear.source_key, "astc", winner->outcome().params}, winner->outcome().hash, body->data(),
+                   body->size(), "grt.zst"),
+          "the peer stores first");
+  });
+  const auto job = run_astc(clear, clear_bytes, config);
+  writer.join();
+  const auto &out = job->outcome();
+  check(out.ok && out.cache == "miss" && !out.store_failed && out.hash == winner->outcome().hash &&
+            out.body != nullptr && *out.body == *winner->outcome().body,
+        "the first writer's bytes are published");
+  const auto map = identity_of(out.opacity.body, InflateSite::Basis);
+  check(map != nullptr && map->size() == 18 && (*map)[17] == 1, "the proof describes the adopted bytes");
+  peer.close();
+  texture_cache().close();
+  check(grc::test::remove_tree(dir), "remove the two-writer cache");
+}
+
+void test_astc_mirror() {
+  using namespace grc::rs;
+  BasisConfig config;
+  config.codec = GeneratedCodec::Astc;
+  config.astc_opacity = true;
+  config.min_px = 1;
+  texture_delivery_set_basis(true, config);
+  DeliveryPolicy policy;
+  policy.mode = "astc";
+  texture_delivery_set_policy(policy);
+  Mirror mirror;
+  mirror.set_root(kRootViewport, kRootCanvas, kRootXform);
+  std::vector<BasisJobPtr> jobs;
+  mirror.set_basis_submit([&](const BasisJobPtr &job) {
+    jobs.push_back(job);
+    return true;
+  });
+  PayloadPtr bytes, next_bytes;
+  const auto copy = ramp_copy(16, 16, 9, 255, &bytes);
+  const auto next = ramp_copy(16, 16, 77, 255, &next_bytes);
+  mirror.texture_2d_create(400, copy, bytes, 1);
+  drawing_item(&mirror, 600, 400, 1);
+  mirror.service_basis(true, false);
+  check(jobs.size() == 1, "an eligible image queues one encode");
+  if (jobs.size() != 1) return;
+  const auto version = mirror.snapshot(1, 1).state.textures[0].version;
+  run_basis_job(jobs[0].get(), config);
+  check(mirror.service_basis(true, false) == 1 && mirror.basis_prepare_result(400) == BasisResult::Encoded,
+        "the finished encode attaches");
+  const auto frame = mirror.snapshot(2, 2);
+  const auto &entry = frame.state.textures[0];
+  const auto &out = jobs[0]->outcome();
+  check(entry.version == version && entry.hash == copy.hash && entry.variants.size() == 1 &&
+            entry.variants[0].encoding == grc::rs2::VariantEncoding::Astc &&
+            entry.variants[0].hash == out.hash && entry.variants[0].payload_bytes == out.body->identity_size() &&
+            entry.variants[0].opacity_hash == out.opacity.hash && frame.payloads.count(out.hash) == 1 &&
+            frame.payloads.count(out.opacity.hash) == 1,
+        "the variant appears at the same version, with its body and proof");
+  mirror.texture_2d_update(400, next, next_bytes, 0, 3);
+  mirror.service_basis(true, false);
+  const auto updated = mirror.snapshot(3, 3);
+  check(jobs.size() == 1 && updated.state.textures[0].variants.empty() && updated.payloads.count(out.hash) == 0,
+        "an update drops the variant and the image stays ineligible");
+  texture_delivery_set_basis(false, BasisConfig());
+  texture_delivery_set_policy(DeliveryPolicy());
 }
 
 void test_basis_prepare_result() {
@@ -348,10 +557,10 @@ void test_live_basis_obsolete_work() {
             jobs.size() == 3 && jobs[2]->id() == 2 && jobs[2]->source_hash() == replacement.hash,
         "free removes a deferred ID and replacement cancels the obsolete job before requeueing");
   if (jobs.size() != 3) return;
-  const auto stale = texture_delivery_basis_stats().uastc_stale;
+  const auto stale = texture_delivery_basis_stats().stale;
   jobs[0]->finish({});
   mirror.service_basis(true, false);
-  check(texture_delivery_basis_stats().uastc_stale == stale + 1 && jobs.size() == 3,
+  check(texture_delivery_basis_stats().stale == stale + 1 && jobs.size() == 3,
         "the in-flight job from before the update is discarded and the updated image stays ineligible");
   check(mirror.basis_prepare_result(100) == BasisResult::Updated &&
             texture_delivery_basis_stats().declined_updated == updated + 1,
@@ -368,7 +577,7 @@ void test_live_basis_obsolete_work() {
   jobs[2]->finish({});
   mirror.service_basis(true, false);
   check(jobs.size() == 5 && jobs[4]->id() == 2 && jobs[4] != jobs[2] &&
-            texture_delivery_basis_stats().uastc_stale == stale + 2,
+            texture_delivery_basis_stats().stale == stale + 2,
         "a completion from before reset cannot attach to a reused ID");
   texture_delivery_set_basis(false, BasisConfig());
 }
@@ -904,6 +1113,9 @@ int main() {
   test_live_basis_without_hello();
   test_basis_lookup_only(false);
   test_basis_lookup_only(true);
+  test_astc_jobs();
+  test_astc_winner();
+  test_astc_mirror();
   test_basis_prepare_result();
   test_live_basis_copy_settlement();
   test_live_basis_obsolete_work();

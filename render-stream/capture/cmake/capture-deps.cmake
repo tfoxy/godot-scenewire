@@ -33,6 +33,24 @@ target_link_libraries(grc_basisu PUBLIC grc_codecs Threads::Threads)
 set_target_properties(grc_basisu PROPERTIES
   POSITION_INDEPENDENT_CODE ON CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
 
+# astcenc 5.3.0 (the copy Godot 4.5.1 vendors, third_party/astcenc/PROVENANCE.md), encoder and
+# decoder, hidden-visibility static library. It picks its SIMD path from the compiler's baseline
+# (SSE2 on x86-64, NEON on arm64), so no instruction-set flag belongs here. Contraction stays off:
+# upstream needs it for output that does not depend on the instruction set.
+set(GRC_ASTCENC_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/astcenc)
+set(GRC_ASTCENC_SOURCES
+  averages_and_directions block_sizes color_quantize color_unquantize compress_symbolic
+  compute_variance decompress_symbolic diagnostic_trace entry find_best_partitioning
+  ideal_endpoints_and_weights image integer_sequence mathlib mathlib_softfloat partition_tables
+  percentile_tables pick_best_endpoint_format quantization symbolic_physical weight_align
+  weight_quant_xfer_tables)
+list(TRANSFORM GRC_ASTCENC_SOURCES REPLACE "(.+)" "${GRC_ASTCENC_DIR}/astcenc_\\1.cpp")
+add_library(grc_astcenc STATIC ${GRC_ASTCENC_SOURCES})
+target_include_directories(grc_astcenc SYSTEM PUBLIC ${GRC_ASTCENC_DIR})
+target_compile_options(grc_astcenc PRIVATE -w -O2 -ffp-contract=off)
+set_target_properties(grc_astcenc PROPERTIES
+  POSITION_INDEPENDENT_CODE ON CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
+
 # the gsw-input/1 reference injector embedded in the library for
 # GRC_LIVE_TRACK_INPUT_INJECT=reference. cmake/embed_gsw_input.cmake composes the addon's scripts
 # and src/track_inject_glue.gd into one GDScript (inner classes, renamed) and a header with its

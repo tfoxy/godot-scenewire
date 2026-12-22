@@ -168,6 +168,7 @@ struct Hub::Conn {
   std::uint64_t opened_ns = 0;
   bool hello_received = false;
   rs::BasisDemand basis_demand;
+  bool astc = false;  // the session is of delivery mode `astc` (only on a host of that mode)
   AckStage credit_stage = AckStage::Submitted;
   bool client_tweens = false;
   bool input_echo = false;

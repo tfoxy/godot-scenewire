@@ -69,6 +69,8 @@ export interface DeliveryEntry {
   width?: number;
   height?: number;
   variants?: TextureVariant[];
+  /** The host is still preparing the ASTC variant. */
+  pending?: "astc";
 }
 
 /** G8kwh: the BC families WebGL uploads only at a 4-aligned level 0. */
@@ -86,15 +88,15 @@ export interface DeliveryRules {
  * The delivery rule, written independently of the receivers' Rust (rs-core
  * `delivery.rs`): the first encoding of `encodings` that the entry lists, `block` only when its
  * format's family is in `gpuFormats`, `uastc` whenever listed (G8ku), `decoded` (the base entry)
- * always last. Null for anything
- * but an ok image with a hash.
+ * always last. `astc` needs its family; while the entry's ASTC is `pending` nothing is chosen.
+ * Null for that, and for anything but an ok image with a hash.
  */
 export function predictD3(
   entry: DeliveryEntry,
   encodings: readonly string[],
   gpuFormats: readonly string[],
   rules: DeliveryRules = {},
-): { hash: string; encoding: "decoded" | "block" | "uastc" } | null {
+): { hash: string; encoding: "decoded" | "block" | "uastc" | "astc" } | null {
   if (entry.kind !== "image" || entry.status !== "ok" || entry.hash === null)
     return null;
   // G8kwh: WebGL refuses a BC level 0 whose width or height is not a multiple of 4.
@@ -116,6 +118,11 @@ export function predictD3(
     if (e === "uastc") {
       const v = (entry.variants ?? []).find((x) => x.encoding === "uastc");
       if (v) return { hash: v.hash, encoding: "uastc" };
+    }
+    if (e === "astc" && gpuFormats.includes("astc")) {
+      const v = (entry.variants ?? []).find((x) => x.encoding === "astc");
+      if (v) return { hash: v.hash, encoding: "astc" };
+      if (entry.pending === "astc") return null;
     }
     if (e === "block") {
       const v = (entry.variants ?? []).find(

@@ -222,7 +222,7 @@ impl Applier {
 
     /// A live client stops waiting for `hash`, which is still being fetched: the transaction
     /// applies without it. A texture or mesh entry selecting it stays not resident meanwhile,
-    /// except that a UASTC upgrade can keep a texture's resident payload of the same version.
+    /// except that a UASTC or ASTC upgrade can keep a texture's resident payload of the same version.
     /// Deferred shader code (pending, or unavailable) is a distinct state
     /// from a refused program: a material whose shader has no program and deferred code draws
     /// nothing of its own, never shaderless or as its builtin (`material_unswapped`), until the
@@ -297,6 +297,195 @@ impl Applier {
         (refused, replacements)
     }
 
+    /// The context rejected an ASTC upload: use no ASTC for the rest of the session. Every ASTC
+    /// body already uploaded, stored or `staged` is refused, whatever variant it came from, and
+    /// what is resident from one leaves the GPU. Return the hashes the caller stops fetching, and
+    /// the replacements still to upload for the textures in use, those awaiting ASTC included.
+    pub fn stop_astc(
+        &mut self,
+        state: &ResolvedState,
+        store: &PayloadStore,
+        staged: &[Hash],
+    ) -> (Vec<Hash>, Vec<Hash>) {
+        let astc = |format: &str| crate::delivery::block_family(format) == Some("astc");
+        let in_use: Vec<(Id, Option<Hash>)> = state
+            .textures
+            .values()
+            .filter(|t| {
+                t.kind == TextureKind::Image
+                    && t.status == EntryStatus::Ok
+                    && (self.texture_named(t.id)
+                        || self.flipbooks.as_ref().is_some_and(|b| b.textures.contains(&t.id)))
+            })
+            .map(|t| (t.id, self.delivery.select(t).map(|s| s.hash)))
+            .collect();
+        let dropped: IntegerIdSet = self
+            .resident
+            .iter()
+            .filter(|(_, r)| r.kind == TextureKind::Image && astc(&r.format))
+            .map(|(id, _)| *id)
+            .collect();
+        let uploaded: std::collections::BTreeSet<Hash> =
+            dropped.iter().filter_map(|id| self.resident[id].hash).collect();
+        let mut refused: Vec<Hash> = uploaded.iter().copied().collect();
+        refused.extend(store.textures.iter().filter(|(_, px)| astc(&px.format)).map(|(h, _)| *h));
+        refused.extend(staged);
+
+        // An apply whose draw was skipped leaves its uploads queued: none may reach the executor.
+        self.list.texture_ops.retain(|op| {
+            use gsw_canvas_draw_list::{CompressedFormat, TextureOp};
+            !matches!(
+                op,
+                TextureOp::UploadCompressed {
+                    format: CompressedFormat::Astc4x4 | CompressedFormat::Astc8x8,
+                    ..
+                }
+            )
+        });
+        for hash in uploaded {
+            self.restore_unavailable(hash);
+        }
+        self.delivery.gpu_formats.retain(|f| &**f != "astc");
+        for &hash in &refused {
+            self.delivery.refuse(hash);
+        }
+        let mut replacements = Vec::new();
+        for (id, before) in in_use {
+            let t = &state.textures[&id];
+            let Some(sel) = self.delivery.select(t) else {
+                continue;
+            };
+            if before == Some(sel.hash) && !dropped.contains(&id) {
+                continue;
+            }
+            refused.extend(before.filter(|h| *h != sel.hash));
+            let resident = self.resident.get(&id);
+            if resident.is_some_and(|r| r.hash == Some(sel.hash)) {
+                self.kept.remove(&id);
+            } else if resident.is_none_or(|r| kept_hash(&self.delivery, r, t).is_none()) {
+                self.deferred.insert(sel.hash);
+                replacements.push(sel.hash);
+            }
+        }
+        for list in [&mut refused, &mut replacements] {
+            list.sort_unstable();
+            list.dedup();
+        }
+        for hash in &refused {
+            self.deferred.remove(hash);
+            self.delivery.refuse(*hash);
+        }
+        (refused, replacements)
+    }
+
+    /// Refuse every checked body ([`DeliveryPrefs::checks_body`]) this apply would draw from that is
+    /// not what its entry describes ([`TexturePixels::is_variant`]), before anything uploads it or trusts its proof.
+    /// Its textures take their next choice now if the store holds it, else when it arrives. The
+    /// caller fetches what [`Self::take_refused_bodies`] then names.
+    pub(super) fn refuse_mismatched_bodies(&mut self, state: &ResolvedState, store: &PayloadStore) {
+        loop {
+            let books = self.flipbooks.as_ref().filter(|b| b.textures_dirty);
+            let mut hashes = Vec::new();
+            let mut stale = Vec::new();
+            for id in self.pending.iter().chain(books.into_iter().flat_map(|b| &b.textures)) {
+                let Some(t) = state.textures.get(id) else { continue };
+                let Some(sel) = self.delivery.select(t).filter(|s| self.delivery.checks_body(s.encoding))
+                else {
+                    continue;
+                };
+                let Some(v) = t.variants.iter().find(|v| v.hash == sel.hash) else { continue };
+                let resident = self.resident.get(id).filter(|r| r.hash == Some(sel.hash));
+                let fits = match store.textures.get(&sel.hash) {
+                    Some(px) => px.is_variant(t, v),
+                    // A body of another kind: nothing else would ever arrive under this name.
+                    None if store.has(&sel.hash) => false,
+                    None => resident.is_none_or(|r| {
+                        (i64::from(r.width), i64::from(r.height), r.mipmaps)
+                            == (t.width, t.height, t.mipmaps)
+                            && v.format.as_deref().is_none_or(|f| f == r.format)
+                    }),
+                };
+                if fits {
+                    continue;
+                }
+                hashes.push(sel.hash);
+                if resident.is_some() {
+                    stale.push(*id);
+                }
+            }
+            if hashes.is_empty() {
+                return;
+            }
+            hashes.sort_unstable();
+            hashes.dedup();
+            self.drop_residents(stale);
+            let mut replacements = self.refuse_variants(state, &hashes);
+            // A flip-book page is not a named texture.
+            let books = self.flipbooks.as_ref().filter(|b| b.textures_dirty);
+            for id in books.into_iter().flat_map(|b| &b.textures) {
+                let Some(t) = state.textures.get(id) else { continue };
+                if !t.variants.iter().any(|v| hashes.contains(&v.hash)) {
+                    continue;
+                }
+                if let Some(sel) = self.delivery.select(t) {
+                    if self.resident.get(id).is_none_or(|r| r.hash != Some(sel.hash))
+                        && !replacements.contains(&sel.hash)
+                    {
+                        self.deferred.insert(sel.hash);
+                        replacements.push(sel.hash);
+                    }
+                }
+            }
+            self.absorb_deferred(state, store);
+            replacements.retain(|h| !store.has_pixels(h));
+            self.refused_bodies.0.extend(hashes);
+            self.refused_bodies.1.extend(replacements);
+        }
+    }
+
+    /// A context restore put `hash` back in the store. Textures resident from it that it does not
+    /// fit leave residency before the redraw uploads it, as [`Self::refuse_mismatched_bodies`].
+    pub fn check_restored_body(&mut self, state: &ResolvedState, store: &PayloadStore, hash: Hash) {
+        let Some(px) = store.textures.get(&hash) else { return };
+        let stale: Vec<Id> = self
+            .resident
+            .iter()
+            .filter(|(id, r)| {
+                r.hash == Some(hash)
+                    && state.textures.get(id).is_some_and(|t| {
+                        t.variants.iter().any(|v| {
+                            v.hash == hash
+                                && self.delivery.checks_body(v.encoding.as_str())
+                                && !px.is_variant(t, v)
+                        })
+                    })
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        if stale.is_empty() {
+            return;
+        }
+        self.drop_residents(stale);
+        let mut replacements = self.refuse_variants(state, &[hash]);
+        replacements.retain(|h| !store.has_pixels(h));
+        self.refused_bodies.0.push(hash);
+        self.refused_bodies.1.extend(replacements);
+    }
+
+    /// The bodies the applies since the last call refused as not matching their entries, and the
+    /// replacements to fetch. None when every body matched.
+    pub fn take_refused_bodies(&mut self) -> Option<(Vec<Hash>, Vec<Hash>)> {
+        if self.refused_bodies.0.is_empty() {
+            return None;
+        }
+        let (refused, mut replacements) = std::mem::take(&mut self.refused_bodies);
+        // A replacement can itself have been refused by a later round.
+        replacements.retain(|h| !refused.contains(h));
+        replacements.sort_unstable();
+        replacements.dedup();
+        Some((refused, replacements))
+    }
+
     fn refuse_variants(&mut self, state: &ResolvedState, hashes: &[Hash]) -> Vec<Hash> {
         if hashes.is_empty() {
             return Vec::new();
@@ -367,6 +556,28 @@ impl Applier {
             .filter(|(_, r)| r.hash == Some(hash))
             .map(|(id, _)| *id)
             .collect();
+        self.drop_residents(ids)
+    }
+
+    /// A context restore must not fetch the decoded body of a texture awaiting its ASTC variant.
+    /// Such a texture, resident from decoded pixels the store released, leaves residency and draws
+    /// as loading until the variant settles. Returns how many did.
+    pub fn restore_awaited(&mut self, state: &ResolvedState, store: &PayloadStore) -> usize {
+        let ids: Vec<Id> = self
+            .resident
+            .iter()
+            .filter(|(id, r)| {
+                state.textures.get(id).is_some_and(|t| {
+                    r.hash.is_some_and(|h| t.hash == Some(h) && !store.has_pixels(&h))
+                        && self.delivery.awaits(t)
+                })
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        self.drop_residents(ids)
+    }
+
+    fn drop_residents(&mut self, ids: Vec<Id>) -> usize {
         for &id in &ids {
             if let Some(r) = self.resident.remove(&id) {
                 if matches!(r.kind, TextureKind::Image | TextureKind::Placeholder) {
@@ -482,6 +693,22 @@ impl Applier {
         self.absorb_deferred(state, store);
         self.apply(state, &empty, store);
         true
+    }
+
+    /// Free the GPU texture of an image whose current payload is still in flight, so it never
+    /// draws superseded contents. True when one was resident.
+    fn release_superseded(&mut self, id: Id) -> bool {
+        let gpu = self.resident.get(&id).is_some_and(|r| {
+            matches!(r.kind, TextureKind::Image | TextureKind::Placeholder)
+        });
+        if gpu {
+            self.resident.remove(&id);
+            self.kept.remove(&id);
+            self.list.free_texture(id);
+            self.stats.texture_frees += 1;
+            self.account.freed += 1;
+        }
+        gpu
     }
 
     /// Bring residency in line with the texture table, the native receiver's way (`residency`):
@@ -648,6 +875,17 @@ impl Applier {
                 TextureKind::Image => {
                     // G8kp: D3's choice of payload (the base `decoded` hash by default).
                     let Some(sel) = self.delivery.select(t) else {
+                        if self.delivery.awaits(t) {
+                            // Nothing to request yet. A payload of this version keeps drawing;
+                            // older content must not.
+                            let held = self.resident.get(&id)
+                                .and_then(|r| kept_hash(&self.delivery, r, t));
+                            if let Some(h) = held {
+                                self.kept.insert(id, h);
+                            } else if self.release_superseded(id) {
+                                resized.push(id);
+                            }
+                        }
                         continue;
                     };
                     let hash = sel.hash;
@@ -681,7 +919,7 @@ impl Applier {
                     let Some(px) = payloads.textures.get(&hash).filter(|_| payloads.has_pixels(&hash)) else {
                         if self.deferred.contains(&hash) {
                             // An upgraded encoding can arrive after the current content was drawn.
-                            if sel.encoding == "uastc" {
+                            if matches!(sel.encoding, "uastc" | "astc") {
                                 let current = old
                                     .as_ref()
                                     .filter(|r| {
@@ -696,15 +934,7 @@ impl Applier {
                                     continue;
                                 }
                             }
-                            let gpu = old.as_ref().is_some_and(|r| {
-                                matches!(r.kind, TextureKind::Image | TextureKind::Placeholder)
-                            });
-                            if gpu {
-                                self.resident.remove(&id);
-                                self.kept.remove(&id);
-                                self.list.free_texture(id);
-                                self.stats.texture_frees += 1;
-                                self.account.freed += 1;
+                            if self.release_superseded(id) {
                                 resized.push(id);
                             }
                         }

@@ -88,6 +88,8 @@ struct Source {
   rs2::HintCause origin = rs2::HintCause::Create;  // create or warm, for leavers
   PayloadPtr body;  // the decoded payload (null only for the unknown-hash sabotage's entry)
   std::vector<std::pair<std::string, PayloadPtr>> variant_bodies;  // (variant hash, body)
+  std::uint16_t hold = 0;  // Entry::hold
+  std::uint64_t version = 0;  // Entry::version
 };
 
 struct Entry {
@@ -96,13 +98,26 @@ struct Entry {
   rs2::HintCause origin = rs2::HintCause::Create;  // create or warm, for leavers
   PayloadPtr body;
   std::vector<std::pair<std::string, PayloadPtr>> variant_bodies;
+  // Bodies an earlier record of this entry named and the current one does not. A sink that got that
+  // record can still fetch them, so they are pinned with the entry.
+  std::vector<std::pair<std::string, PayloadPtr>> earlier_bodies;
   std::shared_ptr<const std::vector<std::uint8_t>> record;
+  // The record without ASTC, for a viewer whose session has no such variant. The same object as
+  // `record` when it lists none.
+  std::shared_ptr<const std::vector<std::uint8_t>> passthrough_record;
+  // The demand case (BasisDemand) of an image whose ASTC variant may still come, else 0. A viewer
+  // wanting that case gets no hint: it would fetch the decoded body for nothing.
+  std::uint16_t hold = 0;
+  std::uint64_t version = 0;  // the texture version the variants and `hold` were read at, 0 before any
   bool in_state = false;  // the current captured state names `hint.hash`
   bool admitted = false;  // within the budget: hinted
   bool removed = false;   // freed, changed or disarmed: unhinted wherever it was sent
 };
 
-// The bytes an entry holds at rest: body, its sibling once made (in `sibling` coding), variants.
+// The bytes an entry holds at rest: body, its sibling once made (in `sibling` coding), variants. A body
+// only an ASTC variant names is left out, so the budget admits the same hints as on a host that makes
+// none. The texture table shares that body once the scene names the texture. Until then it is extra
+// memory, at most one ASTC body and its proof for each warm entry.
 using SiblingBytes = std::function<std::uint64_t(const PayloadPtr &)>;
 std::uint64_t at_rest_bytes(const Entry &entry, const SiblingBytes &sibling);
 
@@ -113,6 +128,11 @@ class Table {
 
   // Adds a candidate with the next priority. False when its hash is in the table already.
   bool add(Source source, Sabotage sabotage = Sabotage::None);
+  // Gives an entry the variants and the hold its texture has at `version`. A sink that already has the hint
+  // is not hinted again.
+  void refresh(const std::string &hash, std::uint64_t version, std::uint16_t hold,
+               std::vector<rs2::TextureVariant> variants,
+               std::vector<std::pair<std::string, PayloadPtr>> bodies);
   // Removes a hash from the table (unhinted on every sink that hinted it). False when absent.
   bool remove(const std::string &hash);
   // Removes every entry (disarm).
@@ -162,10 +182,16 @@ struct Diff {
   std::vector<std::string> unhinted;   // the hashes unhinted by this diff, in order
 };
 
+// What a sink may be hinted. The default is a file sink, which gets every variant at once.
+struct Viewer {
+  bool astc = true;           // its session is of mode `astc`, or the host makes no ASTC
+  std::uint16_t demand = 0;   // its BasisDemand cases
+};
+
 // One sink's records for frame callback `frame`: unhints first, then hints in priority order, at
 // most `max` records in all; `sent` is updated as if they were all delivered.
 void diff(const Table &table, Sent *sent, std::uint64_t frame, Sabotage sabotage, std::size_t max,
-          Diff *out);
+          Diff *out, Viewer viewer = {});
 
 // Every hash a GET must find now: each admitted live entry's hash and variant hashes, and each
 // hash still hinted on one of `sinks` (removed or dropped entries until their unhint goes out),

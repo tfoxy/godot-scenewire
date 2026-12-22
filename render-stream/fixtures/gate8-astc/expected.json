@@ -1,0 +1,77 @@
+{
+  "schema": "g8astc-expected/1",
+  "encoder": "astcenc-5.3.0",
+  "params": "astcenc-5.3.0/4x4/ldr-linear/fastest",
+  "textures": [
+    {
+      "name": "backdrop",
+      "width": 320,
+      "height": 180,
+      "astc": true,
+      "opaque": "all"
+    },
+    {
+      "name": "glass",
+      "width": 160,
+      "height": 128,
+      "astc": true,
+      "opaque": "left-quarter"
+    },
+    {
+      "name": "rgb",
+      "width": 192,
+      "height": 96,
+      "astc": true,
+      "opaque": "all"
+    },
+    {
+      "name": "bc1",
+      "width": 136,
+      "height": 124,
+      "astc": true,
+      "block": "DXT1",
+      "opaque": "all"
+    },
+    {
+      "name": "npot",
+      "width": 150,
+      "height": 110,
+      "astc": true,
+      "opaque": "all"
+    },
+    {
+      "name": "mip",
+      "width": 128,
+      "height": 128,
+      "mipmaps": true,
+      "astc": true,
+      "opaque": "all"
+    },
+    { "name": "small", "width": 64, "height": 64, "astc": false },
+    { "name": "gray", "width": 224, "height": 80, "astc": false },
+    {
+      "name": "updated",
+      "width": 136,
+      "height": 136,
+      "astc": true,
+      "until_version": 1,
+      "opaque": "all"
+    },
+    {
+      "name": "late",
+      "width": 176,
+      "height": 104,
+      "wave": 1,
+      "astc": true,
+      "opaque": "left-quarter"
+    },
+    {
+      "name": "late_rgb",
+      "width": 200,
+      "height": 100,
+      "wave": 1,
+      "astc": true,
+      "opaque": "all"
+    }
+  ]
+}

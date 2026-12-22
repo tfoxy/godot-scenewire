@@ -100,7 +100,7 @@ fn check_resources(ck: &mut Ck, v: Value) -> Result<Resources, Error> {
         let Some(mode) = ck.one_of_str(d.at(0), DELIVERY_MODES) else {
             return Err(err(
                 ck,
-                "\"texture_delivery.mode\" must be \"rgba\", \"passthrough\", \"basis-uastc\" or \"basis-etc1s\"",
+                "\"texture_delivery.mode\" must be \"rgba\", \"passthrough\", \"basis-uastc\" or \"basis-etc1s\", or \"astc\"",
             ));
         };
         let encoder = if ck.null(d.at(1)) {
@@ -117,6 +117,9 @@ fn check_resources(ck: &mut Ck, v: Value) -> Result<Resources, Error> {
                 "\"texture_delivery.encoder\" is neither null nor a params_id prefix",
             ));
         };
+        if mode == "astc" && encoder.as_deref() != Some("astcenc-5.3.0") {
+            return Err(err(ck, "astc delivery requires encoder astcenc-5.3.0"));
+        }
         Some(TextureDelivery { mode, encoder })
     };
     // render-stream.md "Session record" (self-coded `mesh-dynamic-policy`, decision 8).

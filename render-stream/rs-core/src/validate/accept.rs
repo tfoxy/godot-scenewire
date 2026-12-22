@@ -347,6 +347,44 @@ impl Validator {
         h: Box<ResourceHint>,
     ) -> Result<Accepted, Error> {
         let res = &self.session.resources;
+        // ASTC mode may advertise only block and ASTC, also in hints.
+        let delivery = res.texture_delivery.as_ref();
+        if delivery.is_some_and(|d| d.mode == "astc")
+            || h.variants
+                .iter()
+                .any(|v| v.encoding == VariantEncoding::Astc)
+        {
+            let mut hashes = vec![h.hash];
+            for v in &h.variants {
+                let valid = delivery.is_some_and(|d| {
+                    d.mode == "astc"
+                        && meta::mode_offers(d.mode, v.encoding)
+                        && match v.encoding {
+                            VariantEncoding::Block => {
+                                v.format
+                                    .as_deref()
+                                    .is_some_and(|f| payload::block_format(f).is_some())
+                                    && v.params.is_none()
+                            }
+                            VariantEncoding::Astc => {
+                                v.format.as_deref() == Some("ASTC_4x4")
+                                    && d.encoder.as_ref().is_some_and(|e| {
+                                        v.params
+                                            .as_deref()
+                                            .is_some_and(|p| p.starts_with(&format!("{e}/")))
+                                    })
+                            }
+                            _ => false,
+                        }
+                });
+                if !valid || hashes.contains(&v.hash) {
+                    return Err(Error::new("delivery-entry", format!(
+                        "record at offset {offset}: resource_hint carries an invalid or duplicate variant in ASTC delivery"
+                    )));
+                }
+                hashes.push(v.hash);
+            }
+        }
         if res.delivery == "inline" || h.payload_bytes <= res.inline_max_bytes {
             return Err(Error::new(
                 "hint-inline",
@@ -421,6 +459,8 @@ impl Validator {
             for v in &t.variants {
                 if let Some(hv) = h.variants.iter().find(|x| x.encoding == v.encoding) {
                     differs |= hv.hash != v.hash || hv.payload_bytes != v.payload_bytes
+                        || hv.format != v.format
+                        || hv.params != v.params
                         || hv.opacity != v.opacity;
                 }
             }

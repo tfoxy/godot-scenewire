@@ -68,6 +68,10 @@ func _run_checks() -> void:
 	_check_fractional_host_content(true)
 	_check_live_hello()
 	_check_native_hello_delivery()
+	_check_pending_astc(false)
+	_check_pending_astc(true)
+	_check_refused_astc_upload(false)
+	_check_refused_astc_upload(true)
 	_check_input_echo_replay()
 	_check_input_echo_records()
 	_check_input_echo_view()
@@ -1066,6 +1070,118 @@ func _check_live_hello() -> void:
 			OS.set_environment(key, str(saved[key]))
 
 
+## A live texture whose ASTC is pending is loading: nothing is needed for it and its transaction
+## applies. The settled variant then uploads, or (`refused`: a body its entry does not describe) falls
+## back to decoded.
+func _check_pending_astc(refused: bool) -> void:
+	const DECODED := "524bb5df83fffab2bd29cd43f1a470032fbca3c70481bba9329e17ae4684a6a1"
+	const ASTC := "9df8c6ef300618c4992f56bed1ef825632a143db1b960e8f50ce939b1c557156"
+	var base: String = ProjectSettings.globalize_path("res://../protocol/golden-24").simplify_path()
+	var data: PackedByteArray = FileAccess.get_file_as_bytes(base.path_join("astc-pending-ready.rs24"))
+	var records: Array[Dictionary] = RsWire.split_records(data)["records"]
+	var view := InputView.new()
+	root.add_child(view)
+	view._new_applier()
+	view._init_report("file")
+	var applier: RsRustApplier = view.get("_applier")
+	var cache: RsResourceCache = view.get("_cache")
+	_checked += 1
+	if applier.set_delivery("block,astc,uastc,decoded", "etc2,astc") != "":
+		_fail("the core refused the astc preference")
+	var session: Dictionary = applier.accept_session(data, RsWire.as_int(records[0]["offset"]))
+	if session["kind"] != "session":
+		_fail("pending astc session failed: %s" % session["errors"])
+	applier.begin_session()
+	for seq: int in [1, 2]:
+		var accepted: Dictionary = applier.accept(data, RsWire.as_int(records[seq]["offset"]))
+		var errors: PackedStringArray = accepted["errors"]
+		if not errors.is_empty():
+			_fail("pending astc seq %d failed: %s" % [seq, errors])
+			break
+		var hashes: Array = applier.needed()["hashes"]
+		_checked += 1
+		if hashes.has(DECODED) or hashes.has(ASTC) != (seq == 2):
+			_fail("pending astc seq %d needs %s" % [seq, hashes])
+		for value: Variant in hashes:
+			var hash: String = value
+			cache.add_inline(hash, FileAccess.get_file_as_bytes(base.path_join("sha256").path_join(hash + ".grt")))
+		if seq == 2 and refused:
+			cache.add_inline(DECODED, FileAccess.get_file_as_bytes(base.path_join("sha256").path_join(DECODED + ".grt")))
+			var memory: Dictionary = cache.get("_memory")
+			memory[ASTC] = memory[DECODED]
+		var rows: Array[Dictionary] = applier.screen_variants(cache)
+		_checked += 1
+		if rows.size() != (1 if seq == 2 and refused else 0):
+			_fail("pending astc seq %d refused %s" % [seq, rows])
+		if not rows.is_empty() and applier.needed()["hashes"] != [DECODED]:
+			_fail("a refused astc variant needs %s" % [applier.needed()["hashes"]])
+		var stats: Dictionary = applier.apply_state(cache)
+		if stats.has("error"):
+			_fail("pending astc seq %d did not apply: %s" % [seq, stats["error"]])
+			break
+		var unsupported: Array = stats["unsupported_commands"]
+		var skipped: int = stats["resources"]["skipped_commands"]
+		_checked += 1
+		if not unsupported.is_empty() or skipped != 0:
+			_fail("pending astc seq %d reported %d skipped commands: %s" % [seq, skipped, unsupported])
+		var uploads: Array = stats["uploads"]
+		var uploaded: Array = uploads.map(func(row: Dictionary) -> String: return str(row["hash"]))
+		_checked += 1
+		if uploaded != ([] if seq == 1 else [DECODED if refused else ASTC]):
+			_fail("pending astc seq %d uploaded %s" % [seq, uploaded])
+	view._dispose_applier()
+	view.free()
+
+
+## Godot refuses the settled variant's image: the texture is not resident from it (a creation), or
+## keeps what it held (`replacement`), and one more apply of the same state uploads decoded.
+func _check_refused_astc_upload(replacement: bool) -> void:
+	const DECODED := "524bb5df83fffab2bd29cd43f1a470032fbca3c70481bba9329e17ae4684a6a1"
+	const ASTC := "9df8c6ef300618c4992f56bed1ef825632a143db1b960e8f50ce939b1c557156"
+	var base: String = ProjectSettings.globalize_path("res://../protocol/golden-24").simplify_path()
+	var data: PackedByteArray = FileAccess.get_file_as_bytes(base.path_join("astc-pending-ready.rs24"))
+	var records: Array[Dictionary] = RsWire.split_records(data)["records"]
+	var view := InputView.new()
+	root.add_child(view)
+	view._new_applier()
+	view._init_report("file")
+	var applier: RsRustApplier = view.get("_applier")
+	var cache: RsResourceCache = view.get("_cache")
+	for hash: String in [DECODED, ASTC]:
+		cache.add_inline(hash, FileAccess.get_file_as_bytes(base.path_join("sha256").path_join(hash + ".grt")))
+	applier.sabotage = "short-astc-image"
+	applier.accept_session(data, RsWire.as_int(records[0]["offset"]))
+	applier.begin_session()
+	# Decoded is resident before ASTC replaces it when the first transaction did not wait.
+	applier.set_delivery("decoded" if replacement else "astc,decoded", "etc2,astc")
+	for seq: int in [1, 2]:
+		if seq == 2:
+			applier.set_delivery("astc,decoded", "etc2,astc")
+			applier.set_variant_upgrade(true)
+		applier.accept(data, RsWire.as_int(records[seq]["offset"]))
+		_checked += 1
+		if not view._fetch_and_apply(0, seq)["ok"]:
+			_fail("refused astc upload: seq %d did not apply" % seq)
+	_checked += 2
+	var fallbacks: Array = view.get("_variant_fallbacks")
+	if not view.get("_fallback_due") or fallbacks.size() != 1 or fallbacks[0]["hash"] != ASTC:
+		_fail("a refused astc upload asked for no fallback: %s" % [fallbacks])
+	var needed: Array = applier.needed()["hashes"]
+	if needed != [DECODED]:
+		_fail("a refused astc upload needs %s" % [needed])
+	var applied: Dictionary = view._fetch_and_apply(0, 2)
+	var uploads: Array = applied["stats"]["uploads"]
+	var rows: Array = uploads.map(func(row: Dictionary) -> Array: return [row["hash"], row["op"]])
+	_checked += 2
+	if rows != [[DECODED, "replace" if replacement else "create"]]:
+		_fail("a refused astc upload (replacement %s) recovered with %s" % [replacement, rows])
+	needed = applier.needed()["hashes"]
+	if view.get("_fallback_due") or not needed.is_empty():
+		_fail("a recovered texture still waits for %s" % [needed])
+	view._dispose_applier()
+	view.free()
+
+
 func _check_native_hello_delivery() -> void:
 	var saved: Dictionary = {}
 	for key: String in ["RS_RECEIVER_TEXTURE_ENCODINGS", "RS_RECEIVER_GPU_FORMAT_MASK", "RS_RECEIVER_VARIANT_POLICY"]:
@@ -1087,6 +1203,17 @@ func _check_native_hello_delivery() -> void:
 	_checked += 1
 	if facts.get("textureEncodings") != "uastc,block,decoded":
 		_fail("native hello texture preference: expected uastc,block,decoded, got %s" % str(facts.get("textureEncodings")))
+	# The default offers astc exactly when the effective formats list it.
+	OS.unset_environment("RS_RECEIVER_TEXTURE_ENCODINGS")
+	for row: Array in [["etc2,astc", "block,astc,uastc,decoded"], ["s3tc,bptc,rgtc", "block,uastc,decoded"], ["none", "uastc,decoded"]]:
+		var formats_view := InputView.new()
+		root.add_child(formats_view)
+		formats_view.set("_gpu_formats", row[0])
+		_checked += 1
+		var offered: Variant = formats_view._native_hello_facts().get("textureEncodings")
+		if offered != row[1]:
+			_fail("native hello default with %s: expected %s, got %s" % [row[0], row[1], offered])
+		formats_view.free()
 	OS.set_environment("RS_RECEIVER_TEXTURE_ENCODINGS", "decoded,block,uastc")
 	_checked += 1
 	if not view._parse_delivery_env() or view._native_hello_facts().get("textureEncodings") != "decoded":

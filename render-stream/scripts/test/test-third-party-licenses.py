@@ -101,6 +101,12 @@ class CrateTexts(unittest.TestCase):
         for _, _, path in tpl.VENDORED:
             self.assertTrue(tpl.read_text(tpl.RS / path), path)
 
+    def test_every_vendored_tree_is_listed(self):
+        listed = {Path(path).parent.as_posix() for _, _, path in tpl.VENDORED}
+        trees = {f"third_party/{p.name}" for p in (tpl.RS / "third_party").iterdir() if p.is_dir()}
+        self.assertIn("third_party/astcenc", trees)
+        self.assertLessEqual(trees, listed)
+
     def test_section_without_text_is_refused(self):
         with self.assertRaisesRegex(tpl.LicenseError, "no licence text"):
             tpl.section("nothing", "x.dll", [])

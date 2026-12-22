@@ -38,7 +38,7 @@ impl GswRs {
         self.needed_flipbook_count
     }
 
-    /// Enable GOM1 proofs and fetch map bodies. Enabled by default with a transcoder.
+    /// Enable GOM1 proofs and fetch map bodies. On from the start with the `opacity_maps` or `transcoder` option.
     pub fn set_opacity_maps(&mut self, on: bool) {
         self.payloads.set_opacity_maps(on);
     }
@@ -417,6 +417,11 @@ impl GswRs {
                 );
                 return -1;
             };
+            if self.astc_stopped && render_stream_core::delivery::block_family(format) == Some("astc") {
+                // Transcoded before the context rejected ASTC.
+                self.error = format!("delivery-transcode-failed: {format} is not usable");
+                return -1;
+            }
             match render_stream_core::apply::payloads::texture_transcoded(
                 format,
                 w,
@@ -425,6 +430,7 @@ impl GswRs {
                 &self.payload_buf[..len],
             ) {
                 Ok(mut px) => {
+                    px.encoded_len = ktx2_len;
                     px.refetchable = arrival != TranscodeArrival::Replay;
                     let decoded = Decoded::Texture(px);
                     if restore {
@@ -488,6 +494,61 @@ impl GswRs {
             .filter(|h| !self.payloads.has_pixels(h))
             .map(|h| h.to_hex())
             .collect())
+    }
+
+    /// This context cannot upload ASTC after all (the caller's probe failed after a restore). Use
+    /// none from here on, and defer the replacements of the textures in use. 1 when that changed
+    /// the fetches the shell should make (`take_upload_fallback`), else 0.
+    pub fn stop_astc(&mut self) -> i32 {
+        self.astc_stopped = true;
+        self.delivery.gpu_formats = match self
+            .delivery
+            .gpu_formats
+            .split(',')
+            .filter(|f| *f != "astc")
+            .collect::<Vec<_>>()
+            .join(",")
+        {
+            none if none.is_empty() => "none".into(),
+            families => families,
+        };
+        let (Some(v), Some(a)) = (self.validator.as_ref(), self.applier.as_mut()) else {
+            return 0;
+        };
+        let staged = self.stage.take_astc();
+        let (refused, mut replacements) = a.stop_astc(v.state(), &self.payloads, &staged);
+        replacements.retain(|hash| !self.payloads.has_pixels(hash));
+        self.set_upload_fallback(refused, replacements)
+    }
+
+    /// Whether this context rejected ASTC, so the next hello must not offer it.
+    pub fn astc_stopped(&self) -> bool {
+        self.astc_stopped
+    }
+
+    /// Bodies an apply refused before upload join what the next draw answers.
+    pub(crate) fn note_refused_bodies(&mut self, refused: Option<(Vec<Hash>, Vec<Hash>)>) {
+        if let Some((refused, replacements)) = refused {
+            self.set_upload_fallback(refused, replacements);
+        }
+    }
+
+    /// Queue refused and missing replacement hashes for the shell, after any it has not taken yet.
+    /// 1 when there are any.
+    pub(crate) fn set_upload_fallback(&mut self, refused: Vec<Hash>, replacements: Vec<Hash>) -> i32 {
+        if refused.is_empty() && replacements.is_empty() {
+            return i32::from(!self.upload_fallback.is_empty());
+        }
+        for &hash in &refused {
+            self.remove_needed(hash);
+        }
+        let encode = |hashes: Vec<Hash>| -> String {
+            hashes.into_iter().map(|hash| hash.to_hex()).collect()
+        };
+        let earlier = std::mem::take(&mut self.upload_fallback);
+        let (r, p) = earlier.split_once('\n').unwrap_or_default();
+        self.upload_fallback = format!("{r}{}\n{p}{}", encode(refused), encode(replacements));
+        1
     }
 
     pub(crate) fn remove_needed(&mut self, hash: Hash) -> Option<bool> {
@@ -572,6 +633,7 @@ impl GswRs {
         } else {
             a.revisit(v.state(), &self.payloads)
         };
+        let refused = a.take_refused_bodies();
         if !applied {
             return 0;
         }
@@ -586,6 +648,7 @@ impl GswRs {
         self.stats.indices = st.index_count;
         self.stats.draws = st.emitted_draws;
         self.stats.set_expected(a);
+        self.note_refused_bodies(refused);
         1
     }
 
@@ -820,10 +883,14 @@ impl GswRs {
     /// G7u (D14, D29): the resident textures' payload hashes the store no longer holds, sorted
     /// hex, comma-separated. A context restore refetches each before the restore `draw`, which
     /// re-uploads only what the store holds.
-    pub fn restore_missing(&self) -> String {
+    pub fn restore_missing(&mut self) -> String {
+        let state = self.validator.as_ref().map(Validator::state);
         self.applier
-            .as_ref()
+            .as_mut()
             .map(|a| {
+                if let Some(state) = state {
+                    a.restore_awaited(state, &self.payloads);
+                }
                 a.restore_missing(&self.payloads)
                     .iter()
                     .map(|h| h.to_hex())
@@ -854,6 +921,11 @@ impl GswRs {
         self.note_quantized(&hash);
         self.totals.provided += 1;
         self.totals.provided_bytes += bytes as u64;
+        if let (Some(v), Some(a)) = (self.validator.as_ref(), self.applier.as_mut()) {
+            a.check_restored_body(v.state(), &self.payloads, hash);
+            let refused = a.take_refused_bodies();
+            self.note_refused_bodies(refused);
+        }
     }
 
     /// G7u `live.context_loss` facts, one JSON object: what is resident (the applier's textures

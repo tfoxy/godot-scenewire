@@ -401,7 +401,8 @@ void stream_publish(uint64_t frame) {
       });
     }
     if (attached != 0 && wait_frame != 0 && frame == wait_frame) {
-      log_line("stream: attached " + std::to_string(attached) + " uastc variants at frame " +
+      log_line("stream: attached " + std::to_string(attached) + " " +
+               rs::generated_codec_name(g_stream.basis_config.codec) + " variants at frame " +
                std::to_string(frame));
     }
   }

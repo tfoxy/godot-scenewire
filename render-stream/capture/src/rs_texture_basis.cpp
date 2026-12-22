@@ -1,11 +1,14 @@
 #include "rs_texture_basis.h"
 
+#include <algorithm>
 #include <chrono>
 
+#include "rs_astc_encode.h"
 #include "rs_basis_encode.h"
 #include "rs_sha256.h"
 #include "rs_texture_cache.h"
 #include "rs_payload_rest.h"
+#include "rs_texture_payload.h"
 
 namespace grc {
 namespace rs {
@@ -19,15 +22,122 @@ std::uint64_t now_ns() {
                                         std::chrono::steady_clock::now().time_since_epoch())
                                         .count());
 }
-// Cache the proof by the verified KTX2 hash, independently of the encode's source key.
-OpacityPayload basis_opacity(const PageBytes &ktx2, const std::string &hash,
-                             std::uint32_t width, std::uint32_t height) {
+
+// What differs between the codecs of a generated variant. Jobs hold one; it is not shared.
+class Generator {
+ public:
+  virtual ~Generator() = default;
+  virtual const char *encoding() const = 0;  // the cache's encoding name
+  virtual std::string params() const = 0;
+  virtual const char *ext() const = 0;
+  virtual const char *opacity_params() const = 0;
+  // Whether a stored body can be this job's variant.
+  virtual bool accepts(const PageBytes &body) const = 0;
+  virtual bool encode(const std::vector<PageBytes> &levels, PageBytes *body, std::string *error) = 0;
+  // The GOM1 proof of the body's level 0, or empty.
+  virtual PageBytes opacity(const PageBytes &body) = 0;
+
+ protected:
+  explicit Generator(const BasisJob &job) : job_(job) {}
+  // Calls `level(width, height, rgba)` for each level.
+  template <typename F>
+  void each_level(const std::vector<PageBytes> &levels, F &&level) const {
+    auto w = static_cast<std::uint32_t>(job_.width());
+    auto h = static_cast<std::uint32_t>(job_.height());
+    for (const PageBytes &l : levels) {
+      level(w, h, l.data());
+      w = std::max<std::uint32_t>(1, w >> 1);
+      h = std::max<std::uint32_t>(1, h >> 1);
+    }
+  }
+  const BasisJob &job_;
+};
+
+class UastcGenerator final : public Generator {
+ public:
+  UastcGenerator(const BasisJob &job, int level) : Generator(job), level_(level) {}
+  const char *encoding() const override { return "uastc"; }
+  std::string params() const override {
+    const char *id = ::rs::basis::params_id(level_);
+    return id != nullptr ? id : "";
+  }
+  const char *ext() const override { return "ktx2"; }
+  const char *opacity_params() const override { return "basisu-1.60/astc4x4-linear/gom1/cell2"; }
+  bool accepts(const PageBytes &) const override { return true; }
+  bool encode(const std::vector<PageBytes> &levels, PageBytes *body, std::string *error) override {
+    std::vector<::rs::basis::Level> in;
+    each_level(levels, [&in](std::uint32_t w, std::uint32_t h, const std::uint8_t *rgba) {
+      in.push_back({w, h, rgba});
+    });
+    ::rs::basis::EncodeResult r = ::rs::basis::encode_uastc_ktx2(in.data(), in.size(), level_);
+    if (!r.ok) *error = r.error;
+    *body = std::move(r.ktx2);
+    return r.ok;
+  }
+  PageBytes opacity(const PageBytes &body) override {
+    return ::rs::basis::uastc_astc_opacity(body, job_.width(), job_.height());
+  }
+
+ private:
+  int level_;
+};
+
+// An ASTC_4x4 GRT1 payload of the entry's shape.
+class AstcGenerator final : public Generator {
+ public:
+  explicit AstcGenerator(const BasisJob &job) : Generator(job) {
+    const std::int64_t bytes = block_data_bytes(kFormat, job.width(), job.height(), job.mipmaps());
+    data_bytes_ = static_cast<std::size_t>(std::max<std::int64_t>(bytes, 0));
+    payload_header(payload_meta(kFormat, job.width(), job.height(), job.mipmaps(), bytes), data_bytes_,
+                   &header_);
+  }
+  const char *encoding() const override { return "astc"; }
+  std::string params() const override { return astc::kParamsId; }
+  const char *ext() const override { return "grt.zst"; }
+  const char *opacity_params() const override { return astc::kOpacityParamsId; }
+  bool accepts(const PageBytes &body) const override {
+    return body.size() == header_.size() + data_bytes_ &&
+           std::equal(header_.begin(), header_.end(), body.begin());
+  }
+  bool encode(const std::vector<PageBytes> &levels, PageBytes *body, std::string *error) override {
+    std::vector<astc::Level> in;
+    each_level(levels, [&in](std::uint32_t w, std::uint32_t h, const std::uint8_t *rgba) {
+      in.push_back({w, h, rgba});
+    });
+    *body = header_;
+    if (!codec_.encode(in.data(), in.size(), body, error)) return false;
+    if (accepts(*body)) return true;
+    *error = "the encoded levels are not an ASTC_4x4 payload of the entry's shape";
+    return false;
+  }
+  PageBytes opacity(const PageBytes &body) override {
+    if (!accepts(body)) return {};
+    const auto w = static_cast<std::uint32_t>(job_.width());
+    const auto h = static_cast<std::uint32_t>(job_.height());
+    return codec_.opacity(body.data() + header_.size(), astc::level_bytes(w, h), w, h);
+  }
+
+ private:
+  static constexpr const char *kFormat = "ASTC_4x4";
+  PageBytes header_;
+  std::size_t data_bytes_ = 0;
+  astc::Codec codec_;
+};
+
+std::unique_ptr<Generator> make_generator(const BasisJob &job, const BasisConfig &config) {
+  if (config.codec == GeneratedCodec::Astc) return std::make_unique<AstcGenerator>(job);
+  return std::make_unique<UastcGenerator>(job, config.uastc_level);
+}
+
+// The proof is cached by the body's verified hash, independently of the encode's source key, and
+// under the codec's own params: a proof never carries over from one codec's body to another's.
+OpacityPayload body_opacity(Generator &generator, const PageBytes &body, const std::string &hash) {
   TextureCache &cache = texture_cache();
-  const CacheKey key{hash, "opacity", "basisu-1.60/astc4x4-linear/gom1/cell2"};
+  const CacheKey key{hash, "opacity", generator.opacity_params()};
   PageBytes map;
   OpacityPayload out;
   if (cache.get(key, &map, &out.hash) != CacheResult::Hit) {
-    map = ::rs::basis::uastc_astc_opacity(ktx2, width, height);
+    map = generator.opacity(body);
     if (map.empty()) return {};
     out.hash = sha256_hex(map.data(), map.size());
     cache.put(key, out.hash, map.data(), map.size(), "gom1");
@@ -35,6 +145,16 @@ OpacityPayload basis_opacity(const PageBytes &ktx2, const std::string &hash,
   out.payload_bytes = map.size();
   out.body = std::make_shared<const PayloadBytes>(std::move(map));
   code_at_rest(&out.body);
+  return out;
+}
+
+// The served body. A GRT1 body is coded at rest; code_at_rest() leaves a KTX2 file as it is.
+PayloadPtr served_body(PageBytes body, const BasisConfig &config) {
+  if (config.fault_perturb && !body.empty()) {
+    body.back() ^= 0x01;  // after hashing, so the bytes no longer match the hash; never cached
+  }
+  PayloadPtr out = std::make_shared<const PayloadBytes>(std::move(body));
+  if (config.codec == GeneratedCodec::Astc) code_at_rest(&out);
   return out;
 }
 }  // namespace
@@ -47,32 +167,31 @@ TextureWorkerPool &texture_encode_pool() {
 void run_basis_job(BasisJob *job, const BasisConfig &config) {
   if (!job->try_start()) return;
   BasisJob::Outcome out;
+  out.queue_ns = now_ns() - job->created_ns();
+  const auto generator = make_generator(*job, config);
   // G8kc (D7, D8): a persisted encode of this source at these params is served instead of encoding
   // (verified against its name by the cache); a miss or a corrupt file encodes and stores.
   TextureCache &cache = texture_cache();
-  const char *params = ::rs::basis::params_id(config.uastc_level);
-  const CacheKey key{job->cache_source(), "uastc", params != nullptr ? params : ""};
+  const CacheKey key{job->cache_source(), generator->encoding(), generator->params()};
   const bool keyed = cache.enabled() && cache_key_valid(key) && !config.fault_corrupt;
   if (keyed) {
     PageBytes bytes;
     std::string hash;
     const CacheResult got = cache.get(key, &bytes, &hash);
-    if (got == CacheResult::Hit) {
+    if (got == CacheResult::Hit && generator->accepts(bytes)) {
       out.cache = "hit";
       out.hash = hash;
       out.params = key.params;
       if (config.astc_opacity && !config.fault_perturb) {
-        out.opacity = basis_opacity(bytes, hash, job->width(), job->height());
+        out.opacity = body_opacity(*generator, bytes, hash);
       }
-      if (config.fault_perturb && !bytes.empty()) {
-        bytes.back() ^= 0x01;  // perturb-ktx2 applies to served bytes too, never to the cache
-      }
-      out.ktx2 = std::make_shared<const PayloadBytes>(std::move(bytes));
+      out.body = served_body(std::move(bytes), config);
       out.ok = true;
       job->finish(std::move(out));
       return;
     }
-    out.cache = got == CacheResult::Corrupt ? "corrupt" : "miss";
+    if (got == CacheResult::Hit) cache.reject(key, hash);  // a body of another shape
+    out.cache = got == CacheResult::Miss ? "miss" : "corrupt";
   }
   if (config.encode_workers == 0) {
     out.lookup_miss = true;
@@ -88,56 +207,46 @@ void run_basis_job(BasisJob *job, const BasisConfig &config) {
     job->finish(std::move(out));
     return;
   }
-  std::vector<::rs::basis::Level> in;
-  std::int64_t w = job->width();
-  std::int64_t h = job->height();
-  for (const PageBytes &l : levels) {
-    in.push_back({static_cast<std::uint32_t>(w), static_cast<std::uint32_t>(h), l.data()});
-    w = w > 1 ? w >> 1 : 1;
-    h = h > 1 ? h >> 1 : 1;
-  }
   texture_delivery_note_encode_run();
+  PageBytes body;
   const std::uint64_t t0 = now_ns();
-  ::rs::basis::EncodeResult r = ::rs::basis::encode_uastc_ktx2(in.data(), in.size(), config.uastc_level);
+  const bool encoded = generator->encode(levels, &body, &out.error);
   const std::uint64_t t1 = now_ns();
   out.encode_ns = t1 - t0;
-  if (!r.ok) {
-    out.error = r.error;
+  if (!encoded) {
     job->finish(std::move(out));
     return;
   }
-  if (config.fault_corrupt && r.ktx2.size() > 104) {
+  if (config.fault_corrupt && body.size() > 104) {
     // KTX2 level index: 24-byte entries from byte 80, each led by the level's byte offset (LE u64).
     std::uint64_t at = 0;
-    for (int i = 0; i < 8; ++i) at |= static_cast<std::uint64_t>(r.ktx2[80 + i]) << (8 * i);
-    if (at < r.ktx2.size()) r.ktx2[at] ^= 0xFF;
+    for (int i = 0; i < 8; ++i) at |= static_cast<std::uint64_t>(body[80 + i]) << (8 * i);
+    if (at < body.size()) body[at] ^= 0xFF;
   }
-  out.hash = sha256_hex(r.ktx2.data(), r.ktx2.size());
+  out.hash = sha256_hex(body.data(), body.size());
   out.hash_ns = now_ns() - t1;
-  out.params = r.params_id;
+  out.params = key.params;
   if (keyed) {
     std::string stored_hash;
-    if (!cache.put(key, out.hash, r.ktx2.data(), r.ktx2.size(), "ktx2", &stored_hash)) {
+    if (!cache.put(key, out.hash, body.data(), body.size(), generator->ext(), &stored_hash)) {
       out.store_failed = true;
     } else if (stored_hash != out.hash) {
       // A peer finished first. Adopt its verified bytes before publishing anything. If the
       // cache has since evicted or lost that file, this job still holds its own complete body.
       PageBytes winner;
-      if (cache.get(key, &winner, &stored_hash) == CacheResult::Hit) {
+      if (cache.get(key, &winner, &stored_hash) == CacheResult::Hit && generator->accepts(winner)) {
         out.hash = std::move(stored_hash);
-        r.ktx2 = std::move(winner);
+        body = std::move(winner);
       } else {
         out.store_failed = true;
       }
     }
   }
+  // Only now are the bytes final, so the proof describes what is published.
   if (config.astc_opacity && !config.fault_perturb && !config.fault_corrupt) {
-    out.opacity = basis_opacity(r.ktx2, out.hash, job->width(), job->height());
+    out.opacity = body_opacity(*generator, body, out.hash);
   }
-  if (config.fault_perturb && !r.ktx2.empty()) {
-    r.ktx2.back() ^= 0x01;  // perturb-ktx2: after hashing, so the bytes no longer match the hash
-  }
-  out.ktx2 = std::make_shared<const PayloadBytes>(std::move(r.ktx2));
+  out.body = served_body(std::move(body), config);
   out.ok = true;
   job->finish(std::move(out));
 }

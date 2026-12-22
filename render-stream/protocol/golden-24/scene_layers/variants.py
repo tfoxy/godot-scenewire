@@ -59,7 +59,7 @@ g8_texture_differs = g6.texture_differs
 
 
 def _texture_differs(a: dict, b: dict) -> bool:
-    return g8_texture_differs(a, b) or a.get("variants", []) != b.get("variants", [])
+    return g8_texture_differs(a, b) or a.get("variants", []) != b.get("variants", []) or a.get("pending") != b.get("pending")
 
 
 g6.texture_differs = _texture_differs

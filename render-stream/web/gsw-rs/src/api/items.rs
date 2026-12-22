@@ -63,6 +63,10 @@ impl GswRs {
         let (Some(v), Some(a)) = (self.validator.as_ref(), self.applier.as_ref()) else {
             return String::new();
         };
+        // A hint can predate the pending key of the texture it names: prefetch nothing for it.
+        if v.state().textures.values().any(|t| t.hash == Some(h) && a.delivery.awaits(t)) {
+            return String::new();
+        }
         let Some((hash, encoding, bytes)) = v.hint(&h).and_then(|h| a.delivery.select_hint(h))
         else {
             return String::new();

@@ -134,6 +134,66 @@ void test_corrupt(const std::string &dir) {
   check(!d.has(key_of('d')) && !d.has(key_of('e')), "deleted rows stay deleted");
 }
 
+void test_compressed(const std::string &dir) {
+  const auto astc = [](char source) { return key_of(source, "astc", "astcenc-5.3.0/4x4/ldr-linear/fastest"); };
+  const auto path = [&dir](const std::string &hash) {
+    return grc::rs::fs_path(dir + "/sha256/" + hash + ".grt.zst");
+  };
+  TextureCache c;
+  std::string err;
+  check(c.open(CacheConfig{dir, 0}, &err), "open compressed");
+  // Rows written before this extension existed, beside the new one.
+  const auto old = bytes_of(100, 1);
+  check(store(c, key_of('a'), old) && store(c, key_of('a', "uastc", "p"), old, "ktx2"), "put plain bodies");
+  std::vector<std::uint8_t> body(5000, 7);
+  body[4321] = 9;
+  check(store(c, astc('a'), body, "grt.zst"), "put a compressed body");
+  const auto size = fs::file_size(path(hash_of(body)));
+  check(size > 0 && size < 1000, "the file is smaller than the body");
+  check(c.stats().bytes == static_cast<std::int64_t>(200 + size), "the budget counts the file, not the body");
+  c.close();
+
+  TextureCache d;
+  check(d.open(CacheConfig{dir, 0}, &err), "reopen compressed");
+  std::vector<std::uint8_t> out;
+  std::string h;
+  check(d.get(astc('a'), &out, &h) == CacheResult::Hit && out == body && h == hash_of(body),
+        "a compressed body reads back under its own hash");
+  check(d.get(key_of('a'), &out, &h) == CacheResult::Hit && out == old &&
+            d.get(key_of('a', "uastc", "p"), &out, &h) == CacheResult::Hit && out == old,
+        "plain entries are untouched");
+
+  // A flipped payload byte and a frame header that claims another size.
+  for (const std::streamoff at : {std::streamoff(size - 2), std::streamoff(5)}) {
+    {
+      std::fstream f(path(hash_of(body)), std::ios::in | std::ios::out | std::ios::binary);
+      f.seekg(at);
+      const char x = static_cast<char>(f.get() ^ 0xFF);
+      f.seekp(at);
+      f.put(x);
+    }
+    check(d.get(astc('a'), &out, &h) == CacheResult::Corrupt && !fs::exists(path(hash_of(body))),
+          "a damaged frame is Corrupt and deleted");
+    check(store(d, astc('a'), body, "grt.zst") && d.get(astc('a'), &out, &h) == CacheResult::Hit && out == body,
+          "and can be stored again");
+  }
+  // A frame that inflates to other bytes of the same size.
+  std::vector<std::uint8_t> other = body;
+  other[10] = 1;
+  check(store(d, astc('b'), other, "grt.zst"), "put another body");
+  fs::copy_file(path(hash_of(other)), path(hash_of(body)), fs::copy_options::overwrite_existing);
+  check(d.get(astc('a'), &out, &h) == CacheResult::Corrupt,
+        "the identity hash is checked after inflating");
+
+  // Two writers of one key: the first body stays, and the second learns its hash.
+  TextureCache e;
+  check(e.open(CacheConfig{dir, 0}, &err), "open the second writer");
+  std::string stored;
+  check(e.put(astc('b'), hash_of(body), body.data(), body.size(), "grt.zst", &stored) &&
+            stored == hash_of(other) && e.get(astc('b'), &out, &h) == CacheResult::Hit && out == other,
+        "the second writer adopts the first one's body");
+}
+
 void test_lru(const std::string &dir) {
   TextureCache c;
   std::string err;
@@ -229,6 +289,9 @@ void test_config() {
         "bad max named");
   check(!grc::rs::parse_cache_config(nullptr, "10", nullptr, &cfg, &err), "max without dir refused");
   check(grc::rs::parse_cache_config("", "", nullptr, &cfg, &err) && cfg.dir.empty(), "empty is unset");
+  check(grc::rs::parse_cache_config("/x", nullptr, "astc,opacity", &cfg, &err) &&
+            cfg.write_encodings == std::vector<std::string>{"astc", "opacity"},
+        "astc is a cache encoding");
   check(grc::rs::parse_cache_config("/x", nullptr, "uastc,preview", &cfg, &err) &&
             cfg.write_encodings == std::vector<std::string>{"uastc", "preview"},
         "parse the cache write allowlist");
@@ -388,6 +451,7 @@ int main() {
   test_config();
   test_roundtrip_and_reopen(root + "/rt");
   test_corrupt(root + "/corrupt");
+  test_compressed(root + "/compressed");
   test_lru(root + "/lru");
   test_sharing_and_validation(root + "/share");
   test_parallel(root + "/par");

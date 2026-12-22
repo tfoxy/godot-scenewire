@@ -193,7 +193,7 @@ void test_delivery_seam() {
         "GRC_TEXTURE_DELIVERY unset is passthrough (live-swap-design.md Q5 TDP)");
   check(grc::rs::parse_delivery_policy("", &d, &error) && d.mode == "passthrough" && !d.set,
         "GRC_TEXTURE_DELIVERY empty is unset");
-  for (const char *mode : {"rgba", "passthrough", "basis-uastc", "basis-etc1s"}) {
+  for (const char *mode : {"rgba", "passthrough", "basis-uastc", "basis-etc1s", "astc"}) {
     check(grc::rs::parse_delivery_policy(mode, &d, &error) && d.mode == mode && d.set,
           "each delivery mode parses");
   }
@@ -267,22 +267,56 @@ void test_delivery_seam() {
   grc::rs::parse_delivery_policy("basis-uastc", &d, &error);
   grc::rs::texture_delivery_set_policy(d);
   check(grc::rs::texture_variants(request).size() == 1, "basis-uastc before an encode: block only");
-  request.uastc_hash = std::string(64, 'c');
-  request.uastc_payload_bytes = 77;
-  request.uastc_params = "basisu-1.60/uastc-l1/zstd6/linear";
+  request.generated.hash = std::string(64, 'c');
+  request.generated.payload_bytes = 77;
+  request.generated.params = "basisu-1.60/uastc-l1/zstd6/linear";
   const std::vector<grc::rs2::TextureVariant> both = grc::rs::texture_variants(request);
   check(both.size() == 2 && both[0].encoding == grc::rs2::VariantEncoding::Block &&
             both[1].encoding == grc::rs2::VariantEncoding::Uastc && !both[1].has_format &&
-            both[1].has_params && both[1].params == request.uastc_params &&
+            both[1].has_params && both[1].params == request.generated.params &&
             both[1].payload_bytes == 77,
         "basis-uastc lists block, then the attached uastc variant");
-  request.uastc_hash = request.hash;
+  request.generated.hash = request.hash;
   check(grc::rs::texture_variants(request).size() == 1, "never a uastc variant repeating the base hash");
   grc::rs::parse_delivery_policy("passthrough", &d, &error);
   grc::rs::texture_delivery_set_policy(d);
-  request.uastc_hash = std::string(64, 'c');
+  request.generated.hash = std::string(64, 'c');
   check(grc::rs::texture_variants(request).size() == 1, "passthrough never lists uastc");
   grc::rs::texture_delivery_set_policy(grc::rs::DeliveryPolicy());
+
+  // astc: the same pipeline, an ASTC_4x4 GRT1 variant listed last with both format and params.
+  grc::rs::parse_delivery_policy("astc", &d, &error);
+  const auto astc_declared = grc::rs::declare_texture_delivery(d);
+  check(grc::rs::delivery_mode_implemented(d, &why) && grc::rs::mode_offers_block("astc") &&
+            astc_declared.mode == "astc" && astc_declared.has_encoder &&
+            astc_declared.encoder == "astcenc-5.3.0",
+        "astc is implemented, offers block and declares its encoder");
+  grc::rs::texture_delivery_set_policy(d);
+  request.generated = {std::string(64, 'd'), "astcenc-5.3.0/4x4/ldr-linear/fastest", 88,
+                       std::string(64, 'e'), 18};
+  const auto astc_listed = grc::rs::texture_variants(request);
+  check(astc_listed.size() == 2 && astc_listed[0].encoding == grc::rs2::VariantEncoding::Block &&
+            astc_listed[1].encoding == grc::rs2::VariantEncoding::Astc &&
+            std::string(grc::rs2::to_wire(astc_listed[1].encoding)) == "astc" &&
+            astc_listed[1].has_format && astc_listed[1].format == "ASTC_4x4" &&
+            astc_listed[1].has_params && astc_listed[1].params == request.generated.params &&
+            astc_listed[1].payload_bytes == 88 && astc_listed[1].opacity_hash == std::string(64, 'e') &&
+            astc_listed[1].opacity_payload_bytes == 18,
+        "astc lists block, then the generated variant");
+  request.generated.hash = request.block.hash;
+  check(grc::rs::texture_variants(request).size() == 1, "never an astc variant repeating the block hash");
+  grc::rs::texture_delivery_set_policy(grc::rs::DeliveryPolicy());
+  grc::rs::BasisConfig codec;
+  check(grc::rs::select_generated_codec("basis-uastc", &codec, &error) &&
+            codec.codec == grc::rs::GeneratedCodec::Uastc &&
+            grc::rs::select_generated_codec("astc", &codec, &error) &&
+            codec.codec == grc::rs::GeneratedCodec::Astc,
+        "the codec follows the mode");
+  codec.fault_corrupt = true;
+  check(grc::rs::select_generated_codec("basis-uastc", &codec, &error) &&
+            !grc::rs::select_generated_codec("astc", &codec, &error) &&
+            error.find("the corrupt-ktx2 encode fault") == 0,
+        "the KTX2 fault is refused under astc");
 
   // G8ku: the Basis knobs and D12.
   grc::rs::BasisConfig b;

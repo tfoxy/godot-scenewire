@@ -81,8 +81,19 @@ std::uint64_t at_rest_bytes(const Entry &entry, const SiblingBytes &sibling) {
     return body->held_bytes() + (sibling ? sibling(body) : 0);
   };
   std::uint64_t total = one(entry.body);
-  for (const auto &variant : entry.variant_bodies) {
-    total += one(variant.second);
+  for (auto body = entry.variant_bodies.begin(); body != entry.variant_bodies.end(); ++body) {
+    bool astc = false;
+    bool other = false;
+    for (const auto &variant : entry.hint.variants) {
+      if (variant.hash != body->first && variant.opacity_hash != body->first) continue;
+      (variant.encoding == rs2::VariantEncoding::Astc ? astc : other) = true;
+    }
+    if (!other && astc) continue;
+    // A proof an ASTC variant shares with another one is listed twice, and counted for the other.
+    if (astc && std::any_of(entry.variant_bodies.begin(), body,
+                            [&](const auto &b) { return b.first == body->first; }))
+      continue;
+    total += one(body->second);
   }
   return total;
 }
@@ -100,6 +111,18 @@ std::string random_hash() {
   return out;
 }
 
+void encode_records(Entry *entry) {
+  const auto encode = [](const rs2::ResourceHint &hint) {
+    return std::make_shared<const std::vector<std::uint8_t>>(rs2::encode_resource_hint(hint));
+  };
+  entry->record = encode(entry->hint);
+  rs2::ResourceHint plain = entry->hint;
+  const auto dropped = std::erase_if(plain.variants, [](const rs2::TextureVariant &variant) {
+    return variant.encoding == rs2::VariantEncoding::Astc;
+  });
+  entry->passthrough_record = dropped != 0 ? encode(plain) : entry->record;
+}
+
 std::shared_ptr<Entry> make_entry(Source source, std::uint64_t priority) {
   auto entry = std::make_shared<Entry>();
   entry->hint = std::move(source.hint);
@@ -108,9 +131,14 @@ std::shared_ptr<Entry> make_entry(Source source, std::uint64_t priority) {
   entry->origin = source.origin;
   entry->body = std::move(source.body);
   entry->variant_bodies = std::move(source.variant_bodies);
-  entry->record = std::make_shared<const std::vector<std::uint8_t>>(
-      rs2::encode_resource_hint(entry->hint));
+  entry->hold = source.hold;
+  entry->version = source.version;
+  encode_records(entry.get());
   return entry;
+}
+
+bool lists(const std::vector<std::pair<std::string, PayloadPtr>> &bodies, const std::string &name) {
+  return std::any_of(bodies.begin(), bodies.end(), [&name](const auto &b) { return b.first == name; });
 }
 
 }  // namespace
@@ -132,6 +160,16 @@ bool Table::add(Source source, Sabotage sabotage) {
     fake.hint.path.clear();
   }
   std::shared_ptr<Entry> entry = make_entry(std::move(source), next_priority_++);
+  // A sink that got the removed entry's record, and no unhint yet, can still fetch what it named.
+  // Each body once, however often the hint leaves and returns before a viewer is told.
+  if (const auto gone = removed_.find(entry->hint.hash); gone != removed_.end()) {
+    for (const auto *bodies : {&gone->second->variant_bodies, &gone->second->earlier_bodies}) {
+      for (const auto &body : *bodies) {
+        if (!lists(entry->variant_bodies, body.first) && !lists(entry->earlier_bodies, body.first))
+          entry->earlier_bodies.push_back(body);
+      }
+    }
+  }
   by_hash_[entry->hint.hash] = entry;
   order_.push_back(entry);
   if (!fake.hint.hash.empty()) {
@@ -140,6 +178,23 @@ bool Table::add(Source source, Sabotage sabotage) {
     order_.push_back(unknown);
   }
   return true;
+}
+
+void Table::refresh(const std::string &hash, std::uint64_t version, std::uint16_t hold,
+                    std::vector<rs2::TextureVariant> variants,
+                    std::vector<std::pair<std::string, PayloadPtr>> bodies) {
+  const auto it = by_hash_.find(hash);
+  if (it == by_hash_.end()) return;
+  Entry &entry = *it->second;
+  entry.version = version;
+  entry.hold = hold;
+  for (auto &body : entry.variant_bodies) {
+    if (!lists(bodies, body.first) && !lists(entry.earlier_bodies, body.first))
+      entry.earlier_bodies.push_back(std::move(body));
+  }
+  entry.hint.variants = std::move(variants);
+  entry.variant_bodies = std::move(bodies);
+  encode_records(&entry);
 }
 
 bool Table::remove(const std::string &hash) {
@@ -246,7 +301,7 @@ const Entry *Table::held(const std::string &hash) const {
 }
 
 void diff(const Table &table, Sent *sent, std::uint64_t frame, Sabotage sabotage, std::size_t max,
-          Diff *out) {
+          Diff *out, Viewer viewer) {
   *out = Diff();
   // Unhints: a sent hash whose entry left the table or the budget (or, under hint-early-unhint,
   // any hint sent at an earlier callback).
@@ -284,7 +339,8 @@ void diff(const Table &table, Sent *sent, std::uint64_t frame, Sabotage sabotage
     if (!entry->admitted || entry->in_state || sent->hinted.count(entry->hint.hash) != 0) {
       continue;
     }
-    out->records.push_back(entry->record);
+    if (viewer.astc && (entry->hold & viewer.demand) != 0) continue;
+    out->records.push_back(viewer.astc ? entry->record : entry->passthrough_record);
     out->hinted.push_back(entry);
     sent->hinted[entry->hint.hash] = Sent::Hinted{frame, false};
   }
@@ -298,9 +354,11 @@ void pinned(const Table &table, const std::vector<const Sent *> &sinks,
       return;
     }
     (*out)[entry.hint.hash] = entry.body;
-    for (const auto &variant : entry.variant_bodies) {
-      if (variant.second != nullptr) {
-        (*out)[variant.first] = variant.second;
+    for (const auto *bodies : {&entry.variant_bodies, &entry.earlier_bodies}) {
+      for (const auto &variant : *bodies) {
+        if (variant.second != nullptr) {
+          (*out)[variant.first] = variant.second;
+        }
       }
     }
   };

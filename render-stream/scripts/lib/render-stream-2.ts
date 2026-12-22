@@ -465,7 +465,7 @@ export interface ResourcesMeta {
 
 /** render-stream.md "Session record": `resources.texture_delivery`. */
 export interface TextureDeliveryDeclaration {
-  mode: "rgba" | "passthrough" | "basis-uastc" | "basis-etc1s";
+  mode: "rgba" | "passthrough" | "basis-uastc" | "basis-etc1s" | "astc";
   /** The params_id prefix of the Basis encoder (e.g. "basisu-1.60"), null when there is none. */
   encoder: string | null;
 }
@@ -818,6 +818,7 @@ export interface TransactionTexture {
   /** new at /9 (render-stream.md "Textures and variants"): the alternative payloads, sorted by
    * encoding, at most one each; present only in a /9 stream. */
   variants?: TextureVariant[];
+  pending?: "astc";
   /** new at /15 (render-stream.md "Textures and variants"): the logical size Godot draws an "ok"
    * image at, present only when it differs from width/height. */
   size_override?: [number, number];
@@ -832,7 +833,7 @@ export interface TransactionTexture {
 
 /** render-stream.md "Textures and variants": one alternative payload of an ok image texture. */
 export interface TextureVariant {
-  encoding: "block" | "uastc" | "etc1s";
+  encoding: "block" | "uastc" | "etc1s" | "astc";
   hash: string;
   payload_bytes: number;
   format: string | null;
@@ -1590,7 +1591,7 @@ export function viewportFloatCount(rows: number): number {
 }
 const VARIANT_KEYS = ["encoding", "hash", "payload_bytes", "format", "params"];
 const VARIANT_KEYS_WITH_OPACITY = [...VARIANT_KEYS, "opacity"];
-const VARIANT_ENCODINGS = ["block", "uastc", "etc1s"] as const;
+const VARIANT_ENCODINGS = ["block", "uastc", "etc1s", "astc"] as const;
 const TEXTURE_DELIVERY_KEYS = ["mode", "encoder"];
 // The variants each mode offers beside `decoded`.
 const DELIVERY_MODE_ENCODINGS: Record<string, readonly string[]> = {
@@ -1598,6 +1599,7 @@ const DELIVERY_MODE_ENCODINGS: Record<string, readonly string[]> = {
   passthrough: ["block"],
   "basis-uastc": ["block", "uastc"],
   "basis-etc1s": ["etc1s"],
+  astc: ["block", "astc"],
 };
 const CANVAS_TEXTURE_KEYS = ["diffuse", "filter", "repeat"];
 const BASE_MESH_KEYS = [
@@ -2361,7 +2363,7 @@ function checkResourcesSchema(resources: unknown, offset: number): string[] {
     !(delivery.mode in DELIVERY_MODE_ENCODINGS)
   ) {
     return err(
-      '"texture_delivery.mode" must be "rgba", "passthrough", "basis-uastc" or "basis-etc1s"',
+      '"texture_delivery.mode" must be "rgba", "passthrough", "basis-uastc" or "basis-etc1s", or "astc"',
     );
   }
   if (
@@ -2374,6 +2376,9 @@ function checkResourcesSchema(resources: unknown, offset: number): string[] {
     return err(
       '"texture_delivery.encoder" is neither null nor a params_id prefix',
     );
+  }
+  if (delivery.mode === "astc" && delivery.encoder !== "astcenc-5.3.0") {
+    return err("astc delivery requires encoder astcenc-5.3.0");
   }
   // render-stream.md "Session record" (self-coded, like adoption-entry): exactly the three
   // keys, one of the three modes, frames 1..60 and max_bytes >= 0.
@@ -2780,7 +2785,11 @@ function variantsSchemaProblem(variants: unknown): string | null {
     if (!(variant.params === null || typeof variant.params === "string"))
       return 'has a variant "params" that is neither null nor a string';
     if (hasOpacity) {
-      if (variant.encoding !== "block" && !(variant.encoding === "uastc"))
+      if (
+        variant.encoding !== "block" &&
+        variant.encoding !== "uastc" &&
+        variant.encoding !== "astc"
+      )
         return "has an opacity reference on an unsupported variant encoding";
       const opacity = variant.opacity;
       if (
@@ -2806,17 +2815,19 @@ function checkTextureEntrySchema(t: unknown, offset: number): string[] {
     isPlainObject(t) && (t.kind === "viewport" || t.kind === "proxy");
   // render-stream.md "Textures and variants": an optional key, so the key list follows its presence.
   const hasOverride = !kindKeyed && isPlainObject(t) && "size_override" in t;
+  const pending = isPlainObject(t) && "pending" in t;
+  const keys = kindKeyed
+    ? t.kind === "viewport"
+      ? VIEWPORT_TEXTURE_KEYS
+      : PROXY_TEXTURE_KEYS
+    : hasOverride
+      ? TEXTURE_KEYS_WITH_SIZE_OVERRIDE
+      : TEXTURE_KEYS;
   if (
     !isPlainObject(t) ||
     !hasExactKeys(
       t,
-      kindKeyed
-        ? t.kind === "viewport"
-          ? VIEWPORT_TEXTURE_KEYS
-          : PROXY_TEXTURE_KEYS
-        : hasOverride
-          ? TEXTURE_KEYS_WITH_SIZE_OVERRIDE
-          : TEXTURE_KEYS,
+      pending ? [...keys.slice(0, 15), "pending", ...keys.slice(15)] : keys,
     )
   ) {
     return err("has the wrong keys");
@@ -2866,6 +2877,7 @@ function checkTextureEntrySchema(t: unknown, offset: number): string[] {
   if (!isInt(t.payload_bytes) || t.payload_bytes < 0) {
     return err('"payload_bytes" is not a non-negative integer');
   }
+  if (pending && t.pending !== "astc") return err('"pending" must be "astc"');
   const problem = variantsSchemaProblem(t.variants);
   if (problem !== null) return err(problem);
   if (hasOverride) {
@@ -7948,8 +7960,8 @@ function textureVersionRegressed(
     previous.status !== "freed" &&
     current.status !== "freed" &&
     statesEqual(
-      { ...previous, variants: undefined },
-      { ...current, variants: undefined },
+      { ...previous, variants: undefined, pending: undefined },
+      { ...current, variants: undefined, pending: undefined },
     ) &&
     variantsOnlyGrew(previous.variants ?? [], current.variants ?? [])
   ) {
@@ -8145,6 +8157,7 @@ function checkDeliveryInvariants(
   state: ResolvedState,
   declaration: TextureDeliveryDeclaration,
   offset: number,
+  live: boolean,
 ): string[] {
   const offered = DELIVERY_MODE_ENCODINGS[declaration.mode] ?? [];
   for (const t of state.textures.values()) {
@@ -8160,6 +8173,17 @@ function checkDeliveryInvariants(
     }
     if (variants.length > 0 && !okImage) {
       return err('only an "ok" image entry carries variants');
+    }
+    if (
+      t.pending &&
+      (!okImage ||
+        declaration.mode !== "astc" ||
+        !live ||
+        variants.some((v) => v.encoding === "astc"))
+    ) {
+      return err(
+        "pending astc requires a live ok image without an astc variant in astc mode",
+      );
     }
     let previous = -1;
     const hashes = new Set<string>(t.hash === null ? [] : [t.hash]);
@@ -8190,7 +8214,10 @@ function checkDeliveryInvariants(
         }
         if (v.params !== null) return err("a block variant has params");
       } else {
-        if (v.format !== null)
+        if (v.encoding === "astc") {
+          if (v.format !== "ASTC_4x4")
+            return err("an astc variant requires format ASTC_4x4");
+        } else if (v.format !== null)
           return err(`a ${v.encoding} variant has a format`);
         if (declaration.encoder === null) {
           return err(
@@ -8955,6 +8982,8 @@ function hintMetaError(
         differs ||=
           hv.hash !== v.hash ||
           hv.payload_bytes !== v.payload_bytes ||
+          hv.format !== v.format ||
+          hv.params !== v.params ||
           !jsonBitEqual(hv.opacity, v.opacity);
     }
     if (differs)
@@ -9931,6 +9960,7 @@ export function createRecordingValidator(
     ]);
   }
   const inlineMaxBytes = sessionMeta.resources.inline_max_bytes;
+  const astcMode = sessionMeta.resources.texture_delivery.mode === "astc";
   // render-stream.md "Session record"/: host_size_status must be consistent with
   // host_window_size, presentation_size and the host_visible_rect session block ("match" iff
   // host_window_size == presentation_size and the visible rect's size equals logical_size;
@@ -10303,6 +10333,31 @@ export function createRecordingValidator(
       const orphan = imOrphan(offset, "a resource_hint record");
       if (orphan) return orphan;
       const res = sessionMeta.resources;
+      const delivery = res.texture_delivery;
+      if (
+        delivery?.mode === "astc" ||
+        meta.variants.some((v) => v.encoding === "astc")
+      ) {
+        const hashes = new Set([meta.hash]);
+        for (const v of meta.variants) {
+          const valid =
+            delivery?.mode === "astc" &&
+            (v.encoding === "block"
+              ? v.format !== null &&
+                v.format in BLOCK_FORMATS &&
+                v.params === null
+              : v.encoding === "astc" &&
+                v.format === "ASTC_4x4" &&
+                delivery.encoder !== null &&
+                v.params?.startsWith(`${delivery.encoder}/`));
+          if (!valid || hashes.has(v.hash)) {
+            return [
+              `delivery-entry: record at offset ${offset}: resource_hint carries an invalid or duplicate variant in ASTC delivery`,
+            ];
+          }
+          hashes.add(v.hash);
+        }
+      }
       if (
         res.delivery === "inline" ||
         meta.payload_bytes <= res.inline_max_bytes
@@ -10883,6 +10938,7 @@ export function createRecordingValidator(
         nextState,
         sessionMeta.resources.texture_delivery as TextureDeliveryDeclaration,
         offset,
+        sessionMeta.stream.transport !== "file",
       );
       if (deliveryErrors.length > 0) return deliveryErrors;
       const adoptionErrors = checkAdoptionInvariants(
@@ -10965,31 +11021,41 @@ export function createRecordingValidator(
               `resource-payload: record at offset ${offset}: texture ${t.id} opacity map has the wrong shape or length`,
             ];
         }
-        if (t.payload_bytes > inlineMaxBytes) continue;
-        if (!carriedHashes.has(t.hash)) {
+        const required = t.payload_bytes <= inlineMaxBytes;
+        const carried = carriedHashes.has(t.hash);
+        if (required && !carried) {
           return [
             `resource-missing: record at offset ${offset}: texture ${t.id}'s hash ${t.hash} (payload_bytes ${t.payload_bytes} <= inline_max_bytes ${inlineMaxBytes}) never arrived as a resource record`,
           ];
         }
-        const shape = resourcePayloadShapes.get(t.hash);
-        if (
-          opacityShapes.has(t.hash) ||
-          (shape !== undefined &&
-            (shape.format !== t.format ||
-              shape.width !== t.width ||
-              shape.height !== t.height ||
-              shape.mipmaps !== t.mipmaps ||
-              (resourcePayloadLengths.get(t.hash) ?? -1) !== t.payload_bytes))
-        ) {
-          return [
-            `resource-payload: record at offset ${offset}: the resource for hash ${t.hash} decodes as ${shape?.format ?? "GOM1"} ${shape?.width ?? "?"}x${shape?.height ?? "?"}, texture ${t.id} declares ${t.format} ${t.width}x${t.height}`,
-          ];
+        if (carried && (required || astcMode)) {
+          const shape = resourcePayloadShapes.get(t.hash);
+          if (
+            opacityShapes.has(t.hash) ||
+            (astcMode && shape === undefined) ||
+            (shape !== undefined &&
+              (shape.format !== t.format ||
+                shape.width !== t.width ||
+                shape.height !== t.height ||
+                shape.mipmaps !== t.mipmaps ||
+                (resourcePayloadLengths.get(t.hash) ?? -1) !== t.payload_bytes))
+          ) {
+            return [
+              `resource-payload: record at offset ${offset}: the resource for hash ${t.hash} decodes as ${shape?.format ?? "GOM1"} ${shape?.width ?? "?"}x${shape?.height ?? "?"}, texture ${t.id} declares ${t.format} ${t.width}x${t.height}`,
+            ];
+          }
         }
         // a variant's payload, when this stream carries it, has the entry's
         // shape. Variants are never required to arrive as resource records.
         for (const v of t.variants ?? []) {
+          if (
+            !astcMode &&
+            t.payload_bytes > inlineMaxBytes &&
+            v.encoding !== "astc"
+          )
+            continue;
           if (!carriedHashes.has(v.hash)) continue;
-          if (v.encoding === "block") {
+          if (v.encoding === "block" || v.encoding === "astc") {
             const blockShape = resourcePayloadShapes.get(v.hash);
             if (
               blockShape === undefined ||
@@ -11000,7 +11066,7 @@ export function createRecordingValidator(
               (resourcePayloadLengths.get(v.hash) ?? -1) !== v.payload_bytes
             ) {
               return [
-                `resource-payload: record at offset ${offset}: the resource for block variant ${v.hash} of texture ${t.id} is not a ${v.format} ${t.width}x${t.height} GRT1 payload of ${v.payload_bytes} bytes`,
+                `resource-payload: record at offset ${offset}: the resource for ${v.encoding} variant ${v.hash} of texture ${t.id} is not a ${v.format} ${t.width}x${t.height} GRT1 payload of ${v.payload_bytes} bytes`,
               ];
             }
           } else {

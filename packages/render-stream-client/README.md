@@ -460,6 +460,21 @@ variables in `render-stream/protocol/streaming-host.md`. `stats()` reports
 (the last apply's; all 0 on a stream with no viewport surface). Items inside a surface are not
 pickable on the client (`pick_tree` stays root-only).
 
+## ASTC textures
+
+`directAstc` (default `true`) offers ASTC 4x4 textures encoded by the host. The client offers them
+only when the canvas's context lists the ASTC extension and a one-block test upload before the hello
+succeeds. They need no transcoder worker. While the host prepares a texture, the client draws it as
+one still loading, or keeps the copy it already has, and does not fetch the uncompressed one.
+Transactions do not wait for it.
+
+After the first frame that uploads ASTC, the client reads the context's error state once. If the
+context rejected an upload, the client stops using ASTC, fetches another encoding for the affected
+textures and leaves ASTC out of later hellos. A restored context repeats both checks.
+
+`directAstc: false` keeps the offer to the game's own compressed blocks and uncompressed textures,
+plus UASTC with `textureTranscoder`.
+
 ## Resource hint prefetch
 
 With `resourceHints: true`, the client keeps the host's hints in `hints()` and fetches their payloads

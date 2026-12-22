@@ -52,6 +52,10 @@ void rsc_set_gl_compatibility(RsCore *h, int32_t on);
 // G8kf: the receiver could not transcode this variant (hex hash); D3 skips it from now on. 1, or 0
 // for a malformed hash.
 int32_t rsc_refuse_variant(RsCore *h, const uint8_t *hash, size_t hlen);
+int32_t rsc_check_variant(RsCore *h, const uint8_t *hash, size_t hlen, const uint8_t *data, size_t len);
+// Uploads of the last apply that Godot refused: texture handles, bit 31 set when left without a RID.
+// Then execute the ops; rsc_text is the refused hashes, comma-separated.
+void rsc_uploads_failed(RsCore *h, const uint32_t *words, size_t n);
 void rsc_sha256_hex(const uint8_t *data, size_t len, uint8_t *out);
 // Apply stats: uploads/mesh_uploads become row counts; upload_count excludes placeholders.
 // Off by default; the RenderingServer operation stream is identical in either mode.

@@ -158,18 +158,21 @@ bool Mirror::texture_referenced(std::uint32_t id) const {
 void Mirror::reset_basis(Texture *texture) {
   invalidate_live_basis(*texture);
   texture->basis.reset();
-  texture->uastc_hash.clear();
-  texture->uastc_params.clear();
-  texture->uastc_bytes.reset();
-  texture->uastc_opacity = {};
+  texture->generated = {};
+  texture->generated_bytes.reset();
+  texture->generated_opacity.reset();
   texture->basis_result = BasisResult::Pending;
+  texture->astc_held_cases = 0;
 }
 
-void Mirror::set_basis_submit(BasisSubmit submit, bool live_only) {
+void Mirror::set_basis_submit(BasisSubmit submit, bool live_only, bool can_prepare,
+                              std::function<bool()> running) {
   std::lock_guard<std::mutex> lock(mutex_);
   clear_live_basis();
   live_basis_jobs_.clear();
   basis_submit_ = std::move(submit);
+  basis_can_prepare_ = can_prepare;
+  basis_running_ = std::move(running);
   live_basis_only_ = live_only && static_cast<bool>(basis_submit_);
   if (basis_submit_) live_basis_stats_ = {};
   if (live_basis_only_) {
@@ -210,8 +213,103 @@ void Mirror::clear_live_basis() {
       it->second.basis.reset();
     }
   }
+  clear_warm_images();
   live_basis_demand_ = {};
   live_basis_rescan_ = false;
+  // Nothing settles these any more, so no later snapshot may call them pending.
+  for (const auto id : astc_pending_) {
+    ++live_basis_stats_.pending_fallback;
+    Texture &texture = textures.at(id);
+    texture.pending_astc = false;
+    textures_.mark(id, &texture);
+    ++epoch_;
+  }
+  astc_pending_.clear();
+  astc_recheck_ = false;
+}
+
+void Mirror::add_warm_image(const PayloadCopy &copy, PayloadPtr bytes) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!bytes || copy.hash.empty() || !astc_eligible(copy, false)) return;
+  if (warm_images_.try_emplace(copy.hash, WarmImage{copy, std::move(bytes), false, nullptr}).second) {
+    warm_unsettled_.push_back(copy.hash);
+  }
+}
+
+void Mirror::forget_warm_image(const std::string &hash) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (warm_images_.erase(hash) == 0) return;
+  warm_unsettled_.remove(hash);
+  for (const auto &job : live_basis_jobs_) {
+    if (job->id() == 0 && job->source_hash() == hash && !warm_job_wanted(*job) && job->abandon()) {
+      ++live_basis_stats_.abandoned;
+    }
+  }
+}
+
+void Mirror::clear_warm_images() {
+  warm_images_.clear();
+  warm_unsettled_.clear();
+}
+
+// Whether a viewer wants the outcome for the warm image, or for a queued texture that waits for it.
+bool Mirror::warm_job_wanted(const BasisJob &job) const {
+  const auto warm = warm_images_.find(job.source_hash());
+  if (warm != warm_images_.end() && live_basis_demand_.wants(warm->second.copy)) return true;
+  return std::any_of(live_basis_deferred_.begin(), live_basis_deferred_.end(), [&](std::uint32_t id) {
+    const Texture *texture = textures_.find(id);
+    return texture->copy.hash == job.source_hash() && live_basis_demand_.wants(texture->copy);
+  });
+}
+
+bool Mirror::astc_eligible(const PayloadCopy &copy, bool updated) const {
+  if (!live_basis_only_ || !basis_can_prepare_ || live_basis_config_.codec != GeneratedCodec::Astc) {
+    return false;
+  }
+  const char *format = image_format_name(copy.format);
+  return basis_decline(format != nullptr ? format : "", copy.width, copy.height, updated,
+                       live_basis_config_.min_px) == BasisResult::Pending;
+}
+
+bool Mirror::astc_unsettled(const Texture &texture) const {
+  if (texture.kind != TextureKind::Image || texture.status != TextureStatus::Ok ||
+      texture.basis_result != BasisResult::Pending || texture.job || !texture.bytes ||
+      !astc_eligible(texture.copy, texture.updated)) {
+    return false;
+  }
+  // A running encode finishes, and is attached, even after its last viewer left.
+  const bool running = texture.basis && !(texture.basis->done() &&
+                                          texture.basis->outcome().error == "abandoned");
+  return running || live_basis_demand_.wants(texture.copy);
+}
+
+void Mirror::announce_astc(Texture &texture) {
+  const bool pending = astc_unsettled(texture);
+  if (!texture.job && texture.astc_held_cases != 0) {
+    // resolve_captured() may have published the key from a held snapshot. If nobody wants the variant
+    // any more, that key goes with this mutation, although this table never carried it.
+    const bool held = (texture.astc_held_cases & BasisDemand::case_of(texture.copy)) != 0;
+    texture.astc_held_cases = 0;
+    if (held && !pending && !texture.pending_astc) {
+      ++live_basis_stats_.pending_published;
+      ++live_basis_stats_.pending_fallback;
+      textures_.mark(texture.id, &texture);
+      ++epoch_;
+      return;
+    }
+  }
+  if (pending == texture.pending_astc) return;
+  texture.pending_astc = pending;
+  if (pending) {
+    astc_pending_.insert(texture.id);
+    ++live_basis_stats_.pending_published;
+  } else {
+    astc_pending_.erase(texture.id);
+    ++(texture.generated.hash.empty() ? live_basis_stats_.pending_fallback
+                                      : live_basis_stats_.pending_settled);
+  }
+  textures_.mark(texture.id, &texture);
+  ++epoch_;
 }
 
 void Mirror::consider_live_basis(Texture &texture) {
@@ -361,12 +459,17 @@ bool Mirror::decline_basis(Texture &texture, const BasisConfig &config) {
   return true;
 }
 
+namespace {
+BasisJobPtr make_basis_job(std::uint32_t id, std::uint64_t version, const PayloadCopy &copy,
+                           const PayloadPtr &bytes) {
+  return std::make_shared<BasisJob>(id, version, copy.hash, bytes, image_format_name(copy.format),
+                                    copy.width, copy.height, copy.mipmaps_known && copy.mipmaps,
+                                    copy.source_key);
+}
+}  // namespace
+
 bool Mirror::submit_basis(Texture &texture) {
-  auto job = std::make_shared<BasisJob>(texture.id, texture.version, texture.copy.hash, texture.bytes,
-                                       image_format_name(texture.copy.format), texture.copy.width,
-                                       texture.copy.height,
-                                       texture.copy.mipmaps_known && texture.copy.mipmaps,
-                                       texture.copy.source_key);
+  auto job = make_basis_job(texture.id, texture.version, texture.copy, texture.bytes);
   if (!basis_submit_(job)) return false;
   texture_delivery_note_basis_submit();
   texture.basis = std::move(job);
@@ -381,19 +484,28 @@ bool Mirror::attach_basis(Texture &texture, std::uint32_t id, const BasisJob &jo
     texture_delivery_note_basis_result(false, true, job);
     return false;
   }
-  if (!outcome.ok || outcome.ktx2 == nullptr || outcome.hash == texture.copy.hash) {
+  const bool attached = take_basis_outcome(texture, id, job);
+  texture_delivery_note_basis_result(attached, false, job);
+  return attached;
+}
+
+void Mirror::set_generated(Texture *texture, const BasisJob::Outcome &outcome) {
+  texture->generated = {outcome.hash, outcome.params, outcome.body->identity_size(),
+                        outcome.opacity.hash, outcome.opacity.payload_bytes};
+  texture->generated_bytes = outcome.body;
+  texture->generated_opacity = outcome.opacity.body;
+}
+
+bool Mirror::take_basis_outcome(Texture &texture, std::uint32_t id, const BasisJob &job) {
+  const auto &outcome = job.outcome();
+  if (!outcome.ok || outcome.body == nullptr || outcome.hash == texture.copy.hash) {
     texture.basis_result = outcome.lookup_miss ? BasisResult::CacheMiss : BasisResult::Failed;
-    texture_delivery_note_basis_result(false, false, job);
     return false;
   }
   textures_.mark(id, &texture);
-  texture.uastc_hash = outcome.hash;
-  texture.uastc_params = outcome.params;
-  texture.uastc_bytes = outcome.ktx2;
-  texture.uastc_opacity = outcome.opacity;
+  set_generated(&texture, outcome);
   texture.basis_result = outcome.store_failed ? BasisResult::StoreFailed :
       outcome.cache == "hit" ? BasisResult::CacheHit : BasisResult::Encoded;
-  texture_delivery_note_basis_result(true, false, job);
   return true;
 }
 
@@ -404,11 +516,14 @@ void Mirror::update_live_basis_demand(BasisDemand demand) {
   live_basis_demand_ = demand;
   live_basis_rescan_ = demand.cases != 0 && (live_basis_rescan_ || (demand.cases & ~previous) != 0);
   if ((previous & ~demand.cases) == 0) return;
+  astc_recheck_ = true;
 
   auto &textures = textures_.unmarked();
   for (const auto &job : live_basis_jobs_) {
     const auto it = textures.find(job->id());
-    if ((it == textures.end() || !demand.wants(it->second.copy)) && job->abandon()) {
+    const bool wanted = job->id() == 0 ? warm_job_wanted(*job)
+                                       : it != textures.end() && demand.wants(it->second.copy);
+    if (!wanted && job->abandon()) {
       ++live_basis_stats_.abandoned;
     }
   }
@@ -428,16 +543,61 @@ void Mirror::update_live_basis_demand(BasisDemand demand) {
 std::size_t Mirror::service_live_basis() {
   auto &textures = textures_.unmarked();
   const bool rescan = std::exchange(live_basis_rescan_, false);
+  // Every way out of the queue announces: a finished job in collect(), a dead pool at its submit, a
+  // copy that settles into a decline in the unsettled walk, and a dropped demand here. A mutation (an
+  // update, a replacement, a free) marks its texture, and the snapshot announces every marked one.
+  if (std::exchange(astc_recheck_, false)) {
+    for (auto it = astc_pending_.begin(); it != astc_pending_.end();) {
+      announce_astc(textures.at(*it++));  // may erase its own id
+    }
+  }
   std::size_t attached = 0;
+  const auto abandoned = [](const BasisJobPtr &job) {
+    return job->done() && job->outcome().error == "abandoned";
+  };
+  // Takes a texture out of the queue with the outcome its content already has.
+  const auto settle_deferred = [&](std::list<std::uint32_t>::iterator it, const BasisJob &job) {
+    auto &texture = textures.at(*it);
+    if (take_basis_outcome(texture, *it, job)) ++attached;
+    texture.basis_deferred.reset();
+    announce_astc(texture);
+    return live_basis_deferred_.erase(it);
+  };
   auto collect = [&](bool reconsider) {
     std::erase_if(live_basis_jobs_, [&](const BasisJobPtr &job) {
       if (!job->done()) return false;
+      const auto warm = warm_images_.find(job->source_hash());
+      // A failure settles it only for its own job: another texture's encode can still succeed.
+      const bool settles_warm = warm != warm_images_.end() && !warm->second.settled && !abandoned(job) &&
+                                (job->id() == 0 || job->outcome().ok);
+      if (settles_warm) {
+        warm->second.settled = true;
+        warm->second.done = job;
+        warm_unsettled_.remove(job->source_hash());
+      }
+      if (job->id() == 0) {
+        if (abandoned(job)) return true;
+        bool used = settles_warm;
+        // The hint can be gone while a texture still waits for this encode.
+        for (auto it = live_basis_deferred_.begin(); it != live_basis_deferred_.end();) {
+          if (textures.at(*it).copy.hash != job->source_hash()) {
+            ++it;
+            continue;
+          }
+          it = settle_deferred(it, *job);
+          used = true;
+        }
+        const auto &outcome = job->outcome();
+        texture_delivery_note_basis_result(used && outcome.ok && outcome.body, !used, *job);
+        return true;
+      }
       const auto it = textures.find(job->id());
       if (it != textures.end() && it->second.basis == job) {
         auto &texture = it->second;
         texture.basis.reset();
         if (attach_basis(texture, it->first, *job)) ++attached;
         if (reconsider) consider_live_basis(texture);  // a stale version can still be eligible
+        announce_astc(texture);
       } else if (job->outcome().error != "abandoned") {
         texture_delivery_note_basis_result(false, true, *job);
       }
@@ -458,6 +618,7 @@ std::size_t Mirror::service_live_basis() {
     std::sort(ids.begin(), ids.end());
     for (auto id : ids) {
       consider_live_basis(textures.at(id));
+      announce_astc(textures.at(id));
     }
   }
   for (auto it = live_basis_unsettled_.begin(); it != live_basis_unsettled_.end();) {
@@ -471,14 +632,69 @@ std::size_t Mirror::service_live_basis() {
     if (texture.job) continue;  // a mispredict stays with the decoded publication path
     if (live_basis_demand_.cases != 0 && resolve_pending(&texture)) ++epoch_;
     consider_live_basis(texture);
+    announce_astc(texture);
   }
   const auto limit = static_cast<std::size_t>(2 * std::max(1, live_basis_config_.encode_workers));
-  while (!live_basis_deferred_.empty() && live_basis_jobs_.size() < limit) {
-    auto &texture = textures.at(live_basis_deferred_.front());
-    if (!submit_basis(texture)) break;
-    live_basis_deferred_.pop_front();
+  // Whether a job for this content is queued, running or not collected yet.
+  const auto encoding = [&](const std::string &hash, bool warm_only) {
+    return std::any_of(live_basis_jobs_.begin(), live_basis_jobs_.end(), [&](const BasisJobPtr &job) {
+      return job->source_hash() == hash && (!warm_only || job->id() == 0) && !abandoned(job);
+    });
+  };
+  bool full = false;
+  bool scene_waits = false;  // a texture still needs a job slot of its own
+  for (auto it = live_basis_deferred_.begin(); it != live_basis_deferred_.end();) {
+    auto &texture = textures.at(*it);
+    const auto warm = warm_images_.find(texture.copy.hash);
+    if (warm != warm_images_.end() && warm->second.done) {
+      it = settle_deferred(it, *warm->second.done);
+      continue;
+    }
+    if (encoding(texture.copy.hash, warm == warm_images_.end())) {
+      ++it;  // this encode is for its content too
+      continue;
+    }
+    full = full || live_basis_jobs_.size() >= limit;
+    if (full) {
+      scene_waits = true;
+      if (warm_images_.empty()) break;
+      ++it;
+      continue;
+    }
+    if (!submit_basis(texture)) {
+      if (!basis_running_ || basis_running_()) {
+        full = true;  // the next callback tries again
+        continue;
+      }
+      // The pool is gone. That is final for this content.
+      texture.basis_result = BasisResult::Unavailable;
+      it = live_basis_deferred_.erase(it);
+      texture.basis_deferred.reset();
+      announce_astc(texture);
+      continue;
+    }
+    it = live_basis_deferred_.erase(it);
     texture.basis_deferred.reset();
     live_basis_jobs_.push_back(texture.basis);
+  }
+  for (auto it = warm_unsettled_.begin();
+       !scene_waits && it != warm_unsettled_.end() && live_basis_jobs_.size() < limit;) {
+    WarmImage &warm = warm_images_.at(*it);
+    if (!live_basis_demand_.wants(warm.copy) || encoding(*it, false)) {
+      ++it;
+      continue;
+    }
+    const auto job = make_basis_job(0, 0, warm.copy, warm.bytes);
+    if (basis_submit_(job)) {
+      texture_delivery_note_basis_submit();
+      live_basis_jobs_.push_back(job);
+      ++it;
+    } else if (!basis_running_ || basis_running_()) {
+      break;
+    } else {
+      warm.settled = true;
+      it = warm_unsettled_.erase(it);
+    }
   }
   // A completed lookup may be included in this frame. An unfinished lookup never holds it.
   collect(true);
@@ -612,14 +828,9 @@ TextureEntry Mirror::wire_entry(const Texture &texture) {
     request.block.format = copy.block_format;
     request.block.payload_bytes =
         static_cast<std::uint64_t>(std::max<std::int64_t>(copy.block_payload_bytes, 0));
-    // G8ku: the lazy uastc variant, once attached (service_basis).
-    request.uastc_hash = texture.uastc_hash;
-    request.uastc_params = texture.uastc_params;
-    request.uastc_opacity_hash = texture.uastc_opacity.hash;
-    request.uastc_opacity_payload_bytes = texture.uastc_opacity.payload_bytes;
-    request.uastc_payload_bytes =
-        texture.uastc_bytes != nullptr ? static_cast<std::uint64_t>(texture.uastc_bytes->size()) : 0;
+    request.generated = texture.generated;  // once its lazy encode is attached (service_basis)
     out.variants = texture_variants(request);
+    out.pending_astc = texture.pending_astc;
   } else {
     out.has_reason = texture.has_reason;
     out.reason = texture.reason;
@@ -1101,6 +1312,12 @@ void Mirror::set_hint_watch(bool on) {
   std::lock_guard<std::mutex> lock(mutex_);
   hint_watch_ = on;
   hint_watched_.clear();
+  if (!on) {
+    clear_warm_images();
+    for (const auto &job : live_basis_jobs_) {
+      if (job->id() == 0 && !warm_job_wanted(*job) && job->abandon()) ++live_basis_stats_.abandoned;
+    }
+  }
 }
 
 void Mirror::poll_hint_sources(std::vector<HintSource> *out) {
@@ -1141,17 +1358,80 @@ void Mirror::poll_hint_sources(std::vector<HintSource> *out) {
     if (settled.bytes == nullptr) {
       continue;
     }
-    HintSource source;
-    source.rid = settled.rid;
-    source.entry = wire_entry(settled);
-    source.body = settled.bytes;
-    variant_bodies_of(source.entry, settled.copy, settled.uastc_hash, settled.uastc_bytes,
-                      settled.uastc_opacity, [&](const auto &hash, const auto &body) {
-                        source.variant_bodies.emplace_back(hash, body);
-                      });
+    HintSource source = hint_source(settled);
     out->push_back(std::move(source));
   }
   hint_watched_.resize(keep);
+}
+
+Mirror::HintSource Mirror::hint_source(const Texture &settled) const {
+  HintSource source;
+  source.rid = settled.rid;
+  source.entry = wire_entry(settled);
+  source.body = settled.bytes;
+  if (settled.basis_result == BasisResult::Pending && !settled.updated) source.hold = hint_hold(settled.copy);
+  variant_bodies_of(source.entry, settled.copy, settled.generated, settled.generated_bytes,
+                    settled.generated_opacity, [&](const auto &hash, const auto &body) {
+                      source.variant_bodies.emplace_back(hash, body);
+                    });
+  return source;
+}
+
+std::uint16_t Mirror::hint_hold(const PayloadCopy &copy) const {
+  const BasisConfig config = texture_delivery_basis_config();
+  if (!texture_delivery_basis_enabled() || config.codec != GeneratedCodec::Astc || !basis_can_prepare_) {
+    return 0;
+  }
+  const char *format = image_format_name(copy.format);
+  return basis_decline(format != nullptr ? format : "", copy.width, copy.height, false,
+                       config.min_px) == BasisResult::Pending ? BasisDemand::case_of(copy) : 0;
+}
+
+bool Mirror::hint_moved(std::uint64_t rid, const std::string &hash, std::uint64_t version,
+                        std::uint16_t hold, HintSource *out) const {
+  if (!texture_delivery_basis_enabled() ||
+      texture_delivery_basis_config().codec != GeneratedCodec::Astc) {
+    return false;
+  }
+  std::lock_guard<std::mutex> lock(mutex_);
+  const auto it = texture_by_rid_.find(rid);
+  const auto warm = warm_images_.find(hash);
+  // The variant another encode of this content made, if any.
+  const auto add_warm_variant = [&](Texture *image) {
+    if (!warm->second.done) return;
+    const auto &outcome = warm->second.done->outcome();
+    if (outcome.ok && outcome.body && outcome.hash != hash) set_generated(image, outcome);
+  };
+  if (it == texture_by_rid_.end()) {
+    if (hold == 0 || warm == warm_images_.end() || !warm->second.settled) return false;
+    Texture image;
+    image.kind = TextureKind::Image;
+    image.status = TextureStatus::Ok;
+    image.rid = rid;
+    image.version = version;
+    image.copy = warm->second.copy;
+    image.bytes = warm->second.bytes;
+    image.basis_result = BasisResult::Unavailable;  // settled, whichever way
+    add_warm_variant(&image);
+    *out = hint_source(image);
+    return true;
+  }
+  const Texture *texture = textures_.find(it->second);
+  if (texture == nullptr || texture->kind != TextureKind::Image || texture->status != TextureStatus::Ok ||
+      (texture->version == version && (hold == 0 || texture->basis_result == BasisResult::Pending))) {
+    return false;
+  }
+  Texture settled = *texture;  // a copy: the table is left as it is
+  settle(&settled);            // texture_hash() also reads a finished job this callback has not taken in
+  if (settled.job || !settled.bytes || settled.copy.hash != hash) return false;
+  if (hold != 0 && settled.basis_result != BasisResult::Pending && settled.generated.hash.empty() &&
+      warm != warm_images_.end()) {
+    // This texture ended without a variant, but another encode of its content can still make one.
+    if (!warm->second.settled) return false;
+    add_warm_variant(&settled);
+  }
+  *out = hint_source(settled);
+  return true;
 }
 
 int Mirror::texture_hash(std::uint64_t rid, std::string *hash) const {
@@ -1335,11 +1615,11 @@ void Mirror::copy_texture_content(Texture *t, const Texture *b) {
   // The content's pending encode and attached variants move with it.
   t->updated = b->updated;
   t->basis = b->basis;
-  t->uastc_hash = b->uastc_hash;
-  t->uastc_params = b->uastc_params;
-  t->uastc_bytes = b->uastc_bytes;
-  t->uastc_opacity = b->uastc_opacity;
+  t->generated = b->generated;
+  t->generated_bytes = b->generated_bytes;
+  t->generated_opacity = b->generated_opacity;
   t->basis_result = b->basis_result;
+  t->astc_held_cases = 0;
   t->override_w = b->override_w;  // GLES3's texture_replace copies the whole struct
   t->override_h = b->override_h;
 }

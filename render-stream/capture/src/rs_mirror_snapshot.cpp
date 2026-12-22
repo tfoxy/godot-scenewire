@@ -233,6 +233,7 @@ void Mirror::res_publish_resources(
     ++stats_.hc_resources_visited;
     Texture &texture = it->second;
     settle(&texture);  // G8kw: a finished worker's hash and bytes, before they are published
+    announce_astc(texture);  // a copy that finished since snapshot()'s own pass publishes its hash here
     ResShare share;
     TextureEntry entry;
     if (pending_ids_.count(id) != 0) {
@@ -258,8 +259,8 @@ void Mirror::res_publish_resources(
         share.payloads.emplace_back(texture.copy.hash, texture.bytes);
         // G8kp: every variant the entry lists travels in the same content-addressed map (store,
         // HTTP), never as an inline record (rs_captured.h variant_refs).
-        variant_bodies_of(entry, texture.copy, texture.uastc_hash, texture.uastc_bytes,
-                          texture.uastc_opacity, [&](const auto &hash, const auto &body) {
+        variant_bodies_of(entry, texture.copy, texture.generated, texture.generated_bytes,
+                          texture.generated_opacity, [&](const auto &hash, const auto &body) {
                             share.payloads.emplace_back(hash, body);
                           });
       } else if (texture.job != nullptr && texture.kind == TextureKind::Image &&
@@ -442,6 +443,8 @@ Captured Mirror::snapshot(std::uint64_t seq, std::uint64_t frame) {
     if (resolve_pending(&texture)) {
       ++epoch_;  // the version moved under a snapshot taken before service_pending ran
     }
+    // A worker or another thread's hook may have changed the image after service_basis().
+    announce_astc(texture);
     if (publish_pending_ && texture.job != nullptr && texture.kind == TextureKind::Image &&
         texture.status == TextureStatus::Ok && !texture.published_ok) {
       pending_ids.insert(id);
@@ -791,8 +794,13 @@ Captured Mirror::snapshot(std::uint64_t seq, std::uint64_t frame) {
     PendingTexture pending;
     pending.index = out.textures.index_of(job.first);
     pending.job = std::move(job.second);
+    Texture &texture = tex_map.at(job.first);
+    pending.astc_eligible = texture.basis_result == BasisResult::Pending &&
+                            astc_eligible(texture.copy, texture.updated);
+    if (pending.astc_eligible) texture.astc_held_cases |= live_basis_demand_.cases;
     captured.pending.push_back(std::move(pending));
   }
+  if (live_basis_only_) captured.generated_demand = live_basis_demand_.cases;
   captured.payloads = pub_payloads_;
   captured.dynamic_only = pub_dynamic_only_;
   if (!captured.dynamic_only.empty()) {

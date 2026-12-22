@@ -41,6 +41,7 @@ const api = {
     /** VS4: the client's `viewports` option (undefined: the package's default, on). */
     viewports?: boolean;
     textureTranscoder?: TextureTranscoderOptions;
+    directAstc?: boolean;
     resourceHoldMs?: number;
     observeTransactions?: boolean;
   }) {
@@ -58,6 +59,7 @@ const api = {
       applyOn: o.applyOn,
       viewports: o.viewports,
       textureTranscoder: o.textureTranscoder,
+      directAstc: o.directAstc,
       resourceHoldMs: o.resourceHoldMs,
       pacingObserver: o.observeTransactions
         ? {

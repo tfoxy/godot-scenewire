@@ -385,6 +385,7 @@ export default function () {
               wasmUrl: "/core/rs_gsw_wasm_bg.wasm",
             },
             textureTranscoder: { wasmUrl: "/core/basis_transcoder.wasm" },
+            directAstc: false,
             creditWindow: 1,
           }),
         { url, origin, overlap },

@@ -187,6 +187,8 @@ for directory in manifest["data"]:
     files = recordings | {entry["file"] for entry in index["store"] if entry["sha256"] in hashes}
     files.update(("dynamic/mesh1-dyn.body", "dynamic/mesh1-tri.body", "dynamic/mesh2-tri.body",
                   "uastc-opacity-hinted.rs24", "zero-runs.json"))
+    files.update("astc-" + name + ".rs24" for name in (
+        "only", "opacity", "block", "pending-ready", "pending-dropped", "pending-block", "hinted"))
     files.add(index["predictor"]["file"])
     files.update(entry["file"] for entry in index["invalid"]
                  if entry["file"].startswith(("invalid/predict-", "invalid/zr-")))

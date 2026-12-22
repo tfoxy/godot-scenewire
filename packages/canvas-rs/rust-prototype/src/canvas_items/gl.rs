@@ -2829,7 +2829,8 @@ impl CanvasItemsExecutor {
         self.read(None, width, height, out, true)
     }
 
-    /// `gl.getError()`, for tests (never on the frame path).
+    /// `gl.getError()`. It stalls until the GPU process answers, so a frame path may read it
+    /// only a bounded number of times per session.
     pub fn gl_error(&self) -> u32 {
         unsafe { self.gl.raw.get_error() }
     }
@@ -3153,6 +3154,10 @@ impl CanvasItemsExecutor {
                     }
                     stats.texture_uploads += 1;
                     stats.texture_upload_bytes += len;
+                    stats.astc_uploads += u32::from(matches!(
+                        format,
+                        CompressedFormat::Astc4x4 | CompressedFormat::Astc8x8
+                    ));
                 }
                 TextureOp::Free { id } => {
                     self.surface_aliases.remove(&id);

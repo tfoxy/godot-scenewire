@@ -271,7 +271,8 @@ void encoders_finish_end(std::size_t dropped) {
     g_live.previews.reset();
   }
   if (g_stream.basis_config.drain && g_stream.encoders_started) {
-    log_line("stream: drained the uastc encode pool at stream end");
+    log_line(std::string("stream: drained the ") +
+             rs::generated_codec_name(g_stream.basis_config.codec) + " encode pool at stream end");
     rs::mirror_instance().set_basis_submit(nullptr);
     dropped = rs::texture_encode_pool().discard_queued();
   }
@@ -280,7 +281,8 @@ void encoders_finish_end(std::size_t dropped) {
   }
   g_stream.encoders_started = false;
   if (dropped != 0) {
-    log_line("stream: dropped " + std::to_string(dropped) + " queued uastc encodes at stream end");
+    log_line("stream: dropped " + std::to_string(dropped) + " queued " +
+             rs::generated_codec_name(g_stream.basis_config.codec) + " encodes at stream end");
   }
 }
 

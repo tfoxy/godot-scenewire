@@ -3,7 +3,7 @@
 use super::{AdoptedContent, EntryStatus, Filter, Hash, Id, Origin, Repeat};
 
 // render-stream.md "Textures and variants": the encoding of a texture variant, in wire (sorted) order.
-wire_enum!(VariantEncoding { Block = "block", Uastc = "uastc", Etc1s = "etc1s" });
+wire_enum!(VariantEncoding { Block = "block", Uastc = "uastc", Etc1s = "etc1s", Astc = "astc" });
 
 // render-stream.md "Non-root viewports": /16 adds `viewport` and `proxy` (meta-schema below /16).
 wire_enum!(TextureKind {
@@ -46,6 +46,8 @@ pub struct Texture {
     /// /9 only (render-stream.md "Textures and variants"): the alternative payloads, sorted by
     /// encoding, at most one each; empty below /9.
     pub variants: Vec<TextureVariant>,
+    /// A live ASTC preparation is outstanding for this version.
+    pub pending_astc: bool,
     /// /15 only (render-stream.md "Textures and variants"): the logical `[width, height]` Godot draws an
     /// `ok` image at when it differs from the payload's `width`/`height`; `None` otherwise (and
     /// always below /15). Texel-size math (region UVs, nine-patch, `TEXTURE_PIXEL_SIZE`) uses it;
@@ -78,8 +80,8 @@ pub struct TextureVariant {
     pub opacity: Option<(Hash, u64)>,
     pub hash: Hash,
     pub payload_bytes: i64,
-    /// `block` only: the source block format.
+    /// Block and ASTC variants carry their upload format.
     pub format: Option<Box<str>>,
-    /// Basis encodings only: the params_id.
+    /// Generated encodings carry the encoder parameters.
     pub params: Option<Box<str>>,
 }

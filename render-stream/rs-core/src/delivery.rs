@@ -2,12 +2,18 @@
 //! `ok` image texture a receiver fetches and uploads.
 //!
 //! **D3's fixed rule.** The receiver's own hello lists `texture_encodings` (its preference, from
-//! `block`, `uastc`, `etc1s`, `decoded`) and `gpu_formats` (Godot's feature names it can upload:
+//! `block`, `uastc`, `etc1s`, `astc`, `decoded`) and `gpu_formats` (Godot's feature names it can upload:
 //! `s3tc`, `bptc`, `rgtc`, `etc2`, `astc`, or `none`). The chosen payload is the first encoding of
 //! `texture_encodings` that the entry lists, where `block` counts only if the variant's format
 //! family is in `gpu_formats`, and `decoded` (the base entry, always present, D5) comes last
 //! whatever the list says. A receiver with no transcoder never lists `uastc`/`etc1s`; one that
 //! does gets no Basis choice here until G8ku, so the rule falls through to `decoded`.
+//!
+//! **ASTC.** `astc` counts only with the `astc` family in `gpu_formats`; partial edge blocks need
+//! no alignment. While the host is still preparing that variant (`pending`), an entry whose walk
+//! reaches `astc` selects nothing: the receiver requests no payload for it, keeps a resident one
+//! of the same version, and otherwise draws it as a payload still in flight
+//! ([`DeliveryPrefs::awaits`]).
 //!
 //! **WebGL's alignment rule (G8kwh).** WebGL refuses a BC (S3TC, BPTC, RGTC) level 0 whose width
 //! or height is not a multiple of 4; desktop GL takes it. A WebGL receiver sets
@@ -45,7 +51,7 @@ pub fn is_bc_family(family: &str) -> bool {
 /// The families [`block_family`] knows, in the order hellos list them.
 pub const FAMILIES: [&str; 5] = ["s3tc", "bptc", "rgtc", "etc2", "astc"];
 /// The encodings a hello may list (render-stream.md "Hello").
-pub const ENCODINGS: [&str; 4] = ["block", "uastc", "etc1s", "decoded"];
+pub const ENCODINGS: [&str; 5] = ["block", "uastc", "etc1s", "astc", "decoded"];
 
 /// `^[a-z0-9]+(,[a-z0-9]+)*$`, at most 96 characters (render-stream.md "Hello").
 pub fn valid_list(text: &str) -> bool {
@@ -86,6 +92,8 @@ pub struct DeliveryPrefs {
     pub transcoder_aligns: bool,
     /// Maximum uploadable side for compressed variants. Decoded textures can be resized.
     pub max_texture_side: Option<i64>,
+    /// The session's delivery mode is `astc` (not part of the hello): see [`Self::checks_body`].
+    pub astc_session: bool,
 }
 
 impl Default for DeliveryPrefs {
@@ -98,6 +106,7 @@ impl Default for DeliveryPrefs {
             bc_aligned_only: false,
             transcoder_aligns: false,
             max_texture_side: None,
+            astc_session: false,
         }
     }
 }
@@ -106,9 +115,9 @@ impl Default for DeliveryPrefs {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Selected<'a> {
     pub hash: Hash,
-    /// `"decoded"`, `"block"` or (G8ku) `"uastc"`.
+    /// `"decoded"`, `"block"`, `"uastc"` or `"astc"`.
     pub encoding: &'static str,
-    /// The block variant's format (None for `decoded`: the payload names its own).
+    /// The block or ASTC variant's format (None for `decoded`: the payload names its own).
     pub format: Option<&'a str>,
 }
 
@@ -131,7 +140,7 @@ impl DeliveryPrefs {
         for e in encodings.split(',') {
             if !ENCODINGS.contains(&e) {
                 return Err(format!(
-                    "texture_encodings names {e:?} (expected block, uastc, etc1s, decoded)"
+                    "texture_encodings names {e:?} (expected block, uastc, etc1s, astc, decoded)"
                 ));
             }
             if enc.iter().any(|x| &**x == e) {
@@ -161,6 +170,7 @@ impl DeliveryPrefs {
             bc_aligned_only: false,
             transcoder_aligns: false,
             max_texture_side: None,
+            astc_session: false,
         })
     }
 
@@ -184,6 +194,13 @@ impl DeliveryPrefs {
         }
     }
 
+    /// Whether a body chosen as `encoding` must match its entry before it is uploaded: an ASTC one
+    /// always, and in a session of mode `astc` every compressed one. Other sessions do not promise
+    /// it (the validator checks only required inline bodies there), so theirs are taken as they are.
+    pub fn checks_body(&self, encoding: &str) -> bool {
+        encoding == "astc" || (self.astc_session && encoding != "decoded")
+    }
+
     /// Whether the receiver can upload `family` (a [`block_family`] name).
     pub fn has_family(&self, family: &str) -> bool {
         self.gpu_formats.iter().any(|f| &**f == family)
@@ -196,11 +213,23 @@ impl DeliveryPrefs {
 
     /// D6 (G8ku): whether a texture resident as `resident` (a hash uploaded at `resident_version`)
     /// stays as it is for entry `t` although D3 now chooses another payload: under `keep`, any
-    /// payload of the entry's current version (its base hash or one of its variants) stays.
+    /// payload of the entry's current version (its base hash or one of its variants) stays. While
+    /// the entry awaits its ASTC variant that holds under `upgrade` too: there is nothing to
+    /// switch to yet.
     pub fn keeps(&self, t: &Texture, resident: Hash, resident_version: i64) -> bool {
-        !self.upgrade
-            && t.version == resident_version
+        t.version == resident_version
             && (t.hash == Some(resident) || t.variants.iter().any(|v| v.hash == resident))
+            && (!self.upgrade || self.awaits(t))
+    }
+
+    /// Whether `t` is an `ok` image with no payload to request yet, because the host is preparing
+    /// the ASTC variant this receiver would take. It is loading, neither failed nor unavailable.
+    pub fn awaits(&self, t: &Texture) -> bool {
+        t.pending_astc
+            && t.kind == TextureKind::Image
+            && t.status == EntryStatus::Ok
+            && t.hash.is_some()
+            && self.select(t).is_none()
     }
 
     /// Select a hinted texture with the same preferences and refusal rules as demand.
@@ -222,6 +251,7 @@ impl DeliveryPrefs {
             mipmaps: h.mipmaps,
             payload_bytes: h.payload_bytes,
             variants: h.variants.clone(),
+            pending_astc: false,
             size_override: None,
             viewport: None,
             target: None,
@@ -236,7 +266,9 @@ impl DeliveryPrefs {
         Some((s.hash, s.encoding, bytes))
     }
 
-    /// D3 for one texture entry: None unless it is an `ok` image with a hash.
+    /// D3 for one texture entry: None unless it is an `ok` image with a hash, and None while such
+    /// an image awaits its ASTC variant ([`Self::awaits`]). None is never a reason to use the
+    /// entry's decoded hash instead.
     pub fn select<'a>(&self, t: &'a Texture) -> Option<Selected<'a>> {
         if t.kind != TextureKind::Image || t.status != EntryStatus::Ok {
             return None;
@@ -298,6 +330,21 @@ impl DeliveryPrefs {
                         });
                     }
                 }
+                // An oversized entry already took `decoded` above, so it never waits here.
+                "astc" if self.has_family("astc") => {
+                    if let Some(v) = t.variants.iter().find(|v| {
+                        v.encoding == VariantEncoding::Astc && !self.refused.contains(&v.hash)
+                    }) {
+                        return Some(Selected {
+                            hash: v.hash,
+                            encoding: "astc",
+                            format: v.format.as_deref(),
+                        });
+                    }
+                    if t.pending_astc {
+                        return None;
+                    }
+                }
                 // etc1s: no transcoder path yet (G8ke).
                 _ => {}
             }
@@ -328,6 +375,7 @@ mod tests {
             mipmaps: false,
             payload_bytes: 10,
             variants,
+            pending_astc: false,
             size_override: None,
             viewport: None,
             target: None,
@@ -520,6 +568,131 @@ mod tests {
     fn decoded_first_wins() {
         let p = DeliveryPrefs::parse("decoded,block", "s3tc").unwrap();
         assert_eq!(p.select(&tex(vec![block("DXT1", 2)])).unwrap().encoding, "decoded");
+    }
+
+    fn astc(b: u8) -> TextureVariant {
+        TextureVariant {
+            encoding: VariantEncoding::Astc,
+            opacity: None,
+            hash: Hash([b; 32]),
+            payload_bytes: 10,
+            format: Some("ASTC_4x4".into()),
+            params: Some("astcenc-5.3.0/4x4/ldr-linear/fastest".into()),
+        }
+    }
+
+    /// Each row is one entry against one receiver: what is chosen once the ASTC variant is
+    /// listed, while it is pending, and after the listed variant's hash was refused.
+    #[test]
+    fn astc_selection_matrix() {
+        const FULL: &str = "s3tc,bptc,rgtc,etc2,astc";
+        const ORDER: &str = "block,astc,decoded";
+        struct Case {
+            name: &'static str,
+            order: &'static str,
+            gpu: &'static str,
+            original: Option<&'static str>,
+            size: (i64, i64),
+            max: Option<i64>,
+            listed: &'static str,
+            pending: Option<&'static str>,
+            refused: &'static str,
+        }
+        let base = Case {
+            name: "",
+            order: ORDER,
+            gpu: FULL,
+            original: None,
+            size: (8, 8),
+            max: None,
+            listed: "astc",
+            pending: None,
+            refused: "decoded",
+        };
+        let cases = [
+            Case { name: "BC and ASTC, BC original", original: Some("DXT5"), listed: "block",
+                pending: Some("block"), refused: "block", ..base },
+            Case { name: "ASTC preferred over a BC original", order: "astc,block,decoded",
+                original: Some("DXT5"), refused: "block", ..base },
+            Case { name: "ASTC only", gpu: "etc2,astc", original: Some("DXT5"), ..base },
+            Case { name: "s3tc without bptc over a BPTC original", gpu: "s3tc,astc",
+                original: Some("BPTC_RGBA"), ..base },
+            Case { name: "s3tc without bptc or astc", gpu: "s3tc", original: Some("BPTC_RGBA"),
+                listed: "decoded", pending: Some("decoded"), ..base },
+            Case { name: "ETC2 only", gpu: "etc2", original: Some("DXT5"), listed: "decoded",
+                pending: Some("decoded"), ..base },
+            Case { name: "no formats", gpu: "none", original: Some("DXT5"), listed: "decoded",
+                pending: Some("decoded"), ..base },
+            Case { name: "original ASTC", gpu: "etc2,astc", original: Some("ASTC_4x4"),
+                listed: "block", pending: Some("block"), refused: "block", ..base },
+            Case { name: "no original", ..base },
+            Case { name: "misaligned BC", original: Some("DXT5"), size: (150, 110), ..base },
+            Case { name: "ASTC edge blocks", gpu: "astc", size: (5, 3), ..base },
+            Case { name: "over the maximum side", size: (5380, 8), max: Some(4096),
+                listed: "decoded", pending: Some("decoded"), ..base },
+            Case { name: "decoded first", order: "decoded,astc", listed: "decoded",
+                pending: Some("decoded"), ..base },
+            Case { name: "ASTC not offered", order: "block,decoded", listed: "decoded",
+                pending: Some("decoded"), ..base },
+        ];
+        for c in cases {
+            let mut p = DeliveryPrefs::parse(c.order, c.gpu).unwrap();
+            p.bc_aligned_only = true;
+            p.max_texture_side = c.max;
+            let originals: Vec<_> = c.original.map(|f| block(f, 2)).into_iter().collect();
+            let mut t = tex(originals.clone());
+            (t.width, t.height) = c.size;
+            let hint = |t: &Texture| crate::meta::ResourceHint {
+                hash: t.hash.unwrap(),
+                format: "RGBA8".into(),
+                source_format: None,
+                width: t.width,
+                height: t.height,
+                mipmaps: false,
+                payload_bytes: 64,
+                variants: t.variants.clone(),
+                path: None,
+                cause: crate::meta::HintCause::Create,
+                priority: 0,
+            };
+
+            t.pending_astc = true;
+            for upgrade in [false, true] {
+                p.upgrade = upgrade;
+                assert_eq!(p.select(&t).map(|s| s.encoding), c.pending, "{}: pending", c.name);
+                assert_eq!(p.awaits(&t), c.pending.is_none(), "{}", c.name);
+            }
+
+            t.pending_astc = false;
+            t.variants.push(astc(3));
+            let s = p.select(&t).unwrap();
+            assert_eq!(s.encoding, c.listed, "{}: listed", c.name);
+            assert!(!p.awaits(&t));
+            let bytes = if s.encoding == "decoded" { 64 } else { 10 };
+            assert_eq!(p.select_hint(&hint(&t)), Some((s.hash, s.encoding, bytes)), "{}", c.name);
+
+            p.refuse(Hash([3; 32]));
+            assert_eq!(p.select(&t).unwrap().encoding, c.refused, "{}: refused", c.name);
+            assert_eq!(p.select_hint(&hint(&t)).unwrap().1, c.refused, "{}", c.name);
+        }
+    }
+
+    #[test]
+    fn a_pending_entry_keeps_a_payload_of_its_version_under_either_policy() {
+        let mut t = tex(vec![block("BPTC_RGBA", 2)]);
+        t.pending_astc = true;
+        let mut p = DeliveryPrefs::parse("block,astc,decoded", "astc").unwrap();
+        for upgrade in [false, true] {
+            p.upgrade = upgrade;
+            assert!(p.keeps(&t, Hash([1; 32]), 1));
+            assert!(p.keeps(&t, Hash([2; 32]), 1));
+            assert!(!p.keeps(&t, Hash([1; 32]), 0), "older content is never kept");
+            assert!(!p.keeps(&t, Hash([9; 32]), 1), "an unlisted hash is never kept");
+        }
+        // Settled without a variant, `upgrade` chooses normally again.
+        t.pending_astc = false;
+        assert_eq!(p.select(&t).unwrap().encoding, "decoded");
+        assert!(!p.keeps(&t, Hash([2; 32]), 1));
     }
 
     #[test]

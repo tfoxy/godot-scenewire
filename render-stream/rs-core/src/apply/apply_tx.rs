@@ -41,6 +41,9 @@ impl Applier {
         let delta = merged.as_ref().unwrap_or(delta);
         if static_active {
             self.absorb_deferred(state, payloads);
+        }
+        self.refuse_mismatched_bodies(state, payloads);
+        if static_active {
             self.begin_static(state, delta, payloads);
         }
         // Frozen subtree: one membership sync per apply. `frozen` (the held items) is

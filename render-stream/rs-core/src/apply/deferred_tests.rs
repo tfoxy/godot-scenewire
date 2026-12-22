@@ -20,6 +20,7 @@ fn pixels(seed: u8) -> payloads::TexturePixels {
         format: "RGBA8".into(),
         mipmaps: false,
         data_len: 256,
+        encoded_len: 0,
         refetchable: false,
         released: false,
         level0_bytes: (256) as u64,

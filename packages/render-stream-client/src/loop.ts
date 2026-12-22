@@ -90,7 +90,7 @@ import {
   type RenderStreamFrameCap,
   type RenderStreamFrameCapBounds,
 } from "./frame-cap";
-import { clientHello, type LoadingPreviewRequest } from "./hello";
+import { clientHello, type LoadingPreviewRequest, withoutAstc } from "./hello";
 import { type HintLead, HintTable } from "./hints";
 import type { LatProbe } from "./lat-probe";
 import {
@@ -478,6 +478,10 @@ export interface LoopOptions {
   resourceHints?: boolean;
   clientTweens?: boolean;
   textureTranscoder?: BasisTranscoder;
+  /** Offer ASTC when the canvas's `gpuFormats` lists it. */
+  directAstc?: boolean;
+  /** Repeat the ASTC probe upload on a restored context; absent when ASTC is not in use. */
+  probeAstc?: () => boolean;
   clientFlipbooks?: boolean;
   loadingPreviews?: LoadingPreviewRequest;
   /** Hint GETs at once, default 2; clamped below the fetch cap to reserve a demand slot. */
@@ -1086,12 +1090,14 @@ export class StreamLoop {
     if (this.phase === "disposed" || this.ctx === "ok") return;
     this.configureItemUploads();
     this.ctx = "restoring";
+    this.astcProbeDue = this.o.probeAstc !== undefined;
     this.dropDrawFences();
     this.resetSaver();
     this.o.core.pauseParticles?.(false);
     this.cap.activity(this.o.clock.now(), "restore");
   }
 
+  private astcProbeDue = false;
   private drawSerial = 0;
   private releaseDrain = false;
   private tweenWaitPaused = false;
@@ -1369,8 +1375,11 @@ export class StreamLoop {
           backing: c.backing,
           css: c.css,
           dprMilli: c.dprMilli,
-          gpuFormats: c.gpuFormats,
+          gpuFormats: this.o.core.astcStopped?.()
+            ? withoutAstc(c.gpuFormats)
+            : c.gpuFormats,
           textureTranscoderReady: this.o.textureTranscoder !== undefined,
+          directAstc: this.o.directAstc,
           itemMeta: this.ext?.request ?? null,
           clientTweens: this.o.clientTweens,
           clientFlipbooks: this.o.clientFlipbooks,
@@ -2209,8 +2218,7 @@ export class StreamLoop {
         !p.bodies.has(n.hash) &&
         !this.unavailable.has(n.hash) &&
         !(fetcher?.has(n.hash) ?? false) &&
-        ((this.prefetch === null && this.o.textureTranscoder === undefined) ||
-          !this.o.core.isStaged(n.hash)) &&
+        (!this.stagesAhead() || !this.o.core.isStaged(n.hash)) &&
         (!n.flipbookOnly || this.canRequestFlipbook(n.hash)),
     );
     for (const n of misses)
@@ -2275,8 +2283,7 @@ export class StreamLoop {
       .filter(
         (n) =>
           !this.unavailable.has(n.hash) &&
-          ((this.prefetch === null && this.o.textureTranscoder === undefined) ||
-            !this.o.core.isStaged(n.hash)) &&
+          (!this.stagesAhead() || !this.o.core.isStaged(n.hash)) &&
           (!n.flipbookOnly || this.canRequestFlipbook(n.hash)),
       )
       .map((n) => n.hash);
@@ -2287,6 +2294,15 @@ export class StreamLoop {
     }
     this.advancePending();
     if (this.pending?.stage === "ready") this.applyReady(draw);
+  }
+
+  /** A hint or a variant's fallback can stage a payload before a transaction needs it. */
+  private stagesAhead(): boolean {
+    return (
+      this.prefetch !== null ||
+      this.o.textureTranscoder !== undefined ||
+      this.o.directAstc === true
+    );
   }
 
   private canRequestFlipbook(hash: string): boolean {
@@ -2401,10 +2417,14 @@ export class StreamLoop {
     const p = this.pending as Pending;
     const core = this.o.core;
     const seq = p.item.seq;
-    // A hint or variant fallback may have staged these before the transaction took them.
-    if (this.prefetch !== null || this.o.textureTranscoder !== undefined)
+    // A hint or variant fallback may have staged these before the transaction took them. A body
+    // the fetcher still has a result for is taken with that result, below: a result left behind
+    // would later answer for a body that is gone.
+    const stagedAhead = (h: string): boolean =>
+      core.isStaged(h) && !(this.fetcher?.has(h) ?? false);
+    if (this.stagesAhead())
       for (const n of p.item.needed)
-        if (!p.bodies.has(n.hash) && core.isStaged(n.hash))
+        if (!p.bodies.has(n.hash) && stagedAhead(n.hash))
           p.bodies.set(n.hash, null);
     const deferred = this.deferred;
     const unavailable = this.unavailable;
@@ -2412,7 +2432,7 @@ export class StreamLoop {
       for (const n of p.item.needed) {
         if (!n.flipbookOnly) {
           if (deferred.get(n.hash)?.flipbookOnly) deferred.delete(n.hash);
-        } else if (core.isStaged(n.hash)) {
+        } else if (stagedAhead(n.hash)) {
           p.bodies.set(n.hash, null);
         } else if (
           !deferred.has(n.hash) &&
@@ -2975,10 +2995,14 @@ export class StreamLoop {
     this.cold.drew(start);
   }
 
-  private didDraw(seq: number): void {
+  private takeUploadFallback(seq: number): void {
     const fallback = this.o.core.takeUploadFallback?.();
     if (fallback !== undefined)
       this.fetchTextureFallback(fallback.refused, fallback.replacements, seq);
+  }
+
+  private didDraw(seq: number): void {
+    this.takeUploadFallback(seq);
     this.drawFences?.add(this.drawSerial);
     this.releaseDrain = this.makeFetcher !== null;
     this.drawSerial++;
@@ -3128,6 +3152,15 @@ export class StreamLoop {
    * transaction's apply. */
   private stepContext(): void {
     if (this.ctx !== "restoring") return;
+    if (this.astcProbeDue) {
+      // Before any resident texture is fetched or uploaded again.
+      this.astcProbeDue = false;
+      if (this.o.core.astcStopped?.() === false && !this.o.probeAstc?.()) {
+        this.o.core.stopAstc?.();
+        if (this.conn?.sessionSeen)
+          this.takeUploadFallback(this.lastAppliedSeq);
+      }
+    }
     if (!this.conn?.sessionSeen) {
       // Resume executor preparation while waiting for the session. The core
       // will discard stale residency when it adopts the session.
@@ -3148,7 +3181,6 @@ export class StreamLoop {
         this.restoreFetcher.start(this.restoreWant);
       }
     }
-    let relower = false;
     if (this.restoreFetcher !== null) {
       const seq = this.lastAppliedSeq;
       for (const r of this.restoreFetcher.poll().results) {
@@ -3183,7 +3215,6 @@ export class StreamLoop {
             failed.error,
             true,
           );
-          relower = true;
           continue;
         }
         // The KTX2 arrival already put its transcode in the store.
@@ -3203,10 +3234,10 @@ export class StreamLoop {
       this.ctx = "ok";
       return;
     }
-    // Nothing accepted and unapplied: a revisit re-lowers what the unavailable payloads drew.
-    // With a run due, that run re-lowers them.
+    // Nothing accepted and unapplied: re-lower what drew a texture that left residency (its
+    // payload unavailable, its ASTC pending or rejected). The core declines when none did. With a
+    // run due, that run re-lowers them.
     if (
-      relower &&
       this.pending === null &&
       this.queue.length === 0 &&
       this.applyDue === null

@@ -156,6 +156,7 @@
 #include "rs_captured.h"
 #include "rs_flipbooks.h"
 #include "rs_basis_demand.h"
+#include "rs_passthrough_view.h"
 #include "rs_texture_preview_demand.h"
 #include "rs_hints.h"
 #include "rs_dev_paths.h"
@@ -916,6 +917,10 @@ class Hub {
   std::uint64_t preview_publication_epoch_ = 0;
   rs::PreviewDemand preview_demand_;
   void set_basis_demand(Conn &c, rs::BasisDemand demand);
+  bool astc_host() const { return template_.resources.texture_delivery.mode == "astc"; }
+  // The views the connections without the ASTC grant share, of the plain snapshot and of its flip-book
+  // view. Null while no such connection is open.
+  std::unique_ptr<rs::PassthroughView> passthrough_views_[2];
   rs::BasisDemand basis_demand_;
   std::array<std::size_t, rs::BasisDemand::kCases> basis_demand_counts_{};
   std::function<void(rs::BasisDemand)> basis_demand_observer_;

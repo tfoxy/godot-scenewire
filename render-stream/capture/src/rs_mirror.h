@@ -1012,8 +1012,23 @@ class Mirror {
     rs2::TextureEntry entry;
     PayloadPtr body;
     std::vector<std::pair<std::string, PayloadPtr>> variant_bodies;
+    std::uint16_t hold = 0;  // hint_hold()
   };
   void poll_hint_sources(std::vector<HintSource> *out);
+  // The demand case of an image whose ASTC variant may still come (rs_hints.h Entry::hold), 0 when
+  // none will. `copy` is a settled image outside the table, such as one the warm pass prepared.
+  std::uint16_t hint_hold(const PayloadCopy &copy) const;
+  // Whether a hint for `hash`, made at the texture's `version` with `hold`, is out of date on an ASTC host:
+  // its held variants settled, or the texture has another version of the same content, which can be
+  // eligible where the earlier one was not. Fills `out` as poll_hint_sources().
+  // A RID outside the table answers from its warm image.
+  bool hint_moved(std::uint64_t rid, const std::string &hash, std::uint64_t version, std::uint16_t hold,
+                  HintSource *out) const;
+  // A hinted image the scene does not name yet, so not in the table. On a live-only ASTC host it is
+  // encoded after every waiting scene texture, and its result serves the hint and any texture that
+  // later has the same content. Kept until the hint leaves (forget), the watch or the encoder ends.
+  void add_warm_image(const PayloadCopy &copy, PayloadPtr bytes);
+  void forget_warm_image(const std::string &hash);
   // The content hash of `rid`'s texture now: 0 unknown RID; 1 an `ok` image (`hash` empty while a
   // newer worker is still running); 2 known but not an ok image.
   int texture_hash(std::uint64_t rid, std::string *hash) const;
@@ -1164,9 +1179,12 @@ class Mirror {
   // --- lazy Basis variants (rs_texture_delivery.h) --
   //
   // `submit` queues an encode (rs_texture_basis.h submit_basis_job); null (the default, and every
-  // stream but /9 basis-uastc) means no encode is ever started. Survives reset().
+  // stream but basis-uastc and astc ones) means no encode is ever started. Survives reset().
   using BasisSubmit = std::function<bool(const BasisJobPtr &)>;
-  void set_basis_submit(BasisSubmit submit, bool live_only = false);
+  // `can_prepare`: a job may produce a variant (false for a lookup without a cache). `running`: whether
+  // a refused submit can succeed later; null means it always can.
+  void set_basis_submit(BasisSubmit submit, bool live_only = false, bool can_prepare = true,
+                        std::function<bool()> running = nullptr);
   // Revokes obsolete live work immediately. Reactivation and publication wait for service_basis().
   void update_live_basis_demand(BasisDemand demand);
   // Runs before the snapshot. Live-only mode applies the accepted hellos to a bounded queue
@@ -1178,6 +1196,10 @@ class Mirror {
     std::int64_t skipped = 0;
     std::int64_t reactivated = 0;
     std::int64_t abandoned = 0;
+    // `"pending":"astc"` keys: published, then cleared by a variant (settled) or without one.
+    std::int64_t pending_published = 0;
+    std::int64_t pending_settled = 0;
+    std::int64_t pending_fallback = 0;
   };
   LiveBasisStats live_basis_stats() const;
   // The current image outcome for a prepare request, read after service_basis on the main thread.
@@ -1301,17 +1323,20 @@ class Mirror {
     bool published_ok = false;
     std::uint64_t pending_version = 0;
     // G8ku (D6, D12): `updated` once a texture_2d_update reached it (D12(a): never Basis after);
-    // the encode of the current content while it runs; the attached uastc variant; and
+    // the encode of the current content while it runs; the attached generated variant; and
     // the Basis result for the current content.
     bool updated = false;
     bool basis_skipped_for_demand = false;
     BasisJobPtr basis;
     std::optional<std::list<std::uint32_t>::iterator> basis_deferred;
-    std::string uastc_hash;
-    std::string uastc_params;
-    PayloadPtr uastc_bytes;
-    OpacityPayload uastc_opacity;
+    GeneratedVariant generated;
+    PayloadPtr generated_bytes;
+    PayloadPtr generated_opacity;
     BasisResult basis_result = BasisResult::Pending;
+    bool pending_astc = false;  // the entry carries `"pending":"astc"` (announce_astc)
+    // The demand cases of snapshots that carry this content's unfinished copy: resolving one can
+    // publish the key before this table has it.
+    std::uint16_t astc_held_cases = 0;
     // Canvas fields (kind == Canvas only).
     bool has_diffuse = false;
     std::uint32_t diffuse_id = 0;
@@ -1570,17 +1595,42 @@ class Mirror {
   static bool decline_basis(Texture &texture, const BasisConfig &config);
   bool submit_basis(Texture &texture);
   bool attach_basis(Texture &texture, std::uint32_t id, const BasisJob &job);
+  static void set_generated(Texture *texture, const BasisJob::Outcome &outcome);
+  // Gives the texture the outcome of a job for its content, whatever texture or image that job was for.
+  bool take_basis_outcome(Texture &texture, std::uint32_t id, const BasisJob &job);
   std::size_t service_live_basis();
+  // Whether an image of this copy can enter the ASTC queue of a live-only stream.
+  bool astc_eligible(const PayloadCopy &copy, bool updated) const;
+  // Whether the ASTC job of the image's current content is wanted and unfinished.
+  bool astc_unsettled(const Texture &texture) const;
+  // Brings the entry's pending key in line with astc_unsettled(). A change is a mutation.
+  void announce_astc(Texture &texture);
+  HintSource hint_source(const Texture &settled) const;
   BasisSubmit basis_submit_;
   bool live_basis_only_ = false;
   BasisConfig live_basis_config_;
   BasisDemand live_basis_demand_;
   bool live_basis_rescan_ = false;
+  bool basis_can_prepare_ = true;
+  std::function<bool()> basis_running_;
+  std::set<std::uint32_t> astc_pending_;  // the textures with `pending_astc`
+  bool astc_recheck_ = false;  // a demand case left since the last service
   LiveBasisStats live_basis_stats_;
   std::list<std::uint32_t> live_basis_deferred_;
   std::set<std::uint32_t> live_basis_unsettled_;
   // Retain even superseded running jobs until completion so they still occupy a slot.
   std::vector<BasisJobPtr> live_basis_jobs_;
+  // add_warm_image(), by content hash. Their jobs have texture id 0, which no texture has.
+  struct WarmImage {
+    PayloadCopy copy;
+    PayloadPtr bytes;
+    bool settled = false;
+    BasisJobPtr done;  // the finished job, null while unsettled and when the pool is gone
+  };
+  std::unordered_map<std::string, WarmImage> warm_images_;
+  std::list<std::string> warm_unsettled_;  // in hint order, those with a running job included
+  bool warm_job_wanted(const BasisJob &job) const;
+  void clear_warm_images();
   // Meshes (G5e).
   Mesh *find_mesh(std::uint64_t rid);  // HC4b: marks the mesh (a write)
   const Mesh *peek_mesh(std::uint64_t rid) const;

@@ -273,6 +273,7 @@ pub(super) fn parse_options(json: &str) -> Result<Opts, String> {
         return Err("loading_placeholder: preview requires live_protocol: 24 and loading_previews".into());
     }
     o.transcoder = json.contains("\"transcoder\":true");
+    o.opacity_maps = o.transcoder || json.contains("\"opacity_maps\":true");
     o.no_viewports = json.contains("\"viewports\":false");
     o.policy = parse_policy_options(json)?;
     o.exec.damage = o.policy.damage != DamagePreset::Off;

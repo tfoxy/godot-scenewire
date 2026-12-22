@@ -345,6 +345,23 @@ void test_integrator_sources() {
         "integrator: the table retains the source origin");
 }
 
+// A refreshed hint can name fewer bodies than the record a sink already has.
+void test_refresh_keeps_sent_bodies() {
+  hints::Table table;
+  hints::Source source;
+  source.hint.hash = hex64('d');
+  source.body = body_of(100);
+  source.variant_bodies.emplace_back(hex64('a'), body_of(64));
+  check(table.add(std::move(source)), "add the hint");
+  table.walk();
+  table.refresh(hex64('d'), 2, 0, {}, {});
+  table.refresh(hex64('d'), 3, 0, {}, {{hex64('a'), body_of(64)}});
+  table.refresh(hex64('d'), 4, 0, {}, {});
+  std::map<std::string, rs::PayloadPtr> pins;
+  hints::pinned(table, {}, &pins);
+  check(pins.size() == 2 && pins.count(hex64('a')) == 1, "a body an earlier record named stays servable");
+}
+
 void test_at_rest_bytes() {
   hints::Entry e;
   e.body = body_of(100);
@@ -352,6 +369,19 @@ void test_at_rest_bytes() {
   check(hints::at_rest_bytes(e, nullptr) == 130, "body plus variants");
   check(hints::at_rest_bytes(e, [](const rs::PayloadPtr &) -> std::uint64_t { return 5; }) == 140,
         "plus each body's sibling once made");
+  // A block and an ASTC variant that share one proof.
+  const auto variant = [](rs2::VariantEncoding encoding, char hash) {
+    rs2::TextureVariant out;
+    out.encoding = encoding;
+    out.hash = hex64(hash);
+    out.opacity_hash = hex64('p');
+    return out;
+  };
+  e.hint.variants = {variant(rs2::VariantEncoding::Block, 'v'), variant(rs2::VariantEncoding::Astc, 'a')};
+  e.variant_bodies.emplace_back(hex64('p'), body_of(18));
+  e.variant_bodies.emplace_back(hex64('a'), body_of(64));
+  e.variant_bodies.emplace_back(hex64('p'), body_of(18));
+  check(hints::at_rest_bytes(e, nullptr) == 148, "a shared proof counts once, an ASTC body not at all");
 }
 
 }  // namespace
@@ -362,6 +392,7 @@ int main() {
   test_sabotages();
   test_path_rule();
   test_integrator_sources();
+  test_refresh_keeps_sent_bodies();
   test_at_rest_bytes();
   if (g_failures == 0) {
     std::printf("rs15: all checks passed\n");

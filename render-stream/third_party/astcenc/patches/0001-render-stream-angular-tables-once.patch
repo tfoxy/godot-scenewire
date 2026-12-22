@@ -1,0 +1,29 @@
+--- a/astcenc_weight_align.cpp
++++ b/astcenc_weight_align.cpp
+@@ -68,8 +68,9 @@
+ 	static bool print_once { true };
+ #endif
+ 
+-/* See header for documentation. */
+-void prepare_angular_tables()
++/* The tables are shared by every context, so only the first caller may write them: a later
++ * context_alloc must not store to tables another thread is reading. */
++static bool fill_angular_tables()
+ {
+ 	for (unsigned int i = 0; i < ANGULAR_STEPS; i++)
+ 	{
+@@ -81,6 +82,14 @@
+ 			cos_table[j][i] = static_cast<float>(cosf((2.0f * astc::PI / (SINCOS_STEPS - 1.0f)) * angle_step * static_cast<float>(j)));
+ 		}
+ 	}
++	return true;
++}
++
++/* See header for documentation. */
++void prepare_angular_tables()
++{
++	static const bool ready = fill_angular_tables();
++	(void)ready;
+ }
+ 
+ /**

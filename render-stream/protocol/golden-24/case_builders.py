@@ -82,6 +82,8 @@ def draw_oracle(states):
                              for entry in snapshot["items"]]
         snapshot["textures"] = [
             texture(entry) | {"variants": state["textures"][entry["id"]].get("variants", [])}
+            | {key: state["textures"][entry["id"]][key]
+               for key in ("pending", "size_override") if key in state["textures"][entry["id"]]}
             for entry in snapshot["textures"]
         ]
         snapshot["meshes"] = [
@@ -108,9 +110,12 @@ def draw_records(states, stream_id, session_id, *, fulls=None, payloads=None, li
             raw = draw.patch_transaction_bytes(index, index, index - 1, states[index - 2], state)
         tx = transaction(raw, shader_time=draw_shader_time(state, index))
         meta, _ = tx
-        for entry in meta["textures"]:
+        for entry_index, entry in enumerate(meta["textures"]):
             model = state["textures"][entry["id"]]
-            entry["variants"] = model.get("variants", [])
+            entry["variants"] = deepcopy(model.get("variants", []))
+            meta["textures"][entry_index] = before(entry, "canvas", {
+                key: model[key] for key in ("pending", "size_override") if key in model
+            })
         if payloads is not None:
             wanted = list(dict.fromkeys(
                 ref["hash"]

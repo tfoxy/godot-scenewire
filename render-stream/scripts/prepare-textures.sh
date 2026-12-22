@@ -14,9 +14,11 @@
 #   --cache-encodings LIST  comma-separated encodings to persist (default: all)
 #   --max-bytes N       GRC_TEXTURE_CACHE_MAX_BYTES (LRU budget; default unbounded)
 #   --workers N         GRC_TEXTURE_WORKERS (default: synchronous)
-#   --no-uastc          skip the UASTC warm-up (use the /8 capture policy)
+#   --codec NAME        the variant to warm: uastc (default) or astc
+#   --no-uastc          skip the warm-up of generated variants
 #   --encode-workers N  GRC_TEXTURE_ENCODE_WORKERS, 1..64 (default 2), or 0 for cache lookup only
-#   --uastc-level N     GRC_TEXTURE_UASTC_LEVEL 0..4 (default: the capture's; the cache is keyed by it)
+#   --uastc-level N     GRC_TEXTURE_UASTC_LEVEL 0..4 (default: the capture's; the cache is keyed by it).
+#                       Only for --codec uastc
 #   --out DIR           keep the run's logs and the capture's evidence here (default: removed)
 #   --binary PATH       the 4.5.1 release template (default: the pinned one)
 #   --extension PATH    the capture's .gdextension (default: capture/build)
@@ -32,7 +34,9 @@
 # GRC_TEXTURE_ENCODE_DRAIN=1, so every admitted texture (D12) is encoded and stored in the cache
 # under (source key, uastc, params_id) and the run waits for the encode pool before it ends. A
 # session on this cache (same level) then runs zero UASTC encodes. Encoding costs ~1 s per
-# megapixel per thread at the default level, so a large pack takes minutes.
+# megapixel per thread at the default level, so a large pack takes minutes. With --codec astc the
+# policy is GRC_TEXTURE_DELIVERY=astc, the entries are (source key, astc, params_id), and an encode
+# is several times faster.
 #
 # The run strips every inherited GRC_*/RS_* variable and DISPLAY/WAYLAND_DISPLAY. The cache
 # is the only destination for payload bodies. Logs and evidence use a private temp directory.
@@ -48,6 +52,7 @@ MAX_BYTES=""
 CACHE_ENCODINGS=""
 WORKERS=""
 UASTC=1
+CODEC=uastc
 ENCODE_WORKERS=""
 UASTC_LEVEL=""
 OUT_KEEP=""
@@ -68,6 +73,7 @@ while [ $# -gt 0 ]; do
 	--cache-encodings) CACHE_ENCODINGS="${2:-}"; shift 2 ;;
 	--max-bytes) MAX_BYTES="${2:-}"; shift 2 ;;
 	--workers) WORKERS="${2:-}"; shift 2 ;;
+	--codec) CODEC="${2:-}"; shift 2 ;;
 	--no-uastc) UASTC=0; shift ;;
 	--encode-workers) ENCODE_WORKERS="${2:-}"; shift 2 ;;
 	--uastc-level) UASTC_LEVEL="${2:-}"; shift 2 ;;
@@ -82,6 +88,12 @@ done
 
 [ -n "$CACHE" ] || die "--cache <dir> is required"
 [ -n "$MODE" ] && [ -n "$SOURCE" ] || die "one of --project, --images or --list is required"
+case "$CODEC" in
+uastc) DELIVERY=basis-uastc ;;
+astc) DELIVERY=astc ;;
+*) die "--codec must be uastc or astc, not '$CODEC'" ;;
+esac
+[ "$CODEC" = uastc ] || [ -z "$UASTC_LEVEL" ] || die "--uastc-level needs --codec uastc"
 [ -x "$BINARY" ] || die "binary not found or not executable: $BINARY"
 [ -f "$EXTENSION" ] || die "extension not found: $EXTENSION (run scripts/build-capture.sh)"
 [ -f "$CALIBRATION" ] || die "calibration not found: $CALIBRATION"
@@ -148,7 +160,7 @@ ENVV=(
 	RS_PREPARE_LIST="$LIST" RS_PREPARE_LOG="$WORK/prepare.jsonl" GRC_STREAM_VERSION=24
 )
 if [ "$UASTC" = 1 ]; then
-	ENVV+=(GRC_TEXTURE_DELIVERY=basis-uastc
+	ENVV+=(GRC_TEXTURE_DELIVERY="$DELIVERY"
 		GRC_TEXTURE_ENCODE_DRAIN=1)
 	[ -n "$ENCODE_WORKERS" ] && ENVV+=(GRC_TEXTURE_ENCODE_WORKERS="$ENCODE_WORKERS")
 	[ -n "$UASTC_LEVEL" ] && ENVV+=(GRC_TEXTURE_UASTC_LEVEL="$UASTC_LEVEL")

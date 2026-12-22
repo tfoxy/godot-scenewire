@@ -307,7 +307,7 @@ add_library(render_stream_capture SHARED ${GRC_CAPTURE_SOURCES})
 target_compile_definitions(render_stream_capture PRIVATE SCENEWIRE_DEV_PATHS=$<BOOL:${SCENEWIRE_DEV_PATHS}>)
 target_include_directories(render_stream_capture PRIVATE src vendor ${GRC_INJECT_GEN})
 add_dependencies(render_stream_capture grc_inject_script)
-target_link_libraries(render_stream_capture PRIVATE grc_warnings grc_codecs grc_basisu grc_platform)
+target_link_libraries(render_stream_capture PRIVATE grc_warnings grc_codecs grc_basisu grc_astcenc grc_platform)
 set_target_properties(render_stream_capture PROPERTIES
   CXX_VISIBILITY_PRESET hidden
   VISIBILITY_INLINES_HIDDEN ON
@@ -812,11 +812,11 @@ endif()
 # snapshots (full-transaction bytes) and log lines; stop/drain/refusal, mispredict, the fault knob.
 add_executable(rs_texture_worker_test
   test/rs_texture_worker_test.cpp src/rs_texture_worker.cpp ${GRC_MIRROR_SOURCES} src/rs_texture_delivery.cpp
-  src/rs_texture_basis.cpp src/rs_basis_encode.cpp src/rs_texture_cache.cpp
+  src/rs_texture_basis.cpp src/rs_basis_encode.cpp src/rs_astc_encode.cpp src/rs_texture_cache.cpp
   src/rs_resource_log.cpp src/rs_shader_payload.cpp src/rs_texture_payload.cpp
   src/rs_mesh_payload.cpp src/rs_sha256.cpp src/rs2_codec.cpp src/rs2_diff.cpp)
 target_include_directories(rs_texture_worker_test PRIVATE src)
-target_link_libraries(rs_texture_worker_test PRIVATE grc_warnings grc_codecs grc_basisu grc_platform Threads::Threads)
+target_link_libraries(rs_texture_worker_test PRIVATE grc_warnings grc_codecs grc_basisu grc_astcenc grc_platform Threads::Threads)
 grc_add_test(NAME rs_texture_worker COMMAND rs_texture_worker_test)
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
@@ -948,7 +948,7 @@ add_executable(rs_lean_proxy_test test/rs_lean_proxy_test.cpp ${GRC_CAPTURE_SOUR
 target_compile_definitions(rs_lean_proxy_test PRIVATE SCENEWIRE_DEV_PATHS=$<BOOL:${SCENEWIRE_DEV_PATHS}>)
 target_include_directories(rs_lean_proxy_test PRIVATE src vendor ${GRC_INJECT_GEN})
 add_dependencies(rs_lean_proxy_test grc_inject_script)
-target_link_libraries(rs_lean_proxy_test PRIVATE grc_warnings grc_codecs grc_basisu grc_platform
+target_link_libraries(rs_lean_proxy_test PRIVATE grc_warnings grc_codecs grc_basisu grc_astcenc grc_platform
   Threads::Threads ${CMAKE_DL_LIBS})
 grc_add_test(NAME rs_lean_proxy COMMAND rs_lean_proxy_test)
 else()
@@ -1110,11 +1110,17 @@ else()
   grc_linux_only("rs_basis_encode_test;rs_basis_level_bench;rs_basis_roundtrip" "Basis encoder and Godot roundtrip are outside the established Windows bundle.")
 endif()
 
+# The astcenc wrapper on synthetic images, checked with the ASTC decoder in the basisu tree.
+add_executable(rs_astc_encode_test test/rs_astc_encode_test.cpp src/rs_astc_encode.cpp src/rs_sha256.cpp)
+target_include_directories(rs_astc_encode_test PRIVATE src)
+target_link_libraries(rs_astc_encode_test PRIVATE grc_warnings grc_astcenc grc_basisu)
+grc_add_test(NAME rs_astc_encode COMMAND rs_astc_encode_test)
+
 # the persisted host texture cache: put/get, reopen,
 # verify-against-name, corrupt delete, the LRU byte budget, key validation.
 add_executable(rs_texture_cache_test test/rs_texture_cache_test.cpp src/rs_texture_cache.cpp src/rs_sha256.cpp)
 target_include_directories(rs_texture_cache_test PRIVATE src)
-target_link_libraries(rs_texture_cache_test PRIVATE grc_warnings Threads::Threads)
+target_link_libraries(rs_texture_cache_test PRIVATE grc_warnings grc_codecs Threads::Threads)
 grc_add_test(NAME rs_texture_cache COMMAND rs_texture_cache_test)
 
 # Engine-free capture control and per-arm settings.

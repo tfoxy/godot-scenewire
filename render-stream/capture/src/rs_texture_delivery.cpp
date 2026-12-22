@@ -1,4 +1,5 @@
 #include "rs_texture_delivery.h"
+#include "rs_astc_encode.h"
 #include "rs_dev_paths.h"
 #include "rs_resource_log.h"
 
@@ -72,9 +73,10 @@ bool parse_delivery_policy(const char *mode, DeliveryPolicy *out, std::string *e
     return true;
   }
   const std::string text(mode);
-  if (text != "rgba" && text != "passthrough" && text != "basis-uastc" && text != "basis-etc1s") {
+  if (text != "rgba" && text != "passthrough" && text != "basis-uastc" && text != "basis-etc1s" &&
+      text != "astc") {
     *error = "invalid GRC_TEXTURE_DELIVERY=" + text +
-             " (expected rgba, passthrough, basis-uastc or basis-etc1s)";
+             " (expected rgba, passthrough, basis-uastc, basis-etc1s or astc)";
     return false;
   }
   out->mode = text;
@@ -93,17 +95,35 @@ DeliveryPolicy texture_delivery_policy() {
 }
 
 bool delivery_mode_implemented(const DeliveryPolicy &policy, std::string *error) {
-  if (policy.mode == "rgba" || policy.mode == "passthrough" || policy.mode == "basis-uastc") {
+  if (policy.mode == "rgba" || policy.mode == "passthrough" || mode_generates_variant(policy.mode)) {
     return true;
   }
   *error = "texture-delivery-unimplemented: GRC_TEXTURE_DELIVERY=" + policy.mode +
-           " is not implemented yet (texture-delivery-design.md: G8ke); use rgba, passthrough or "
-           "basis-uastc";
+           " is not implemented yet (texture-delivery-design.md: G8ke); use rgba, passthrough, "
+           "basis-uastc or astc";
   return false;
 }
 
 bool mode_offers_block(const std::string &mode) {
-  return mode == "passthrough" || mode == "basis-uastc";
+  return mode == "passthrough" || mode_generates_variant(mode);
+}
+
+bool mode_generates_variant(const std::string &mode) {
+  return mode == "basis-uastc" || mode == "astc";
+}
+
+const char *generated_codec_name(GeneratedCodec codec) {
+  return codec == GeneratedCodec::Astc ? "astc" : "uastc";
+}
+
+bool select_generated_codec(const std::string &mode, BasisConfig *config, std::string *error) {
+  config->codec = mode == "astc" ? GeneratedCodec::Astc : GeneratedCodec::Uastc;
+  if (config->codec == GeneratedCodec::Astc && config->fault_corrupt) {
+    // Only a test build can set the fault, and a release build must not contain its variable's name.
+    *error = "the corrupt-ktx2 encode fault needs a mode that makes KTX2 (GRC_TEXTURE_DELIVERY=astc does not)";
+    return false;
+  }
+  return true;
 }
 
 void texture_delivery_set_block(bool enabled) {
@@ -126,14 +146,13 @@ const char *offered_block_family(const std::string &decoded, const std::string &
 }
 }  // namespace
 
-bool BasisDemand::wants(const PayloadCopy &copy) const {
-  if (cases == 0) return false;
+std::uint16_t BasisDemand::case_of(const PayloadCopy &copy) {
   const char *family = copy.block_bytes && copy.block_payload_bytes > 0 ?
       offered_block_family(copy.hash, copy.block_hash, copy.block_format,
                            static_cast<std::uint64_t>(copy.block_payload_bytes)) : nullptr;
   const auto size_case = copy.width % 4 != 0 || copy.height % 4 != 0 ? kBlockCases : 0;
   const auto family_case = family == nullptr ? 0 : block_case(family);
-  return (cases & (1u << (size_case + family_case))) != 0;
+  return static_cast<std::uint16_t>(1u << (size_case + family_case));
 }
 
 std::int64_t block_data_bytes(const std::string &format, std::int64_t width, std::int64_t height,
@@ -176,9 +195,9 @@ DeliveryStats texture_delivery_stats() {
 rs2::TextureDeliveryDeclaration declare_texture_delivery(const DeliveryPolicy &policy) {
   rs2::TextureDeliveryDeclaration declaration;
   declaration.mode = policy.mode;
-  declaration.has_encoder = policy.mode == "basis-uastc";  // G8ku; etc1s is G8ke's
+  declaration.has_encoder = mode_generates_variant(policy.mode);  // etc1s is G8ke's
   if (declaration.has_encoder) {
-    declaration.encoder = kBasisEncoderName;
+    declaration.encoder = policy.mode == "astc" ? astc::kEncoderName : kBasisEncoderName;
   }
   return declaration;
 }
@@ -195,7 +214,7 @@ bool texture_opacity_enabled() { return g_opacity_enabled.load(); }
 
 std::vector<rs2::TextureVariant> texture_variants(const VariantRequest &request) {
   std::vector<rs2::TextureVariant> out;
-  // G8kp: `block` (the hooked bytes); G8ku adds `uastc`, G8ke `etc1s`.
+  // `block`: the hooked bytes.
   if (offered_block_family(request.hash, request.block.hash, request.block.format,
                            request.block.payload_bytes) != nullptr &&
       mode_offers_block(texture_delivery_policy().mode)) {
@@ -209,20 +228,22 @@ std::vector<rs2::TextureVariant> texture_variants(const VariantRequest &request)
     block.opacity_payload_bytes = request.block.opacity_payload_bytes;
     out.push_back(std::move(block));
   }
-  // G8ku: `uastc`, once its lazy encode finished (D6), under basis-uastc only.
-  if (!request.uastc_hash.empty() && request.uastc_hash != request.hash &&
-      request.uastc_hash != request.block.hash && request.uastc_payload_bytes > 0 &&
-      !request.uastc_params.empty() && texture_delivery_policy().mode == "basis-uastc") {
-    rs2::TextureVariant uastc;
-    uastc.encoding = rs2::VariantEncoding::Uastc;
-    uastc.hash = request.uastc_hash;
-    uastc.payload_bytes = request.uastc_payload_bytes;
-    uastc.has_format = false;
-    uastc.has_params = true;
-    uastc.params = request.uastc_params;
-    uastc.opacity_hash = request.uastc_opacity_hash;
-    uastc.opacity_payload_bytes = request.uastc_opacity_payload_bytes;
-    out.push_back(std::move(uastc));
+  // The generated variant, once its lazy encode finished, in the mode's encoding.
+  const GeneratedVariant &made = request.generated;
+  const std::string mode = texture_delivery_policy().mode;
+  if (!made.hash.empty() && made.hash != request.hash && made.hash != request.block.hash &&
+      made.payload_bytes > 0 && !made.params.empty() && mode_generates_variant(mode)) {
+    rs2::TextureVariant variant;
+    variant.encoding = mode == "astc" ? rs2::VariantEncoding::Astc : rs2::VariantEncoding::Uastc;
+    variant.hash = made.hash;
+    variant.payload_bytes = made.payload_bytes;
+    variant.has_format = mode == "astc";
+    if (variant.has_format) variant.format = "ASTC_4x4";
+    variant.has_params = true;
+    variant.params = made.params;
+    variant.opacity_hash = made.opacity_hash;
+    variant.opacity_payload_bytes = made.opacity_payload_bytes;
+    out.push_back(std::move(variant));
   }
   return out;
 }
@@ -418,6 +439,9 @@ void texture_delivery_note_basis_result(bool attached, bool stale, const BasisJo
   if (o.error == "abandoned") {
     return;
   }
+  g_basis_stats.queue_ns_total += o.queue_ns;
+  g_basis_stats.queue_ns_max = std::max(g_basis_stats.queue_ns_max, o.queue_ns);
+  if (o.cache == "miss" || o.cache == "corrupt") ++g_basis_stats.cache_misses;
   if (o.cache == "hit") {
     ++g_basis_stats.cache_hits;
   } else if (o.encode_ns != 0) {
@@ -426,12 +450,12 @@ void texture_delivery_note_basis_result(bool attached, bool stale, const BasisJo
     g_basis_stats.encode_px_total += static_cast<std::uint64_t>(job.width() * job.height());
   }
   if (stale) {
-    ++g_basis_stats.uastc_stale;
+    ++g_basis_stats.stale;
   } else if (attached) {
-    ++g_basis_stats.uastc_built;
-    g_basis_stats.uastc_bytes += o.ktx2 != nullptr ? static_cast<std::int64_t>(o.ktx2->size()) : 0;
+    ++g_basis_stats.built;
+    g_basis_stats.bytes += o.body != nullptr ? static_cast<std::int64_t>(o.body->identity_size()) : 0;
   } else if (!o.lookup_miss) {
-    ++g_basis_stats.uastc_failed;
+    ++g_basis_stats.failed;
   }
 }
 

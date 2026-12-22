@@ -38,7 +38,7 @@ grc_add_test(NAME rs_platform COMMAND rs_platform_test)
 
 add_executable(rs_platform_paths_test test/rs_platform_paths_test.cpp
   src/rs_texture_cache.cpp src/rs_sha256.cpp)
-target_link_libraries(rs_platform_paths_test PRIVATE grc_warnings grc_platform)
+target_link_libraries(rs_platform_paths_test PRIVATE grc_warnings grc_codecs grc_platform Threads::Threads)
 if(GRC_WINDOWS)
   target_link_libraries(rs_platform_paths_test PRIVATE grc_static_runtime)
   target_compile_definitions(rs_platform_paths_test PRIVATE GRC_TEST_TMP_DIR="rs_platform_paths_test_tmp")

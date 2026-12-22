@@ -3,10 +3,17 @@
 use super::*;
 
 impl Validator {
-    /// resource-missing / resource-payload: only an entry this transaction carries can newly fail.
+    /// resource-missing / resource-payload: check changed entries and retained textures
+    /// referring to a resource that arrived since the previous transaction.
     pub(super) fn check_resources(&self, offset: usize) -> Result<(), Error> {
         let tx = &self.tx;
         let inline_max = self.session.resources.inline_max_bytes;
+        let astc_mode = self
+            .session
+            .resources
+            .texture_delivery
+            .as_ref()
+            .is_some_and(|delivery| delivery.mode == "astc");
         let tail = "is not in the carried set C";
         let missing = |what: String, h: &Hash, pb: i64| {
             Error::new(
@@ -17,9 +24,9 @@ impl Validator {
                 ),
             )
         };
-        for t in &tx.textures {
+        let check_texture = |t: &Texture| -> Result<(), Error> {
             if t.kind != TextureKind::Image || t.status != EntryStatus::Ok {
-                continue;
+                return Ok(());
             }
             for variant in &t.variants {
                 if let Some((hash, bytes)) = variant.opacity {
@@ -34,26 +41,27 @@ impl Validator {
                     }
                 }
             }
-            let Some(h) = t.hash else { continue };
-            if t.payload_bytes > inline_max {
-                continue;
-            }
-            match self.carried.get(&h) {
-                None => return Err(missing(format!("texture {}", t.id), &h, t.payload_bytes)),
-                Some(Carried::Texture {
-                    format,
-                    width,
-                    height,
-                    mipmaps,
-                    len,
-                }) => {
-                    if t.format.as_deref() != Some(format.as_str())
-                        || *width != t.width
-                        || *height != t.height
-                        || *mipmaps != t.mipmaps
-                        || *len != t.payload_bytes
-                    {
-                        return Err(Error::new(
+            let Some(h) = t.hash else { return Ok(()) };
+            let required = t.payload_bytes <= inline_max;
+            if required || astc_mode {
+                match self.carried.get(&h) {
+                    None if required => {
+                        return Err(missing(format!("texture {}", t.id), &h, t.payload_bytes));
+                    }
+                    Some(Carried::Texture {
+                        format,
+                        width,
+                        height,
+                        mipmaps,
+                        len,
+                    }) => {
+                        if t.format.as_deref() != Some(format.as_str())
+                            || *width != t.width
+                            || *height != t.height
+                            || *mipmaps != t.mipmaps
+                            || *len != t.payload_bytes
+                        {
+                            return Err(Error::new(
                             "resource-payload",
                             format!(
                                 "record at offset {offset}: the resource for hash {} decodes as {format} {width}x{height}, texture {} declares {} {}x{}",
@@ -64,13 +72,24 @@ impl Validator {
                                 t.height
                             ),
                         ));
+                        }
                     }
+                    Some(_) if astc_mode => {
+                        return Err(Error::new(
+                            "resource-payload",
+                            format!("record at offset {offset}: texture {}'s decoded resource is not a GRT1 payload", t.id),
+                        ));
+                    }
+                    _ => {}
                 }
-                Some(_) => {}
             }
             // a variant's payload, when this stream carries it, has the
             // entry's shape. Variants are never required to arrive as resource records.
             for v in &t.variants {
+                if !astc_mode && t.payload_bytes > inline_max && v.encoding != VariantEncoding::Astc
+                {
+                    continue;
+                }
                 let Some(carried) = self.carried.get(&v.hash) else {
                     continue;
                 };
@@ -80,7 +99,7 @@ impl Validator {
                         format!("record at offset {offset}: {msg}"),
                     )
                 };
-                if v.encoding == VariantEncoding::Block {
+                if matches!(v.encoding, VariantEncoding::Block | VariantEncoding::Astc) {
                     let ok = matches!(carried, Carried::Texture { format, width, height, mipmaps, len }
                         if v.format.as_deref() == Some(format.as_str())
                             && *width == t.width
@@ -89,7 +108,8 @@ impl Validator {
                             && *len == v.payload_bytes);
                     if !ok {
                         return Err(bad(format!(
-                            "the resource for block variant {} of texture {} is not a {} {}x{} GRT1 payload of {} bytes",
+                            "the resource for {} variant {} of texture {} is not a {} {}x{} GRT1 payload of {} bytes",
+                            v.encoding.as_str(),
                             v.hash.to_hex(),
                             t.id,
                             v.format.as_deref().unwrap_or("null"),
@@ -125,6 +145,30 @@ impl Validator {
                             ),
                         ));
                     }
+                }
+            }
+            Ok(())
+        };
+        if tx.base_seq.is_none() || self.since_tx.is_empty() {
+            for t in &tx.textures {
+                check_texture(t)?;
+            }
+        } else {
+            let fresh: std::collections::HashSet<_> = self.since_tx.iter().copied().collect();
+            let mut ids: Vec<Id> = tx.textures.iter().map(|t| t.id).collect();
+            for t in self.state.textures.values() {
+                let mut newly_carried = false;
+                texture_names(t, inline_max, &mut |hash, _, _| {
+                    newly_carried |= fresh.contains(&hash);
+                });
+                if newly_carried {
+                    ids.push(t.id);
+                }
+            }
+            sorted_dedup(&mut ids);
+            for id in ids {
+                if let Some(t) = self.state.textures.get(&id) {
+                    check_texture(t)?;
                 }
             }
         }

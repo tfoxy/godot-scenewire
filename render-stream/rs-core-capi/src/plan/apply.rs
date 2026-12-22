@@ -87,7 +87,8 @@ impl Planner {
         let answer = self.texture_for_inner(st, tex);
         if !answer.0 {
             if let Some(id) = tex {
-                self.tex_skips.borrow_mut().push(id);
+                // An awaited CanvasTexture diffuse is what a later upload names.
+                self.tex_skips.borrow_mut().push(self.awaited_image(st, id).unwrap_or(id));
             }
         }
         answer
@@ -96,6 +97,147 @@ impl Planner {
     /// A read-only geometry lookup must not increment the planner's texture skips.
     pub(crate) fn movement_texture_available(&self, st: &ResolvedState, id: Id) -> bool {
         self.texture_for_inner(st, Some(id)).0
+    }
+
+    /// The image a draw of `id` still waits for: `id` itself or its CanvasTexture diffuse, when
+    /// the host is preparing the ASTC variant this receiver takes, or Godot refused the upload and
+    /// its fallback has not arrived, and nothing is resident.
+    fn awaited_image(&self, st: &ResolvedState, id: Id) -> Option<Id> {
+        let e = st.textures.get(&id)?;
+        let image = match (e.kind, e.status) {
+            (TextureKind::Canvas, EntryStatus::Ok) => e.canvas.as_ref()?.diffuse?,
+            _ => id,
+        };
+        let t = st.textures.get(&image)?;
+        let failed = self.failed_uploads.contains(&image)
+            && t.kind == TextureKind::Image
+            && t.status == EntryStatus::Ok;
+        (!self.textures.contains_key(&image) && (failed || self.delivery.awaits(t)))
+            .then_some(image)
+    }
+
+    /// Whether `bytes` can be uploaded as the compressed variant `h` of `st`: a whole body with the format, size, mipmaps and length of every entry that selects it. One
+    /// entry it does not fit refuses it, because the refusal is by hash.
+    pub fn variant_fits(&self, st: &ResolvedState, h: Hash, bytes: &[u8]) -> bool {
+        let texture = payload::decode_texture(bytes).ok();
+        let ktx2 = match &texture {
+            Some(_) => None,
+            None => payload::decode_ktx2(bytes).ok(),
+        };
+        let mut selected = false;
+        for t in st.textures.values() {
+            let Some(x) = t.variants.iter().find(|x| x.hash == h) else {
+                continue;
+            };
+            if self
+                .delivery
+                .select(t)
+                .is_none_or(|s| s.hash != h || !self.delivery.checks_body(s.encoding))
+            {
+                continue;
+            }
+            selected = true;
+            let fits = match (x.encoding, &texture, &ktx2) {
+                (VariantEncoding::Block | VariantEncoding::Astc, Some(p), _) => {
+                    (t.width, t.height, t.mipmaps) == (p.width, p.height, p.mipmaps)
+                        && x.format.as_deref() == Some(p.format.as_str())
+                }
+                (VariantEncoding::Uastc, _, Some(k)) => {
+                    payload::check_ktx2_shape(k, "uastc", t.width, t.height, t.mipmaps).is_ok()
+                }
+                _ => false,
+            };
+            if !fits || x.payload_bytes != bytes.len() as i64 {
+                return false;
+            }
+        }
+        selected
+    }
+
+    /// Godot refused these uploads of the last apply: each texture handle, and whether it was left
+    /// with no RID (a creation) or still holds what it held (an update or replacement). A refused
+    /// variant is refused for the session, its texture stops counting as resident from it, and what
+    /// drew a texture left with nothing is replayed without it. The next apply needs the fallback.
+    /// Returns the refused hashes. A `decoded` body has no fallback, so it stays as it is.
+    pub fn uploads_failed(
+        &mut self,
+        st: &ResolvedState,
+        failed: &[(u32, bool)],
+        ops: &mut OpBuf,
+    ) -> Vec<Hash> {
+        let ops_before = ops.rs_calls;
+        let mut refused = Vec::new();
+        let mut lost: BTreeSet<Id> = BTreeSet::new();
+        for &(handle, gone) in failed {
+            let Some((&id, t)) = self.textures.iter_mut().find(|(_, t)| t.handle == handle) else {
+                continue;
+            };
+            let variant = t.hash.filter(|h| {
+                st.textures.get(&id).is_some_and(|e| e.variants.iter().any(|v| v.hash == *h))
+            });
+            let Some(hash) = variant else { continue };
+            refused.push(hash);
+            self.touched.textures.insert(id);
+            if !gone {
+                // What it draws is no payload of the entry now, so the fallback replaces it whole.
+                t.hash = None;
+                t.format = "".into();
+                t.version = -1;
+                continue;
+            }
+            self.textures.remove(&id);
+            self.freed_by_apply += 1;
+            self.failed_uploads.insert(id);
+            lost.insert(id);
+            for canvas in self.canvas_channel_users.remove(&id).into_iter().flatten() {
+                if let Some(c) = self.textures.get_mut(&canvas) {
+                    c.canvas_diffuse = None;
+                    c.canvas_diffuse_serial = 0;
+                }
+            }
+        }
+        refused.sort_unstable();
+        refused.dedup();
+        for &hash in &refused {
+            self.delivery.refuse(hash);
+        }
+        if !lost.is_empty() {
+            lost.extend(self.changed_awaited_diffuses(st));
+            let items: Vec<Id> = self
+                .named
+                .iter()
+                .filter(|(id, named)| {
+                    self.items.contains_key(id)
+                        && st.items.contains_key(id)
+                        && named.textures.iter().any(|t| lost.contains(t))
+                })
+                .map(|(id, _)| *id)
+                .collect();
+            for id in items {
+                let (mut c, mut unsupported) = (Counters::default(), Vec::new());
+                self.apply_item(st, id, false, true, ops, &mut c, &mut unsupported);
+            }
+        }
+        self.rs_calls += (ops.rs_calls - ops_before) as i64;
+        refused
+    }
+
+    /// The canvas textures whose draws wait for another diffuse, or for none, than at the last
+    /// call. Neither their entry's items nor their own RID changed, so the caller replays them.
+    fn changed_awaited_diffuses(&mut self, st: &ResolvedState) -> Vec<Id> {
+        let now: BTreeMap<Id, Id> = self
+            .canvas_ids
+            .iter()
+            .filter_map(|id| Some((*id, self.awaited_image(st, *id)?)))
+            .collect();
+        let before = std::mem::replace(&mut self.awaited_diffuses, now);
+        let now = &self.awaited_diffuses;
+        before
+            .iter()
+            .filter(|(id, image)| now.get(id) != Some(image))
+            .chain(now.iter().filter(|(id, _)| !before.contains_key(id)))
+            .map(|(id, _)| *id)
+            .collect()
     }
 
     fn texture_for_inner(&self, st: &ResolvedState, tex: Option<Id>) -> (bool, RidRef, &'static str) {
@@ -107,6 +249,9 @@ impl Planner {
         };
         if e.status == EntryStatus::Freed {
             return (true, RidRef::None, "");
+        }
+        if self.awaited_image(st, id).is_some() {
+            return (false, RidRef::None, TEXTURE_AWAITED);
         }
         let Some(t) = self.textures.get(&id) else {
             return (false, RidRef::None, "unsupported-texture");
@@ -287,8 +432,12 @@ impl Planner {
         let mut extra_items: BTreeSet<Id> = s.items.iter().map(|(id, _)| *id).collect();
         self.commit(s, mattex_now, mm_meshes_now);
         let mut tex_rid_changed = false;
-        let mut texture_kind_changed = BTreeSet::new();
+        // Textures whose RID goes away, or whose awaited diffuse changes, while item commands
+        // still name them.
+        let mut texture_rid_lost = BTreeSet::new();
         let mut canvas_bind: BTreeSet<Id> = BTreeSet::new();
+        let textures_moved =
+            self.full_scan || !tex_cands.is_empty() || !touched.textures.is_empty();
 
         // Textures: free what left the table or became a tombstone, then the named ones.
         let free_tex: Vec<Id> = if self.full_scan {
@@ -317,11 +466,20 @@ impl Planner {
                     && (e.kind == TextureKind::Canvas)
                         != (self.textures[&id].kind == TexKind::Canvas)
             });
-            if !gone && !cross_kind {
+            // Content superseded by an image still awaiting its ASTC variant must not keep drawing.
+            let superseded = st.textures.get(&id).is_some_and(|e| {
+                let t = &self.textures[&id];
+                self.delivery.awaits(e)
+                    && !(t.kind == TexKind::Image
+                        && t.hash.is_some_and(|r| self.delivery.keeps(e, r, t.version)))
+            });
+            if !gone && !cross_kind && !superseded {
                 continue;
             }
-            if cross_kind {
-                texture_kind_changed.insert(id);
+            if cross_kind || superseded {
+                texture_rid_lost.insert(id);
+                // Without its diffuse a CanvasTexture would draw white.
+                texture_rid_lost.extend(self.canvas_channel_users.get(&id).into_iter().flatten());
             }
             self.clear_channel_caches(id, ops);
             let t = self.textures.remove(&id).unwrap();
@@ -437,6 +595,10 @@ impl Planner {
                 TextureKind::Image => {
                     // G8kp: D3's choice (the base `decoded` hash unless a usable variant wins).
                     let Some(chosen) = self.delivery.select(e) else {
+                        // Awaiting its ASTC variant: a payload of this version stays as it is.
+                        if let Some(t) = self.textures.get_mut(&id) {
+                            sync_logical_size(ops, t, e.logical_size());
+                        }
                         continue;
                     };
                     let hash = chosen.hash;
@@ -464,12 +626,14 @@ impl Planner {
                         continue;
                     }
                     let p = prepared.textures.remove(&id).expect("prepared texture");
+                    let short =
+                        if self.sab.short_astc_image && chosen.encoding == "astc" { 16 } else { 0 };
                     let image = |ops: &mut OpBuf| {
                         ops.u(image_format(&p.format) as u32);
                         ops.i64(p.width);
                         ops.i64(p.height);
                         ops.b(p.mipmaps);
-                        ops.bytes(p.data);
+                        ops.bytes(&p.data[..p.data.len() - short]);
                     };
                     let op_name;
                     match resident {
@@ -525,6 +689,7 @@ impl Planner {
                             }
                         }
                     }
+                    self.failed_uploads.remove(&id);
                     let t = self.textures.get_mut(&id).unwrap();
                     t.kind = TexKind::Image;
                     t.hash = Some(hash);
@@ -602,6 +767,13 @@ impl Planner {
             t.canvas_version = e.version;
             t.canvas_diffuse_serial = serial;
             t.canvas_diffuse = bound_diffuse;
+        }
+        if textures_moved
+            && (self.delivery.has_family("astc")
+                || !self.failed_uploads.is_empty()
+                || !self.awaited_diffuses.is_empty())
+        {
+            texture_rid_lost.extend(self.changed_awaited_diffuses(st));
         }
 
         // Meshes.
@@ -942,12 +1114,12 @@ impl Planner {
         let mut rid_items: BTreeSet<Id> = BTreeSet::new();
         // A cross-kind recreation changes the RID captured by existing draw commands even
         // when their content_version stayed the same. Visit dependents only on this rare path.
-        if !texture_kind_changed.is_empty() {
+        if !texture_rid_lost.is_empty() {
             for (&item, named) in &self.named {
                 if named
                     .textures
                     .iter()
-                    .any(|id| texture_kind_changed.contains(id))
+                    .any(|id| texture_rid_lost.contains(id))
                 {
                     rid_items.insert(item);
                 }

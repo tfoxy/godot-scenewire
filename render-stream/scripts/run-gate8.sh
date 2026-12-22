@@ -344,6 +344,11 @@
 #       parameter naming a pre-arm texture, compared against a born capture.
 #       G8RE_ONLY selects adopt,tex,id,tex-htr,tex-evict,tex-htr-faults,tex-warm,float-hold,float-recover.
 #       Judged by lib/gate8-rearm-checks.ts.
+#   g8astc (direct ASTC delivery, fixtures/gate8-astc; every leg under g8astc/, all headless): the fixture
+#       import; `live`, a live-only host under GRC_TEXTURE_DELIVERY=astc with delayed texture workers (no
+#       recording, wait frame or encode drain) and two scripted ASTC viewers (lib/astc-live-client.ts), one
+#       from the first transaction and one joining late; `mixed`, the same with synchronous copies, an
+#       ASTC viewer and one without the offer. Judged by lib/gate8-astc-checks.ts.
 #   g8hint ( resource hints and the texture size override, fixtures/hint-scene
 #       armed late at frame 10 with GRC_ADOPT=arm; every leg under g8hint/): the import (sources,
 #       fixture, receiver); headless /15 file-sink captures `honest/capture` and one per
@@ -395,10 +400,10 @@ set -euo pipefail
 EXPECTED_BINARY_SHA256="54cc228405e5be61934192e3bc5461c91dcb4a3275578b29a869557a4322e79c"
 
 # Groups whose increment has landed, in run order (G8r, G8m add theirs).
-LANDED_GROUPS=(g8t g8a g8h g8f g8m g8kp g8ku g8kc g8l g8c g8ctl g8ctsp g8cg g8w11 g8w11c g8mm g8pt g8res g8tag g8id14 g8tag2 g8id g8id2 g8rec1 g8htr g8tdr g8sw g8re g8hint g8vp g8vl g8lc g8soak)
+LANDED_GROUPS=(g8t g8a g8h g8f g8m g8kp g8ku g8astc g8kc g8l g8c g8ctl g8ctsp g8cg g8w11 g8w11c g8mm g8pt g8res g8tag g8id14 g8tag2 g8id g8id2 g8rec1 g8htr g8tdr g8sw g8re g8hint g8vp g8vl g8lc g8soak)
 # g8w11c exercises live coding recovery and browser upload residency.
-DEFAULT_GROUPS=(g8t g8a g8h g8f g8m g8kp g8ku g8kc g8l g8c g8ctl g8ctsp g8cg g8w11 g8w11c g8mm g8pt g8res g8tag g8id14 g8tag2 g8id g8id2 g8rec1 g8htr g8tdr g8sw g8re g8hint g8vp g8vl g8lc g8soak)
-KNOWN_GROUPS=(g8t g8a g8h g8f g8m g8kp g8ku g8kc g8l g8c g8ctl g8ctsp g8cg g8w11 g8w11c g8mm g8pt g8res g8tag g8id14 g8tag2 g8id g8id2 g8rec1 g8htr g8tdr g8sw g8re g8hint g8vp g8vl g8lc g8soak)
+DEFAULT_GROUPS=(g8t g8a g8h g8f g8m g8kp g8ku g8astc g8kc g8l g8c g8ctl g8ctsp g8cg g8w11 g8w11c g8mm g8pt g8res g8tag g8id14 g8tag2 g8id g8id2 g8rec1 g8htr g8tdr g8sw g8re g8hint g8vp g8vl g8lc g8soak)
+KNOWN_GROUPS=(g8t g8a g8h g8f g8m g8kp g8ku g8astc g8kc g8l g8c g8ctl g8ctsp g8cg g8w11 g8w11c g8mm g8pt g8res g8tag g8id14 g8tag2 g8id g8id2 g8rec1 g8htr g8tdr g8sw g8re g8hint g8vp g8vl g8lc g8soak)
 
 EXTENSION=""
 CALIBRATION=""
@@ -4270,6 +4275,70 @@ run_g8ku() {
 
 }
 
+# ------------------------------------------------------------------------------------ g8astc
+# Direct ASTC on live-only hosts. An encode is still running when a viewer's first transaction
+# names its texture, which a recording cannot show: a file sink encodes eagerly.
+G8ASTC_FIXTURE_DIR="$EXPERIMENT_DIR/fixtures/gate8-astc"
+G8ASTC_ENV=(GRC_STREAM_VERSION=24 GRC_TEXTURE_DECODE=engine GRC_TEXTURE_DELIVERY=astc GRC_OPACITY_MAPS=on)
+
+# run_g8astc_live <dir> <env word...>: one host at <dir>/host and, from the array G8ASTC_VIEWERS, one viewer per
+# "<name> <encodings> <gpu formats> <join delay ms>" at <dir>/<name>. The first publish waits for a
+# hello, so the first viewer is there before any texture is.
+run_g8astc_live() {
+	local leg="$1" host="$1/host" waited=0 port="" pid viewer name encodings gpu delay
+	local -a pids=()
+	shift
+	mkdir -p "$host/evidence"
+	LEG_ENV=(
+		GRC_EXTENSION="$EXTENSION" GRC_CALIBRATION="$CALIBRATION" GRC_MODE=arm
+		GRC_EVIDENCE_DIR="$host/evidence" GRC_LIVE_LISTEN=127.0.0.1:0 GRC_LIVE_AWAIT_HELLO_MS=20000
+		GRC_LIVE_MAX_CONNECTIONS="${#G8ASTC_VIEWERS[@]}" "${G8ASTC_ENV[@]}" RS_FIXTURE_STEP_LOG="$host/steps.jsonl" "$@"
+	)
+	start_headless_bg "$host" -- "$BINARY" --headless --max-fps 60 --path "$G8ASTC_FIXTURE_DIR"
+	pid="$BG_PID"
+	[ -n "$pid" ] || return 0
+	while [ "$waited" -lt 600 ] && kill -0 "$pid" 2>/dev/null; do
+		if grep -q '"status": "listening"' "$host/evidence/live.json" 2>/dev/null; then
+			port="$(sed -n 's/^ *"port": \([0-9][0-9]*\),*$/\1/p' "$host/evidence/live.json")"
+			[ -n "$port" ] && break
+		fi
+		sleep 0.05
+		waited=$((waited + 1))
+	done
+	if [ -z "$port" ]; then
+		echo "the live host is not listening (see $host/evidence/live.json)" >"$leg/skipped.txt"
+	else
+		for viewer in "${G8ASTC_VIEWERS[@]}"; do
+			read -r name encodings gpu delay <<<"$viewer"
+			mkdir -p "$leg/$name"
+			(cd "$REPO_ROOT" && mise exec -- pnpm exec tsx --conditions=development "$SCRIPT_DIR/lib/astc-live-client.ts" \
+				--url "ws://127.0.0.1:$port/render-stream" --http "http://127.0.0.1:$port" --out "$leg/$name" \
+				--encodings "$encodings" --gpu-formats "$gpu" --delay-ms "$delay") >"$leg/$name/stdout.log" 2>&1 &
+			pids+=("$!")
+		done
+		for viewer in "${pids[@]}"; do
+			wait "$viewer" || true # its log says why; the checker judges it
+		done
+	fi
+	finish_bg "$host" "$pid" "$HEADLESS_TIMEOUT_S"
+}
+
+run_g8astc() {
+	echo "run-gate8: g8astc import (fixture)"
+	LEG_ENV=()
+	run_headless "$OUT/g8astc/import/fixture" none -- mise exec -- godot --headless --path "$G8ASTC_FIXTURE_DIR" --import
+	if [ "$(cat "$OUT/g8astc/import/fixture/exit-code.txt")" != "0" ]; then
+		echo "run-gate8: g8astc import failed, see $OUT/g8astc/import/fixture/stdout.log" >&2
+		exit 1
+	fi
+	echo "run-gate8: g8astc live (delayed texture workers, an ASTC viewer from the start and one joining late)"
+	local -a G8ASTC_VIEWERS=("first block,astc,decoded astc 0" "late block,astc,decoded astc 3000")
+	run_g8astc_live "$OUT/g8astc/live" GRC_TEXTURE_WORKERS=2 GRC_TEXTURE_WORKER_DELAY_MS=60
+	echo "run-gate8: g8astc mixed (an ASTC viewer beside one without the offer)"
+	G8ASTC_VIEWERS=("astc block,astc,decoded astc 0" "plain block,decoded s3tc 0")
+	run_g8astc_live "$OUT/g8astc/mixed" GRC_LIVE_AWAIT_HELLOS=2
+}
+
 # ------------------------------------------------------------------------------------- g8htr
 # HTR (rs_texture_release.h): GRC_HEADLESS_TEXTURE_RELEASE=on forwards a 1x1
 # L8 placeholder to the dummy rasterizer for every captured VRAM-tier create. Every leg under
@@ -5492,6 +5561,7 @@ for group in "${GROUPS_RUN[@]}"; do
 	g8kp) run_g8kp ;;
 	g8kc) run_g8kc ;;
 	g8ku) run_g8ku ;;
+	g8astc) run_g8astc ;;
 	g8t) run_g8t ;;
 	g8f) run_g8f ;;
 	g8a) run_g8a ;;

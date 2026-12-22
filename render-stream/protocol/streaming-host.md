@@ -255,8 +255,8 @@ development builds, diagnostic evidence; files are mode 0600 where they hold a s
 | `GRC_MIRROR_MAX_ITEMS`, `GRC_MIRROR_MAX_COMMANDS` | Mirror caps (items; commands per item). A scene over a cap ends the stream with a typed reason, so raise them for a large game. |
 | `GRC_RESOURCE_MAX_PAYLOAD_BYTES`, `GRC_RESOURCE_BUDGET_BYTES` | Per-payload ceiling and the host resource store's budget. |
 | `GRC_RESOURCE_INLINE_MAX_BYTES` | Live: payloads up to this size ride the connection as resource records ahead of their transaction instead of being fetched by GET (default 0, off). Worth setting for content that creates many small payloads per frame, such as skeletal meshes. |
-| `GRC_RESOURCE_HINT_BUDGET_BYTES` | Budget for the at-rest bytes of hinted payloads the current state does not name yet (default 268435456, 256 MiB). This includes the coded body, its gzip sibling once made, and variant bodies. The host omits hints beyond the budget in priority order and withdraws any it already sent. Hinted bodies do not count toward `GRC_RESOURCE_BUDGET_BYTES`. |
-| `GRC_OPACITY_MAPS` | `on` enables GOM1 opacity maps for block and UASTC variants. UASTC maps prove opacity for the ASTC 4x4 transcode. Default `off`. |
+| `GRC_RESOURCE_HINT_BUDGET_BYTES` | Budget for the at-rest bytes of hinted payloads the current state does not name yet (default 268435456, 256 MiB). This includes the coded body, its gzip sibling once made, and variant bodies other than generated ASTC, so the budget admits the same hints under `GRC_TEXTURE_DELIVERY=astc` as under `passthrough`. The host omits hints beyond the budget in priority order and withdraws any it already sent. Hinted bodies do not count toward `GRC_RESOURCE_BUDGET_BYTES`. |
+| `GRC_OPACITY_MAPS` | `on` enables GOM1 opacity maps for block, UASTC and ASTC variants. UASTC maps prove opacity for the ASTC 4x4 transcode, and ASTC maps for the delivered blocks. Default `off`. |
 | `GRC_RESOURCE_FORMATS` | Float texture formats a stream may carry. Default `off`. |
 | `GRC_SHADER_POLICY` | `source` (default) serves game shader code. `params` and `exclude` can still serve engine templates. `parametersOnly` withholds all source, including canvas and particle templates, and retains parameter data. On /24 it uses the existing `params` wire spelling. |
 | `GRC_ITEM_META` | Opt-in per-item metadata, as comma-separated grants (`groups`, `meta`, or column names, including identity columns). |
@@ -306,12 +306,12 @@ oversampling. The existing session retains its recorded geometry and may report
 | Variable | Effect |
 | -------- | ------ |
 | `GRC_HTTP_ENCODING` | `zstd,gzip` (default), a single `zstd` or `gzip`, either order of the two, or `off`: the content codings of payload GETs, most preferred first, negotiated per request (a request that takes neither gets identity bytes). The first is how texture bodies are held at rest. With a second one, each coded texture a live listener serves is also coded in it once, on background threads after publication (for the default pair, a parallel level-3 deflate on up to four threads), and kept beside the first (two small coded bodies, never an identity copy); a request that takes only the second coding while that copy is being made is answered at once with a chunked response that follows the encode, and gets identity bytes only when the copy cannot be made. Browsers send `zstd` only to loopback and https origins, and a plain-http LAN page sends `gzip, deflate`, so the default serves such a page gzip. Before the default listed both codings, that page got identity bytes. |
-| `GRC_TEXTURE_DELIVERY` | `passthrough` (default: `decoded` plus the game's own `block` bytes where the host decodes), `rgba` (`decoded` only) or `basis-uastc` (adds a KTX2 UASTC variant). `decoded` is always offered. |
-| `GRC_TEXTURE_PREPARE_ONLY` | Set to `1` to arm the texture hooks and warm a persistent cache without starting a recording, live listener or resource store. UASTC preparation also derives its opacity maps. Set `GRC_TEXTURE_CACHE_DIR` and omit the sink and store settings. |
-| `GRC_TEXTURE_ENCODE_WORKERS` | UASTC encode pool size, from 0 to 64 (default 2). A prepare instance can set this to the host's available hardware threads, up to 64. With 0, one background worker looks up and verifies cached UASTC variants without encoding. On a miss the host offers `decoded` and, when available, `block`. |
-| `GRC_TEXTURE_UASTC_LEVEL`, `GRC_TEXTURE_BASIS_MIN_PX` | Encoder level (part of the cache key) and the smallest texture that gets a Basis variant. |
-| `GRC_TEXTURE_CACHE_DIR`, `GRC_TEXTURE_CACHE_MAX_BYTES` | A persistent cache for decoded payloads and KTX2 files with an optional LRU byte budget. Must be outside any git repository. The cache keys files by source, encoding and encoder parameters and verifies them before serving. Later sessions reuse those payloads and hashes while they remain cached. |
-| `GRC_TEXTURE_CACHE_ENCODINGS` | Comma-separated encodings to persist, such as `uastc` to reserve the budget for KTX2. By default all encodings can be written. Existing entries remain readable. Host decodes missing from the cache are regenerated and served as usual. |
+| `GRC_TEXTURE_DELIVERY` | `passthrough` (default: `decoded` plus the game's own `block` bytes where the host decodes), `rgba` (`decoded` only), `basis-uastc` (adds a KTX2 UASTC variant) or `astc` (adds an ASTC 4x4 variant for receivers that can upload it, see below). `decoded` is always offered. |
+| `GRC_TEXTURE_PREPARE_ONLY` | Set to `1` to arm the texture hooks and warm a persistent cache without starting a recording, live listener or resource store. UASTC and ASTC preparation also derives their opacity maps. Set `GRC_TEXTURE_CACHE_DIR` and omit the sink and store settings. |
+| `GRC_TEXTURE_ENCODE_WORKERS` | Encode pool size for the UASTC or ASTC variant, from 0 to 64 (default 2). A prepare instance can set this to the host's available hardware threads, up to 64. With 0, one background worker looks up and verifies cached variants without encoding. On a miss the host offers `decoded` and, when available, `block`. |
+| `GRC_TEXTURE_UASTC_LEVEL`, `GRC_TEXTURE_BASIS_MIN_PX` | UASTC encoder level (part of the cache key), and the smallest texture, in texels, that gets a UASTC or ASTC variant (default 16384). |
+| `GRC_TEXTURE_CACHE_DIR`, `GRC_TEXTURE_CACHE_MAX_BYTES` | A persistent cache for decoded payloads, KTX2 files and ASTC payloads with an optional LRU byte budget. Must be outside any git repository. The cache keys files by source, encoding and encoder parameters and verifies them before serving. Later sessions reuse those payloads and hashes while they remain cached. |
+| `GRC_TEXTURE_CACHE_ENCODINGS` | Comma-separated encodings to persist, such as `uastc` to reserve the budget for KTX2, or `astc,opacity`. By default all encodings can be written. Existing entries remain readable. Host decodes missing from the cache are regenerated and served as usual. |
 
 In a live-only `basis-uastc` stream, the host looks up or encodes UASTC when at least one
 connected receiver has an accepted hello that can select it. The host follows the receiver's
@@ -332,13 +332,38 @@ A receiver keeping its decoded texture may continue to use it after UASTC become
 Recordings, prepare-only sessions, and sessions with an explicit encode drain or test wait
 frame prepare UASTC independently of live hellos.
 
+With `GRC_TEXTURE_DELIVERY=astc`, each connection gets the delivery its hello can use. A receiver whose
+`texture_encodings` and `gpu_formats` both list `astc` gets a session of mode `astc`. Any other
+receiver gets a `passthrough` session, and the same bytes a `passthrough` host would send it. Both
+kinds can watch one host. The demand rules above apply to ASTC as they do to UASTC, for textures
+of the same formats and sizes. A texture updated in place gets no variant.
+
+A live-only `astc` stream marks a texture `"pending":"astc"` in the first transaction that names it,
+so a receiver waits for the variant instead of fetching a decoded body it would replace. The key goes
+when the variant is attached. It also goes, and the receiver falls back to the block or decoded body,
+when the encode fails, a lookup finds nothing, the encode pool is unavailable, or the last
+receiver that wanted it leaves. A failure is final for that content. With
+`GRC_TEXTURE_ENCODE_WORKERS=0` and no cache directory nothing is ever pending. Transactions never wait for
+an encode, and other receivers draw the texture meanwhile.
+
+A texture whose variant is still coming is not hinted to a receiver that wants it. The hint goes out once
+the encode settles, with the variant if there is one. Other receivers are hinted at once. A hinted
+texture the scene does not name yet is encoded too, after every texture the scene is waiting for. A stream with a
+file sink encodes every eligible texture without waiting for demand, declares mode `astc` in the
+recording and marks nothing pending.
+
+In development builds, `result.json` reports under `stream.gate8.delivery_stats` the codec, the variants built, cache
+hits, the encode and queue times, and how many pending keys were published, settled by a variant, and
+dropped without one. `perf-timeline.jsonl` carries the running totals.
+
 Capture processes on the same host can share a cache directory on a local filesystem. Use a
 capture build with shared-cache support in every process and set the same byte budget for
 predictable eviction. Leave the cache's index and lock files in place while any process uses it.
 When several processes encode the same cold texture at once, the first write determines the
 cached payload. Other processes use that payload if it is still available and verifies. Set
 `GRC_TEXTURE_CACHE_ENCODINGS=uastc` in every process sharing a UASTC-only cache. The CLI accepts
-the same allowlist as `--cache-encodings uastc`.
+the same allowlist as `--cache-encodings uastc`. For ASTC, use `astc,opacity` and
+`prepare-textures.sh --codec astc`, or `GRC_TEXTURE_DELIVERY=astc` in a prepare-only instance.
 To persist UASTC opacity maps with that allowlist, use `uastc,opacity` in both the prepare
 and streaming processes. A cache entry prepared without a map gains one on its first lookup
 with `GRC_OPACITY_MAPS=on`. The cached KTX2 can be reused as is.

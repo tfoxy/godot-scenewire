@@ -193,6 +193,19 @@ impl Validator {
             if !t.variants.is_empty() && !ok_image {
                 return Err(err("only an \"ok\" image entry carries variants".into()));
             }
+            if t.pending_astc
+                && (!ok_image
+                    || delivery.mode != "astc"
+                    || self.session.stream.transport == "file"
+                    || t.variants
+                        .iter()
+                        .any(|v| v.encoding == VariantEncoding::Astc))
+            {
+                return Err(err(
+                    "pending astc requires a live ok image without an astc variant in astc mode"
+                        .into(),
+                ));
+            }
             let mut previous: Option<usize> = None;
             let mut hashes: Vec<Hash> = t.hash.into_iter().collect();
             for v in &t.variants {
@@ -231,7 +244,11 @@ impl Validator {
                         return Err(err("a block variant has params".into()));
                     }
                 } else {
-                    if v.format.is_some() {
+                    if v.encoding == VariantEncoding::Astc {
+                        if v.format.as_deref() != Some("ASTC_4x4") {
+                            return Err(err("an astc variant requires format ASTC_4x4".into()));
+                        }
+                    } else if v.format.is_some() {
                         return Err(err(format!("a {name} variant has a format")));
                     }
                     let Some(encoder) = &delivery.encoder else {

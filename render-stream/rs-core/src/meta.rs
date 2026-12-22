@@ -463,6 +463,13 @@ pub struct TextureDelivery {
     pub encoder: Option<String>,
 }
 
+impl Resources {
+    /// Whether the host delivers prepared ASTC variants in this session.
+    pub fn astc_delivery(&self) -> bool {
+        self.texture_delivery.as_ref().is_some_and(|d| d.mode == "astc")
+    }
+}
+
 /// /8 only (render-stream.md "Session record"): the late-join adoption declaration,
 /// `{"mode":"arm","frame":<int >= 1>}`; absent when the session says null (or below /8).
 #[derive(Clone, Copy, Debug, PartialEq)]

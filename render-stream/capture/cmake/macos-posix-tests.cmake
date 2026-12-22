@@ -13,7 +13,7 @@ target_link_libraries(rs_carrier_set_test PRIVATE grc_codecs grc_platform)
 
 grc_macos_test(rs_texture_cache test/rs_texture_cache_test.cpp src/rs_texture_cache.cpp
   src/rs_sha256.cpp)
-target_link_libraries(rs_texture_cache_test PRIVATE grc_platform)
+target_link_libraries(rs_texture_cache_test PRIVATE grc_codecs grc_platform)
 
 grc_macos_test(rs_publish test/rs_publish_test.cpp src/rs2_codec.cpp src/rs2_diff.cpp
   src/rs_publish.cpp src/rs_item_meta.cpp src/rs13_predict.cpp ${GRC_MIRROR_SOURCES}

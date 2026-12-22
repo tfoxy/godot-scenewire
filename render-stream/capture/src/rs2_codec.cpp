@@ -341,7 +341,7 @@ void append_texture_variants(std::string &out, const std::vector<TextureVariant>
     out += ",\"params\":";
     append_json_optional_string(out, v.has_params, v.params);
     const bool opacity_allowed =
-        v.encoding == VariantEncoding::Block || v.encoding == VariantEncoding::Uastc;
+        v.encoding != VariantEncoding::Etc1s;
     if (opacity_allowed && !v.opacity_hash.empty()) {
       out += ",\"opacity\":{\"hash\":";
       append_json_string(out, v.opacity_hash);
@@ -390,6 +390,9 @@ void append_texture_entry(std::string &out, const TextureEntry &t) {
   append_json_int(out, t.payload_bytes);
   // render-stream.md "Textures and variants": variants, right after payload_bytes.
   append_texture_variants(out, t.variants);
+  if (t.pending_astc) {
+    out += ",\"pending\":\"astc\"";
+  }
   if (t.size_override_w != 0) {
     // render-stream.md "Textures and variants": optional, after variants and before canvas.
     out += ",\"size_override\":[";

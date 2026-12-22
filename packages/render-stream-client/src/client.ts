@@ -2,6 +2,7 @@
 // instance, released by `dispose()`.
 
 import type { GswRs } from "./abi";
+import { probeAstc } from "./astc-probe";
 import {
   type CoreDamageLimits,
   checkBackingScale,
@@ -35,11 +36,13 @@ import { type HeldFrame, readHeldFrame } from "./held-frame";
 import {
   CLIENT_INBOUND_BYTES,
   CLIENT_LIVE_CODING,
+  clientTextureEncodings,
   coreStartOptions,
   gpuFormatsOf,
   type LoadingPreviewRequest,
   loadingPreviewRequest,
   textureVariantPolicy,
+  withoutAstc,
 } from "./hello";
 import type { HintEntry } from "./hints";
 import { LatProbe, latProbeEnabled } from "./lat-probe";
@@ -221,6 +224,9 @@ export interface RenderStreamClientOptions {
   /** Offer UASTC texture variants once the KTX2 transcoder worker is ready. If startup
    * fails or exceeds coreLoadTimeoutMs, connect with the default texture offer. */
   textureTranscoder?: TextureTranscoderOptions;
+  /** Offer ASTC textures encoded by the host when the canvas's context can upload them. They
+   * need no transcoder worker. Default true. */
+  directAstc?: boolean;
   /** Product modules, composed in this order. Default `[]` omits the `item_meta` hello key.
    * An extension can use `wants` to request item metadata such as `instance_id` and `mouse_filter`.
    * The host's `GRC_ITEM_META` policy grants the requested fields it permits. */
@@ -1254,13 +1260,23 @@ class Client implements RenderStreamClient {
     this.loadAbort = null;
     const { canvas, layout, clock } = this.scope;
     // The opt-in policy is part of the core constructor's options.
-    const textureGl = this.textureTranscoder
-      ? canvas.getContext("webgl2", this.contextAttributes)
-      : undefined;
-    const textureGpuFormats =
-      textureGl === undefined
-        ? undefined
-        : gpuFormatsOf(textureGl?.getSupportedExtensions() ?? [], null);
+    const directAstc =
+      this.o.directAstc !== false &&
+      typeof mod.GswRs.prototype?.stop_astc === "function";
+    // The core adopts this context, so it must exist with the client's attributes either way.
+    const textureGl = canvas.getContext("webgl2", this.contextAttributes);
+    const listedGpuFormats = gpuFormatsOf(
+      textureGl?.getSupportedExtensions() ?? [],
+      null,
+    );
+    const maskAstc =
+      directAstc &&
+      textureGl !== null &&
+      listedGpuFormats.split(",").includes("astc") &&
+      !probeAstc(textureGl);
+    const gpuFormats = maskAstc
+      ? withoutAstc(listedGpuFormats)
+      : listedGpuFormats;
     const protocol = this.endpoint.protocol;
     const lat = this.latProbe;
     if (lat) {
@@ -1291,11 +1307,22 @@ class Client implements RenderStreamClient {
               this.o.loadingPlaceholder,
               this.o.loadingPreview,
             ),
-            textureGpuFormats === undefined
-              ? undefined
-              : textureVariantPolicy(textureGpuFormats),
+            this.textureTranscoder
+              ? textureVariantPolicy(gpuFormats)
+              : undefined,
             this.o.clientFlipbooks,
             this.o.shaderMode,
+            {
+              // The hello's own function, so both state one offer.
+              encodings: clientTextureEncodings(
+                gpuFormats,
+                this.textureTranscoder !== null,
+                directAstc,
+              ),
+              maskAstc,
+              // Every compressed variant needs its proof to cull, also where the GPU has no ASTC.
+              opacityMaps: directAstc,
+            },
           ),
         );
       } catch (e) {
@@ -1399,9 +1426,6 @@ class Client implements RenderStreamClient {
     if (Number.isSafeInteger(maxTextureSide) && maxTextureSide > 0)
       this.core.setMaxTextureSide(maxTextureSide);
     if (lat) lat.bindGl(gl);
-    const gpuFormats =
-      textureGpuFormats ??
-      gpuFormatsOf(gl?.getSupportedExtensions() ?? [], null);
     // The transferred canvas dispatches context events in its owning worker.
     canvas.addEventListener("webglcontextlost", this.onLost);
     canvas.addEventListener("webglcontextrestored", this.onRestored);
@@ -1429,6 +1453,11 @@ class Client implements RenderStreamClient {
       onHintsChanged: this.scope.onHintsChanged,
       clientTweens: this.o.clientTweens === true,
       textureTranscoder: this.textureTranscoder ?? undefined,
+      directAstc,
+      probeAstc:
+        directAstc && gl && gpuFormats.split(",").includes("astc")
+          ? () => probeAstc(gl)
+          : undefined,
       clientFlipbooks: this.o.clientFlipbooks === true,
       loadingPreviews: loadingPreviewRequest(
         this.o.loadingPlaceholder,

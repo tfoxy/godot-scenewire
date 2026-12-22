@@ -343,6 +343,10 @@ pub struct ExecStats {
     pub damage_trigger_kind: u32,
     pub damage_trigger_id: u32,
     pub damage_trigger_detail: u32,
+    /// The ASTC uploads among `texture_uploads`. WebGL reports a rejected one only through
+    /// `getError`, which stalls, so the caller decides when to read
+    /// [`CanvasItemsExecutor::gl_error`].
+    pub astc_uploads: u32,
 }
 
 /// [`ExecStats::damage_trigger_kind`] values, with what `damage_trigger_id` and
@@ -1492,17 +1496,18 @@ mod tests {
             damage_trigger_kind: 22,
             damage_trigger_id: 23,
             damage_trigger_detail: 24,
+            astc_uploads: 25,
             ..ExecStats::default()
         };
         // The word block is read by position: a new field goes last and bumps WORDS.
-        assert_eq!(ExecStats::WORDS, 45);
+        assert_eq!(ExecStats::WORDS, 46);
         assert_eq!(stats.as_words()[23], 7);
         assert_eq!(stats.as_words()[0], 3);
         assert_eq!(stats.as_words()[19], 1);
         assert_eq!(stats.as_words()[21], 5);
         assert_eq!(
             &stats.as_words()[25..],
-            &[9, 11, 2, 4, 6, 80, 10, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24],
+            &[9, 11, 2, 4, 6, 80, 10, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25],
         );
         assert!(stats.to_json().starts_with("{\"draws\":3,"));
         assert!(stats.to_json().ends_with("\"surfacePasses\":21,\"damageTriggerKind\":22,\"damageTriggerId\":23,\"damageTriggerDetail\":24}"));

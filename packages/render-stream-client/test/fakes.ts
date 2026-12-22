@@ -381,6 +381,8 @@ export function harness(
     | "frameCap"
     | "clientTweens"
     | "clientFlipbooks"
+    | "directAstc"
+    | "probeAstc"
     | "loadingPreviews"
     | "holdAtSeq"
     | "onHeldDraw"

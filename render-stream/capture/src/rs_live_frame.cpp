@@ -126,6 +126,20 @@ void Hub::on_frame_shared(std::uint64_t frame, std::uint64_t now_ns,
   frame_ = frame;
   backlog_sent_frames_ = 0;
   if (presentation_changing_) return;
+  // Built for the first connection that needs it, then shared, so those connections also share bases
+  // and formed transactions.
+  std::shared_ptr<const rs::Captured> plain[2];
+  const auto view_for = [&](const Conn &c, bool flipbook) -> const std::shared_ptr<const rs::Captured> & {
+    const auto &source = flipbook ? snapshot->flipbook_view : snapshot;
+    if (source == nullptr || c.astc || !c.hello_received || !astc_host()) return source;
+    auto &view = plain[flipbook];
+    if (view == nullptr) {
+      auto &projector = passthrough_views_[flipbook];
+      if (projector == nullptr) projector = std::make_unique<rs::PassthroughView>();
+      view = projector->project(source);
+    }
+    return view;
+  };
   for (auto &entry : conns_) {
     Conn &c = *entry.second;
     if (c.state == State::Closed) {
@@ -155,8 +169,13 @@ void Hub::on_frame_shared(std::uint64_t frame, std::uint64_t now_ns,
                                     snapshot->flipbook_grant_epoch < c.flipbook_grant_epoch)))) {
       continue;
     }
-    const auto &target = c.flipbook_grant_epoch && snapshot && snapshot->flipbook_view
-        ? snapshot->flipbook_view : snapshot;
+    // Likewise a snapshot taken before this viewer's demand: its entries do not say which decoded
+    // bodies the viewer must not fetch.
+    if (snapshot != nullptr && c.astc && (c.basis_demand.cases & ~snapshot->generated_demand) != 0) {
+      continue;
+    }
+    const bool flipbook = c.flipbook_grant_epoch && snapshot && snapshot->flipbook_view;
+    const auto &target = view_for(c, flipbook);
     c.period_ns = c.next_period(now_ns);
     c.callback_seen = true;
     c.callback_ns = now_ns;
@@ -177,6 +196,9 @@ void Hub::on_frame_shared(std::uint64_t frame, std::uint64_t now_ns,
         c.session.loading_previews = c.loading_previews;
         c.session.client_flipbooks = c.flipbook_grant_epoch != 0;
         c.session.version = c.version;
+        if (astc_host() && !c.astc) {
+          c.session.resources.texture_delivery = {"passthrough", false, ""};
+        }
         c.session.publication.credit_window = static_cast<std::int32_t>(c.s.credit_window);
         c.session.stream.stream_id = c.s.stream_id;
         c.session.stream.has_connection = true;
@@ -348,7 +370,8 @@ void Hub::on_frame_shared(std::uint64_t frame, std::uint64_t now_ns,
       // render-stream.md "Resource hint and unhint records": after the connection's first transaction,
       // at most kPerFrame records a callback, behind this callback's transaction.
       rs::hints::Diff d;
-      rs::hints::diff(*hints_, &c.hint_sent, frame, hint_sabotage_, rs::hints::kPerFrame, &d);
+      rs::hints::diff(*hints_, &c.hint_sent, frame, hint_sabotage_, rs::hints::kPerFrame, &d,
+                      {c.astc || !astc_host(), c.basis_demand.cases});
       if (!d.records.empty()) {
         Job &job = batch_job(c);
         if (!job.has_tx) {
@@ -396,6 +419,11 @@ void Hub::on_frame_shared(std::uint64_t frame, std::uint64_t now_ns,
 #else
       sample_queued_bytes(c);
 #endif
+    }
+  }
+  if (snapshot != nullptr) {
+    for (std::size_t i = 0; i < 2; ++i) {
+      if (plain[i] == nullptr) passthrough_views_[i].reset();  // nobody needs it: drop its tables
     }
   }
   if (!previews_.empty()) prune_previews(snapshot.get());

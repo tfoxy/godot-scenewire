@@ -80,13 +80,17 @@ inside the canonical `loading_previews` object.
 | `presentation_backing_w`, `presentation_backing_h` | Presentation width and height in backing pixels |
 | `presentation_css_w`, `presentation_css_h` | Presentation width and height in CSS pixels |
 | `dpr_milli` | Device pixel ratio multiplied by 1000 |
-| `texture_encodings` | Receiver's preferred encodings in order, using `block`, `uastc`, `etc1s` and `decoded` |
+| `texture_encodings` | Receiver's preferred encodings in order, using `block`, `uastc`, `etc1s`, `astc` and `decoded` |
 | `gpu_formats` | GPU upload features such as `s3tc`, `bptc`, `rgtc`, `etc2` and `astc`. Send `none` if none apply. |
 
 Both capability lists are nonempty, comma-separated lowercase alphanumeric
 tokens, with at most 96 characters per list. They describe receiver capabilities.
 The host declares the available variants in the stream and the receiver chooses
-which representation to use.
+which representation to use. Offer `astc` only if `gpu_formats` includes
+`astc` after any capability masks. The host grants this feature only when
+both lists include `astc`. The grant is session texture delivery mode `astc`.
+An ASTC host uses mode `passthrough` for other live connections and omits
+all generated ASTC variants, their opacity references and pending keys.
 
 A headless receiver reports its logical size and a `dpr_milli` of 1000. A host requiring a
 token compares it with its configured token and rejects a missing or incorrect value with
@@ -336,7 +340,10 @@ fetch, http_path, auth, decode, texture_delivery, mesh_dynamic
 - `texture_delivery` has `mode, encoder`. Mode `rgba` offers only the
   decoded body, `passthrough` also offers `block`, `basis-uastc` also offers
   `block` and `uastc`, and `basis-etc1s` also offers `etc1s`.
-  The encoder is a lowercase identifier prefix, or null.
+  Mode `astc` offers `block` and `astc`, with encoder `astcenc-5.3.0`.
+  The encoder is a lowercase identifier prefix, or null. An ASTC file
+  sink declares mode `astc`. Readers that do not recognize the mode
+  reject the session.
 - `mesh_dynamic` has `mode, frames, max_bytes`. Mode is `auto`, `off`
   or `all`. `frames` is an integer in 1–60. `max_bytes` is a nonnegative
   integer. At zero, no mesh qualifies for dynamic delivery.
@@ -548,7 +555,7 @@ method and explains the refusal. Examples include `unsupported-op`,
 ```text
 id, origin, adopted_content, kind, status, reason, version, hash, format,
 source_format, width, height, mipmaps, payload_bytes, variants,
-[size_override | viewport | target], canvas
+[pending], [size_override | viewport | target], canvas
 ```
 
 `origin` is `created` or `adopted`. `adopted_content` is null for created
@@ -582,11 +589,13 @@ an engine-decoded `ok` image and differs from its delivered `format`.
 
 A variant has ordered keys `encoding, hash, payload_bytes, format, params,
 [opacity]`. An `ok` image may have at most one per advertised encoding,
-in order `block`, `uastc`, `etc1s`. Hashes are distinct from one another
+in order `block`, `uastc`, `etc1s`, `astc`. Hashes are distinct from one another
 and from the decoded hash. Lengths are positive. A block variant has a
-block `format` and null `params`. The other encodings have null format
+block `format` and null `params`. Basis encodings have null format
 and a parameter string beginning with the session's encoder and `/`.
-Only block or UASTC variants may append `opacity:{hash,payload_bytes}`.
+An `astc` variant has format `ASTC_4x4` and a parameter string beginning
+with the encoder and `/`, such as `astcenc-5.3.0/4x4/ldr-linear/fastest`.
+Only block, UASTC or ASTC variants may append `opacity:{hash,payload_bytes}`.
 The byte count is positive, and the hash names the complete GOM1 body.
 Variant and opacity references follow the same content-address rules as the
 decoded body. They are alternatives and are never required inline.
@@ -594,6 +603,23 @@ decoded body. They are alternatives and are never required inline.
 Texture versions start at 1 and increase when state or content changes.
 At equal version, variants may be added while earlier variants remain
 identical, including their opacity references.
+
+A live session of mode `astc` may include the optional key `"pending":"astc"`
+right after variants, on an ok image without an ASTC variant. It indicates
+that the host has queued or started preparing ASTC. The decoded hash and
+length remain valid. A later transaction settles preparation by adding
+the variant or dropping the key at the same version. The key may appear
+or disappear at equal version. It is forbidden on file sinks and hints.
+
+Choose the first usable encoding in the receiver's preference order. If
+a compressed variant exceeds the receiver's maximum texture side, choose
+decoded. A block needs its corresponding GPU family. An ASTC variant needs
+ASTC support and a hash that the receiver has not refused, with partial edge
+blocks allowed. At the ASTC preference, if preparation is pending and ASTC
+is supported, select no payload, retain a same-version resident, and draw
+as for an in-flight payload otherwise. Pending textures do not delay the
+`applied` acknowledgement. A failed ASTC upload refuses the hash and selection
+continues to the next usable encoding.
 
 ### Meshes
 
@@ -893,6 +919,10 @@ to 1×1. Without mipmaps only level zero appears.
 | `DXT3`, `DXT5`, `RGTC_RG`, `BPTC_RGBA`, `ETC2_RG11`, `ETC2_RG11S`, `ETC2_RGBA8`, `ASTC_4x4` | 16 bytes per 4×4 block |
 | `ASTC_8x8` | 16 bytes per 8×8 block |
 
+A generated ASTC variant uses the same GRT1 body, with format `ASTC_4x4`
+and its owning entry's dimensions and mipmap flag. It uses the same HTTP
+content coding as a block body.
+
 Sum the bytes over levels, rounding both dimensions up to whole blocks
 for block formats. The decoded image uses an uncompressed format.
 Binary32 and binary16 channels are little-endian.
@@ -935,7 +965,9 @@ Validate the identity hash, the selected variant and the physical
 dimensions before using the proof. Block-variant proofs are from
 the engine-decoded level zero. UASTC proofs apply only to the ASTC 4×4
 transcode of the delivered UASTC data, evaluated with linear LDR decode.
-A proof covers level zero and the proven sampling footprint only.
+ASTC proofs are derived from the delivered ASTC blocks using linear LDR
+decode and apply only to that ASTC variant. A proof covers level zero and
+the proven sampling footprint only.
 Reject invalid magic, dimensions, cell size, flags, length and padding.
 
 ### Mesh payload
@@ -981,7 +1013,7 @@ shader UTF-8 (`payload-utf8`).
 {"type":"resource_unhint","hash":<hash>,"blocks":[]}
 ```
 
-A hint describes a ready out-of-band texture with the same field
+A hint never carries a pending key. A hint describes a ready out-of-band texture with the same field
 rules as an `ok` image entry. The hash, shape and overlapping variants
 must agree if the texture is later named while the hint is active.
 `path` is a nonempty source path only while the texture is pristine.
@@ -1313,7 +1345,8 @@ maximum record size, including the check that full and patch counts sum to
 | Credit window | Hello key `credit_window` in 1–8 | Grant in `publication.credit_window`, capped by `GRC_LIVE_CREDIT_WINDOW_MAX` (default 8). |
 | Resource hints | Host setting `GRC_RESOURCE_HINTS`, default `on` | `on` sends eligible create and warm hints. `off` suppresses hints. `integrator` uses `GRC_RESOURCE_HINT_PATHS`. |
 | Viewport surfaces | Host setting `GRC_VIEWPORTS`, default `on` | Session `viewports` declares `on`, `off` or `unavailable`. With the setting on, missing viewport hooks yield `unavailable`. |
-| Opacity maps | Host setting `GRC_OPACITY_MAPS`, default `off` | Optional `opacity` reference on a block or UASTC variant, with the applicable proof scope. |
+| Direct ASTC | Host setting `GRC_TEXTURE_DELIVERY=astc` and hello `texture_encodings` and `gpu_formats` both listing `astc` | Session `resources.texture_delivery` declares mode `astc` and encoder `astcenc-5.3.0`. File sinks in this mode also declare ASTC. |
+| Opacity maps | Host setting `GRC_OPACITY_MAPS`, default `off` | Optional `opacity` reference on a block, UASTC, or ASTC variant, with the applicable proof scope. |
 | Dynamic meshes | Host settings `GRC_MESH_DYNAMIC`, `GRC_MESH_DYNAMIC_FRAMES` and `GRC_MESH_DYNAMIC_MAX_BYTES` | Session `resources.mesh_dynamic` declares the policy. |
 | Texture size overrides | Always on | The host captures the logical size override as `size_override` on an `ok` image when its logical and physical sizes differ. |
 | Client and material tweens | Hello key `client_tweens` | Session echoes the grant and both begin schemas are legal. |

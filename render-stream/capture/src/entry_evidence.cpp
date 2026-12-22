@@ -399,22 +399,33 @@ std::string result_json() {
       json.field("block_bytes", delivery.block_bytes);
       json.field("block_declined", delivery.block_declined);
       if (g_stream.basis) {
-        // G8ku: the lazy uastc variants (D6, D12) and their encode cost.
+        // The lazy generated variants and their encode cost, under the codec's name.
+        const std::string codec = rs::generated_codec_name(g_stream.basis_config.codec);
         const rs::BasisStats basis = rs::texture_delivery_basis_stats();
-        json.field("uastc_level", static_cast<int64_t>(g_stream.basis_config.uastc_level));
-        json.field("uastc_built", basis.uastc_built);
-        json.field("uastc_bytes", basis.uastc_bytes);
-        json.field("uastc_failed", basis.uastc_failed);
-        json.field("uastc_stale", basis.uastc_stale);
-        json.field("uastc_declined_updated", basis.declined_updated);
-        json.field("uastc_declined_format", basis.declined_format);
-        json.field("uastc_declined_small", basis.declined_small);
+        if (g_stream.basis_config.codec == rs::GeneratedCodec::Uastc)
+          json.field("uastc_level", static_cast<int64_t>(g_stream.basis_config.uastc_level));
+        json.field((codec + "_built").c_str(), basis.built);
+        json.field((codec + "_bytes").c_str(), basis.bytes);
+        json.field((codec + "_failed").c_str(), basis.failed);
+        json.field((codec + "_stale").c_str(), basis.stale);
+        json.field((codec + "_declined_updated").c_str(), basis.declined_updated);
+        json.field((codec + "_declined_format").c_str(), basis.declined_format);
+        json.field((codec + "_declined_small").c_str(), basis.declined_small);
         json.field("encodes_submitted", basis.encodes_submitted);
         json.field("encodes_run", basis.encodes_run);
         const auto live_basis = rs::mirror_instance().live_basis_stats();
-        json.field("uastc_demand_skips", live_basis.skipped);
-        json.field("uastc_demand_reactivations", live_basis.reactivated);
-        json.field("uastc_abandoned", live_basis.abandoned);
+        if (g_stream.basis_config.codec == rs::GeneratedCodec::Astc) {
+          json.field("codec", codec);
+          json.field("astc_pending_published", live_basis.pending_published);
+          json.field("astc_pending_settled", live_basis.pending_settled);
+          json.field("astc_pending_fallback", live_basis.pending_fallback);
+          json.field("cache_misses", basis.cache_misses);
+          json.field("queue_us_total", static_cast<int64_t>(basis.queue_ns_total / 1000));
+          json.field("queue_us_max", static_cast<int64_t>(basis.queue_ns_max / 1000));
+        }
+        json.field((codec + "_demand_skips").c_str(), live_basis.skipped);
+        json.field((codec + "_demand_reactivations").c_str(), live_basis.reactivated);
+        json.field((codec + "_abandoned").c_str(), live_basis.abandoned);
         json.field("cache_hits", basis.cache_hits);
         json.field("encode_workers", static_cast<int64_t>(g_stream.basis_config.encode_workers));
         json.field("encode_us_total", static_cast<int64_t>(basis.encode_ns_total / 1000));
@@ -689,7 +700,7 @@ std::string result_json() {
     json.field("files", cache.files);
     json.field("bytes", cache.bytes);
     json.field("derivations", decode.decoded);
-    // G8ku: the UASTC encodes this session ran (a warm cache serves them: zero).
+    // The encodes this session ran (a warm cache serves them: zero).
     json.field("encodes", rs::texture_delivery_basis_stats().encodes_run);
     json.object_end();
   }

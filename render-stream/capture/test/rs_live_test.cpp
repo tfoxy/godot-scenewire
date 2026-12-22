@@ -4477,7 +4477,7 @@ void test_live_basis_scheduling() {
     result.ok = true;
     result.hash = std::move(hash);
     result.params = params;
-    result.ktx2 = std::make_shared<const PayloadBytes>(32, 1);
+    result.body = std::make_shared<const PayloadBytes>(32, 1);
     job->finish(std::move(result));
   };
   auto transaction = [&](std::uint32_t conn, std::size_t seq) {
@@ -4572,6 +4572,8 @@ void test_live_basis_scheduling() {
   texture_delivery_set_basis(false, BasisConfig{});
   texture_delivery_set_policy(DeliveryPolicy{});
 }
+
+#include "rs_live_astc_tests.h"
 
 void test_preview_demand() {
   auto hello = [](const char *grant) {
@@ -6335,6 +6337,7 @@ int main(int argc, char **argv) {
   test_basis_hello_demand();
   test_live_basis_async_reactivation();
   test_live_basis_scheduling();
+  test_astc_live();
   test_preview_demand();
   test_preview_animated_demand();
   test_preview_duplicate_glyph_demand();

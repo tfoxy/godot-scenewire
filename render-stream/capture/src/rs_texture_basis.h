@@ -1,6 +1,7 @@
-// The lazy Basis encodes (rs_texture_delivery.h).
+// The lazy encodes of generated variants (rs_texture_delivery.h): UASTC or ASTC, as
+// BasisConfig::codec says.
 //
-// Basis jobs run on a separate capture-owned pool at nice +10. A UASTC encode can take seconds
+// The jobs run on a separate capture-owned pool at nice +10. A UASTC encode can take seconds
 // per megapixel, so this pool keeps that work out of the copy/decode queue. A job reads the
 // cache and its immutable decoded payload. With GRC_TEXTURE_ENCODE_WORKERS=0, one worker
 // verifies cached variants and completes misses without encoding.
@@ -17,11 +18,15 @@ namespace rs {
 // discarding queued jobs, at stream end).
 TextureWorkerPool &texture_encode_pool();
 
-// One job on the calling thread: the decoded GRT1 payload's levels as RGBA8, UASTC at `level`,
-// zstd 6, linear (D13), then the SHA-256 of the KTX2 bytes; under `corrupt` (G8kf, GRC_TEXTURE_ENCODE_FAULT=corrupt-ktx2) the first byte of level 0's Zstandard frame
-// is flipped BEFORE hashing, so the hash matches the published bytes and the file passes every header
-// check but Godot's transcoder refuses it (the cache is bypassed); under `perturb` (the perturb-ktx2
-// fault) one byte is flipped after hashing. Finishes the job exactly once.
+// One job on the calling thread: the decoded GRT1 payload's levels as RGBA8, encoded by the
+// config's codec (a UASTC KTX2 at `uastc_level`, zstd 6, linear; or an ASTC_4x4 GRT1 payload), then
+// the SHA-256 of the body and, when asked, its opacity proof. The body and its proof go through the
+// persisted cache; when another process stored this key first, its bytes are adopted and the proof
+// is derived from them. Under `corrupt` (GRC_TEXTURE_ENCODE_FAULT=corrupt-ktx2, UASTC only) the
+// first byte of level 0's Zstandard frame is flipped BEFORE hashing, so the hash matches the
+// published bytes and the file passes every header check but Godot's transcoder refuses it (the
+// cache is bypassed); under `perturb` (the perturb-ktx2 fault, either codec) one byte is flipped
+// after hashing. Finishes the job exactly once.
 // Lookup-only jobs verify the cached body, if present, and skip encoding.
 void run_basis_job(BasisJob *job, const BasisConfig &config);
 

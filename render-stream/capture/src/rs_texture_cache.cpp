@@ -20,6 +20,7 @@
 #endif
 
 #include "rs_file.h"
+#include "rs_http_coding.h"
 #include "rs_platform.h"
 #include "rs_sha256.h"
 
@@ -94,17 +95,6 @@ bool write_file(const std::string &path, const char *mode, const void *data, std
   return std::fclose(file) == 0 && written;
 }
 
-CacheResult read_payload(const std::string &path, const std::string &hash, std::uint64_t size,
-                         PageBytes *data) {
-  data->clear();
-  File in(open_file(path, "rb"));
-  if (!in) return CacheResult::Miss;
-  if (!file_read_all(in.get(), data)) return CacheResult::Miss;
-  in.reset();  // Close the file before hashing, so it can be evicted during verification.
-  return data->size() == size && sha256_hex(data->data(), data->size()) == hash
-             ? CacheResult::Hit : CacheResult::Corrupt;
-}
-
 bool hex64(const std::string &s) {
   if (s.size() != 64) return false;
   for (char c : s) {
@@ -124,10 +114,17 @@ bool params_ok(const std::string &s) {
 }
 
 bool encoding_ok(const std::string &s) {
-  return s == "decoded" || s == "block" || s == "uastc" || s == "etc1s" || s == "opacity" || s == "preview";
+  return s == "decoded" || s == "block" || s == "uastc" || s == "etc1s" || s == "astc" ||
+         s == "opacity" || s == "preview";
 }
 
-bool ext_ok(const std::string &s) { return s == "grt" || s == "ktx2" || s == "gom1"; }
+constexpr const char *kCompressedExt = "grt.zst";
+// No body is larger, so a damaged index row cannot ask for an absurd allocation.
+constexpr std::uint64_t kMaxIdentityBytes = 1ull << 30;
+
+bool ext_ok(const std::string &s) {
+  return s == "grt" || s == "ktx2" || s == "gom1" || s == kCompressedExt;
+}
 
 // The little JSON the index needs: flat objects of strings and non-negative integers, written by
 // this file only. Unknown or malformed rows are skipped (index rows are hints).
@@ -233,6 +230,24 @@ bool parse_cache_config(const char *dir, const char *max_bytes, const char *enco
   return true;
 }
 
+CacheResult TextureCache::read_payload(const std::string &path, const Row &row, PageBytes *data) {
+  data->clear();
+  File in(open_file(path, "rb"));
+  if (!in) return CacheResult::Miss;
+  if (!file_read_all(in.get(), data)) return CacheResult::Miss;
+  in.reset();  // Close the file before hashing, so it can be evicted during verification.
+  if (data->size() != row.bytes) return CacheResult::Corrupt;
+  if (row.ext == kCompressedExt) {
+    PageBytes body(static_cast<std::size_t>(row.identity));
+    if (!http_coding::zstd_decompress_progressive(data->data(), data->size(), body.data(), body.size(),
+                                                  [](std::size_t) { return true; })) {
+      return CacheResult::Corrupt;
+    }
+    *data = std::move(body);
+  }
+  return sha256_hex(data->data(), data->size()) == row.hash ? CacheResult::Hit : CacheResult::Corrupt;
+}
+
 std::string TextureCache::file_path(const std::string &hash, const std::string &ext) const {
   return config_.dir + "/sha256/" + hash + "." + ext;
 }
@@ -326,6 +341,10 @@ bool TextureCache::refresh_locked() const {
         !parse_u64(f["use"], &row.use)) {
       continue;
     }
+    if (row.ext == kCompressedExt && (!parse_u64(f["identity"], &row.identity) || row.identity == 0 ||
+                                      row.identity > kMaxIdentityBytes)) {
+      continue;
+    }
     clock_ = std::max(clock_, row.use);
     rows_[key] = row;
   }
@@ -346,10 +365,8 @@ void TextureCache::close() {
   reset_index();
 }
 
-bool TextureCache::enabled() const {
-  std::lock_guard<std::mutex> lock(mutex_);
-  return enabled_;
-}
+// The hooks ask on the game's thread, and mutex_ is held across file reads and writes.
+bool TextureCache::enabled() const { return enabled_.load(std::memory_order_acquire); }
 
 std::string TextureCache::dir() const {
   std::lock_guard<std::mutex> lock(mutex_);
@@ -360,7 +377,9 @@ std::string TextureCache::row_text(const CacheKey &key, const Row &row) {
   std::ostringstream out;
   out << "{\"v\":1,\"source\":\"" << key.source << "\",\"encoding\":\"" << key.encoding
       << "\",\"params\":\"" << key.params << "\",\"hash\":\"" << row.hash << "\",\"bytes\":"
-      << row.bytes << ",\"ext\":\"" << row.ext << "\",\"use\":" << row.use << "}\n";
+      << row.bytes << ",\"ext\":\"" << row.ext << "\",\"use\":" << row.use;
+  if (row.identity != 0) out << ",\"identity\":" << row.identity;
+  out << "}\n";
   return out.str();
 }
 
@@ -404,6 +423,13 @@ void TextureCache::compact_locked() {
   lines_ = static_cast<std::int64_t>(rows_.size());
 }
 
+std::string TextureCache::delete_text(const CacheKey &key) {
+  std::ostringstream out;
+  out << "{\"v\":1,\"del\":1,\"source\":\"" << key.source << "\",\"encoding\":\"" << key.encoding
+      << "\",\"params\":\"" << key.params << "\"}\n";
+  return out.str();
+}
+
 bool TextureCache::drop_file_locked(const Row &row) {
   std::error_code ec;
   fs::remove(fs_path(file_path(row.hash, row.ext)), ec);
@@ -415,11 +441,7 @@ bool TextureCache::drop_file_locked(const Row &row) {
       ++it;
       continue;
     }
-    const CacheKey &key = it->first;
-    std::ostringstream out;
-    out << "{\"v\":1,\"del\":1,\"source\":\"" << key.source << "\",\"encoding\":\"" << key.encoding
-        << "\",\"params\":\"" << key.params << "\"}\n";
-    if (!append_locked(out.str())) return false;
+    if (!append_locked(delete_text(it->first))) return false;
     it = rows_.erase(it);
   }
   return true;
@@ -462,6 +484,20 @@ bool TextureCache::has(const CacheKey &key) const {
   return index_lock && refresh_locked() && rows_.count(key) != 0;
 }
 
+void TextureCache::reject(const CacheKey &key, const std::string &hash) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!enabled_) return;
+  const IndexLock index_lock(config_.dir);
+  if (!index_lock || !refresh_locked()) return;
+  const auto it = rows_.find(key);
+  if (it == rows_.end() || it->second.hash != hash) return;
+  const Row row = it->second;
+  const auto shared = std::count_if(rows_.begin(), rows_.end(),
+                                    [&row](const auto &kv) { return kv.second.same_file(row); }) > 1;
+  if (!shared) drop_file_locked(row);
+  else if (append_locked(delete_text(key))) rows_.erase(it);
+}
+
 CacheResult TextureCache::get(const CacheKey &key, std::vector<std::uint8_t> *bytes,
                               std::string *hash) {
   PageBytes mapped;
@@ -494,7 +530,7 @@ CacheResult TextureCache::get(const CacheKey &key, PageBytes *bytes,
   }
   // Workers can read and verify cache hits in parallel.
   PageBytes data;
-  auto result = read_payload(path, row.hash, row.bytes, &data);
+  auto result = read_payload(path, row, &data);
   std::lock_guard<std::mutex> lock(mutex_);
   if (enabled_ && path == file_path(row.hash, row.ext)) {
     const IndexLock index_lock(config_.dir);
@@ -505,7 +541,7 @@ CacheResult TextureCache::get(const CacheKey &key, PageBytes *bytes,
         // a file that still fails verification while writers are excluded.
         row = it->second;
         const auto current = file_path(row.hash, row.ext);
-        result = read_payload(current, row.hash, row.bytes, &data);
+        result = read_payload(current, row, &data);
         std::error_code ec;
         if (result == CacheResult::Corrupt ||
             (result == CacheResult::Miss && !fs::exists(fs_path(current), ec) && !ec)) {
@@ -526,7 +562,7 @@ CacheResult TextureCache::get(const CacheKey &key, PageBytes *bytes,
     return result;
   }
   ++stats_.hits;
-  stats_.bytes_hit += static_cast<std::int64_t>(data.size());
+  stats_.bytes_hit += static_cast<std::int64_t>(row.bytes);
   *bytes = std::move(data);
   *hash = row.hash;
   return CacheResult::Hit;
@@ -534,7 +570,7 @@ CacheResult TextureCache::get(const CacheKey &key, PageBytes *bytes,
 
 bool TextureCache::put(const CacheKey &key, const std::string &hash, const std::uint8_t *data,
                        std::size_t size, const std::string &ext, std::string *stored_hash) {
-  std::lock_guard<std::mutex> lock(mutex_);
+  std::unique_lock<std::mutex> lock(mutex_);
   if (!enabled_ || !cache_key_valid(key) || !hex64(hash) || !ext_ok(ext) || data == nullptr) {
     return false;
   }
@@ -542,6 +578,18 @@ bool TextureCache::put(const CacheKey &key, const std::string &hash, const std::
   if (!encodings.empty() && std::find(encodings.begin(), encodings.end(), key.encoding) == encodings.end()) {
     if (stored_hash) *stored_hash = hash;
     return true;
+  }
+  PageBytes compressed;
+  std::uint64_t identity = 0;
+  if (ext == kCompressedExt) {
+    if (size == 0 || size > kMaxIdentityBytes) return false;
+    lock.unlock();  // other workers keep reading while this one compresses
+    if (!http_coding::zstd_compress(data, size, &compressed)) return false;
+    lock.lock();
+    if (!enabled_) return false;
+    identity = size;
+    data = compressed.data();
+    size = compressed.size();
   }
   const IndexLock index_lock(config_.dir);
   if (!index_lock || !refresh_locked()) return false;
@@ -567,7 +615,7 @@ bool TextureCache::put(const CacheKey &key, const std::string &hash, const std::
       return false;
     }
   }
-  const Row row{hash, ext, size, ++clock_};
+  const Row row{hash, ext, size, identity, ++clock_};
   if (!append_locked(row_text(key, row))) return false;
   rows_[key] = row;
   ++stats_.puts;

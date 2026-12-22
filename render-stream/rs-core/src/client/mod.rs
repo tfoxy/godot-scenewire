@@ -451,6 +451,7 @@ mod tests {
         for (gpu_formats, texture_encodings) in [
             ("s3tc,bptc,rgtc,etc2,astc", "block,uastc,decoded"),
             ("etc2,astc", "block,uastc,decoded"),
+            ("etc2,astc", "block,astc,uastc,decoded"),
             ("none", "decoded"),
             ("none", "uastc,decoded"),
             ("s3tc,bptc,rgtc,etc2,astc", "uastc,block,decoded"),

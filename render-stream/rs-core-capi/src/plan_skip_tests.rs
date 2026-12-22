@@ -317,7 +317,7 @@ fn opacity_is_built_once_per_hash_even_when_the_occluder_is_invalidated() {
         kind: TextureKind::Image, status: EntryStatus::Ok, reason: None, version: 1,
         hash: Some(h), format: Some("RGBA8".into()), source_format: None,
         width: 2, height: 2, mipmaps: false, payload_bytes: 16, variants: vec![],
-        size_override: None, canvas: None, target: None, viewport: None });
+        pending_astc: false, size_override: None, canvas: None, target: None, viewport: None });
     st.items.get_mut(&20).unwrap().commands.list = vec![Command::TextureRect {
         rect: [0.0, 0.0, 64.0, 32.0], tex: Some(5), tile: false,
         modulate: [1.0; 4], transpose: false }];

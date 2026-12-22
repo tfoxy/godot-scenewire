@@ -6,6 +6,7 @@ import json
 import struct
 from pathlib import Path
 
+from astc_cases import astc_cases
 from advisory_cases import hint_for, opacity_cases, preview_cases
 from errors import rewrite
 import states_draw as draw
@@ -256,6 +257,7 @@ def main():
     preview_cases(suite)
     opacity_cases(suite, variants.block_variant(variants.HASH_DXT5_16M,
                   variants.PAYLOAD_DXT5_16M, "DXT5"), variants.PAYLOAD_DXT5_16M)
+    astc_cases(suite)
     flipbook_cases(suite)
     viewport_cases(suite)
     metadata_cases(suite)

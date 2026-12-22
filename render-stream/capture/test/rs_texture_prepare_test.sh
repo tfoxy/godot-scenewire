@@ -97,6 +97,50 @@ for arm, result, encodes, hits in [
     assert (stats["encodes_run"], stats["cache_hits"]) == (encodes, hits), (arm, stats)
 PY
 
+# The ASTC codec through the same step, on the cache the UASTC runs filled: its own entries, a
+# compressed body and a proof each, zero encodes when warm, and the UASTC entries untouched.
+before="$(find "$WORK/cache/sha256" -type f -name '*.ktx2' | sort | xargs sha256sum)"
+for run in astc-cold astc-warm; do
+	TMPDIR="$WORK" PREPARE_TIMEOUT_S=45 bash "$HERE/../../scripts/prepare-textures.sh" \
+		--binary "$BINARY" --extension "$EXTENSION" --cache "$WORK/cache" --list "$WORK/list.txt" \
+		--codec astc --cache-encodings astc,opacity --out "$WORK/$run" >"$WORK/$run.log" 2>&1 || { cat "$WORK/$run.log"; exit 1; }
+	cat "$WORK/$run.log"
+done
+[ "$before" = "$(find "$WORK/cache/sha256" -type f -name '*.ktx2' | sort | xargs sha256sum)" ]
+[ "$(find "$WORK/cache/sha256" -name '*.grt.zst' | wc -l)" = 2 ]
+python3 - "$WORK" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+for arm, result, encodes, hits in [("astc-cold", "encoded", 2, 0), ("astc-warm", "cache-hit", 0, 2)]:
+    lines = (root / f"{arm}.log").read_text().splitlines()
+    events = sorted(line.split()[1:4] for line in lines if line.startswith("prepare-textures: texture "))
+    assert events == [["texture", "1/3", result], ["texture", "2/3", result],
+                      ["texture", "3/3", "declined-small"]], (arm, events)
+    assert f"prepare-textures: drained encodes={encodes} cache_hits={hits}" in lines, (arm, lines)
+    gate8 = json.loads((root / arm / "evidence" / "result.json").read_text())["stream"]["gate8"]
+    stats = gate8["delivery_stats"]
+    assert gate8["texture_delivery"] == "astc", gate8
+    assert (stats["encodes_run"], stats["cache_hits"], stats["astc_built"]) == (encodes, hits, 2), (arm, stats)
+rows = [json.loads(line) for line in (root / "cache/index-v1.jsonl").read_text().splitlines()]
+astc = {row["source"]: row["hash"] for row in rows if row["encoding"] == "astc"}
+proofs = {row["source"] for row in rows if row["encoding"] == "opacity" and row["params"].startswith("astcenc-")}
+assert len(astc) == 2 and proofs == set(astc.values()), (astc, proofs)
+PY
+# Without the prepare step the mode opens a live stream that declares it.
+mkdir -p "$WORK/astc-live" "$WORK/astc-project"
+printf 'config_version=5\n' >"$WORK/astc-project/project.godot"
+env -u DISPLAY -u WAYLAND_DISPLAY GRC_MODE=arm GRC_EXTENSION="$EXTENSION" \
+	GRC_CALIBRATION="$HERE/../../calibration/godot-4.5.1-stable-linux-release.json" \
+	GRC_EVIDENCE_DIR="$WORK/astc-live" GRC_LIVE_LISTEN=127.0.0.1:0 GRC_STREAM_VERSION=24 GRC_HOOK_LOG=off \
+	GRC_TEXTURE_DELIVERY=astc GRC_TEXTURE_ENCODE_WORKERS=1 RS_PREPARE_LIST="$WORK/list.txt" \
+	timeout 20 "$BINARY" --headless --path "$WORK/astc-project" --script "$HERE/../../scripts/prepare_textures.gd" \
+	>"$WORK/astc-live.log" 2>&1 || true
+grep -q 'stream: astc encode_workers=1' "$WORK/astc-live.log" || { cat "$WORK/astc-live.log"; exit 1; }
+if grep -q 'refused texture delivery policy' "$WORK/astc-live.log"; then cat "$WORK/astc-live.log"; exit 1; fi
+
 # A cache for UASTC alone must skip the real engine decode's .grt write. The next
 # process decodes DXT1 again, gets a UASTC cache hit and serves both variants.
 mkdir -p "$WORK/policy-project" "$WORK/lookup-get"

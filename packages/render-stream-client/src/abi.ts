@@ -70,6 +70,10 @@ export interface GswRs {
   apply(): number;
   /** 1 when uploads were refused, 0 on a normal draw, -1 on an error. */
   draw(): number;
+  /** Use no ASTC from here on: its upload failed. Returns like `draw`. */
+  stop_astc?(): number;
+  /** An ASTC upload was rejected, so later hellos must not offer it. */
+  astc_stopped?(): boolean;
   /** Two lines of consecutive 64-character hashes: refused, then missing replacements. */
   take_upload_fallback?(): string;
   lat_gpu_hooks?(start: () => void, end: () => void): void;

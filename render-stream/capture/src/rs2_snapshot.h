@@ -272,7 +272,7 @@ struct PublicationInfo {
 
 // render-stream.md "Session record": resources.texture_delivery, {"mode":<D1 mode>,"encoder":null|<prefix>}.
 struct TextureDeliveryDeclaration {
-  std::string mode = "rgba";  // rgba|passthrough|basis-uastc|basis-etc1s
+  std::string mode = "rgba";  // rgba|passthrough|basis-uastc|basis-etc1s|astc
   bool has_encoder = false;   // false -> "encoder": null
   std::string encoder;        // the params_id prefix, e.g. "basisu-1.60"
 };

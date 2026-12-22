@@ -962,7 +962,7 @@ mod pse_tests {
             id: 40, origin: Origin::Created, adopted_content: None, kind: TextureKind::Image,
             status: EntryStatus::Ok, reason: None, version: 1, hash: Some(hash),
             format: Some("RGBAF".into()), source_format: None, width: 2, height: 1,
-            mipmaps: false, payload_bytes: 32, variants: Vec::new(), size_override: None,
+            mipmaps: false, payload_bytes: 32, variants: Vec::new(), pending_astc: false, size_override: None,
             viewport: None, target: None, canvas: None,
         });
         let mut old = PayloadStore::default();
@@ -978,7 +978,7 @@ mod pse_tests {
         let pixels = TexturePixels {
             width: 2, height: 1, rgba: std::sync::Arc::new(Vec::new()), compressed: None,
             half: None, floats: Some(values.clone()), opacity: None, format: "RGBAF".into(),
-            mipmaps: false, data_len: 32,
+            mipmaps: false, data_len: 32, encoded_len: 0,
             refetchable: false, released: false, level0_bytes: 32,
         };
         for store in [&mut old, &mut side] { store.textures.insert(hash, pixels.clone()); }
@@ -1016,7 +1016,7 @@ mod pse_tests {
         let mut px = TexturePixels {
             width: 1, height: 1, rgba: std::sync::Arc::new(vec![0, 1, 128, 255]),
             compressed: None, half: None, floats: None, opacity: None,
-            format: "RGBA8".into(), mipmaps: false, data_len: 4,
+            format: "RGBA8".into(), mipmaps: false, data_len: 4, encoded_len: 0,
             refetchable: false, released: false, level0_bytes: 4,
         };
         let mut out = Vec::new();

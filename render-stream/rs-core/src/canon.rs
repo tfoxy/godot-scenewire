@@ -753,6 +753,11 @@ fn texture(w: &mut W, t: &Texture) {
         w.raw("}");
     }
     w.raw("],");
+    if t.pending_astc {
+        w.key("pending");
+        w.str("astc");
+        w.raw(",");
+    }
     // The optional size override follows variants (render-stream.md "Textures and variants").
     if let Some([sw, sh]) = t.size_override {
         w.key("size_override");

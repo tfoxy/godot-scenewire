@@ -9,7 +9,7 @@ extends SceneTree
 ## into an ImageTexture, any other file as an Image turned into an ImageTexture. The capture's texture hooks
 ## then see the same texture_2d_create the game would make, compute the same D7 source key and
 ## fill the cache through the same code as a live session. Hold each texture until the capture
-## reports its Basis outcome, with at most two outstanding textures per worker.
+## reports its encode outcome, with at most two outstanding textures per worker.
 ##
 ## Environment: RS_PREPARE_LIST (absolute path of the list), RS_PREPARE_LOG (optional: one JSONL
 ## line per file), GRC_EXTENSION (absolute path of the .gdextension).
@@ -19,7 +19,7 @@ signal file_completed
 var _items: Array[String] = []
 var _log: FileAccess
 var _capture: Object
-var _basis: bool = OS.get_environment("GRC_TEXTURE_DELIVERY") == "basis-uastc"
+var _basis: bool = OS.get_environment("GRC_TEXTURE_DELIVERY") in ["basis-uastc", "astc"]
 var _pending: Dictionary = {}
 var _held: Texture2D
 var _failed: int = 0

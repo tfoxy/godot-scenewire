@@ -137,6 +137,9 @@ class TextureJob;  // rs_texture_worker.h
 struct PendingTexture {
   std::size_t index = 0;  // into state.textures
   std::shared_ptr<TextureJob> job;
+  // The image can get an ASTC variant: resolve_captured() marks its entry pending when the worker's
+  // copy is one the snapshot's demand wants.
+  bool astc_eligible = false;
 };
 
 namespace flipbooks { struct Frame; }
@@ -150,6 +153,9 @@ struct Captured {
   std::shared_ptr<const Captured> flipbook_view;
   std::shared_ptr<const rs2::Snapshot> flipbook_unprojected_state;
   rs2::Snapshot state;
+  // The demand cases (BasisDemand) whose pending keys `state` carries. A viewer wanting others must
+  // not be sent it. Every bit is set where nothing is published as pending.
+  std::uint16_t generated_demand = 0xFFFF;
   // Ready resource bodies, including the backing for inline dynamic mesh surfaces.
   PayloadMap payloads;
   // A copy inherits the exclusion set, even when projection or worker completion invalidates

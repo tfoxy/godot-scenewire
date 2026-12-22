@@ -139,9 +139,13 @@ it.each([
       ? { ...CONTEXT_ATTRIBUTES, desynchronized: true }
       : CONTEXT_ATTRIBUTES;
     expect(probe.getContext.mock.calls).toEqual([["webgl2", attributes]]);
-    expect(canvas.getContext).not.toHaveBeenCalled();
-    client.dispose();
+    // Once for the texture offer, before the core adopts the context, and once to release it.
     expect(canvas.getContext.mock.calls).toEqual([["webgl2", attributes]]);
+    client.dispose();
+    expect(canvas.getContext.mock.calls).toEqual([
+      ["webgl2", attributes],
+      ["webgl2", attributes],
+    ]);
   } finally {
     client.dispose();
   }

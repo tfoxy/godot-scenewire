@@ -320,12 +320,13 @@ bool hints_path(uint64_t rid, std::string *out) {
   return !out->empty();
 }
 
-void hints_add(const rs2::TextureEntry &entry, uint64_t rid, rs2::HintCause cause,
+// Whether the table took the hint.
+bool hints_add(const rs2::TextureEntry &entry, uint64_t rid, rs2::HintCause cause,
                rs::PayloadPtr body, std::vector<std::pair<std::string, rs::PayloadPtr>> bodies,
-               const rs::hints::SourceCandidate *integrator = nullptr) {
+               std::uint16_t hold, std::uint64_t version, const rs::hints::SourceCandidate *integrator = nullptr) {
   if (!entry.has_hash || !entry.has_format || entry.payload_bytes <= g_hints.inline_max) {
     ++g_hints.skipped_inline;  // inline payloads are never hinted
-    return;
+    return false;
   }
   rs::hints::Source source;
   source.hint.hash = entry.hash;
@@ -349,9 +350,13 @@ void hints_add(const rs2::TextureEntry &entry, uint64_t rid, rs2::HintCause caus
   source.rid = rid;
   source.body = std::move(body);
   source.variant_bodies = std::move(bodies);
-  if (g_hints.table.add(std::move(source), g_hints.sabotage)) {
-    ++g_hints.added;
+  source.hold = hold;
+  source.version = version;
+  if (!g_hints.table.add(std::move(source), g_hints.sabotage)) {
+    return false;
   }
+  ++g_hints.added;
+  return true;
 }
 
 // The file sinks' records for this frame, queued behind their next transaction, and every newly
@@ -391,7 +396,10 @@ void hints_add_warm(rs::WarmHint &warm, rs2::HintCause cause,
                     const rs::hints::SourceCandidate *integrator = nullptr) {
   std::vector<std::pair<std::string, rs::PayloadPtr>> bodies;
   const rs2::TextureEntry entry = rs::Mirror::ok_image_entry(warm.copy, &bodies);
-  hints_add(entry, warm.rid, cause, std::move(warm.body), std::move(bodies), integrator);
+  const std::uint16_t hold = rs::mirror_instance().hint_hold(warm.copy);
+  if (hints_add(entry, warm.rid, cause, warm.body, std::move(bodies), hold, 0, integrator) && hold != 0) {
+    rs::mirror_instance().add_warm_image(warm.copy, std::move(warm.body));
+  }
 }
 
 void hints_add_integrator(std::vector<rs::Mirror::HintSource> &created,
@@ -418,7 +426,7 @@ void hints_add_integrator(std::vector<rs::Mirror::HintSource> &created,
     if (candidate.origin == rs2::HintCause::Create) {
       auto &s = created[selected.source_index];
       hints_add(s.entry, candidate.rid, selected.cause, std::move(s.body),
-                std::move(s.variant_bodies), &candidate);
+                std::move(s.variant_bodies), s.hold, s.entry.version, &candidate);
     } else {
       hints_add_warm(warm[selected.source_index - created.size()], selected.cause, &candidate);
     }
@@ -445,7 +453,7 @@ void hints_frame(uint64_t frame) {
       for (auto &s : created) {
         ++g_hints.sources_create;
         hints_add(s.entry, s.rid, rs2::HintCause::Create, std::move(s.body),
-                  std::move(s.variant_bodies));
+                  std::move(s.variant_bodies), s.hold, s.entry.version);
       }
     }
     std::vector<rs::WarmHint> warm;
@@ -486,8 +494,18 @@ void hints_frame(uint64_t frame) {
     }
     for (const auto &g : gone) {
       if (g_hints.table.remove(g.first)) {
+        rs::mirror_instance().forget_warm_image(g.first);
         ++(g.second ? g_hints.removed_freed : g_hints.removed_changed);
       }
+    }
+  }
+  // Held hints whose texture settled, with the ASTC variant or for good without one, and hints whose
+  // texture now has a new version of the same content.
+  for (const rs::hints::Entry *entry : g_hints.table.live()) {
+    rs::Mirror::HintSource now;
+    if (rs::mirror_instance().hint_moved(entry->rid, entry->hint.hash, entry->version, entry->hold, &now)) {
+      g_hints.table.refresh(entry->hint.hash, now.entry.version, now.hold, std::move(now.entry.variants),
+                            std::move(now.variant_bodies));
     }
   }
   g_hints.table.set_in_state(

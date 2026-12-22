@@ -30,8 +30,8 @@ extends Node
 ##                                decoded here and verified after decoding
 ##   RS_RECEIVER_TEXTURE_ENCODINGS the delivery preference a
 ##                                /9 stream is read with (and a /9 hello states): default
-##                                "block,uastc,decoded" (G8ku: `uastc` through Godot's own KTX2
-##                                loader, D14); each texture's payload is the first encoding listed
+##                                "block,astc,uastc,decoded" (G8ku: `uastc` through Godot's own KTX2
+##                                loader, D14; `astc` only when it is in gpu_formats); each texture's payload is the first encoding listed
 ##                                that the entry offers, `block` only for a block format whose
 ##                                family is in gpu_formats, `decoded` always last
 ##   RS_RECEIVER_GPU_FORMAT_MASK  G8kp: comma-separated families (s3tc, bptc, rgtc, etc2, astc)
@@ -412,6 +412,9 @@ var _echo_through: int = 0
 var _windows: Array[Dictionary] = []  # {step, from, to, shot: bool}
 var _waiting: Array[Dictionary] = []  # accepted, not yet applied: {entry, meta}
 var _submit_pending: bool = false
+## Godot refused a variant's upload in the last apply: one more apply of the same state, with no
+## transaction, uploads its fallback (a transaction applied first does it instead).
+var _fallback_due: bool = false
 ## G7q (credit window 2): the window the session granted
 ## (publication.credit_window; 1 below /7). At 2 the host may have a second transaction in flight,
 ## so several accepted transactions can wait for one apply: the resolved state is the newest's, so
@@ -432,13 +435,13 @@ var _token: String = ""
 ## receiver states (RS_RECEIVER_TEXTURE_ENCODINGS, RS_RECEIVER_GPU_FORMAT_MASK); gpu_formats is
 ## detected once the renderer exists (_new_applier).
 const GPU_FAMILIES: Array[String] = ["s3tc", "bptc", "rgtc", "etc2", "astc"]
-const TEXTURE_ENCODINGS: Array[String] = ["block", "uastc", "etc1s", "decoded"]
-var _texture_encodings: String = "block,uastc,decoded"
+const TEXTURE_ENCODINGS: Array[String] = ["block", "uastc", "etc1s", "astc", "decoded"]
+var _texture_encodings: String = "block,astc,uastc,decoded"
 ## G8ku: RS_RECEIVER_VARIANT_POLICY and RS_RECEIVER_TRANSCODE_LOG.
 var _variant_upgrade: bool = false
 var _transcode_log: bool = false
 var _transcodes: Array[Dictionary] = []
-## each uastc variant whose transcode failed, {stream, seq,
+## each uastc variant whose transcode failed and each astc variant refused, {stream, seq,
 ## hash, fallback}: the entry went on with D3's next preference (`decoded` at last).
 var _variant_fallbacks: Array[Dictionary] = []
 var _gpu_format_mask: Array[String] = []
@@ -901,6 +904,7 @@ func _fetch_and_apply(stream_index: int, seq: int, prefetched: Dictionary = {}) 
 			resources[key] = prefetched[key]
 	resources["inline_received"] = _inline_since_applied
 	_inline_since_applied = 0
+	_fallback_due = false
 	var error: String = _obtain_needed(stream_index, seq, resources)
 	if error != "":
 		_fail_with_error(seq, error)
@@ -950,6 +954,10 @@ func _fetch_and_apply(stream_index: int, seq: int, prefetched: Dictionary = {}) 
 		var apply_error: String = stats["error"]
 		_fail_with_error(seq, apply_error)
 		return {"ok": false, "stats": {}}
+	var refused_uploads: Array[Dictionary] = stats["refused_uploads"]
+	if not refused_uploads.is_empty():
+		_note_variant_fallbacks(refused_uploads, stream_index, seq)
+		_fallback_due = true
 	if stats.has("ablation_json"):
 		_ablation = JSON.parse_string(str(stats["ablation_json"]))
 	var applied: Dictionary = stats["resources"]
@@ -1895,6 +1903,10 @@ func _process_live() -> void:
 		_apply_newest()
 		if _finished:
 			return
+	if _fallback_due and _pending_apply.is_empty() and not _submit_pending:
+		_begin_apply({"seq": _last_applied_seq, "fallback": true}, {}, _empty_resources())
+		if _finished or not _pending_apply.is_empty():
+			return
 	if _end_seen and _waiting.is_empty() and not _submit_pending:
 		if _shot_final and not _final_shot_done:
 			# RS_RECEIVER_SHOT_FINAL: the last applied state, drawn once more, before the close.
@@ -2024,6 +2036,7 @@ func _start_next_connection() -> void:
 	if _reconnect_memory == "drop":
 		_cache.clear_memory()
 	_pending_apply = {}
+	_fallback_due = false
 	if _fetcher != null:
 		_fetcher.cancel()
 	_session_seen = false
@@ -2325,6 +2338,10 @@ func _apply_file_transaction(meta: Dictionary, record: Dictionary, seq: int, pre
 	if not applied["ok"]:
 		return
 	var stats: Dictionary = applied["stats"]
+	# Each round refuses a variant for good, so this ends.
+	while _fallback_due:
+		if not _fetch_and_apply(FILE_STREAM, seq)["ok"]:
+			return
 	_record_transaction(meta, record, stats)
 
 
@@ -2429,7 +2446,8 @@ func _poll_fetches() -> void:
 	if _granted_window > 1 and not _waiting.is_empty():
 		# G7q: newer transactions arrived while this one fetched, and the resolved state is the
 		# newest's: this one folds into it (after one more miss check, as below).
-		_coalesced.append(entry)
+		if not entry.has("fallback"):
+			_coalesced.append(entry)
 		var newest: Dictionary = _waiting[_waiting.size() - 1]
 		for index: int in range(_waiting.size() - 1):
 			_coalesced.append(_waiting[index]["entry"])
@@ -2451,6 +2469,8 @@ func _finish_apply(entry: Dictionary, meta: Dictionary, prefetched: Dictionary) 
 	var applied: Dictionary = _fetch_and_apply(_conn_index, seq_applied, prefetched)
 	if not applied["ok"]:
 		return
+	if entry.has("fallback"):
+		return  # The state its transaction already acked.
 	var stats: Dictionary = applied["stats"]
 	var now_us: int = Time.get_ticks_usec()
 	entry["applied_us"] = now_us
@@ -3200,8 +3220,11 @@ func _echo_drop(seq: int) -> void:
 func _hello_texture_encodings() -> String:
 	var encodings: PackedStringArray = []
 	for encoding: String in _texture_encodings.split(","):
-		# The selector has no ETC1S path and needs an effective GPU family for block variants.
+		# The selector has no ETC1S path and needs an effective GPU family for block variants,
+		# and the ASTC family for astc.
 		if encoding == "etc1s" or (encoding == "block" and _gpu_formats == "none"):
+			continue
+		if encoding == "astc" and not _gpu_formats.split(",").has("astc"):
 			continue
 		encodings.append(encoding)
 		if encoding == "decoded":

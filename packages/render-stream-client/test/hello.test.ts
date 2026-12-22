@@ -10,6 +10,7 @@ import {
   clientTextureEncodings,
   coreStartOptions,
   textureVariantPolicy,
+  withoutAstc,
 } from "../src/hello";
 
 const golden = (name: string) =>
@@ -163,6 +164,63 @@ describe("clientHello", () => {
     });
     expect(textureVariantPolicy(gpuFormats)).toBe(policy);
     expect(hello).not.toHaveProperty("variant_policy");
+  });
+
+  it.each([
+    ["etc2,astc", false, "block,astc,decoded"],
+    ["etc2,astc", true, "block,astc,uastc,decoded"],
+    ["s3tc,bptc,rgtc,astc", false, "block,astc,decoded"],
+    ["s3tc,bptc,rgtc", false, "block,decoded"],
+    ["s3tc,bptc,rgtc", true, "block,uastc,decoded"],
+    ["none", false, "decoded"],
+  ])("offers direct ASTC with %s (transcoder %s) → %s, in the hello and the core options", (gpuFormats, ready, encodings) => {
+    const facts = {
+      protocol: 24,
+      creditWindow: 2,
+      token: null,
+      backing: [640, 360] as [number, number],
+      css: [640, 360] as [number, number],
+      dprMilli: 1000,
+      gpuFormats,
+      textureTranscoderReady: ready,
+    } as const;
+    const hello = clientHello({ ...facts, directAstc: true });
+    expect(hello.texture_encodings).toBe(encodings);
+    expect(hello.gpu_formats).toBe(gpuFormats);
+    const off = clientHello(facts);
+    expect(clientHello({ ...facts, directAstc: false })).toEqual(off);
+    if (!gpuFormats.includes("astc"))
+      expect(JSON.stringify(hello)).toBe(JSON.stringify(off));
+    const core = (maskAstc?: boolean) =>
+      JSON.parse(
+        coreStartOptions(
+          24,
+          true,
+          false,
+          false,
+          false,
+          true,
+          1,
+          "white",
+          undefined,
+          undefined,
+          false,
+          undefined,
+          {
+            encodings: clientTextureEncodings(gpuFormats, ready, true),
+            maskAstc,
+          },
+        ),
+      );
+    expect(core().texture_encodings).toBe(encodings);
+    expect(core()).not.toHaveProperty("gpu_format_mask");
+    expect(core(true).gpu_format_mask).toBe("astc");
+  });
+
+  it("drops a rejected ASTC family", () => {
+    expect(withoutAstc("s3tc,astc")).toBe("s3tc");
+    expect(withoutAstc("astc")).toBe("none");
+    expect(withoutAstc("none")).toBe("none");
   });
 
   it("pins the pure and item metadata hello bytes", () => {

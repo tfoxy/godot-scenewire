@@ -28,16 +28,39 @@ export function gpuFormatsOf(
 
 const TRANSCODER_ENCODINGS = "block,uastc,decoded";
 
-/** Prefer the game's own blocks where available. A ready transcoder can also take UASTC.
- * `decoded` is always the fallback. */
+/** Prefer the game's own blocks where available, then ASTC the host encodes (`directAstc`, only
+ * with the `astc` family). A ready transcoder can also take UASTC. `decoded` is always the
+ * fallback. The hello and the core's options both state this answer. */
 export function clientTextureEncodings(
   gpuFormats: string,
   textureTranscoderReady = false,
+  directAstc = false,
 ): string {
-  if (textureTranscoderReady) return TRANSCODER_ENCODINGS;
-  return gpuFormats !== "" && gpuFormats !== "none"
-    ? "block,decoded"
-    : "decoded";
+  const astc = directAstc && gpuFormats.split(",").includes("astc");
+  if (textureTranscoderReady)
+    return astc ? "block,astc,uastc,decoded" : TRANSCODER_ENCODINGS;
+  if (gpuFormats === "" || gpuFormats === "none") return "decoded";
+  return astc ? "block,astc,decoded" : "block,decoded";
+}
+
+/** `gpuFormats` without the `astc` family, for a context that rejects its uploads. */
+export function withoutAstc(gpuFormats: string): string {
+  return (
+    gpuFormats
+      .split(",")
+      .filter((family) => family !== "astc")
+      .join(",") || "none"
+  );
+}
+
+/** What the core must know about this context's textures beyond its extension list. */
+export interface CoreTextureOptions {
+  /** `clientTextureEncodings` of the context. */
+  encodings: string;
+  /** The context lists ASTC but rejected the probe upload. */
+  maskAstc?: boolean;
+  /** Fetch the opacity proofs of compressed variants. A transcoder implies it. */
+  opacityMaps?: boolean;
 }
 
 /** Match the wasm receiver's default for a late variant of the same content version. */
@@ -113,6 +136,7 @@ export function coreStartOptions(
   variantPolicy?: ReturnType<typeof textureVariantPolicy>,
   clientFlipbooks = false,
   shaderMode?: "parametersOnly",
+  textures?: CoreTextureOptions,
 ): string {
   const previews =
     loadingPlaceholder === "preview"
@@ -123,7 +147,10 @@ export function coreStartOptions(
     sabotage: [],
     format: transparentClear ? "rgba8" : "rgb10a2",
     texture_encodings:
-      variantPolicy === undefined ? "block,decoded" : TRANSCODER_ENCODINGS,
+      textures?.encodings ??
+      (variantPolicy === undefined ? "block,decoded" : TRANSCODER_ENCODINGS),
+    ...(textures?.maskAstc ? { gpu_format_mask: "astc" } : {}),
+    ...(textures?.opacityMaps ? { opacity_maps: true } : {}),
     ...(variantPolicy === undefined
       ? {}
       : { transcoder: true, variant_policy: variantPolicy }),
@@ -167,6 +194,8 @@ export interface ClientHelloFacts {
   gpuFormats: string;
   /** The opted-in KTX2 transcoder worker has initialized. */
   textureTranscoderReady?: boolean;
+  /** Offer ASTC when `gpuFormats` lists it. */
+  directAstc?: boolean;
   /** The extensions' merged `item_meta` request. Omit it when no metadata is needed. */
   itemMeta?: {
     fields: readonly string[];
@@ -212,6 +241,7 @@ export function clientHello(
     texture_encodings: clientTextureEncodings(
       f.gpuFormats,
       f.textureTranscoderReady,
+      f.directAstc,
     ),
     gpu_formats: f.gpuFormats,
     live_coding: CLIENT_LIVE_CODING,

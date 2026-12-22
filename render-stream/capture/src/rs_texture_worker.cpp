@@ -294,6 +294,11 @@ bool resolve_captured(Captured *captured, bool fault, std::string *error) {
     }
     entry.hash = p.job->actual().hash;
     captured->payloads.emplace(entry.hash, p.job->bytes());
+    if (p.astc_eligible) {
+      BasisDemand demand;
+      demand.cases = captured->generated_demand;
+      entry.pending_astc = demand.wants(p.job->actual());
+    }
     // G8kp: the block variant the worker built beside the decode (rs_texture_delivery.h).
     const PayloadCopy &actual = p.job->actual();
     if (!actual.block_hash.empty() && actual.block_bytes != nullptr) {

@@ -613,6 +613,8 @@ struct Opts {
     /// the shell runs the KTX2 transcoder worker, so
     /// the default `texture_encodings` lists `uastc` (`block,uastc,decoded`).
     transcoder: bool,
+    /// Fetch and use the opacity proofs of the variants the session lists. The transcoder implies it.
+    opacity_maps: bool,
     /// G8kb (D6): `RS_RECEIVER_VARIANT_POLICY=keep|upgrade`; None is this receiver's default
     /// (upgrade where the context has neither bptc nor s3tc, the phone class, else keep).
     variant_policy: Option<bool>,
@@ -814,6 +816,10 @@ pub struct GswRs {
     oracle: Option<damage_oracle::Oracle>,
     /// G8kp: what this receiver states and selects with (`delivery_json`), set at `start`.
     delivery: DeliveryReport,
+    /// This context rejected an ASTC upload: it states and selects no ASTC, reconnects included.
+    astc_stopped: bool,
+    /// The one `getError` read owed to the first ASTC uploads of a session or restored context.
+    astc_checked: bool,
     payloads: PayloadStore,
     /// W11c: the /11 retention rule over `payloads` (H = names(S_d) ∪ C ∪ names(S_n)).
     retention: Retention,
@@ -1130,7 +1136,7 @@ impl GswRs {
         if opts.parameters_only {
             payloads.disable_shader_source();
         }
-        if opts.transcoder {
+        if opts.opacity_maps {
             payloads.set_opacity_maps(true);
         }
         Ok(GswRs {
@@ -1156,6 +1162,8 @@ impl GswRs {
             draw_loss: None,
             oracle: None,
             delivery: DeliveryReport::default(),
+            astc_stopped: false,
+            astc_checked: false,
             payloads,
             retention: Retention::default(),
             w11: W11Totals::default(),

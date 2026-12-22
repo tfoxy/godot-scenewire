@@ -104,6 +104,19 @@ void Hub::close_files(Conn &c) {
 }
 
 #endif
+namespace {
+// Whether a hello's comma-separated capability list has `token`.
+bool lists(std::string_view list, std::string_view token) {
+  while (!list.empty()) {
+    const auto comma = list.find(',');
+    if (list.substr(0, comma) == token) return true;
+    if (comma == std::string_view::npos) break;
+    list.remove_prefix(comma + 1);
+  }
+  return false;
+}
+}  // namespace
+
 void Hub::set_basis_demand(Conn &c, rs::BasisDemand demand) {
   const auto changed = c.basis_demand.cases ^ demand.cases;
   if (changed == 0) return;
@@ -445,8 +458,17 @@ void Hub::handle_text(Conn &c, const LiveEvent &event, std::uint64_t frame) {
                     1008, frame, event.t_ns);
         return;
       }
-      set_basis_demand(c, rs::BasisDemand::from_hello(message.texture_encodings, message.gpu_formats,
-                                                     message.receiver_kind));
+      if (astc_host()) {
+        // The session of a viewer that offers no ASTC is a passthrough one, and it wants no encode.
+        c.astc = lists(message.texture_encodings, "astc") && lists(message.gpu_formats, "astc");
+        if (c.astc) {
+          set_basis_demand(c, rs::BasisDemand::from_hello(message.texture_encodings, message.gpu_formats,
+                                                         message.receiver_kind, "astc"));
+        }
+      } else {
+        set_basis_demand(c, rs::BasisDemand::from_hello(message.texture_encodings, message.gpu_formats,
+                                                       message.receiver_kind));
+      }
       c.client_tweens = message.client_tweens;
       c.input_echo = message.input_echo;
       c.loading_previews = message.loading_previews;

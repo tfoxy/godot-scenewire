@@ -894,8 +894,8 @@ void Mirror::full_walk_resources(FullWalk *out) const {
       if (texture.kind == TextureKind::Image && texture.status == TextureStatus::Ok &&
           texture.bytes != nullptr) {
         out->payloads.emplace(texture.copy.hash, texture.bytes);
-        variant_bodies_of(out->textures.back(), texture.copy, texture.uastc_hash,
-                          texture.uastc_bytes, texture.uastc_opacity,
+        variant_bodies_of(out->textures.back(), texture.copy, texture.generated,
+                          texture.generated_bytes, texture.generated_opacity,
                           [&](const auto &hash, const auto &body) {
                             out->payloads.emplace(hash, body);
                           });

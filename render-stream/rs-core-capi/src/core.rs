@@ -254,6 +254,7 @@ impl Core {
                 p.refused = std::mem::take(&mut self.planner.delivery.refused);
                 // G8kwh: nor is WebGL's alignment rule.
                 p.bc_aligned_only = self.planner.delivery.bc_aligned_only;
+                p.astc_session = self.planner.delivery.astc_session;
                 self.planner.delivery = p;
                 true
             }
@@ -399,6 +400,7 @@ impl Core {
             .map(|f| f.meta.to_vec())
             .unwrap_or_default();
         let s = validator.session();
+        self.planner.delivery.astc_session = s.resources.astc_delivery();
         self.echo.begin_session(&s.stream.stream_id, s.input_echo);
         // PFB: whether the host's particles shaders read their colour uniforms linearized.
         self.planner.host_linear_colors =
@@ -912,12 +914,13 @@ impl Core {
 
     /// RsApplier.needed()'s `{hashes, ids, mesh_hashes, shader_hashes}` plus `library` (the
     /// `withheld` shader hashes whose library code the apply reads) and (G8ku) `ktx2_hashes` (the
-    /// `uastc` variants D3 chose: KTX2 payloads, `<hash>.ktx2` in a store or cache).
+    /// `uastc` variants D3 chose: KTX2 payloads, `<hash>.ktx2` in a store or cache) and, only when
+    /// there are any, `variant_hashes` (every variant chosen that `check_variant` must pass).
     pub fn needed(&mut self) {
         let n = self.needed_raw();
         let v = &mut self.vt;
         v.clear();
-        v.dict(6);
+        v.dict(6 + usize::from(!n.variant_hashes.is_empty()));
         v.key("hashes");
         v.array(n.hashes.len());
         for h in &n.hashes {
@@ -948,6 +951,35 @@ impl Core {
         for h in &n.ktx2_hashes {
             v.str(&h.to_hex());
         }
+        if !n.variant_hashes.is_empty() {
+            v.key("variant_hashes");
+            v.array(n.variant_hashes.len());
+            for h in &n.variant_hashes {
+                v.str(&h.to_hex());
+            }
+        }
+    }
+
+    /// Whether `bytes` can be uploaded as the compressed variant `hash_hex` of the accepted state
+    /// ([`Planner::variant_fits`]).
+    pub fn check_variant(&self, hash_hex: &str, bytes: &[u8]) -> bool {
+        match (Hash::from_hex(hash_hex), self.validator.as_ref()) {
+            (Some(h), Some(v)) => self.planner.variant_fits(v.state(), h, bytes),
+            _ => false,
+        }
+    }
+
+    /// Godot refused uploads of the last apply ([`Planner::uploads_failed`]): the calls that stop
+    /// drawing from them into `ops`, the refused hashes (hex, comma-separated) into `text`.
+    pub fn uploads_failed(&mut self, failed: &[(u32, bool)]) {
+        self.ops.clear();
+        self.text.clear();
+        let Some(v) = self.validator.as_ref() else {
+            return;
+        };
+        let refused = self.planner.uploads_failed(v.state(), failed, &mut self.ops);
+        let hex: Vec<String> = refused.iter().map(Hash::to_hex).collect();
+        self.text = hex.join(",").into_bytes();
     }
 
     /// The SHA-256 check against `hash_hex` (`resource-hash-mismatch`) and the decode by magic

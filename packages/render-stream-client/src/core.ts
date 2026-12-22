@@ -351,6 +351,10 @@ export interface StreamCore {
   motion?(): CoreMotion | null;
   draw(seq: number): void;
   takeUploadFallback?(): UploadFallback | undefined;
+  /** Use no ASTC from here on; `takeUploadFallback` then answers what to fetch instead. */
+  stopAstc?(): void;
+  /** This context rejected an ASTC upload: later hellos leave the family out. */
+  astcStopped?(): boolean;
   /** The redraw after a context restore; "lost" when the context was lost again. */
   redraw(seq: number): "ok" | "lost";
   /** Resident payloads the store no longer holds (to refetch before the redraw). */
@@ -676,6 +680,8 @@ export class WasmStreamCore implements StreamCore, ExtensionCore {
   private epochBase = 1;
   private epochLast = 1;
   private maxTextureSide: number | undefined;
+  /** Kept across core instances, which share the context that rejected ASTC. */
+  private astcRejected = false;
   private disposed = false;
   /** The decoded bytes of the last `receive`, only when `copyDecoded` asked. */
   private decoded: Uint8Array | null = null;
@@ -744,6 +750,7 @@ export class WasmStreamCore implements StreamCore, ExtensionCore {
     if (this.instance === null || protocol !== this.protocol) {
       this.resetParticles();
       const old = this.instance;
+      this.astcRejected = this.astcStopped();
       this.instance = null;
       old?.free();
       this.statsView = null;
@@ -765,6 +772,7 @@ export class WasmStreamCore implements StreamCore, ExtensionCore {
         next.set_cover_tiles?.(this.coverTiles);
         if (this.maxTextureSide !== undefined)
           next.set_max_texture_side?.(this.maxTextureSide);
+        if (this.astcRejected) next.stop_astc?.();
         next.set_release_uploaded(this.releaseUploaded);
         next.set_backing_scale?.(this.backingScale);
         next.set_async_programs?.(true);
@@ -1401,6 +1409,14 @@ export class WasmStreamCore implements StreamCore, ExtensionCore {
     const err = this.g.error();
     if (/lost/i.test(err)) return "lost";
     throw failWith(seq, err);
+  }
+
+  stopAstc(): void {
+    this.uploadFallbackPending ||= (this.g.stop_astc?.() ?? 0) > 0;
+  }
+
+  astcStopped(): boolean {
+    return this.astcRejected || this.instance?.astc_stopped?.() === true;
   }
 
   takeUploadFallback(): UploadFallback | undefined {

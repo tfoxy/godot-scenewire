@@ -2,6 +2,21 @@
 
 use super::*;
 
+/// Account for a draw whose texture has no RID. One still being prepared by the host is loading:
+/// neither an unsupported command nor a skipped one. Its upload replays the item.
+fn skip_textured(
+    item: Id,
+    name: String,
+    reason: &'static str,
+    c: &mut Counters,
+    unsupported: &mut Vec<UnsupportedCommand>,
+) {
+    if reason != TEXTURE_AWAITED {
+        c.skipped += 1;
+        unsupported.push(UnsupportedCommand { item, name, reason });
+    }
+}
+
 impl Planner {
 
     // One applier step over the resolved state and the run's sinks: grouping them would only add a
@@ -366,12 +381,7 @@ impl Planner {
                 } => {
                     let (ok, t, reason) = self.texture_for(st, *tex);
                     if !ok {
-                        c.skipped += 1;
-                        unsupported.push(UnsupportedCommand {
-                            item: id,
-                            name: format!("canvas_item_{op_name}"),
-                            reason,
-                        });
+                        skip_textured(id, format!("canvas_item_{op_name}"), reason, c, unsupported);
                         continue;
                     }
                     ops.op(Op::AddTextureRect, 1);
@@ -393,12 +403,7 @@ impl Planner {
                 } => {
                     let (ok, t, reason) = self.texture_for(st, *tex);
                     if !ok {
-                        c.skipped += 1;
-                        unsupported.push(UnsupportedCommand {
-                            item: id,
-                            name: format!("canvas_item_{op_name}"),
-                            reason,
-                        });
+                        skip_textured(id, format!("canvas_item_{op_name}"), reason, c, unsupported);
                         continue;
                     }
                     ops.op(Op::AddTextureRectRegion, 1);
@@ -425,12 +430,7 @@ impl Planner {
                     }
                     let (ok, t, reason) = self.texture_for(st, *tex);
                     if !ok {
-                        c.skipped += 1;
-                        unsupported.push(UnsupportedCommand {
-                            item: id,
-                            name: format!("canvas_item_{op_name}"),
-                            reason,
-                        });
+                        skip_textured(id, format!("canvas_item_{op_name}"), reason, c, unsupported);
                         continue;
                     }
                     ops.op(Op::AddMsdfTextureRectRegion, 1);
@@ -472,12 +472,9 @@ impl Planner {
                     if textured {
                         let (ok, t, reason) = self.texture_for(st, cmd.tex());
                         if !ok {
-                            c.skipped += 1;
-                            unsupported.push(UnsupportedCommand {
-                                item: id,
-                                name: format!("canvas_item_{op_name}"),
-                                reason,
-                            });
+                            skip_textured(
+                                id, format!("canvas_item_{op_name}"), reason, c, unsupported,
+                            );
                             continue;
                         }
                         geometry_tex = t;
@@ -510,12 +507,7 @@ impl Planner {
                     }
                     let (ok, t, reason) = self.texture_for(st, *tex);
                     if !ok {
-                        c.skipped += 1;
-                        unsupported.push(UnsupportedCommand {
-                            item: id,
-                            name: "canvas_item_add_mesh".into(),
-                            reason,
-                        });
+                        skip_textured(id, "canvas_item_add_mesh".into(), reason, c, unsupported);
                         continue;
                     }
                     ops.op(Op::AddMesh, 1);
@@ -567,12 +559,7 @@ impl Planner {
                     }
                     let (ok, t, reason) = self.texture_for(st, *tex);
                     if !ok {
-                        c.skipped += 1;
-                        unsupported.push(UnsupportedCommand {
-                            item: id,
-                            name: "canvas_item_add_particles".into(),
-                            reason,
-                        });
+                        skip_textured(id, "canvas_item_add_particles".into(), reason, c, unsupported);
                         continue;
                     }
                     if sab.undrawn_particle_items {
@@ -617,12 +604,7 @@ impl Planner {
                     }
                     let (ok, t, reason) = self.texture_for(st, *tex);
                     if !ok {
-                        c.skipped += 1;
-                        unsupported.push(UnsupportedCommand {
-                            item: id,
-                            name: "canvas_item_add_multimesh".into(),
-                            reason,
-                        });
+                        skip_textured(id, "canvas_item_add_multimesh".into(), reason, c, unsupported);
                         continue;
                     }
                     ops.op(Op::AddMultimesh, 1);
@@ -756,6 +738,8 @@ impl Planner {
         self.mattex.clear();
         self.canvas_ids.clear();
         self.canvas_channel_users.clear();
+        self.awaited_diffuses.clear();
+        self.failed_uploads.clear();
         self.skipped_items.clear();
         self.tex_skips.borrow_mut().clear();
         self.touched.clear();

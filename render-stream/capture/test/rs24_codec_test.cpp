@@ -1541,6 +1541,79 @@ void test_uastc_opacity() {
         "a resource hint carries the pinned UASTC opacity reference");
 }
 
+// The entry and hint text this codec writes for the ASTC goldens' textures is the text they pin.
+void test_astc_entries() {
+  TextureVariant astc;
+  astc.encoding = VariantEncoding::Astc;
+  astc.hash = "9df8c6ef300618c4992f56bed1ef825632a143db1b960e8f50ce939b1c557156";
+  astc.payload_bytes = 369;
+  astc.has_format = astc.has_params = true;
+  astc.format = "ASTC_4x4";
+  astc.params = "astcenc-5.3.0/4x4/ldr-linear/fastest";
+  TextureVariant proved = astc;
+  proved.opacity_hash = "5abd2cefb9f1d2ddd8953685784baa825074975933883052c6e71f54b2e15ca4";
+  proved.opacity_payload_bytes = 18;
+  const auto plain = golden::texture_a(1, "524bb5df83fffab2bd29cd43f1a470032fbca3c70481bba9329e17ae4684a6a1");
+  auto pending = plain;
+  pending.pending_astc = true;
+  auto mip = golden::texture_a(1, "bcc010178a1b6a9be042937b35b5213d1062f6a456202704ba21d7a4a3172d8d");
+  mip.mipmaps = true;
+  mip.payload_bytes = 1474;
+  auto astc_mip = astc;
+  astc_mip.hash = "9c0a5611dbcbc88a021171eda35f90e658c8a0adf1a73d51209e21ba7f3deec3";
+  astc_mip.payload_bytes = 480;
+  mip.variants = {block_variant(kHashDxt5x16m, 476, "DXT5"), astc_mip};
+  auto sized = mip;
+  sized.size_override_w = sized.size_override_h = 8;
+  auto sized_pending = sized;
+  sized_pending.variants.pop_back();
+  sized_pending.pending_astc = true;
+  const auto listed = [&](TextureVariant variant) {
+    auto entry = plain;
+    entry.variants = {std::move(variant)};
+    return entry;
+  };
+  const std::vector<std::pair<const char *, std::vector<TextureEntry>>> cases = {
+      {"astc-only", {listed(astc)}},
+      {"astc-opacity", {listed(proved)}},
+      {"astc-block", {mip}},
+      {"astc-pending-ready", {pending, listed(astc)}},
+      {"astc-pending-dropped", {pending, plain}},
+      {"astc-pending-block", {sized_pending, sized}},
+      {"astc-hinted", {listed(proved)}},
+  };
+  const auto textures = [](const Bytes &record) {
+    const std::string meta = metadata(record);
+    const auto a = meta.find("\"textures\":[");
+    return meta.substr(a, meta.find("\"canvas\":null}]", a) - a);
+  };
+  for (const auto &[name, entries] : cases) {
+    std::vector<std::string> pinned, written;
+    for (const Bytes &record : read_recording(std::string(name) + ".rs24")) {
+      if (is_transaction(record)) pinned.push_back(textures(record));
+    }
+    for (const TextureEntry &entry : entries) {
+      auto txn = make_full(mini_state());
+      txn.textures = {entry};
+      written.push_back(textures(encode_transaction(txn)));
+    }
+    check(pinned == written, std::string(name) + ": the texture rows are the golden's");
+  }
+  ResourceHint hint;
+  hint.hash = plain.hash;
+  hint.format = plain.format;
+  hint.width = hint.height = 16;
+  hint.payload_bytes = plain.payload_bytes;
+  hint.variants = {proved};
+  hint.cause = HintCause::Warm;
+  const auto recorded = read_recording("astc-hinted.rs24");
+  check(std::find(recorded.begin(), recorded.end(), encode_resource_hint(hint)) != recorded.end(),
+        "the hint record is the golden's");
+  // Appearing, settling and disappearing at an equal version are changes a patch carries.
+  check(texture_entry_difference(plain, pending) != nullptr && texture_entry_difference(pending, listed(astc)) != nullptr,
+        "a pending key takes part in the entry's identity");
+}
+
 void test_refilled_session_viewport() {
   namespace root = grc::rs;
   Session session = draw_session(Encoding::Full, golden::kFullStreamId,
@@ -2011,6 +2084,7 @@ int main() {
   test_draw_and_scene();
   test_hand_built_draw_patches();
   test_uastc_opacity();
+  test_astc_entries();
   test_patch_u8_rule();
   test_records_from_base_and_target();
   test_multimesh_patch_rules();

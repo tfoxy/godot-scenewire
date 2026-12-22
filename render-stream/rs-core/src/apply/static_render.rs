@@ -545,7 +545,9 @@ impl Applier {
             // A preview is presentation-only: even the normal missing-payload defer cap must
             // never freeze its advisory pixels into a static subtree.
             if self.loading_placeholder == super::LoadingPlaceholder::Preview
-                && resources.iter().any(|r| matches!(r, ResourceWatch::Texture { hash: Some(_), pixels: None, .. }))
+                && resources.iter().any(|r| matches!(r,
+                    ResourceWatch::Texture { hash: Some(_), pixels: None, .. }
+                    | ResourceWatch::Texture { awaiting: true, .. }))
             {
                 continue;
             }
@@ -692,6 +694,8 @@ enum ResourceWatch {
     Texture {
         id: Id,
         hash: Option<Hash>,
+        /// The host is still preparing the payload this image will draw from.
+        awaiting: bool,
         logical: Option<[i64; 2]>,
         pixels: Option<[u32; 2]>,
     },
@@ -713,6 +717,7 @@ impl ResourceWatch {
         Self::Texture {
             id,
             hash,
+            awaiting: hash.is_none() && t.is_some_and(|t| a.delivery.awaits(t)),
             logical: t.map(|t| t.logical_size()),
             // Released entries retain dimensions, but a bake can sample them only while
             // this id has the hash on the GPU. Otherwise defer and watch for body arrival.
@@ -750,6 +755,7 @@ impl ResourceWatch {
 
     fn pending(&self, a: &Applier) -> bool {
         match self {
+            Self::Texture { awaiting: true, .. } => true,
             Self::Texture {
                 hash: Some(h),
                 pixels: None,

@@ -102,6 +102,34 @@ const block = (format: string, c: string) => ({
     predictD3(entry(4, [], "unsupported"), ["block"], ["s3tc"]) === null,
     "a refused entry has no choice",
   );
+  const order = ["block", "astc", "decoded"];
+  const astc = {
+    ...block("ASTC_4x4", "d"),
+    encoding: "astc" as const,
+    params: "astcenc-5.3.0/4x4/ldr-linear/fastest",
+  };
+  const generated = entry(5, [block("BPTC_RGBA", "e"), astc]);
+  expect(
+    predictD3(generated, order, ["bptc", "astc"])?.encoding === "block",
+    "a usable block comes before generated ASTC",
+  );
+  expect(
+    predictD3(generated, order, ["s3tc", "astc"])?.hash === H("d"),
+    "generated ASTC replaces an unusable block",
+  );
+  expect(
+    predictD3(generated, order, ["etc2"])?.encoding === "decoded",
+    "generated ASTC needs astc",
+  );
+  const pending = { ...entry(6, []), pending: "astc" as const };
+  expect(
+    predictD3(pending, order, ["astc"]) === null,
+    "pending ASTC chooses nothing",
+  );
+  expect(
+    predictD3(pending, order, ["etc2"])?.encoding === "decoded",
+    "a receiver without ASTC ignores pending",
+  );
 }
 
 // 2. deliverySelectProblems

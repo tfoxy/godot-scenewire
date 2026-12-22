@@ -173,8 +173,11 @@ pub(super) fn check_variants(ck: &mut Ck, v: Value, what: &str) -> Result<Vec<Te
             ));
         };
         let opacity = if has_opacity {
-            if encoding != VariantEncoding::Block && !(encoding == VariantEncoding::Uastc) {
-                let detail = "opacity is only legal on block and uastc variants";
+            if !matches!(
+                encoding,
+                VariantEncoding::Block | VariantEncoding::Uastc | VariantEncoding::Astc
+            ) {
+                let detail = "opacity is only legal on block, uastc and astc variants";
                 return Err(err(ck, detail));
             }
             let value = ck.fields(v.at(5), &["hash", "payload_bytes"])
@@ -207,18 +210,26 @@ pub(super) fn check_texture(ck: &mut Ck, t: Value) -> Result<Texture, Error> {
     // "target", in size_override's place (present exactly on its kind, checked below).
     let vk = ck.has_key(t, "viewport");
     let pk = ck.has_key(t, "target");
-    let Some(f) = ck.fields(
-        t,
-        if vk {
-            TEXTURE_KEYS_VIEWPORT
-        } else if pk {
-            TEXTURE_KEYS_PROXY
-        } else if so {
-            TEXTURE_KEYS_SIZE_OVERRIDE
-        } else {
-            TEXTURE_KEYS
-        },
-    ) else {
+    let pending_astc = ck.has_key(t, "pending");
+    let keys = if vk {
+        TEXTURE_KEYS_VIEWPORT
+    } else if pk {
+        TEXTURE_KEYS_PROXY
+    } else if so {
+        TEXTURE_KEYS_SIZE_OVERRIDE
+    } else {
+        TEXTURE_KEYS
+    };
+    let mut pending_keys = Vec::new();
+    let keys = if pending_astc {
+        pending_keys.extend_from_slice(&keys[..15]);
+        pending_keys.push("pending");
+        pending_keys.extend_from_slice(&keys[15..]);
+        pending_keys.as_slice()
+    } else {
+        keys
+    };
+    let Some(f) = ck.fields(t, keys) else {
         return Err(err(ck, "has the wrong keys"));
     };
     let Some(id) = ck.id1(f.at(0)) else {
@@ -298,6 +309,12 @@ pub(super) fn check_texture(ck: &mut Ck, t: Value) -> Result<Texture, Error> {
     // cross-entry rules are `delivery-entry` (validate.rs).
     let variants = check_variants(ck, f.at(14), "a textures[] entry")?;
     let mut cs = 1;
+    if pending_astc {
+        if ck.string(f.at(15)) != Some(b"astc") {
+            return Err(err(ck, "\"pending\" must be \"astc\""));
+        }
+        cs += 1;
+    }
     let mut size_override = None;
     if so {
         let pair = ck.arr(f.at(14 + cs)).and_then(|a| match a {
@@ -367,6 +384,7 @@ pub(super) fn check_texture(ck: &mut Ck, t: Value) -> Result<Texture, Error> {
         mipmaps,
         payload_bytes,
         variants,
+        pending_astc,
         size_override,
         viewport,
         target,

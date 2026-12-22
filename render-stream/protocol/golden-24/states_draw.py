@@ -689,7 +689,10 @@ TEXTURE_FIELDS = ("kind", "status", "reason", "version", "hash", "format", "widt
 
 
 def texture_differs(a: dict, b: dict) -> bool:
-    return any(a[key] != b[key] for key in TEXTURE_FIELDS)
+    return (any(a[key] != b[key] for key in TEXTURE_FIELDS)
+            or a.get("variants", []) != b.get("variants", [])
+            or a.get("pending") != b.get("pending")
+            or a.get("size_override") != b.get("size_override"))
 
 
 def mesh_differs(a: dict, b: dict) -> bool:

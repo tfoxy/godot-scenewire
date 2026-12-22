@@ -508,6 +508,28 @@
       "exclusive": true
     },
     {
+      "why": "Direct ASTC: the vendored astcenc and its wrapper, the view an ungranted viewer is sent, and the live tests of both. They run only under GRC_TEXTURE_DELIVERY=astc, which only gate 8's g8astc group and the prepare step set. Their call sites in the mirror, the hub and entry_*.cpp are shared capture files and keep their own reach",
+      "paths": [
+        "render-stream/third_party/astcenc/**",
+        "render-stream/capture/src/rs_astc_encode.*",
+        "render-stream/capture/test/rs_astc_encode_test.cpp",
+        "render-stream/capture/src/rs_passthrough_view.h",
+        "render-stream/capture/test/rs_live_astc_tests.h"
+      ],
+      "reach": ["capture-build", "pure", "native:gate8@*"],
+      "exclusive": true
+    },
+    {
+      "why": "The direct ASTC group g8astc: fixtures/gate8-astc, its scripted viewer, checks and their self-test reach native gate 8, which runs g8astc whole (headless, no receiver legs)",
+      "paths": [
+        "render-stream/fixtures/gate8-astc/**",
+        "render-stream/scripts/lib/astc-live-client.ts",
+        "render-stream/scripts/lib/gate8-astc-checks.ts",
+        "render-stream/scripts/test/self-test-gate8-astc.ts"
+      ],
+      "reach": ["pure", "native:gate8@*"]
+    },
+    {
       "why": "the persisted host texture cache and the prepare step (G8kc, texture-delivery-design.md D7-D10): the cache module and its ctest, and the prepare script with its headless Godot script. The cache is closed unless GRC_TEXTURE_CACHE_DIR is set, which only gate 8's g8kc legs and prepare-textures.sh set, so a change confined to these files moves no other gate: the build (whose ctests drive the cache), the pure self-tests, the default gate 0 leg and gate 8 are enough. Their call sites (hooks.cpp, entry.cpp, rs_resource_log.h) and the calibration record are shared capture files and still reach '*'",
       "paths": [
         "render-stream/capture/src/rs_texture_cache.*",

@@ -467,16 +467,17 @@ void stream_start() {
     g_stream.policy.texture_delivery = rs::declare_texture_delivery(delivery);
     // Keep a block-compressed source's bytes when the selected delivery mode offers them.
     rs::texture_delivery_set_block(rs::mode_offers_block(delivery.mode));
-    // Basis UASTC variants encode lazily on their own pool.
-    g_stream.basis = delivery.mode == "basis-uastc";
+    // Generated variants (UASTC or ASTC) encode lazily on their own pool.
+    g_stream.basis = rs::mode_generates_variant(delivery.mode);
     g_stream.basis_config = rs::BasisConfig();
     if (g_stream.basis &&
-        !rs::parse_basis_config(grc::rs::env("GRC_TEXTURE_UASTC_LEVEL"),
+        (!rs::parse_basis_config(grc::rs::env("GRC_TEXTURE_UASTC_LEVEL"),
                                 grc::rs::env("GRC_TEXTURE_BASIS_MIN_PX"),
                                 grc::rs::env("GRC_TEXTURE_ENCODE_WORKERS"),
                                 grc::rs::env("GRC_TEXTURE_ENCODE_WAIT_FRAME"),
                                 GRC_TEST_SWITCH("GRC_TEXTURE_ENCODE_FAULT"), &g_stream.basis_config,
-                                &error, grc::rs::env("GRC_TEXTURE_ENCODE_DRAIN"))) {
+                                &error, grc::rs::env("GRC_TEXTURE_ENCODE_DRAIN")) ||
+         !rs::select_generated_codec(delivery.mode, &g_stream.basis_config, &error))) {
       log_line("stream: refused texture delivery policy (" + error + ")");
       g_stream.status = "refused";
       g_stream.reason = error;
@@ -1179,16 +1180,20 @@ void stream_start() {
         rs::texture_encode_pool().wait_outstanding_at_most(limit - 1);
       }
       return rs::submit_basis_job(job, config, live_basis_only ? limit : 0);
-    }, live_basis_only);
-    log_line("stream: basis-uastc encode_workers=" +
-             std::to_string(g_stream.basis_config.encode_workers) + " uastc_level=" +
-             std::to_string(config.uastc_level) + " min_px=" + std::to_string(g_stream.basis_config.min_px) +
+    }, live_basis_only, config.encode_workers > 0 || rs::texture_cache().enabled(),
+       [] { return rs::texture_encode_pool().running(); });
+    log_line("stream: " + rs::texture_delivery_policy().mode + " encode_workers=" +
+             std::to_string(g_stream.basis_config.encode_workers) +
+             (config.codec == rs::GeneratedCodec::Uastc
+                  ? " uastc_level=" + std::to_string(config.uastc_level) : std::string()) +
+             " min_px=" + std::to_string(g_stream.basis_config.min_px) +
              (g_stream.basis_config.wait_frame != 0
                   ? " wait_frame=" + std::to_string(g_stream.basis_config.wait_frame)
                   : std::string()) +
              (config.fault_perturb ? " fault=perturb-ktx2" : "") +
              (config.fault_corrupt ? " fault=corrupt-ktx2" : "") +
-             (!g_stream.encoders_started ? " (encode pool failed to start: no uastc variant)" :
+             (!g_stream.encoders_started ? " (encode pool failed to start: no " +
+                  std::string(rs::generated_codec_name(config.codec)) + " variant)" :
               config.encode_workers == 0 ? " (one cache lookup worker)" : ""));
   }
   rs::mirror_enable(true);  // off -> on: a fresh mirror session

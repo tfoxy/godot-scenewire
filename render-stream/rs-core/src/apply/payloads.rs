@@ -43,6 +43,8 @@ pub struct TexturePixels {
     pub format: String,
     pub mipmaps: bool,
     pub data_len: usize,
+    /// The whole wire body's length, a variant's `payload_bytes`; 0 when built from no body.
+    pub encoded_len: usize,
     /// The source body can be refetched by hash and decoded or transcoded again.
     pub refetchable: bool,
     /// Metadata remains after a successful GPU upload releases the CPU pixels.
@@ -212,6 +214,7 @@ pub fn texture_rgba8(
             format: format.to_string(),
             mipmaps: false,
             data_len: data.len(),
+            encoded_len: 0,
             refetchable: false,
             released: false,
             level0_bytes: (4 * n) as u64,
@@ -257,6 +260,7 @@ pub fn texture_rgba8(
         format: format.to_string(),
         mipmaps: false,
         data_len: data.len(),
+        encoded_len: 0,
         refetchable: false,
         released: false,
         level0_bytes: (4 * n) as u64,
@@ -283,6 +287,18 @@ impl TexturePixels {
                     ))
                 });
         self
+    }
+
+    /// Whether this body is what entry `t` describes as its variant `v`: format, physical size,
+    /// mipmaps and encoded length. A hash proves only the bytes, which can be named by an entry
+    /// they do not fit; uploading them would sample blocks of another shape.
+    pub fn is_variant(&self, t: &crate::state::Texture, v: &crate::state::TextureVariant) -> bool {
+        i64::from(self.width) == t.width
+            && i64::from(self.height) == t.height
+            && self.mipmaps == t.mipmaps
+            // A Basis variant names no format: the transcoder chose this one.
+            && v.format.as_deref().is_none_or(|f| f == self.format)
+            && (self.encoded_len == 0 || self.encoded_len as i64 == v.payload_bytes)
     }
 
     /// The bytes this store holds for the texture (G7k's budget): RGBA8 pixels, or a block
@@ -343,6 +359,7 @@ pub fn texture_rgba16f(
         format: format.to_string(),
         mipmaps: false,
         data_len: data.len(),
+        encoded_len: 0,
         refetchable: false,
         released: false,
         level0_bytes: (8 * n) as u64,
@@ -377,6 +394,7 @@ pub fn texture_block_level0(
         format: format.to_string(),
         mipmaps: false,
         data_len: data.len(),
+        encoded_len: 0,
         refetchable: false,
         released: false,
         level0_bytes: len as u64,
@@ -664,28 +682,29 @@ impl PayloadStore {
     ) -> bool {
         use crate::state::VariantEncoding;
         match variant.encoding {
-            VariantEncoding::Block => true,
+            VariantEncoding::Block | VariantEncoding::Astc => true,
             VariantEncoding::Uastc => self.textures.get(&variant.hash).map_or(astc_available, |px| {
                 px.format == "ASTC_4x4"
             }),
-            _ => false,
+            VariantEncoding::Etc1s => false,
         }
     }
 
-    /// Bind original block maps and UASTC maps for ASTC 4x4 pixels. Build tables on first
+    /// Bind original block maps, ASTC variant maps, and UASTC maps for ASTC 4x4 pixels. Build tables on first
     /// use and share them by map hash.
     pub fn prepare_opacity_maps(&mut self, state: &crate::state::ResolvedState) {
         use crate::state::{EntryStatus, TextureKind, VariantEncoding};
         use gsw_canvas_draw_list::opacity::Opacity;
         if !self.opacity_maps { return; }
-        let mut bindings: HashMap<Hash, Option<Hash>, HashBuild> = HashMap::default();
+        type Owner<'a> = (&'a crate::state::Texture, &'a crate::state::TextureVariant);
+        let mut bindings: HashMap<Hash, Option<(Hash, Owner)>, HashBuild> = HashMap::default();
         for t in state.textures.values().filter(|t| {
             t.kind == TextureKind::Image && t.status == EntryStatus::Ok
         }) {
             for v in &t.variants {
                 let map_hash = v.opacity.map(|(h, _)| h);
                 let map = match v.encoding {
-                    VariantEncoding::Block => map_hash,
+                    VariantEncoding::Block | VariantEncoding::Astc => map_hash,
                     VariantEncoding::Uastc => {
                         let Some(px) = self.textures.get_mut(&v.hash) else { continue; };
                         if px.format == "ASTC_4x4" {
@@ -700,15 +719,31 @@ impl PayloadStore {
                     }
                     _ => continue,
                 };
+                let binding = map.map(|h| (h, (t, v)));
                 bindings.entry(v.hash).and_modify(|old| {
                     // Conflicting bindings cannot assign a proof to shared payload pixels.
-                    if *old != map { *old = None; }
-                }).or_insert(map);
+                    let agree = match (&*old, &binding) {
+                        (Some((a, (at, av))), Some((b, _))) => {
+                            let astc = [av.encoding, v.encoding].contains(&VariantEncoding::Astc);
+                            a == b
+                                && (!astc
+                                    || (at.width, at.height, at.mipmaps, av.payload_bytes, &av.format)
+                                        == (t.width, t.height, t.mipmaps, v.payload_bytes, &v.format))
+                        }
+                        (old, new) => old.is_none() && new.is_none(),
+                    };
+                    if !agree { *old = None; }
+                }).or_insert(binding);
             }
         }
         for (hash, px) in self.textures.iter_mut().filter(|(_, px)| crate::payload::block_format(&px.format).is_some()) {
             px.opacity = None;
-            let Some(Some(map_hash)) = bindings.get(hash) else { continue; };
+            let Some(Some((map_hash, (t, v)))) = bindings.get(hash) else { continue; };
+            // The proof describes the variant, so it says nothing about a body that is not it.
+            if v.encoding == VariantEncoding::Astc && !px.is_variant(t, v) {
+                self.opacity_map_mismatched += 1;
+                continue;
+            }
             let Some(bytes) = self.maps.get(map_hash) else {
                 self.opacity_map_missing += 1;
                 continue;
@@ -1055,13 +1090,15 @@ fn decode_payload(bytes: &[u8]) -> Result<Decoded, crate::wire::Error> {
         }
         PayloadKind::Texture => {
             let t = decode_texture(bytes)?;
-            Decoded::Texture(texture_pixels(
+            let mut px = texture_pixels(
                 &t.format,
                 t.width as u32,
                 t.height as u32,
                 t.mipmaps,
                 t.data,
-            )?)
+            )?;
+            px.encoded_len = bytes.len();
+            Decoded::Texture(px)
         }
         PayloadKind::Mesh => {
             let m = decode_mesh(bytes)?;
@@ -1289,7 +1326,9 @@ impl PayloadStream {
         let d = match self.split {
             StreamSplit::Split => {
                 let h = crate::payload::texture_header(&self.header, total)?;
-                Decoded::Texture(texture_pixels_owned(h, self.buf)?)
+                let mut px = texture_pixels_owned(h, self.buf)?;
+                px.encoded_len = total;
+                Decoded::Texture(px)
             }
             _ => decode_payload(&self.buf)?,
         };
@@ -1313,6 +1352,7 @@ fn texture_pixels_owned(
             width: h.width as u32,
             height: h.height as u32,
             data_len: data.len(),
+            encoded_len: 0,
             refetchable: false,
             released: false,
             level0_bytes: level0 as u64,
@@ -1449,6 +1489,20 @@ impl PayloadStage {
 
     pub fn take(&mut self, hash: &Hash) -> Option<Staged> {
         self.staged.remove(hash)
+    }
+
+    /// Drop every staged texture held in ASTC blocks and return its names.
+    pub fn take_astc(&mut self) -> Vec<Hash> {
+        let mut out = Vec::new();
+        self.staged.retain(|hash, s| {
+            let astc = matches!(&s.decoded, Decoded::Texture(px)
+                if crate::delivery::block_family(&px.format) == Some("astc"));
+            if astc {
+                out.push(*hash);
+            }
+            !astc
+        });
+        out
     }
 
     pub fn len(&self) -> usize {

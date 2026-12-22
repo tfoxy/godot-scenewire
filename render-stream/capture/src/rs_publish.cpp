@@ -404,7 +404,8 @@ void Publisher::add_hint_records(
         if (variant.hash == body.first && !store_->has(variant.hash)) {
           const auto put = store_->put_variant(shape, variant, body.second, frame, &error);
           on_put(put, error);
-        } else if (variant.encoding == VariantEncoding::Uastc &&
+        } else if ((variant.encoding == VariantEncoding::Uastc ||
+                    variant.encoding == VariantEncoding::Astc) &&
                    variant.opacity_hash == body.first && !store_->has(variant.opacity_hash)) {
           const auto put = store_->put_opacity(variant.opacity_hash, body.second, frame, &error);
           on_put(put, error);
@@ -712,7 +713,8 @@ bool Publisher::store_payloads(const rs::Captured &published, std::uint64_t fram
       continue;
     }
     for (const rs2::TextureVariant &variant : entry.variants) {
-      if (variant.encoding == rs2::VariantEncoding::Uastc &&
+      if ((variant.encoding == rs2::VariantEncoding::Uastc ||
+           variant.encoding == rs2::VariantEncoding::Astc) &&
           !variant.opacity_hash.empty() && !store_->has(variant.opacity_hash)) {
         const auto map = published.payloads.find(variant.opacity_hash);
         if (map == published.payloads.end() || map->second == nullptr) {
@@ -730,9 +732,9 @@ bool Publisher::store_payloads(const rs::Captured &published, std::uint64_t fram
           return false;
         }
       }
-      // G8kp's `block` (`<hash>.grt`) and G8ku's `uastc` (`<hash>.ktx2`, render-stream.md "Texture payload"); etc1s is G8ke's.
-      if ((variant.encoding != rs2::VariantEncoding::Block &&
-           variant.encoding != rs2::VariantEncoding::Uastc) ||
+      // `block` and `astc` are `<hash>.grt`, `uastc` is `<hash>.ktx2` (render-stream.md "Texture
+      // payload"). No mode makes etc1s.
+      if (variant.encoding == rs2::VariantEncoding::Etc1s ||
           store_->has(variant.hash)) {
         continue;
       }

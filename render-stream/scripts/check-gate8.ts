@@ -24,6 +24,7 @@ import {
   readJson,
   runG8a,
 } from "./lib/gate8-adopt-checks";
+import { type G8astcExpected, runG8astc } from "./lib/gate8-astc-checks";
 import { type G8kuExpected, runG8ku } from "./lib/gate8-basis-checks";
 import { runG8kc } from "./lib/gate8-cache-checks";
 import {
@@ -85,6 +86,7 @@ const KNOWN_GROUPS = [
   "g8m",
   "g8kp",
   "g8ku",
+  "g8astc",
   "g8kc",
   "g8l",
   "g8c",
@@ -448,6 +450,18 @@ export async function buildGate8Report(out: string): Promise<Gate8Report> {
       transcodes: g8ku.transcodes,
       pixels: g8ku.pixels,
     };
+  }
+  if (run.includes("g8astc")) {
+    // direct ASTC on live-only hosts (lib/gate8-astc-checks.ts).
+    const expected = JSON.parse(
+      await readFile(
+        join(EXPERIMENT_DIR, "fixtures", "gate8-astc", "expected.json"),
+        "utf8",
+      ),
+    ) as G8astcExpected;
+    const g8astc = await runG8astc(out, expected);
+    checks.push(...g8astc.checks);
+    report.g8astc = g8astc.report;
   }
   // LAR6 resolve-queue-only: across the late groups
   // that ran, every deferred capture's frame drains made no mirror scan.

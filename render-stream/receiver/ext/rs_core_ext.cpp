@@ -631,6 +631,10 @@ struct Instance {
   // the executor takes its image from here instead of transcoding again. A failure is thus known
   // before any RenderingServer call, and the receiver falls back to `decoded` (Q3).
   std::map<std::string, GDExtensionObjectPtr> pretranscoded;
+  // Texture uploads of the running op stream that Godot refused (rsc_uploads_failed's words), and
+  // the variants refused for them since the last take_refused_uploads().
+  std::vector<uint32_t> failed_uploads;
+  std::string refused_uploads;
   // W11d: the connection's live-coding decoder
   // (coding_open), and its last decoded message (valid until the next coding_decode).
   RscCoding *coding = nullptr;
@@ -1075,6 +1079,22 @@ GDExtensionObjectPtr make_image(OpReader &r, Instance *inst) {
   return image;
 }
 
+// Image.create_from_data answers an empty Image, not null, for data it refuses.
+bool usable_image(GDExtensionObjectPtr image) {
+  if (image == nullptr) return false;
+  int64_t width = 0;
+  gd.ptrcall(engine.image_get_width, image, nullptr, &width);
+  return width > 0;
+}
+
+// A texture made from `image`, or 0 when Godot refuses it. Takes the image.
+uint64_t create_texture(GDExtensionObjectPtr image) {
+  uint64_t rid = 0;
+  if (usable_image(image)) rs_call(RS_TEXTURE_2D_CREATE, {&image}, &rid);
+  release_image(image);
+  return rid;
+}
+
 void release_image(GDExtensionObjectPtr image) {
   if (image == nullptr) return;
   GDExtensionBool last = false;
@@ -1168,27 +1188,33 @@ int64_t execute(Instance *inst) {
       }
       case rsc::Texture2dCreate: {
         uint32_t h = r.u();
-        GDExtensionObjectPtr image = make_image(r, inst);
-        uint64_t rid = 0;
-        rs_call(RS_TEXTURE_2D_CREATE, {&image}, &rid);
-        release_image(image);
+        uint64_t rid = create_texture(make_image(r, inst));
+        if (rid == 0) inst->failed_uploads.push_back(h | 1u << 31);
         inst->texture_slot(h, rid);
         break;
       }
       case rsc::Texture2dUpdate: {
-        uint64_t tex = r.rid();
+        uint32_t word = r.u();
+        uint64_t tex = inst->rid(word);
         GDExtensionObjectPtr image = make_image(r, inst);
         int64_t layer = 0;
-        rs_call(RS_TEXTURE_2D_UPDATE, {&tex, &image, &layer});
+        if (usable_image(image)) {
+          rs_call(RS_TEXTURE_2D_UPDATE, {&tex, &image, &layer});
+        } else {
+          inst->failed_uploads.push_back(word & ((1u << 29) - 1));
+        }
         release_image(image);
         break;
       }
       case rsc::TextureReplaceWithImage: {
-        uint64_t tex = r.rid();
-        GDExtensionObjectPtr image = make_image(r, inst);
-        uint64_t replacement = 0;
-        rs_call(RS_TEXTURE_2D_CREATE, {&image}, &replacement);
-        release_image(image);
+        uint32_t word = r.u();
+        uint64_t tex = inst->rid(word);
+        uint64_t replacement = create_texture(make_image(r, inst));
+        if (replacement == 0) {
+          // The texture keeps what it holds until a replacement succeeds.
+          inst->failed_uploads.push_back(word & ((1u << 29) - 1));
+          break;
+        }
         if (inst->ct_ledger) inst->ct_ledger->replace(tex);
         rs_call(RS_TEXTURE_REPLACE, {&tex, &replacement});
         break;
@@ -1809,7 +1835,7 @@ int64_t execute(Instance *inst) {
         uint64_t tex = r.rid();
         int64_t width = r.u();
         int64_t height = r.u();
-        rs_call(RS_TEXTURE_SET_SIZE_OVERRIDE, {&tex, &width, &height});
+        if (tex != 0) rs_call(RS_TEXTURE_SET_SIZE_OVERRIDE, {&tex, &width, &height});
         break;
       }
       default:
@@ -1922,6 +1948,8 @@ enum Method : int {
   M_TAKE_TRANSCODES,
   M_PRETRANSCODE,
   M_REFUSE_VARIANT,
+  M_CHECK_VARIANT,
+  M_TAKE_REFUSED_UPLOADS,
   // W11d: the /11 receiver calls and W11t's live coding.
   M_TAKE_RELEASED,
   M_CHECK_FETCH,
@@ -1979,6 +2007,8 @@ constexpr MethodSpec METHODS[M_COUNT] = {
     {"take_transcodes", 0},  // () -> String: a JSON array of the KTX2 transcodes since the last call
     {"pretranscode", 2},     // (hash: String, ktx2: PackedByteArray) -> bool (G8kf: transcode ahead of the apply)
     {"refuse_variant", 1},   // (hash: String) -> void (G8kf: D3 skips this variant; Q3 fallback)
+    {"check_variant", 2},    // (hash: String, payload: PackedByteArray) -> bool (uploadable as its entry)
+    {"take_refused_uploads", 0},  // () -> String: the variants Godot refused to upload since the last call
     // W11d
     {"take_released", 0},    // () -> Array[String]: hashes the /11 retention rule dropped since the last call
     {"check_fetch", 1},      // (hash: String) -> String ("" may fetch; else inline-fetch-zero: ...)
@@ -2107,7 +2137,16 @@ void method_call(void *userdata, GDExtensionClassInstancePtr instance, const GDE
       clock::time_point t0 = clock::now();
       if (rsc_apply(inst->core) == 1) {
         clock::time_point t1 = clock::now();
+        inst->failed_uploads.clear();
         execute(inst);
+        if (!inst->failed_uploads.empty()) {
+          rsc_uploads_failed(inst->core, inst->failed_uploads.data(), inst->failed_uploads.size());
+          size_t n = 0;
+          const uint8_t *refused = rsc_text(inst->core, &n);
+          if (n != 0 && !inst->refused_uploads.empty()) inst->refused_uploads += ",";
+          inst->refused_uploads.append(reinterpret_cast<const char *>(refused), n);
+          execute(inst);
+        }
         clock::time_point t2 = clock::now();
         vt_variant(inst, static_cast<Variant *>(ret));
         clock::time_point t3 = clock::now();
@@ -2164,6 +2203,18 @@ void method_call(void *userdata, GDExtensionClassInstancePtr instance, const GDE
     case M_REFUSE_VARIANT: {
       std::string hash = arg_string(args[0]);
       rsc_refuse_variant(inst->core, reinterpret_cast<const uint8_t *>(hash.data()), hash.size());
+      return;
+    }
+    case M_CHECK_VARIANT: {
+      std::string hash = arg_string(args[0]);
+      BytesArg data(args[1]);
+      ret_bool(ret, rsc_check_variant(inst->core, reinterpret_cast<const uint8_t *>(hash.data()), hash.size(),
+                                      data.data, data.size) != 0);
+      return;
+    }
+    case M_TAKE_REFUSED_UPLOADS: {
+      ret_string(ret, inst->refused_uploads);
+      inst->refused_uploads.clear();
       return;
     }
     case M_TAKE_TRANSCODES: {

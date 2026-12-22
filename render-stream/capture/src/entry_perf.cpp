@@ -181,12 +181,22 @@ void perf_timeline_tick(uint64_t now_ns) {
   if (g_stream.basis) {
     const auto basis = rs::texture_delivery_basis_stats();
     const auto live_basis = rs::mirror_instance().live_basis_stats();
+    const std::string codec = rs::generated_codec_name(g_stream.basis_config.codec);
     line += ",\"basis\":{\"encodes_submitted\":" + std::to_string(basis.encodes_submitted) +
             ",\"encodes_run\":" + std::to_string(basis.encodes_run) +
-            ",\"uastc_built\":" + std::to_string(basis.uastc_built) +
-            ",\"uastc_demand_skips\":" + std::to_string(live_basis.skipped) +
-            ",\"uastc_demand_reactivations\":" + std::to_string(live_basis.reactivated) +
-            ",\"cache_hits\":" + std::to_string(basis.cache_hits) + "}";
+            ",\"" + codec + "_built\":" + std::to_string(basis.built) +
+            ",\"" + codec + "_demand_skips\":" + std::to_string(live_basis.skipped) +
+            ",\"" + codec + "_demand_reactivations\":" + std::to_string(live_basis.reactivated) +
+            ",\"cache_hits\":" + std::to_string(basis.cache_hits);
+    if (g_stream.basis_config.codec == rs::GeneratedCodec::Astc) {
+      line += ",\"cache_misses\":" + std::to_string(basis.cache_misses) +
+              ",\"astc_pending_published\":" + std::to_string(live_basis.pending_published) +
+              ",\"astc_pending_settled\":" + std::to_string(live_basis.pending_settled) +
+              ",\"astc_pending_fallback\":" + std::to_string(live_basis.pending_fallback) +
+              ",\"queue_us_total\":" + std::to_string(basis.queue_ns_total / 1000) +
+              ",\"encode_us_total\":" + std::to_string(basis.encode_ns_total / 1000);
+    }
+    line += "}";
   }
   line += "}";
   std::fwrite(line.data(), 1, line.size(), g_perf.timeline_file);

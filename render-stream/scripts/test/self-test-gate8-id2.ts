@@ -149,8 +149,13 @@ assert.ok(
     '"texture_encodings":"block,decoded","gpu_formats":"s3tc,bptc,rgtc"',
   ),
 );
+assert.ok(
+  helloFor(PURE_HELLO, "etc2,astc").includes(
+    '"texture_encodings":"block,astc,decoded","gpu_formats":"etc2,astc"',
+  ),
+);
 assert.equal(helloFor(PURE_HELLO, "none"), PURE_HELLO);
-assertions += 2;
+assertions += 3;
 await fails("sabotage-ignore-host-filter-caught", (d) => {
   d["sabotage-ignore-host-filter"].samples = samples;
 });

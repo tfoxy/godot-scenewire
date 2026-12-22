@@ -279,15 +279,15 @@ impl GswRs {
             .iter()
             .copied()
             .filter(|f| !self.opts.gpu_format_mask.iter().any(|m| m == f))
+            .filter(|f| !(self.astc_stopped && *f == "astc"))
             .collect();
-        // G8kb: with the transcoder worker the default lists uastc (D3: after block, before
+        // The default lists astc for a context that uploads it.
+        // G8kb: with the transcoder worker it also lists uastc (D3: after block, before
         // decoded); without it GSW never states an encoding it cannot transcode (Q3).
         let encodings = self.opts.texture_encodings.clone().unwrap_or_else(|| {
-            if self.opts.transcoder {
-                "block,uastc,decoded".to_string()
-            } else {
-                "block,decoded".to_string()
-            }
+            let astc = if stated.contains(&"astc") { "astc," } else { "" };
+            let uastc = if self.opts.transcoder { "uastc," } else { "" };
+            format!("block,{astc}{uastc}decoded")
         });
         let selection = if self.opts.ignore_format_mask {
             list(&detected)
@@ -307,6 +307,7 @@ impl GswRs {
         // webglFamilies), so such a texture's uastc variant stays.
         applier.delivery.bc_aligned_only = true;
         applier.delivery.transcoder_aligns = true;
+        applier.delivery.astc_session = s.resources.astc_delivery();
         applier.delivery.max_texture_side = self.opts.max_texture_side;
         applier.stream_version = wire::LATEST;
         if let Some(old) = self.previous_applier.take() {
@@ -339,6 +340,7 @@ impl GswRs {
             variant_policy: if applier.delivery.upgrade { "upgrade" } else { "keep" },
             variant_policy_default: self.opts.variant_policy.is_none(),
         };
+        self.astc_checked = false;
         self.query.gen += 1;
         // render-stream/16: a fresh applier holds no surface pass; the old ones' GL objects go.
         if let Some(x) = self.executor.as_mut() {
