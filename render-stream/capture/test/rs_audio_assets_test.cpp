@@ -23,6 +23,8 @@ struct View : grc::live::ResourceSource {
   using Payload = Assets::Payload;
   Payload lookup(std::string_view) override { return body; }
   Payload body = std::make_shared<const grc::rs::PageBytes>(grc::rs::PageBytes{1, 2, 3});
+  int viewers = 0;
+  void whole_body_viewer(bool opened) override { viewers += opened ? 1 : -1; }
 };
 }
 int main() {
@@ -125,6 +127,8 @@ int main() {
   check(slab.storable(slab.sample_state(12)->id), "duration equal to maximum is storable");
   // The composed source serves audio hashes even without any view resources.
   View view; AudioResources resources(view);
+  resources.whole_body_viewer(true);
+  check(view.viewers == 1, "a whole-body viewer reaches the view resources");
   const auto now = uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(
       std::chrono::steady_clock::now().time_since_epoch()).count());
   auto audio_hash = godot_assets().put(999, pcm, "wav", false, now);

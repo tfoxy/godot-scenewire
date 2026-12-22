@@ -269,25 +269,30 @@ class ServedResources : public live::ResourceSource {
   std::shared_ptr<const PageBytes> lookup(std::string_view hash) override;
   // G8kz, TDR: the stored body of a retained payload when it is held coded with `coding` (made
   // once where it was built, rs_payload_rest.h), or its sibling body when `coding` is the host's
-  // second coding and that is made (queued at pin); null otherwise. Never compresses or waits.
+  // second coding and that is made; null otherwise, and that sibling is then started for a later
+  // request (never on this thread). Never compresses or waits.
   std::shared_ptr<const PageBytes> lookup_coded(std::string_view hash,
                                                                 live::Coding coding) override;
   // TDR: one probe for a GET: the stored body when `accepted` is its coding, the sibling body
-  // when `accepted` is the second coding and it is made (or its encode in progress, as `stream`),
-  // else the identity. Never waits.
+  // when `accepted` is the second coding and it is made, or its encode as `stream` (started here when
+  // this is the body's first such request), else the identity. Never codes or waits.
   live::ResourceBody lookup_body(std::string_view hash, live::Coding accepted) override;
   // Never inflates (the identity size is the held body's header); the sibling body as lookup_coded.
   bool lookup_coded_body(std::string_view hash, live::Coding coding, live::ResourceBody *out) override;
   // How sibling encodes reach the host's sibling pool (rs_payload_rest.h "Sibling coding"). Set
   // before the first pin; unset, no sibling is ever made (a gzip-only request gets the identity).
-  void set_sibling_submit(SiblingSubmit submit) { sibling_submit_ = std::move(submit); }
+  // Called with no lock of this set held.
+  void set_sibling_submit(SiblingSubmit submit) { siblings_ = make_sibling_queue(std::move(submit)); }
+  // While there is one, a body's sibling is queued as the body becomes servable, not on demand; the
+  // first queues every body already held.
+  void whole_body_viewer(bool opened) override;
   bool contains(std::string_view hash) override;
   // render-stream.md "Resource hint and unhint records": the bodies hinted on some connection, servable besides
   // the retained set. retire() never touches them and they are not in retained_bytes() (they are
   // bodies the host holds at rest anyway, bounded by GRC_RESOURCE_HINT_BUDGET_BYTES). Replaces
-  // the previous set; each newly hinted body queues its sibling encode through `submit` (the back
-  // of the sibling pool's queue), unless one is made or queued already.
-  void set_hinted(std::map<std::string, PayloadPtr> hinted, const SiblingSubmit &submit);
+  // the previous set; while a whole-body viewer is connected, each newly hinted body queues its
+  // sibling encode behind the published ones.
+  void set_hinted(std::map<std::string, PayloadPtr> hinted);
   std::uint64_t hinted() const;
   std::uint64_t hinted_siblings_queued() const;
   // served-at-rest: every retained body into `out` (each distinct body once, across `seen`).
@@ -321,6 +326,10 @@ class ServedResources : public live::ResourceSource {
   bool add_locked(const std::string &hash, const PayloadPtr &payload, std::uint64_t frame,
                   std::vector<ServeEvent> *events);
   void note_max_locked();
+  void retire_locked(const PayloadMap &current, const std::vector<const PayloadMap *> &bases,
+                     std::uint64_t frame, std::vector<ServeEvent> *events);
+  // Queues what became servable while a whole-body viewer is connected. Never under mutex_.
+  void start_siblings(const std::vector<PayloadPtr> &published, const std::vector<PayloadPtr> &hinted);
   // every hash of
   // `map` is servable after this, added over its differences from the last retained current map.
   void add_map_locked(const PayloadMap &map, std::uint64_t frame, std::vector<ServeEvent> *events);
@@ -354,9 +363,11 @@ class ServedResources : public live::ResourceSource {
   bool serve_skip_ = false;
   bool shadow_ = false;
   std::string shadow_failure_;
-  SiblingSubmit sibling_submit_;  // set before serving, then only read
+  std::shared_ptr<SiblingQueue> siblings_;  // set before serving, then only read
+  std::int64_t whole_body_viewers_ = 0;
+  std::vector<PayloadPtr> newly_served_;  // to queue once mutex_ is released (whole-body viewers)
   std::map<ServedKey, PayloadPtr> hinted_;  // set_hinted()
-  std::uint64_t hinted_siblings_ = 0;       // sibling encodes set_hinted() queued
+  std::uint64_t hinted_siblings_ = 0;       // sibling encodes queued for hinted bodies
 };
 
 }  // namespace rs

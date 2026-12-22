@@ -109,9 +109,9 @@ bool stream_open_sink(const std::string &path, std::unique_ptr<rs2::FileRecordSi
 
 namespace {
 
-// The sibling pool (rs_payload_rest.h "Sibling coding"): one thread, started by the first served
-// body that needs a second coding, runs one body's encode at a time. A streamed gzip encode is a
-// short burst on its own threads (an inflate and default_sibling_threads() deflate threads,
+// The sibling pool (rs_payload_rest.h "Sibling coding"): one thread, started by the first encode
+// a request or a whole-body viewer needs, runs one body's encode at a time. A streamed gzip encode
+// is a short burst on its own threads (an inflate and default_sibling_threads() deflate threads,
 // joined before the next body), so the first body's readers get every core it is given. The
 // stream's end drops the queued encodes (their bodies' second-coding readers keep the identity),
 // stops the one in flight at its next block and joins it.
@@ -132,11 +132,9 @@ void siblings_open() {
   rs::set_sibling_cancel(false);
 }
 
-}  // namespace entry_impl
-
-namespace {
-
-bool sibling_submit_to(std::function<void()> work, bool front) {
+// Any thread: the first request for a body's second coding starts its encode from the I/O thread.
+// The pool runs the turns in order; rs_payload_rest.h decides which encode each turn runs.
+bool sibling_submit(std::function<void()> work) {
   std::lock_guard<std::mutex> lock(g_siblings.m);
   if (!g_siblings.open) {
     return false;
@@ -149,28 +147,12 @@ bool sibling_submit_to(std::function<void()> work, bool front) {
       return false;
     }
   }
-  return front ? sibling_pool().submit_front(std::move(work)) : sibling_pool().submit(std::move(work));
+  return sibling_pool().submit(std::move(work));
 }
 
-}  // namespace
-
-namespace entry_impl {
-
-// A served body's encode. With hints on, a GET's demand goes ahead of the
-// encodes queued at hint time, which wait at the back (sibling_submit_back).
-bool sibling_submit(std::function<void()> work) {
-  return sibling_submit_to(std::move(work), g_hints.on);
-}
-
-bool sibling_submit_back(std::function<void()> work) {
-  return sibling_submit_to(std::move(work), false);
-}
-
-}  // namespace entry_impl
-
-namespace {
-
-// The first half of the close (any thread): no submit from now on, and nothing queued runs.
+// The first half of the close (any thread): no submit from now on, and nothing queued runs. A
+// request on the I/O thread may start the pool until this returns, so siblings_started() decides
+// whether a join is due only after it.
 void siblings_close_begin() {
   {
     std::lock_guard<std::mutex> lock(g_siblings.m);
@@ -179,6 +161,10 @@ void siblings_close_begin() {
   rs::set_sibling_cancel(true);  // the encode in flight stops at its next block
   sibling_pool().discard_queued();
 }
+
+}  // namespace entry_impl
+
+namespace {
 
 // The second half: joins the encodes in flight (a teardown thread may run it).
 void siblings_close_wait() {
@@ -289,8 +275,9 @@ void encoders_finish_end(std::size_t dropped) {
 // G8ku: a lazy encode nobody will publish is dropped at stream end (the pool discards what is
 // queued and waits only for the encodes in flight); the mirror forgets its submitter.
 void encoders_finish() {
+  // The gate closes before the test: a request on the I/O thread may start the pool until then.
+  siblings_close_begin();
   if (!g_stream.basis && !siblings_started() && !g_live.previews) {
-    siblings_close_begin();  // a stream whose pool never started only closes the gate
     return;
   }
   const std::size_t dropped = encoders_finish_begin();

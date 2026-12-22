@@ -653,6 +653,7 @@ void hints_finish();
 
 // The sibling pool (defined with the stream's teardown, below).
 void siblings_open();
+void siblings_close_begin();
 
 bool sibling_submit(std::function<void()> work);
 
@@ -766,8 +767,6 @@ void live_close_begin();
 void live_close_finish();
 
 void live_finish(rs2::EndReason reason, bool blocking);
-
-bool sibling_submit_back(std::function<void()> work);
 
 void workers_finish();
 

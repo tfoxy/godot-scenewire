@@ -241,7 +241,7 @@ int main(int argc, char **argv) {
         std::printf("%-8s identity_bytes=%zu zstd_bytes=%zu zstd_code_ms=%.1f\n", mode.c_str(), grt1.size(),
                     body->size(), code_ms);
       }
-      // The pin queues the encode; the GET goes out at once, as a client's does after the publication.
+      // The first GET starts the encode, as a client's does right after the publication.
       const auto tp = Clock::now();
       served.pin({&map}, 1, &events);
       print(mode, "gzip,deflate (at pin)", get(server.port(), path, "gzip, deflate"));

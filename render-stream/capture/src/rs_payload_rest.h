@@ -11,31 +11,40 @@
 //
 // A GET whose Accept-Encoding takes the stored coding is answered with the stored bytes. One that
 // takes only the host's second coding (a plain-http LAN page's Chromium sends `gzip, deflate`) is
-// answered with the sibling body once it is made ("Sibling coding" below). Every other reader of the identity
+// answered with the sibling body, made for it when needed ("Sibling coding" below). Every other reader of the identity
 // content -- a GET or carrier request that takes neither, the store directory's file, an inline
 // record, the lazy Basis encode, a sabotage's corruption -- inflates it on its own thread through
 // identity_of(): a zstd (or gzip) decompress of bytes already in memory, never a texture decode,
 // never kept (no TTL, no identity copy). Each is counted per site.
 //
 // Sibling coding. GRC_HTTP_ENCODING may name a second coding (the default `zstd,gzip` does): the
-// sibling. When a coded body becomes servable on a live listener (ServedResources pins its hash),
-// one encode of it in the second coding is queued on the host's sibling pool, and its result is
-// kept on the body beside the at-rest form (two small coded bodies, never an identity copy). That
-// runs off the hooks, the frame callback and the I/O thread, once per body, and after the stream
-// already published it: the sibling never delays publication.
+// sibling. It is made on demand: publishing or hinting a coded body costs no encode, because most
+// receivers fetch only one form of a texture, often in the stored coding. The first GET that takes
+// only the second coding starts the body's one encode on the host's sibling pool, and its result is
+// kept on the body beside the at-rest form (two small coded bodies, never an identity copy). The
+// encode runs off the hooks, the frame callback and the I/O thread, once per body.
 //
-// The encode is streamed, because the first request for a new texture arrives right after its
-// publication, while the encode runs. For the default pair (zstd at rest, gzip sibling) one thread
-// inflates the zstd body while a parallel deflate (http_coding::gzip_parallel: blocks of
-// kSiblingBlockBytes on default_sibling_threads() threads, level kSiblingGzipLevel) follows it,
-// and each finished block is appended in order to the encode's BodyStream (rs_body_stream.h). A
-// GET that takes only the second coding and arrives meanwhile follows that stream (counted:
-// `streamed`): it is answered at once with chunks of the one shared encode, never a second
-// encode, never a wait. Once the encode ends, the chunks are spliced once into the kept body and
-// later requests get it whole. A carrier request (which needs a whole body), or one after the
-// encode failed or was dropped at stream end, gets the identity at once (counted: `misses`). An
-// encode whose result is not smaller keeps nothing, but readers already following it get the
-// whole (larger) member. A host with no live listener, or with one coding, never makes one.
+// The encode is streamed, so that first GET does not wait for it. For the default pair (zstd at
+// rest, gzip sibling) one thread inflates the zstd body while a parallel deflate
+// (http_coding::gzip_parallel: blocks of kSiblingBlockBytes on default_sibling_threads() threads,
+// level kSiblingGzipLevel) follows it, and each finished block is appended in order to the encode's
+// BodyStream (rs_body_stream.h). The GET that started the encode, and any other that arrives before
+// it ends, follow that stream (counted: `streamed`): each is answered at once with chunks of the one
+// shared encode, never a second encode, never a wait. Once the encode ends, the chunks are spliced
+// once into the kept body and later requests get it whole. A GET whose encode was refused, or that
+// comes after the encode failed or was dropped at stream end, gets the identity at once (counted:
+// `misses`). An encode whose result is not smaller keeps nothing, but readers already following it
+// get the whole (larger) member.
+//
+// A carrier fetches whole bodies and cannot follow a stream, so its requests need the sibling made
+// beforehand. While at least one view connection is on such a carrier
+// (ResourceSource::whole_body_viewer), every coded body is queued as it becomes servable, and the
+// first such connection queues the bodies already held. A carrier request that still finds none is
+// answered identity (a miss) and starts the encode for the next one.
+//
+// Waiting encodes run in SiblingPriority order, first come first served within one priority, and a
+// request with a higher priority moves an encode that has not started. A host with no live listener,
+// or with one coding, never makes one.
 //
 // Mesh and shader payloads, KTX2 bodies and anything neither GRT1 nor GOM1 are never coded. Nothing here runs
 // while no stream is armed: the hooks build no body then.
@@ -161,11 +170,29 @@ void set_sibling_cancel(bool cancel);
 // run on the caller's thread).
 using SiblingSubmit = std::function<bool(std::function<void()>)>;
 
-// Queues `body`'s one sibling encode through `submit` when the host has a second coding and
-// `body` is coded at rest in another one. Cheap: no coding on the caller's thread. False when
-// nothing was queued (not applicable, already started for this body, or refused: a refused encode
-// counts as dropped and the body is served identity to second-coding readers).
-bool start_sibling(const PayloadPtr &body, const SiblingSubmit &submit);
+// Which waiting encode runs next, best first: one a GET is following, one of a published body, one
+// of a body that is only hinted.
+enum class SiblingPriority : std::uint8_t { Demand, Published, Hinted };
+constexpr std::size_t kSiblingPriorities = 3;
+
+// The encodes waiting for a sibling pool. Each is submitted once, as a turn: a turn runs the best
+// encode waiting when its time comes, so moving one never submits it again. A turn the pool drops
+// or refuses ends an encode as failed.
+class SiblingQueue;
+std::shared_ptr<SiblingQueue> make_sibling_queue(SiblingSubmit submit);
+
+// Queues `body`'s one sibling encode when the host has a second coding and `body` is coded at rest
+// in another one, or moves it forward when it already waits in `queue` behind `priority`. Cheap: no
+// coding on the caller's thread. False when nothing was queued (no queue, not applicable, already
+// started for this body, or refused: a refused encode counts as dropped and the body is served
+// identity to second-coding readers). The submit runs with no lock of this module held; it may take
+// the pool's locks and wake readers, so a caller holds none of its own that those could want.
+bool start_sibling(const PayloadPtr &body, const std::shared_ptr<SiblingQueue> &queue,
+                   SiblingPriority priority);
+
+// The bytes `body` holds in the host's second coding, 0 when none is made. A size probe for memory
+// accounting: it is not a request, so it counts nothing and starts nothing.
+std::uint64_t sibling_held_bytes(const PayloadPtr &body);
 
 // `body` in `coding` when that is its sibling and made. Otherwise null, and when `stream` is given
 // and the encode is still running, *stream is set to it (follow it: counted as streamed). Never

@@ -935,6 +935,8 @@ void api_teardown_advance(bool blocking) {
       t.step = TeardownStep::Encoders;
       continue;
     case TeardownStep::Encoders:
+      // The gate closes before the test, so no request can start the pool behind it.
+      if (!t.encoders_pending && g_stream.status == "open") siblings_close_begin();
       if (!t.encoders_pending && (g_stream.basis || siblings_started() || g_live.previews) && g_stream.status == "open") {
 #if SCENEWIRE_DEV_PATHS
         t.callback_phase = "encode-wait";

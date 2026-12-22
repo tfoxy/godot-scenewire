@@ -36,6 +36,7 @@ class AudioResources final : public live::ResourceSource {
   live::ResourceBody lookup_body(std::string_view hash, live::Coding accepted) override;
   bool lookup_coded_body(std::string_view hash, live::Coding coding, live::ResourceBody *out) override;
   bool no_store(std::string_view hash) override;
+  void whole_body_viewer(bool opened) override { view_.whole_body_viewer(opened); }
  private:
   live::ResourceSource &view_;
 };

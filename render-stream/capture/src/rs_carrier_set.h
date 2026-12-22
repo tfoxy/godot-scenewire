@@ -238,8 +238,12 @@ class AbiCarrier final : public Carrier {
   };
   // Every helper below assumes mu_ is held.
   void push_locked(Event e);
-  void forget_locked(std::uint32_t local);
+  bool forget_locked(std::uint32_t local);  // true: a view slot was returned
   void doom_locked(std::uint32_t local, const char *fault);
+  // Tells the resource source a view connection came or went: this ABI hands out whole bodies.
+  // Track connections fetch none, so they are not told. Never under mu_: the source takes its own
+  // locks and may queue work for every body it holds.
+  void viewer_changed(bool opened) const;
 
   grc_carrier_v1 vt_{};
   bool wt_audio_supported_ = false;

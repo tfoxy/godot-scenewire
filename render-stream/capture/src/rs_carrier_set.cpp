@@ -317,41 +317,47 @@ struct AbiCarrier::Thunks {
 
   static int admit(void *host, std::uint32_t local) {
     AbiCarrier *c = self(host);
-    std::lock_guard<std::mutex> lock(c->mu_);
-    if (late_locked(c)) return 0;
-    if (!local_ok(local)) {
-      c->ctx_->fault("conn-id-overflow");
-      return 0;
+    {
+      std::lock_guard<std::mutex> lock(c->mu_);
+      if (late_locked(c)) return 0;
+      if (!local_ok(local)) {
+        c->ctx_->fault("conn-id-overflow");
+        return 0;
+      }
+      if (c->locals_.count(local) != 0) {
+        c->ctx_->fault("local-reused");
+        return 0;
+      }
+      if (!c->ctx_->admission().admit(AdmissionPool::View)) return 0;
+      c->locals_[local].admitted = true;
     }
-    if (c->locals_.count(local) != 0) {
-      c->ctx_->fault("local-reused");
-      return 0;
-    }
-    if (!c->ctx_->admission().admit(AdmissionPool::View)) return 0;
-    c->locals_[local].admitted = true;
+    c->viewer_changed(true);
     return 1;
   }
 
   // admit() (grc_carrier.h): from the pool `sp` belongs to.
   static int admit_subprotocol(void *host, std::uint32_t local, const char *sp, std::size_t sp_len) {
     AbiCarrier *c = self(host);
-    std::lock_guard<std::mutex> lock(c->mu_);
-    if (late_locked(c)) return 0;
-    if (!local_ok(local)) {
-      c->ctx_->fault("conn-id-overflow");
-      return 0;
-    }
-    if (c->locals_.count(local) != 0) {
-      c->ctx_->fault("local-reused");
-      return 0;
-    }
     AdmissionPool pool = AdmissionPool::View;
-    const std::string subprotocol(sp != nullptr ? sp : "", sp != nullptr ? sp_len : 0);
-    if (!subprotocol_pool(c->ctx_->services().config, subprotocol, &pool)) return 0;
-    if (!c->ctx_->admission().admit(pool)) return 0;
-    Local &l = c->locals_[local];
-    l.admitted = true;
-    l.pool = pool;
+    {
+      std::lock_guard<std::mutex> lock(c->mu_);
+      if (late_locked(c)) return 0;
+      if (!local_ok(local)) {
+        c->ctx_->fault("conn-id-overflow");
+        return 0;
+      }
+      if (c->locals_.count(local) != 0) {
+        c->ctx_->fault("local-reused");
+        return 0;
+      }
+      const std::string subprotocol(sp != nullptr ? sp : "", sp != nullptr ? sp_len : 0);
+      if (!subprotocol_pool(c->ctx_->services().config, subprotocol, &pool)) return 0;
+      if (!c->ctx_->admission().admit(pool)) return 0;
+      Local &l = c->locals_[local];
+      l.admitted = true;
+      l.pool = pool;
+    }
+    if (pool == AdmissionPool::View) c->viewer_changed(true);
     return 1;
   }
 
@@ -410,7 +416,7 @@ struct AbiCarrier::Thunks {
   static void closed(void *host, std::uint32_t local, std::uint16_t code, const char *reason,
                      std::size_t len) {
     AbiCarrier *c = self(host);
-    std::lock_guard<std::mutex> lock(c->mu_);
+    std::unique_lock<std::mutex> lock(c->mu_);
     if (late_locked(c)) return;
     const auto it = c->locals_.find(local);
     if (it == c->locals_.end() || (!it->second.opened && !it->second.doomed)) {
@@ -426,22 +432,26 @@ struct AbiCarrier::Thunks {
       e.text = e.reason;
       c->push_locked(std::move(e));
     }
-    c->forget_locked(local);
+    const bool viewer = c->forget_locked(local);
+    lock.unlock();
+    if (viewer) c->viewer_changed(false);
   }
 
   static void rejected(void *host, std::uint32_t local, grc_reject why, const char *detail,
                        std::size_t len) {
     AbiCarrier *c = self(host);
-    std::lock_guard<std::mutex> lock(c->mu_);
+    std::unique_lock<std::mutex> lock(c->mu_);
     if (late_locked(c)) return;
+    bool viewer = false;
     const auto it = c->locals_.find(local);
     if (it != c->locals_.end()) {
       if (it->second.opened && !it->second.doomed) {
         c->ctx_->fault("event-order");  // rejected after opened: closed() must end it
         return;
       }
-      c->forget_locked(local);
+      viewer = c->forget_locked(local);
     }
+    bool event = true;
     Event e;
     e.conn = local;
     switch (why) {
@@ -458,9 +468,12 @@ struct AbiCarrier::Thunks {
         break;
       case GRC_REJECT_CAPACITY:
       default:
-        return;  // like rs_ws's 503: counted by the carrier, never an event
+        event = false;  // like rs_ws's 503: counted by the carrier, never an event
+        break;
     }
-    c->push_locked(std::move(e));
+    if (event) c->push_locked(std::move(e));
+    lock.unlock();
+    if (viewer) c->viewer_changed(false);
   }
 
   static void resource_served(void *host, std::uint32_t local, const char hash[64],
@@ -673,14 +686,20 @@ void AbiCarrier::stop() {
   if (!started_) return;
   started_ = false;
   vt_.stop(vt_.self);
-  std::lock_guard<std::mutex> lock(mu_);
-  stopped_ = true;
-  // Slots of connections the carrier never closed return now; the set is finishing anyway.
-  for (auto &entry : locals_) {
-    if (entry.second.admitted) ctx_->admission().release(entry.second.pool);
+  std::size_t viewers = 0;
+  {
+    std::lock_guard<std::mutex> lock(mu_);
+    stopped_ = true;
+    // Slots of connections the carrier never closed return now; the set is finishing anyway.
+    for (auto &entry : locals_) {
+      if (!entry.second.admitted) continue;
+      ctx_->admission().release(entry.second.pool);
+      if (entry.second.pool == AdmissionPool::View) ++viewers;
+    }
+    locals_.clear();
+    pending_close_.clear();
   }
-  locals_.clear();
-  pending_close_.clear();
+  for (; viewers > 0; --viewers) viewer_changed(false);
   if (outstanding_buffers() != 0) ctx_->fault("buffer-held-after-stop");
 }
 
@@ -689,11 +708,18 @@ void AbiCarrier::push_locked(Event e) {
   events_.push_back(std::move(e));
 }
 
-void AbiCarrier::forget_locked(std::uint32_t local) {
+bool AbiCarrier::forget_locked(std::uint32_t local) {
   const auto it = locals_.find(local);
-  if (it == locals_.end()) return;
+  if (it == locals_.end()) return false;
+  const bool viewer = it->second.admitted && it->second.pool == AdmissionPool::View;
   if (it->second.admitted) ctx_->admission().release(it->second.pool);
   locals_.erase(it);
+  return viewer;
+}
+
+void AbiCarrier::viewer_changed(bool opened) const {
+  ResourceSource *source = ctx_->services().resources;
+  if (source != nullptr) source->whole_body_viewer(opened);
 }
 
 void AbiCarrier::doom_locked(std::uint32_t local, const char *fault) {

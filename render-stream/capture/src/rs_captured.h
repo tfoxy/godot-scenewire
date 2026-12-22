@@ -51,7 +51,7 @@ class PayloadBytes : public PageBytes {
   // kept beside the coded one, the defect the TDR review found (Review record item 10).
   std::shared_ptr<const PageBytes> kept_identity;
   // The same payload in the host's second HTTP coding (GRC_HTTP_ENCODING's second entry), made
-  // on the sibling pool once the body is served (rs_payload_rest.h "Sibling coding").
+  // on the sibling pool when a request needs it (rs_payload_rest.h "Sibling coding").
   // Read and written only under that module's mutex; never part of held_bytes(), which a map
   // caches at insert (the census counts it apart).
   mutable std::shared_ptr<RestSibling> sibling;

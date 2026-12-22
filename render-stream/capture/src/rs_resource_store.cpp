@@ -257,19 +257,62 @@ PayloadPtr corrupted_copy(const PayloadPtr &payload) {
 }  // namespace
 
 void ServedResources::corrupt(const std::string &hash) {
-  std::lock_guard<std::mutex> lock(mutex_);
-  if (corrupt_ == hash) {
-    return;
+  std::vector<PayloadPtr> fresh;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (corrupt_ == hash) {
+      return;
+    }
+    corrupt_ = hash;
+    const ServedKey key = ServedKey::from(hash);
+    const auto it = served_.find(key);
+    if (it != served_.end() && it->second != nullptr) {
+      bytes_ -= std::min(bytes_, it->second->held_bytes());
+      it->second = corrupted_copy(it->second);
+      if (whole_body_viewers_ > 0) {
+        fresh.push_back(it->second);
+      }
+      bytes_ += it->second->held_bytes();
+    }
   }
-  corrupt_ = hash;
-  const ServedKey key = ServedKey::from(hash);
-  const auto it = served_.find(key);
-  if (it != served_.end() && it->second != nullptr) {
-    bytes_ -= std::min(bytes_, it->second->held_bytes());
-    it->second = corrupted_copy(it->second);
-    start_sibling(it->second, sibling_submit_);
-    bytes_ += it->second->held_bytes();
+  start_siblings(fresh, {});
+}
+
+void ServedResources::start_siblings(const std::vector<PayloadPtr> &published,
+                                     const std::vector<PayloadPtr> &hinted) {
+  for (const PayloadPtr &body : published) {
+    start_sibling(body, siblings_, SiblingPriority::Published);
   }
+  std::uint64_t queued = 0;
+  for (const PayloadPtr &body : hinted) {
+    queued += start_sibling(body, siblings_, SiblingPriority::Hinted) ? 1 : 0;
+  }
+  if (queued != 0) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    hinted_siblings_ += queued;
+  }
+}
+
+void ServedResources::whole_body_viewer(bool opened) {
+  std::vector<PayloadPtr> published;
+  std::vector<PayloadPtr> hinted;
+  {
+    // Counted and collected under one lock: a body added meanwhile is either collected here or
+    // sees the viewer when it is added.
+    std::lock_guard<std::mutex> lock(mutex_);
+    whole_body_viewers_ += opened ? 1 : -1;
+    if (!opened || whole_body_viewers_ != 1) {
+      return;
+    }
+    published.reserve(served_.size());
+    for (const auto &entry : served_) {
+      published.push_back(entry.second);
+    }
+    for (const auto &entry : hinted_) {
+      hinted.push_back(entry.second);
+    }
+  }
+  start_siblings(published, hinted);
 }
 
 bool ServedResources::add_locked(const std::string &hash, const PayloadPtr &payload,
@@ -294,8 +337,9 @@ bool ServedResources::add_locked(const std::string &hash, const PayloadPtr &payl
   if (hash == corrupt_) {
     entry.first->second = corrupted_copy(payload);
   }
-  // The second coding's body, queued once per body now that it is served (never on this thread).
-  start_sibling(entry.first->second, sibling_submit_);
+  if (whole_body_viewers_ > 0) {
+    newly_served_.push_back(entry.first->second);
+  }
   bytes_ += entry.first->second->held_bytes();  // TDR: the bytes held (coded at rest)
   ++totals_.pinned;
   if (events != nullptr) {
@@ -383,19 +427,35 @@ void ServedResources::note_max_locked() {
 
 void ServedResources::pin(const std::vector<const PayloadMap *> &maps, std::uint64_t frame,
                           std::vector<ServeEvent> *events) {
-  std::lock_guard<std::mutex> lock(mutex_);
-  for (const PayloadMap *map : maps) {
-    if (map != nullptr) {
-      add_map_locked(*map, frame, events);
+  std::vector<PayloadPtr> fresh;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (const PayloadMap *map : maps) {
+      if (map != nullptr) {
+        add_map_locked(*map, frame, events);
+      }
     }
+    note_max_locked();
+    fresh.swap(newly_served_);
   }
-  note_max_locked();
+  start_siblings(fresh, {});
 }
 
 void ServedResources::retire(const PayloadMap &current,
                              const std::vector<const PayloadMap *> &bases, std::uint64_t frame,
                              std::vector<ServeEvent> *events) {
-  std::lock_guard<std::mutex> lock(mutex_);
+  std::vector<PayloadPtr> fresh;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    retire_locked(current, bases, frame, events);
+    fresh.swap(newly_served_);
+  }
+  start_siblings(fresh, {});
+}
+
+void ServedResources::retire_locked(const PayloadMap &current,
+                                    const std::vector<const PayloadMap *> &bases, std::uint64_t frame,
+                                    std::vector<ServeEvent> *events) {
   const bool unpin = unpin_frame_ != 0 && frame >= unpin_frame_;
   const bool retain_superseded =
       retain_superseded_frame_ != 0 && frame >= retain_superseded_frame_;
@@ -539,28 +599,24 @@ PayloadPtr ServedResources::held_locked(std::string_view hash) const {
   return it->second;
 }
 
-void ServedResources::set_hinted(std::map<std::string, PayloadPtr> hinted,
-                                 const SiblingSubmit &submit) {
+void ServedResources::set_hinted(std::map<std::string, PayloadPtr> hinted) {
   std::map<ServedKey, PayloadPtr> next;
   std::vector<PayloadPtr> fresh;
   {
     std::lock_guard<std::mutex> lock(mutex_);
     for (auto &entry : hinted) {
       const ServedKey key = ServedKey::from(entry.first);
-      if (hinted_.count(key) == 0) {
-        fresh.push_back(entry.second);
+      if (whole_body_viewers_ > 0) {
+        // Another body under a known hash has no sibling of its own yet.
+        const auto known = hinted_.find(key);
+        if (known == hinted_.end() || known->second != entry.second) fresh.push_back(entry.second);
       }
       next.emplace(key, std::move(entry.second));
     }
     hinted_.swap(next);
   }
   // Outside the mutex; the bodies `next` released are dropped here too.
-  for (const PayloadPtr &body : fresh) {
-    if (start_sibling(body, submit)) {
-      std::lock_guard<std::mutex> lock(mutex_);
-      ++hinted_siblings_;
-    }
-  }
+  start_siblings({}, fresh);
 }
 
 std::uint64_t ServedResources::hinted() const {
@@ -608,7 +664,9 @@ std::shared_ptr<const PageBytes> ServedResources::lookup_coded(
   if (static_cast<std::uint8_t>(held->rest) == static_cast<std::uint8_t>(coding)) {
     return held;
   }
-  // The sibling body when made; otherwise null, and the caller serves the identity.
+  // The sibling body when made; otherwise null, and the caller serves the identity. The caller does
+  // not wait for the encode this starts, so it does not run ahead of those a GET follows.
+  start_sibling(held, siblings_, SiblingPriority::Published);
   return sibling_bytes(held, static_cast<RestCoding>(coding));
 }
 
@@ -625,10 +683,13 @@ live::ResourceBody ServedResources::lookup_body(std::string_view hash, live::Cod
   out.identity_bytes = held->identity_size();
   if (accepted != live::Coding::Identity && held->coded()) {
     // The stored body when it is held in `accepted`, else the second coding's body once made, or
-    // its encode in progress to follow.
-    out.bytes = static_cast<std::uint8_t>(held->rest) == static_cast<std::uint8_t>(accepted)
-                    ? held
-                    : sibling_body(held, static_cast<RestCoding>(accepted), &out.stream);
+    // its encode to follow, started here when this is the first request for it.
+    if (static_cast<std::uint8_t>(held->rest) == static_cast<std::uint8_t>(accepted)) {
+      out.bytes = held;
+    } else {
+      start_sibling(held, siblings_, SiblingPriority::Demand);
+      out.bytes = sibling_body(held, static_cast<RestCoding>(accepted), &out.stream);
+    }
     if (out.bytes != nullptr || out.stream != nullptr) {
       out.coding = accepted;
       return out;
@@ -650,9 +711,12 @@ bool ServedResources::lookup_coded_body(std::string_view hash, live::Coding codi
   }
   out->identity_bytes = held->identity_size();
   if (coding != live::Coding::Identity && held->coded()) {
-    out->bytes = static_cast<std::uint8_t>(held->rest) == static_cast<std::uint8_t>(coding)
-                     ? held
-                     : sibling_bytes(held, static_cast<RestCoding>(coding));
+    if (static_cast<std::uint8_t>(held->rest) == static_cast<std::uint8_t>(coding)) {
+      out->bytes = held;
+    } else {
+      start_sibling(held, siblings_, SiblingPriority::Published);  // as lookup_coded
+      out->bytes = sibling_bytes(held, static_cast<RestCoding>(coding));
+    }
     if (out->bytes != nullptr) {
       out->coding = coding;
     }

@@ -18,6 +18,7 @@
 #include "rs13_predict.h"
 #include "rs2_codec.h"
 #include "rs_hints.h"
+#include "rs_payload_rest.h"
 
 namespace {
 
@@ -384,6 +385,45 @@ void test_at_rest_bytes() {
   check(hints::at_rest_bytes(e, nullptr) == 148, "a shared proof counts once, an ASTC body not at all");
 }
 
+// The budget walk's probe is not a request: it sees a made sibling's bytes, and however often it
+// runs it starts no encode and counts no miss or follower.
+void test_sibling_size_probe() {
+  rs::RestConfig config;
+  config.coding = rs::RestCoding::Zstd;
+  config.sibling = rs::RestCoding::Gzip;
+  rs::set_rest_config(config);
+  rs::reset_rest_stats();
+  std::vector<std::uint8_t> grt1 = {'G', 'R', 'T', '1', '\r', '\n', 0x1a, '\n', 2, 0, 0, 0, '{', '}', 0, 0x20, 0, 0};
+  grt1.resize(grt1.size() + 0x2000, 7);
+  rs::PayloadPtr body = std::make_shared<rs::PayloadBytes>(grt1);
+  rs::code_at_rest(&body);
+  check(body->coded(), "probe: the body is coded at rest");
+  auto hinted = source('5', 10);
+  hinted.body = body;
+  hinted.variant_bodies.clear();
+  hints::Table table;
+  table.configure(1 << 20);
+  check(table.add(std::move(hinted)), "probe: the entry is added");
+  for (int i = 0; i < 5; ++i) table.walk(rs::sibling_held_bytes);
+  const rs::RestStats before = rs::rest_stats();
+  check(table.admitted_bytes() == body->held_bytes() && body->sibling == nullptr && before.sibling.misses == 0 &&
+            before.sibling.streamed == 0 && before.sibling.made == 0,
+        "probe: repeated walks start nothing and count nothing");
+  int submits = 0;
+  const auto queue = rs::make_sibling_queue([&submits](std::function<void()> work) {
+    ++submits;
+    work();
+    return true;
+  });
+  check(rs::start_sibling(body, queue, rs::SiblingPriority::Hinted), "probe: the sibling is made");
+  for (int i = 0; i < 5; ++i) table.walk(rs::sibling_held_bytes);
+  const rs::RestStats after = rs::rest_stats();
+  check(submits == 1 && after.sibling.made == 1 && after.sibling.misses == 0 && after.sibling.streamed == 0 &&
+            table.admitted_bytes() == body->held_bytes() + after.sibling.out_bytes,
+        "probe: a made sibling's bytes count toward the budget");
+  rs::set_rest_config(rs::RestConfig());
+}
+
 }  // namespace
 
 int main() {
@@ -394,6 +434,7 @@ int main() {
   test_integrator_sources();
   test_refresh_keeps_sent_bodies();
   test_at_rest_bytes();
+  test_sibling_size_probe();
   if (g_failures == 0) {
     std::printf("rs15: all checks passed\n");
   }

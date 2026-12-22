@@ -510,14 +510,7 @@ void hints_frame(uint64_t frame) {
   }
   g_hints.table.set_in_state(
       [](const std::string &hash) { return g_hints.in_state.count(hash) != 0; });
-  const rs::RestCoding sibling = rs::rest_config().sibling;
-  g_hints.budget_drops += g_hints.table.walk([sibling](const rs::PayloadPtr &body) -> uint64_t {
-    if (sibling == rs::RestCoding::Identity) {
-      return 0;
-    }
-    const auto made = rs::sibling_bytes(body, sibling);
-    return made != nullptr ? made->size() : 0;
-  });
+  g_hints.budget_drops += g_hints.table.walk(rs::sibling_held_bytes);
   g_hints.table_peak = std::max<uint64_t>(g_hints.table_peak, g_hints.table.size());
   g_hints.admitted_bytes_max = std::max(g_hints.admitted_bytes_max, g_hints.table.admitted_bytes());
   hints_file(frame);
@@ -532,7 +525,7 @@ void hints_frame(uint64_t frame) {
       rs::hints::pinned(g_hints.table, sinks, &pins);  // only while a /15 viewer is open
     }
     g_hints.pinned_max = std::max<uint64_t>(g_hints.pinned_max, pins.size());
-    g_live.served->set_hinted(std::move(pins), sibling_submit_back);
+    g_live.served->set_hinted(std::move(pins));
   }
   sinks.push_back(&g_hints.file_sent);
   g_hints.table.collect([&sinks](const std::string &hash) {
@@ -587,7 +580,7 @@ void hints_finish() {
     g_live.hub->set_hints(nullptr, rs::hints::Sabotage::None);
   }
   if (g_live.served != nullptr) {
-    g_live.served->set_hinted({}, nullptr);
+    g_live.served->set_hinted({});
   }
   rs::mirror_instance().set_hint_watch(false);
   g_hints.warm_offered.clear();

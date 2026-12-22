@@ -1606,9 +1606,11 @@ void test_texture_at_rest_zstd() {
 struct ManualPool {
   std::mutex m;
   std::vector<std::function<void()>> queue;
+  bool refuse = false;  // set while nothing submits
   grc::rs::SiblingSubmit submit() {
     return [this](std::function<void()> work) {
       std::lock_guard<std::mutex> lock(m);
+      if (refuse) return false;
       queue.push_back(std::move(work));
       return true;
     };
@@ -1624,6 +1626,16 @@ struct ManualPool {
       work.swap(queue);
     }
     for (auto &w : work) w();
+  }
+  void run_one() {
+    std::function<void()> work;
+    {
+      std::lock_guard<std::mutex> lock(m);
+      if (queue.empty()) return;
+      work = std::move(queue.front());
+      queue.erase(queue.begin());
+    }
+    work();
   }
   void drop_all() {  // what a stopping pool does: the work is destroyed without running
     std::vector<std::function<void()>> work;
@@ -1701,9 +1713,7 @@ void test_http_dual_coding_sibling() {
   grc::rs::PayloadMap map = {{ha, a}, {hn, noise}};
   std::vector<grc::rs::ServeEvent> events;
   served.pin({&map}, 1, &events);
-  check(pool.size() == 1, "dual: a pin queues one gzip encode per coded body, got " + std::to_string(pool.size()));
-  served.pin({&map}, 2, &events);
-  check(pool.size() == 1, "dual: a re-pin queues nothing");
+  check(pool.size() == 0, "dual: a pin queues no encode, got " + std::to_string(pool.size()));
 
   grc::live::Server server;
   auto config = test_server_config();
@@ -1721,11 +1731,13 @@ void test_http_dual_coding_sibling() {
             resp.headers["etag"] == "\"" + ha + "-zstd\"" && resp.headers["vary"] == "Accept-Encoding" &&
             resp.body.size() == a->size() && std::equal(resp.body.begin(), resp.body.end(), a->begin()),
         "dual: a zstd client gets the stored zstd body");
+  check(pool.size() == 0, "dual: a zstd GET starts no gzip encode");
 
   // 2. A LAN GET before the encode even ran: answered at once with a chunked gzip response that
   // follows the one encode, and decodes to the identity. A carrier (whole bodies only) gets none.
   check(served.lookup_coded(ha, Coding::Gzip) == nullptr && grc::rs::rest_stats().sibling.misses == 1,
         "dual: a carrier asking before it is made gets none (a miss)");
+  check(pool.size() == 1, "dual: the carrier's miss starts the encode for a later request");
   grc::rs::set_sibling_tuning(1, 16384, 2);  // 13 blocks for a 200 kB identity
   server.take_events();  // step 1's
   const SocketHandle g = connect_loopback(server.port());
@@ -1828,7 +1840,7 @@ void test_http_dual_coding_sibling() {
     check(block->coded() && block->identity_size() == k.size(), "block: the BC body is zstd at rest");
     grc::rs::PayloadMap map_k = {{ha, a}, {hk, block}};
     served.pin({&map_k}, 3, &events);
-    check(pool.size() == 1, "block: its pin queues one gzip encode");
+    check(pool.size() == 0, "block: its pin queues no encode");
     grc::rs::set_sibling_tuning(3, 65536, 3);
     server.take_events();
     const SocketHandle kf = connect_loopback(server.port());
@@ -1857,7 +1869,7 @@ void test_http_dual_coding_sibling() {
   // short (the connection closes, no hang), and the identity is served from then on.
   grc::rs::PayloadMap map_b = {{ha, a}, {hb, b}, {hn, noise}};
   served.pin({&map_b}, 3, &events);
-  check(pool.size() == 1, "dual: a newly pinned body queues its encode");
+  check(pool.size() == 0, "dual: a newly pinned body queues no encode");
   const SocketHandle cut = connect_loopback(server.port());
   req = plain_http_request("GET", config.resource_prefix + hb, {{"Accept-Encoding", lan}});
   grc::rs::socket_send(cut, req.data(), req.size());
@@ -1912,6 +1924,190 @@ void test_http_dual_coding_sibling() {
         "single coding: a gzip GET gets the identity");
   grc::rs::socket_close(s1);
   server1.stop(1000);
+  grc::rs::set_rest_config(grc::rs::RestConfig());
+}
+
+// A distinct coded GRT1 body per size, with its identity bytes.
+struct CodedBody {
+  explicit CodedBody(std::size_t size, char name) : hash(make_hash(name)), body(grt1_body(size, true)) {
+    identity.assign(body->begin(), body->end());
+    grc::rs::code_at_rest(&body);
+    check(body->coded(), "on demand: the body is coded at rest");
+  }
+  bool made() const { return grc::rs::sibling_held_bytes(body) != 0; }
+  std::string hash;
+  grc::rs::PayloadPtr body;
+  std::vector<std::uint8_t> identity;
+};
+
+void test_http_sibling_on_demand() {
+  using grc::live::Coding;
+  grc::rs::RestConfig rest;
+  rest.coding = grc::rs::RestCoding::Zstd;
+  rest.sibling = grc::rs::RestCoding::Gzip;
+  grc::rs::set_rest_config(rest);
+  grc::rs::reset_rest_stats();
+  const auto stats = [] { return grc::rs::rest_stats().sibling; };
+  std::vector<grc::rs::ServeEvent> events;
+  std::string error;
+  const CodedBody a(150000, 'a'), b(90000, 'b'), c(80000, 'c'), d(70000, 'd'), h(60000, 'e');
+
+  // Over HTTP: nothing until a GET needs gzip, then one encode however many GETs follow it.
+  {
+    grc::rs::ServedResources served;
+    ManualPool pool;
+    served.set_sibling_submit(pool.submit());
+    grc::rs::PayloadMap map = {{a.hash, a.body}, {b.hash, b.body}};
+    served.pin({&map}, 1, &events);
+    served.retire(map, {}, 1, &events);
+    served.set_hinted({{h.hash, h.body}});
+    check(pool.size() == 0, "on demand: published and hinted bodies queue no encode");
+    grc::live::Server server;
+    auto config = test_server_config();
+    config.codings = {Coding::Zstd, Coding::Gzip};
+    check(server.start(config, &served, &error), "on demand: server starts: " + error);
+    const auto get = [&](const std::string &hash, const std::string &accept) {
+      const SocketHandle s = connect_loopback(server.port());
+      const std::string req = plain_http_request("GET", config.resource_prefix + hash, {{"Accept-Encoding", accept}});
+      grc::rs::socket_send(s, req.data(), req.size());
+      HttpResponse out = read_http_response(s);
+      grc::rs::socket_close(s);
+      return out;
+    };
+    check(get(a.hash, "zstd, gzip").headers["content-encoding"] == "zstd" && pool.size() == 0,
+          "on demand: a GET that takes the stored coding starts no encode");
+    HttpResponse first, second;
+    std::thread t1([&] { first = get(a.hash, "gzip, deflate"); });
+    std::thread t2([&] { second = get(a.hash, "gzip, deflate"); });
+    check(wait_streamed(2) && pool.size() == 1, "on demand: two concurrent GETs follow one queued encode");
+    pool.run_all();
+    t1.join();
+    t2.join();
+    for (const HttpResponse *r : {&first, &second}) {
+      std::vector<std::uint8_t> decoded;
+      check(r->ok && r->status == 200 && r->chunked &&
+                grc::rs::http_coding::gzip_decompress(r->body.data(), r->body.size(), &decoded) &&
+                decoded == a.identity,
+            "on demand: a GET that waited for no encode gets a whole gzip member of the identity");
+    }
+    check(stats().made == 1 && stats().misses == 0, "on demand: one encode, no miss");
+    pool.refuse = true;
+    const HttpResponse refused = get(b.hash, "gzip, deflate");
+    check(refused.ok && refused.status == 200 && refused.headers.count("content-encoding") == 0 &&
+              refused.body == b.identity && stats().misses == 1 && stats().dropped == 1,
+          "on demand: a refused encode is answered identity and counted a miss");
+    server.stop(1000);
+  }
+
+  // A whole-body viewer: held bodies are queued when the first opens, new ones as they are served.
+  {
+    const CodedBody e(50000, 'f'), f(45000, '1'), g(40000, '2'), hinted(35000, '3'), late(30000, '4');
+    grc::rs::ServedResources served;
+    ManualPool pool;
+    served.set_sibling_submit(pool.submit());
+    grc::rs::PayloadMap map = {{e.hash, e.body}};
+    served.pin({&map}, 1, &events);
+    served.set_hinted({{hinted.hash, hinted.body}});
+    served.whole_body_viewer(true);
+    check(pool.size() == 2, "whole-body viewer: the first queues the current and the hinted body");
+    served.whole_body_viewer(true);
+    check(pool.size() == 2, "whole-body viewer: a second queues nothing again");
+    served.whole_body_viewer(false);
+    grc::rs::PayloadMap map2 = {{e.hash, e.body}, {f.hash, f.body}};
+    served.pin({&map2}, 2, &events);
+    check(pool.size() == 3, "whole-body viewer: still eager while one of two remains");
+    served.set_hinted({{hinted.hash, hinted.body}, {late.hash, late.body}});
+    check(pool.size() == 4 && served.hinted_siblings_queued() == 2, "whole-body viewer: a new hint is queued");
+    const CodedBody again(30000, '4');  // the same content in another allocation
+    check(again.hash == late.hash && again.body != late.body, "whole-body viewer: one hash, two bodies");
+    served.set_hinted({{hinted.hash, hinted.body}, {late.hash, again.body}});
+    check(pool.size() == 5, "whole-body viewer: a hinted body that replaces another is queued");
+    served.whole_body_viewer(false);
+    grc::rs::PayloadMap map3 = {{e.hash, e.body}, {f.hash, f.body}, {g.hash, g.body}};
+    served.pin({&map3}, 3, &events);
+    check(pool.size() == 5, "whole-body viewer: on demand again after the last closes");
+    pool.run_one();
+    pool.run_one();
+    check(e.made() && f.made() && !hinted.made() && !late.made(),
+          "whole-body viewer: published bodies are encoded before hinted ones");
+    pool.run_all();
+    check(hinted.made() && late.made() && again.made() && !g.made(), "whole-body viewer: every queued body is encoded");
+    grc::live::ResourceBody body;
+    check(served.lookup_coded_body(f.hash, Coding::Gzip, &body) && body.bytes != nullptr,
+          "whole-body viewer: a carrier request finds the body made ahead");
+    grc::live::ResourceBody miss;
+    check(served.lookup_coded_body(g.hash, Coding::Gzip, &miss) && miss.bytes == nullptr && pool.size() == 1,
+          "whole-body viewer: a carrier request that misses starts the encode");
+    pool.run_all();
+    check(g.made(), "whole-body viewer: ...for the next request");
+  }
+
+  // Order: a GET's encode runs before the ones made ahead, and each body is encoded once.
+  {
+    grc::rs::ServedResources served;
+    ManualPool pool;
+    served.set_sibling_submit(pool.submit());
+    served.whole_body_viewer(true);
+    grc::rs::PayloadMap map = {{c.hash, c.body}, {d.hash, d.body}};
+    served.pin({&map}, 1, &events);
+    check(pool.size() == 2, "order: two bodies queued ahead");
+    const std::uint64_t made = stats().made;
+    const std::uint64_t in_bytes = stats().in_bytes;
+    const grc::live::ResourceBody followed = served.lookup_body(d.hash, Coding::Gzip);
+    check(followed.stream != nullptr && pool.size() == 2, "order: a GET follows the waiting encode, submitting none");
+    served.set_hinted({{h.hash, h.body}});
+    served.whole_body_viewer(false);
+    check(served.lookup_body(h.hash, Coding::Gzip).stream != nullptr && pool.size() == 3,
+          "order: a GET of a hinted body moves it too");
+    pool.run_one();
+    check(d.made() && !c.made() && !h.made(), "order: the requested body is encoded first");
+    pool.run_one();
+    check(h.made() && !c.made(), "order: then the next requested one");
+    pool.run_all();
+    check(c.made() && stats().made == made + 3 &&
+              stats().in_bytes == in_bytes + c.identity.size() + d.identity.size() + h.identity.size(),
+          "order: each body is encoded exactly once");
+    // Dropped turns take every waiting encode with them.
+    const CodedBody x(25000, '5'), y(20000, '6');
+    served.whole_body_viewer(true);
+    grc::rs::PayloadMap map2 = {{c.hash, c.body}, {d.hash, d.body}, {x.hash, x.body}, {y.hash, y.body}};
+    served.pin({&map2}, 2, &events);
+    const grc::live::ResourceBody cut = served.lookup_body(y.hash, Coding::Gzip);
+    const std::uint64_t dropped = stats().dropped;
+    pool.run_one();
+    check(y.made() && cut.stream != nullptr && cut.stream->state() == grc::rs::BodyStream::State::Done,
+          "drop: the promoted encode ran");
+    pool.drop_all();
+    check(stats().dropped == dropped + 1 && served.lookup_body(x.hash, Coding::Gzip).bytes != nullptr &&
+              served.lookup_body(x.hash, Coding::Gzip).coding == Coding::Identity,
+          "drop: the encode left waiting ends as failed and its body is served identity");
+  }
+
+  // A waiting turn holds neither a retired body nor its finished sibling.
+  {
+    grc::rs::ServedResources served;
+    ManualPool pool;
+    served.set_sibling_submit(pool.submit());
+    served.whole_body_viewer(true);
+    const CodedBody first(65000, '7');
+    auto second = std::make_unique<CodedBody>(75000, '8');
+    const std::string second_hash = second->hash;
+    grc::rs::PayloadMap map = {{first.hash, first.body}, {second_hash, second->body}};
+    served.pin({&map}, 1, &events);
+    served.retire(map, {}, 1, &events);
+    check(served.lookup_body(second_hash, Coding::Gzip).stream != nullptr && pool.size() == 2,
+          "retired: a GET promotes the second of two waiting encodes");
+    pool.run_one();
+    std::weak_ptr<const grc::rs::PageBytes> gzip =
+        grc::rs::sibling_bytes(second->body, grc::rs::RestCoding::Gzip);
+    check(!gzip.expired() && !first.made(), "retired: the promoted encode finished first");
+    map = grc::rs::PayloadMap{{first.hash, first.body}};
+    served.retire(map, {}, 2, &events);
+    second.reset();
+    check(gzip.expired() && pool.size() == 1, "retired: its gzip bytes go before the turns behind it run");
+    pool.run_all();
+    check(first.made(), "retired: the other body is still encoded");
+  }
   grc::rs::set_rest_config(grc::rs::RestConfig());
 }
 
@@ -4277,6 +4473,7 @@ int main(int argc, char **argv) {
   test_http_follow_stream();
   test_texture_at_rest_zstd();
   test_http_dual_coding_sibling();
+  test_http_sibling_on_demand();
   test_http_keep_alive_two_requests_one_connection();
   test_http_connection_close_honoured();
   check(grc::live::http_clients_for_viewers(1) == 8 && grc::live::http_clients_for_viewers(2) == 14 &&

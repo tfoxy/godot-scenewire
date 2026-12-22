@@ -4,10 +4,12 @@
 #include "rs_payload_rest.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstring>
+#include <deque>
 #include <mutex>
 #include <new>
 #include <system_error>
@@ -437,6 +439,88 @@ struct SiblingTask {
 
 }  // namespace
 
+// `waiting` is guarded by g_sibling_mutex. A task leaves it under the mutex and is run or destroyed
+// outside it, because both take the mutex again.
+class SiblingQueue {
+ public:
+  using Task = std::shared_ptr<SiblingTask>;
+  explicit SiblingQueue(SiblingSubmit s) : submit(std::move(s)) {}
+
+  void promote_locked(const RestSibling &sib, SiblingPriority priority) {
+    for (std::size_t p = static_cast<std::size_t>(priority) + 1; p < kSiblingPriorities; ++p) {
+      if (Task task = take_locked(p, sib)) {
+        waiting[static_cast<std::size_t>(priority)].push_back(std::move(task));
+        return;
+      }
+    }
+  }
+  Task take_best_locked() {
+    for (std::deque<Task> &tasks : waiting) {
+      if (tasks.empty()) continue;
+      Task task = std::move(tasks.front());
+      tasks.pop_front();
+      return task;
+    }
+    return nullptr;
+  }
+  Task take_locked(const RestSibling &sib) {
+    for (std::size_t p = 0; p < kSiblingPriorities; ++p) {
+      if (Task task = take_locked(p, sib)) return task;
+    }
+    return nullptr;
+  }
+
+  const SiblingSubmit submit;
+  std::array<std::deque<Task>, kSiblingPriorities> waiting;
+
+ private:
+  Task take_locked(std::size_t priority, const RestSibling &sib) {
+    std::deque<Task> &tasks = waiting[priority];
+    const auto it = std::find_if(tasks.begin(), tasks.end(), [&sib](const Task &t) { return t->sib.get() == &sib; });
+    if (it == tasks.end()) return nullptr;
+    Task task = std::move(*it);
+    tasks.erase(it);
+    return task;
+  }
+};
+
+namespace {
+
+// One submitted turn. There is one per waiting encode, so a turn destroyed without having run must
+// take an encode with it: its own, or any other when an earlier turn already ran its own. The turn
+// only watches its own sibling: a promoted encode may finish, and its body retire, long before the
+// turn runs, and the coded bytes are not the turn's to hold.
+struct SiblingTurn {
+  SiblingTurn(std::shared_ptr<SiblingQueue> q, const std::shared_ptr<RestSibling> &s)
+      : queue(std::move(q)), own(s) {}
+  SiblingTurn(const SiblingTurn &) = delete;
+  SiblingTurn &operator=(const SiblingTurn &) = delete;
+  ~SiblingTurn() {
+    if (ran) return;
+    SiblingQueue::Task dropped;
+    const std::shared_ptr<RestSibling> sib = own.lock();  // a waiting encode keeps it alive
+    {
+      std::lock_guard<std::mutex> lock(g_sibling_mutex);
+      if (sib != nullptr) dropped = queue->take_locked(*sib);
+      if (dropped == nullptr) dropped = queue->take_best_locked();
+    }
+  }
+  void run() {
+    ran = true;
+    SiblingQueue::Task task;
+    {
+      std::lock_guard<std::mutex> lock(g_sibling_mutex);
+      task = queue->take_best_locked();
+    }
+    if (task != nullptr) task->run();
+  }
+  std::shared_ptr<SiblingQueue> queue;
+  std::weak_ptr<RestSibling> own;
+  bool ran = false;
+};
+
+}  // namespace
+
 int default_sibling_threads() {
   const unsigned hw = std::thread::hardware_concurrency();
   return static_cast<int>(std::clamp<unsigned>(hw > 1 ? hw - 1 : 1, 1, 4));
@@ -450,26 +534,48 @@ void set_sibling_tuning(int level, std::size_t block_bytes, int threads) {
 
 void set_sibling_cancel(bool cancel) { g_sibling_cancel.store(cancel, std::memory_order_release); }
 
-bool start_sibling(const PayloadPtr &body, const SiblingSubmit &submit) {
+std::shared_ptr<SiblingQueue> make_sibling_queue(SiblingSubmit submit) {
+  return submit ? std::make_shared<SiblingQueue>(std::move(submit)) : nullptr;
+}
+
+bool start_sibling(const PayloadPtr &body, const std::shared_ptr<SiblingQueue> &queue,
+                   SiblingPriority priority) {
   const RestCoding coding = static_cast<RestCoding>(g_sibling.load(std::memory_order_acquire));
-  if (!submit || body == nullptr || !body->coded() || coding == RestCoding::Identity || coding == body->rest) {
+  if (queue == nullptr || body == nullptr || !body->coded() || coding == RestCoding::Identity ||
+      coding == body->rest) {
     return false;
   }
-  auto task = std::make_shared<SiblingTask>();
+  std::shared_ptr<RestSibling> sib;
   {
     std::lock_guard<std::mutex> lock(g_sibling_mutex);
     if (body->sibling != nullptr) {
-      return false;  // already made, being made, or failed: one encode per body
+      // Already made, being made, or failed: one encode per body.
+      if (body->sibling->state == RestSibling::State::Pending) queue->promote_locked(*body->sibling, priority);
+      return false;
     }
-    body->sibling = std::make_shared<RestSibling>();
-    body->sibling->coding = coding;
-    body->sibling->stream = std::make_shared<BodyStream>();
-    task->sib = body->sibling;
-    task->stream = body->sibling->stream;
+    auto task = std::make_shared<SiblingTask>();
+    sib = std::make_shared<RestSibling>();
+    sib->coding = coding;
+    sib->stream = std::make_shared<BodyStream>();
+    body->sibling = sib;
+    task->sib = sib;
+    task->stream = sib->stream;
+    task->body = body;
+    queue->waiting[static_cast<std::size_t>(priority)].push_back(std::move(task));
   }
-  task->body = body;
-  // Outside the mutex: a refused task is destroyed here, which marks the encode failed.
-  return submit([task] { task->run(); });
+  // Outside the mutex: a refused turn is destroyed here, which marks an encode failed.
+  auto turn = std::make_shared<SiblingTurn>(queue, sib);
+  sib.reset();
+  return queue->submit([turn] { turn->run(); });
+}
+
+std::uint64_t sibling_held_bytes(const PayloadPtr &body) {
+  if (body == nullptr) {
+    return 0;
+  }
+  std::lock_guard<std::mutex> lock(g_sibling_mutex);
+  const std::shared_ptr<RestSibling> &sib = body->sibling;
+  return sib != nullptr && sib->state == RestSibling::State::Ready ? sib->bytes->size() : 0;
 }
 
 std::shared_ptr<const PageBytes> sibling_body(const PayloadPtr &body, RestCoding coding,

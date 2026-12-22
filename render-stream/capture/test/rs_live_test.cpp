@@ -3089,7 +3089,7 @@ void test_hint_pins_before_first_frame() {
     if (!viewers.empty()) {
       hints::pinned(table, viewers, &pins);
     }
-    transport.served.set_hinted(std::move(pins), {});
+    transport.served.set_hinted(std::move(pins));
   };
   const std::string hello = synthetic_block_hello();
   for (std::uint32_t conn : {2u, 3u}) {

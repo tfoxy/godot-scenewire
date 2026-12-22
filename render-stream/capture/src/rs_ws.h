@@ -350,6 +350,11 @@ class ResourceSource {
     return out;
   }
 
+  // A view connection opened (true) or ended (false) on a carrier that fetches whole bodies, which
+  // cannot follow a body still being coded: a source that codes on demand codes ahead while there
+  // is one. Any thread, no carrier lock held; same rule on blocking as lookup().
+  virtual void whole_body_viewer(bool opened) { (void)opened; }
+
   // grc_carrier_host_v1.lookup_coded: `hash`'s body as held in `coding` and its identity
   // size, without building the identity body. False: not servable. True: `out->identity_bytes`
   // set, and `out->bytes` the body in `coding` (`out->coding`), or null when it is not held in

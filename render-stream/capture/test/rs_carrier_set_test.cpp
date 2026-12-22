@@ -393,6 +393,8 @@ struct MapSource final : grc::live::ResourceSource {
     auto it = zstd.find(std::string(hash));
     return coding != grc::live::Coding::Zstd || it == zstd.end() ? nullptr : it->second;
   }
+  std::vector<bool> viewers;  // whole_body_viewer's calls
+  void whole_body_viewer(bool opened) override { viewers.push_back(opened); }
 };
 
 void test_resources_and_services() {
@@ -733,6 +735,41 @@ void test_admit_subprotocol() {
   off.stop();
 }
 
+// A C ABI carrier's view connections are whole-body viewers from admission to their end, once
+// each; its track connections, and connections on the real ws carrier, are not.
+void test_whole_body_viewers() {
+  MapSource source;
+  CarrierServices s;
+  s.resources = &source;
+  s.config["subprotocols"] = kViewSp;
+  s.config["track_subprotocols"] = kTrackSp;
+  Fake f("fb");
+  CarrierSet set(4, s, 2);
+  std::string error;
+  check(set.add(2, adopt(f), &error) && set.start(&error), "viewers: start: " + error);
+  using Calls = std::vector<bool>;
+  check(f.admit_sp(1, kTrackSp) == 1, "viewers: a track is admitted");
+  f.opened(1, kTrackSp);
+  f.closed(1);
+  check(source.viewers.empty(), "viewers: a track connection is none");
+  check(f.admit_sp(2, kViewSp) == 1 && source.viewers == Calls{true}, "viewers: a view admission opens one");
+  f.opened(2, kViewSp);
+  check(f.connect(3) && source.viewers == Calls{true, true}, "viewers: a plain admission opens a second");
+  check(f.admit(3) == 0 && source.viewers.size() == 2, "viewers: a refused admission opens none");
+  f.closed(2);
+  check(source.viewers == Calls{true, true, false}, "viewers: the first close ends one");
+  f.closed(3);
+  f.closed(3);  // out of order: a fault, not a second end
+  check(source.viewers == Calls{true, true, false, false}, "viewers: the last close ends the other, once");
+  check(f.admit(4) == 1, "viewers: admitted, never opened");
+  f.host->rejected(f.host->host, 4, GRC_REJECT_CAPACITY, "", 0);
+  check(source.viewers == Calls{true, true, false, false, true, false}, "viewers: a rejection ends one");
+  source.viewers.clear();
+  check(f.connect(5) && f.admit_sp(6, kTrackSp) == 1, "viewers: one of each left open");
+  set.stop();
+  check(source.viewers == Calls{true, false}, "viewers: stop ends the view connection left open");
+}
+
 void test_admit_pool_mismatch() {
   Fake a("fa");
   CarrierSet set(2, track_services(), 2);
@@ -886,6 +923,7 @@ int main() {
   test_ws_shares_admission();
   test_two_pools();
   test_admit_subprotocol();
+  test_whole_body_viewers();
   test_admit_pool_mismatch();
   std::printf("rs_carrier_set_test: %d checks, %d failures\n", g_checks, g_failures);
   return g_failures == 0 ? 0 : 1;
