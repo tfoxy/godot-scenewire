@@ -534,7 +534,6 @@ Captured Mirror::snapshot(std::uint64_t seq, std::uint64_t frame) {
       }
     }
   }
-  std::set<std::uint32_t> referenced;  // the tombstone rule's texture references (see below)
 
   // Under Skip, every known item whose parent chain reaches an
   // unknown RID is left out of the published state -- its item entry, its item-level unsupported
@@ -630,50 +629,11 @@ Captured Mirror::snapshot(std::uint64_t seq, std::uint64_t frame) {
     }
   }
 
-  // A tombstone leaves the table at the first snapshot in which nothing names it
-  // `referenced` gathers every texture id something names: the items'
-  // commands and rid instance parameters, a canvas texture's diffuse (gathered in the first
-  // textures walk above), material rid parameters and shader default textures;
-  // `meshes_named` every mesh an add_mesh names.
-  //
-  // the items' half of that walk visits every
-  // item's commands, so it runs only while some tombstone exists (a rare state); without one the
-  // named sets are never read.
-  std::set<std::uint32_t> meshes_named;
-  // PM1 (rule 9): the multimeshes any add_multimesh names (the tombstone rule).
-  std::set<std::uint32_t> multimeshes_named;
-  // PM5 ("Publication"): the emitters any add_particles names (the tombstone rule).
-  std::set<std::uint32_t> particles_named;
+  // A tombstone leaves the table at the first snapshot in which nothing names it. The reference
+  // counts (refs_) hold every name the rule reads: the items' commands and rid instance
+  // parameters, a canvas texture's diffuse, a proxy's target, material rid parameters, shader
+  // default textures, a multimesh's mesh, and an emitter's pass meshes and subemitter.
   const bool pt_on = pt_options_.enabled;
-  // HC4b: the texture and mesh tombstones are kept as sets (updated above for what moved).
-  bool tombstones = !tex_tombstones_.empty() || !mesh_tombstones_.empty();
-  for (const auto &entry : multimeshes_) {
-    tombstones = tombstones || entry.second.freed;
-  }
-  for (const auto &entry : particles_) {
-    tombstones = tombstones || entry.second.freed;
-  }
-  if (tombstones) {
-    for (const auto &entry : items_.all()) {
-      for (const Command &command : entry.second.state.commands) {
-        if (names_texture(command) && command.has_tex) {
-          referenced.insert(command.tex);
-        }
-        if (command.kind == CommandKind::AddMesh) {
-          meshes_named.insert(command.mesh);
-        } else if (command.kind == CommandKind::AddMultimesh) {
-          multimeshes_named.insert(command.multimesh);
-        } else if (command.kind == CommandKind::AddParticles) {
-          particles_named.insert(command.particles);
-        }
-      }
-      for (const auto &param : entry.second.instance_params) {
-        if (param.second.has_tex) {
-          referenced.insert(param.second.tex);
-        }
-      }
-    }
-  }
   // HC4a: the published items and canvases, the item-level entries and the items' references,
   // updated for what changed since the last snapshot (publish_items). The shadow oracle builds
   // them again by the full walk, here, where the walk always ran.
@@ -689,38 +649,14 @@ Captured Mirror::snapshot(std::uint64_t seq, std::uint64_t frame) {
   }
   std::set<std::uint32_t> &multimeshes_published = refs.multimeshes;
   std::set<std::uint32_t> &particles_published = refs.particles;
-  // `referenced` is read only to drop texture tombstones, so (HC4b) the rest of it is gathered
-  // only while one exists: a canvas texture's diffuse (G2d), material rid parameters and shader
-  // default textures (G55d).
-  if (!tex_tombstones_.empty()) {
-    for (const auto &entry : textures_.all()) {
-      const Texture &texture = entry.second;
-      if (texture.kind == TextureKind::Canvas && texture.has_diffuse) {
-        referenced.insert(texture.diffuse_id);
-      }
-      if (texture.kind == TextureKind::Proxy && texture.status != TextureStatus::Freed &&
-          texture.has_target) {
-        referenced.insert(texture.target_id);  // VS2: a proxy keeps its target's tombstone
-      }
-    }
-    for (const auto &entry : materials_.all()) {
-      for (std::uint32_t tex : wire_params(entry.second).textures) {
-        referenced.insert(tex);
-      }
-    }
-    for (const auto &entry : shaders_.all()) {
-      for (const auto &ref : entry.second.default_textures) {
-        referenced.insert(ref.second);
-      }
-    }
-    for (auto it = tex_tombstones_.begin(); it != tex_tombstones_.end();) {
-      if (referenced.count(*it) == 0) {
-        textures_.erase(*it);
-        tex_recheck_.push_back(*it);
-        it = tex_tombstones_.erase(it);
-      } else {
-        ++it;
-      }
+  shadow_references();
+  for (auto it = tex_tombstones_.begin(); it != tex_tombstones_.end();) {
+    if (!refs_.textures.any(*it)) {
+      textures_.erase(*it);
+      tex_recheck_.push_back(*it);
+      it = tex_tombstones_.erase(it);
+    } else {
+      ++it;
     }
   }
   // PM1: a multimesh's mesh keeps its tombstone (rule 6), and a multimesh tombstone leaves at the
@@ -729,12 +665,9 @@ Captured Mirror::snapshot(std::uint64_t seq, std::uint64_t frame) {
     Multimesh &mm = it->second;
     note_multimesh(mm, frame);
     mm.noted_version = mm.version;
-    if (mm.freed && multimeshes_named.count(it->first) == 0) {
+    if (mm.freed && !refs_.multimeshes.any(it->first)) {
       it = multimeshes_.erase(it);
       continue;
-    }
-    if (!mm.freed && !mm.unknown_mesh && mm.mesh_id != 0) {
-      meshes_named.insert(mm.mesh_id);
     }
     ++it;
   }
@@ -742,30 +675,20 @@ Captured Mirror::snapshot(std::uint64_t seq, std::uint64_t frame) {
   // first snapshot nothing names it (no add_particles, no live emitter's subemitter), after its
   // last state note.
   if (pt_on) {
-    for (const auto &entry : particles_) {
-      if (!entry.second.freed && !entry.second.unknown_sub && entry.second.sub_id != 0) {
-        particles_named.insert(entry.second.sub_id);
-      }
-    }
     for (auto it = particles_.begin(); it != particles_.end();) {
       Particles &pt = it->second;
       note_particles(pt, frame);
       pt.noted_version = pt.version;
-      if (pt.freed && particles_named.count(it->first) == 0) {
+      if (pt.freed && !refs_.particles.any(it->first)) {
         it = particles_.erase(it);
         continue;
-      }
-      for (std::size_t k = 0; !pt.freed && k < pt.pass_ids.size(); ++k) {
-        if (!pt.pass_unknown[k] && pt.pass_ids[k] != 0) {
-          meshes_named.insert(pt.pass_ids[k]);
-        }
       }
       ++it;
     }
   }
   // G5e: likewise a mesh tombstone leaves at the first snapshot no add_mesh names it.
   for (auto it = mesh_tombstones_.begin(); it != mesh_tombstones_.end();) {
-    if (meshes_named.count(*it) == 0) {
+    if (!refs_.meshes.any(*it)) {
       meshes_.erase(*it);
       it = mesh_tombstones_.erase(it);
     } else {
