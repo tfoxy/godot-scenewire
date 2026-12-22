@@ -62,6 +62,56 @@ std::array<std::uint8_t, 4> read(const std::uint8_t *p, std::int64_t format) {
   }
 }
 
+// Alpha and alpha-weighted colour, summed over a box.
+struct Sums {
+  std::uint64_t a = 0, r = 0, g = 0, b = 0;
+};
+
+// The longest row whose weighted sums fit 32-bit lanes: each texel adds at most 255 * 255.
+constexpr std::uint32_t kLaneTexels = std::numeric_limits<std::uint32_t>::max() / (255u * 255u);
+
+// Adds `N` texels of `Channels` bytes each to 32-bit lanes, as read() maps them but with a missing
+// alpha weighing 1 instead of 255.
+template <int Channels, std::uint32_t N>
+inline void add_texels(const std::uint8_t *p, std::uint32_t *r, std::uint32_t *g, std::uint32_t *b,
+                       std::uint32_t *a) {
+  std::uint32_t lr = 0, lg = 0, lb = 0, la = 0;
+  for (std::uint32_t i = 0; i < N; ++i) {
+    std::uint32_t weight = 1;
+    if constexpr (Channels == 4) weight = p[i * Channels + 3];
+    lr += p[i * Channels] * weight;
+    if constexpr (Channels > 1) lg += p[i * Channels + 1] * weight;
+    if constexpr (Channels > 2) lb += p[i * Channels + 2] * weight;
+    la += weight;
+  }
+  *r += lr; *g += lg; *b += lb; *a += la;
+}
+
+// Adds a row of `n` (<= kLaneTexels) texels. Blocks have a constant length because GCC vectorizes
+// at -O2 only loops whose trip count it knows.
+template <int Channels>
+void add_row(const std::uint8_t *p, std::uint32_t n, Sums *out) {
+  constexpr std::uint32_t kBlock = 16;
+  std::uint32_t r = 0, g = 0, b = 0, a = 0;
+  for (; n >= kBlock; n -= kBlock, p += kBlock * Channels) add_texels<Channels, kBlock>(p, &r, &g, &b, &a);
+  for (; n > 0; --n, p += Channels) add_texels<Channels, 1>(p, &r, &g, &b, &a);
+  const std::uint64_t scale = Channels == 4 ? 1 : 255;
+  out->r += r * scale; out->g += g * scale; out->b += b * scale; out->a += a * scale;
+}
+
+using RowReader = void (*)(const std::uint8_t *, std::uint32_t, Sums *);
+
+// The row loop for a byte format, null for one only read() handles.
+RowReader row_reader(std::int64_t format) {
+  switch (format) {
+    case 2: return add_row<1>;
+    case 3: return add_row<2>;
+    case 4: return add_row<3>;
+    case 5: return add_row<4>;
+    default: return nullptr;
+  }
+}
+
 }  // namespace
 
 bool texture_preview_format_supported(std::int64_t format) { return pixel_size(format) != 0; }
@@ -110,23 +160,30 @@ bool texture_preview(const std::uint8_t *pixels, std::size_t bytes, std::int64_t
   result.width = dimension(w, cap, longest);
   result.height = dimension(h, cap, longest);
   result.rgba.resize(std::size_t(result.width) * result.height * 4);
+  const RowReader rows = row_reader(format);
   for (std::uint32_t by = 0; by < result.height; ++by) {
     for (std::uint32_t bx = 0; bx < result.width; ++bx) {
-      std::uint64_t a = 0, r = 0, g = 0, b = 0;
+      Sums s;
       const auto x0 = edge(bx, w, result.width), x1 = edge(bx + 1, w, result.width);
       const auto y0 = edge(by, h, result.height), y1 = edge(by + 1, h, result.height);
+      const bool fast = rows != nullptr && x1 - x0 <= kLaneTexels;
       for (auto y = y0; y < y1; ++y) {
-        for (auto x = x0; x < x1; ++x) {
-          const auto p = read(pixels + (std::size_t(y + oy) * width + x + ox) * stride, format);
-          a += p[3]; r += std::uint64_t(p[0]) * p[3];
-          g += std::uint64_t(p[1]) * p[3]; b += std::uint64_t(p[2]) * p[3];
+        const auto *row = pixels + (std::size_t(y + oy) * width + x0 + ox) * stride;
+        if (fast) {
+          rows(row, x1 - x0, &s);
+          continue;
+        }
+        for (auto x = x0; x < x1; ++x, row += stride) {
+          const auto p = read(row, format);
+          s.a += p[3]; s.r += std::uint64_t(p[0]) * p[3];
+          s.g += std::uint64_t(p[1]) * p[3]; s.b += std::uint64_t(p[2]) * p[3];
         }
       }
       auto *p = result.rgba.data() + 4 * (std::size_t(by) * result.width + bx);
-      p[0] = a ? quantize(double(r) / a) : 0;
-      p[1] = a ? quantize(double(g) / a) : 0;
-      p[2] = a ? quantize(double(b) / a) : 0;
-      p[3] = quantize(255 * std::sqrt(double(a) / (255. * (x1-x0) * (y1-y0))));
+      p[0] = s.a ? quantize(double(s.r) / s.a) : 0;
+      p[1] = s.a ? quantize(double(s.g) / s.a) : 0;
+      p[2] = s.a ? quantize(double(s.b) / s.a) : 0;
+      p[3] = quantize(255 * std::sqrt(double(s.a) / (255. * (x1-x0) * (y1-y0))));
     }
   }
   *out = std::move(result);

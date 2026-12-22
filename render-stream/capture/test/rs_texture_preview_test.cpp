@@ -1,13 +1,16 @@
 #include "rs_texture_preview.h"
 #include "rs_sha256.h"
 
+#include <algorithm>
 #include <array>
 #include <cfenv>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <iterator>
 #include <limits>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -102,6 +105,74 @@ void small_opaque() {
   }
 }
 
+// The reduction one texel at a time in 64-bit sums: what every row loop must equal, byte for byte.
+std::uint8_t nearest_even(double x) {
+  const double q = std::floor(x), r = x - q;
+  return static_cast<std::uint8_t>(q + (r > .5 || (r == .5 && std::fmod(q, 2.) != 0.)));
+}
+
+std::vector<std::uint8_t> by_texel(const std::vector<std::uint8_t> &pixels, int format, unsigned width,
+                                   std::array<std::uint32_t, 4> box, unsigned pw, unsigned ph) {
+  const std::size_t channels = format == 5 ? 4 : format - 1;  // R8, RG8, RGB8, RGBA8
+  const auto edge = [](std::uint64_t i, std::uint64_t n, std::uint64_t d) { return (2 * i * n + d) / (2 * d); };
+  std::vector<std::uint8_t> out;
+  for (unsigned by = 0; by < ph; ++by) {
+    for (unsigned bx = 0; bx < pw; ++bx) {
+      std::uint64_t sum[4] = {}, count = 0;
+      for (auto y = edge(by, box[3], ph); y < edge(by + 1, box[3], ph); ++y) {
+        for (auto x = edge(bx, box[2], pw); x < edge(bx + 1, box[2], pw); ++x, ++count) {
+          const auto *p = pixels.data() + ((y + box[1]) * width + x + box[0]) * channels;
+          const std::uint64_t alpha = channels == 4 ? p[3] : 255;
+          for (std::size_t c = 0; c < std::min<std::size_t>(channels, 3); ++c) sum[c] += p[c] * alpha;
+          sum[3] += alpha;
+        }
+      }
+      for (int c = 0; c < 3; ++c) out.push_back(sum[3] ? nearest_even(double(sum[c]) / sum[3]) : 0);
+      out.push_back(nearest_even(255 * std::sqrt(double(sum[3]) / (255. * count))));
+    }
+  }
+  return out;
+}
+
+void row_loops() {
+  std::mt19937 rng(20261222);
+  const auto pick = [&rng](unsigned lo, unsigned hi) {
+    return static_cast<unsigned>(lo + rng() % (hi - lo + 1));
+  };
+  const auto compare = [](const std::vector<std::uint8_t> &pixels, int format, unsigned w, unsigned h,
+                          unsigned size, rs2::PreviewRegion region) {
+    rs::TexturePreview out;
+    if (!rs::texture_preview(pixels.data(), pixels.size(), format, w, h, size, region, &out)) return false;
+    const auto box = region.value_or(std::array<std::uint32_t, 4>{0, 0, w, h});
+    return out.rgba == by_texel(pixels, format, w, box, out.width, out.height);
+  };
+  for (const int format : {2, 3, 4, 5}) {
+    const std::size_t channels = format == 5 ? 4 : format - 1;
+    for (int i = 0; i < 400; ++i) {
+      const unsigned w = i % 8 == 0 ? 1 : pick(1, 300), h = i % 8 == 1 ? 1 : pick(1, 90);
+      std::vector<std::uint8_t> pixels(std::size_t(w) * h * channels);
+      for (auto &v : pixels) v = static_cast<std::uint8_t>(rng());
+      if (channels == 4 && i % 4 != 0) {
+        // Whole transparent images, transparent texels among opaque ones, and opaque images.
+        for (std::size_t p = 3; p < pixels.size(); p += 4)
+          pixels[p] = i % 4 == 1 ? 0 : i % 4 == 2 ? (rng() % 2 ? 255 : 0) : 255;
+      }
+      rs2::PreviewRegion region;
+      if (i % 3 == 0) {
+        const unsigned x = pick(0, w - 1), y = pick(0, h - 1);
+        const unsigned rw = pick(1, w - x), rh = pick(1, h - y);
+        region = std::array<std::uint32_t, 4>{x, y, rw, rh};
+      }
+      EXPECT(compare(pixels, format, w, h, pick(1, 64), region));
+    }
+    // The longest row that fits 32-bit sums, and the first that does not, at the largest values.
+    for (const unsigned w : {66051u, 66052u, 140000u}) {
+      const std::vector<std::uint8_t> white(std::size_t(w) * channels, 255);
+      EXPECT(compare(white, format, w, 1, 1, std::nullopt));
+    }
+  }
+}
+
 void goldens();
 }  // namespace
 
@@ -117,7 +188,7 @@ int main(int argc, char **argv) {
     dest.write(reinterpret_cast<const char *>(out.rgba.data()),out.rgba.size());
     return dest ? 0 : 3;
   }
-  readers(); regions(); small_opaque(); goldens();
+  readers(); regions(); small_opaque(); row_loops(); goldens();
   std::printf("texture preview: %d passed, %d failed\n",passed,failed);
   return failed ? 1 : 0;
 }
