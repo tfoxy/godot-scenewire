@@ -2094,7 +2094,7 @@ class Mirror {
   struct ResName {
     std::string hash;
     std::uint64_t payload_bytes = 0;
-    bool variant = false;
+    NameKind kind = NameKind::Main;
   };
   struct ResShare {
     std::vector<std::pair<std::string, PayloadPtr>> payloads;
@@ -2122,6 +2122,7 @@ class Mirror {
   PayloadMap pub_serving_;
   std::uint64_t inline_max_ = 0;
   std::uint64_t inline_count_ = 0;
+  std::uint64_t inline_count_without_astc_ = 0;
   std::uint64_t inline_count_variants_ = 0;
   // Textures a worker or a pending recovery still holds (revisited every snapshot), the ids of
   // the published meshes with keyed surfaces, the published `ok` shaders reading TIME, the

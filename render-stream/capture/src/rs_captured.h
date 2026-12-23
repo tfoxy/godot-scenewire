@@ -79,34 +79,37 @@ struct SharedMapWeight<PayloadPtr> {
 using PayloadMap = SharedStrMap<PayloadPtr>;
 using PayloadKeys = SharedStrMap<bool>;
 
-// how many
-// entries of a state name a payload hash, by the rule of rs2_diff.h payload_names() -- `main` as
-// an `ok` image's hash, a static `ok` mesh's surface or an `ok` payload-source shader's code,
-// `variant` as an `ok` image's texture variant -- and its payload_bytes. A hash no entry names has
+// How many entries name a payload hash, by the rule of rs2_diff.h payload_names() -- `main` as
+// an `ok` image's hash or opacity proof, a static `ok` mesh's surface or an `ok` payload-source
+// shader's code, `variant` as an image variant body -- and its payload_bytes. A hash no entry names has
 // no entry. records_before() asks it whether a hash is named by an entry two states share.
 struct NameCount {
   std::uint32_t main = 0;
+  std::uint32_t astc_proof = 0;  // Subset of main stripped from a view without ASTC.
   std::uint32_t variant = 0;
   std::uint64_t payload_bytes = 0;
 };
 using NameIndex = SharedStrMap<NameCount>;
 
 // The names one table entry adds to payload_names() (rs2_diff.cpp collect_names: the same rule,
-// entry by entry): add(hash, payload_bytes, variant) for each, empty hashes skipped.
+// entry by entry): add(hash, payload_bytes, kind) for each, empty hashes skipped.
+enum class NameKind : std::uint8_t { Main, AstcProof, Variant };
+
 template <typename Add>
 void texture_entry_names(const rs2::TextureEntry &t, Add add) {
   if (t.kind != rs2::TextureKind::Image || t.status != rs2::TextureStatus::Ok) {
     return;
   }
   if (t.has_hash && !t.hash.empty()) {
-    add(t.hash, t.payload_bytes, false);
+    add(t.hash, t.payload_bytes, NameKind::Main);
   }
   for (const rs2::TextureVariant &v : t.variants) {
     if (!v.hash.empty()) {
-      add(v.hash, v.payload_bytes, true);
+      add(v.hash, v.payload_bytes, NameKind::Variant);
     }
     if (!v.opacity_hash.empty()) {
-      add(v.opacity_hash, v.opacity_payload_bytes, true);
+      add(v.opacity_hash, v.opacity_payload_bytes,
+          rs2::is_astc(v.encoding) ? NameKind::AstcProof : NameKind::Main);
     }
   }
 }
@@ -118,7 +121,7 @@ void mesh_entry_names(const rs2::MeshEntry &m, Add add) {
   }
   for (const rs2::MeshSurface &surface : m.surfaces) {
     if (!surface.hash.empty()) {
-      add(surface.hash, surface.payload_bytes, false);
+      add(surface.hash, surface.payload_bytes, NameKind::Main);
     }
   }
 }
@@ -126,7 +129,7 @@ template <typename Add>
 void shader_entry_names(const rs2::ShaderEntry &sh, Add add) {
   if (sh.status == rs2::ShaderStatus::Ok && sh.has_source &&
       sh.source == rs2::ShaderSource::Payload && sh.has_hash && !sh.hash.empty()) {
-    add(sh.hash, sh.payload_bytes, false);
+    add(sh.hash, sh.payload_bytes, NameKind::Main);
   }
 }
 
@@ -192,14 +195,14 @@ struct Captured {
   // its SHA-256 (rs2::MeshSurface::hash_is_key): only a /11-or-later connection may be sent it.
   bool keyed_surfaces = false;
   // HC4b: the mirror's name index of `state` (NameIndex), valid only while `names_valid` (a
-  // snapshot the mirror built; anything that rewrites the tables or resolves a pending texture
-  // clears it, and records_before() then walks the tables). `inline_count` and
-  // `inline_count_variants` are |inline(state)| without and with texture variants under an inline
-  // threshold of `names_inline_max` bytes.
+  // snapshot the mirror built). PassthroughView shares the index, excluding ASTC proofs when
+  // counting main names. Other table rewrites invalidate it and force a full walk.
   NameIndex names;
   bool names_valid = false;
+  bool names_without_astc = false;
   std::uint64_t names_inline_max = 0;
   std::uint64_t inline_count = 0;
+  std::uint64_t inline_count_without_astc = 0;
   std::uint64_t inline_count_variants = 0;
 };
 

@@ -806,16 +806,21 @@ void Publisher::apply_stale_texture(rs::Captured *captured, std::uint64_t frame)
       payloads.emplace(entry.hash, stale_payload_);
     }
     // G8kp: an entry's variants travel with it (the stale one's from the previous frame).
-    for (const rs2::TextureVariant &variant : entry.variants) {
-      const auto v = captured->payloads.find(variant.hash);
-      if (v != captured->payloads.end()) {
-        payloads.emplace(variant.hash, v->second);
+    const auto keep = [&](const std::string &hash) {
+      if (hash.empty()) return;
+      const auto now = captured->payloads.find(hash);
+      if (now != captured->payloads.end()) {
+        payloads.emplace(hash, now->second);
       } else if (entry.id == stale_id_) {
-        const auto old = previous_->payloads.find(variant.hash);
+        const auto old = previous_->payloads.find(hash);
         if (old != previous_->payloads.end()) {
-          payloads.emplace(variant.hash, old->second);
+          payloads.emplace(hash, old->second);
         }
       }
+    };
+    for (const rs2::TextureVariant &variant : entry.variants) {
+      keep(variant.hash);
+      keep(variant.opacity_hash);
     }
   }
   for (const MeshEntry &mesh : captured->state.meshes) {

@@ -878,7 +878,9 @@ void test_uastc_hint_file_store() {
   HintSink full;
   full.map_path = dir + "/sha256/" + variant.opacity_hash + ".gom1";
   full.open("memory://full");
-  Publisher publisher(&full, nullptr, SabotageConfig(), golden_policy(), &store);
+  MemoryRecordSink patch;
+  patch.open("memory://patch");
+  Publisher publisher(&full, &patch, SabotageConfig(), golden_policy(opacity.size()), &store);
   publisher.set_former(&writer);
   Session session = make_template();
   check(publisher.start(session), "start UASTC file hint recording");
@@ -903,6 +905,27 @@ void test_uastc_hint_file_store() {
   const auto hint = nth_write(full, 3);
   check(hint == *record && contains(hint, variant.opacity_hash),
         "published file hint references the stored opacity map");
+
+  Captured frame;
+  TextureEntry image;
+  image.id = 1;
+  image.has_hash = image.has_format = true;
+  image.hash = entry.hint.hash;
+  image.payload_bytes = decoded.size();
+  image.format = entry.hint.format;
+  image.width = image.height = 4;
+  image.variants = {variant};
+  frame.state.textures.push_back(image);
+  frame.payloads.set(image.hash, entry.body);
+  for (const auto &body : entry.variant_bodies) frame.payloads.set(body.first, body.second);
+  check(publisher.publish(frame, 2, 0) && publisher.publish(frame, 3, 0),
+        "publish the hinted texture twice");
+  check(writer.drain(&error), "write the UASTC proof and transactions");
+  const auto proof = encode_resource({variant.opacity_hash, opacity});
+  check(nth_wire_write(full, 4) == proof && nth_wire_write(patch, 4) == proof &&
+            publisher.stats(Encoding::Full).resource_records == 1 &&
+            publisher.stats(Encoding::Patch).resource_records == 1,
+        "both file sinks carry the proof once, just before the first transaction naming it");
   publisher.finish(EndReason::Shutdown);
 }
 
@@ -1619,6 +1642,57 @@ void test_stale_texture() {
   check(!store.has(scene.hash_a1), "the stale version's successor is never stored");
 }
 
+// The rebuilt payload map keeps an opacity proof, which goes inline after its texture is named.
+void test_stale_texture_keeps_proofs() {
+  MemoryRecordSink full;
+  full.open("memory://full");
+  const std::string dir = tmp_dir("stale-proof");
+  grc::rs::ResourceStore store;
+  std::string error;
+  store.open(dir, &error);
+  SabotageConfig sabotage;
+  sabotage.kind = SabotageKind::StaleTexture;
+  sabotage.frame = 3;
+  Publisher publisher(&full, nullptr, sabotage, golden_policy(18), &store);
+  Session session = make_template();
+  session.resources.texture_delivery.mode = "passthrough";
+  publisher.start(session);
+  const auto body = [](std::size_t n, std::uint8_t v) {
+    return std::make_shared<grc::rs::PayloadBytes>(n, v);
+  };
+  const auto block = body(100, 7), proof = body(18, 9);
+  grc::rs2::TextureVariant variant;
+  variant.hash = grc::sha256_hex(block->data(), block->size());
+  variant.payload_bytes = block->size();
+  variant.has_format = true;
+  variant.format = "BPTC_RGBA";
+  variant.opacity_hash = grc::sha256_hex(proof->data(), proof->size());
+  variant.opacity_payload_bytes = proof->size();
+  TextureScene scene;
+  bool published = true;
+  for (int f = 1; f <= 5; ++f) {
+    Captured captured = scene.frame(f);
+    if (f >= 3) {
+      TextureEntry b = *captured.state.textures.find(2);
+      b.variants = {variant};
+      captured.state.textures.set(b);
+      captured.payloads.emplace(variant.hash, block);
+      captured.payloads.emplace(variant.opacity_hash, proof);
+      captured.names_valid = false;
+    }
+    published = publisher.publish(captured, static_cast<std::uint64_t>(f), 0) && published;
+  }
+  check(published, "a frozen texture beside a new inline proof still publishes: " + publisher.error());
+  check(publisher.stale_texture_id() == 1, "texture A is the frozen one");
+  grc::rs2::ResourceRecord expected;
+  expected.hash = variant.opacity_hash;
+  expected.payload.assign(proof->begin(), proof->end());
+  const auto record = encode_resource(expected);
+  std::size_t sent = 0;
+  for (std::size_t i = 0; i < full.writes.size(); ++i) sent += nth_wire_write(full, i) == record;
+  check(sent == 1, "the proof is written once, got " + std::to_string(sent));
+}
+
 }  // namespace
 
 void test_session_presentation_and_shaders() {
@@ -2051,6 +2125,7 @@ int main() {
   test_shader_payloads();
   test_wrong_hash();
   test_stale_texture();
+  test_stale_texture_keeps_proofs();
   test_v11_file_sink();
   if (g_failures != 0) {
     std::fprintf(stderr, "rs_publish_test: %d of %d checks failed\n", g_failures, g_checks);

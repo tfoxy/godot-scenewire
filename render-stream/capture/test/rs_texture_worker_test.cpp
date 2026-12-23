@@ -24,6 +24,7 @@
 #include "rs_file.h"
 #include "rs_mirror.h"
 #include "rs_payload_rest.h"
+#include "rs_records.h"
 #include "rs_resource_log.h"
 #include "rs_sha256.h"
 #include "rs_texture_basis.h"
@@ -220,6 +221,9 @@ void test_basis_lookup_only(bool live_only) {
               warm_state.variants.front().opacity_payload_bytes == opacity.payload_bytes &&
               frame.payloads.count(opacity.hash) == 1,
           "a previously prepared UASTC entry gains an opacity map on lookup");
+    const auto plan = plan_v11_records(&initial, frame, {opacity.payload_bytes});
+    check(plan.records.size() == 1 && plan.records[0].hash == opacity.hash,
+          "the newly attached UASTC proof travels with the entry");
     const auto before = texture_cache().stats();
     BasisJob cached(1, 1, warm.hash, warm_bytes, "RGBA8", 8, 8, false, warm.source_key);
     run_basis_job(&cached, config);

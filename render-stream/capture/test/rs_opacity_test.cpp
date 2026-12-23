@@ -154,8 +154,18 @@ int main(int argc, char **argv) {
   Snapshot snapshot; snapshot.textures.push_back(tx.textures[0]);
   const auto names = payload_names(snapshot);
   check(names.size() == 3 && names[2].hash == hash, "map follows variant in names");
-  InlinePolicy inline_policy; inline_policy.inline_max_bytes = 100000;
-  check(inline_names(snapshot, inline_policy).size() == 1, "maps not inlined by default");
+  InlinePolicy inline_policy;
+  check(inline_names(snapshot, inline_policy).empty(), "zero threshold carries nothing");
+  inline_policy.inline_max_bytes = map.size() - 1;
+  check(inline_names(snapshot, inline_policy).empty(), "large maps stay out of band");
+  inline_policy.inline_max_bytes = map.size();
+  const auto exact = inline_names(snapshot, inline_policy);
+  check(exact.size() == 1 && exact[0].hash == hash && exact[0].payload_bytes == map.size(),
+        "a block map at the threshold travels alone");
+  inline_policy.inline_max_bytes = 100000;
+  const auto small = inline_names(snapshot, inline_policy);
+  check(small.size() == 2 && small[0].hash == t.hash && small[1].hash == hash,
+        "a small proof follows the image even when the block body also fits");
   inline_policy.inline_variants = true;
   check(inline_names(snapshot, inline_policy).size() == 3, "inline alternative includes map");
   PayloadCopy actual; actual.status = "ok"; actual.hash = t.hash; actual.format = 5; actual.width = 67; actual.height = 71;

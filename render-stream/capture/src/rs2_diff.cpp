@@ -1230,7 +1230,7 @@ void observe_particles_features(Features *features) {
 
 namespace {
 
-// names(S) as payload_names() describes, with or without the texture variants.
+// Only variant bodies are optional. Opacity proofs follow the ordinary inline limit.
 std::vector<PayloadName> collect_names(const Snapshot &state, bool variants) {
   std::vector<PayloadName> out;
   std::set<std::string> seen;
@@ -1246,9 +1246,11 @@ std::vector<PayloadName> collect_names(const Snapshot &state, bool variants) {
     if (t.has_hash) {
       add(t.hash, t.payload_bytes);
     }
-    for (std::size_t i = 0; variants && i < t.variants.size(); ++i) {
-      add(t.variants[i].hash, t.variants[i].payload_bytes);
-      add(t.variants[i].opacity_hash, t.variants[i].opacity_payload_bytes);
+    for (const TextureVariant &variant : t.variants) {
+      if (variants) {
+        add(variant.hash, variant.payload_bytes);
+      }
+      add(variant.opacity_hash, variant.opacity_payload_bytes);
     }
   }
   for (const MeshEntry &m : state.meshes) {

@@ -78,8 +78,8 @@ void observe_particles_features(Features *features);
 // share the records too.
 
 // The host's inline decision, a function of the payload alone (L2's assumption): a name is inline
-// when its payload_bytes <= inline_max_bytes. `inline_variants` decides texture variants: the
-// capture never sends one inline. The scene-inline.rs24 fixture includes inline KTX2 variants.
+// when its payload_bytes <= inline_max_bytes, including opacity proofs. Only variant bodies need
+// `inline_variants`, enabled for the scene-inline.rs24 fixture and disabled in capture.
 struct InlinePolicy {
   std::uint64_t inline_max_bytes = 0;
   bool inline_variants = false;
@@ -92,13 +92,13 @@ struct PayloadName {
 };
 
 // names(S) in table order at each hash's first occurrence (
-// As built rule 2): textures by id (each `ok` image's hash, then its variants in list order), then
+// As built rule 2): textures by id (each `ok` image's hash, then each variant and its proof), then
 // the static surfaces of each `ok` mesh by id (a dynamic mesh names nothing), then each `ok`
 // shader whose source is `payload`, by id. Entries without a hash yet (G8kw) are skipped.
 std::vector<PayloadName> payload_names(const Snapshot &state);
 
 // inline(S): the names of `state` the host sends inline under `policy` (payload_bytes <=
-// inline_max_bytes; texture variants only with `inline_variants`), in names(S)'s order.
+// inline_max_bytes; texture variant bodies only with `inline_variants`), in names(S)'s order.
 std::vector<PayloadName> inline_names(const Snapshot &state, const InlinePolicy &policy);
 
 // The records before `target` on a /11 stream whose previous transaction was `base` (null for the

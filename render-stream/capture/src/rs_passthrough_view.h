@@ -51,6 +51,7 @@ class PassthroughView {
     if (stripped_.empty()) return source;
     auto view = std::make_shared<Captured>(*source);
     view->state.textures = projected_;
+    view->names_without_astc = true;
     return view;
   }
 

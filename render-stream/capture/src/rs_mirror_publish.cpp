@@ -874,12 +874,13 @@ void Mirror::full_walk_resources(FullWalk *out) const {
   // The resource half of every snapshot as it was built before HC4b: every texture, mesh, shader
   // and material entry rebuilt, the payload map filled in table order (the first entry naming a
   // hash supplies its bytes), and the name index counted over the entries.
-  const auto count_name = [out](const std::string &hash, std::uint64_t bytes, bool variant) {
+  const auto count_name = [out](const std::string &hash, std::uint64_t bytes, NameKind kind) {
     NameCount &count = out->names[hash];
     if (count.main == 0 && count.variant == 0) {
       count.payload_bytes = bytes;
     }
-    ++(variant ? count.variant : count.main);
+    ++(kind == NameKind::Variant ? count.variant : count.main);
+    if (kind == NameKind::AstcProof) ++count.astc_proof;
   };
   for (const auto &entry : textures_.all()) {
     const Texture &texture = entry.second;
@@ -1058,13 +1059,16 @@ void Mirror::shadow_compare(const FullWalk &walk, const ItemsPublished &refs, Ca
   }
   if (diff.empty()) {
     std::uint64_t inline_main = 0;
+    std::uint64_t inline_without_astc = 0;
     std::uint64_t inline_any = 0;
     for (const auto &entry : walk.names) {
       const NameCount &c = entry.second;
       inline_main += c.main != 0 && c.payload_bytes <= inline_max_ ? 1 : 0;
+      inline_without_astc += c.main > c.astc_proof && c.payload_bytes <= inline_max_ ? 1 : 0;
       inline_any += c.payload_bytes <= inline_max_ ? 1 : 0;
       const NameIndex::value_type *found = captured->names.find_entry(entry.first);
       if (found == nullptr || found->second.main != c.main ||
+          found->second.astc_proof != c.astc_proof ||
           found->second.variant != c.variant || found->second.payload_bytes != c.payload_bytes) {
         diff = "names hash " + entry.first.substr(0, 16) + ": the index counts differ";
         break;
@@ -1075,6 +1079,7 @@ void Mirror::shadow_compare(const FullWalk &walk, const ItemsPublished &refs, Ca
              u64(walk.names.size());
     }
     if (diff.empty() && (captured->inline_count != inline_main ||
+                         captured->inline_count_without_astc != inline_without_astc ||
                          captured->inline_count_variants != inline_any)) {
       diff = "names: the inline counts differ (" + u64(captured->inline_count) + ", the full walk " +
              u64(inline_main) + ")";

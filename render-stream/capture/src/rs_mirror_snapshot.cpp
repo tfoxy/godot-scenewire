@@ -44,6 +44,7 @@ void Mirror::res_clear() {
   pub_serving_.clear();
   pub_names_.clear();
   inline_count_ = 0;
+  inline_count_without_astc_ = 0;
   inline_count_variants_ = 0;
   tex_jobbed_.clear();
   keyed_meshes_.clear();
@@ -69,17 +70,19 @@ void Mirror::res_names_add(const ResName &name, int delta) {
   if (count.main == 0 && count.variant == 0) {
     count.payload_bytes = name.payload_bytes;
   }
-  std::uint32_t &slot = name.variant ? count.variant : count.main;
-  slot = delta > 0 ? slot + 1 : slot - std::min<std::uint32_t>(slot, 1);
-  const auto inline_main = [this](const NameCount &c) {
-    return c.main != 0 && c.payload_bytes <= inline_max_;
+  const auto adjust = [delta](std::uint32_t &slot) {
+    slot = delta > 0 ? slot + 1 : slot - std::min<std::uint32_t>(slot, 1);
   };
-  const auto inline_any = [this](const NameCount &c) {
-    return (c.main != 0 || c.variant != 0) && c.payload_bytes <= inline_max_;
-  };
-  inline_count_ = inline_count_ - (inline_main(before) ? 1 : 0) + (inline_main(count) ? 1 : 0);
-  inline_count_variants_ =
-      inline_count_variants_ - (inline_any(before) ? 1 : 0) + (inline_any(count) ? 1 : 0);
+  adjust(name.kind == NameKind::Variant ? count.variant : count.main);
+  if (name.kind == NameKind::AstcProof) {
+    adjust(count.astc_proof);
+  }
+  if (count.payload_bytes <= inline_max_) {
+    inline_count_ += (count.main != 0) - (before.main != 0);
+    inline_count_without_astc_ += (count.main > count.astc_proof) - (before.main > before.astc_proof);
+    inline_count_variants_ += (count.main != 0 || count.variant != 0) -
+                              (before.main != 0 || before.variant != 0);
+  }
   if (count.main == 0 && count.variant == 0) {
     pub_names_.erase(name.hash);
   } else {
@@ -160,7 +163,7 @@ void Mirror::res_share_update(ResShare *old, ResShare now) {
   bool same_names = old->names.size() == now.names.size();
   for (std::size_t i = 0; same_names && i < now.names.size(); ++i) {
     same_names = old->names[i].hash == now.names[i].hash &&
-                 old->names[i].variant == now.names[i].variant &&
+                 old->names[i].kind == now.names[i].kind &&
                  old->names[i].payload_bytes == now.names[i].payload_bytes;
   }
   if (!same_names) {
@@ -206,8 +209,8 @@ void Mirror::res_publish_resources(
     }
   };
   const auto name_adder = [](ResShare *share) {
-    return [share](const std::string &hash, std::uint64_t bytes, bool variant) {
-      share->names.push_back(ResName{hash, bytes, variant});
+    return [share](const std::string &hash, std::uint64_t bytes, NameKind kind) {
+      share->names.push_back(ResName{hash, bytes, kind});
     };
   };
 
@@ -813,6 +816,7 @@ Captured Mirror::snapshot(std::uint64_t seq, std::uint64_t frame) {
   captured.names_valid = true;
   captured.names_inline_max = inline_max_;
   captured.inline_count = inline_count_;
+  captured.inline_count_without_astc = inline_count_without_astc_;
   captured.inline_count_variants = inline_count_variants_;
   if (carry_shader_time_ && !time_shaders_.empty()) {
     out.shader_time = shader_time_;  // P3-TM

@@ -611,7 +611,11 @@ entry's width and height still describe the full image.
 Only block, UASTC or ASTC variants may append `opacity:{hash,payload_bytes}`.
 The byte count is positive, and the hash names the complete GOM1 body.
 Variant and opacity references follow the same content-address rules as the
-decoded body. They are alternatives and are never required inline.
+decoded body. Neither is required inline by the protocol. The capture
+host leaves variant bodies out of band and carries each named opacity
+map as a resource record when its `payload_bytes` is at or below
+`inline_max_bytes`. This includes a map first named when a pending
+variant settles at the same texture version.
 
 Texture versions start at 1 and increase when state or content changes.
 At equal version, variants may be added while earlier variants remain

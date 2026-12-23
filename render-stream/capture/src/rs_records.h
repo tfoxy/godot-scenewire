@@ -89,17 +89,21 @@ void differing_entries(const rs2::SharedTable<T> &base, const rs2::SharedTable<T
 inline RecordPlan plan_v11_records(const Captured *base, const Captured &target,
                                    const rs2::InlinePolicy &policy) {
   RecordPlan plan;
-  const bool indexed = target.names_valid && target.names_inline_max == policy.inline_max_bytes;
+  // A projected index discounts ASTC proofs. Variant bodies are only inlined by fixtures,
+  // and the index does not distinguish the stripped bodies from other variants.
+  const bool indexed = target.names_valid && target.names_inline_max == policy.inline_max_bytes &&
+                       !(target.names_without_astc && policy.inline_variants);
+  if (target.names_without_astc) {
+    plan.inline_count = target.inline_count_without_astc;
+  } else {
+    plan.inline_count = policy.inline_variants ? target.inline_count_variants : target.inline_count;
+  }
   if (!indexed || base == nullptr) {
     plan.records = rs2::records_before(base != nullptr ? &base->state : nullptr, target.state, policy);
-    plan.inline_count = indexed ? (policy.inline_variants ? target.inline_count_variants
-                                                          : target.inline_count)
-                                : rs2::inline_names(target.state, policy).size();
+    if (!indexed) plan.inline_count = rs2::inline_names(target.state, policy).size();
     return plan;
   }
   plan.indexed = true;
-  plan.inline_count =
-      policy.inline_variants ? target.inline_count_variants : target.inline_count;
   if (&base->state == &target.state) {
     return plan;
   }
@@ -108,16 +112,16 @@ inline RecordPlan plan_v11_records(const Captured *base, const Captured &target,
   std::vector<rs2::PayloadName> candidates;
   std::unordered_map<std::string, std::uint32_t> target_counts;
   std::unordered_set<std::string> base_names;
-  const auto on_target = [&](const std::string &hash, std::uint64_t bytes, bool variant) {
-    if (variant && !policy.inline_variants) {
+  const auto on_target = [&](const std::string &hash, std::uint64_t bytes, NameKind kind) {
+    if (kind == NameKind::Variant && !policy.inline_variants) {
       return;
     }
     if (++target_counts[hash] == 1) {
       candidates.push_back(rs2::PayloadName{hash, bytes});
     }
   };
-  const auto on_base = [&](const std::string &hash, std::uint64_t, bool variant) {
-    if (variant && !policy.inline_variants) {
+  const auto on_base = [&](const std::string &hash, std::uint64_t, NameKind kind) {
+    if (kind == NameKind::Variant && !policy.inline_variants) {
       return;
     }
     base_names.insert(hash);
@@ -139,9 +143,12 @@ inline RecordPlan plan_v11_records(const Captured *base, const Captured &target,
       continue;
     }
     const NameIndex::value_type *count = target.names.find_entry(name.hash);
-    const std::uint32_t in_target =
-        count == nullptr ? 0
-                         : count->second.main + (policy.inline_variants ? count->second.variant : 0);
+    std::uint32_t in_target = 0;
+    if (count != nullptr) {
+      in_target = count->second.main;
+      if (target.names_without_astc) in_target -= count->second.astc_proof;
+      if (policy.inline_variants) in_target += count->second.variant;
+    }
     if (in_target > target_counts[name.hash]) {
       continue;  // a shared entry names it, so B holds it
     }
