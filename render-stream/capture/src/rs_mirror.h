@@ -65,6 +65,7 @@
 
 #include "rs2_snapshot.h"
 #include "rs_captured.h"
+#include "rs_command_pool.h"
 #include "rs_resource_log.h"
 #include "rs_rid_map.h"
 #include "rs_refusal.h"
@@ -282,6 +283,9 @@ class Mirror {
   void canvas_create(std::uint64_t rid, std::uint64_t frame);
   void canvas_item_create(std::uint64_t rid, std::uint64_t frame);
   void free_rid(std::uint64_t rid, std::uint64_t frame);
+  // free_rid, unless the RID is a multimesh (with `multimeshes`) or an emitter (with `particles`),
+  // whose frees report a verdict: then false, and nothing happened. One lock for the free hook.
+  bool free_rid_unless(std::uint64_t rid, std::uint64_t frame, bool multimeshes, bool particles);
 
   // the arm-time adoption walk's entry points. Each registers an
   // object that already existed when the capture armed, exactly as canvas_create /
@@ -339,20 +343,26 @@ class Mirror {
   // (set_canvas_texture_headless) an `unsupported` command with reason
   // `canvas-texture-headless`; any other RID becomes an
   // `unsupported` command with reason `unknown-texture` (render-stream.md "Draw commands"). Both bump content_version like add_rect.
-  void add_texture_rect(std::uint64_t item, const rs2::Rect4 &rect, std::uint64_t texture,
+  //
+  // With `known_only`, these and add_mesh record nothing and return false when a resource they
+  // name is unknown (RID() counts as known): the hook then materializes it and calls again. The
+  // test and the record share one lock. Every other call returns true.
+  bool add_texture_rect(std::uint64_t item, const rs2::Rect4 &rect, std::uint64_t texture,
                         bool tile, const rs2::Color4 &modulate, bool transpose,
-                        std::uint64_t frame);
-  void add_texture_rect_region(std::uint64_t item, const rs2::Rect4 &rect, std::uint64_t texture,
+                        std::uint64_t frame, bool known_only = false);
+  bool add_texture_rect_region(std::uint64_t item, const rs2::Rect4 &rect, std::uint64_t texture,
                                const rs2::Rect4 &src, const rs2::Color4 &modulate,
-                               bool transpose, bool clip_uv, std::uint64_t frame);
+                               bool transpose, bool clip_uv, std::uint64_t frame,
+                               bool known_only = false);
   // canvas_item_add_msdf_texture_rect_region
   // (render-stream.md "Draw commands"): the /3 command with the engine's int outline_size, px_range
   // and scale; the same texture, unknown-texture, canvas-texture-headless, omit-op and
   // pre-existing-object rules as add_texture_rect_region.
-  void add_msdf_texture_rect_region(std::uint64_t item, const rs2::Rect4 &rect,
+  bool add_msdf_texture_rect_region(std::uint64_t item, const rs2::Rect4 &rect,
                                     std::uint64_t texture, const rs2::Rect4 &src,
                                     const rs2::Color4 &modulate, std::int32_t outline_size,
-                                    float px_range, float scale, std::uint64_t frame);
+                                    float px_range, float scale, std::uint64_t frame,
+                                    bool known_only = false);
 
   // --- render-stream/4 immediate geometry (render-stream.md "Draw commands") --------------------------------------------------------------------------------
   //
@@ -750,8 +760,9 @@ class Mirror {
   // canvas_item_add_mesh: the /4 add_mesh command (mesh id, transform, modulate, texture per
   // D11); a mesh RID the table does not know becomes an `unsupported` command with
   // `unknown-mesh`. Bumps content_version like every command.
-  void add_mesh(std::uint64_t item, std::uint64_t mesh, const rs2::Xform &transform,
-                const rs2::Color4 &modulate, std::uint64_t texture, std::uint64_t frame);
+  bool add_mesh(std::uint64_t item, std::uint64_t mesh, const rs2::Xform &transform,
+                const rs2::Color4 &modulate, std::uint64_t texture, std::uint64_t frame,
+                bool known_only = false);
 
   // --- shaders, materials, item and canvas material state
   //  ----------------------------------------------------------------------
@@ -1230,6 +1241,8 @@ class Mirror {
   RefusalDependents recover_dependents(std::uint64_t rid, std::size_t cap) const;
   RecoverIndexReport recover_report(std::size_t cap) const;
   MirrorStats stats() const;
+  // Tests: the bytes kept only to be reused, counted from the storage itself. At most 512 KiB.
+  std::size_t retained_storage_bytes() const;
   // TDR served-at-rest: every texture body the mirror holds (bytes, block variants, finished
   // jobs' bodies), each distinct body once across `seen`.
   void at_rest_census(RestCensus *out, std::unordered_set<const void *> *seen) const;
@@ -1281,9 +1294,6 @@ class Mirror {
     // HC2: the command list cv_digest describes (the one last published), shared with the
     // snapshots; a re-record equal to it publishes it again instead of its own copy.
     rs2::SharedVector<rs2::Command> cv_commands;
-    // HC2: the storage of the last re-record found equal to cv_commands (no other holder), reused
-    // by the next canvas_item_clear so a steady identical re-record allocates nothing.
-    rs2::SharedVector<rs2::Command> spare_commands;
     // G55d (render-stream.md "Canvases and items"): the last canvas_item_set_material named a non-null RID
     // the material table does not know -- `material: null` plus the derived `unknown-material`.
     bool unknown_material = false;
@@ -1521,6 +1531,7 @@ class Mirror {
   bool dropped(const char *op, std::uint64_t frame);
   inline bool omit_op_matches(const char *op, std::uint64_t frame) const;
   Item *find_item(std::uint64_t rid);  // HC4a: marks the item dirty
+  void free_rid_locked(std::uint64_t rid, std::uint64_t frame);
   inline const Item *peek_item(std::uint64_t rid) const;  // HC4a: a read, no mark
   bool find_target(std::uint64_t rid, Target *out) const;
   // Looks the item up for a mutating op: unknown -> unknown() (pre-existing-object, or counted
@@ -2312,6 +2323,9 @@ class Mirror {
     Item *item = nullptr;
   };
   RidMap<ItemRef> item_by_rid_;
+  // HC2: the storage of re-records found equal to the published list and of lists a new one
+  // replaced, reused by the next canvas_item_clear so a steady re-record allocates nothing.
+  CommandPool command_pool_;
   std::unordered_set<std::uint64_t> untracked_items_;
   std::vector<rs2::Failure> failures_;
   std::vector<rs2::UnsupportedRef> session_unsupported_;

@@ -1079,7 +1079,10 @@ void hook_free(void *self, RID rid) {
     if (streaming()) {
       // Before forwarding, so the mapping is gone before the engine can hand the
       // value out again. (The mirror applies omit-op `free` itself.)
-      if (g_multimesh_hooked && mirror().knows_multimesh(rid.id)) {
+      if (mirror().free_rid_unless(rid.id, current_frame(), g_multimesh_hooked,
+                                   g_particles_hooked)) {
+        // Freed: an item, a texture, a mesh and every other kind without a verdict of its own.
+      } else if (g_multimesh_hooked && mirror().knows_multimesh(rid.id)) {
         // PM1 rule 2: a multimesh's free moves its version (rule 12's free line).
         [[maybe_unused]] const rs::Mirror::MultimeshCall r = mirror().multimesh_free(rid.id, current_frame());
 #if SCENEWIRE_DEV_PATHS
@@ -1093,7 +1096,7 @@ void hook_free(void *self, RID rid) {
         resources().multimesh_call(tap_context(), "free", rid.id, r.id, r.accepted, r.version,
                                    rs::MultimeshArgs(), r.omitted);
 #endif
-      } else if (g_particles_hooked && mirror().knows_particles(rid.id)) {
+      } else {
         // PM5: an emitter's free moves its version (the `free` line).
         [[maybe_unused]] const rs::Mirror::ParticlesCall r = mirror().particles_free(rid.id, current_frame());
 #if SCENEWIRE_DEV_PATHS
@@ -1107,8 +1110,6 @@ void hook_free(void *self, RID rid) {
         resources().particles_call(tap_context(), "free", rid.id, r.id, r.accepted, r.version,
                                    rs::MultimeshArgs(), r.omitted);
 #endif
-      } else {
-        mirror().free_rid(rid.id, current_frame());
       }
     }
     // Likewise for the texture and mesh hook logs, which log only RIDs they know.

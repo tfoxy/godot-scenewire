@@ -874,22 +874,25 @@ std::uint32_t Mirror::flipbook_texture_id(std::uint64_t rid) const {
   return it == texture_by_rid_.end() ? 0 : it->second;
 }
 
-void Mirror::add_texture_rect(std::uint64_t rid, const Rect4 &rect, std::uint64_t texture,
+bool Mirror::add_texture_rect(std::uint64_t rid, const Rect4 &rect, std::uint64_t texture,
                               bool tile, const Color4 &modulate, bool transpose,
-                              std::uint64_t frame) {
+                              std::uint64_t frame, bool known_only) {
   std::lock_guard<std::mutex> lock(mutex_);
+  if (known_only && texture != 0 && texture_by_rid_.count(texture) == 0) {
+    return false;
+  }
   static const char kOp[] = "canvas_item_add_texture_rect";
   if (dropped(kOp, frame)) {
-    return;
+    return true;
   }
   Item *item = item_for(rid, kOp, frame);
   if (item == nullptr) {
-    return;
+    return true;
   }
   // HC6: built in place (nothing from here to the end of the call has a side effect).
   Command *placed = emplace_command(item, frame);
   if (placed == nullptr) {
-    return;
+    return true;
   }
   Command &command = *placed;
   if (texture == 0 && canvas_texture_headless_) {
@@ -911,24 +914,28 @@ void Mirror::add_texture_rect(std::uint64_t rid, const Rect4 &rect, std::uint64_
   command.transpose = transpose;
   command.rect = rect;
   command.modulate = modulate;
+  return true;
 }
 
-void Mirror::add_texture_rect_region(std::uint64_t rid, const Rect4 &rect, std::uint64_t texture,
+bool Mirror::add_texture_rect_region(std::uint64_t rid, const Rect4 &rect, std::uint64_t texture,
                                      const Rect4 &src, const Color4 &modulate, bool transpose,
-                                     bool clip_uv, std::uint64_t frame) {
+                                     bool clip_uv, std::uint64_t frame, bool known_only) {
   std::lock_guard<std::mutex> lock(mutex_);
+  if (known_only && texture != 0 && texture_by_rid_.count(texture) == 0) {
+    return false;
+  }
   static const char kOp[] = "canvas_item_add_texture_rect_region";
   if (dropped(kOp, frame)) {
-    return;
+    return true;
   }
   Item *item = item_for(rid, kOp, frame);
   if (item == nullptr) {
-    return;
+    return true;
   }
   // HC6: built in place (nothing from here to the end of the call has a side effect).
   Command *placed = emplace_command(item, frame);
   if (placed == nullptr) {
-    return;
+    return true;
   }
   Command &command = *placed;
   if (texture == 0 && canvas_texture_headless_) {
@@ -951,25 +958,29 @@ void Mirror::add_texture_rect_region(std::uint64_t rid, const Rect4 &rect, std::
   command.rect = perturbed_glyph(rect, frame);
   command.src = src;
   command.modulate = modulate;
+  return true;
 }
 
-void Mirror::add_msdf_texture_rect_region(std::uint64_t rid, const Rect4 &rect,
+bool Mirror::add_msdf_texture_rect_region(std::uint64_t rid, const Rect4 &rect,
                                           std::uint64_t texture, const Rect4 &src,
                                           const Color4 &modulate, std::int32_t outline_size,
-                                          float px_range, float scale, std::uint64_t frame) {
+                                          float px_range, float scale, std::uint64_t frame, bool known_only) {
   std::lock_guard<std::mutex> lock(mutex_);
+  if (known_only && texture != 0 && texture_by_rid_.count(texture) == 0) {
+    return false;
+  }
   static const char kOp[] = "canvas_item_add_msdf_texture_rect_region";
   if (dropped(kOp, frame)) {
-    return;
+    return true;
   }
   Item *item = item_for(rid, kOp, frame);
   if (item == nullptr) {
-    return;
+    return true;
   }
   // HC6: built in place (nothing from here to the end of the call has a side effect).
   Command *placed = emplace_command(item, frame);
   if (placed == nullptr) {
-    return;
+    return true;
   }
   Command &command = *placed;
   if (texture == 0 && canvas_texture_headless_) {
@@ -993,6 +1004,7 @@ void Mirror::add_msdf_texture_rect_region(std::uint64_t rid, const Rect4 &rect,
   command.msdf_outline = outline_size;
   command.msdf_px_range = px_range;
   command.msdf_scale = scale;
+  return true;
 }
 
 Rect4 Mirror::perturbed_glyph(const Rect4 &rect, std::uint64_t frame) const {

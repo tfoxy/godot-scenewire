@@ -233,6 +233,13 @@ void test_arm_access() {
 
 namespace {
 
+// Whether a draw may first try to record with the resources the mirror knows, and materialize only
+// after a miss. materialize() returns at once for a known RID, so the order is not observable,
+// except through its test delay, which must see every reference.
+bool known_first() {
+  return streaming() && g_test_materialize_delay_ms.load(std::memory_order_relaxed) == 0;
+}
+
 // --- gate -1 hooks -----------------------------------------------------------
 
 void hook_add_rect(void *self, RID item, const Rect2 *rect, const Color *color, bool antialiased) {
@@ -266,11 +273,17 @@ void hook_add_texture_rect(void *self, RID item, const Rect2 *rect, RID texture,
   OffmainGuard inflight;
 
   bump(kAddTextureRect);
-  rs::materialize(texture.id, rs::RefKind::Texture, rs::TextureProof::Unknown, item.id);
-  if (streaming() && rect != nullptr && modulate != nullptr) {
-    // A mirror tap: the raw arguments, flips included.
-    mirror().add_texture_rect(item.id, to_rect(*rect), texture.id, tile, to_color(*modulate),
-                              transpose, current_frame());
+  const bool valid = rect != nullptr && modulate != nullptr;
+  // A mirror tap: the raw arguments, flips included.
+  const auto tap = [&](bool known_only) {
+    return mirror().add_texture_rect(item.id, to_rect(*rect), texture.id, tile,
+                                     to_color(*modulate), transpose, current_frame(), known_only);
+  };
+  if (!valid || !known_first() || !tap(true)) {
+    rs::materialize(texture.id, rs::RefKind::Texture, rs::TextureProof::Unknown, item.id);
+    if (streaming() && valid) {
+      tap(false);
+    }
   }
   if (rect != nullptr && modulate != nullptr) {
     // Full capture: the raw arguments,
@@ -295,10 +308,17 @@ void hook_add_texture_rect_region(void *self, RID item, const Rect2 *rect, RID t
   OffmainGuard inflight;
 
   bump(kAddTextureRectRegion);
-  rs::materialize(texture.id, rs::RefKind::Texture, rs::TextureProof::Unknown, item.id);
-  if (streaming() && rect != nullptr && source != nullptr && modulate != nullptr) {
-    mirror().add_texture_rect_region(item.id, to_rect(*rect), texture.id, to_rect(*source),
-                                     to_color(*modulate), transpose, clip_uv, current_frame());
+  const bool valid = rect != nullptr && source != nullptr && modulate != nullptr;
+  const auto tap = [&](bool known_only) {
+    return mirror().add_texture_rect_region(item.id, to_rect(*rect), texture.id, to_rect(*source),
+                                            to_color(*modulate), transpose, clip_uv,
+                                            current_frame(), known_only);
+  };
+  if (!valid || !known_first() || !tap(true)) {
+    rs::materialize(texture.id, rs::RefKind::Texture, rs::TextureProof::Unknown, item.id);
+    if (streaming() && valid) {
+      tap(false);
+    }
   }
   if (rect != nullptr && source != nullptr && modulate != nullptr) {
     TextureRectRegionKey key;
@@ -322,12 +342,19 @@ void hook_add_msdf_texture_rect_region(void *self, RID item, const Rect2 *rect, 
   OffmainGuard inflight;
 
   bump(kAddMsdfTextureRectRegion);
-  rs::materialize(texture.id, rs::RefKind::Texture, rs::TextureProof::Unknown, item.id);
+  const bool valid = rect != nullptr && source != nullptr && modulate != nullptr;
   // the /3 command, no longer a typed refusal.
-  if (streaming() && rect != nullptr && source != nullptr && modulate != nullptr) {
-    mirror().add_msdf_texture_rect_region(item.id, to_rect(*rect), texture.id, to_rect(*source),
-                                          to_color(*modulate), outline_size, px_range, scale,
-                                          current_frame());
+  const auto tap = [&](bool known_only) {
+    return mirror().add_msdf_texture_rect_region(item.id, to_rect(*rect), texture.id,
+                                                 to_rect(*source), to_color(*modulate),
+                                                 outline_size, px_range, scale, current_frame(),
+                                                 known_only);
+  };
+  if (!valid || !known_first() || !tap(true)) {
+    rs::materialize(texture.id, rs::RefKind::Texture, rs::TextureProof::Unknown, item.id);
+    if (streaming() && valid) {
+      tap(false);
+    }
   }
   if (rect != nullptr && source != nullptr && modulate != nullptr) {
     MsdfRectKey key;
@@ -424,18 +451,25 @@ void hook_add_mesh(void *self, RID item, const RID *mesh, const Transform2D *tra
   OffmainGuard inflight;
 
   bump(kAddMesh);
-  if (mesh != nullptr) {
-    rs::materialize(mesh->id, rs::RefKind::Mesh);  // G8r: a pre-arm mesh is adopted at first reference
-  }
-  rs::materialize(texture.id, rs::RefKind::Texture, rs::TextureProof::Unknown, item.id);
+  const bool valid = mesh != nullptr && transform != nullptr && modulate != nullptr;
   // The /4 add_mesh (render-stream.md "Draw commands") command, naming the
   // mirror's mesh table entry (an unknown mesh RID becomes `unsupported`/`unknown-mesh`).
-  if (streaming()) {
-    if (mesh != nullptr && transform != nullptr && modulate != nullptr) {
-      mirror().add_mesh(item.id, mesh->id, to_xform(*transform), to_color(*modulate), texture.id,
-                        current_frame());
-    } else {
-      tap_unsupported(item, "canvas_item_add_mesh");
+  const auto tap = [&](bool known_only) {
+    return mirror().add_mesh(item.id, mesh->id, to_xform(*transform), to_color(*modulate),
+                             texture.id, current_frame(), known_only);
+  };
+  if (!valid || !known_first() || !tap(true)) {
+    if (mesh != nullptr) {
+      // G8r: a pre-arm mesh is adopted at first reference
+      rs::materialize(mesh->id, rs::RefKind::Mesh);
+    }
+    rs::materialize(texture.id, rs::RefKind::Texture, rs::TextureProof::Unknown, item.id);
+    if (streaming()) {
+      if (valid) {
+        tap(false);
+      } else {
+        tap_unsupported(item, "canvas_item_add_mesh");
+      }
     }
   }
   if (mesh != nullptr && transform != nullptr && modulate != nullptr) {

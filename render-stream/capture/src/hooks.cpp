@@ -69,7 +69,6 @@ RefHolder *g_release_placeholder = nullptr;  // its object is rs::texture_releas
 
 std::atomic<int> g_offmain_inflight{0};
 
-std::atomic<uint32_t> g_test_materialize_delay_ms{0};
 
 bool g_test_standby_view_off = false;
 }  // namespace

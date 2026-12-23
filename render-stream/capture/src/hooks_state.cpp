@@ -207,6 +207,7 @@ std::mutex g_texture_order;
 // its streaming() re-check and its mirror write, so a disarm deterministically meets a write in
 // flight. 0 (the default): one relaxed load on that path only.
 std::atomic<uint32_t> g_test_inflight_delay_ms{0};
+std::atomic<uint32_t> g_test_materialize_delay_ms{0};
 // Only the delay probe uses this gate. A skipped wait must be observable without dereferencing
 // an arm that the negative test deliberately released. The release generation is per load.
 std::mutex g_test_reader_mutex;

@@ -428,12 +428,13 @@ void Mirror::refresh_cv(Item *item) {
         count_refs(now, false);
         count_refs(held.cv_commands, true);
       }
-      held.spare_commands = std::move(held.state.commands);  // no snapshot holds it yet
+      command_pool_.put(std::move(held.state.commands), true);
     }
     held.state.commands = held.cv_commands;
     ++stats_.cv_rerecords_kept;
   } else {
     held.cv_digest = command_list_digest(now.vector());
+    command_pool_.put(std::move(held.cv_commands), false);  // snapshots may still hold it
     held.cv_commands = now;
     ++stats_.cv_digests;
   }
@@ -576,6 +577,7 @@ void Mirror::publish_items(const std::set<std::uint32_t> &withheld, ItemsPublish
     pub->counted = false;
   };
 
+  command_pool_.next_publication();
   // 2. Each visited item: its published entry (republished only when it really differs), its
   // references, and the containers and items whose derived parts it can move.
   for (std::uint32_t id : visit) {

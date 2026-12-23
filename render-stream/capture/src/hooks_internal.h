@@ -1045,6 +1045,7 @@ inline rs::PayloadCopy copy_payload(const ImageFacts &facts, const Ref *image, r
 bool omitted(const char *op);
 extern std::mutex g_texture_order;
 extern std::atomic<uint32_t> g_test_inflight_delay_ms;
+extern std::atomic<uint32_t> g_test_materialize_delay_ms;
 extern std::mutex g_test_reader_mutex;
 extern uint64_t g_test_released_generation;
 #if SCENEWIRE_DEV_PATHS

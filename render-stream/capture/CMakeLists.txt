@@ -1273,6 +1273,25 @@ add_executable(rs_engine_lookup_test test/rs_engine_lookup_test.cpp src/iface.cp
 target_include_directories(rs_engine_lookup_test PRIVATE src vendor)
 target_link_libraries(rs_engine_lookup_test PRIVATE grc_warnings grc_codecs Threads::Threads)
 grc_add_test(NAME rs_engine_lookup COMMAND rs_engine_lookup_test)
+if(NOT GRC_WINDOWS)
+# Counts live heap bytes through glibc's malloc_usable_size.
+add_executable(rs_mirror_reuse_test test/rs_mirror_reuse_test.cpp src/rs2_codec.cpp ${GRC_MIRROR_SOURCES} src/rs_texture_delivery.cpp
+  src/rs_shader_payload.cpp src/rs_texture_payload.cpp src/rs_mesh_payload.cpp src/rs_sha256.cpp src/rs2_diff.cpp)
+target_include_directories(rs_mirror_reuse_test PRIVATE src vendor)
+target_link_libraries(rs_mirror_reuse_test PRIVATE grc_warnings grc_codecs Threads::Threads)
+grc_add_test(NAME rs_mirror_reuse COMMAND rs_mirror_reuse_test)
+# The armed thunks themselves, over a fake server. Reuses the capture library's own objects.
+add_executable(rs_hook_stream_test test/rs_hook_stream_test.cpp $<TARGET_OBJECTS:render_stream_capture>)
+target_compile_definitions(rs_hook_stream_test PRIVATE SCENEWIRE_DEV_PATHS=$<BOOL:${SCENEWIRE_DEV_PATHS}>)
+target_include_directories(rs_hook_stream_test PRIVATE src vendor)
+target_link_libraries(rs_hook_stream_test PRIVATE grc_warnings grc_codecs grc_basisu grc_astcenc grc_platform
+  Threads::Threads ${CMAKE_DL_LIBS})
+grc_add_test(NAME rs_hook_stream COMMAND rs_hook_stream_test)
+grc_add_test(NAME rs_hook_stream_threads COMMAND rs_hook_stream_test threads)
+else()
+  grc_linux_only("rs_mirror_reuse_test" "Heap accounting through glibc.")
+  grc_linux_only("rs_hook_stream_test" "In-process capture hooks over a fake server.")
+endif()
 # seat-hooks end
 
 add_executable(rs_tweens_gd_test test/rs_tweens_gd_test.cpp src/rs_capture_gd.cpp)

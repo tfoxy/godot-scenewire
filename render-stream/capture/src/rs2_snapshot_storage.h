@@ -10,11 +10,27 @@
 #include <initializer_list>
 #include <iterator>
 #include <memory>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
 namespace grc {
 namespace rs2 {
+
+// True when all of `ptr`'s references are the caller's own `own` ones, so it may write the object.
+// Another holder's drop is a release on the count; the fence orders its last reads before our writes.
+template <typename T>
+bool only_holder(const std::shared_ptr<T> &ptr, long own = 1) {
+  if (ptr.use_count() != own) {
+    return false;
+  }
+  std::atomic_thread_fence(std::memory_order_acquire);
+#if defined(__SANITIZE_THREAD__)
+  // ThreadSanitizer does not model fences. An increment of the same count acquires what it released.
+  const std::shared_ptr<T> acquired = ptr;
+#endif
+  return true;
+}
 
 // an immutable, shared sequence with std::vector's read interface.
 // Copying one copies a pointer, so a published table entry that holds one (MaterialEntry::params,
@@ -22,7 +38,7 @@ namespace rs2 {
 // (`shares`) and release. A mutation (push_back, assigning a vector) never touches another holder's
 // copy: it copies first unless this holder is the only one. Not synchronised: mutate only a copy no
 // other thread can reach (another thread may hold and drop its own copy of the same sequence: the
-// sole-holder test below pairs with that drop through an acquire fence).
+// sole-holder test pairs with that drop through an acquire fence).
 template <typename T>
 class SharedVector {
  public:
@@ -30,15 +46,18 @@ class SharedVector {
   using const_iterator = typename std::vector<T>::const_iterator;
   using iterator = const_iterator;
   using size_type = std::size_t;
+  // The sequence is never a const object, so its sole holder may write it; readers get it const.
+  using Storage = std::vector<T>;
 
   SharedVector() = default;
   SharedVector(std::vector<T> values)  // NOLINT(google-explicit-constructor): assigned like one
       : data_(values.empty() ? nullptr
-                             : std::make_shared<const std::vector<T>>(std::move(values))) {}
+                             : std::make_shared<Storage>(std::move(values))) {}
   SharedVector(std::initializer_list<T> values) : SharedVector(std::vector<T>(values)) {}
 
   const std::vector<T> &vector() const { return data_ != nullptr ? *data_ : empty_vector(); }
   std::size_t size() const { return data_ != nullptr ? data_->size() : 0; }
+  std::size_t capacity() const { return data_ != nullptr ? data_->capacity() : 0; }
   bool empty() const { return size() == 0; }
   const T &operator[](std::size_t i) const { return (*data_)[i]; }
   const T &front() const { return data_->front(); }
@@ -57,25 +76,27 @@ class SharedVector {
   void reserve(std::size_t n) { own().reserve(n); }
   void replace(std::size_t i, T value) { own()[i] = std::move(value); }
   void clear() { data_.reset(); }
+  // True when clear_for_rerecord can reuse this holder's storage: it has some and shares it with none.
+  bool reusable() const { return data_ != nullptr && sole(); }
   // HC2: empty this holder's sequence for a re-record. A sole holder clears in place and keeps its
   // capacity. A shared sequence (a snapshot or a kept list holds it) is left to its other holders:
   // this one takes `spare` when it is a sequence nobody else holds (its capacity is reused, so a
   // steady re-record allocates nothing), else starts a fresh one sized like the old.
   void clear_for_rerecord(SharedVector *spare = nullptr) {
     if (data_ != nullptr && sole()) {
-      const_cast<std::vector<T> &>(*data_).clear();
+      data_->clear();
       return;
     }
     if (spare != nullptr && spare->data_ != nullptr && spare->sole()) {
       data_ = std::move(spare->data_);
-      const_cast<std::vector<T> &>(*data_).clear();
+      data_->clear();
       return;
     }
     if (data_ == nullptr) {
       return;
     }
     const std::size_t n = data_->size();
-    auto fresh = std::make_shared<std::vector<T>>();
+    auto fresh = std::make_shared<Storage>();
     fresh->reserve(n);
     data_ = std::move(fresh);
   }
@@ -85,22 +106,16 @@ class SharedVector {
     static const std::vector<T> kEmpty;
     return kEmpty;
   }
-  // True when no other SharedVector holds this sequence. The count drops on another thread
-  // (a released snapshot) with acq_rel; the fence orders that holder's last reads before our writes.
-  bool sole() const {
-    if (data_.use_count() != 1) {
-      return false;
-    }
-    std::atomic_thread_fence(std::memory_order_acquire);
-    return true;
-  }
-  std::vector<T> &own() {
+  // True when no other SharedVector holds this sequence.
+  bool sole() const { return only_holder(data_); }
+  Storage &own() {
     if (data_ == nullptr || !sole()) {
-      data_ = std::make_shared<const std::vector<T>>(data_ != nullptr ? *data_ : std::vector<T>());
+      data_ = data_ != nullptr ? std::make_shared<Storage>(*data_) : std::make_shared<Storage>();
     }
-    return const_cast<std::vector<T> &>(*data_);
+    return *data_;
   }
-  std::shared_ptr<const std::vector<T>> data_;
+  static_assert(!std::is_const_v<Storage>);
+  std::shared_ptr<Storage> data_;
 };
 
 // a table of entries sorted by wire id, held as immutable
@@ -355,13 +370,10 @@ class SharedTable {
                                      [](const ChunkPtr &c, std::uint32_t k) { return c->key < k; });
     return static_cast<std::size_t>(it - chunks_.begin());
   }
-  // A writable chunk c: copied first when another table still holds it (the count drops on
-  // another thread with acq_rel; the fence orders that holder's last reads before our writes).
+  // A writable chunk c: copied first when another table still holds it.
   std::vector<Ptr> &own(std::size_t c) {
-    if (chunks_[c].use_count() == 1) {
-      std::atomic_thread_fence(std::memory_order_acquire);
-    } else {
-      chunks_[c] = std::make_shared<const Chunk>(*chunks_[c]);
+    if (!only_holder(chunks_[c])) {
+      chunks_[c] = std::make_shared<Chunk>(*chunks_[c]);  // not a const object: written below
     }
     return const_cast<Chunk &>(*chunks_[c]).entries;
   }

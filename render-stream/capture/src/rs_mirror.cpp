@@ -105,6 +105,7 @@ void Mirror::reset() {
   }
   canvas_by_rid_.clear();
   item_by_rid_.clear();
+  command_pool_.clear();
   untracked_items_.clear();
   clear_live_basis();
   textures_.clear();
@@ -609,6 +610,21 @@ void Mirror::create_item(std::uint64_t rid, std::uint64_t frame, Origin origin) 
 
 void Mirror::free_rid(std::uint64_t rid, std::uint64_t frame) {
   std::lock_guard<std::mutex> lock(mutex_);
+  free_rid_locked(rid, frame);
+}
+
+bool Mirror::free_rid_unless(std::uint64_t rid, std::uint64_t frame, bool multimeshes,
+                             bool particles) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if ((multimeshes && multimesh_by_rid_.count(rid) != 0) ||
+      (particles && particles_by_rid_.count(rid) != 0)) {
+    return false;
+  }
+  free_rid_locked(rid, frame);
+  return true;
+}
+
+void Mirror::free_rid_locked(std::uint64_t rid, std::uint64_t frame) {
   if (omit_op_matches("free", frame)) {
     // omit-op `free`: the item (or canvas) stays, with its parent link and
     // its place in its parent's list.
@@ -1181,11 +1197,21 @@ void Mirror::clear(std::uint64_t rid, std::uint64_t frame) {
     // clip after a redraw is the set_clip that follows the clear, and a raw item that clears
     // without re-asserting it stops clipping.
     ++item->command_generation;
-    count_refs(item->state.commands, false);
-    item->state.commands.clear_for_rerecord(&item->spare_commands);
+    SharedVector<Command> &commands = item->state.commands;
+    count_refs(commands, false);
+    SharedVector<Command> spare;
+    if (!commands.empty() && !commands.reusable()) {
+      spare = command_pool_.take(commands.size());
+    }
+    commands.clear_for_rerecord(&spare);
     item->state.clip = false;
     ++item->state.content_version;
   }
+}
+
+std::size_t Mirror::retained_storage_bytes() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return command_pool_.retained_bytes();
 }
 
 void Mirror::add_rect(std::uint64_t rid, const Rect4 &rect, const Color4 &color, bool antialiased,

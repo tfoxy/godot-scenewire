@@ -584,16 +584,41 @@ void Mirror::mesh_set_custom_aabb(std::uint64_t rid, const std::array<float, 6> 
   mesh->version += 1;
 }
 
-void Mirror::add_mesh(std::uint64_t rid, std::uint64_t mesh_rid, const Xform &transform,
-                      const Color4 &modulate, std::uint64_t texture, std::uint64_t frame) {
+bool Mirror::add_mesh(std::uint64_t rid, std::uint64_t mesh_rid, const Xform &transform,
+                      const Color4 &modulate, std::uint64_t texture, std::uint64_t frame,
+                      bool known_only) {
   std::lock_guard<std::mutex> lock(mutex_);
   static const char kOp[] = "canvas_item_add_mesh";
+  const Mesh *mesh = peek_mesh(mesh_rid);  // HC4b: a read, no mark
+  if (known_only && ((mesh == nullptr && mesh_rid != 0) ||
+                     (texture != 0 && texture_by_rid_.count(texture) == 0))) {
+    return false;
+  }
   Item *item = geometry_item(rid, kOp, frame);
   if (item == nullptr) {
-    return;
+    return true;
+  }
+  std::uint32_t tex = 0;
+  if (mesh != nullptr && item->state.commands.size() < max_commands_ && texture != 0) {
+    const auto known = texture_by_rid_.find(texture);
+    if (known != texture_by_rid_.end()) {
+      tex = known->second;
+    }
+  }
+  if (tex != 0) {
+    // Built in place: a known mesh and texture leave nothing to refuse.
+    note_proxy_use(tex, item->rid);
+    Command &command = *emplace_command(item, frame);
+    command.kind = CommandKind::AddMesh;
+    command.mesh = mesh->id;
+    command.has_tex = true;
+    command.tex = tex;
+    command.transform = transform;
+    command.modulate = modulate;
+    count_refs(command, true);
+    return true;
   }
   Command command;
-  const Mesh *mesh = peek_mesh(mesh_rid);  // HC4b: a read, no mark
   if (mesh == nullptr) {
     // render-stream.md "Draw commands": a mesh the capture never saw created (or RID()).
     command.kind = CommandKind::Unsupported;
@@ -607,6 +632,7 @@ void Mirror::add_mesh(std::uint64_t rid, std::uint64_t mesh_rid, const Xform &tr
     geometry_texture(texture, kOp, *item, &command);
   }
   push_command(item, std::move(command), frame);
+  return true;
 }
 
 // --- multimeshes (PM1) -----------------------
