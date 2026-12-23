@@ -1186,21 +1186,6 @@ Session draw_session(Encoding encoding, const std::string &stream, const std::st
   return session;
 }
 
-Snapshot draw_state(int n) {
-  Snapshot state = golden::state(n);
-  state.version = ProtocolVersion::V24;
-  if (n >= 15) {
-    auto &shader = state.shaders.mut(2);
-    shader.status = ShaderStatus::Ok;
-    shader.has_reason = false;
-    state.unsupported.erase(std::remove_if(state.unsupported.begin(), state.unsupported.end(),
-        [](const UnsupportedRef &ref) { return ref.item == 15 && ref.reason == UnsupportedReason::UnsupportedMaterial; }),
-        state.unsupported.end());
-    state.shader_time = double(n) / 30.0;
-  }
-  return state;
-}
-
 Snapshot mini_state(bool rect = true) {
   Snapshot state;
   state.version = ProtocolVersion::V24;
@@ -1451,7 +1436,7 @@ void test_multimesh_patch_rules() {
 void test_draw_and_scene() {
   std::vector<Snapshot> draw, scene;
   for (int n = 1; n <= 19; ++n) {
-    draw.push_back(draw_state(n));
+    draw.push_back(golden::draw_state(n));
   }
   for (int n = 1; n <= 26; ++n) {
     scene.push_back(scene_state(n));

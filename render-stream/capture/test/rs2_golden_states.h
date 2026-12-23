@@ -4,6 +4,7 @@
 #ifndef GRC_RS2_GOLDEN_STATES_H
 #define GRC_RS2_GOLDEN_STATES_H
 
+#include <algorithm>
 #include <array>
 #include <string>
 #include <vector>
@@ -1480,6 +1481,21 @@ inline Snapshot state(int n, int triangle_count = 1) {
     break;
   }
   return s;
+}
+
+inline Snapshot draw_state(int n) {
+  Snapshot state = golden::state(n);
+  state.version = ProtocolVersion::V24;
+  if (n >= 15) {
+    auto &shader = state.shaders.mut(2);
+    shader.status = ShaderStatus::Ok;
+    shader.has_reason = false;
+    state.unsupported.erase(std::remove_if(state.unsupported.begin(), state.unsupported.end(),
+        [](const UnsupportedRef &ref) { return ref.item == 15 && ref.reason == UnsupportedReason::UnsupportedMaterial; }),
+        state.unsupported.end());
+    state.shader_time = double(n) / 30.0;
+  }
+  return state;
 }
 
 }  // namespace golden

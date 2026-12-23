@@ -742,6 +742,18 @@ else()
   grc_linux_only("rs_live_coding_tool" "Golden comparisons require sh and cmp.")
 endif()
 
+# seat-former: boundary cases and a standalone formation benchmark.
+add_executable(rs_live_coding_boundary_test test/rs_live_coding_boundary_test.cpp)
+target_link_libraries(rs_live_coding_boundary_test PRIVATE grc_warnings grc_codecs)
+grc_add_test(NAME rs_live_coding_boundary COMMAND rs_live_coding_boundary_test)
+
+add_executable(rs_transaction_formation_bench test/rs_transaction_formation_bench.cpp src/rs2_codec.cpp src/rs2_diff.cpp
+  src/rs13_predict.cpp)
+target_include_directories(rs_transaction_formation_bench PRIVATE src test)
+target_link_libraries(rs_transaction_formation_bench PRIVATE grc_warnings grc_codecs)
+target_compile_definitions(rs_transaction_formation_bench PRIVATE
+  GRC_GOLDEN24_DIR="${GRC_DATA_PREFIX}protocol/golden-24")
+
 # Compare the active encoder with the pinned recordings and exercise the diff separately.
 add_executable(rs24_codec_test test/rs24_codec_test.cpp src/rs2_codec.cpp src/rs2_diff.cpp
   src/rs13_predict.cpp src/rs_sha256.cpp)
