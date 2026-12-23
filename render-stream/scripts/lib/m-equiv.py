@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare both native macOS file-sink captures against two Linux references."""
+"""Compare required native macOS file-sink captures against two Linux references."""
 import argparse
 from collections import Counter
 import importlib.util
@@ -69,15 +69,21 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--linux', type=Path, required=True)
     for arch in ARCHES:
-        parser.add_argument('--' + arch + '-art', type=Path, required=True)
+        parser.add_argument('--' + arch + '-art', type=Path, required=arch == 'x86_64')
+    parser.add_argument('--not-run', choices=['arm64'])
     parser.add_argument('--out', type=Path, required=True)
     parser.add_argument('--cmp-command', help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.not_run is None and args.arm64_art is None:
+        parser.error('--arm64-art is required unless --not-run arm64 is set')
+    arches = tuple(arch for arch in ARCHES if arch != args.not_run)
     start = time.monotonic()
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=True)
     repo = Path(__file__).resolve().parents[3]
     report = {'schema': 'render-stream-m-equiv/1', 'architectures': {}, 'errors': []}
+    if args.not_run:
+        report['not_run'] = [args.not_run]
     try:
         command = (json.loads(args.cmp_command) if args.cmp_command else
                    ['pnpm', 'exec', 'tsx', '--conditions=development',
@@ -86,7 +92,7 @@ def main():
             raise ValueError('cmp-command must be a non-empty JSON argv array')
         table = portable.expected_table(Path(__file__).with_name('wfile-legs.json'))
         linux = args.linux.resolve()
-        for arch in ARCHES:
+        for arch in arches:
             artifact = getattr(args, arch + '_art').resolve()
             dest = out / arch
             (dest / 'logs').mkdir(parents=True, exist_ok=True)
@@ -122,7 +128,7 @@ def main():
             print(f"{arch} texture-decode negative test {sink}: {row['reason']}")
             if not row['ok']:
                 failing.append(f'{arch}:negative-test:{sink}')
-    if set(report['architectures']) != set(ARCHES):
+    if set(report['architectures']) != set(arches):
         failing.append('missing-native-slice')
     rc = int(bool(failing))
     wall = round(time.monotonic() - start, 3)

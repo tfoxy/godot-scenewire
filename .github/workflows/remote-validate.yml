@@ -99,6 +99,9 @@ jobs:
       max_parallel: ${{ steps.expand.outputs.max_parallel }}
       capture_needed: ${{ steps.expand.outputs.capture_needed }}
       windows_watchdog: ${{ steps.expand.outputs.windows_watchdog }}
+      macos_arm64: ${{ steps.expand.outputs.macos_arm64 }}
+      macos_matrix: ${{ steps.expand.outputs.macos_matrix }}
+      suspended: ${{ steps.expand.outputs.suspended }}
     steps:
       # the matrix script, its table and the runner scripts whose group lists the leg shards read
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -501,7 +504,7 @@ jobs:
 
   rtc-macos:
     needs: plan
-    if: ${{ !cancelled() && contains(fromJSON(inputs.runs), 'rtc') }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.macos_arm64 == 'true' && contains(fromJSON(inputs.runs), 'rtc') }}
     runs-on: macos-15
     timeout-minutes: 45
     steps:
@@ -590,7 +593,7 @@ jobs:
   macos:
     name: macos-${{ matrix.arch }}
     needs: [plan, macos-bundle]
-    if: ${{ !cancelled() && contains(fromJSON(inputs.runs), 'macos') }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON(inputs.runs), 'macos') }}
     runs-on: ${{ matrix.runner }}
     # The Intel runner builds and tests the capture and net crates natively, RTC stack included;
     # The default leg alone runs 35-47 min. Allow time for the separate OFF build as well.
@@ -598,11 +601,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - runner: macos-15
-            arch: arm64
-          - runner: macos-15-intel
-            arch: x86_64
+        include: ${{ fromJSON(needs.plan.outputs.macos_matrix) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -685,18 +684,14 @@ jobs:
   macos-swap:
     name: macos-swap-${{ matrix.arch }}
     needs: [plan, macos-bundle]
-    if: ${{ !cancelled() && contains(fromJSON(inputs.runs), 'macos') }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON(inputs.runs), 'macos') }}
     runs-on: ${{ matrix.runner }}
     # The Intel swap leg builds the capture and net crates natively too and runs 31-33 min.
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - runner: macos-15
-            arch: arm64
-          - runner: macos-15-intel
-            arch: x86_64
+        include: ${{ fromJSON(needs.plan.outputs.macos_matrix) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -745,17 +740,13 @@ jobs:
   macos-live:
     name: macos-live-${{ matrix.arch }}
     needs: [plan, macos-bundle, macos]
-    if: ${{ !cancelled() && contains(fromJSON(inputs.runs), 'macos') }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON(inputs.runs), 'macos') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - runner: macos-15
-            arch: arm64
-          - runner: macos-15-intel
-            arch: x86_64
+        include: ${{ fromJSON(needs.plan.outputs.macos_matrix) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -828,6 +819,7 @@ jobs:
           path: ${{ runner.temp }}/mfile-linux
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.plan.outputs.macos_arm64 == 'true'
         continue-on-error: true
         with:
           name: job-macos-arm64
@@ -840,9 +832,13 @@ jobs:
           path: ${{ runner.temp }}/macos-x86_64
 
       - name: Compare file-sink recordings
+        env:
+          MACOS_ARM64: ${{ needs.plan.outputs.macos_arm64 }}
         run: |
           pnpm install --frozen-lockfile >/dev/null
-          python3 -I -B render-stream/scripts/lib/m-equiv.py --linux "$RUNNER_TEMP/mfile-linux" --arm64-art "$RUNNER_TEMP/macos-arm64" --x86_64-art "$RUNNER_TEMP/macos-x86_64" --out "$RUNNER_TEMP/art"
+          arm64_args=(--arm64-art "$RUNNER_TEMP/macos-arm64")
+          if [ "$MACOS_ARM64" = false ]; then arm64_args=(--not-run arm64); fi
+          python3 -I -B render-stream/scripts/lib/m-equiv.py --linux "$RUNNER_TEMP/mfile-linux" "${arm64_args[@]}" --x86_64-art "$RUNNER_TEMP/macos-x86_64" --out "$RUNNER_TEMP/art"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
@@ -1420,6 +1416,7 @@ jobs:
           RUNS: ${{ inputs.runs }}
           REFUSED: ${{ inputs.refused }}
           SHARDS: ${{ needs.plan.outputs.shards }}
+          SUSPENDED: ${{ needs.plan.outputs.suspended }}
           RUN_KEY: ${{ inputs.run_key }}
           DETERMINISM: ${{ inputs.determinism }}
           SHA: ${{ inputs.sha }}
@@ -1431,6 +1428,7 @@ jobs:
           json.dump({"run_url": os.environ["RUN_URL"], "sha": os.environ["SHA"], "run_key": os.environ["RUN_KEY"],
                      "refused": json.loads(os.environ["REFUSED"] or "[]"),
                      "shards": json.loads(os.environ["SHARDS"] or "{}"),
+                     "suspended": json.loads(os.environ["SUSPENDED"] or "{}"),
                      "determinism": os.environ["DETERMINISM"]}, open("remote.json", "w"))
           open("expect.txt", "w").write(",".join(json.loads(os.environ["RUNS"])))
           PY

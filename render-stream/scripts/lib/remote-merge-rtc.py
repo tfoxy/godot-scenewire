@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Attach both RTC platform artifacts to the merged run; absent or failed legs fail closed."""
+"""Attach RTC platform artifacts to the merged run; required or present legs fail closed."""
 import argparse
 import json
 from pathlib import Path
@@ -11,9 +11,13 @@ def fold(summary, jobs):
         return summary
     rtc["rtc"] = {}
     errors = []
+    suspended = summary.get("remote", {}).get("suspended", {}).get("rtc", [])
+    macos_suspended = any(row["check"] == "rtc-macos" for row in suspended)
     for host, labels in [("linux", ["chromium", "chromium-negative", "webkit", "webkit-negative"]),
                          ("macos", ["safari", "safari-negative", "iphone-safari", "iphone-safari-negative"])]:
         paths = list(jobs.glob(f"*/rtc-{host}.json"))
+        if host == "macos" and macos_suspended and not paths:
+            continue
         if len(paths) != 1:
             errors.append(f"rtc-{host}: expected one artifact, found {len(paths)}")
             continue

@@ -223,6 +223,7 @@ def emit(out, summary, rows, failed, t0, t1, n_skipped, local=False):
               + (f"  known-flake {','.join(x['known_flakes'])}" if x.get("known_flakes") else "")
               + (f"  INCOMPLETE without approved quiet time: {','.join(x['quiet_not_run'])}" if x.get("quiet_not_run") else "")
               + ("  NOT RUN: needs approved quiet time" if str(x["rc"]) == "77" else "")
+              + (f"  NOT RUN (suspended): {', '.join(check['check'] for check in x['suspended'])}" if x.get("suspended") else "")
               + (f"  skipped-remote {','.join(x['skipped_remote_groups']) or len(x['skipped_remote'])}"
                  if x.get("skipped_remote") else ""))
     if local:  # a merged remote summary has no quiet-lock wait of ours to total
@@ -300,6 +301,10 @@ def merge_mode(argv):
     if remote_json:
         remote.update(json.load(open(remote_json)))
     remote["setup_s"] = setup_s
+    for row in rows:
+        suspended = remote.get("suspended", {}).get(row["id"], [])
+        if suspended:
+            row["suspended"] = suspended
     summary = {"schema": "render-stream-validate-summary/2", "wall_s": wall, "runs": rows,
                "phases": phase_totals(rows), "milestone": first.get("milestone"), "base": first.get("base"),
                "sabotage": first.get("sabotage"), "skipped_targets": first.get("skipped_targets", 0),

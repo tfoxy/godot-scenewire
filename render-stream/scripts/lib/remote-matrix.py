@@ -5,6 +5,8 @@
                    [--max-parallel 16] [--leg-shards auto|off|force] [--tier smoke|full] [--table FILE] [--repo DIR]
                    [--github-output FILE] [--explain]
   remote-matrix.py [--table FILE] --refresh RUN_ID...     update job and setup minutes from finished runs
+  remote-matrix.py --macos-runners --github-output FILE
+  remote-matrix.py --suspended --runs JSON
   remote-matrix.py --self-test
 
 Prints {"include": [...], "shards": {id: jobs}, "max_parallel": P, "estimate": {...}} (or appends
@@ -45,6 +47,31 @@ DEFAULT_REPO = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
 WATCHDOG_MIN, WATCHDOG_MAX = 35, 60
 WATCHDOG_SHARE = 0.6  # maximum expected validate time as a fraction of a job's watchdog
 GAIN_MIN = 1.0  # a leg shard must cut the simulated makespan by more than this many minutes
+
+
+# Hosted arm64 macOS runners were suspended by the user on 2026-12-23.
+# Only the user lifts the suspension. True restores the jobs; the arm64 caches
+# are cold until remote-cache-seed.yml has run again.
+MACOS_ARM64 = False
+SUSPENSION_REASON = "arm64 macOS runners suspended by the user on 2026-12-23"
+SUSPENDED_CHECKS = {
+    "macos": ["macos-arm64", "macos-live-arm64", "macos-swap-arm64", "macos-equiv (arm64 comparison)"],
+    "rtc": ["rtc-macos"],  # desktop Safari, iPhone Simulator Safari, and Apple library sizes for both arches
+}
+
+
+def macos_matrix():
+    runners = [{"runner": "macos-15-intel", "arch": "x86_64"}]
+    if MACOS_ARM64:
+        runners.insert(0, {"runner": "macos-15", "arch": "arm64"})
+    return runners
+
+
+def suspended_checks(runs):
+    if MACOS_ARM64:
+        return {}
+    return {run: [{"check": check, "reason": SUSPENSION_REASON} for check in checks]
+            for run, checks in SUSPENDED_CHECKS.items() if run in runs}
 
 
 def prefix_lookup(pairs, label, default):
@@ -261,10 +288,10 @@ def expand(runs, run_groups=None, determinism=(), pure_shards=6, max_parallel=16
     if "windows" in runs:
         shards["windows"] = 5  # bundle, tests, live, swap judge, file equivalence
     if "macos" in runs:
-        shards["macos"] = 7  # two native, two live, two swap slices and the Ubuntu equivalence judge
+        shards["macos"] = 3 * len(macos_matrix()) + 1  # native, live, swap slices and Ubuntu equivalence
     if "rtc" in runs:
-        shards["rtc"] = 2  # one Linux matrix job and one native macOS/Safari job
-    shards = {i: n for i, n in shards.items() if n > 1}
+        shards["rtc"] = 2 if MACOS_ARM64 else 1  # Linux matrix job and optional macOS/Safari job
+    shards = {i: n for i, n in shards.items() if n > 1 or i == "rtc"}
     est = {"makespan_min": round(sim(final, max_parallel), 1), "job_minutes": round(sum(j["est"] for j in final), 1),
            "longest_min": round(max([j["est"] for j in final] + [0]), 1), "max_parallel": max_parallel,
            "leg_shards": {jobs[n]["base"]: k for n, k in choice.items()}}
@@ -277,7 +304,8 @@ def expand(runs, run_groups=None, determinism=(), pure_shards=6, max_parallel=16
         est["windows"] = {"job_minutes": round(bundle + win + live + equiv + sum(swap_shards) + judge, 1),
                           "makespan_min": round(bundle + max(live, max(swap_shards) + judge, win + equiv), 1),
                           "watchdog": watchdog(table, bundle, "windows")}
-    return {"include": include, "shards": shards, "max_parallel": max_parallel, "estimate": est}
+    return {"include": include, "shards": shards, "max_parallel": max_parallel, "estimate": est,
+            "suspended": suspended_checks(runs)}
 
 
 # --------------------------------------------------------------------------------- --refresh
@@ -374,16 +402,19 @@ def self_test():
         if not ok:
             fails.append(name)
 
-    for det in ([], [3, 1]):
-        rtc = expand(["rtc"], determinism=det)
-        check(f"rtc: one Linux job and two required platform artifacts, determinism={det}",
-              len(rtc["include"]) == 1 and rtc["include"][0]["id"] == "rtc" and rtc["shards"] == {"rtc": 2})
-        mac = expand(["macos"], determinism=det)
-        check(f"macos: no matrix Ubuntu job and seven expected shards, determinism={det}",
-              mac["include"] == [] and mac["shards"] == {"macos": 7})
-        win = expand(["windows"], determinism=det)
-        check(f"windows: no validate matrix job and five expected shards, determinism={det}",
-              win["include"] == [] and win["shards"] == {"windows": 5})
+    for enabled in (False, True):
+        with patch.dict(globals(), MACOS_ARM64=enabled):
+            for det in ([], [3, 1]):
+                rtc = expand(["rtc"], determinism=det)
+                check(f"rtc: Linux matrix job, arm64={enabled}, determinism={det}",
+                      len(rtc["include"]) == 1 and rtc["include"][0]["id"] == "rtc"
+                      and rtc["shards"] == {"rtc": 2 if enabled else 1})
+                mac = expand(["macos"], determinism=det)
+                check(f"macos: no validate matrix job, arm64={enabled}, determinism={det}",
+                      mac["include"] == [] and mac["shards"] == {"macos": 7 if enabled else 4})
+                win = expand(["windows"], determinism=det)
+                check(f"windows: no validate matrix job and five expected shards, determinism={det}",
+                      win["include"] == [] and win["shards"] == {"windows": 5})
     windows_table = {"minutes": {"windows": 20, "windows-win": 4, "windows-equiv": 5, "windows-live": 2,
                                  "windows-swap-1": 3, "windows-swap-2": 7, "windows-swap-3": 4,
                                  "windows-swap-judge": 3, "native-rust-gate1": 10}}
@@ -607,7 +638,7 @@ def main(argv):
          "--leg-shards": "auto", "--tier": "full", "--table": DEFAULT_TABLE, "--repo": DEFAULT_REPO, "--github-output": ""}
     flags, refresh_ids, it = set(), [], iter(argv)
     for x in it:
-        if x in ("--self-test", "--explain"):
+        if x in ("--self-test", "--explain", "--macos-runners", "--suspended"):
             flags.add(x)
         elif x == "--refresh":
             refresh_ids = [y for y in it]
@@ -617,17 +648,31 @@ def main(argv):
             sys.exit(f"remote-matrix: unknown argument {x}")
     if "--self-test" in flags:
         return self_test()
+    if "--macos-runners" in flags:
+        if not a["--github-output"]:
+            sys.exit("remote-matrix: --macos-runners needs --github-output")
+        with open(a["--github-output"], "a") as f:
+            f.write("macos_matrix=" + json.dumps(macos_matrix()) + "\n")
+        return 0
     if refresh_ids:
         refresh(a["--table"], refresh_ids)
         return 0
     if a["--leg-shards"] not in ("auto", "off", "force"):
         sys.exit(f"remote-matrix: --leg-shards wants auto, off or force, got {a['--leg-shards']}")
     runs = json.loads(a["--runs"])
+    if "--suspended" in flags:
+        for checks in suspended_checks(runs).values():
+            for check in checks:
+                print(f"NOT RUN (suspended): {check['check']}: {check['reason']}")
+        return 0
     r = expand(runs, json.loads(a["--run-groups"] or "{}"),
                [int(x) for x in a["--determinism"].split(",") if x.strip()], int(a["--pure-shards"]),
                int(a["--max-parallel"]), a["--leg-shards"], json.load(open(a["--table"])), a["--repo"], tier=a["--tier"])
     if a["--github-output"]:
         with open(a["--github-output"], "a") as f:
+            f.write("macos_arm64=" + json.dumps(MACOS_ARM64) + "\n")
+            f.write("macos_matrix=" + json.dumps(macos_matrix()) + "\n")
+            f.write("suspended=" + json.dumps(r["suspended"]) + "\n")
             f.write("matrix=" + json.dumps(r["include"]) + "\n")
             f.write("shards=" + json.dumps(r["shards"]) + "\n")
             f.write("max_parallel=" + str(r["max_parallel"]) + "\n")
@@ -641,7 +686,13 @@ def main(argv):
               f"on {e['max_parallel']} slots, longest job {e['longest_min']} min"
               + (", leg shards " + ", ".join(f"{k} x{v}" for k, v in e["leg_shards"].items()) if e["leg_shards"] else ""))
         if "macos" in r["shards"]:
-            print("  macos: Ubuntu macos-bundle prepares imports and Linux references; two native m-1/m-file jobs (macos-15/arm64, macos-15-intel/x86_64), two macos-live jobs and two macos-swap jobs (same native runners), and Ubuntu macos-equiv; durations not yet measured")
+            runners = ", ".join(f"{row['runner']}/{row['arch']}" for row in macos_matrix())
+            print(f"  macos: Ubuntu macos-bundle prepares imports and Linux references; native m-1/m-file, "
+                  f"macos-live and macos-swap jobs on each of {runners}, and Ubuntu macos-equiv "
+                  f"(comparison for {runners}); durations not yet measured")
+        if "rtc" in r["shards"]:
+            print("  rtc: Linux Chromium and WebKit job" +
+                  (" plus macOS desktop Safari, iPhone Simulator Safari and Apple library sizes job" if MACOS_ARM64 else ""))
         if "windows" in e:
             win = e["windows"]
             print(f"  windows: 8 jobs outside the validate matrix (including 3 swap shards and one swap judge), "

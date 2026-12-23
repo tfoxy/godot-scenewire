@@ -220,47 +220,63 @@ class PlanningTests(unittest.TestCase):
         self.assertIn({"id": "macos", "kind": "macos", "phase": "setup"}, plan["runs"])
         self.assertIn("macos", mapping["remote"]["capable"])
 
-    def test_macos_is_two_native_two_live_and_two_swap_jobs_plus_equivalence(self):
-        for det in ([], [3, 1]):
-            with self.subTest(determinism=det):
-                plan = matrix.expand(["macos"], determinism=det, table={})
-                self.assertEqual(plan["include"], [])
-                self.assertEqual(plan["shards"], {"macos": 7})
-                mixed = matrix.expand(["macos", "capture-build"], determinism=det, table={})
-                self.assertTrue(mixed["include"])
-                self.assertTrue(all(job["id"] == "capture-build" for job in mixed["include"]))
-                self.assertEqual(mixed["shards"]["macos"], 7)
+    def test_macos_native_live_swap_and_equivalence_plans(self):
+        for enabled in (False, True):
+            total = 7 if enabled else 4
+            for det in ([], [3, 1]):
+                with self.subTest(arm64=enabled, determinism=det), patch.object(matrix, "MACOS_ARM64", enabled, create=True):
+                    plan = matrix.expand(["macos"], determinism=det, table={})
+                    self.assertEqual(plan["include"], [])
+                    self.assertEqual(plan["shards"], {"macos": total})
+                    mixed = matrix.expand(["macos", "capture-build"], determinism=det, table={})
+                    self.assertTrue(mixed["include"])
+                    self.assertTrue(all(job["id"] == "capture-build" for job in mixed["include"]))
+                    self.assertEqual(mixed["shards"]["macos"], total)
 
     def test_merge_requires_native_live_and_swap_architectures_and_equivalence(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            remote = root / "remote.json"
-            remote.write_text(json.dumps({"shards": matrix.expand(["macos"], table={})["shards"]}))
-            jobs = []
-            for name in ("arm64", "x86_64", "live-arm64", "live-x86_64", "swap-arm64", "swap-x86_64",
-                         "equivalence"):
-                job = root / name
-                job.mkdir()
-                row = {"id": "macos", "phase": "setup", "rc": "0", "wall_s": 12,
-                       "lock_wait_s": 0, "lock_hold_s": 0, "lock": {}, "lock_summaries": 0,
-                       "skipped_by_tier": 0, "skipped_remote": [], "skipped_remote_groups": [],
-                       "unavailable": [], "known_flakes": [], "failing": []}
-                (job / "validate-summary.json").write_text(json.dumps({"partial": True, "runs": [row]}))
-                jobs.append(str(job))
-            selections = [(jobs, 0, "0"), ([], 1, "missing")]
-            selections.extend((jobs[:i] + jobs[i + 1:], 1, "missing") for i in range(len(jobs)))
-            for selected, expected_rc, expected_row_rc in selections:
-                with self.subTest(jobs=selected):
-                    result = subprocess.run([sys.executable, "-I", str(SCRIPTS / "lib/validate-summary.py"),
-                        "--merge", "--out", str(root / "merged"), "--expect", "macos", "--remote-json",
-                        str(remote), *selected], capture_output=True, text=True)
-                    self.assertEqual(result.returncode, expected_rc, result.stdout + result.stderr)
-                    summary = json.loads((root / "merged/validate-summary.json").read_text())
-                    self.assertEqual(len(summary["runs"]), 1)
-                    self.assertEqual(summary["runs"][0]["rc"], expected_row_rc)
-                    self.assertEqual(summary["failed"], expected_rc)
-                    if not expected_rc:
-                        self.assertEqual(len(summary["runs"][0]["shards"]), 7)
+        for enabled in (False, True):
+            with tempfile.TemporaryDirectory() as directory, patch.object(matrix, "MACOS_ARM64", enabled, create=True):
+                root = Path(directory)
+                remote = root / "remote.json"
+                plan = matrix.expand(["macos"], table={})
+                remote.write_text(json.dumps(plan))
+                jobs = []
+                names = ["x86_64", "live-x86_64", "swap-x86_64", "equivalence"]
+                if enabled:
+                    names += ["arm64", "live-arm64", "swap-arm64"]
+                for name in names:
+                    job = root / name
+                    job.mkdir()
+                    row = {"id": "macos", "phase": "setup", "rc": "0", "wall_s": 12,
+                           "lock_wait_s": 0, "lock_hold_s": 0, "lock": {}, "lock_summaries": 0,
+                           "skipped_by_tier": 0, "skipped_remote": [], "skipped_remote_groups": [],
+                           "unavailable": [], "known_flakes": [], "failing": []}
+                    (job / "validate-summary.json").write_text(json.dumps({"partial": True, "runs": [row]}))
+                    jobs.append(str(job))
+                selections = [(jobs, 0, "0")]
+                selections.extend((jobs[:n], 1, "missing") for n in range(len(jobs)))
+                selections.extend((jobs[:i] + jobs[i + 1:], 1, "missing") for i in range(len(jobs)))
+                for selected, expected_rc, expected_row_rc in selections:
+                    with self.subTest(arm64=enabled, jobs=selected):
+                        result = subprocess.run([sys.executable, "-I", str(SCRIPTS / "lib/validate-summary.py"),
+                            "--merge", "--out", str(root / "merged"), "--expect", "macos", "--remote-json",
+                            str(remote), *selected], capture_output=True, text=True)
+                        self.assertEqual(result.returncode, expected_rc, result.stdout + result.stderr)
+                        summary = json.loads((root / "merged/validate-summary.json").read_text())
+                        self.assertEqual(len(summary["runs"]), 1)
+                        row = summary["runs"][0]
+                        self.assertEqual(row["rc"], expected_row_rc)
+                        self.assertEqual(summary["failed"], expected_rc)
+                        self.assertEqual(summary["remote"]["suspended"], plan["suspended"])
+                        if enabled:
+                            self.assertNotIn("suspended", row)
+                            self.assertNotIn("NOT RUN (suspended)", result.stdout)
+                        else:
+                            self.assertEqual(row["suspended"], plan["suspended"]["macos"])
+                            self.assertEqual(len(row["suspended"]), 4)
+                            self.assertIn("NOT RUN (suspended): macos-arm64, macos-live-arm64, macos-swap-arm64, macos-equiv (arm64 comparison)", result.stdout)
+                        if not expected_rc:
+                            self.assertEqual(len(row["shards"]), len(names))
 
 
 class SignatureAndRunnerTests(unittest.TestCase):

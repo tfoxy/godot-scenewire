@@ -68,6 +68,9 @@ case "$1 $2" in
 	if [ "$name" = summary ]; then
 		f="${FAKE_GH_FAILED:-0}"
 		printf '{"schema":"render-stream-validate-summary/2","wall_s":1.0,"failed":%s,"runs":[{"id":"pure","phase":"setup","rc":"0","wall_s":1.0%s}],"remote":{"run_url":"u","setup_s":[3.0],"refused":[],"determinism":"%s"}}\n' "$f" "${FAKE_GH_SKIPPED:+,\"skipped_remote_groups\":[\"$FAKE_GH_SKIPPED\"]}" "${FAKE_GH_DET_REQ:-}" >"$dir/validate-summary.json"
+        if [ -n "${FAKE_GH_SUMMARY_FILE:-}" ]; then
+            cp "$FAKE_GH_SUMMARY_FILE" "$dir/validate-summary.json"
+        fi
 		[ -n "${FAKE_GH_DET:-}" ] && printf '{"ok":%s,"runs":4,"shots":{"agree":3,"total":3},"dumps":{"agree":2,"total":2},"cpu_models":{"x-det1x2":"AMD EPYC 9V45 96-Core Processor","x-det2x1":"INTEL(R) XEON(R) PLATINUM 8573C"}}\n' "$FAKE_GH_DET" >"$dir/determinism.json"
 	else
 		[ "${FAKE_GH_FAILED:-0}" = 1 ] && echo x >"$dir/pure-evidence.txt"
@@ -267,6 +270,88 @@ FAKE_GH_MODE=ok bash "$WRAP" --collect "$key" >"$TMP/col.out" 2>&1; rc=$?
 check "--collect downloads and judges the run" test "$rc" = 0
 git push -q origin ":refs/heads/$(remote_branches | sed 's#refs/heads/##')" 2>/dev/null
 
+# ---- macOS suspension reporting (simulated dispatch and collection) -----------------------------
+check "wrapper reports both switch positions, collected suspensions and refuses an unreadable planner" python3 - "$ROOT" "$CLONE" "$TMP" <<'PYTEST'
+import json, os, pathlib, re, subprocess, sys
+root, clone, tmp = map(pathlib.Path, sys.argv[1:])
+matrix = clone / "render-stream/scripts/lib/remote-matrix.py"
+original = matrix.read_text()
+planner = tmp / "macos-planner.sh"
+planner.write_text((tmp / "planner.sh").read_text().replace(
+    ' {"id":"pure","kind":"pure","phase":"setup"},',
+    ' {"id":"macos","kind":"macos","phase":"setup"},\n'
+    ' {"id":"rtc","kind":"rtc","phase":"setup"},\n'
+    ' {"id":"pure","kind":"pure","phase":"setup"},'))
+env = dict(os.environ, RV_PLANNER=str(planner))
+wrapper = ["bash", str(clone / "scripts/remote-validate.sh")]
+gh_log = pathlib.Path(os.environ["FAKE_GH_LOG"])
+reason = "arm64 macOS runners suspended by the user on 2026-12-23"
+names = {"macos": ["macos-arm64", "macos-live-arm64", "macos-swap-arm64",
+                   "macos-equiv (arm64 comparison)"], "rtc": ["rtc-macos"]}
+
+def run(*args, code=0, extra_env=None):
+    result = subprocess.run(wrapper + list(args), cwd=clone, env=env | (extra_env or {}),
+                            capture_output=True, text=True)
+    assert result.returncode == code, result.stdout + result.stderr
+    return result.stdout + result.stderr
+
+def assert_report(output, enabled, requested, *, final=False):
+    checks = [name for run_id in requested for name in names.get(run_id, [])] if not enabled else []
+    lines = [line for line in output.splitlines() if "NOT RUN (suspended)" in line]
+    assert len(lines) == len(checks), output
+    assert all(any(name in line and reason in line for line in lines) for name in checks), output
+    if final:
+        count = len(requested)
+        total = f"{count}/{count} runs pass"
+        if checks:
+            total += f", {len(checks)} suspended checks not run"
+        assert total + ";" in output, output
+    elif checks:
+        assert "not run and not passed" in output, output
+    else:
+        assert "suspended checks not run" not in output, output
+
+try:
+    for enabled in (False, True):
+        content, count = re.subn(r"^MACOS_ARM64 = (True|False)$", f"MACOS_ARM64 = {enabled}", original, flags=re.M)
+        assert count == 1
+        matrix.write_text(content)
+        for requested in (["macos", "rtc"], ["macos"], ["rtc"], ["pure"]):
+            output = run("--dry-run", "--only", ",".join(requested))
+            assert_report(output, enabled, requested)
+        requested = ["macos", "rtc"]
+        suspended = {} if enabled else {run_id: [{"check": name, "reason": reason} for name in names[run_id]]
+                                       for run_id in requested}
+        summary_file = tmp / "macos-summary.json"
+        summary_file.write_text(json.dumps({"runs": [
+            {"id": run_id, "phase": "setup", "rc": "0", "wall_s": 1.0, **(
+                {"suspended": suspended[run_id]} if run_id in suspended else {})} for run_id in requested],
+            "failed": 0, "remote": {"suspended": suspended}}))
+        summary_env = {"FAKE_GH_SUMMARY_FILE": str(summary_file)}
+        dispatched = run("--only", "macos,rtc", extra_env=summary_env)
+        before, final = dispatched.split("remote-validate: watching ", 1)
+        assert_report(before, enabled, requested)
+        assert_report(final, enabled, requested, final=True)
+        key = re.findall(r"run_key=(rv-[^ ]+)", gh_log.read_text())[-1]
+        # Collection uses the saved summary, even if the switch has since changed.
+        matrix.write_text(re.sub(r"^MACOS_ARM64 = (True|False)$", f"MACOS_ARM64 = {not enabled}", content, flags=re.M))
+        assert_report(run("--collect", key, extra_env=summary_env), enabled, requested, final=True)
+    assert_report(run("--only", "pure"), False, ["pure"], final=True)
+    for broken in (None, "raise RuntimeError('broken planner')\n"):
+        if broken is None:
+            matrix.unlink()
+        else:
+            matrix.write_text(broken)
+        gh_log.write_text("")
+        output = run("--only", "macos,rtc", code=2)
+        assert "cannot determine suspended checks" in output, output
+        assert "workflow run" not in gh_log.read_text()
+        assert subprocess.check_output(["git", f"--git-dir={os.environ['FAKE_BARE']}", "for-each-ref",
+                                        "refs/heads/remote-run/"], text=True) == ""
+finally:
+    matrix.write_text(original)
+PYTEST
+
 # ---- remote-run-branch.sh delete ----------------------------------------------------------------------------------------
 RRB="$CLONE/scripts/remote-run-branch.sh"
 git --git-dir="$BARE" tag lightweight main
@@ -385,36 +470,120 @@ assert sys.argv[2] == "1" and s["base"] is None and s["sabotage"] is None
 assert s["skipped_targets"] == 0 and s["runs"][0]["rc"] == "missing"
 PYTEST
 
-# Use the real planner's counts: a hosted job can die before uploading any summary.
-for spec in macos:7 windows:5; do
-	id="${spec%:*}"; total="${spec#*:}"
-	mkdir -p "$TMP/$id-jobs"
-	python3 -I -B "$ROOT/render-stream/scripts/lib/remote-matrix.py" --runs "[\"$id\"]" >"$TMP/$id-jobs/remote.json"
-	jobs=()
-	for ((n=1; n<=total; n++)); do
-		job="$TMP/$id-jobs/job-$n"
-		mkdir -p "$job"
-		mk "$job" "$id" setup 0 1
-		jobs+=("$job")
-		# macOS: both swap jobs missing, one missing, all present; Windows: one missing, all present.
-		if { [ "$id" = macos ] && [ "$n" -ge 5 ]; } || [ "$n" -ge "$((total-1))" ]; then
-			python3 "$VS" --merge --out "$TMP/$id-merged-$n" --expect "$id" \
-				--remote-json "$TMP/$id-jobs/remote.json" "${jobs[@]}" >/dev/null 2>&1; rc=$?
-			check "$id: $n/$total planned summaries merge as missing until all jobs report" python3 - "$TMP/$id-merged-$n/validate-summary.json" "$rc" "$id" "$n" "$total" <<'PYTEST'
-import json, sys
-s = json.load(open(sys.argv[1]))
-run_id, received, total = sys.argv[3], int(sys.argv[4]), int(sys.argv[5])
-missing = received < total
-assert sys.argv[2] == str(int(missing)), (received, total, sys.argv[2])
-assert s["failed"] == int(missing) and len(s["runs"]) == 1
-r = s["runs"][0]
-assert r["id"] == run_id and r["rc"] == ("missing" if missing else "0"), r
-assert len(r["shards"]) == received
-assert s["remote"]["shards"][run_id] == total
+# Both switch positions come from the repository script, with no runtime override.
+check "macOS switch: both plans, sparse cache planner, workflow runner resolution and shard merges" python3 - "$ROOT" "$TMP" <<'PYTEST'
+import json, pathlib, re, subprocess, sys, yaml
+root, tmp = map(pathlib.Path, sys.argv[1:])
+source = root / "render-stream/scripts/lib/remote-matrix.py"
+table = root / "render-stream/scripts/remote-jobs.json"
+validate = yaml.safe_load((root / ".github/workflows/remote-validate.yml").read_text())["jobs"]
+seed_workflow = yaml.safe_load((root / ".github/workflows/remote-cache-seed.yml").read_text())
+seed = seed_workflow["jobs"]
+reason = "arm64 macOS runners suspended by the user on 2026-12-23"
+checks = {"macos": ["macos-arm64", "macos-live-arm64", "macos-swap-arm64", "macos-equiv (arm64 comparison)"],
+          "rtc": ["rtc-macos"]}
+expected_suspended = {run: [{"check": name, "reason": reason} for name in names] for run, names in checks.items()}
+assert str(source.relative_to(root)) not in seed_workflow[True]["push"]["paths"]
+for enabled in (False, True):
+    directory = tmp / str(enabled)
+    directory.mkdir()
+    script = directory / source.name
+    content, count = re.subn(r"^MACOS_ARM64 = (True|False)$", f"MACOS_ARM64 = {enabled}", source.read_text(), flags=re.M)
+    assert count == 1
+    script.write_text(content)
+    command = [sys.executable, "-I", "-B", str(script)]
+    planner = command + ["--table", str(table), "--repo", str(root)]
+    runs = ["macos", "rtc", "windows"]
+    plan = json.loads(subprocess.check_output(planner + ["--runs", json.dumps(runs)]))
+    expected_matrix = ([{"runner": "macos-15", "arch": "arm64"}] if enabled else []) + [
+        {"runner": "macos-15-intel", "arch": "x86_64"}]
+    assert plan["shards"] == {"macos": 7 if enabled else 4, "rtc": 2 if enabled else 1, "windows": 5}
+    assert plan["suspended"] == ({} if enabled else expected_suspended)
+    for requested in (runs, ["macos"], ["rtc"], ["windows"], []):
+        output = directory / "output"
+        output.unlink(missing_ok=True)
+        subprocess.run(planner + ["--runs", json.dumps(requested), "--github-output", str(output)], check=True)
+        outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
+        assert json.loads(outputs["macos_arm64"]) is enabled
+        assert json.loads(outputs["macos_matrix"]) == expected_matrix
+        expected = {k: v for k, v in expected_suspended.items() if k in requested and not enabled}
+        assert json.loads(outputs["suspended"]) == expected
+        report = subprocess.check_output(planner + ["--runs", json.dumps(requested), "--suspended"], text=True)
+        assert len(report.splitlines()) == sum(map(len, expected.values()))
+        assert all(row["check"] in report and row["reason"] in report for rows in expected.values() for row in rows)
+    # The sparse checkout has only the copied script.
+    output.unlink()
+    subprocess.run(command + ["--macos-runners", "--github-output", str(output)], check=True)
+    assert output.read_text().splitlines() == ["macos_matrix=" + json.dumps(expected_matrix)]
+    for key in ("macos_arm64", "macos_matrix", "suspended"):
+        assert validate["plan"]["outputs"][key] == "${{ steps.expand.outputs." + key + " }}"
+    assert seed["plan-macos"]["if"] == "github.ref == 'refs/heads/main'"
+    assert seed["plan-macos"]["runs-on"] == "ubuntu-24.04"
+    assert "--macos-runners" in seed["plan-macos"]["steps"][-1]["run"]
+    assert seed["plan-macos"]["steps"][0]["with"]["sparse-checkout"].strip() == str(source.relative_to(root))
+    assert seed["seed-macos"]["needs"] == "plan-macos"
+    for name in ("macos", "macos-live", "macos-swap", "rtc-macos"):
+        assert "needs.plan.result == 'success'" in validate[name]["if"]
+    assert "needs.plan.outputs.macos_arm64 == 'true'" in validate["rtc-macos"]["if"]
+    for name in ("macos", "macos-live", "macos-swap"):
+        assert validate[name]["strategy"]["matrix"]["include"] == "${{ fromJSON(needs.plan.outputs.macos_matrix) }}"
+    assert seed["seed-macos"]["strategy"]["matrix"]["include"] == "${{ fromJSON(needs.plan-macos.outputs.macos_matrix) }}"
+    # Resolve all runner expressions using the actual plan matrix, including the static jobs.
+    for workflow in (validate, seed):
+        arm64_jobs = []
+        for name, job in workflow.items():
+            runner = job["runs-on"]
+            matrix = job.get("strategy", {}).get("matrix", {})
+            include = matrix.get("include", [{}])
+            if isinstance(include, str):
+                output_key = re.fullmatch(r"\$\{\{ fromJSON\(needs\.[\w-]+\.outputs\.(\w+)\) \}\}", include)[1]
+                include = expected_matrix if output_key == "macos_matrix" else plan["include"]
+            if name == "rtc-macos" and not enabled:
+                continue
+            for row in include:
+                resolved = row["runner"] if runner == "${{ matrix.runner }}" else runner
+                assert "${{" not in resolved
+                if resolved == "macos-15":
+                    arm64_jobs.append(name)
+        assert arm64_jobs == ((["rtc-macos", "macos", "macos-swap", "macos-live"] if workflow is validate else ["seed-macos"]) if enabled else [])
+    download = next(s for s in validate["macos-equiv"]["steps"] if s.get("with", {}).get("name") == "job-macos-arm64")
+    assert "needs.plan.outputs.macos_arm64 == 'true'" in download["if"]
+    judge = next(s for s in validate["macos-equiv"]["steps"] if "lib/m-equiv.py" in s.get("run", ""))
+    assert "--not-run arm64" in judge["run"]
+    merge = next(s for s in validate["merge"]["steps"] if s.get("id") == "merge")
+    assert merge["env"]["SUSPENDED"] == "${{ needs.plan.outputs.suspended }}"
+    assert '"suspended": json.loads(os.environ["SUSPENDED"]' in merge["run"]
+    # Check the expected count on every prefix of macOS shards, including none.
+    for run_id in ("macos", "windows"):
+        total = plan["shards"][run_id]
+        remote = directory / "remote.json"
+        remote.write_text(json.dumps(plan))
+        jobs = []
+        for n in range(total + 1):
+            if n:
+                job = directory / f"{run_id}-{n}"
+                job.mkdir()
+                row = {"id": run_id, "phase": "setup", "rc": "0", "wall_s": 2.5,
+                       "lock_wait_s": 0, "lock_hold_s": 0, "lock": {}, "lock_summaries": 0,
+                       "skipped_by_tier": 0, "unavailable": [], "failing": []}
+                (job / "validate-summary.json").write_text(json.dumps({"runs": [row]}))
+                jobs.append(str(job))
+            out = directory / "merged"
+            result = subprocess.run([sys.executable, str(root / "render-stream/scripts/lib/validate-summary.py"),
+                "--merge", "--out", str(out), "--expect", run_id, "--remote-json", str(remote), *jobs],
+                capture_output=True, text=True)
+            missing = n < total
+            assert result.returncode == int(missing), result.stdout + result.stderr
+            summary = json.loads((out / "validate-summary.json").read_text())
+            assert summary["failed"] == int(missing) and len(summary["runs"]) == 1
+            row = summary["runs"][0]
+            assert row["id"] == run_id and row["rc"] == ("missing" if missing else "0"), row
+            assert len(row.get("shards", [])) == n
+            assert summary["remote"]["shards"][run_id] == total
+            assert summary["remote"]["suspended"] == plan["suspended"]
+            assert row.get("suspended", []) == plan["suspended"].get(run_id, [])
+            assert ("NOT RUN (suspended)" in result.stdout) == bool(row.get("suspended"))
 PYTEST
-		fi
-	done
-done
 
 # ---- pure shards: the fold in --merge ------------------------------------------------------------------------------------------------
 mkdir -p "$TMP/sh"
@@ -726,8 +895,7 @@ assert j['needs'] == ['plan', 'macos-bundle']
 assert "contains(fromJSON(inputs.runs), 'macos')" in j['if']
 assert j['runs-on'] == '${{ matrix.runner }}' and j['timeout-minutes'] <= 45
 assert j['strategy']['fail-fast'] is False
-assert j['strategy']['matrix']['include'] == [
-    {'runner': 'macos-15', 'arch': 'arm64'}, {'runner': 'macos-15-intel', 'arch': 'x86_64'}]
+assert j['strategy']['matrix']['include'] == '${{ fromJSON(needs.plan.outputs.macos_matrix) }}'
 steps = j['steps']
 assert any(s.get('uses', '').endswith('rs-setup') for s in steps)
 assert any(s.get('with', {}).get('name') == 'mruntime' for s in steps)
@@ -1215,7 +1383,7 @@ setup = next(s['with'] for s in workflow['jobs']['macos']['steps'] if s.get('use
 assert setup['rs-net-target'] == 'true' and 'save' not in setup
 seed = yaml.safe_load((root / '.github/workflows/remote-cache-seed.yml').read_text())
 job = seed['jobs']['seed-macos']
-assert job['strategy']['matrix']['runner'] == ['macos-15', 'macos-15-intel']
+assert job['strategy']['matrix']['include'] == '${{ fromJSON(needs.plan-macos.outputs.macos_matrix) }}'
 assert job['if'] == "github.ref == 'refs/heads/main'"
 setup = next(s['with'] for s in job['steps'] if s.get('uses', '').endswith('/rs-setup'))
 assert setup['rs-net-target'] == setup['save'] == 'true'
@@ -1334,7 +1502,7 @@ for job, target, feature in [('seed', 'linux', 'capture-build'), ('seed-libcxx',
     assert cfg['ccache-target'] == target
 assert seed['jobs']['seed-windows']['runs-on'] == w['jobs']['windows-bundle']['runs-on']
 assert seed['jobs']['seed-macos']['runs-on'] == '${{ matrix.runner }}'
-assert seed['jobs']['seed-macos']['strategy']['matrix']['runner'] == ['macos-15', 'macos-15-intel']
+assert seed['jobs']['seed-macos']['strategy']['matrix']['include'] == '${{ fromJSON(needs.plan-macos.outputs.macos_matrix) }}'
 assert 'build-capture.sh --target macos --no-dev-paths' in warm['run']
 for job in ('macos', 'macos-swap', 'windows-bundle'):
     steps = w['jobs'][job]['steps']

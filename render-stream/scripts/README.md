@@ -280,6 +280,22 @@ one set. Entries live in the main checkout's ignored `artifacts/render-stream/so
 `RS_SOURCE_CACHE=0` bypasses it; `source-cache.sh list` and `source-cache.sh prune [--keep N |
 --keep-days N]` manage it (`GSW_SOURCE_CACHE_KEEP`, default 3 keys).
 
+## Hosted macOS validation
+
+Hosted arm64 macOS jobs are suspended. The native, live and swap checks on Intel
+macOS and the Intel file-sink equivalence comparison still run. The arm64
+comparison and the RTC macOS job (desktop Safari, iPhone Simulator Safari and
+Apple library sizes for both architectures) are suspended as well.
+
+The remote wrapper lists the suspended checks before dispatch and in its final
+report, including when collecting a run. Merged summaries record the checks in
+`remote.suspended` and on the affected run rows. These checks are reported as
+not run and do not count as passed. Every remaining shard and verdict is required.
+
+When the suspension is lifted, set `MACOS_ARM64 = True` in
+`render-stream/scripts/lib/remote-matrix.py` to restore the previous jobs and
+shard counts. The arm64 caches will be cold until `remote-cache-seed.yml` runs again.
+
 ## Late-load CanvasTextures
 
 `GRC_CANVAS_TEXTURE_RESOLVE=1` enables adoption of CanvasTextures created before the capture

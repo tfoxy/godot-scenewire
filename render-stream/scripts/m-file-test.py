@@ -183,19 +183,38 @@ class EquivalenceGate(unittest.TestCase):
             negative = artifact / 'mfile-negative/a/gate8/capture'
             negative.mkdir(parents=True)
             (negative / 'recording.rs2').write_bytes(b'changed')
-        with patch.object(sys, 'argv', ['m-equiv', '--linux', str(linux),
-                         '--arm64-art', str(artifacts['arm64']), '--x86_64-art', str(artifacts['x86_64']),
-                         '--out', str(self.directory / 'out')]), \
-             patch.object(equiv.portable, 'expected_table', return_value=table), \
-             patch.object(equiv.portable, 'compare', side_effect=self.compare), \
-             contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(equiv.main(), 0)
-        report = json.loads((self.directory / 'out/m-equiv.json').read_text())
-        self.assertEqual(set(report['architectures']), set(equiv.ARCHES))
-        self.assertEqual(len(self.calls), 50)
-        self.assertTrue(all(gate['ok'] for arch in report['architectures'].values()
-                            for gate in arch['gates'].values()))
-        self.assertEqual(json.loads((self.directory / 'out/validate-summary.json').read_text())['failed'], 0)
+        def run(*options):
+            self.calls.clear()
+            with patch.object(sys, 'argv', ['m-equiv', '--linux', str(linux),
+                             '--x86_64-art', str(artifacts['x86_64']),
+                             '--out', str(self.directory / 'out'), *options]), \
+                 patch.object(equiv.portable, 'expected_table', return_value=table), \
+                 patch.object(equiv.portable, 'compare', side_effect=self.compare), \
+                 contextlib.redirect_stdout(io.StringIO()):
+                rc = equiv.main()
+            return rc, json.loads((self.directory / 'out/m-equiv.json').read_text())
+
+        for enabled in (True, False):
+            with self.subTest(arm64=enabled):
+                options = ['--arm64-art', str(artifacts['arm64'])] if enabled else ['--not-run', 'arm64']
+                rc, report = run(*options)
+                self.assertEqual(rc, 0)
+                self.assertEqual(set(report['architectures']), set(equiv.ARCHES) if enabled else {'x86_64'})
+                self.assertEqual(report.get('not_run', []), [] if enabled else ['arm64'])
+                self.assertEqual(len(self.calls), 50 if enabled else 25)
+                self.assertTrue(all(gate['ok'] for arch in report['architectures'].values()
+                                    for gate in arch['gates'].values()))
+                self.assertEqual(json.loads((self.directory / 'out/validate-summary.json').read_text())['failed'], 0)
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as raised:
+            run('--not-run', 'x86_64')
+        self.assertEqual(raised.exception.code, 2)
+        shutil.rmtree(artifacts['arm64'])
+        self.assertEqual(run('--arm64-art', str(artifacts['arm64']))[0], 1)
+        recording = artifacts['x86_64'] / 'mfile/a/gate0/capture/recording.rs2'
+        recording.write_bytes(b'different')
+        self.assertEqual(run('--not-run', 'arm64')[0], 1)
+        shutil.rmtree(artifacts['x86_64'])
+        self.assertEqual(run('--not-run', 'arm64')[0], 1)
 
     def test_missing_architecture_artifacts_cannot_pass(self):
         with patch.object(sys, 'argv', ['m-equiv', '--linux', str(self.directory / 'linux'),

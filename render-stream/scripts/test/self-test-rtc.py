@@ -87,6 +87,28 @@ class Hosted(unittest.TestCase):
             self.assertEqual(self.verdict()["failed"], 1)
             self.write(host, artifact(host))
 
+    def test_suspended_macos_only_waives_an_absent_macos_artifact(self):
+        matrix = load("remote-matrix")
+        with patch.object(matrix, "MACOS_ARM64", False, create=True):
+            plan = matrix.expand(["rtc"], table={})
+        self.summary["remote"] = {"suspended": plan["suspended"]}
+        (self.jobs / "macos/rtc-macos.json").unlink()
+        result = self.verdict()
+        self.assertEqual(result["failed"], 0)
+        self.assertEqual(set(result["runs"][0]["rtc"]), {"linux"})
+        self.summary["runs"][0]["rc"] = "missing"
+        self.assertEqual(self.verdict()["failed"], 1)
+        self.summary["runs"][0]["rc"] = "0"
+        (self.jobs / "linux/rtc-linux.json").unlink()
+        self.assertEqual(self.verdict()["failed"], 1)
+        self.write("linux", artifact("linux"))
+        self.write("macos", artifact("macos"))
+        self.assertEqual(self.verdict()["failed"], 0)
+        mac = artifact("macos")
+        mac["ok"] = False
+        self.write("macos", mac)
+        self.assertEqual(self.verdict()["failed"], 1)
+
     def test_failed_or_missing_each_browser_fails(self):
         for host in ["linux", "macos"]:
             for label in artifact(host)["browser"]["results"]:

@@ -185,6 +185,9 @@ for x in s["runs"]:
 r = s.get("remote", {})
 for x in r.get("refused", []):
     print(f"  refused {x['id']:<24} {x['reason']}")
+suspended = [check for checks in r.get("suspended", {}).values() for check in checks]
+for check in suspended:
+    print(f"  NOT RUN (suspended): {check['check']}: {check['reason']}")
 # Timing groups inside a correctness gate are never run on a hosted runner (RS_SKIP_TIMING_GROUPS=1):
 # say which, and how to run each locally (quiet machine, `uptime` first).
 LOCAL = {"g1c-rate": ("gate1", "g1a,g1c"), "g1d": ("gate1", "g1a,g1d"), "g2c-pins": ("gate2", "g2a,g2c"),
@@ -196,7 +199,9 @@ for x in s["runs"]:
                f"(or validate-increment.sh --only {x['id']} --tier full)") if gate else f"validate-increment.sh --only {x['id']} --tier full"
         print(f"  skipped timing group {g} ({x['id']}), run it locally: {how}")
 n = len(s["runs"])
-print(f"remote-validate: {n - s['failed']}/{n} runs pass; setup_s {r.get('setup_s')}; {r.get('run_url')}")
+print(f"remote-validate: {n - s['failed']}/{n} runs pass"
+      + (f", {len(suspended)} suspended checks not run" if suspended else "")
+      + f"; setup_s {r.get('setup_s')}; {r.get('run_url')}")
 bad = 1 if s["failed"] else 0
 try:
     d = json.load(open(sys.argv[1].replace("validate-summary.json", "determinism.json")))
@@ -340,6 +345,16 @@ if [ -z "$REMOTE_IDS" ]; then
 	fi
 	[ "$DRY" = 1 ] && exit 0
 	exit 2
+fi
+
+# Check the same switch as the hosted plan before taking a snapshot or dispatching.
+if ! suspended="$(python3 -I -B "$REPO/render-stream/scripts/lib/remote-matrix.py" --suspended --runs "$RUNS_JSON")"; then
+	echo "remote-validate: cannot determine suspended checks; refusing to dispatch" >&2
+	exit 2
+fi
+if [ -n "$suspended" ]; then
+	printf '%s\n' "$suspended" | sed 's/^/remote-validate: /'
+	echo "remote-validate: suspended checks are not run and not passed"
 fi
 
 # ---- snapshot --------------------------------------------------------------------------------------

@@ -125,14 +125,30 @@ jobs:
           ccache-target: windows
           ccache-seed: "true"
 
+  plan-macos:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    outputs:
+      macos_matrix: ${{ steps.expand.outputs.macos_matrix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            render-stream/scripts/lib/remote-matrix.py
+          sparse-checkout-cone-mode: false
+      - id: expand
+        run: python3 -I -B render-stream/scripts/lib/remote-matrix.py --macos-runners --github-output "$GITHUB_OUTPUT"
+
   seed-macos:
+    needs: plan-macos
     if: github.ref == 'refs/heads/main'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 100
     strategy:
       fail-fast: false
       matrix:
-        runner: [macos-15, macos-15-intel]
+        include: ${{ fromJSON(needs.plan-macos.outputs.macos_matrix) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
