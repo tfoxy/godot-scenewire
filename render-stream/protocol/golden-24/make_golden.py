@@ -233,7 +233,7 @@ def coded_cases(suite):
     entries = (
         ('scene-full', 'full', 'zstd-base', '2e8e3482a06cfbfe1f75fa1aa7e09fa12ad9bc6f7b12f0f43d1dffa0184ac65b'),
         ('scene-inline', 'inline', 'zstd-base', 'ed15fc0e277c06d4f84e806ec06786b6b8f7d74d505972c06628c02dbcc23d0e'),
-        ('scene-patch', 'patch', 'zstd-base', '6eb45196f8a587f306520b0db45a8e798b1b6c3a56b412e32f27b0921bf89231'),
+        ('scene-patch', 'patch', 'zstd-base', '102d1b3a654ec1a15eb6e923a14b2a02554bc7608e525aa445fa824a5dc79225'),
         ('scene-patch', 'patch-plain', 'zstd', '3f87cf531f0286581d720fedb098f67bfeb739deb555ea4e6b2e34a13dc1ffa0'),
     )
     suite.index["coding"] = []

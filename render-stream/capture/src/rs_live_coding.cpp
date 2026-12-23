@@ -45,6 +45,38 @@ std::uint64_t get_u64(const std::uint8_t *p) {
   return static_cast<std::uint64_t>(get_u32(p)) | (static_cast<std::uint64_t>(get_u32(p + 4)) << 32);
 }
 
+// A message coded against a base mostly repeats it. Smaller tables than the level's own find the same
+// matches there, and stay in a small processor cache.
+constexpr int kBaseHashLog = 16;   // 8-byte matches
+constexpr int kBaseChainLog = 14;  // kBaseMinMatch-byte matches
+constexpr int kBaseMinMatch = 5;
+// zstd indexes at most the last 2^(hash log + 3) bytes of a prefix. A longer base keeps the level's
+// tables, so that a repeat of its start is still found.
+constexpr std::size_t kSmallBase = std::size_t{1} << (kBaseHashLog + 3);
+
+// The base with the message right behind it: zstd then sees one window, and does not take its slower
+// path for a prefix elsewhere in memory. The frame is the same kind either way.
+struct Joined {
+  // Kept between updates unless one was unusually large.
+  static constexpr std::size_t kKeepBytes = 4u << 20;
+  std::vector<std::uint8_t> bytes;
+
+  void join(const std::uint8_t *base, std::size_t base_size, const std::uint8_t *data, std::size_t size) {
+    bytes.clear();
+    bytes.reserve(base_size + size);
+    bytes.insert(bytes.end(), base, base + base_size);
+    bytes.insert(bytes.end(), data, data + size);
+  }
+  void trim() {
+    if (bytes.capacity() > kKeepBytes) std::vector<std::uint8_t>().swap(bytes);
+  }
+};
+
+Joined &joined() {
+  thread_local Joined buffer;
+  return buffer;
+}
+
 // Appends one frame of data to *out (base: the raw prefix, or null).
 bool compress_frame(const std::uint8_t *data, std::size_t size, const std::uint8_t *base,
                     std::size_t base_size, std::vector<std::uint8_t> *out) {
@@ -56,12 +88,25 @@ bool compress_frame(const std::uint8_t *data, std::size_t size, const std::uint8
       ZSTD_isError(ZSTD_CCtx_setParameter(c, ZSTD_c_contentSizeFlag, 1))) {
     return false;
   }
-  if (base != nullptr && ZSTD_isError(ZSTD_CCtx_refPrefix(c, base, base_size))) {
-    return false;
+  if (base != nullptr) {
+    Joined &buffer = joined();
+    buffer.join(base, base_size, data, size);
+    if (base_size <= kSmallBase &&
+        (ZSTD_isError(ZSTD_CCtx_setParameter(c, ZSTD_c_strategy, ZSTD_dfast)) ||
+         ZSTD_isError(ZSTD_CCtx_setParameter(c, ZSTD_c_hashLog, kBaseHashLog)) ||
+         ZSTD_isError(ZSTD_CCtx_setParameter(c, ZSTD_c_chainLog, kBaseChainLog)) ||
+         ZSTD_isError(ZSTD_CCtx_setParameter(c, ZSTD_c_minMatch, kBaseMinMatch)))) {
+      return false;
+    }
+    if (ZSTD_isError(ZSTD_CCtx_refPrefix(c, buffer.bytes.data(), base_size))) {
+      return false;
+    }
+    data = buffer.bytes.data() + base_size;
   }
   const std::size_t at = out->size();
   out->resize(at + ZSTD_compressBound(size));
   const std::size_t n = ZSTD_compress2(c, out->data() + at, out->size() - at, data, size);
+  if (base != nullptr) joined().trim();
   if (ZSTD_isError(n)) return false;
   out->resize(at + n);
   return true;

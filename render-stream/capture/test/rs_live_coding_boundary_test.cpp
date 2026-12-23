@@ -77,6 +77,20 @@ int main(int argc, char **argv) {
     if (stream.is_open()) write_message(stream, coded);
     seq += 2;
   }
+  // The whole base must stay searchable at any size: an update that repeats it codes to almost nothing.
+  for (const std::size_t size : {1u << 16, (1u << 19) - 1, 1u << 19, (1u << 19) + 1, 700u << 10, 1u << 20}) {
+    Bytes base(size);
+    for (auto &b : base) b = static_cast<std::uint8_t>(rng());
+    Bytes target = base;
+    target[0] ^= 1;
+    if (!lc::encode_transaction(target.data(), target.size(), seq + 1, base.data(), base.size(), seq, &coded) ||
+        !round_trip(target, &base, coded, seq + 1, seq) || coded.size() > 4096) {
+      std::fprintf(stderr, "a repeat of a %zu byte base took %zu bytes\n", size, coded.size());
+      return 1;
+    }
+    ++checks;
+    seq += 2;
+  }
   const std::uint8_t dummy = 0;
   if (!lc::encode_transaction(&dummy, 0, 1, nullptr, 0, 0, &coded)) return 1;
   Bytes decoded;
