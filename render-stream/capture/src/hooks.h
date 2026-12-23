@@ -23,6 +23,7 @@
 
 #include "calib.h"
 #include "rs2_snapshot.h"
+#include "rs_texture_source.h"
 #include "rs_adopt.h"
 #include "rs_mirror.h"
 #include "rs_texture_payload.h"
@@ -90,6 +91,9 @@ void hooks_set_resource_policy(const rs::FormatPolicy &formats, uint64_t max_pay
 // G8kw (rs_texture_worker.h): GRC_TEXTURE_WORKERS, set at arm before the texture hook log starts.
 // The pool itself is started and stopped by entry.cpp; a copy goes to it only while it runs.
 void hooks_set_texture_workers(const rs::TextureWorkerConfig &config);
+
+// The engine's decoder for data bytes, for rs::set_block_decoder().
+rs::DecodedPixels hooks_decode_block(const rs::DecodedShape &shape, const uint8_t *data, std::size_t size);
 
 struct HookPlan {
   std::vector<SlotReplacement> replacements;

@@ -3,6 +3,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstring>
 #include <mutex>
 #include <vector>
 
@@ -53,6 +54,15 @@ struct Binds {
   GDExtensionMethodBindPtr get_format = nullptr;
   GDExtensionMethodBindPtr get_data_size = nullptr;
   GDExtensionMethodBindPtr has_mipmaps = nullptr;
+  GDExtensionMethodBindPtr create_from_data = nullptr;  // static Image.create_from_data -> Image
+  GDExtensionPtrConstructor bytes_new = nullptr;        // PackedByteArray()
+  GDExtensionPtrDestructor bytes_free = nullptr;
+  GDExtensionPtrBuiltInMethod bytes_resize = nullptr;
+  GDExtensionInterfacePackedByteArrayOperatorIndex bytes_index = nullptr;
+  bool from_bytes() const {
+    return create_from_data != nullptr && bytes_new != nullptr && bytes_free != nullptr &&
+           bytes_resize != nullptr && bytes_index != nullptr;
+  }
 };
 Binds g_binds;
 std::mutex g_binds_mutex;
@@ -70,6 +80,18 @@ void resolve_binds() {
   g_binds.get_format = method_bind("Image", "get_format", 3847873762LL);
   g_binds.get_data_size = method_bind("Image", "get_data_size", 3905245786LL);
   g_binds.has_mipmaps = method_bind("Image", "has_mipmaps", 36873697LL);
+  if (g_iface.variant_get_ptr_constructor == nullptr || g_iface.variant_get_ptr_destructor == nullptr ||
+      g_iface.variant_get_ptr_builtin_method == nullptr || g_iface.get_proc_address == nullptr) {
+    return;  // no image from bytes: texture_decode_bytes() refuses
+  }
+  g_binds.create_from_data = method_bind("Image", "create_from_data", 299398494LL);
+  g_binds.bytes_new = g_iface.variant_get_ptr_constructor(GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY, 0);
+  g_binds.bytes_free = g_iface.variant_get_ptr_destructor(GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY);
+  StringName resize("resize");
+  g_binds.bytes_resize = g_iface.variant_get_ptr_builtin_method(
+      GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY, resize.ptr(), 848867239LL);
+  g_binds.bytes_index = reinterpret_cast<GDExtensionInterfacePackedByteArrayOperatorIndex>(
+      g_iface.get_proc_address("packed_byte_array_operator_index"));
 }
 
 // A Ref<RefCounted> return slot (one pointer) the engine's ptrcall assigns into; dropping the
@@ -129,6 +151,50 @@ bool engine_backend(void *image, DecodedImage *out) {
 }
 
 std::atomic<DecodeBackend> g_backend{&engine_backend};
+
+// A PackedByteArray with a copy of `size` bytes.
+struct EngineBytes {
+  EngineBytes(const Binds &binds, const std::uint8_t *data, std::size_t size) : b(binds) {
+    b.bytes_new(slot, nullptr);
+    const std::int64_t length = static_cast<std::int64_t>(size);
+    const GDExtensionConstTypePtr args[] = {&length};
+    std::int64_t error = 0;
+    b.bytes_resize(slot, args, &error, 1);
+    std::uint8_t *dest = error == 0 && size > 0 ? b.bytes_index(slot, 0) : nullptr;
+    if (dest == nullptr) return;
+    std::memcpy(dest, data, size);
+    ok = true;
+  }
+  ~EngineBytes() { b.bytes_free(slot); }
+  EngineBytes(const EngineBytes &) = delete;
+  EngineBytes &operator=(const EngineBytes &) = delete;
+  const Binds &b;
+  alignas(16) unsigned char slot[32] = {};
+  bool ok = false;
+};
+
+// Image.create_from_data: a new Image that no other thread can reach. A size that does not fit the
+// shape gives an empty image, which the backend refuses.
+void *engine_image(std::int64_t format, std::int32_t width, std::int32_t height, bool mipmaps,
+                   const std::uint8_t *data, std::size_t size, std::shared_ptr<void> *hold) {
+  const Binds &b = g_binds;
+  if (!b.from_bytes() || g_iface.object_method_bind_ptrcall == nullptr ||
+      g_iface.ref_get_object == nullptr || g_iface.ref_set_object == nullptr) {
+    return nullptr;
+  }
+  const EngineBytes bytes(b, data, size);
+  if (!bytes.ok) return nullptr;
+  const std::int64_t w = width, h = height;
+  const std::uint8_t mip = mipmaps ? 1 : 0;  // GDExtensionBool
+  const void *args[] = {&w, &h, &mip, &format, bytes.slot};
+  auto holder = std::make_shared<RefSlot>();
+  g_iface.object_method_bind_ptrcall(b.create_from_data, nullptr, args, &holder->slot);
+  void *image = g_iface.ref_get_object(&holder->slot);
+  *hold = std::move(holder);
+  return image;
+}
+
+std::atomic<ImageFactory> g_image_factory{&engine_image};
 
 std::uint64_t now_ns() {
   return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -254,6 +320,24 @@ DecodeResult texture_decode(const DecodeRequest &request) {
   result.hold = std::move(decoded.hold);
   count(true, result.decode_ns, result.data_size);
   return result;
+}
+
+DecodedImage texture_decode_bytes(std::int64_t format, std::int32_t width, std::int32_t height,
+                                  bool mipmaps, const std::uint8_t *data, std::size_t size) {
+  const std::int64_t target = decode_target_format(format);
+  std::shared_ptr<void> source;
+  DecodedImage out;
+  if (target < 0 || data == nullptr || size == 0) return out;
+  void *image = g_image_factory.load()(format, width, height, mipmaps, data, size, &source);
+  if (image == nullptr || !g_backend.load()(image, &out) || out.format != target ||
+      out.width != width || out.height != height || out.mipmaps != mipmaps) {
+    return {};
+  }
+  return out;
+}
+
+void texture_decode_set_image_factory(ImageFactory factory) {
+  g_image_factory.store(factory != nullptr ? factory : &engine_image);
 }
 
 DecodeStats texture_decode_stats() {

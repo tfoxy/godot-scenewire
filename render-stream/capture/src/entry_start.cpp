@@ -504,6 +504,7 @@ void stream_start() {
     g_stream.gate8 = gate8;
     g_stream.policy.decode = gate8.decode_engine ? rs2::TextureDecode::Engine : rs2::TextureDecode::Off;
     rs::texture_decode_set_enabled(gate8.decode_engine);
+    rs::set_block_decoder(gate8.decode_engine ? &hooks_decode_block : nullptr);
   }
   // Texture workers can defer publication while a frame's resources are still pending.
   {

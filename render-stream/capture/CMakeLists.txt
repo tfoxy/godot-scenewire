@@ -56,13 +56,16 @@ add_library(grc_codecs STATIC
   ${GRC_ZSTD_SOURCES}
   vendor/zlib/adler32.c vendor/zlib/crc32.c vendor/zlib/deflate.c vendor/zlib/inffast.c
   vendor/zlib/inflate.c vendor/zlib/inftrees.c vendor/zlib/trees.c vendor/zlib/zutil.c
-  src/rs_http_coding.cpp src/rs_live_coding.cpp src/rs_payload_rest.cpp)
+  src/rs_http_coding.cpp src/rs_live_coding.cpp src/rs_payload_rest.cpp
+  # Read by rs_texture_source.cpp. A target that compiles its own copy links that one.
+  src/rs_texture_source.cpp src/rs_texture_preview.cpp src/rs_texture_payload.cpp)
 target_include_directories(grc_codecs PUBLIC vendor/zstd vendor/zlib src)
 target_compile_definitions(grc_codecs PRIVATE ZSTD_DISABLE_ASM=1 ZSTD_LEGACY_SUPPORT=0)
 # The capture links this archive: GRC_AT_REST_FAULT follows the build mode (rs_payload_rest.cpp).
 target_compile_definitions(grc_codecs PRIVATE SCENEWIRE_DEV_PATHS=$<BOOL:${SCENEWIRE_DEV_PATHS}>)
 target_compile_options(grc_codecs PRIVATE -w -O2)
-set_source_files_properties(src/rs_http_coding.cpp src/rs_live_coding.cpp src/rs_payload_rest.cpp PROPERTIES
+set_source_files_properties(src/rs_http_coding.cpp src/rs_live_coding.cpp src/rs_payload_rest.cpp
+  src/rs_texture_source.cpp PROPERTIES
   COMPILE_OPTIONS "-Wall;-Wextra;-Werror")
 set_target_properties(grc_codecs PROPERTIES
   POSITION_INDEPENDENT_CODE ON C_VISIBILITY_PRESET hidden)
@@ -1375,6 +1378,24 @@ if(EXISTS "${GRC_GODOT_SOURCE}/thirdparty/misc/bcdec.h")
     "${GRC_GODOT_SOURCE}/thirdparty/etcpak/Tables.cpp" PROPERTIES COMPILE_OPTIONS "-w")
 endif()
 grc_add_test(NAME rs_opacity COMMAND rs_opacity_test)
+
+# seat-tex: texture previews and bodies taken from the block source.
+add_executable(rs_texture_source_test test/rs_texture_source_test.cpp
+  src/rs_texture_preview_producer.cpp src/rs_texture_worker.cpp src/rs_texture_delivery.cpp
+  src/rs_texture_cache.cpp src/rs_sha256.cpp)
+target_include_directories(rs_texture_source_test PRIVATE src)
+target_link_libraries(rs_texture_source_test PRIVATE grc_warnings grc_codecs grc_platform Threads::Threads)
+grc_add_test(NAME rs_texture_source COMMAND rs_texture_source_test)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
+  # The engine's own decoders: a small extension checks strips against whole decodes in the template.
+  add_library(rs_texture_strip_probe MODULE test/rs_texture_strip_probe.cpp
+    src/rs_texture_decode.cpp src/iface.cpp)
+  target_include_directories(rs_texture_strip_probe PRIVATE src vendor)
+  target_link_libraries(rs_texture_strip_probe PRIVATE grc_warnings grc_codecs grc_platform Threads::Threads)
+  grc_add_test(NAME rs_texture_strip_godot COMMAND bash
+    ${CMAKE_CURRENT_SOURCE_DIR}/test/rs_texture_strip_godot_test.sh $<TARGET_FILE:rs_texture_strip_probe>)
+  set_tests_properties(rs_texture_strip_godot PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 90)
+endif()
 
 # Disk: each test executable compiles its own copy of the capture sources it needs, and under
 # RelWithDebInfo's full -g about 70% of those objects is DWARF (a Linux build tree reached 3-4 GB).

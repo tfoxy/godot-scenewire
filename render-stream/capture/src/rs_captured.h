@@ -31,6 +31,7 @@ namespace rs {
 // and every wire size stay the identity payload's (rs_payload_rest.h).
 enum class RestCoding : std::uint8_t { Identity, Zstd, Gzip };  // live::Coding's values
 struct RestSibling;  // rs_payload_rest.h
+struct DecodedFrom;  // rs_texture_source.h
 
 // One payload body: the bytes as held (identity, or coded), plus the facts of the coding.
 // Everything that only moves the pointer or weighs it sees a vector; anything that reads the
@@ -57,6 +58,9 @@ class PayloadBytes : public PageBytes {
   // Read and written only under that module's mutex; never part of held_bytes(), which a map
   // caches at insert (the census counts it apart).
   mutable std::shared_ptr<RestSibling> sibling;
+  // A decoded texture payload: the block body it was decoded from, and its page previews (a few
+  // kilobytes, outside held_bytes(); the census counts them). Set before the body is shared.
+  std::shared_ptr<const DecodedFrom> decoded_from;
 
   bool coded() const { return rest != RestCoding::Identity; }
   // The identity payload's size: the hash's bytes, every wire `payload_bytes`.

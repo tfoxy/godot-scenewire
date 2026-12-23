@@ -16,6 +16,7 @@
 #include <thread>
 
 #include "rs_http_coding.h"
+#include "rs_texture_source.h"
 
 namespace grc {
 namespace rs {
@@ -161,6 +162,7 @@ void code_at_rest(PayloadPtr *bytes) {
   coded->rest = coding;
   coded->identity_bytes = identity->size();
   coded->rest_tried = true;
+  coded->decoded_from = identity->decoded_from;
   if (g_keep_identity.load(std::memory_order_acquire)) {
     coded->kept_identity = identity;  // the sabotage: the identity body stays held beside it
   }
@@ -671,6 +673,9 @@ void RestCensus::add(const PayloadPtr &body, std::unordered_set<const void *> *s
   held_bytes += body->held_bytes();
   capacity_slack_bytes += body->capacity() - body->size();
   identity_bytes += body->identity_size();
+  if (body->decoded_from != nullptr && body->decoded_from->previews != nullptr) {
+    preview_bytes += body->decoded_from->previews->bytes();
+  }
   {
     std::lock_guard<std::mutex> lock(g_sibling_mutex);
     if (body->sibling != nullptr && body->sibling->state == RestSibling::State::Ready) {

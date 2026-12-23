@@ -102,7 +102,7 @@ enum class InflateSite : std::uint8_t {
   Sabotage,  // a sabotage's corrupted copy
   Restore,   // a released path-less texture restored to the dummy at disarm
   Sibling,   // the source of a sibling coding's encode (the sibling pool)
-  Preview,   // the post-publication loading-preview worker
+  Preview,   // the post-publication loading-preview worker (a block body's front, or the body itself)
   kCount,
 };
 const char *inflate_site_name(InflateSite site);
@@ -238,6 +238,7 @@ struct RestCensus {
   // Sibling bodies made, and their bytes (held beside the at-rest body, outside held_bytes).
   std::uint64_t siblings = 0;
   std::uint64_t sibling_bytes = 0;
+  std::uint64_t preview_bytes = 0;  // page previews kept with decoded bodies, outside held_bytes
   // Counts `body` once per distinct pointer (`seen` is the caller's dedup set).
   void add(const PayloadPtr &body, std::unordered_set<const void *> *seen);
 };

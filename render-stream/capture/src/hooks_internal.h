@@ -39,6 +39,7 @@
 #include "rs_texture_release.h"
 #include "rs_evict.h"
 #include "rs_payload_rest.h"
+#include "rs_texture_source.h"
 #include "rs_texture_worker.h"
 #include "rs_variant.h"
 
@@ -1037,8 +1038,7 @@ inline rs::PayloadCopy copy_payload(const ImageFacts &facts, const Ref *image, r
                              rs::TextureJobPtr *job,
                              std::shared_ptr<rs::WarmTaskBase> *warm = nullptr) {
   rs::PayloadCopy copy = copy_payload_identity(facts, image, bytes, job, warm);
-  rs::code_at_rest(bytes);
-  rs::code_at_rest(&copy.block_bytes);
+  rs::rest_payloads(&copy, bytes, false);
   return copy;
 }
 

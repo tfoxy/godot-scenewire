@@ -17,6 +17,7 @@
 #ifndef GRC_RS_TEXTURE_DECODE_H
 #define GRC_RS_TEXTURE_DECODE_H
 
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 
@@ -79,6 +80,12 @@ bool texture_decode_perturb_active();
 // Decodes `request` into a payload-ready image (see the header comment).
 DecodeResult texture_decode(const DecodeRequest &request);
 
+// The decode of an image given as its data bytes. Null `data` when an engine call is unavailable or
+// the result is not the table's format at this shape. Any thread: every engine object it touches is
+// its own. Callers leave ASTC out, because the engine's setup for it writes shared state. Not counted in the totals, which are of textures captured.
+DecodedImage texture_decode_bytes(std::int64_t format, std::int32_t width, std::int32_t height,
+                                  bool mipmaps, const std::uint8_t *data, std::size_t size);
+
 // Totals since arm, for result.json's `stream.gate8.decode`.
 struct DecodeStats {
   std::int64_t decoded = 0;   // handled requests
@@ -91,6 +98,12 @@ DecodeStats texture_decode_stats();
 
 // Test seam: replaces the engine backend (nullptr restores it).
 void texture_decode_set_backend(DecodeBackend backend);
+
+// Makes an Image from data bytes, kept alive by `hold`; its object, or null.
+using ImageFactory = void *(*)(std::int64_t format, std::int32_t width, std::int32_t height, bool mipmaps,
+                               const std::uint8_t *data, std::size_t size, std::shared_ptr<void> *hold);
+// Test seam: replaces the engine's Image.create_from_data (nullptr restores it).
+void texture_decode_set_image_factory(ImageFactory factory);
 
 }  // namespace rs
 }  // namespace grc

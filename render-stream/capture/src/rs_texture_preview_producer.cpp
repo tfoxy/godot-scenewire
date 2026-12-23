@@ -2,6 +2,7 @@
 #include "rs_payload_rest.h"
 #include "rs_texture_payload.h"
 #include "rs_sha256.h"
+#include "rs_texture_source.h"
 #include <algorithm>
 #include <chrono>
 #include <cstring>
@@ -47,6 +48,62 @@ IdentityFront inflate_front(const PayloadPtr &body, std::uint64_t pixels) {
     return std::size_t(std::min(total, meta + 16 + pixels));
   });
 }
+// The page preview the texture's own worker made, if any.
+const TexturePreview *made_preview(const PreviewKey &key, const PreviewSource &source) {
+  if (key.region || !source.body || !source.body->decoded_from) return nullptr;
+  const auto &previews = source.body->decoded_from->previews;
+  return previews ? previews->find(key.size) : nullptr;
+}
+// Reductions of a decoded texture from its block body: each run of rows some key reads is decoded
+// once, when the first key of the run is computed.
+class BlockRows {
+ public:
+  explicit BlockRows(const PayloadPtr &body) {
+    if (!body || !body->decoded_from) return;
+    shape_ = body->decoded_from->shape;
+    if (block_strip_bytes(shape_.block_format) != 0) block_ = body->decoded_from->block.lock();
+  }
+  void want(const rs2::PreviewRegion &box) {
+    if (!block_) return;
+    const auto [begin, end] = rows(box);
+    if (begin < end && end <= shape_.height) runs_.push_back({begin / 4 * 4, end, {}, false});
+  }
+  void merge() {
+    std::sort(runs_.begin(), runs_.end(), [](const Run &a, const Run &b) { return a.begin < b.begin; });
+    std::vector<Run> merged;
+    for (Run &run : runs_) {
+      if (!merged.empty() && run.begin <= (merged.back().end + 3) / 4 * 4) {
+        merged.back().end = std::max(merged.back().end, run.end);
+      } else merged.push_back(std::move(run));
+    }
+    runs_ = std::move(merged);
+  }
+  bool reduce(const PreviewSource &s, std::uint32_t size, rs2::PreviewRegion box, TexturePreview *out) {
+    if (s.width != shape_.width || s.height != shape_.height ||
+        image_format_from_name(s.format) != shape_.format) return false;
+    const auto [begin, end] = rows(box);
+    for (Run &run : runs_) {
+      if (begin < run.begin || end > run.end) continue;
+      if (!run.tried) {
+        run.tried = true;
+        run.strip = decode_rows(block_, shape_, run.begin, run.end);
+      }
+      if (!run.strip.pixels.data) return false;
+      if (box) (*box)[1] -= run.strip.first;
+      return texture_preview(run.strip.pixels.data, run.strip.pixels.size, shape_.format, shape_.width,
+                             run.strip.count, size, box, out);
+    }
+    return false;
+  }
+ private:
+  struct Run { std::uint32_t begin = 0, end = 0; RowStrip strip; bool tried = false; };
+  std::pair<std::uint32_t, std::uint32_t> rows(const rs2::PreviewRegion &box) const {
+    return box ? std::pair{(*box)[1], (*box)[1] + (*box)[3]} : std::pair{0u, shape_.height};
+  }
+  DecodedShape shape_;
+  PayloadPtr block_;
+  std::vector<Run> runs_;
+};
 CacheKey persistent_key(const PreviewKey &k) { return {k.hash, "preview", "b1/" + std::to_string(k.size)}; }
 }
 TexturePreviewProducer::TexturePreviewProducer(TextureCache *cache, Submit submit)
@@ -59,6 +116,7 @@ void TexturePreviewProducer::compute(const std::shared_ptr<Job> &job) {
   IdentityFront source;
   std::size_t offset = 0;
   bool tried = false;
+  std::optional<BlockRows> blocks;
   const auto box_of = [](const PreviewKey &key, const PreviewSource &s) {
     return preview_physical_region(key.region, s.logical_width, s.logical_height, s.width, s.height);
   };
@@ -76,8 +134,25 @@ void TexturePreviewProducer::compute(const std::shared_ptr<Job> &job) {
         }
       }
     }
+    const auto box = box_of(key, published);
+    bool reduced = false;
     if (!result.hit) {
-      if (!tried) {
+      if (const TexturePreview *made = made_preview(key, published)) {
+        result.preview = *made;
+        reduced = true;
+      } else {
+        if (!blocks) {
+          blocks.emplace(published.body);
+          for (auto rest = at; rest != job->sources.end(); ++rest) {
+            if (!made_preview(rest->first, rest->second)) blocks->want(box_of(rest->first, rest->second));
+          }
+          blocks->merge();
+        }
+        reduced = blocks->reduce(published, key.size, box, &result.preview);
+      }
+    }
+    if (!result.hit) {
+      if (!reduced && !tried) {
         tried = true;
         // The pixels this key and every later one read; the earlier ones were served.
         std::uint64_t pixels = 0;
@@ -96,9 +171,8 @@ void TexturePreviewProducer::compute(const std::shared_ptr<Job> &job) {
         } else source = {};
       }
       const auto &s = published;
-      const auto box = box_of(key, s);
-      if (!source.hold || !texture_preview(source.data + offset, source.size - offset,
-          image_format_from_name(s.format), s.width, s.height, key.size, box, &result.preview)) result.failed = true;
+      if (!reduced && (!source.hold || !texture_preview(source.data + offset, source.size - offset,
+          image_format_from_name(s.format), s.width, s.height, key.size, box, &result.preview))) result.failed = true;
       if (!result.failed && !key.region && persistent_ && persistent_->enabled()) {
         std::vector<std::uint8_t> bytes;
         put(&bytes, result.preview.width); put(&bytes, result.preview.height);
@@ -196,8 +270,11 @@ void TexturePreviewProducer::service_previews(std::uint64_t frame, std::uint64_t
     }
     if (!found) return;
     const auto cached = cache_.find(key);
-    if (cached != cache_.end()) {
-      if (offer(key, cached->second)) {
+    // A persistent cache is still read and filled on the worker, with the same preview.
+    const TexturePreview *ready = cached != cache_.end() ? &cached->second
+        : persistent_ && persistent_->enabled() ? nullptr : made_preview(key, source);
+    if (ready) {
+      if (offer(key, *ready)) {
         ++counters->cache_hits; counters->compute_us.push_back(0);
         if (log) log("preview: hash=" + key.hash + " region=" + region_name(key.region) +
             " size=" + std::to_string(key.size) + " compute_ms=0 publication_frames=" +

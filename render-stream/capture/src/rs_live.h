@@ -937,6 +937,8 @@ class Hub {
   void prune_previews(const rs::Captured *snapshot);
   PreviewCounters preview_counters_;
   std::size_t preview_viewers_ = 0;
+  // Tells the texture workers which page previews the connections, without `leaving`, want.
+  void update_preview_page_sizes(const Conn *leaving);
   std::uint64_t preview_demand_epoch_ = 0, preview_demand_cached_epoch_ = ~std::uint64_t(0);
   std::uint64_t preview_publication_epoch_ = 0;
   rs::PreviewDemand preview_demand_;

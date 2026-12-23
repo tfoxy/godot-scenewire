@@ -463,6 +463,17 @@ bool worker_copy(int64_t data_bytes) {
          rs::texture_worker_pool().running();
 }
 
+}  // namespace
+
+rs::DecodedPixels hooks_decode_block(const rs::DecodedShape &shape, const uint8_t *data, std::size_t size) {
+  rs::DecodedImage image =
+      rs::texture_decode_bytes(shape.block_format, static_cast<int32_t>(shape.width),
+                               static_cast<int32_t>(shape.height), shape.mipmaps, data, size);
+  if (image.data == nullptr || image.format != shape.format) return {};
+  return {std::move(image.hold), image.data, static_cast<std::size_t>(image.data_size)};
+}
+
+namespace {
 // The worker side: exactly copy_payload's copy (or copy_decoded's decode) on the duplicate.
 void run_texture_job(const rs::TextureJobPtr &job, std::shared_ptr<ImageDuplicate> dup,
                      rs::PayloadCopy base, bool decode, rs::DecodeRequest request,
@@ -493,8 +504,7 @@ void run_texture_job(const rs::TextureJobPtr &job, std::shared_ptr<ImageDuplicat
   }
   dup.reset();  // the duplicate dies here, before the job is visible as done
   // TDR: the body's coding at rest is the job's last step, on this worker (rs_payload_rest.h).
-  rs::code_at_rest(&bytes);
-  rs::code_at_rest(&actual.block_bytes);
+  rs::rest_payloads(&actual, &bytes, true);
   job->finish(actual, std::move(bytes));
 }
 
@@ -903,8 +913,7 @@ RID hook_texture_2d_create(void *self, const Ref *image) {
   const uint64_t forward_ns = now_ns() - t_forward;
   // TDR: a synchronous body is coded at rest once the engine has its call (copy_payload's tail,
   // moved after the forward: the engine is not kept waiting on the coding).
-  rs::code_at_rest(&bytes);
-  rs::code_at_rest(&copy.block_bytes);
+  rs::rest_payloads(&copy, &bytes, false);
   bool unheld = forwarded != image;  // until the mirror takes it
   if (rs::registry_on()) {
     rs::registry_note_texture_create(result.id, to_registry_facts(facts), forwarded != image);
@@ -975,8 +984,7 @@ void hook_texture_2d_update(void *self, RID texture, const Ref *image, int layer
   const uint64_t t_forward = now_ns();
   original<FnTexture2dUpdate>(kTexture2dUpdate)(self, texture, image, layer);
   const uint64_t forward_ns = now_ns() - t_forward;
-  rs::code_at_rest(&bytes);  // TDR: as texture_2d_create, after the engine's call
-  rs::code_at_rest(&copy.block_bytes);
+  rs::rest_payloads(&copy, &bytes, false);  // TDR: as texture_2d_create, after the engine's call
   if (logging) {
     std::lock_guard<std::mutex> order(g_texture_order);
     const bool omit = omitted("texture_2d_update");

@@ -28,6 +28,7 @@
 #include "rs_ws.h"
 #include "rs_payload_rest.h"
 #include "rs_live_internal.h"
+#include "rs_texture_source.h"
 
 namespace grc {
 namespace rs2 {
@@ -62,6 +63,7 @@ Hub::Hub(LiveTransport *transport, LiveConfig config, Session session_template)
 
 Hub::~Hub() {
   former_.reset();  // HC5: runs what is queued, then joins the encode thread
+  if (preview_viewers_ != 0) rs::set_preview_page_sizes(0);
   batch_.clear();
 #if SCENEWIRE_DEV_PATHS
   for (auto &entry : conns_) {
@@ -127,6 +129,17 @@ void Hub::set_basis_demand(Conn &c, rs::BasisDemand demand) {
   if (!finished_ && basis_demand_observer_) basis_demand_observer_(basis_demand_);
 }
 
+void Hub::update_preview_page_sizes(const Conn *leaving) {
+  std::uint64_t sizes = 0;
+  for (const auto &entry : conns_) {
+    const Conn &c = *entry.second;
+    if (&c == leaving || c.state == State::Closed || !c.loading_previews) continue;
+    const auto page = c.loading_previews->page;
+    if (page >= 1 && page <= 64) sizes |= std::uint64_t(1) << (page - 1);
+  }
+  rs::set_preview_page_sizes(sizes);
+}
+
 void Hub::release_closed(Conn &c) {
   set_basis_demand(c, {});
   c.echo.reset();  // render-stream.md "Input echo": freed on disconnect or session replacement
@@ -139,6 +152,7 @@ void Hub::release_closed(Conn &c) {
     c.preview_hints.clear();
     c.preview_inputs = {};
     preview_retained_stale_ = true;
+    update_preview_page_sizes(&c);
   }
   if (c.meta_grant != nullptr) {
     ++item_meta_version_;  // TAG1: the union may shrink to nothing
@@ -464,7 +478,7 @@ void Hub::handle_text(Conn &c, const LiveEvent &event, std::uint64_t frame) {
       c.input_echo = message.input_echo;
       c.loading_previews = message.loading_previews;
       if (message.client_flipbooks) c.flipbook_grant_epoch = flipbooks_.grant(c.s.connection);
-      if (c.loading_previews) { ++preview_viewers_; ++preview_demand_epoch_; }
+      if (c.loading_previews) { ++preview_viewers_; ++preview_demand_epoch_; update_preview_page_sizes(nullptr); }
       if (c.client_tweens) tweens_.grant(c.s.connection, c.version);
       c.hello_received = true;
       c.credit = true;  // the hello is the credit for the session and seq 1
