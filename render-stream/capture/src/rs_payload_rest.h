@@ -109,7 +109,8 @@ const char *inflate_site_name(InflateSite site);
 
 // The identity payload of `body`: `body` itself when it is not coded, otherwise a fresh inflated
 // copy (counted under `site`; the keep-identity sabotage's kept body instead, uncounted). Null for
-// a null body, or when the inflate fails (counted as `inflate_failed`).
+// a null body, or when the inflate fails (counted as `inflate_failed`), and for a recipe whose
+// payload is not made: a reader on a worker calls materialized() first (rs_payload_recipe.h).
 std::shared_ptr<const PageBytes> identity_of(const PayloadPtr &body,
                                                              InflateSite site);
 
@@ -207,12 +208,15 @@ std::shared_ptr<SiblingQueue> make_sibling_queue(SiblingSubmit submit);
 bool start_sibling(const PayloadPtr &body, const std::shared_ptr<SiblingQueue> &queue,
                    SiblingPriority priority);
 
-// The bytes `body` holds in the host's second coding, 0 when none is made. A size probe for memory
+// The bytes `body` holds beside its own: its form in the host's second coding, 0 when none is made,
+// and for a recipe the finished body with its second form. A size probe for memory
 // accounting: it is not a request, so it counts nothing and starts nothing.
 std::uint64_t sibling_held_bytes(const PayloadPtr &body);
 // Moves after any body's sibling_held_bytes() changed. A caller that reads it before the sizes
 // can keep a sum of them until it moves.
 std::uint64_t sibling_generation();
+// Moves it, for a body that gained other bytes beside its own (rs_payload_recipe.h).
+void note_held_change();
 
 // `body` in `coding` when that is its sibling and made. Otherwise null, and when `stream` is given
 // and the encode is still running, *stream is set to it (follow it: counted as streamed). Never
@@ -231,6 +235,7 @@ struct RestCensus {
   // Identity bytes held for bodies that are (or should have been) coded: a coded body's kept
   // identity copy, and an untried body's own bytes. The check wants 0.
   std::uint64_t identity_bytes_held = 0;
+  std::uint64_t recipes = 0;         // held as a recipe; once made, the finished body is a body too
   std::uint64_t held_bytes = 0;      // what the bodies hold in memory
   std::uint64_t identity_bytes = 0;  // what they would hold as identity
   // Allocated beyond their sizes (vector capacity): memory held that held_bytes does not show.

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Decodes strips of block rows with the engine's own decoders and compares them with whole decodes.
+# Decodes strips of block rows with the engine's own decoders and compares them with whole decodes,
+# and makes payloads again from their recipes.
 set -euo pipefail
 binary="$HOME/.cache/godot-render-stream/templates/4.5.1-stable/linux_release.x86_64"
 probe="$1"

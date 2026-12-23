@@ -1,3 +1,4 @@
+#include "rs_payload_recipe.h"
 #include "rs_platform.h"
 #include "rs_texture_preview_producer.h"
 #include "rs_detach_release.h"
@@ -132,6 +133,23 @@ void siblings_open() {
   rs::set_sibling_cancel(false);
 }
 
+void recipes_open(bool allowed) {
+  recipes_close();
+  rs::reset_recipe_stats();
+  if (allowed) {
+    // Ahead of textures not started.
+    rs::set_recipe_submit([](std::function<void()> work) {
+      return rs::texture_worker_pool().submit_front(std::move(work), false);
+    });
+  }
+  rs::set_recipe_policy(allowed, g_stream.policy.inline_max_bytes);
+}
+
+void recipes_close() {
+  rs::set_recipe_policy(false);
+  rs::set_recipe_submit({});
+}
+
 // Any thread: the first request for a body's second coding starts its encode from the I/O thread.
 // The pool runs the turns in order; rs_payload_rest.h decides which encode each turn runs.
 bool sibling_submit(std::function<void()> work) {
@@ -189,6 +207,7 @@ void workers_finish() {
     return;
   }
   rs::adopt_warm_cancel();
+  rs::set_recipe_submit({});  // queued ones are dropped, a request from here on gets 503
   rs::texture_worker_pool().stop();
   g_stream.workers_started = false;
   rs::mirror_instance().set_publish_pending(false);
@@ -330,6 +349,15 @@ void emit_at_rest() {
   json.field("out_bytes", static_cast<int64_t>(st.sibling.out_bytes));
   json.field("ns", static_cast<int64_t>(st.sibling.ns));
   json.field("misses", static_cast<int64_t>(st.sibling.misses));
+  json.object_end();
+  const rs::RecipeStats recipes = rs::recipe_stats();
+  json.key("recipes").object_begin();
+  json.field("held", static_cast<int64_t>(recipes.held));
+  json.field("identity_bytes", static_cast<int64_t>(recipes.identity_bytes));
+  json.field("made", static_cast<int64_t>(recipes.made));
+  json.field("failed", static_cast<int64_t>(recipes.failed));
+  json.field("dropped", static_cast<int64_t>(recipes.dropped));
+  json.field("ns", static_cast<int64_t>(recipes.ns));
   json.object_end();
   std::unordered_set<const void *> seen_mirror;
   rs::RestCensus mirror;

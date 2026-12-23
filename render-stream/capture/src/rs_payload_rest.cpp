@@ -16,6 +16,7 @@
 #include <thread>
 
 #include "rs_http_coding.h"
+#include "rs_payload_recipe.h"
 #include "rs_texture_source.h"
 
 namespace grc {
@@ -124,7 +125,7 @@ bool rest_codable(const std::uint8_t *data, std::size_t size) {
 }
 
 void code_at_rest(PayloadPtr *bytes) {
-  if (bytes == nullptr || *bytes == nullptr || (*bytes)->coded()) {
+  if (bytes == nullptr || *bytes == nullptr || (*bytes)->coded() || (*bytes)->recipe != nullptr) {
     return;
   }
   const RestCoding coding = static_cast<RestCoding>(g_coding.load(std::memory_order_acquire));
@@ -198,6 +199,10 @@ const char *inflate_site_name(InflateSite site) {
 
 std::shared_ptr<const PageBytes> identity_of(const PayloadPtr &body,
                                                              InflateSite site) {
+  if (body != nullptr && body->recipe != nullptr) {
+    const PayloadPtr made = settled(body);
+    return made != body ? identity_of(made, site) : nullptr;
+  }
   if (body == nullptr || !body->coded()) {
     return body;
   }
@@ -226,6 +231,10 @@ std::shared_ptr<const PageBytes> identity_of(const PayloadPtr &body,
 IdentityFront identity_front(
     const PayloadPtr &body, InflateSite site,
     const std::function<std::size_t(const std::uint8_t *data, std::size_t ready)> &needed) {
+  if (body != nullptr && body->recipe != nullptr) {
+    const PayloadPtr made = settled(body);
+    return made != body ? identity_front(made, site, needed) : IdentityFront{};
+  }
   IdentityFront out;
   const std::size_t size = body != nullptr ? static_cast<std::size_t>(body->identity_size()) : 0;
   if (body == nullptr || body->rest != RestCoding::Zstd || body->kept_identity != nullptr ||
@@ -613,6 +622,11 @@ bool start_sibling(const PayloadPtr &body, const std::shared_ptr<SiblingQueue> &
   return queue->submit([turn] { turn->run(); });
 }
 
+void note_held_change() {
+  std::lock_guard<std::mutex> lock(g_sibling_mutex);
+  g_sibling_generation.fetch_add(1, std::memory_order_release);
+}
+
 std::uint64_t sibling_generation() {
   // Under the mutex, so a body sibling_held_bytes() would already count has moved the generation.
   std::lock_guard<std::mutex> lock(g_sibling_mutex);
@@ -622,6 +636,10 @@ std::uint64_t sibling_generation() {
 std::uint64_t sibling_held_bytes(const PayloadPtr &body) {
   if (body == nullptr) {
     return 0;
+  }
+  if (body->recipe != nullptr) {
+    const PayloadPtr made = settled(body);
+    return made != body ? made->held_bytes() + sibling_held_bytes(made) : 0;
   }
   std::lock_guard<std::mutex> lock(g_sibling_mutex);
   const std::shared_ptr<RestSibling> &sib = body->sibling;
@@ -664,6 +682,15 @@ void set_rest_main_thread() { g_main_thread.store(std::this_thread::get_id()); }
 
 void RestCensus::add(const PayloadPtr &body, std::unordered_set<const void *> *seen) {
   if (body == nullptr || !seen->insert(body.get()).second) {
+    return;
+  }
+  if (body->recipe != nullptr) {
+    ++recipes;
+    if (body->decoded_from->previews != nullptr) preview_bytes += body->decoded_from->previews->bytes();
+    const PayloadPtr made = settled(body);
+    if (made == body) return;
+    add(made, seen);
+    if (body->decoded_from->previews != nullptr) preview_bytes -= body->decoded_from->previews->bytes();
     return;
   }
   if (!body->coded() && !rest_codable(body->data(), body->size())) {

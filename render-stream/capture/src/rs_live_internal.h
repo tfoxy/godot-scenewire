@@ -170,6 +170,8 @@ struct Hub::Conn {
   std::uint64_t opened_ns = 0;
   bool hello_received = false;
   rs::BasisDemand basis_demand;
+  rs::DecodedDemand decoded_demand;
+  bool whole_bodies = false;  // its carrier fetches whole bodies and cannot wait for one
   bool astc = false;  // the session is of delivery mode `astc` (only on a host of that mode)
   AckStage credit_stage = AckStage::Submitted;
   bool client_tweens = false;

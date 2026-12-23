@@ -58,14 +58,15 @@ add_library(grc_codecs STATIC
   vendor/zlib/inflate.c vendor/zlib/inftrees.c vendor/zlib/trees.c vendor/zlib/zutil.c
   src/rs_http_coding.cpp src/rs_live_coding.cpp src/rs_payload_rest.cpp
   # Read by rs_texture_source.cpp. A target that compiles its own copy links that one.
-  src/rs_texture_source.cpp src/rs_texture_preview.cpp src/rs_texture_payload.cpp)
+  src/rs_texture_source.cpp src/rs_payload_recipe.cpp src/rs_texture_preview.cpp
+  src/rs_texture_payload.cpp src/rs_sha256.cpp)
 target_include_directories(grc_codecs PUBLIC vendor/zstd vendor/zlib src)
 target_compile_definitions(grc_codecs PRIVATE ZSTD_DISABLE_ASM=1 ZSTD_LEGACY_SUPPORT=0)
 # The capture links this archive: GRC_AT_REST_FAULT follows the build mode (rs_payload_rest.cpp).
 target_compile_definitions(grc_codecs PRIVATE SCENEWIRE_DEV_PATHS=$<BOOL:${SCENEWIRE_DEV_PATHS}>)
 target_compile_options(grc_codecs PRIVATE -w -O2)
 set_source_files_properties(src/rs_http_coding.cpp src/rs_live_coding.cpp src/rs_payload_rest.cpp
-  src/rs_texture_source.cpp PROPERTIES
+  src/rs_texture_source.cpp src/rs_payload_recipe.cpp PROPERTIES
   COMPILE_OPTIONS "-Wall;-Wextra;-Werror")
 set_target_properties(grc_codecs PROPERTIES
   POSITION_INDEPENDENT_CODE ON C_VISIBILITY_PRESET hidden)
@@ -1039,7 +1040,7 @@ grc_add_test(NAME rs_texture_payload COMMAND rs_texture_payload_test)
 
 add_executable(rs_hints_test test/rs_hints_test.cpp src/rs_hints.cpp src/rs2_codec.cpp)
 target_include_directories(rs_hints_test PRIVATE src)
-target_link_libraries(rs_hints_test PRIVATE grc_warnings)
+target_link_libraries(rs_hints_test PRIVATE grc_warnings grc_codecs Threads::Threads)
 grc_add_test(NAME rs_hints COMMAND rs_hints_test)
 
 add_executable(rs_texture_preview_test test/rs_texture_preview_test.cpp
@@ -1386,6 +1387,21 @@ add_executable(rs_texture_source_test test/rs_texture_source_test.cpp
 target_include_directories(rs_texture_source_test PRIVATE src)
 target_link_libraries(rs_texture_source_test PRIVATE grc_warnings grc_codecs grc_platform Threads::Threads)
 grc_add_test(NAME rs_texture_source COMMAND rs_texture_source_test)
+add_executable(rs_payload_recipe_test test/rs_payload_recipe_test.cpp src/rs_resource_store.cpp
+  src/rs_hints.cpp src/rs_carrier_set.cpp src/rs_ws.cpp src/rs_sha1.cpp src/rs_net_module.cpp src/report.cpp src/rs2_codec.cpp
+  src/rs_audio_assets.cpp src/rs_audio_slab.cpp src/rs_audio_wire.cpp)
+target_include_directories(rs_payload_recipe_test PRIVATE src)
+target_link_libraries(rs_payload_recipe_test PRIVATE grc_warnings grc_codecs grc_platform Threads::Threads ${CMAKE_DL_LIBS})
+grc_add_test(NAME rs_payload_recipe COMMAND rs_payload_recipe_test)
+add_executable(rs_recipe_stream_test test/rs_recipe_stream_test.cpp
+  src/rs2_codec.cpp src/rs2_diff.cpp src/rs_canvas_texture_shim.cpp src/rs_histogram.cpp ${GRC_LIVE_SOURCES}
+  src/rs_flipbooks.cpp src/rs_tweens.cpp src/rs_hints.cpp src/rs_item_meta.cpp src/rs_publish.cpp src/rs13_predict.cpp
+  src/rs_resource_store.cpp src/report.cpp src/rs_sha1.cpp src/rs_ws.cpp src/rs_texture_worker.cpp
+  src/rs_texture_delivery.cpp ${GRC_MIRROR_SOURCES} src/rs_resource_log.cpp src/rs_shader_payload.cpp
+  src/rs_mesh_payload.cpp)
+target_include_directories(rs_recipe_stream_test PRIVATE src test)
+target_link_libraries(rs_recipe_stream_test PRIVATE grc_warnings grc_codecs grc_platform Threads::Threads)
+grc_add_test(NAME rs_recipe_stream COMMAND rs_recipe_stream_test)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
   # The engine's own decoders: a small extension checks strips against whole decodes in the template.
   add_library(rs_texture_strip_probe MODULE test/rs_texture_strip_probe.cpp

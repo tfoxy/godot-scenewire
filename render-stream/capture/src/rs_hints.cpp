@@ -1,4 +1,5 @@
 #include "rs_hints.h"
+#include "rs_payload_recipe.h"
 #include "rs_dev_paths.h"
 
 #include <algorithm>
@@ -95,6 +96,13 @@ std::uint64_t at_rest_bytes(const Entry &entry, const SiblingBytes &sibling) {
                             [&](const auto &b) { return b.first == body->first; }))
       continue;
     total += one(body->second);
+  }
+  // A decoded payload held as a recipe keeps its block body alive: weighed once, here when the hint
+  // does not list it.
+  const PayloadPtr block = recipe_block(entry.body);
+  if (block != nullptr && std::none_of(entry.variant_bodies.begin(), entry.variant_bodies.end(),
+                                       [&block](const auto &b) { return b.second == block; })) {
+    total += one(block);
   }
   return total;
 }

@@ -393,6 +393,7 @@ rs::PayloadCopy derive_decoded(const rs::PayloadCopy &copy, rs::DecodeRequest re
         out.data_bytes = expected;
         out.source_key = key.source;
         out.cache_outcome = "hit";
+        out.decoder_unproven = !rs::texture_format_decoded(copy.format);
         *bytes = std::make_shared<rs::PayloadBytes>(std::move(data));
         *handled = true;
         return out;

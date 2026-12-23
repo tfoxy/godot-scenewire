@@ -10,6 +10,7 @@
 #include "report.h"
 #include "rs_astc_reduce.h"
 #include "rs_http_coding.h"
+#include "rs_payload_recipe.h"
 #include "rs_payload_rest.h"
 
 namespace grc {
@@ -267,25 +268,91 @@ void ServedResources::corrupt(const std::string &hash) {
     const ServedKey key = ServedKey::from(hash);
     const auto it = served_.find(key);
     if (it != served_.end() && it->second != nullptr) {
-      bytes_ -= std::min(bytes_, it->second->held_bytes());
+      release_bytes(it->second, bytes_);
       it->second = corrupted_copy(it->second);
       if (whole_body_viewers_ > 0) {
         fresh.push_back(it->second);
       }
-      bytes_ += it->second->held_bytes();
+      hold_bytes(it->second, bytes_);
     }
   }
   start_siblings(fresh, {});
 }
 
+ServedResources::~ServedResources() {
+  count_whole_body_viewer(static_cast<int>(-whole_body_viewers_));
+  for (const auto &entry : served_) release_bytes(entry.second, bytes_);
+}
+
+void ServedResources::await_locked(const PayloadPtr &body) {
+  if (whole_body_viewers_ > 0 && unmade(body)) awaited_.push_back(body);
+}
+
+bool ServedResources::whole_bodies_ready() {
+  std::vector<PayloadPtr> waiting;
+  std::vector<PayloadPtr> made;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::erase_if(awaited_, [this, &made](const PayloadPtr &body) {
+      if (held_locked(recipe_hash(body)) != body) return true;
+      if (unmade(body)) return false;
+      made.push_back(settled(body));
+      return true;
+    });
+    waiting = awaited_;
+  }
+  // Such a carrier asks once and does not wait for a second coding either.
+  for (const PayloadPtr &body : made) start_sibling(body, siblings_, SiblingPriority::Published);
+  for (const PayloadPtr &body : waiting) materialize(body, false);  // again when its job failed
+  return waiting.empty();
+}
+
+std::size_t ServedResources::awaited() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return awaited_.size();
+}
+
+void ServedResources::set_decoded_demand(const DecodedDemand &demand) {
+  std::vector<PayloadPtr> published;
+  std::vector<PayloadPtr> hinted;
+  {
+    // As whole_body_viewer(): a body added meanwhile is collected here or sees the new demand.
+    std::lock_guard<std::mutex> lock(mutex_);
+    const bool more = !decoded_demand().covers(demand);
+    rs::set_decoded_demand(demand);
+    if (!more) return;
+    for (const auto &entry : served_) {
+      if (recipe_needed(entry.second)) published.push_back(entry.second);
+    }
+    for (const auto &entry : hinted_) {
+      if (recipe_needed(entry.second)) hinted.push_back(entry.second);
+    }
+  }
+  for (const auto *bodies : {&published, &hinted}) {
+    for (const PayloadPtr &body : *bodies) materialize(body, false);
+  }
+}
+
 void ServedResources::start_siblings(const std::vector<PayloadPtr> &published,
                                      const std::vector<PayloadPtr> &hinted) {
+  // Only a carrier that fetches whole bodies needs a made recipe's second coding ahead of a request.
+  bool whole = false;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    whole = whole_body_viewers_ > 0;
+  }
+  const auto ahead = [whole](const PayloadPtr &body) { return whole ? settled(body) : body; };
   for (const PayloadPtr &body : published) {
-    start_sibling(body, siblings_, SiblingPriority::Published);
+    start_sibling(ahead(body), siblings_, SiblingPriority::Published);
+  }
+  for (const auto *bodies : {&published, &hinted}) {
+    for (const PayloadPtr &body : *bodies) {
+      if (recipe_needed(body)) materialize(body, false);
+    }
   }
   std::uint64_t queued = 0;
   for (const PayloadPtr &body : hinted) {
-    queued += start_sibling(body, siblings_, SiblingPriority::Hinted) ? 1 : 0;
+    queued += start_sibling(ahead(body), siblings_, SiblingPriority::Hinted) ? 1 : 0;
   }
   if (queued != 0) {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -296,20 +363,27 @@ void ServedResources::start_siblings(const std::vector<PayloadPtr> &published,
 void ServedResources::whole_body_viewer(bool opened) {
   std::vector<PayloadPtr> published;
   std::vector<PayloadPtr> hinted;
+  std::vector<PayloadPtr> let_go;  // freed outside the lock
   {
     // Counted and collected under one lock: a body added meanwhile is either collected here or
     // sees the viewer when it is added.
     std::lock_guard<std::mutex> lock(mutex_);
     whole_body_viewers_ += opened ? 1 : -1;
+    count_whole_body_viewer(opened ? 1 : -1);
+    if (whole_body_viewers_ == 0) {
+      let_go.swap(awaited_);
+    }
     if (!opened || whole_body_viewers_ != 1) {
       return;
     }
     published.reserve(served_.size());
     for (const auto &entry : served_) {
       published.push_back(entry.second);
+      await_locked(entry.second);
     }
     for (const auto &entry : hinted_) {
       hinted.push_back(entry.second);
+      await_locked(entry.second);
     }
   }
   start_siblings(published, hinted);
@@ -340,10 +414,11 @@ bool ServedResources::add_locked(const std::string &hash, const PayloadPtr &payl
   if (hash == corrupt_) {
     entry.first->second = corrupted_copy(payload);
   }
-  if (whole_body_viewers_ > 0) {
+  if (whole_body_viewers_ > 0 || recipe_needed(entry.first->second)) {
     newly_served_.push_back(entry.first->second);
+    await_locked(entry.first->second);
   }
-  bytes_ += entry.first->second->held_bytes();  // TDR: the bytes held (coded at rest)
+  hold_bytes(entry.first->second, bytes_);  // TDR: the bytes held (coded at rest)
   ++totals_.pinned;
   if (events != nullptr) {
     // An event is only a line for the hook log, and it costs the key's spelling back, so it is
@@ -425,7 +500,6 @@ void ServedResources::add_map_locked(const PayloadMap &map, std::uint64_t frame,
 
 void ServedResources::note_max_locked() {
   totals_.retained_max = std::max<std::uint64_t>(totals_.retained_max, served_.size());
-  totals_.retained_bytes_max = std::max(totals_.retained_bytes_max, bytes_);
 }
 
 void ServedResources::pin(const std::vector<const PayloadMap *> &maps, std::uint64_t frame,
@@ -490,7 +564,7 @@ void ServedResources::retire_locked(const PayloadMap &current,
   }
   const auto retire_one = [&](std::map<ServedKey, PayloadPtr>::iterator it, bool in_base) {
     const std::uint64_t size = it->second != nullptr ? it->second->identity_size() : 0;
-    bytes_ -= std::min(bytes_, it->second != nullptr ? it->second->held_bytes() : 0);
+    release_bytes(it->second, bytes_);
     ++totals_.retired;
     if (in_base) {
       ++totals_.retired_unpinned;
@@ -612,10 +686,13 @@ void ServedResources::set_hinted(std::map<std::string, PayloadPtr> hinted) {
     std::lock_guard<std::mutex> lock(mutex_);
     for (auto &entry : hinted) {
       const ServedKey key = ServedKey::from(entry.first);
-      if (whole_body_viewers_ > 0) {
+      if (whole_body_viewers_ > 0 || recipe_needed(entry.second)) {
         // Another body under a known hash has no sibling of its own yet.
         const auto known = hinted_.find(key);
-        if (known == hinted_.end() || known->second != entry.second) fresh.push_back(entry.second);
+        if (known == hinted_.end() || known->second != entry.second) {
+          fresh.push_back(entry.second);
+          await_locked(entry.second);
+        }
       }
       next.emplace(key, std::move(entry.second));
     }
@@ -644,7 +721,7 @@ std::shared_ptr<const PageBytes> ServedResources::lookup(std::string_view hash) 
   PayloadPtr held;
   {
     std::lock_guard<std::mutex> lock(mutex_);
-    held = held_locked(hash);
+    held = settled(held_locked(hash));
   }
   // TDR: an identity reader of a body coded at rest gets it inflated here, on the caller's thread
   // and outside the mutex (a decompress of bytes in memory, never a texture decode), kept by
@@ -660,7 +737,7 @@ std::shared_ptr<const PageBytes> ServedResources::lookup_coded(
   PayloadPtr held;
   {
     std::lock_guard<std::mutex> lock(mutex_);
-    held = held_locked(hash);
+    held = settled(held_locked(hash));
   }
   // TDR: the stored body, exactly as it is held, when it is held in `coding`; nothing is ever
   // compressed here (the body was coded where it was built).
@@ -676,24 +753,25 @@ std::shared_ptr<const PageBytes> ServedResources::lookup_coded(
   return sibling_bytes(held, static_cast<RestCoding>(coding));
 }
 
-live::ResourceBody ServedResources::lookup_body(std::string_view hash, live::Coding accepted) {
-  PayloadPtr held;
-  {
-    std::lock_guard<std::mutex> lock(mutex_);
-    held = held_locked(hash);
-  }
+namespace {
+
+// What a GET that accepts `accepted` gets of `body` as it is now.
+live::ResourceBody body_answer(const PayloadPtr &body, live::Coding accepted,
+                               const std::shared_ptr<SiblingQueue> &siblings) {
+  const PayloadPtr held = settled(body);
   live::ResourceBody out;
-  if (held == nullptr) {
+  out.identity_bytes = held->identity_size();
+  if (held->recipe != nullptr) {
+    out.unavailable = true;
     return out;
   }
-  out.identity_bytes = held->identity_size();
   if (accepted != live::Coding::Identity && held->coded()) {
     // The stored body when it is held in `accepted`, else the second coding's body once made, or
     // its encode to follow, started here when this is the first request for it.
     if (static_cast<std::uint8_t>(held->rest) == static_cast<std::uint8_t>(accepted)) {
       out.bytes = held;
     } else {
-      start_sibling(held, siblings_, SiblingPriority::Demand);
+      start_sibling(held, siblings, SiblingPriority::Demand);
       out.bytes = sibling_body(held, static_cast<RestCoding>(accepted), &out.stream);
     }
     if (out.bytes != nullptr || out.stream != nullptr) {
@@ -702,7 +780,29 @@ live::ResourceBody ServedResources::lookup_body(std::string_view hash, live::Cod
     }
   }
   out.bytes = identity_of(held, InflateSite::Get);
+  out.unavailable = out.bytes == nullptr;  // no memory to inflate it: a later request may find some
   return out;
+}
+
+}  // namespace
+
+live::ResourceBody ServedResources::lookup_body(std::string_view hash, live::Coding accepted) {
+  PayloadPtr held;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    held = held_locked(hash);
+  }
+  if (held == nullptr) return {};
+  if (auto job = materialize(held)) {
+    // `resume` holds the body, so the request gets it even when the hash is retired meanwhile. It does
+    // not start another job: a request whose job failed is told so.
+    live::ResourceBody out;
+    out.identity_bytes = held->identity_size();
+    out.pending = std::move(job);
+    out.resume = [held, accepted, siblings = siblings_] { return body_answer(held, accepted, siblings); };
+    return out;
+  }
+  return body_answer(held, accepted, siblings_);
 }
 
 bool ServedResources::lookup_coded_body(std::string_view hash, live::Coding coding,
@@ -710,9 +810,9 @@ bool ServedResources::lookup_coded_body(std::string_view hash, live::Coding codi
   PayloadPtr held;
   {
     std::lock_guard<std::mutex> lock(mutex_);
-    held = held_locked(hash);
+    held = settled(held_locked(hash));
   }
-  if (held == nullptr) {
+  if (held == nullptr || held->recipe != nullptr) {
     return false;
   }
   out->identity_bytes = held->identity_size();
@@ -743,8 +843,7 @@ std::uint64_t ServedResources::retained() const {
 }
 
 std::uint64_t ServedResources::retained_bytes() const {
-  std::lock_guard<std::mutex> lock(mutex_);
-  return bytes_;
+  return bytes_->total.load();
 }
 
 std::set<std::string> ServedResources::retained_hashes() const {
@@ -768,8 +867,15 @@ std::uint64_t ServedResources::recount_after_flipbooks(const std::vector<const P
 std::uint64_t ServedResources::retained_bytes_beyond(
     const std::vector<const PayloadMap *> &known) const {
   std::lock_guard<std::mutex> lock(mutex_);
+  // A recipe of `known` can be finished before it is served, through a hint.
+  std::uint64_t unserved = 0;
+  const auto added = [&](const PayloadMap::value_type &entry) {
+    const PayloadPtr made = settled(entry.second);
+    if (made != entry.second && served_.count(ServedKey::from(entry.first)) == 0) unserved += made->held_bytes();
+  };
   if (!known_valid_ || serve_skip_ || known.empty() || known[0] == nullptr) {
-    return beyond_full_locked(known);
+    if (!known.empty() && known[0] != nullptr) std::for_each(known[0]->begin(), known[0]->end(), added);
+    return beyond_full_locked(known) + unserved;
   }
   // HC4b: served_ is last_current_, last_bases_ and extras_ (pin() has not run since the last
   // retire()), so a hash beyond `known` is an extra or a hash of one of those maps that known[0]
@@ -781,7 +887,7 @@ std::uint64_t ServedResources::retained_bytes_beyond(
   };
   const auto none = [](const PayloadMap::value_type &) {};
   const auto both = [](const PayloadMap::value_type &, const PayloadMap::value_type &) {};
-  diff_shared_maps(last_current_, first, lost, none, both);
+  diff_shared_maps(last_current_, first, lost, added, both);
   for (const PayloadMap &base : last_bases_) {
     diff_shared_maps(base, first, lost, none, both);
   }
@@ -808,7 +914,7 @@ std::uint64_t ServedResources::retained_bytes_beyond(
           ") differ from the full walk's (" + std::to_string(want) + ")";
     }
   }
-  return total;
+  return total + unserved;
 }
 
 std::uint64_t ServedResources::beyond_full_locked(
@@ -841,7 +947,9 @@ PayloadMap ServedResources::retained_payloads() const {
 
 ServedResources::Totals ServedResources::totals() const {
   std::lock_guard<std::mutex> lock(mutex_);
-  return totals_;
+  Totals out = totals_;
+  out.retained_bytes_max = bytes_->max.load();
+  return out;
 }
 
 std::string ServedResources::dropped_hash() const {

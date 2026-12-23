@@ -4,6 +4,7 @@
 #include <atomic>
 #include <cstring>
 
+#include "rs_payload_recipe.h"
 #include "rs_payload_rest.h"
 #include "rs_resource_log.h"
 #include "rs_texture_payload.h"
@@ -43,6 +44,15 @@ std::uint64_t PagePreviews::bytes() const {
 }
 
 void set_block_decoder(BlockDecoder decoder) { g_decoder.store(decoder, std::memory_order_release); }
+
+bool has_block_decoder() { return g_decoder.load(std::memory_order_acquire) != nullptr; }
+
+DecodedPixels decode_block_payload(const PageBytes &payload, const DecodedShape &shape) {
+  const BlockDecoder decoder = g_decoder.load(std::memory_order_acquire);
+  const std::size_t offset = data_offset(payload.data(), payload.size());
+  return decoder != nullptr && offset != 0 ? decoder(shape, payload.data() + offset, payload.size() - offset)
+                                           : DecodedPixels{};
+}
 
 std::size_t block_strip_bytes(std::int64_t block_format) {
   switch (block_format) {
@@ -107,7 +117,7 @@ std::shared_ptr<const PagePreviews> make_page_previews(const std::uint8_t *pixel
   return out;
 }
 
-void rest_payloads(PayloadCopy *copy, PayloadPtr *bytes, bool page_previews) {
+void rest_payloads(PayloadCopy *copy, PayloadPtr *bytes, bool on_worker) {
   code_at_rest(&copy->block_bytes);
   if (*bytes != nullptr && copy->block_bytes != nullptr && copy->source_format >= 0) {
     auto from = std::make_shared<DecodedFrom>();
@@ -115,13 +125,20 @@ void rest_payloads(PayloadCopy *copy, PayloadPtr *bytes, bool page_previews) {
                    static_cast<std::uint32_t>(copy->height), copy->mipmaps};
     from->block = copy->block_bytes;
     const std::size_t offset = data_offset((*bytes)->data(), (*bytes)->size());
-    if (page_previews && offset != 0) {
+    if (on_worker && offset != 0) {
       from->previews = make_page_previews((*bytes)->data() + offset, (*bytes)->size() - offset, from->shape);
+    }
+    if (on_worker && recipe_wanted(*copy)) {
+      if (PayloadPtr recipe = make_recipe(copy, from->previews)) {
+        *bytes = std::move(recipe);
+        return;
+      }
     }
     // The body was built by this copy and no other thread has it yet.
     const_cast<PayloadBytes &>(**bytes).decoded_from = std::move(from);
   }
   code_at_rest(bytes);
+  *bytes = share_body(copy->hash, std::move(*bytes));
 }
 
 }  // namespace grc::rs

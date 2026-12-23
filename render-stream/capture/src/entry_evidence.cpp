@@ -836,6 +836,8 @@ void census_fields(JsonWriter *json, const rs::RestCensus &c) {
   json->field("coded", static_cast<int64_t>(c.coded));
   json->field("not_smaller", static_cast<int64_t>(c.not_smaller));
   json->field("untried", static_cast<int64_t>(c.untried));
+  json->field("recipes", static_cast<int64_t>(c.recipes));
+  json->field("preview_bytes", static_cast<int64_t>(c.preview_bytes));
   json->field("identity_bytes_held", static_cast<int64_t>(c.identity_bytes_held));
   json->field("held_bytes", static_cast<int64_t>(c.held_bytes));
   json->field("identity_bytes", static_cast<int64_t>(c.identity_bytes));

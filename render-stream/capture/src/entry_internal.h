@@ -661,6 +661,10 @@ void hints_finish();
 
 // The sibling pool (defined with the stream's teardown, below).
 void siblings_open();
+// The jobs that make decoded payloads held as recipes (rs_payload_recipe.h), from a stream's start to
+// the stop of its texture workers, before the linger. close is idempotent.
+void recipes_open(bool allowed);
+void recipes_close();
 void siblings_close_begin();
 
 bool sibling_submit(std::function<void()> work);

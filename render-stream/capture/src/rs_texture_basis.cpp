@@ -7,6 +7,7 @@
 #include "rs_basis_encode.h"
 #include "rs_sha256.h"
 #include "rs_texture_cache.h"
+#include "rs_payload_recipe.h"
 #include "rs_payload_rest.h"
 #include "rs_texture_payload.h"
 
@@ -219,7 +220,7 @@ void run_basis_job(BasisJob *job, const BasisConfig &config) {
     return;
   }
   // TDR: the decoded body is held coded at rest; the encode reads it inflated, on this pool.
-  const auto source = rs::identity_of(job->source(), rs::InflateSite::Basis);
+  const auto source = rs::identity_of(rs::materialized(job->source()), rs::InflateSite::Basis);
   std::vector<PageBytes> levels;
   if (source == nullptr || !grt1_rgba8_levels(*source, job->format(), job->width(), job->height(),
                                               job->mipmaps(), &levels, generator->base_only())) {

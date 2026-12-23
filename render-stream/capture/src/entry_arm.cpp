@@ -1137,6 +1137,7 @@ void arm_release() {
   const std::size_t adopt_freed = rs::adopt_release();
   g_meta.host.release();
   g_meta.on = false;
+  recipes_close();
   rs::texture_cache().close();
   rs::settings_install({});
   // Detach also cleans a standby attachment at shutdown. Its last arm was already released;

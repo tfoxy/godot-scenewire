@@ -1,3 +1,4 @@
+#include "rs_payload_recipe.h"
 #include "rs_platform.h"
 #include "rs_dev_paths.h"
 #include "rs_texture_preview_producer.h"
@@ -1166,6 +1167,12 @@ void stream_start() {
                                                           : "") +
              (g_stream.workers_started ? "" : " (pool failed to start: copies stay synchronous)"));
   }
+  // Decoded payloads may be held as recipes only when live receivers are all that reads bodies: files
+  // and a store take every body, a prepare, drain or wait frame wants the encodes that read them now,
+  // and the sabotages act on bodies as they are held.
+  recipes_open(!g_live.listen.empty() && !files && !prepare_only && g_stream.workers_started &&
+               !(g_stream.basis && (g_stream.basis_config.drain || g_stream.basis_config.wait_frame != 0)) &&
+               sabotage.config.kind == rs2::SabotageKind::None && rs::has_block_decoder());
   // G8ku: the encode pool, and the mirror's way to it, before the mirror sees any call.
   const bool live_basis_only = g_stream.basis && !files && !prepare_only &&
       !g_stream.basis_config.drain && g_stream.basis_config.wait_frame == 0;
@@ -1739,6 +1746,12 @@ void stream_start() {
           rs::mirror_instance().update_live_basis_demand(demand);
         });
       }
+      g_live.hub->set_decoded_demand_observer([](const rs::DecodedDemand &demand) {
+        if (g_live.served != nullptr) g_live.served->set_decoded_demand(demand);
+      });
+      g_live.hub->set_whole_bodies_ready([] {
+        return g_live.served == nullptr || g_live.served->whole_bodies_ready();
+      });
       g_live.hub->set_observer([](const rs2::ConnEvent &e) {
         if (e.kind == rs2::ConnEvent::Connected) {
           g_api->client_connected(e.connection, {{"carrier", e.carrier},

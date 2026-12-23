@@ -2986,10 +2986,48 @@ void test_http_pending_input(grc::live::TlsContext *tls, Connect connect_client)
   server.stop(0);
 }
 
+// A GET that waits for its body keeps its slot, also once an earlier response has left the socket.
+template <class Connect>
+void test_http_waiting_keeps_slot(grc::live::TlsContext *tls, Connect connect_client) {
+  struct Source : FakeResourceSource {
+    std::shared_ptr<grc::rs::BodyStream> job = std::make_shared<grc::rs::BodyStream>();
+    std::string slow = make_hash('c');
+    grc::live::ResourceBody lookup_body(std::string_view hash, grc::live::Coding accepted) override {
+      grc::live::ResourceBody out = FakeResourceSource::lookup_body(hash, accepted);
+      if (hash != slow || job->state() != grc::rs::BodyStream::State::Open) return out;
+      out.resume = [body = out] { return body; };
+      out.bytes = nullptr;
+      out.pending = job;
+      return out;
+    }
+  } source;
+  const auto quick = make_hash('d');
+  source.set(quick, pattern_bytes(8, 4));
+  source.set(source.slow, pattern_bytes(64, 5));
+  grc::live::Server server;
+  auto config = g7n_config();
+  config.tls = tls;
+  config.max_http_clients = 1;
+  std::string error;
+  check(server.start(config, &source, &error), "waiting GET server starts: " + error);
+  const auto get_quick = plain_http_request("GET", config.resource_prefix + quick);
+  const auto get_slow = plain_http_request("GET", config.resource_prefix + source.slow);
+  auto waiter = connect_client(server.port());
+  check(waiter->send(get_quick + get_slow), "send a GET and one that waits");
+  check(waiter->response().status == 200, "the first is answered");
+  auto other = connect_client(server.port());
+  check(other->send(get_quick) && other->response().status == 503, "a waiting GET holds its slot");
+  source.job->finish(true);
+  const auto body = waiter->response();
+  check(body.ok && body.status == 200 && body.body == *source.lookup(source.slow), "the waiting GET is answered");
+  server.stop(0);
+}
+
 // Run the same admission and slow-reader cases through both transports.
 template <class Connect>
 void test_http_slots(grc::live::TlsContext *tls, Connect connect_client) {
   test_http_pending_input(tls, connect_client);
+  test_http_waiting_keeps_slot(tls, connect_client);
   FakeResourceSource source;
   const auto small = make_hash('9');
   const auto large = make_hash('a');

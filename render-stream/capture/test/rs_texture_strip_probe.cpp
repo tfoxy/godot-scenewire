@@ -1,5 +1,6 @@
 // Runs inside the Godot release template: the engine's decoders on whole images, on strips of block
-// rows, and on several threads at once. Prints one line per format, then a verdict line.
+// rows, for payloads made again from a recipe, and on several threads at once. Prints one line per format, then a verdict line.
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -8,7 +9,10 @@
 #include <vector>
 
 #include "iface.h"
+#include "rs_payload_recipe.h"
 #include "rs_payload_rest.h"
+#include "rs_resource_log.h"
+#include "rs_sha256.h"
 #include "rs_texture_decode.h"
 #include "rs_texture_payload.h"
 #include "rs_texture_source.h"
@@ -55,6 +59,45 @@ bool check(std::int64_t format, std::uint32_t width, std::uint32_t height) {
   return true;
 }
 
+// A decoded payload held as a recipe and made again is the payload the first decode gave, mipmaps
+// included: the body is checked against the first one's hash.
+bool check_recipe(std::int64_t format, std::uint32_t width, std::uint32_t height) {
+  const std::size_t block = rs::block_strip_bytes(format);
+  std::size_t size = 0;
+  for (std::uint32_t w = width, h = height;; w = std::max(1u, w / 2), h = std::max(1u, h / 2)) {
+    size += std::size_t((w + 3) / 4) * ((h + 3) / 4) * block;
+    if (w == 1 && h == 1) break;
+  }
+  std::mt19937 rng(unsigned(format) * 31 + height);
+  std::vector<std::uint8_t> data(size);
+  for (auto &b : data) b = std::uint8_t(rng());
+  const std::int64_t target = rs::decode_target_format(format);
+  const rs::DecodedPixels first = decode({format, target, width, height, true}, data.data(), data.size());
+  if (first.data == nullptr) return false;
+  const auto payload = [&](std::int64_t f, const std::uint8_t *d, std::size_t n) {
+    auto out = std::make_shared<rs::PayloadBytes>();
+    rs::payload_header(rs::payload_meta(rs::image_format_name(f), width, height, true, std::int64_t(n)), n, out.get());
+    out->insert(out->end(), d, d + n);
+    return out;
+  };
+  const auto body = payload(target, first.data, first.size), source = payload(format, data.data(), data.size());
+  rs::PayloadCopy copy;
+  copy.source_format = format;
+  copy.format = target;
+  copy.width = width;
+  copy.height = height;
+  copy.mipmaps = true;
+  copy.hash = sha256_hex(body->data(), body->size());
+  copy.payload_bytes = std::int64_t(body->size());
+  copy.block_format = rs::image_format_name(format);
+  copy.block_hash = sha256_hex(source->data(), source->size());
+  copy.block_bytes = source;
+  rs::code_at_rest(&copy.block_bytes);
+  const rs::PayloadPtr made = rs::materialized(rs::make_recipe(&copy, nullptr));
+  const auto whole = rs::identity_of(made, rs::InflateSite::Get);
+  return whole != nullptr && whole->size() == body->size() && std::memcmp(whole->data(), body->data(), body->size()) == 0;
+}
+
 double decode_ms(std::int64_t format, std::uint32_t side) {
   const auto data = blocks(side, side, rs::block_strip_bytes(format), 7);
   const rs::DecodedShape shape{format, rs::decode_target_format(format), side, side, false};
@@ -76,6 +119,7 @@ void run(void *, GDExtensionInitializationLevel level) {
     ++formats;
     bool same = true;
     for (const auto &[w, h] : {std::pair{64u, 48u}, {61u, 47u}, {4u, 4u}, {3u, 9u}, {130u, 2u}}) same = check(format, w, h) && same;
+    for (const auto &[w, h] : {std::pair{64u, 48u}, {61u, 47u}, {4u, 4u}}) same = check_recipe(format, w, h) && same;
     std::printf("strips %s: %s\n", rs::image_format_name(format), same ? "equal" : "DIFFERENT");
     ok = ok && same;
   }
@@ -87,7 +131,9 @@ void run(void *, GDExtensionInitializationLevel level) {
       bool same = true;
       for (int round = 0; round < 20; ++round) {
         for (std::int64_t format = 0; format < rs::kImageFormatCount; ++format) {
-          if (rs::block_strip_bytes(format) != 0) same = check(format, 64 + std::uint32_t(t), 32) && same;
+          if (rs::block_strip_bytes(format) != 0) {
+            same = check(format, 64 + std::uint32_t(t), 32) && check_recipe(format, 64 + std::uint32_t(t), 32) && same;
+          }
         }
       }
       threads_ok[t] = same;

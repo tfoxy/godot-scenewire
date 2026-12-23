@@ -138,6 +138,6 @@ int main(int argc, char **) {
   other_sources_keep_the_body();
   pages_from_the_job();
   if (argc > 1) bench();
-  std::printf("%d passed, %d failed\n", passed, failed);
+  std::printf("%d passed, %d failed\n", passed.load(), failed.load());
   return failed != 0;
 }

@@ -222,6 +222,9 @@ struct PayloadCopy {
   // cache was bypassed). Empty when the cache is off. Never logged to resources.jsonl.
   std::string source_key;
   std::string cache_outcome;
+  // The decoded payload came from the cache and this process has never decoded this format, so it may
+  // have no decoder for it: the payload cannot be dropped and made again.
+  bool decoder_unproven = false;
 };
 
 class TextureJob;  // rs_texture_worker.h

@@ -40,6 +40,7 @@ constexpr std::int64_t kASTC_8x8_HDR = 38;
 
 std::atomic<bool> g_enabled{false};
 std::atomic<std::uint64_t> g_perturb_frame{0};
+std::atomic<std::uint64_t> g_decoded_formats{0};  // a bit for each Image::Format decoded so far
 
 std::mutex g_stats_mutex;
 DecodeStats g_stats;
@@ -274,6 +275,10 @@ std::int64_t decode_target_format(std::int64_t source) {
 void texture_decode_set_perturb(std::uint64_t from_frame) { g_perturb_frame.store(from_frame); }
 bool texture_decode_perturb_active() { return g_perturb_frame.load() != 0; }
 
+bool texture_format_decoded(std::int64_t format) {
+  return format >= 0 && format < 64 && (g_decoded_formats.load() >> format & 1) != 0;
+}
+
 DecodeResult texture_decode(const DecodeRequest &request) {
   DecodeResult result;
   const std::int64_t target = decode_target_format(request.format);
@@ -294,6 +299,7 @@ DecodeResult texture_decode(const DecodeRequest &request) {
     count(false, result.decode_ns, 0);
     return result;
   }
+  g_decoded_formats.fetch_or(std::uint64_t(1) << request.format);
   const std::uint64_t perturb = g_perturb_frame.load();
   if (perturb != 0 && request.frame >= perturb) {
     auto flipped = std::make_shared<PageBytes>(

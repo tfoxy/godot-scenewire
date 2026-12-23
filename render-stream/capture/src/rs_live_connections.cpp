@@ -129,6 +129,16 @@ void Hub::set_basis_demand(Conn &c, rs::BasisDemand demand) {
   if (!finished_ && basis_demand_observer_) basis_demand_observer_(basis_demand_);
 }
 
+void Hub::set_decoded_demand(Conn &c, const rs::DecodedDemand &demand) {
+  if (c.decoded_demand == demand) return;
+  c.decoded_demand = demand;
+  const auto previous = std::exchange(decoded_demand_, {});
+  for (const auto &entry : conns_) decoded_demand_.unite(entry.second->decoded_demand);
+  if (!finished_ && decoded_demand_observer_ && previous != decoded_demand_) {
+    decoded_demand_observer_(decoded_demand_);
+  }
+}
+
 void Hub::update_preview_page_sizes(const Conn *leaving) {
   std::uint64_t sizes = 0;
   for (const auto &entry : conns_) {
@@ -142,6 +152,7 @@ void Hub::update_preview_page_sizes(const Conn *leaving) {
 
 void Hub::release_closed(Conn &c) {
   set_basis_demand(c, {});
+  set_decoded_demand(c, {});
   c.echo.reset();  // render-stream.md "Input echo": freed on disconnect or session replacement
   if (c.flipbook_grant_epoch) flipbooks_.leave(c.s.connection);
   if (c.loading_previews) {
@@ -250,6 +261,7 @@ void Hub::on_event(const LiveEvent &event, std::uint64_t frame) {
       c.s.connection = next_connection_++;
       c.s.stream_id = generate_id();
       c.opened_ns = event.t_ns;
+      c.whole_bodies = !event.carrier.empty() && event.carrier != "ws";
       c.version = ProtocolVersion::V24;
       c.s.version = kProtocolVersionNumber;
       c.s.origin = event.origin;
@@ -474,6 +486,8 @@ void Hub::handle_text(Conn &c, const LiveEvent &event, std::uint64_t frame) {
         set_basis_demand(c, rs::BasisDemand::from_hello(message.texture_encodings, message.gpu_formats,
                                                        message.receiver_kind));
       }
+      set_decoded_demand(c, rs::DecodedDemand::from_hello(message.texture_encodings, message.gpu_formats,
+                                                          message.receiver_kind));
       c.client_tweens = message.client_tweens;
       c.input_echo = message.input_echo;
       c.loading_previews = message.loading_previews;

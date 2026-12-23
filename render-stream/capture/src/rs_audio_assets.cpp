@@ -106,6 +106,9 @@ void Assets::sweep(uint64_t now) {
     if (i->second.owners.empty() && now >= i->second.expires) i = entries_.erase(i); else ++i;
   }
 }
+bool AudioResources::contains(std::string_view hash) {
+  return godot_assets().get(hash, asset_now()).bytes != nullptr || view_.contains(hash);
+}
 Assets::Payload AudioResources::lookup(std::string_view hash) {
   auto asset = godot_assets().get(hash, asset_now()); return asset.bytes ? asset.bytes : view_.lookup(hash);
 }

@@ -53,6 +53,7 @@
 #include "rs_live.h"
 #include "rs2_diff.h"
 #include "rs_mirror.h"
+#include "rs_payload_recipe.h"
 #include "rs_payload_rest.h"
 #include "rs_publish.h"
 #include "rs_resource_log.h"
@@ -925,6 +926,7 @@ void api_teardown_advance(bool blocking) {
 #endif
         t.pool_pending = true;
         rs::adopt_warm_cancel();
+        rs::set_recipe_submit({});  // as workers_finish()
         t.pool.run([] { rs::texture_worker_pool().stop(); }, inline_joins);
       }
       if (t.pool_pending) {

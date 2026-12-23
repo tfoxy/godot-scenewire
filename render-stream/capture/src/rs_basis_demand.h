@@ -46,6 +46,7 @@ struct GeneratedHold {
 // offered block family (including no block), for aligned or unaligned level zero.
 struct BasisDemand {
  private:
+  friend struct DecodedDemand;  // the same cases, read from the same hello
   static constexpr std::string_view kBlockFamilies[] = {"", "s3tc", "bptc", "rgtc", "etc2", "astc"};
   static constexpr std::size_t kBlockCases = sizeof(kBlockFamilies) / sizeof(kBlockFamilies[0]);
 
@@ -131,6 +132,72 @@ struct BasisDemand {
       return limit;
     }
     return kNoLimit;
+  }
+};
+
+// Up to which size every connected receiver takes a texture's `block` variant, so that none needs its
+// decoded payload. The cases are BasisDemand's: a block family (including no block) with an aligned or
+// unaligned level zero. Anything a hello does not settle counts as needing the decoded payload.
+struct DecodedDemand {
+  static constexpr std::size_t kCases = BasisDemand::kCases;
+  static constexpr std::uint32_t kNoLimit = BasisDemand::kNoLimit;
+  // The longest side a web receiver that states no limit is taken to upload. Every WebGL2 device in
+  // use takes one this large; a device that does not still gets the payload, because its request waits
+  // for it to be made.
+  static constexpr std::uint32_t kSafeSide = 4096;
+
+  // A texture as the demand sees it: its case and its longest side.
+  struct Image {
+    std::uint8_t block_case = 0;
+    std::uint32_t side = 0;
+  };
+
+  std::array<std::uint32_t, kCases> block_up_to = unlimited();
+  bool viewers = false;  // a receiver is connected; without one nothing is known
+
+  static Image describe(std::string_view family, std::int64_t width, std::int64_t height) {
+    const bool unaligned = width % 4 != 0 || height % 4 != 0;
+    return {static_cast<std::uint8_t>(BasisDemand::block_case(family) + (unaligned ? kCases / 2 : 0)),
+            static_cast<std::uint32_t>(std::clamp<std::int64_t>(std::max(width, height), 0, kNoLimit))};
+  }
+  static DecodedDemand from_hello(std::string_view encodings, std::string_view gpu_formats,
+                                  std::string_view receiver_kind) {
+    std::uint32_t gpu = 0;
+    while (!gpu_formats.empty()) gpu |= 1u << BasisDemand::block_case(BasisDemand::next_offer(gpu_formats));
+    const bool native = receiver_kind == "native";
+    // The receiver takes no block over the limit it states.
+    std::uint32_t limit = BasisDemand::astc_limit(encodings);
+    if (limit == kNoLimit && !native) limit = kSafeSide;
+    const bool block_first = BasisDemand::next_offer(encodings) == "block";
+    DecodedDemand out;
+    out.viewers = true;
+    for (std::size_t slot = 0; slot < kCases; ++slot) {
+      const auto family = slot % (kCases / 2);
+      // WebGL refuses BC blocks unless 4-aligned.
+      const bool refused = !native && slot >= kCases / 2 && BasisDemand::bc_family(family);
+      const bool takes_block = block_first && family != 0 && (gpu & (1u << family)) != 0 && !refused;
+      out.block_up_to[slot] = takes_block ? limit : 0;
+    }
+    return out;
+  }
+  bool needs(const Image &image) const { return image.side > block_up_to[image.block_case]; }
+  void unite(const DecodedDemand &other) {
+    for (std::size_t i = 0; i < kCases; ++i) block_up_to[i] = std::min(block_up_to[i], other.block_up_to[i]);
+    viewers = viewers || other.viewers;
+  }
+  // Whether it needs every payload `other` does.
+  bool covers(const DecodedDemand &other) const {
+    DecodedDemand both = *this;
+    both.unite(other);
+    return both == *this;
+  }
+  bool operator==(const DecodedDemand &) const = default;
+
+ private:
+  static constexpr std::array<std::uint32_t, kCases> unlimited() {
+    std::array<std::uint32_t, kCases> out{};
+    out.fill(kNoLimit);
+    return out;
   }
 };
 

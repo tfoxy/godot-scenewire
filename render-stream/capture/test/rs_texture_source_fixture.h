@@ -15,7 +15,7 @@
 using namespace grc::rs;
 namespace rs2 = grc::rs2;
 namespace {
-int passed = 0, failed = 0;
+std::atomic<int> passed{0}, failed{0};
 #define EXPECT(c) do { if (c) ++passed; else { ++failed; std::fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #c); } } while (0)
 
 constexpr std::int64_t kDxt5 = 19, kAstc = 35, kRgba8 = 5;

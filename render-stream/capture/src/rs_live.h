@@ -633,6 +633,15 @@ class Hub {
     basis_demand_observer_ = std::move(observer);
     if (basis_demand_observer_) basis_demand_observer_(basis_demand());
   }
+  // What the connected receivers need decoded. As the Basis observer; called while a hello is being
+  // accepted, so ahead of that receiver's first transaction.
+  void set_decoded_demand_observer(std::function<void(const rs::DecodedDemand &)> observer) {
+    decoded_demand_observer_ = std::move(observer);
+    if (decoded_demand_observer_) decoded_demand_observer_(finished_ ? rs::DecodedDemand{} : decoded_demand_);
+  }
+  // Asked before a connection whose carrier fetches whole bodies is sent anything that names a body:
+  // false holds the connection back for the callback.
+  void set_whole_bodies_ready(std::function<bool()> ready) { whole_bodies_ready_ = std::move(ready); }
   std::uint64_t preview_publication_epoch() const { return preview_publication_epoch_; }
   const rs::PreviewDemand &preview_demand();
   PreviewCounters &preview_counters() { return preview_counters_; }
@@ -952,6 +961,10 @@ class Hub {
   std::unique_ptr<rs::PassthroughView> passthrough_views_[2];
   rs::BasisDemand basis_demand_;
   std::function<void(rs::BasisDemand)> basis_demand_observer_;
+  void set_decoded_demand(Conn &c, const rs::DecodedDemand &demand);
+  rs::DecodedDemand decoded_demand_;
+  std::function<void(const rs::DecodedDemand &)> decoded_demand_observer_;
+  std::function<bool()> whole_bodies_ready_;
   const rs::hints::Table *hints_ = nullptr;
   rs::hints::Sabotage hint_sabotage_ = rs::hints::Sabotage::None;
 #if SCENEWIRE_DEV_PATHS

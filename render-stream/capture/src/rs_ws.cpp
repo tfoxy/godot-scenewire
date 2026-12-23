@@ -756,6 +756,18 @@ struct Conn {
   bool follow_keep_alive = true;
   bool follow_corrupt = false;
   Event follow_event;
+  // A GET whose payload is still being made (ResourceBody::pending), answered when that ends.
+  struct Waiting {
+    std::shared_ptr<rs::BodyStream> pending;
+    std::function<ResourceBody()> resume;  // ResourceBody::resume: holds the body asked for
+    std::string hash;
+    Coding coding = Coding::Identity;
+    bool keep_alive = true;
+    bool no_store = false;
+    std::vector<std::pair<std::string, std::string>> cors;
+    Event event;  // the request's own fields
+  };
+  std::unique_ptr<Waiting> waiting;
 };
 
 // CAR4: plaintext handed to TlsSession::write per step while the socket drains. A new chunk is
@@ -1043,7 +1055,7 @@ struct Server::Impl {
     if (c.tls) try_flush_tls(c);
     else try_flush_plain(c);
     // With TLS the final plaintext chunk can be consumed while ciphertext is still queued.
-    if (c.http_slot_held && !c.http_idle_order && !c.follow && pending_bytes(c) == 0) {
+    if (c.http_slot_held && !c.http_idle_order && !c.follow && !c.waiting && pending_bytes(c) == 0) {
       c.http_idle_order = ++http_write_order;
     }
   }
@@ -1111,7 +1123,7 @@ struct Server::Impl {
       if (!peer.http_slot_held) continue;
       if (peer.phase != Conn::Phase::Handshaking || peer.shutdown_after_flush ||
           !peer.http_idle_order || peer.tls_in.partial() || !peer.recv_buf.empty() ||
-          peer.follow || pending_bytes(peer) != 0) continue;
+          peer.follow || peer.waiting || pending_bytes(peer) != 0) continue;
       // Another socket in this poll may have a GET waiting for its read turn.
       // Leave those bytes for handle_readable, including encrypted records.
       if ((!oldest || peer.http_idle_order < oldest->http_idle_order) &&
@@ -1281,6 +1293,72 @@ struct Server::Impl {
     return {{"Access-Control-Allow-Origin", origin}, {"Vary", "Origin"}};
   }
 
+  // Looks up the body of a GET and answers it, or leaves it waiting for a payload being made. `mu` is
+  // released around the lookup: an identity reader's inflate must not hold the frame callback's sends.
+  // Only this thread erases a Conn, so `c` stays valid; a close begun meanwhile drops the answer.
+  void answer_resource(Conn &c, Conn::Waiting get) {
+    mu.unlock();
+    ResourceBody found = get.resume ? get.resume() : resource_source->lookup_body(get.hash, get.coding);
+    mu.lock();
+    if (c.phase == Conn::Phase::Closed) {
+      return;
+    }
+    if (found.pending != nullptr) {
+      get.pending = found.pending;
+      get.resume = std::move(found.resume);
+      c.waiting = std::make_unique<Conn::Waiting>(std::move(get));
+      c.waiting->pending->subscribe(io_waker);
+      // It may have ended before the subscription, and then nothing wakes this thread.
+      if (c.waiting->pending->state() != rs::BodyStream::State::Open) io_waker->wake();
+      return;
+    }
+    Event event = std::move(get.event);
+    if (found.stream != nullptr) {
+      // The coded body is still being made (rs_payload_rest.h "Sibling coding"): follow it.
+      event.http_status = 200;
+      event.bytes = found.identity_bytes;
+      event.coding = coding_token(found.coding);
+      start_follow(c, get.hash, found, get.keep_alive, get.cors, std::move(event));
+      return;
+    }
+    if (found.bytes == nullptr) {
+      // Retired since contains(), or a payload that could not be made, which a client may ask for again.
+      event.http_status = found.unavailable ? 503 : 404;
+      send_http_status(c, event.http_status, get.cors, get.keep_alive);
+      push_event_locked(std::move(event));
+      return;
+    }
+    const Coding used = found.coding;
+    std::shared_ptr<const rs::PageBytes> body = found.bytes;
+    if (used != Coding::Identity && config.corrupt_coded_body && !body->empty()) {
+      rs::PageBytes sabotaged = *body;
+      sabotaged[sabotaged.size() / 2] ^= 0x5a;
+      body = std::make_shared<const rs::PageBytes>(std::move(sabotaged));
+    }
+    const std::uint64_t coded_bytes = body->size();
+    send_http_ok(c, get.hash, std::move(body), get.keep_alive, get.cors, used, get.no_store);
+    event.http_status = 200;
+    event.bytes = found.identity_bytes;
+    event.coding = coding_token(used);
+    event.coded_bytes = coded_bytes;
+    push_event_locked(std::move(event));
+  }
+
+  // Answers a waiting GET whose payload's job has ended, then the requests queued behind it.
+  void pump_waiting(Conn &c) {
+    if (c.waiting == nullptr || c.phase == Conn::Phase::Closed ||
+        c.waiting->pending->state() == rs::BodyStream::State::Open) {
+      return;
+    }
+    Conn::Waiting get = std::move(*c.waiting);
+    c.waiting.reset();
+    answer_resource(c, std::move(get));
+    if (c.waiting == nullptr && c.follow == nullptr && !c.shutdown_after_flush &&
+        c.phase == Conn::Phase::Handshaking && !c.recv_buf.empty()) {
+      try_request(c);
+    }
+  }
+
   // Handles one resource GET (render-stream.md "Out-of-band resources"). The
   // path has already been confirmed to start with config.resource_prefix.
   void dispatch_resource_get(Conn &c, const ParsedRequest &req) {
@@ -1362,41 +1440,15 @@ struct Server::Impl {
       }
     }
     // TDR: the body as stored when the request takes its coding, else the identity (inflated by
-    // the source when it is held coded). Never compressed here. `mu` is released around the
-    // lookup: an identity reader's inflate (a plain-http LAN page's `gzip, deflate`) must not hold
-    // the frame callback's sends. Only this thread erases a Conn, so `c` stays valid; a close
-    // begun meanwhile drops the answer.
-    mu.unlock();
-    const ResourceBody found = resource_source->lookup_body(hash, coding);
-    mu.lock();
-    if (c.phase == Conn::Phase::Closed) {
-      return;
-    }
-    if (found.stream != nullptr) {
-      // The coded body is still being made (rs_payload_rest.h "Sibling coding"): follow it.
-      Event event = make_http_get_event(c.id, hash, 200, found.identity_bytes, req);
-      event.coding = coding_token(found.coding);
-      start_follow(c, hash, found, keep_alive, cors, std::move(event));
-      return;
-    }
-    if (found.bytes == nullptr) {
-      send_http_status(c, 404, cors, keep_alive);  // retired since contains()
-      push_event_locked(make_http_get_event(c.id, hash, 404, 0, req));
-      return;
-    }
-    const Coding used = found.coding;
-    std::shared_ptr<const rs::PageBytes> body = found.bytes;
-    if (used != Coding::Identity && config.corrupt_coded_body && !body->empty()) {
-      rs::PageBytes sabotaged = *body;
-      sabotaged[sabotaged.size() / 2] ^= 0x5a;
-      body = std::make_shared<const rs::PageBytes>(std::move(sabotaged));
-    }
-    const std::uint64_t coded_bytes = body->size();
-    send_http_ok(c, hash, std::move(body), keep_alive, cors, used, no_store);
-    Event event = make_http_get_event(c.id, hash, 200, found.identity_bytes, req);
-    event.coding = coding_token(used);
-    event.coded_bytes = coded_bytes;
-    push_event_locked(std::move(event));
+    // the source when it is held coded). Never compressed here.
+    Conn::Waiting get;
+    get.hash = hash;
+    get.coding = coding;
+    get.keep_alive = keep_alive;
+    get.no_store = no_store;
+    get.cors = cors;
+    get.event = make_http_get_event(c.id, hash, 200, 0, req);
+    answer_resource(c, std::move(get));
   }
 
   void dispatch_ws_upgrade(Conn &c, const ParsedRequest &req) {
@@ -1478,8 +1530,8 @@ struct Server::Impl {
   // leaves it via dispatch_ws_upgrade(), after which this is never called again for `c`.
   void try_request(Conn &c) {
     static const std::string kTerminator = "\r\n\r\n";
-    if (c.follow != nullptr) {
-      // A response is still streaming: the next request waits in recv_buf (HTTP/1.1 order), up
+    if (c.follow != nullptr || c.waiting != nullptr) {
+      // A response is still streaming or waiting: the next request waits in recv_buf (HTTP/1.1 order), up
       // to the head limit; a peer that keeps sending past that is dropped.
       if (c.recv_buf.size() > 65536) finalize_now(c, 1006, "request flood while streaming");
       return;
@@ -1522,7 +1574,7 @@ struct Server::Impl {
     // connection stays an HTTP one (never Open: a WebSocket upgrade already returned above) and
     // isn't closing.
     if (!c.shutdown_after_flush && c.phase == Conn::Phase::Handshaking && !c.recv_buf.empty() &&
-        c.follow == nullptr) {
+        c.follow == nullptr && c.waiting == nullptr) {
       try_request(c);
     }
   }
@@ -1774,8 +1826,9 @@ struct Server::Impl {
         // Only this thread inserts or erases a Conn, so the walk survives pump_follow's
         // try_request (which releases `mu` around a lookup).
         for (auto &entry : conns) {
-          if (entry.second.follow == nullptr) continue;
+          if (entry.second.follow == nullptr && entry.second.waiting == nullptr) continue;
           pump_follow(entry.second);
+          pump_waiting(entry.second);
           // A response cut short with nothing left to send has no write pass to close it.
           maybe_finalize(entry.second);
         }

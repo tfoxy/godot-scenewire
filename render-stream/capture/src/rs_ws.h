@@ -140,6 +140,7 @@
 #include "rs_page_allocator.h"
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -300,6 +301,13 @@ struct ResourceBody {
   Coding coding = Coding::Identity;
   std::uint64_t identity_bytes = 0;
   std::shared_ptr<rs::BodyStream> stream;
+  // `lookup_body` only: the payload has to be made first. The GET waits for this stream, which carries
+  // no bytes, to end, and then calls `resume` for its answer. That holds the body the GET asked for, so
+  // the hash may be retired meanwhile.
+  std::shared_ptr<rs::BodyStream> pending = nullptr;
+  std::function<ResourceBody()> resume = nullptr;
+  // `lookup_body` only: the hash is servable and its bytes cannot be had. 503, not 404.
+  bool unavailable = false;
 };
 
 class ResourceSource {
@@ -326,7 +334,8 @@ class ResourceSource {
     return nullptr;
   }
 
-  // TDR: whether `hash` is servable (a GET's 404 and If-None-Match answers need no body).
+  // TDR: whether `hash` is servable (a GET's 404 and If-None-Match answers need no body). Called on the
+  // I/O thread under the server's lock: a source whose lookup() does more than find the bytes overrides it.
   virtual bool contains(std::string_view hash) { return lookup(hash) != nullptr; }
 
   // TDR: the body a GET that accepts `accepted` is answered with: the coded body when the source

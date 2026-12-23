@@ -1,4 +1,5 @@
 #include "rs_texture_preview_producer.h"
+#include "rs_payload_recipe.h"
 #include "rs_payload_rest.h"
 #include "rs_texture_payload.h"
 #include "rs_sha256.h"
@@ -32,7 +33,8 @@ void evict_unretained(std::map<PreviewKey, T> *entries, const std::set<std::stri
   }
 }
 // A GRT1 payload whose first `pixels` bytes of level data (and all before them) are readable.
-IdentityFront inflate_front(const PayloadPtr &body, std::uint64_t pixels) {
+IdentityFront inflate_front(const PayloadPtr &source, std::uint64_t pixels) {
+  const PayloadPtr body = materialized(source);  // on this worker when it is held as a recipe
   // Stopping a little before the end saves nothing: such a body is inflated in one piece.
   constexpr std::uint64_t kWorthwhile = 64u << 10;
   const std::uint64_t total = body ? body->identity_size() : 0;

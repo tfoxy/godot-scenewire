@@ -32,6 +32,7 @@ Assets &godot_assets();
 class AudioResources final : public live::ResourceSource {
  public:
   explicit AudioResources(live::ResourceSource &view) : view_(view) {}
+  bool contains(std::string_view hash) override;
   Assets::Payload lookup(std::string_view hash) override;
   live::ResourceBody lookup_body(std::string_view hash, live::Coding accepted) override;
   bool lookup_coded_body(std::string_view hash, live::Coding coding, live::ResourceBody *out) override;

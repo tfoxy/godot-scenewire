@@ -326,6 +326,18 @@ counting one worker in lookup-only mode. When the last interested receiver leave
 stops starting work and abandons jobs still waiting to run. Jobs already running can finish and
 attach to their original texture version if it is still current.
 
+With texture workers and live receivers only, the host does not keep a decoded body that no
+connected receiver would fetch, because each of them takes that texture's `block` variant. The entry
+still names the decoded hash. A request for it waits while the host decodes the texture again and then
+gets the same response as before. When a receiver that needs decoded bodies connects, the host makes
+the ones it holds without waiting for requests. A receiver on a carrier that fetches whole bodies gets
+its first state once they are made.
+
+A decode can fail for a while, for example when memory is short, and a stream that is
+ending starts no new one. A request that needs that body is answered 503 and may be repeated.
+Nothing published changes. A receiver on a carrier that fetches whole bodies keeps waiting while the host
+tries again. Recordings, stores, prepare instances and ASTC sources always keep the decoded body.
+
 Decoded textures publish as soon as they are ready. Even a warm cache lookup runs in the
 background. A UASTC variant can be selected if it is available by the first fetch or on rejoin.
 A receiver keeping its decoded texture may continue to use it after UASTC becomes available.

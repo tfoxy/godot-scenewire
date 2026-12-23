@@ -176,6 +176,10 @@ void Hub::on_frame_shared(std::uint64_t frame, std::uint64_t now_ns,
       continue;
     }
     const bool flipbook = c.flipbook_grant_epoch && snapshot && snapshot->flipbook_view;
+    // No state and no hint, which a callback without a snapshot can send too.
+    if (c.whole_bodies && c.hello_received && whole_bodies_ready_ && !whole_bodies_ready_()) {
+      continue;
+    }
     const auto &target = view_for(c, flipbook);
     c.period_ns = c.next_period(now_ns);
     c.callback_seen = true;
@@ -482,6 +486,8 @@ void Hub::finish(EndReason reason, std::uint64_t frame, [[maybe_unused]] std::ui
   finished_ = true;
   finish_reason_ = to_wire(reason);
   if (basis_demand_observer_ && basis_demand_.any()) basis_demand_observer_({});
+  // Nothing is learned after this; new payloads are made at once.
+  if (decoded_demand_observer_ && decoded_demand_.viewers) decoded_demand_observer_({});
 #if SCENEWIRE_DEV_PATHS
   flush_taps();
 #endif
@@ -626,6 +632,7 @@ bool publication_fits(const rs::Captured &current, const rs::Captured *previous,
     const auto view = current.serving_payloads();
     if (!view.same(current.payloads)) retained.insert(retained.begin(), &view);
     bytes += served->retained_bytes_beyond(retained);
+    bytes += served->materialized_bytes();
   }
   std::vector<const rs::Captured *> held;
   if (hub) held = hub->held_snapshots();

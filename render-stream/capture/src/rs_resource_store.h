@@ -60,8 +60,10 @@
 #include <vector>
 
 #include "rs2_snapshot.h"
+#include "rs_basis_demand.h"
 #include "rs_captured.h"
 #include "rs_file_writer.h"
+#include "rs_payload_recipe.h"
 #include "rs_payload_rest.h"
 #include "rs_ws.h"
 
@@ -219,6 +221,8 @@ class ServedKey {
 class ServedResources : public live::ResourceSource {
  public:
   ServedResources() = default;
+  // Viewers still counted leave with the set, so they cannot keep a later one from holding recipes.
+  ~ServedResources() override;
   ServedResources(const ServedResources &) = delete;
   ServedResources &operator=(const ServedResources &) = delete;
 
@@ -249,7 +253,8 @@ class ServedResources : public live::ResourceSource {
               std::uint64_t frame, std::vector<ServeEvent> *events);
 
   // I/O thread: the identity bytes to serve for `hash`, or null (404). TDR: a body coded at rest
-  // is inflated for the caller (counted, rs_payload_rest.h `get`), outside the mutex.
+  // is inflated for the caller (counted, rs_payload_rest.h `get`), outside the mutex. A recipe
+  // without its bytes is never made or waited for here: null.
   std::shared_ptr<const PageBytes> lookup(std::string_view hash) override;
   // G8kz, TDR: the stored body of a retained payload when it is held coded with `coding` (made
   // once where it was built, rs_payload_rest.h), or its sibling body when `coding` is the host's
@@ -282,14 +287,25 @@ class ServedResources : public live::ResourceSource {
   // served-at-rest: every retained body into `out` (each distinct body once, across `seen`).
   void census(RestCensus *out, std::unordered_set<const void *> *seen) const;
 
+  // What the connected receivers need decoded (rs_payload_recipe.h). Every recipe held that a new need
+  // covers is started here, the published ones first; one that becomes servable later is started then.
+  void set_decoded_demand(const DecodedDemand &demand);
+  // Whether whole-body viewers can be told of what is servable: every such body is made. Starts the
+  // jobs that failed again.
+  bool whole_bodies_ready();
+  std::size_t awaited() const;  // the bodies it still waits for; none without a whole-body viewer
+  // The bytes of the finished bodies the retained recipes hold, which no map weighs. Walks nothing.
+  std::uint64_t materialized_bytes() const { return bytes_->made.load(); }
+
   // Any thread (locked).
   std::uint64_t retained() const;
-  std::uint64_t retained_bytes() const;
+  std::uint64_t retained_bytes() const;  // materialized_bytes() included
   std::set<std::string> retained_hashes() const;
   // The bytes every retained hash holds (budget accounting).
   PayloadMap retained_payloads() const;
   // P3-CAP: the bytes of the retained hashes none of `known` holds -- payload_union_bytes()'s
-  // share of this set, without copying it.
+  // share of this set, without copying it. With the finished bodies of the recipes in known[0] that this
+  // set does not hold yet, which neither those maps nor materialized_bytes() count.
   std::uint64_t retained_bytes_beyond(const std::vector<const PayloadMap *> &known) const;
   // Recount an over-budget publication after its supplemental textures have left the view.
   std::uint64_t recount_after_flipbooks(const std::vector<const PayloadMap *> &known,
@@ -310,6 +326,8 @@ class ServedResources : public live::ResourceSource {
   bool add_locked(const std::string &hash, const PayloadPtr &payload, std::uint64_t frame,
                   std::vector<ServeEvent> *events);
   void note_max_locked();
+  // A body joined served_ or hinted_: the whole-body viewers connected wait for it.
+  void await_locked(const PayloadPtr &body);
   void retire_locked(const PayloadMap &current, const std::vector<const PayloadMap *> &bases,
                      std::uint64_t frame, std::vector<ServeEvent> *events);
   // Queues what became servable while a whole-body viewer is connected. Never under mutex_.
@@ -327,7 +345,7 @@ class ServedResources : public live::ResourceSource {
   // (identity or coded) copy is kept here.
   std::map<ServedKey, PayloadPtr> served_;
   std::set<std::string> seen_;                // every hash ever pinned (drop-resource)
-  std::uint64_t bytes_ = 0;
+  const std::shared_ptr<HeldBytes> bytes_ = std::make_shared<HeldBytes>();  // of served_
   std::uint64_t unpin_frame_ = 0;
   std::uint64_t drop_frame_ = 0;
   std::uint64_t retain_superseded_frame_ = 0;
@@ -352,6 +370,7 @@ class ServedResources : public live::ResourceSource {
   std::vector<PayloadPtr> newly_served_;  // to queue once mutex_ is released (whole-body viewers)
   std::map<ServedKey, PayloadPtr> hinted_;  // set_hinted()
   std::uint64_t hinted_siblings_ = 0;       // sibling encodes queued for hinted bodies
+  std::vector<PayloadPtr> awaited_;         // recipes to be made; empty without a whole-body viewer
 };
 
 }  // namespace rs

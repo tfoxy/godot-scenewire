@@ -56,6 +56,9 @@ struct DecodedPixels {
 using BlockDecoder = DecodedPixels (*)(const DecodedShape &shape, const std::uint8_t *data,
                                        std::size_t size);
 void set_block_decoder(BlockDecoder decoder);
+bool has_block_decoder();
+// The whole decode of an inflated block payload of `shape`.
+DecodedPixels decode_block_payload(const PageBytes &payload, const DecodedShape &shape);
 
 // Bytes of one 4x4 block when rows of blocks of this format can be decoded apart from the rest of
 // the image and on any thread; otherwise 0. ASTC is left out: the engine's decoder setup for it is
@@ -84,9 +87,10 @@ std::shared_ptr<const PagePreviews> make_page_previews(const std::uint8_t *pixel
                                                        const DecodedShape &shape);
 
 // The last step of a texture copy: links a decoded payload to its block body and codes both at
-// rest. `*bytes` is the copy's payload, not shared yet. With `page_previews` the wanted previews are
-// made first, from the payload's pixels.
-void rest_payloads(PayloadCopy *copy, PayloadPtr *bytes, bool page_previews);
+// rest. `*bytes` is the copy's payload, not shared yet. A texture worker (`on_worker`) first makes the
+// wanted page previews from the payload's pixels, and holds a decoded payload no receiver needs as a
+// recipe (rs_payload_recipe.h). `*bytes` may then be a body another copy shares.
+void rest_payloads(PayloadCopy *copy, PayloadPtr *bytes, bool on_worker);
 
 }  // namespace grc::rs
 

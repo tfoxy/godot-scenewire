@@ -32,6 +32,7 @@ namespace rs {
 enum class RestCoding : std::uint8_t { Identity, Zstd, Gzip };  // live::Coding's values
 struct RestSibling;  // rs_payload_rest.h
 struct DecodedFrom;  // rs_texture_source.h
+class PayloadRecipe;  // rs_payload_recipe.h
 
 // One payload body: the bytes as held (identity, or coded), plus the facts of the coding.
 // Everything that only moves the pointer or weighs it sees a vector; anything that reads the
@@ -45,7 +46,7 @@ class PayloadBytes : public PageBytes {
       : PageBytes(bytes) {}
 
   RestCoding rest = RestCoding::Identity;
-  // Coded: the identity payload's size. Identity: unused (size() is it).
+  // Coded, or a recipe: the identity payload's size. Identity: unused (size() is it).
   std::uint64_t identity_bytes = 0;
   // Set once the at-rest coding was tried on this body (an identity body with it set did not
   // shrink, or is not a GRT1 payload); the served-at-rest census counts an untried texture body.
@@ -61,11 +62,16 @@ class PayloadBytes : public PageBytes {
   // A decoded texture payload: the block body it was decoded from, and its page previews (a few
   // kilobytes, outside held_bytes(); the census counts them). Set before the body is shared.
   std::shared_ptr<const DecodedFrom> decoded_from;
+  // A body with no bytes of its own: how to make the payload when someone needs it
+  // (rs_payload_recipe.h). Readers of the content go through settled() or identity_of().
+  std::shared_ptr<PayloadRecipe> recipe;
 
   bool coded() const { return rest != RestCoding::Identity; }
   // The identity payload's size: the hash's bytes, every wire `payload_bytes`.
-  std::uint64_t identity_size() const { return coded() ? identity_bytes : size(); }
-  // The bytes this body holds in memory (the budget's and retained_bytes' unit).
+  std::uint64_t identity_size() const { return coded() || recipe != nullptr ? identity_bytes : size(); }
+  // The bytes this body holds in memory (the budget's and retained_bytes' unit). A recipe holds none:
+  // its block body is a payload of its own in every map that holds the recipe, and once made its
+  // finished body is counted by ServedResources::materialized_bytes().
   std::uint64_t held_bytes() const {
     return size() + (kept_identity != nullptr ? kept_identity->size() : 0);
   }

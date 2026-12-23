@@ -79,6 +79,8 @@ bool texture_decode_perturb_active();
 
 // Decodes `request` into a payload-ready image (see the header comment).
 DecodeResult texture_decode(const DecodeRequest &request);
+// Whether texture_decode() has decoded an image of this format in this process.
+bool texture_format_decoded(std::int64_t format);
 
 // The decode of an image given as its data bytes. Null `data` when an engine call is unavailable or
 // the result is not the table's format at this shape. Any thread: every engine object it touches is
