@@ -93,9 +93,11 @@
 //   - max_http_clients bounds the number of TCP connections concurrently
 //     classified as HTTP (independently of max_clients, which bounds only
 //     WebSocket connections -- a resource fetch over HTTP must be able to
-//     proceed while the one WebSocket slot is in use). Exceeding it ->
-//     503, connection closed. A WebSocket connection never counts against
-//     it, and vice versa.
+//     proceed while the one WebSocket slot is in use). At capacity a GET
+//     replaces the longest idle keep-alive with a graceful close. Idle
+//     starts once the response is on the socket, with no pending request
+//     or streaming body. If all slots are busy, the GET receives 503 with
+//     Retry-After: 1 and applicable CORS headers, then the connection closes.
 //
 // Bearer-token authorization: when
 // ServerConfig::auth_token is non-empty, every WebSocket upgrade and every
@@ -219,6 +221,11 @@ class TlsContext {
   virtual std::string cert_sha256() const = 0;  // the leaf's SHA-256, 64 lowercase hex
 };
 
+// Six browser connections per viewer plus room for two more resource requests.
+constexpr std::size_t http_clients_for_viewers(std::size_t viewers) {
+  return viewers > 1 ? 6 * viewers + 2 : 8;
+}
+
 struct ServerConfig {
   std::string host = "127.0.0.1";
   std::uint16_t port = 0;  // 0 = ephemeral; Server::port() reports the bound one.
@@ -236,7 +243,7 @@ struct ServerConfig {
   std::vector<std::string> subprotocols = {"render-stream.24"};
   std::size_t max_queued_bytes = 64u << 20;  // safety net, closes 1008.
   std::string resource_prefix = "/resources/sha256/";
-  std::size_t max_http_clients = 8;  // concurrent HTTP (non-WebSocket) connections.
+  std::size_t max_http_clients = http_clients_for_viewers(max_clients);  // concurrent HTTP (non-WebSocket) connections.
   std::string auth_token;            // empty (default): no bearer-token check (G2e).
   // G7n: subprotocols whose upgrade skips the bearer check (the token travels in the hello).
   std::vector<std::string> hello_token_subprotocols;

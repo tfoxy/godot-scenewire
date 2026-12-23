@@ -1895,6 +1895,34 @@ func _process_live() -> void:
 	_drain_packets()
 	if _finished:
 		return
+	# An end record can still have a final apply in flight. Only abandon it if
+	# the disconnected host would otherwise leave us retrying indefinitely.
+	var retrying := not _pending_apply.is_empty() and _fetcher.retry_hash() != ""
+	if state != WebSocketPeer.STATE_OPEN and (not _end_seen or retrying):
+		if state == WebSocketPeer.STATE_CLOSING:
+			return  # wait for the handshake to finish; the code is final then
+		if not _pending_apply.is_empty():
+			_fetcher.cancel()
+			_pending_apply = {}
+		var code: int = _client.close_code()
+		var reason: String = _client.close_reason()
+		_stream_report["closed_by"] = "host"
+		_stream_report["close_code"] = code
+		# The host's error text and its close arrive together, so the close reason (which repeats
+		# the error's reason) is what a Godot client can rely on.
+		if _end_seen:
+			_fail(_last_seq_or_null(), "live-disconnected", "the connection closed during a resource retry after the end record")
+		elif code == 1008 and reason == "unauthorized" and not _session_seen:
+			# G7l: the /7 host checks the hello's token after the upgrade; its refusal before any
+			# session is the /7 analogue of /6's 401 upgrade.
+			_fail(null, "live-connect-failed", "unauthorized: the host closed with %d before any session" % code)
+		elif code == 1002 or code == 1008 or code == 1009:
+			_fail(_last_seq_or_null(), "host-error", "%s: the host closed with %d" % [reason, code])
+		elif _reconnect_on_loss and _session_seen and _loss_reconnects.size() < LOSS_RECONNECTS_MAX:
+			_begin_loss_reconnect(code, reason)
+		else:
+			_fail(_last_seq_or_null(), "live-disconnected", "the connection closed (code %d %s) without an end record" % [code, JSON.stringify(reason)])
+		return
 	# A transaction waiting for its HTTP fetches (G2c2) is applied once they are all in.
 	if not _pending_apply.is_empty():
 		_poll_fetches()
@@ -1904,7 +1932,7 @@ func _process_live() -> void:
 	# pending (the host waits for it under submitted credit anyway).
 	if not _waiting.is_empty() and not _submit_pending:
 		_apply_newest()
-		if _finished:
+		if _finished or not _pending_apply.is_empty():
 			return
 	if _fallback_due and _pending_apply.is_empty() and not _submit_pending:
 		_begin_apply({"seq": _last_applied_seq, "fallback": true}, {}, _empty_resources())
@@ -1925,25 +1953,6 @@ func _process_live() -> void:
 		_client.close(1000, "end seen")
 		_deadline_msec = Time.get_ticks_msec() + CLOSE_WAIT_MS
 		return
-	if state != WebSocketPeer.STATE_OPEN and not _end_seen:
-		var code: int = _client.close_code()
-		var reason: String = _client.close_reason()
-		if state == WebSocketPeer.STATE_CLOSING:
-			return  # wait for the handshake to finish; the code is final then
-		_stream_report["closed_by"] = "host"
-		_stream_report["close_code"] = code
-		# The host's error text and its close arrive together, so the close reason (which repeats
-		# the error's reason) is what a Godot client can rely on.
-		if code == 1008 and reason == "unauthorized" and not _session_seen:
-			# G7l: the /7 host checks the hello's token after the upgrade; its refusal before any
-			# session is the /7 analogue of /6's 401 upgrade.
-			_fail(null, "live-connect-failed", "unauthorized: the host closed with %d before any session" % code)
-		elif code == 1002 or code == 1008 or code == 1009:
-			_fail(_last_seq_or_null(), "host-error", "%s: the host closed with %d" % [reason, code])
-		elif _reconnect_on_loss and _session_seen and _loss_reconnects.size() < LOSS_RECONNECTS_MAX:
-			_begin_loss_reconnect(code, reason)
-		else:
-			_fail(_last_seq_or_null(), "live-disconnected", "the connection closed (code %d %s) without an end record" % [code, JSON.stringify(reason)])
 
 
 ## RS_RECEIVER_RECONNECT, part 1: after the reconnect step's shot and submitted ack, close
@@ -2401,9 +2410,19 @@ func _begin_apply(entry: Dictionary, meta: Dictionary, resources: Dictionary) ->
 ## that transaction; when the queue is done the transaction is applied (after one more miss check:
 ## a newer state accepted meanwhile may need more).
 func _poll_fetches() -> void:
+	# Recheck once per newer state and blocked hash, before a due retry can run.
+	if not _waiting.is_empty():
+		var retry := _fetcher.retry_hash()
+		if retry != "" and (_pending_apply.get("checked_hash") != retry or _pending_apply.get("checked_count") != _waiting.size()):
+			_pending_apply["checked_hash"] = retry
+			_pending_apply["checked_count"] = _waiting.size()
+			_fetcher.retain_needed(_http_misses())
 	var done: bool = _fetcher.poll()
 	if not done:
 		return
+	# Newer records may already have released bodies completed by this queue.
+	if not _waiting.is_empty() and not _fetcher.results.is_empty():
+		_fetcher.retain_needed(_http_misses())
 	var pending: Dictionary = _pending_apply
 	_pending_apply = {}
 	var entry: Dictionary = pending["entry"]
@@ -2446,7 +2465,7 @@ func _poll_fetches() -> void:
 		_fetched_hashes[hash] = true
 		_summary["distinct_fetched"] = _fetched_hashes.size()
 	var meta: Dictionary = pending["meta"]
-	if _granted_window > 1 and not _waiting.is_empty():
+	if (_granted_window > 1 or entry.has("fallback")) and not _waiting.is_empty():
 		# G7q: newer transactions arrived while this one fetched, and the resolved state is the
 		# newest's: this one folds into it (after one more miss check, as below).
 		if not entry.has("fallback"):

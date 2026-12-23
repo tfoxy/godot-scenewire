@@ -199,6 +199,10 @@ std::ptrdiff_t socket_send(SocketHandle s, const void *data, std::size_t size) {
 std::ptrdiff_t socket_recv(SocketHandle s, void *data, std::size_t size) {
   return ::recv(s, data, size, 0);
 }
+bool socket_has_unread(SocketHandle s) {
+  char byte;
+  return ::recv(s, &byte, 1, MSG_PEEK) > 0;
+}
 void socket_shutdown(SocketHandle s, ShutdownHow how) {
   ::shutdown(s, how == ShutdownHow::Write ? SHUT_WR : SHUT_RDWR);
 }

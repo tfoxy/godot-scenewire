@@ -693,6 +693,7 @@ struct Conn {
   SendQueue send_q;
   bool opened = false;              // an Opened event awaits its Closed event (WebSocket only).
   bool http_slot_held = false;      // this connection counts against max_http_clients.
+  std::uint64_t http_idle_order = 0;  // last completed HTTP response, zero until flushed
   bool admission_held = false;      // CAR1: holds a ServerConfig::admission slot (D6).
   AdmissionPool pool = AdmissionPool::View;  // TRK1: which pool admitted it (Q3)
   bool shutdown_after_flush = false;
@@ -713,6 +714,34 @@ struct Conn {
   bool peer_loopback = false;
   bool sniffed = false;
   std::unique_ptr<TlsSession> tls;
+  // The TLS session buffers fragments without exposing plaintext. Track just
+  // the record boundary so an incomplete encrypted GET keeps its HTTP slot.
+  struct InboundRecord {
+    std::uint8_t header[5]{};
+    std::size_t used = 0;
+    std::size_t remaining = 0;
+
+    bool partial() const { return used != 0 || remaining != 0; }
+
+    void consume(const std::uint8_t *data, std::size_t len) {
+      while (len > 0) {
+        if (!remaining) {
+          const auto n = std::min(len, sizeof(header) - used);
+          std::memcpy(header + used, data, n);
+          data += n;
+          len -= n;
+          used += n;
+          if (used < sizeof(header)) return;
+          remaining = (header[3] << 8) | header[4];
+          used = 0;
+        }
+        const auto n = std::min(len, remaining);
+        remaining -= n;
+        data += n;
+        len -= n;
+      }
+    }
+  } tls_in;
   std::vector<std::uint8_t> tls_out;
   std::size_t tls_out_off = 0;
   bool tls_handshake_counted = false;
@@ -770,6 +799,7 @@ struct Server::Impl {
   std::mutex mu;
   std::map<std::uint32_t, Conn> conns;
   std::uint32_t next_id = 1;
+  std::uint64_t http_write_order = 0;
   std::vector<Event> events;
   Server::TlsStats tls_stats;
 #ifdef RS_WS_TEST_OBSERVER
@@ -1010,10 +1040,15 @@ struct Server::Impl {
   // Sends queued bytes until the socket would block, the queue is empty, or this pass has sent
   // kFlushSliceBytes (the next poll pass goes on).
   void try_flush(Conn &c) {
-    if (c.tls) {
-      try_flush_tls(c);
-      return;
+    if (c.tls) try_flush_tls(c);
+    else try_flush_plain(c);
+    // With TLS the final plaintext chunk can be consumed while ciphertext is still queued.
+    if (c.http_slot_held && !c.http_idle_order && !c.follow && pending_bytes(c) == 0) {
+      c.http_idle_order = ++http_write_order;
     }
+  }
+
+  void try_flush_plain(Conn &c) {
     std::size_t budget = kFlushSliceBytes;
     while (!c.send_q.empty() && budget > 0) {
       const std::size_t len = std::min(c.send_q.front_size(), budget);
@@ -1060,13 +1095,34 @@ struct Server::Impl {
     return n;
   }
 
-  // Counts other connections already holding an HTTP slot (against max_http_clients).
-  std::size_t count_http_slots(const Conn &exclude) const {
-    std::size_t n = 0;
+  // Only a GET without a slot calls this, so the requester cannot be a candidate.
+  // The I/O thread finishes each parse and queues its response before the next
+  // admission, even when a lookup releases mu. Partial heads stay in recv_buf.
+  bool make_http_room() {
+    std::size_t held = 0;
     for (const auto &entry : conns) {
-      if (entry.second.id != exclude.id && entry.second.http_slot_held) ++n;
+      if (entry.second.http_slot_held) ++held;
     }
-    return n;
+    if (held < config.max_http_clients) return true;
+
+    Conn *oldest = nullptr;
+    for (auto &entry : conns) {
+      Conn &peer = entry.second;
+      if (!peer.http_slot_held) continue;
+      if (peer.phase != Conn::Phase::Handshaking || peer.shutdown_after_flush ||
+          !peer.http_idle_order || peer.tls_in.partial() || !peer.recv_buf.empty() ||
+          peer.follow || pending_bytes(peer) != 0) continue;
+      // Another socket in this poll may have a GET waiting for its read turn.
+      // Leave those bytes for handle_readable, including encrypted records.
+      if ((!oldest || peer.http_idle_order < oldest->http_idle_order) &&
+          !rs::socket_has_unread(peer.fd)) oldest = &peer;
+    }
+    if (!oldest) return false;
+    // Transfer the slot even if close_notify has to wait for a writable socket.
+    oldest->http_slot_held = false;
+    oldest->shutdown_after_flush = true;
+    maybe_finalize(*oldest);
+    return true;
   }
 
   // Sends one HTTP response on `c` that is not a 101 upgrade. `body` is empty for every status
@@ -1228,6 +1284,9 @@ struct Server::Impl {
   // Handles one resource GET (render-stream.md "Out-of-band resources"). The
   // path has already been confirmed to start with config.resource_prefix.
   void dispatch_resource_get(Conn &c, const ParsedRequest &req) {
+    // A TLS control record can make the socket readable without starting a request.
+    // Reset the response order only once we have an actual request to answer.
+    c.http_idle_order = 0;
     const bool keep_alive = !request_wants_close(req);
     // Extracted before the method check so even a non-GET request's HttpGet event (below) names
     // the hash it attempted -- useful evidence (Q3's hook log) for a misbehaving client.
@@ -1275,8 +1334,8 @@ struct Server::Impl {
       return;
     }
     if (!c.http_slot_held) {
-      if (count_http_slots(c) >= config.max_http_clients) {
-        send_http_status(c, 503, cors, /*keep_alive=*/false);
+      if (!make_http_room()) {
+        send_http_status(c, 503, with(cors, {{"Retry-After", "1"}}), /*keep_alive=*/false);
         push_event_locked(make_http_get_event(c.id, hash, 503, 0, req));
         return;
       }
@@ -1406,6 +1465,7 @@ struct Server::Impl {
                               "Sec-WebSocket-Accept: " +
                               accept_key + "\r\n" + "Sec-WebSocket-Protocol: " + up.subprotocol + "\r\n\r\n";
     c.send_q.append(resp);
+    c.http_slot_held = false;  // An upgrade can follow a resource GET on this socket.
     c.phase = Conn::Phase::Open;
     c.opened = true;
     c.pool = pool;
@@ -1423,6 +1483,13 @@ struct Server::Impl {
       // to the head limit; a peer that keeps sending past that is dropped.
       if (c.recv_buf.size() > 65536) finalize_now(c, 1006, "request flood while streaming");
       return;
+    }
+    // Ignore complete empty lines between keep-alive requests. A lone CR or
+    // any part of a request line must remain buffered and protect the slot.
+    if (c.http_slot_held) {
+      auto start = c.recv_buf.begin();
+      while (c.recv_buf.end() - start >= 2 && start[0] == '\r' && start[1] == '\n') start += 2;
+      c.recv_buf.erase(c.recv_buf.begin(), start);
     }
     const auto pos = std::search(c.recv_buf.begin(), c.recv_buf.end(), kTerminator.begin(), kTerminator.end());
     if (pos == c.recv_buf.end()) {
@@ -1559,6 +1626,7 @@ struct Server::Impl {
 
   // CAR4: ciphertext in, plaintext appended to recv_buf. False when the session failed.
   bool tls_ingest(Conn &c, const std::uint8_t *data, std::size_t len) {
+    if (c.phase == Conn::Phase::Handshaking) c.tls_in.consume(data, len);
     std::uint8_t plain[16384];
     std::size_t off = 0;
     for (;;) {

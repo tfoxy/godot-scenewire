@@ -75,6 +75,8 @@ bool set_nonblocking(SocketHandle s);
 void set_tcp_nodelay(SocketHandle s);
 std::ptrdiff_t socket_send(SocketHandle s, const void *data, std::size_t size);
 std::ptrdiff_t socket_recv(SocketHandle s, void *data, std::size_t size);
+// On a nonblocking socket, test for queued input without consuming it.
+bool socket_has_unread(SocketHandle s);
 enum class ShutdownHow : std::uint8_t { Write, Both };
 void socket_shutdown(SocketHandle s, ShutdownHow how);
 void socket_close(SocketHandle s);

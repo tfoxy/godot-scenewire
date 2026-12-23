@@ -325,6 +325,10 @@ std::ptrdiff_t socket_recv(SocketHandle s, void *data, std::size_t size) {
   return ::recv(s, static_cast<char *>(data),
                 static_cast<int>(std::min(size, static_cast<std::size_t>(INT_MAX))), 0);
 }
+bool socket_has_unread(SocketHandle s) {
+  char byte;
+  return ::recv(s, &byte, 1, MSG_PEEK) > 0;
+}
 void socket_shutdown(SocketHandle s, ShutdownHow how) {
   ::shutdown(s, how == ShutdownHow::Write ? SD_SEND : SD_BOTH);
 }

@@ -78,6 +78,7 @@
 #include <algorithm>
 #include <array>
 #include <functional>
+#include <future>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -2313,37 +2314,6 @@ void test_http_connection_close_honoured() {
   server.stop(1000);
 }
 
-void test_http_max_http_clients_503() {
-  FakeResourceSource source;
-  const std::string hash = make_hash('9');
-  source.set(hash, pattern_bytes(8, 4));
-  grc::live::Server server;
-  auto config = test_server_config();
-  config.max_http_clients = 2;
-  std::string error;
-  check(server.start(config, &source, &error), "server starts: " + error);
-
-  SocketHandle fds[3];
-  for (int i = 0; i < 3; ++i) {
-    fds[i] = connect_loopback(server.port());
-    const std::string req = plain_http_request("GET", config.resource_prefix + hash);
-    grc::rs::socket_send(fds[i], req.data(), req.size());
-    const HttpResponse resp = read_http_response(fds[i]);
-    if (i < 2) {
-      check(resp.ok && resp.status == 200, "client " + std::to_string(i) + " within max_http_clients -> 200");
-    } else {
-      check(resp.ok && resp.status == 503,
-            "client " + std::to_string(i) + " beyond max_http_clients -> 503, got " + std::to_string(resp.status));
-    }
-  }
-  const auto events = wait_events(server, 3, 2000);
-  check(events.size() == 3 && events.back().kind == grc::live::Event::HttpGet &&
-            events.back().hash == hash && events.back().http_status == 503,
-        "the client beyond max_http_clients is also reported as an HttpGet 503 event");
-  for (SocketHandle fd : fds) grc::rs::socket_close(fd);
-  server.stop(1000);
-}
-
 void test_http_coexists_with_websocket() {
   FakeResourceSource source;
   const std::string hash = make_hash('a');
@@ -2722,6 +2692,126 @@ HttpResponse one_request(std::uint16_t port, const std::string &method, const st
 std::string header_or(const HttpResponse &r, const std::string &name) {
   const auto it = r.headers.find(name);
   return it == r.headers.end() ? std::string("<absent>") : it->second;
+}
+
+struct PlainHttpClient {
+  explicit PlainHttpClient(std::uint16_t port) : fd(connect_loopback(port)) {}
+  ~PlainHttpClient() { grc::rs::socket_close(fd); }
+  SocketHandle fd;
+  bool send(const std::string &s) {
+    return grc::rs::socket_send(fd, s.data(), s.size()) == static_cast<std::ptrdiff_t>(s.size());
+  }
+  HttpResponse response() { return read_http_response(fd); }
+  bool send_idle_input() { return send("\r\n"); }
+  void expect_eof() { expect_clean_eof(fd, "evicted keep-alive"); }
+};
+
+// A was accepted first but has no slot. When A and B are both readable,
+// admitting A must leave B's unread GET alone and retire idle C instead.
+template <class Connect>
+void test_http_pending_input(grc::live::TlsContext *tls, Connect connect_client) {
+  struct PauseOnAccept : grc::live::Server::LingerObserverForTest {
+    int accepted = 0;
+    std::promise<void> paused, resume;
+    void on_accept(SocketHandle) override {
+      if (++accepted != 4) return;
+      paused.set_value();
+      resume.get_future().wait_for(std::chrono::seconds(5));
+    }
+    std::size_t linger_read_limit() const override { return 65536; }
+    void on_linger(grc::live::Server::LingerEventForTest) override {}
+  } probe;
+  FakeResourceSource source;
+  const auto hash = make_hash('b');
+  source.set(hash, pattern_bytes(8, 4));
+  grc::live::Server server(&probe);
+  auto config = g7n_config();
+  config.tls = tls;
+  config.max_http_clients = 2;
+  std::string error;
+  check(server.start(config, &source, &error), "pending GET server starts: " + error);
+  const auto get = plain_http_request("GET", config.resource_prefix + hash);
+  const auto port = server.port();
+  auto a = connect_client(port);
+  auto b = connect_client(port);
+  auto c = connect_client(port);
+  check(b->send(get) && b->response().status == 200, "B holds oldest slot");
+  check(c->send(get) && c->response().status == 200, "C holds second slot");
+
+  // Pause the I/O thread on a fourth accept until both requests are queued.
+  const auto trigger = connect_loopback(port);
+  check(probe.paused.get_future().wait_for(std::chrono::seconds(5)) == std::future_status::ready,
+        "paused before polling A and B");
+  check(a->send(get) && b->send(get), "send simultaneous GETs");
+  probe.resume.set_value();
+  grc::rs::socket_close(trigger);
+  check(a->response().status == 200, "A gets a slot");
+  const auto response = b->response();
+  check(response.status == 200, "B's unread GET survives admission");
+  if (response.status == 200) c->expect_eof();
+  server.stop(0);
+}
+
+// Run the same admission and slow-reader cases through both transports.
+template <class Connect>
+void test_http_slots(grc::live::TlsContext *tls, Connect connect_client) {
+  test_http_pending_input(tls, connect_client);
+  FakeResourceSource source;
+  const auto small = make_hash('9');
+  const auto large = make_hash('a');
+  source.set(small, pattern_bytes(8, 4));
+  source.set(large, pattern_bytes(16u << 20, 5));
+  grc::live::Server server;
+  auto config = g7n_config();
+  config.tls = tls;
+  config.max_http_clients = 2;
+  std::string error;
+  check(server.start(config, &source, &error), "HTTP slot server starts: " + error);
+  const auto get = plain_http_request("GET", config.resource_prefix + small, {{"Origin", kOrigin}});
+  auto request = [&](auto &peer, const std::string &request_bytes) {
+    check(peer->send(request_bytes), "send HTTP request");
+    return peer->response();
+  };
+  auto first = connect_client(server.port());
+  auto second = connect_client(server.port());
+  check(request(first, get).status == 200, "first slot");
+  check(request(second, get).status == 200, "second slot");
+  check(request(first, get).status == 200, "refresh first slot");
+  auto late = connect_client(server.port());
+  const auto admitted = request(late, get);
+  check(admitted.status == 200, "late GET replaces longest idle");
+  if (admitted.status != 200) {
+    server.stop(0);
+    return;
+  }
+  second->expect_eof();
+  check(request(first, get).status == 200, "more recently used slot survives");
+
+  // Leave a partial request buffered and a response larger than the socket buffers unread.
+  check(request(first, get + "GE").status == 200, "next request started");
+  wait_events(server, 6, 2000);
+  check(late->send(plain_http_request("GET", config.resource_prefix + large)), "start slow reader");
+  const auto started = wait_events(server, 1, 2000);
+  check(started.size() == 1 && started.front().hash == large, "large body queued");
+  auto excess = connect_client(server.port());
+  const auto busy = request(excess, get);
+  check(busy.ok && busy.status == 503 && header_or(busy, "retry-after") == "1" &&
+            header_or(busy, "access-control-allow-origin") == kOrigin && header_or(busy, "vary") == "Origin",
+        "all busy returns 503 with Retry-After and CORS");
+  const auto events = wait_events(server, 1, 2000);
+  check(events.size() == 1 && events.front().kind == grc::live::Event::HttpGet &&
+            events.front().hash == small && events.front().http_status == 503, "busy GET event");
+  check(request(first, get.substr(2)).status == 200, "partial request survives");
+  // Neither a stray blank line nor a TLS control record starts another request.
+  check(first->send_idle_input(), "send input without starting a request");
+  auto replacement = connect_client(server.port());
+  const auto after_idle_input = request(replacement, get);
+  check(after_idle_input.status == 200, "idle slot yields beside slow reader after non-request input");
+  if (after_idle_input.status == 200) first->expect_eof();
+  const auto body = late->response();
+  check(body.ok && body.status == 200 && body.body == *source.lookup(large), "slow reader gets every byte");
+  check(request(late, get).status == 200, "slow reader stays connected");
+  server.stop(0);
 }
 
 void test_g7n_subprotocol_choice() {
@@ -3410,6 +3500,14 @@ struct TlsClient {
   bool ok = false;
   std::string alpn;
   int version = 0;
+  HttpResponse response();
+  bool send_idle_input() {
+    return SSL_key_update(ssl, SSL_KEY_UPDATE_NOT_REQUESTED) == 1 && SSL_do_handshake(ssl) == 1;
+  }
+  void expect_eof() {
+    std::uint8_t byte;
+    check(recv(&byte, 1) == 0, "evicted TLS keep-alive gets close_notify");
+  }
   TlsClient() = default;
   TlsClient(const TlsClient &) = delete;
   TlsClient &operator=(const TlsClient &) = delete;
@@ -3513,6 +3611,8 @@ HttpResponse tls_read_http_response(TlsClient &c) {
   out.ok = out.body.size() == want;
   return out;
 }
+
+HttpResponse TlsClient::response() { return tls_read_http_response(*this); }
 
 ServerFrame tls_read_server_frame(TlsClient &c) {
   ServerFrame out;
@@ -4002,6 +4102,44 @@ void tls_bench(const TestPki &pki, grc::live::TlsContext *ctx) {
   server.stop(0);
 }
 
+void test_partial_tls_get(const TestPki &pki, grc::live::TlsContext *tls) {
+  FakeResourceSource source;
+  const auto hash = make_hash('a');
+  source.set(hash, pattern_bytes(8, 4));
+  auto config = g7n_config();
+  config.tls = tls;
+  config.max_http_clients = 2;
+  const auto get = plain_http_request("GET", config.resource_prefix + hash);
+  for (bool split_header : {true, false}) {
+    grc::live::Server server;
+    std::string error;
+    check(server.start(config, &source, &error), "partial TLS GET server starts: " + error);
+    auto active = tls_connect(connect_loopback(server.port()), pki);
+    check(active->send(get) && active->response().status == 200, "first HTTPS GET");
+
+    // Capture OpenSSL's second GET so the server sees only part of its encrypted
+    // record while two other clients complete their handshakes and GETs.
+    BIO *out = BIO_new(BIO_s_mem());
+    SSL_set0_wbio(active->ssl, out);
+    check(active->send(get), "encrypt second GET");
+    char *record = nullptr;
+    const long size = BIO_get_mem_data(out, &record);
+    check(size > 5, "encrypted GET has a record body");
+    if (size <= 5) return;
+    const long split = split_header ? 4 : size - 1;
+    check(grc::rs::socket_send(active->fd, record, split) == split, "send partial TLS record");
+    auto idle = tls_connect(connect_loopback(server.port()), pki);
+    check(idle->send(get) && idle->response().status == 200, "second HTTPS slot");
+    auto late = tls_connect(connect_loopback(server.port()), pki);
+    check(late->send(get) && late->response().status == 200, "late HTTPS GET admitted");
+    const bool complete = grc::rs::socket_send(active->fd, record + split, size - split) == size - split &&
+                          active->response().status == 200;
+    check(complete, split_header ? "partial TLS header protects GET" : "partial TLS body protects GET");
+    if (complete) idle->expect_eof();
+    server.stop(0);
+  }
+}
+
 #endif  // GRC_TEST_OPENSSL
 
 void test_wss(bool bench) {
@@ -4020,6 +4158,8 @@ void test_wss(bool bench) {
   test_wss_upgrade_frames_and_stop(pki, ctx.get());
   test_wss_close_while_client_sends(pki, ctx.get());
   test_wss_resources(pki, ctx.get());
+  test_partial_tls_get(pki, ctx.get());
+  test_http_slots(ctx.get(), [&](std::uint16_t port) { return tls_connect(connect_loopback(port), pki); });
   test_wss_tls_required_off_loopback(pki, ctx.get());
   test_wss_lan_plaintext(pki, ctx.get());
   test_wss_bad_records(pki, ctx.get());
@@ -4100,7 +4240,9 @@ int main(int argc, char **argv) {
   test_http_dual_coding_sibling();
   test_http_keep_alive_two_requests_one_connection();
   test_http_connection_close_honoured();
-  test_http_max_http_clients_503();
+  check(grc::live::http_clients_for_viewers(1) == 8 && grc::live::http_clients_for_viewers(2) == 14 &&
+            grc::live::http_clients_for_viewers(4) == 26, "HTTP capacity follows viewers");
+  test_http_slots(nullptr, [](std::uint16_t port) { return std::make_unique<PlainHttpClient>(port); });
   test_http_coexists_with_websocket();
   test_big_get_frame_wait();
   test_http_big_body_keeps_websocket_live();

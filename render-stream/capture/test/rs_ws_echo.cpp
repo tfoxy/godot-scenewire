@@ -131,6 +131,7 @@ int main(int argc, char **argv) {
     }
   }
   if (config.max_clients < 4) config.max_clients = 4;  // headroom for back-to-back test connections.
+  config.max_http_clients = grc::live::http_clients_for_viewers(config.max_clients);
 
   std::signal(SIGINT, on_signal);
   std::signal(SIGTERM, on_signal);

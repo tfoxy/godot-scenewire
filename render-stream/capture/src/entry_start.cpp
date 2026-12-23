@@ -1535,6 +1535,7 @@ void stream_start() {
     // D5 default 1 (one receiver at a time, a second gets 503); GRC_LIVE_MAX_CONNECTIONS (D13,
     // G6r) raises it up to 4.
     server_config.max_clients = static_cast<std::size_t>(live_max_connections);
+    server_config.max_http_clients = live::http_clients_for_viewers(server_config.max_clients);
     server_config.tls = g_live.tls.get();  // CAR4 (D12): wss beside ws when a pair is set
     server_config.lan_plaintext = g_live.lan_plaintext;  // D12: plain ws for LAN pages too
     server_config.subprotocols = rs::gate8_live_subprotocols();

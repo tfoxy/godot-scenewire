@@ -624,6 +624,7 @@ int main(int argc, char **argv) {
     server_config.max_tracks = max_tracks;
   }
   server_config.subprotocols = {kSubprotocolV24};
+  server_config.max_http_clients = grc::live::http_clients_for_viewers(server_config.max_clients);
   server_config.hello_token_subprotocols = {kSubprotocolV24};
   server_config.auth_token = token;
   server_config.enforce_origins = sabotage != "accept-any-origin";

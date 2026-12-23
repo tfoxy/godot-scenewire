@@ -10,9 +10,9 @@ extends RefCounted
 ## queued hash has a result or one failed. Each result is {hash, status, bytes, data, start_us,
 ## end_us, delay_us, headers, error}: `start_us` is when the request was issued (after the injected
 ## delay), `end_us` when the body was complete, `headers` the response's Content-Type,
-## Content-Length, Cache-Control and ETag. A non-200 status, a connection that cannot be made or
-## that drops, and a fetch that is not complete within `timeout_ms` of its request are
-## `resource-unavailable` errors; the first error stops the queue. Verification, decoding and the
+## Content-Length, Cache-Control and ETag. A stale keep-alive gets one fresh connection before
+## response headers complete. HTTP 408, 429 and 503 back off until cancelled. Other HTTP failures,
+## connection errors and attempts exceeding `timeout_ms` stop the queue. Verification, decoding and the
 ## cache are RsResourceCache's (add_fetched), never this class's.
 ##
 ## G8kz (render-stream.md "Out-of-band resources"): a native fetcher sends
@@ -64,7 +64,9 @@ var error: String = ""
 var _client: HTTPClient = null
 var _issue_frame: int = 0
 var _queue: Array[String] = []
-var _phase: String = "idle"  # idle | delay | connecting | requesting | body
+var _phase: String = "idle"  # idle | delay | connecting | requesting | body | retry
+var _reused: bool = false
+var _retry_ms: int = 250
 var _current: Dictionary = {}
 var _delay_until_msec: int = 0
 var _deadline_msec: int = 0
@@ -95,6 +97,25 @@ func done() -> bool:
 	return _phase == "idle"
 
 
+## While backing off, the receiver can drop a GET superseded by a newer state.
+func retry_hash() -> String:
+	return _current["hash"] if _phase == "retry" else ""
+
+
+## A newer state will requeue its own misses. Preserve a wanted retry's
+## deadline and completed bodies it can use, but never suppress a failure.
+func retain_needed(misses: Array[String]) -> void:
+	var needed := {}
+	for hash_name: String in misses:
+		needed[hash_name] = true
+	results = results.filter(func(result: Dictionary) -> bool:
+		return result["error"] != "" or needed.has(result["hash"]))
+	if _phase == "retry":
+		_queue.clear()
+		if not needed.has(retry_hash()):
+			cancel()
+
+
 ## TCP connections made so far (1 while keep-alive holds).
 func connects() -> int:
 	return _connects
@@ -115,6 +136,7 @@ func _next() -> void:
 		_phase = "idle"
 		return
 	var hash: String = _queue.pop_front()
+	_retry_ms = 250
 	_current = {
 		"hash": hash, "status": null, "bytes": 0, "data": PackedByteArray(), "start_us": 0,
 		"end_us": 0, "delay_us": 0, "headers": {}, "error": "",
@@ -144,12 +166,15 @@ func _fail(detail: String) -> void:
 
 ## Starts the current fetch: on the open connection if it is still connected, else a new one.
 func _issue() -> void:
-	_current["start_us"] = Time.get_ticks_usec()
+	if _current["start_us"] == 0:
+		_current["start_us"] = Time.get_ticks_usec()
+	_reused = false
 	_http_poll_error = OK
 	_deadline_msec = Time.get_ticks_msec() + timeout_ms
 	if _client != null:
 		_client.poll()
 		if _client.get_status() == HTTPClient.STATUS_CONNECTED:
+			_reused = true
 			_request()
 			return
 		_client.close()
@@ -164,6 +189,27 @@ func _issue() -> void:
 	_phase = "connecting"
 
 
+## HTTPClient hides partial headers. A GET on a reused socket is safe to repeat
+## until the header block is complete. The new socket cannot take this path again.
+func _request_failed(detail: String) -> void:
+	if not _reused:
+		_fail(detail)
+		return
+	_client.close()
+	_client = null
+	_issue()
+
+
+func _backoff(code: int) -> void:
+	# Discard any error body with its connection. The next attempt gets a fresh deadline.
+	_client.close()
+	_client = null
+	_phase = "retry"
+	_delay_until_msec = Time.get_ticks_msec() + _retry_ms
+	print("[receiver-fetch] HTTP %d for %s, retry in %d ms" % [code, _current["hash"], _retry_ms])
+	_retry_ms = mini(_retry_ms * 2, 4000)
+
+
 func _request() -> void:
 	var hash: String = _current["hash"]
 	# The headers argument is not optional in 4.5.1 (a parse error without it).
@@ -175,7 +221,7 @@ func _request() -> void:
 		headers.append("Accept-Encoding: " + accept_encoding)
 	var err: Error = _client.request(HTTPClient.METHOD_GET, path_prefix + hash, headers)
 	if err != OK:
-		_fail("GET %s%s: request() %s" % [path_prefix, hash, error_string(err)])
+		_request_failed("GET %s%s: request() %s" % [path_prefix, hash, error_string(err)])
 		return
 	_phase = "requesting"
 
@@ -204,13 +250,17 @@ func _current_size() -> int:
 func _poll_once() -> bool:
 	if _phase == "idle":
 		return true
-	if _phase == "delay":
+	if _phase == "delay" or _phase == "retry":
 		if Time.get_ticks_msec() >= _delay_until_msec:
 			_issue()
 		return done()
 	if Time.get_ticks_msec() > _deadline_msec:
-		_fail("GET %s%s: no complete response within %d ms (RS_RECEIVER_FETCH_TIMEOUT_MS)" % [path_prefix, _current["hash"], timeout_ms])
-		return true
+		var detail := "GET %s%s: no complete response within %d ms (RS_RECEIVER_FETCH_TIMEOUT_MS)" % [path_prefix, _current["hash"], timeout_ms]
+		if _phase == "requesting":
+			_request_failed(detail)
+		else:
+			_fail(detail)
+		return done()
 	# Read buffered data before checking the connection again. A TLS peer
 	# can close after sending the final record while HTTPClient still has
 	# more than one read chunk to drain. poll() may discard that tail.
@@ -229,15 +279,18 @@ func _poll_once() -> bool:
 				_fail("cannot connect to %s:%d (HTTPClient status %d)" % [host, port, status])
 		"requesting":
 			if status == HTTPClient.STATUS_BODY or status == HTTPClient.STATUS_CONNECTED:
+				var code: int = _client.get_response_code()
+				if code in [408, 429, 503]:
+					_backoff(code)
+					return false
 				_headers_ready()
-				var code: int = _current["status"]
 				if reject_redirects and code >= 300 and code < 400:
 					_fail("resource redirect rejected (HTTP %d)" % code)
 					return true
 				_phase = "body"
 				_read_body(status)
 			elif status != HTTPClient.STATUS_REQUESTING:
-				_fail("GET %s%s: connection lost while requesting (HTTPClient status %d)" % [path_prefix, _current["hash"], status])
+				_request_failed("GET %s%s: connection lost while requesting (HTTPClient status %d)" % [path_prefix, _current["hash"], status])
 		"body":
 			_read_body(status)
 	return done()
