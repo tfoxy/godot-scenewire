@@ -67,11 +67,13 @@ await probe.stop();
 probe = await startProbe(values.ip, cert, `${out}.probe.jsonl`);
 const persistence = originalFingerprint === probe.discovery.fp;
 const { server, url } = await serve();
+// The verdict is whether every transfer works; speeds are only recorded, so a shared hold is enough.
+// A speed measurement wraps this driver in an approved exclusive hold (netem-matrix.sh).
 // quiet.sh depends on Linux procfs; hosted macOS jobs run without that lock.
 const hold =
   process.platform === "darwin"
     ? undefined
-    : await quietAcquire("exclusive", "rtc/browsers", {
+    : await quietAcquire("shared", "rtc/browsers", {
         log: `${out}.quiet.jsonl`,
       });
 const results: Record<string, unknown> = {};

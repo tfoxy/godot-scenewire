@@ -424,6 +424,7 @@
         "render-stream/scripts/lib/rig-quiet-adapter.sh",
         "render-stream/scripts/lib/quiet-lock.ts",
         "render-stream/scripts/test/self-test-quiet*.sh",
+        "render-stream/scripts/test/self-test-quiet-approval.py",
         "render-stream/scripts/test/quiet-fixtures/**"
       ],
       "reach": ["lock-tests"]

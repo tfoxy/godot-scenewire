@@ -20,11 +20,18 @@
 //     expected baseline under the resource-duplicate rule) passes; runaway
 //     growth fails.
 
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import sharp from "../../../packages/browser-harness/src/sharp";
+import { type Gate6Expected, rasterOfShot } from "../lib/gate6-expected";
 import {
   checkCacheBudgetRespected,
   checkCarriedGrowthBounded,
   checkResidencyBounded,
   checkRssBounded,
+  checkSoakPixels,
   G6S_CACHE_BUDGET_BYTES,
   G6S_MEMORY_BUDGET_BYTES,
   G6S_THIRD_S,
@@ -251,13 +258,93 @@ function evidenceFor(
         refetch_after_evict: 0,
       },
     },
+    freezeFrame: 21900,
     hostExitCode: 0,
     receiverExitCode: 0,
   };
 }
 
-export function selfTestG6s(hooks: SelfTestHooks): void {
+export async function selfTestG6s(
+  expected: Gate6Expected,
+  hooks: SelfTestHooks,
+): Promise<void> {
   const { assert, fails } = hooks;
+
+  // 0. The pixel judge accepts an identical post-freeze shot and rejects changed pixels,
+  // pre-freeze final shots, and missing freeze evidence.
+  {
+    const dir = await mkdtemp(join(tmpdir(), "gate6s-soak-pixels-"));
+    try {
+      const leg = "soak-scene";
+      const referenceShot = expected.shots.find((s) => s.id === "step-11");
+      if (!referenceShot) throw new Error("expected.json has no step-11 shot");
+      const raster = rasterOfShot(expected, referenceShot);
+      const legDir = join(dir, leg);
+      const referencePath = join(legDir, "reference", "shots", "step-11.png");
+      const finalPath = join(legDir, "receiver", "shots", "final.png");
+      await mkdir(join(legDir, "reference", "shots"), { recursive: true });
+      await mkdir(join(legDir, "receiver", "shots"), { recursive: true });
+      await sharp(Buffer.from(raster.rgba), {
+        raw: { width: raster.width, height: raster.height, channels: 4 },
+      })
+        .png()
+        .toFile(referencePath);
+      const receiver = Buffer.from(raster.rgba);
+      await sharp(receiver, {
+        raw: { width: raster.width, height: raster.height, channels: 4 },
+      })
+        .png()
+        .toFile(finalPath);
+      const evidence = (
+        frame: number | undefined,
+        freezeFrame: number | null,
+      ) =>
+        ({
+          applied: { shots: [{ final: true, frame, seq: 1 }] },
+          freezeFrame,
+        }) as unknown as G6sLegEvidence;
+      const check = (frame: number | undefined, freezeFrame: number | null) =>
+        checkSoakPixels(HONEST, evidence(frame, freezeFrame), dir, expected);
+      const control = await check(21901, 21900);
+      hooks.passes(
+        "checkSoakPixels accepts an identical final shot",
+        control.passed ? [] : [control.detail],
+      );
+      const changed = Buffer.from(raster.rgba);
+      // The selected point is in a compared region and outside the HU exclusion.
+      changed[(raster.width + 1) * 4] ^= 0xff;
+      await sharp(changed, {
+        raw: { width: raster.width, height: raster.height, channels: 4 },
+      })
+        .png()
+        .toFile(finalPath);
+      const changedCheck = await check(21901, 21900);
+      hooks.fails(
+        "checkSoakPixels rejects a changed compared pixel",
+        changedCheck.passed ? [] : [changedCheck.detail],
+        "pixels differ",
+      );
+      await sharp(receiver, {
+        raw: { width: raster.width, height: raster.height, channels: 4 },
+      })
+        .png()
+        .toFile(finalPath);
+      const earlyCheck = await check(21899, 21900);
+      hooks.fails(
+        "checkSoakPixels rejects a pre-freeze final shot",
+        earlyCheck.passed ? [] : [earlyCheck.detail],
+        "before step 11",
+      );
+      const missingFreezeCheck = await check(21901, null);
+      hooks.fails(
+        "checkSoakPixels rejects missing freeze evidence",
+        missingFreezeCheck.passed ? [] : [missingFreezeCheck.detail],
+        "the host logged no step 11",
+      );
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }
 
   // 1. Windowing math.
   {

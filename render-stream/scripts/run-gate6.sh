@@ -50,9 +50,10 @@
 # only as fast as genuinely novel content explains), sabotage-soak-no-evict
 # (RS_RECEIVER_SABOTAGE=no-evict) and sabotage-soak-retain-superseded
 # (GRC_SABOTAGE=retain-superseded) -- each with a runner-side `/proc` sampler on the host pid
-# (scripts/sample-proc.ts) and the receiver's own RS_RECEIVER_PERF_OUT timeline; then
-# reference-step11 (a rendered `animate` reference on the soak timeline itself: realtime pacing
-# makes the step-11 freeze land at a frame the file timeline cannot reproduce).
+# (scripts/sample-proc.ts) and the receiver's own RS_RECEIVER_PERF_OUT timeline; then each leg's
+# own <leg>/reference (as g6c's: the file timeline with the state the leg's host froze at, so the
+# comparison holds whatever frame rate the machine gave the soak). Sizes, counts and pixels, no
+# rates: its legs hold the quiet lock shared.
 # g6c (G6c, lib/gate6c-legs.sh): under <out>/rates/ the publication-rate legs on the `rate`
 # timeline (realtime, 30 s of game time, GRC_HOOK_LOG=off, no file sink, no tap): rate-baseline
 # (armed, no subscriber), rate-15/-30/-60 (GRC_PUBLISH_FPS), rate-uncapped-host60, rate-uncapped
@@ -219,6 +220,23 @@ else
 		GROUPS_RUN+=("$group")
 	done
 fi
+# g6c and g6p measure rates under the exclusive quiet lock, which the user approves first (lib/legs.sh).
+G6_NOT_APPROVED=""
+case " ${GROUPS_RUN[*]} " in
+*" g6c "* | *" g6p "*)
+	if ! (source "$SCRIPT_DIR/lib/quiet.sh" && if [ -n "$LEGS_ARG" ]; then quiet_approved; else quiet_approved 2>/dev/null; fi); then
+		[ -z "$LEGS_ARG" ] || exit 77
+		keep=()
+		for group in "${GROUPS_RUN[@]}"; do
+			case "$group" in
+			g6c | g6p) G6_NOT_APPROVED+=" $group" ;;
+			*) keep+=("$group") ;;
+			esac
+		done
+		GROUPS_RUN=("${keep[@]}")
+	fi
+	;;
+esac
 
 # g6b replays g6a's scene capture and compares with g6h's half reference.
 case " ${GROUPS_RUN[*]} " in
@@ -750,18 +768,9 @@ G6S_MEMORY_BUDGET_BYTES=1048576 # 1 MiB (Q7e: 64 TEXA payloads)
 G6S_CACHE_BUDGET_BYTES=4194304  # 4 MiB
 G6S_INLINE_MAX_BYTES=1048576    # soak-inline: every payload goes inline (live mode's own cap)
 
-# g6s_windows: 11 windows spread across frame 1000..20499 for early/mid motion sampling, plus one
-# final window placed AFTER step 11's nominal trigger frame (60 fps * 365 s = 21900). Realtime
-# pacing (D6) means the real trigger frame is unknown in advance, but the --max-fps 60 cap means
-# the achieved rate can only be at or below 60 fps, so any slower run only reduces how many
-# frames land inside the same 365 s of real time -- the actual trigger frame can therefore only be
-# <= 21900, never above it. Starting the last window there always lands at or after the freeze
-# (a window starting at frame 1000+k*1850, as this used to do
-# uniformly, could instead land its "first transaction" inside the window BEFORE the real trigger
-# fired -- measured, a 546-frame-early shot at frame 21350 against a real trigger at 21896, 15 347
-# mismatched pixels in exactly the continuous-formula regions step 11 freezes: SC, PB, SM, MS, AN,
-# LB). Quit follows 5 s later (observed frame ~22144 at this build's achieved rate), leaving room
-# for at least one applied transaction before the connection closes.
+# g6s_windows: 11 windows spread across frame 1000..20499 for early/mid motion sampling. The settled
+# state is judged on the receiver's final shot (RS_RECEIVER_SHOT_FINAL), taken after the end record:
+# a loaded machine reaches step 11 at a lower host frame, which no fixed window can name.
 g6s_windows() {
 	local k from to out="" sep=""
 	for k in $(seq 0 9); do
@@ -771,7 +780,6 @@ g6s_windows() {
 		sep=","
 	done
 	out+="$sep""10:20000-20499"
-	out+="$sep""11:21910-22190"
 	echo "$out"
 }
 
@@ -821,7 +829,7 @@ g6s_receiver() {
 	LEG_ENV=(
 		RS_RECEIVER_MODE=live RS_RECEIVER_PROTOCOL=24 RS_RECEIVER_CREDIT_WINDOW=1 RS_RECEIVER_LIVE_CODING=off RS_RECEIVER_URL="ws://127.0.0.1:$LIVE_PORT/render-stream"
 		RS_RECEIVER_OUT="$dir/applied.json" RS_RECEIVER_LOG=summary RS_RECEIVER_PERF_OUT="$dir/perf.json"
-		RS_RECEIVER_MEMORY_BUDGET_BYTES="$G6S_MEMORY_BUDGET_BYTES" RS_RECEIVER_SHOT_WINDOWS="$(g6s_windows)" "$@"
+		RS_RECEIVER_MEMORY_BUDGET_BYTES="$G6S_MEMORY_BUDGET_BYTES" RS_RECEIVER_SHOT_WINDOWS="$(g6s_windows)" RS_RECEIVER_SHOT_FINAL=1 "$@"
 	)
 	RENDERED_EXTRA_ARGS=(--max-fps 60)
 	run_rendered "$dir" "$RECEIVER_DIR"
@@ -878,29 +886,12 @@ run_g6s() {
 	echo "run-gate6: bringing up private gamescope for g6s legs"
 	gs_start 640 360 "$OUT/gamescope-g6s"
 
-	# Each leg (including this reference) runs the fixture's soak timeline to its own natural
-	# ~370-s quit. The browser leg also allows time for launch and evidence collection.
+	g6c_session_display_proof "$G6S/display-socket-proof.json"
+
+	# Each leg runs the fixture's soak timeline to its own natural ~370-s quit. The browser leg also
+	# allows time for launch and evidence collection.
 	HEADLESS_TIMEOUT_S=420
 	RENDERED_TIMEOUT_S=420
-	# reference-step11 MUST run the soak timeline itself, at the SAME --max-fps 60 as every host
-	# and receiver here, not the file timeline and not uncapped: step 11's freeze (gate6_scene.gd's
-	# `frozen` flag) stops every continuous per-frame update (MS, SM, AN, and the animate variant's
-	# SC/LB/CD/TEXA) exactly where it happened to be on the frame before the freeze fired, and that
-	# frame number depends on both the timeline (file: a deterministic frame count; soak: whatever
-	# frame real-time pacing reached when game time first hit 365 s) and the achieved frame rate (an
-	# uncapped rendered reference crosses game time 365 s at a far later frame). Either mismatch
-	# alone is thousands of pixels.
-	echo "run-gate6: g6s: reference-step11 (soak timeline, animate variant, --max-fps 60: step 11's freeze)"
-	mkdir -p "$G6S/reference-step11/shots"
-	LEG_ENV=(
-		RS_FIXTURE_VARIANT=animate RS_FIXTURE_TIMELINE=soak
-		RS_FIXTURE_SOAK_TEXA_BURST=0
-		RS_FIXTURE_SHOT_DIR="$G6S/reference-step11/shots" RS_FIXTURE_STEP_LOG="$G6S/reference-step11/steps.jsonl"
-	)
-	RENDERED_EXTRA_ARGS=(--max-fps 60)
-	# Realtime-paced (its freeze frame depends on the achieved rate): a timing leg of its own.
-	timing_leg g6s:reference-step11 run_rendered "$G6S/reference-step11" "$SCENE_FIXTURE_DIR"
-
 	echo "run-gate6: g6s: soak-scene (fresh cache, memory 1 MiB / disk 4 MiB)"
 	g6s_leg soak-scene -- RS_RECEIVER_CACHE_DIR="$G6S/soak-scene/receiver/cache" \
 		RS_RECEIVER_CACHE_BUDGET_BYTES="$G6S_CACHE_BUDGET_BYTES"
@@ -924,9 +915,20 @@ run_g6s() {
 	HEADLESS_TIMEOUT_S="$old_headless"
 	RENDERED_TIMEOUT_S="$old_rendered"
 
+	# Step 11 freezes every continuous update wherever the leg's own pacing had brought it, so each
+	# leg is compared with a reference that applies the state its host logged at the freeze.
+	local leg
+	for leg in soak-scene soak-inline sabotage-soak-no-evict sabotage-soak-retain-superseded; do
+		[ -f "$G6S/$leg/host/steps.jsonl" ] || continue
+		echo "run-gate6: g6s: $leg/reference (the host's step-11 freeze state, file timeline)"
+		g6c_reference "$G6S/$leg" "$SCENE_FIXTURE_DIR" RS_FIXTURE_VARIANT=animate
+	done
+
 	gs_teardown "$OUT/gamescope-g6s"
 	GS_RUN_DIR=""
 }
+
+for group in $G6_NOT_APPROVED; do legs_quiet_not_run "$group"; done
 
 # g6b runs after g6a and g6h whatever order --legs names them in; g6s and g6p have no cross-group
 # dependency, so each just runs wherever it falls in this fixed order (last is fine).
@@ -935,9 +937,9 @@ for group in g6a g6h g6l g6b g6s g6c g6p; do
 	*" $group "*) ;;
 	*) continue ;;
 	esac
-	# g6l, g6s, g6c and g6p are timing groups (lib/legs.sh): each live leg (and g6p's unarmed and
-	# armed-idle repeats) holds the exclusive quiet lock from its host's start to its finish_bg;
-	# their imports and reference renders stay shared.
+	# g6c and g6p are timing groups (lib/legs.sh): each live leg (and g6p's unarmed and armed-idle
+	# repeats) holds the exclusive quiet lock from its host's start to its finish_bg; their imports
+	# and reference renders stay shared. g6l and g6s run at real pace under the shared lock.
 	case "$group" in
 	g6l | g6s | g6c | g6p) LEGS_TIMING_GROUP="$group" ;;
 	*) LEGS_TIMING_GROUP="" ;;

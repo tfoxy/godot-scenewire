@@ -522,6 +522,26 @@ if [ -d "$OUT" ] && [ -n "$(ls -A "$OUT" 2>/dev/null)" ]; then
 fi
 mkdir -p "$OUT"
 OUT="$(realpath "$OUT")"
+# A run of cost groups alone is a direct request for quiet time: refused before any work without approval.
+g8_group_cost_only() {
+	case "$1" in
+	g8a) [ "${G8A_ONLY_COST:-0}" = 1 ] || [ "${G8A_ONLY_VLC:-0}" = 1 ] || [ "${G8A_ONLY_REGCOST:-0}" = 1 ] ;;
+	g8id14) [ "${G8ID14_ONLY_BURST:-0}" != 1 ] && [ "${G8ID14_ONLY_COST:-0}" = 1 ] ;;
+	g8htr) [ "${G8HTR_ONLY_COST:-0}" = 1 ] ;;
+	*) return 1 ;;
+	esac
+}
+g8_all_cost=1
+for group in "${GROUPS_RUN[@]}"; do
+	if ! g8_group_cost_only "$group"; then
+		g8_all_cost=0
+		break
+	fi
+done
+if [ "$g8_all_cost" = 1 ]; then
+	(source "$SCRIPT_DIR/lib/quiet.sh" && quiet_approved) || exit 77
+fi
+
 echo "run-gate8: evidence directory: $OUT (groups: ${GROUPS_RUN[*]})"
 printf '{"path": "%s", "sha256": "%s"}\n' "$BINARY" "$ACTUAL_BINARY_SHA256" >"$OUT/binary.json"
 {
@@ -887,7 +907,7 @@ G8A_ONLY_REGCOST="${G8A_ONLY_REGCOST:-0}"
 run_g8a() {
 	local RECORDING_NAME=recording.rs24 PATCH_RECORDING_NAME=recording-patch.rs24
 	run_import_g8a
-	if [ "$G8A_ONLY_COST" = 1 ] || [ "$G8A_ONLY_VLC" = 1 ] || [ "$G8A_ONLY_REGCOST" = 1 ]; then
+	if g8_group_cost_only g8a; then
 		run_g8a_cost
 		return
 	fi
@@ -2454,7 +2474,7 @@ run_g8id14() {
 		run_g8id14_burst
 		return
 	fi
-	if [ "$G8ID14_ONLY_COST" = 1 ]; then
+	if g8_group_cost_only g8id14; then
 		run_g8id14_cost
 		return
 	fi
@@ -4459,7 +4479,7 @@ G8HTR_ONLY_COST="${G8HTR_ONLY_COST:-0}"
 run_g8htr() {
 	run_import_g8htr
 	local g="$OUT/g8htr" arm pair
-	if [ "$G8HTR_ONLY_COST" = 1 ]; then
+	if g8_group_cost_only g8htr; then
 		run_g8htr_cost
 		return
 	fi

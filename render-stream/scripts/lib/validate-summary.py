@@ -116,6 +116,7 @@ def collect_rows(out, plan):
                      "skipped_by_tier": len(tier.get("skipped_by_tier", [])),
                      "skipped_remote": tier.get("skipped_remote", []),
                      "skipped_remote_groups": tier.get("skipped_remote_groups", []),
+                     "quiet_not_run": tier.get("quiet_not_run", []),
                      "unavailable": tier.get("unavailable", []),
                      "known_flakes": tier.get("known_flakes", []), "failing": tier.get("failing", [])})
         if timeouts:
@@ -191,7 +192,7 @@ def fold_shards(rows, expected):
         f["lock"] = {m: {k: round(sum(r["lock"].get(m, {}).get(k, 0) for r in g), 1) for k in ("holds", "wait_s", "hold_s")}
                      for m in ("shared", "exclusive")} if any(r["lock"] for r in g) else {}
         f["skipped_by_tier"] = sum(r["skipped_by_tier"] for r in g)
-        for k in ("unavailable", "known_flakes", "failing", "skipped_remote", "skipped_remote_groups", "judge_timeouts"):
+        for k in ("unavailable", "known_flakes", "failing", "skipped_remote", "skipped_remote_groups", "quiet_not_run", "judge_timeouts"):
             seen = []
             for r in g:
                 seen += [x for x in r.get(k, []) if x not in seen]
@@ -220,6 +221,8 @@ def emit(out, summary, rows, failed, t0, t1, n_skipped, local=False):
               + (f"  unavailable {len(x['unavailable'])}" if x["unavailable"] else "")
               + (f"  judge-timeout {json.dumps(x['judge_timeouts'])}" if x.get("judge_timeouts") else "")
               + (f"  known-flake {','.join(x['known_flakes'])}" if x.get("known_flakes") else "")
+              + (f"  INCOMPLETE without approved quiet time: {','.join(x['quiet_not_run'])}" if x.get("quiet_not_run") else "")
+              + ("  NOT RUN: needs approved quiet time" if str(x["rc"]) == "77" else "")
               + (f"  skipped-remote {','.join(x['skipped_remote_groups']) or len(x['skipped_remote'])}"
                  if x.get("skipped_remote") else ""))
     if local:  # a merged remote summary has no quiet-lock wait of ours to total

@@ -26,7 +26,7 @@ release)
 	;;
 watch)
 	[ $# -eq 0 ] || exit 2
-	mkdir -p "$(dirname "$QUIET_LOCK")" "$QUIET_HOLDERS" "$QUIET_WAITERS" "$QUIET_SWAITERS" || exit 1
+	mkdir -p "$(dirname "$QUIET_LOCK")" "$QUIET_HOLDERS" "$QUIET_WAITERS" "$QUIET_SWAITERS" "$QUIET_TRIES" || exit 1
 	printf '%s\n' "$QUIET_HOLDERS" "$(dirname "$QUIET_LOCK")" "$QUIET_WAITERS" "$QUIET_SWAITERS"
 	;;
 *) exit 64 ;;

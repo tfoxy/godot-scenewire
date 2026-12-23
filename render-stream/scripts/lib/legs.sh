@@ -37,10 +37,14 @@ LEG_ENV=()
 #     released once the last of them has finished. Correctness legs never block each other, but
 #     pause while a timing leg holds or waits for the lock.
 #   - A TIMING leg holds the EXCLUSIVE lock from its host's start to its host's finish_bg:
-#     every start_headless_bg while LEGS_TIMING_GROUP is set (the runner sets it around a timing
-#     group: g1d, g5f, g55f, g6l, g6s, g6c, g6p, ...), and every live host (GRC_LIVE_LISTEN)
-#     timing_leg <label> <command...> brackets anything else (a realtime reference render).
-#     Inside a timing leg nothing else is taken.
+#     every start_headless_bg while LEGS_TIMING_GROUP names a group that measures rate, cadence or
+#     cost (g1c-rate, g6c, g6p, id-cost). timing_leg <label> <command...> brackets anything else.
+#     Inside a timing leg nothing else is taken. It stops every other agent, so the user approves it
+#     first (`rig quiet`, lib/quiet.sh "Approval"): without approval legs_skip_group skips the group
+#     and the run is INCOMPLETE, never a pass; a timing leg asked for directly is refused (exit 77).
+#   - LEGS_SHARED_GROUPS are timing groups by pace only: they judge frames, pixels and sizes, so
+#     their legs hold the lock SHARED like any correctness leg. A failure of theirs under load is a
+#     bug in the leg or its check, to be fixed there, never a reason to take the lock exclusive.
 #   - legs_run_checker runs the checker under the shared lock, then writes the run's lock summary
 #     (<out>/quiet-lock-summary.json; the per-event log is <out>/quiet-lock.jsonl).
 # shellcheck source=lib/quiet.sh
@@ -48,6 +52,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/quiet.sh"
 QUIET_LOG="$OUT/quiet-lock.jsonl"
 LEGS_QUIET_T0="$EPOCHREALTIME"
 LEGS_TIMING_GROUP="${LEGS_TIMING_GROUP:-}"
+LEGS_SHARED_GROUPS=(g1d g2c-pins g5f g55f g6l g6s)
 LEGS_TIMING_LABEL=""
 LEGS_TIMING_OPENER=""
 LEGS_LOCK_MODE=""
@@ -127,8 +132,21 @@ legs__timing_opens() {
 		timing_leg_end
 	fi
 	[ -z "$LEGS_TIMING_LABEL" ] || return 1
-	[ -n "$LEGS_TIMING_GROUP" ] && return 0
-	return 1
+	[ -n "$LEGS_TIMING_GROUP" ] && ! legs__shared_group "$LEGS_TIMING_GROUP"
+}
+
+legs__shared_group() {
+	case " ${LEGS_SHARED_GROUPS[*]} " in
+	*" $1 "*) return 0 ;;
+	*) return 1 ;;
+	esac
+}
+
+# legs_quiet_not_run <group>: records that a timing group did not run for want of approval. The run
+# then ends INCOMPLETE (legs_run_checker, lib/tier-verdict.py).
+legs_quiet_not_run() {
+	echo "$1" >>"$OUT/quiet-not-run.txt"
+	echo "$LEGS_LOG: timing group $1 NOT RUN: it needs quiet time, which the user has not approved (rig quiet --help)" >&2
 }
 
 # Diagnostic heartbeats bypass the runner's redirected stdout in remote validation.
@@ -142,6 +160,10 @@ legs_run_checker() {
 	local rc=0
 	quiet_run shared "$LEGS_LOG:checker" -- "$@" || rc=$?
 	legs_quiet_summary
+	if [ -s "$OUT/quiet-not-run.txt" ]; then
+		echo "$LEGS_LOG: INCOMPLETE, not a pass: timing groups not run without approved quiet time: $(paste -sd' ' "$OUT/quiet-not-run.txt")"
+		[ "$rc" != 0 ] || rc=1
+	fi
 	return "$rc"
 }
 
@@ -285,12 +307,12 @@ write_invocation() {
 #
 # The DENYLIST stays real time whatever is set: every timing group but RS_FAST_ALLOW_GROUPS
 # (g1c-rate's live-rate-30, g6l, g6s, g6c, g6p: rate, cadence, phase, soak), every timing_leg
-# label (g6s reference-step11), every leg RS_FAST_DENY_LEGS names (g2e's refusal legs, whose host
+# label, every leg RS_FAST_DENY_LEGS names (g2e's refusal legs, whose host
 # may never see a hello), every leg not in RS_FAST_ALLOW_LEGS, and everything outside these
 # runners: run-gate7.sh's paced legs, every
 # gate7-bench.ts arm and every device leg. A timing leg keeps the exclusive quiet lock either way:
-# the allowlisted timing groups (g1d, g2c-pins, g5f, g55f) and gate 7's live legs run fast UNDER
-# their exclusive hold, never outside it.
+# gate 7's live legs run fast UNDER their exclusive hold, never outside it. (The allowlisted groups
+# g1d, g2c-pins, g5f and g55f hold the lock shared: LEGS_SHARED_GROUPS above.)
 RS_FAST_FRAMES_MODE="${RS_FAST_FRAMES:-off}"
 RS_FAST_FRAMES_MAX_FPS="${RS_FAST_FRAMES_MAX_FPS:-240}"
 RS_FAST_AWAIT_HELLO_MS="${RS_FAST_AWAIT_HELLO_MS:-60000}"
@@ -330,8 +352,7 @@ RS_FAST_DENY_LEGS=(
 	run-gate1:live-rate-30 run-gate2:sabotage-no-token run-gate2:sabotage-bad-http-token
 	run-gate2:origin-refused run-gate2:sabotage-no-cors run-gate2:live-auth 'run-gate6:*'
 )
-# Timing groups whose legs may run fast (still under their exclusive hold): their checks count
-# frames once the stalls do.
+# Timing groups whose legs may run fast: their checks count frames once the stalls do.
 RS_FAST_ALLOW_GROUPS=(g1d g2c-pins g5f g55f)
 
 legs__fast_leg() {
@@ -832,10 +853,20 @@ legs_sabotage_skipped() {
 # instead be a comma-separated list of groups, skipping only those (gate 7's live jobs pass
 # g1c-rate: g1d, g2c-pins, g5f and g55f are frame-counted under fast frames, RS_FAST_ALLOW_LEGS
 # above, and are those groups' only correctness legs on a browser).
+# A group that needs the exclusive lock is skipped the same way when the user has not approved
+# quiet time; its marker says so, and the run is then INCOMPLETE rather than excused.
 legs_skip_group() {
 	local want="${RS_SKIP_TIMING_GROUPS:-}" group="$1" d
-	[ -n "$want" ] || return 1
-	[ "$want" = 1 ] || [[ ",$want," == *",$group,"* ]] || return 1
+	if [ -z "$want" ] || { [ "$want" != 1 ] && [[ ",$want," != *",$group,"* ]]; }; then
+		if legs__shared_group "$group" || quiet_approved 2>/dev/null; then return 1; fi
+		shift
+		for d in "$@"; do
+			mkdir -p "$d"
+			echo "skipped-remote: no approved quiet time (timing group $group)" >"$d/skipped-remote.txt"
+		done
+		legs_quiet_not_run "$group"
+		return 0
+	fi
 	shift
 	for d in "$@"; do
 		mkdir -p "$d"

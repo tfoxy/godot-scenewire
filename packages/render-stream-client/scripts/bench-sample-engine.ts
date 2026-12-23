@@ -1,4 +1,5 @@
-// Run from the repository root with tsx --conditions=development under quiet.sh exclusive.
+// Run from the repository root with tsx --conditions=development under quiet.sh exclusive,
+// inside a quiet run the user approved (rig quiet --help).
 // --base REF selects the comparison commit; --out FILE selects the text report.
 // --pairs N permits a short correctness smoke; the measurement defaults to 100,000 pairs.
 // --max-load N sets the starting load1 ceiling (default 4); both endpoint loads are reported.

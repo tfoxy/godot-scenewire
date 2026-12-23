@@ -206,6 +206,11 @@ gate7_checker() {
 	gate7_heartbeat start
 	printf '{"stage":"judge","event":"start","epoch_s":%s}\n' "${EPOCHREALTIME/,/.}" >>"$OUT/runner-timing.jsonl"
 	quiet_run shared run-gate7:checker -- "$@" || rc=$?
+	# A source run may have left out timing groups for want of approval (lib/legs.sh).
+	if [ -n "$(find "$OUT" -name quiet-not-run.txt -print -quit)" ]; then
+		echo "run-gate7: INCOMPLETE, not a pass: a source run left out timing groups that need approved quiet time" >&2
+		[ "$rc" != 0 ] || rc=1
+	fi
 	gate7_heartbeat end "exit=$rc"
 	printf '{"stage":"judge","event":"end","epoch_s":%s,"exit_code":%s}\n' "${EPOCHREALTIME/,/.}" "$rc" >>"$OUT/runner-timing.jsonl"
 	quiet_summary "$OUT" "$(quiet__secs "$QUIET_T0" "$EPOCHREALTIME")" | sed 's/^/run-gate7: /' >&2
@@ -232,6 +237,11 @@ has_group() {
 	*) return 1 ;;
 	esac
 }
+
+# These groups measure rates and cost under the exclusive lock, and are only ever asked for by name.
+if [ "$PLAN_ONLY" != 1 ] && { has_group g7-r || has_group g7-p || has_group g7-bench; } && ! quiet_approved; then
+	exit 77
+fi
 
 # --- Plans (always, cheap). -----------------------------------------------------------------
 if has_group g7-bench; then

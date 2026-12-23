@@ -34,6 +34,16 @@
 # both write. The exclusion itself is flock's and unchanged: no shared hold coexists with an
 # exclusive one whichever version took either. GSW_QUIET_SCHED=v1 restores the old scheduling.
 #
+# rig's queue is stricter than the window: it lets no shared job pass an earlier exclusive request, so
+# a window kept for jobs in that queue left the machine idle until it closed. The adapter's `try`
+# therefore keeps the window only while shared demand on this lock exists, and its `want` posts a
+# marker (`<pid>`, no `.v2`) which that demand may pass until the window closes.
+#
+# Approval: exclusive holds of the machine's lock stop every other agent, so each needs a running
+# quiet run the user approved (`rig quiet --help`). All of them go through rig, which counts them;
+# without one they fail at once with exit 77 and never wait. Shared holds, private lock directories
+# and machines without rig need none.
+#
 # Backfill: an exclusive acquirer waiting for in-flight shared legs to drain used to block every
 # new shared leg behind the longest of them (10.9 h of 95 h on this box had exactly ONE shared
 # holder running while an exclusive waited: a checker, or a wrapped test suite). A v2 shared holder
@@ -56,7 +66,8 @@
 # Nesting: when the owner, or any ancestor of it, is the owner of a live hold, a new acquire is a
 # no-op logged `nested` (a runner calling a runner, `quiet.sh shared --` around something that
 # locks again). An exclusive request under an ancestor's SHARED hold cannot be honoured without
-# deadlocking on itself: it proceeds unisolated, logged `nested-unisolated` with a warning.
+# deadlocking on itself: in an approved quiet run, or on a private lock, it proceeds unisolated, logged
+# `nested-unisolated` with a warning. Otherwise it is refused like any unapproved exclusive request.
 #
 # Core pinning (both off by default): RS_TIMING_CPUSET pins an exclusive hold's owner and its
 # whole process tree (descendants, plus every process in a session one of them leads: gamescope's
@@ -87,6 +98,7 @@ QUIET_DIR="${GSW_QUIET_DIR:-${RS_QUIET_LOCK_DIR:-${XDG_RUNTIME_DIR:-/tmp}/godot-
 QUIET_LOCK="${GSW_QUIET_LOCK:-$QUIET_DIR/quiet.lock}"
 QUIET_WAITERS="$QUIET_LOCK.waiters"
 QUIET_HOLDERS="$QUIET_LOCK.holders"
+QUIET_TRIES="$QUIET_LOCK.tries"
 QUIET_EVENTS="$QUIET_LOCK.events.log"
 QUIET_MARKER_MAX_S="${GSW_QUIET_MARKER_MAX_S:-3600}"
 QUIET_SWAITERS="$QUIET_LOCK.swaiters"
@@ -467,6 +479,12 @@ quiet__hold() {
 	local my_ticks="$QUIET__TICKS"
 	common="\"mode\":\"$mode\",\"label\":$(quiet__json_str "$label"),\"owner\":$owner,\"holder\":$me"
 	[ "${GSW_QUIET_RIG_BRIDGE:-0}" != 1 ] || common+=',"via":"rig"'
+	# Refused adapter tries must not wake rig's watches by creating the lock or logging an event.
+	if [ "$try_only" = 1 ] && [ "$mode" = exclusive ] && quiet__machine_lock && ! quiet__may_exclusive "$owner" grant; then
+		QUIET_EVENTS=/dev/null quiet__log "$log" "\"event\":\"refused\",$common"
+		echo refused
+		return 77
+	fi
 	if ! mkdir -p "$QUIET_DIR" "$QUIET_WAITERS" "$QUIET_HOLDERS" 2>/dev/null || ! : >>"$QUIET_LOCK" 2>/dev/null; then
 		echo "error cannot create $QUIET_LOCK"
 		quiet__log "$log" "\"event\":\"error\",$common,\"detail\":\"cannot create the lock\""
@@ -476,12 +494,30 @@ quiet__hold() {
 	if [ "$try_only" = 0 ] && under="$(quiet__ancestor_hold "$owner")"; then
 		local under_mode="${under%% *}" event="nested"
 		if [ "$mode" = "exclusive" ] && [ "$under_mode" = "shared" ]; then
+			# It takes no quiet time, but an unapproved measurement must not run and look like one.
+			if quiet__machine_lock && ! quiet__may_exclusive "$owner" nested; then
+				quiet__log "$log" "\"event\":\"refused\",$common"
+				echo refused
+				return 77
+			fi
 			event="nested-unisolated"
 			echo "quiet.sh: WARNING: $label wants the exclusive lock under an ancestor's shared hold ($under): it runs UNISOLATED" >&2
 		fi
 		quiet__log "$log" "\"event\":\"$event\",$common,\"under\":$(quiet__json_str "$under")"
 		echo "nested $under"
 		return 0
+	fi
+
+	if [ "$try_only" = 0 ] && [ "$mode" = exclusive ] && quiet__machine_lock; then
+		if quiet__via_rig; then
+			quiet__hold_via_rig "$owner" "$owner_ticks" "$label" "$log"
+			return
+		fi
+		quiet__may_exclusive "$owner" direct || {
+			quiet__log "$log" "\"event\":\"refused\",$common"
+			echo refused
+			return 77
+		}
 	fi
 
 	local budget_s="${GSW_QUIET_WAIT_BUDGET_S:-0}" ledger="${GSW_QUIET_WAIT_LEDGER:-}"
@@ -501,8 +537,8 @@ quiet__hold() {
 	if [ "$mode" = "exclusive" ]; then
 		QUIET__DEFER_US=0
 		if [ "$try_only" = 1 ]; then
-			# A blocking holder would defer on entry to an open share window.
-			if quiet__share_window_open; then echo busy; return 75; fi
+			# A blocking holder would defer on entry to an open share window, while someone can use it.
+			if quiet__share_window_open && quiet__shared_demand; then echo busy; return 75; fi
 		else
 			[ "$QUIET_SCHED" = v1 ] || quiet__defer "$owner" "$owner_ticks" "$label" "$me" "$my_ticks"
 		fi
@@ -645,8 +681,11 @@ quiet__request_cmd() {
 	local marker="$QUIET_SWAITERS/$owner"
 	[ "$mode" != exclusive ] || marker="$QUIET_WAITERS/$owner.v2"
 	if [ "$cmd" = unwant ]; then
-		rm -f "$marker"
+		rm -f "$marker" "${marker%.v2}"
 		return
+	fi
+	if [ "$cmd" = want ] && [ "$mode" = exclusive ] && quiet__share_window_open && quiet__shared_demand; then
+		marker="${marker%.v2}" # the demand the window is kept for may pass this one
 	fi
 	quiet__stat "$owner" || return 2
 	if [ "$cmd" = want ]; then
@@ -660,13 +699,23 @@ quiet__request_cmd() {
 		printf '%s\n' "$row" >"$marker"
 		return
 	fi
-	local rfd holder line=""
+	local rfd holder line="" errors=/dev/null
+	# The adapter's watch command precreates this unwatched directory. A busy retry must
+	# not wake its own request by creating and deleting a diagnostic file in a watched path.
+	if [ "$mode" = exclusive ]; then
+		mkdir -p "$QUIET_TRIES" 2>/dev/null && errors="$(mktemp "$QUIET_TRIES/try.XXXXXX" 2>/dev/null)" || errors=/dev/null
+	fi
 	# Only this private pipe belongs to the holder. No rig stdio pipe stays open after return.
-	exec {rfd}< <(exec bash "$QUIET_SH" hold "$mode" --try --owner "$owner" --label "$label" </dev/null 2>/dev/null)
+	exec {rfd}< <(exec bash "$QUIET_SH" hold "$mode" --try --owner "$owner" --label "$label" </dev/null 2>"$errors")
 	holder=$!
 	read -r -u "$rfd" line || true
 	exec {rfd}<&-
+	if [ "$errors" != /dev/null ]; then
+		[ "$line" != refused ] || cat "$errors" >&2
+		rm -f "$errors"
+	fi
 	case "$line" in
+	refused) return 77 ;;
 	acquired\ *) printf '%s\n' "$holder" ;;
 	busy) wait "$holder" 2>/dev/null || true; return 75 ;;
 	*) wait "$holder" 2>/dev/null || true; echo "quiet.sh try: ${line:-holder exited}" >&2; return 1 ;;
@@ -731,12 +780,81 @@ QUIET__HOLDER=""
 QUIET__RFD=""
 QUIET__RIG_HOLD=""
 
+# Match aliases even before the file is created.
+quiet__same_lock() {
+	[ "$QUIET_LOCK" = "$1" ] || [ "$QUIET_LOCK" -ef "$1" ] ||
+		[ "$(realpath -m -- "$QUIET_LOCK")" = "$(realpath -m -- "$1")" ]
+}
+
+quiet__canonical_lock() {
+	quiet__same_lock "/run/user/$(id -u)/godot-scene-web/quiet.lock"
+}
+
+# quiet__machine_lock: recognize the default for this runtime and the canonical machine lock.
+quiet__machine_lock() {
+	quiet__same_lock "${XDG_RUNTIME_DIR:-/tmp}/godot-scene-web/quiet.lock" || quiet__canonical_lock
+}
+
 # Only the default machine lock participates in rig's machine-wide admission queue.
 quiet__via_rig() {
-	[ "${GSW_QUIET_VIA_RIG:-1}" != 0 ] &&
-		[ -z "${RS_QUIET_LOCK_DIR:-}" ] &&
-		[ "$QUIET_LOCK" = "${XDG_RUNTIME_DIR:-/tmp}/godot-scene-web/quiet.lock" ] &&
-		command -v rig >/dev/null 2>&1
+	[ "${GSW_QUIET_VIA_RIG:-1}" != 0 ] && quiet__machine_lock && command -v rig >/dev/null 2>&1
+}
+
+# quiet__may_exclusive <owner> run|nested|grant|direct: whether <owner> may have quiet time on the
+# machine's lock, or this machine has no rig to ask. `run` and `nested` ask about the owner's own quiet
+# run, `grant` is rig's adapter call for one of its requests (RIG_REQUEST_ID), `direct` is a hold around
+# rig: uncounted, so refused wherever approval is required.
+quiet__may_exclusive() {
+	local -a args=(--pid "$1")
+	case "$2" in grant) args+=(--grant) ;; direct) args+=(--direct) ;; esac
+	# A private RIG_STATE_DIR lifts rig's own check. It must not open the lock everyone shares; a test's
+	# private XDG_RUNTIME_DIR has its own lock.
+	quiet__canonical_lock && args+=(--machine)
+	if command -v rig >/dev/null 2>&1; then
+		rig quiet check "${args[@]}" && return 0
+	elif [ -d "${RIG_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/rig-lease}" ]; then
+		echo "quiet.sh: quiet time refused: rig is set up on this machine but not on PATH, so no approval can be checked" >&2
+	else
+		return 0
+	fi
+	return 77
+}
+
+# quiet_approved: whether this shell may take the machine's exclusive lock now (a refusal, with how
+# to ask, goes to stderr). True for private locks and wherever no approval is needed.
+quiet_approved() {
+	! quiet__machine_lock || quiet__may_exclusive "$$" run
+}
+
+# quiet__hold_via_rig <owner> <owner ticks> <label> <log>: the holder process of a caller that is not a
+# shell (the TS twin). The hold is rig's, owned by <owner>, like the bash library's.
+quiet__hold_via_rig() {
+	local owner="$1" oticks="$2" label="$3" rc=0
+	QUIET_LOG="$4"
+	QUIET__BUDGET_LINE=""
+	# quiet__rig_exhausted exits: the caller still needs its one line.
+	trap 'if [ -n "$QUIET__BUDGET_LINE" ]; then echo "$QUIET__BUDGET_LINE"; fi' EXIT
+	quiet__rig_acquire "$label" "$owner" || rc=$?
+	trap - EXIT
+	if [ "$rc" != 0 ]; then
+		if [ "$rc" = 77 ]; then echo refused; else echo "failed $rc"; fi
+		return "$rc"
+	fi
+	QUIET__HOLD_DONE=0
+	quiet__hold_release() {
+		[ "$QUIET__HOLD_DONE" = 0 ] || return 0
+		QUIET__HOLD_DONE=1
+		# (An owner that died already lost the hold to rig's next registry read.)
+		rig release --hold "$QUIET__RIG_HOLD" 2>/dev/null || true
+		quiet__rig_log_release
+	}
+	trap 'quiet__hold_release; exit 0' TERM INT HUP
+	echo "acquired $QUIET__RIG_WAIT_S"
+	while quiet__alive "$owner" "$oticks"; do
+		sleep 0.25 &
+		wait $! 2>/dev/null || true
+	done
+	quiet__hold_release
 }
 
 quiet__rig_budget() {
@@ -781,6 +899,7 @@ quiet__rig_exhausted() {
 	quiet__log "$QUIET_LOG" "\"event\":\"wait-budget\",\"label\":$(quiet__json_str "$label"),\"via\":\"rig\",\"spent_s\":$spent,\"budget_s\":$budget,\"holders\":$(quiet__json_str "$holders")"
 	echo "quiet.sh: $label gave up: this run's lock-wait budget is spent ($spent s of $budget s; holders: $holders). Check quiet.sh status, then rerun." >&2
 	[ -z "${GSW_QUIET_WAIT_LEDGER:-}" ] || printf '%s\n' "$spent" >>"$GSW_QUIET_WAIT_LEDGER.exhausted"
+	QUIET__BUDGET_LINE="budget $spent $budget $holders"
 	exit 75
 }
 
@@ -792,6 +911,7 @@ quiet__rig_log_acquire() {
 	QUIET__RIG_SINCE="$EPOCHREALTIME"
 	QUIET__RIG_COMMON="\"mode\":\"$mode\",\"label\":$(quiet__json_str "$label"),\"owner\":$BASHPID,\"holder\":$BASHPID,\"via\":\"rig\""
 	wait_s="$(quiet__secs "$start" "$QUIET__RIG_SINCE")"
+	QUIET__RIG_WAIT_S="$wait_s"
 	[ -z "${GSW_QUIET_WAIT_LEDGER:-}" ] || printf '%s\n' "$wait_s" >>"$GSW_QUIET_WAIT_LEDGER"
 	quiet__log "$QUIET_LOG" "\"event\":\"acquire\",$QUIET__RIG_COMMON,\"wait_s\":$wait_s"
 }
@@ -856,7 +976,9 @@ quiet__rig_wait() {
 }
 
 quiet__rig_acquire() {
-	local label="$1" owner="$BASHPID" start="$EPOCHREALTIME" output rc=0 line value
+	local label="$1" owner="${2:-$BASHPID}" start="$EPOCHREALTIME" output rc=0 line value
+	# A private rig state may waive its own queue check, but never the canonical lock's.
+	if quiet__canonical_lock; then quiet__may_exclusive "$owner" run || return 77; fi
 	if [ -n "${RIG_EXEC_HELD:-}" ]; then
 		echo "quiet.sh: cannot acquire exclusive under rig exec: ancestor holds the cpu pool" >&2
 		return 2
@@ -893,6 +1015,7 @@ quiet__rig_acquire() {
 		QUIET__RIG_HOLD=""
 		quiet__rig_exhausted "$label" "${QUIET__RIG_SPENT_US:-3600000000}"
 	fi
+	[ "$rc" != 77 ] || return 77 # rig said why and how to ask
 	[ "$rc" = 0 ] && [ -n "$QUIET__RIG_HOLD" ] || {
 		echo "quiet.sh: rig could not acquire the cpu pool and quiet lock (exit $rc)" >&2
 		[ "$rc" != 0 ] || rc=1
@@ -974,6 +1097,10 @@ quiet__spawn() {
 		QUIET__MODE="nested"
 		QUIET__HOLDER=""
 		;;
+	refused*)
+		QUIET__HOLDER=""
+		exit 77
+		;;
 	*)
 		echo "quiet.sh: WARNING: $label runs without the $mode lock (${line:-the holder exited})" >&2
 		QUIET__MODE="none"
@@ -996,14 +1123,16 @@ quiet__stop_holder() {
 }
 
 # quiet_acquire <shared|exclusive> <label>: blocks until this shell holds the lock (or is nested in
-# an ancestor's hold). Re-entrant: an inner call only counts, except that an exclusive call inside
-# this shell's own shared hold upgrades it (release, then a fresh exclusive acquire).
+# an ancestor's hold). An exclusive re-entry upgrades this shell's own shared hold or checks
+# the ancestor's hold again, applying the same approval and warning as a first nested acquire.
 quiet_acquire() {
 	local mode="$1" label="$2"
 	if [ "$QUIET__DEPTH" -gt 0 ]; then
 		if [ "$mode" = "exclusive" ] && [ "$QUIET__MODE" = "shared" ]; then
 			quiet__stop_holder
 			quiet__spawn exclusive "$label (upgrade)"
+		elif [ "$mode" = "exclusive" ] && [ "$QUIET__MODE" = "nested" ]; then
+			quiet__spawn exclusive "$label"
 		fi
 		QUIET__DEPTH=$((QUIET__DEPTH + 1))
 		return 0

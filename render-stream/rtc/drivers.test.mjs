@@ -87,7 +87,12 @@ async function drive(
     },
     "@playwright/test": { chromium: browserType, webkit: browserType },
     "../scripts/lib/quiet-lock": {
-      async quietAcquire() {
+      async quietAcquire(mode) {
+        assert.equal(
+          mode,
+          "shared",
+          "a correctness run never stops the machine",
+        );
         assert.notEqual(
           platform,
           "darwin",
@@ -232,7 +237,7 @@ test("Playwright on Darwin builds and runs without quiet.sh", async () => {
   assert.equal(Object.keys(result.results).length, 4);
 });
 
-test("Playwright on Linux retains shared build and exclusive browser locks", async () => {
+test("Playwright on Linux holds the build and browser locks shared", async () => {
   const { builds, result, acquired, released } = await drive(
     "run-browsers.ts",
     "linux",

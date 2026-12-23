@@ -71,6 +71,8 @@ PYTEST
 
 	# An open share window defers an exclusive first attempt; no blocking or deferred marker.
 	printf '{"t":%s,"event":"release","mode":"exclusive","hold_s":60.000}\n' "$EPOCHREALTIME" >"$GSW_QUIET_DIR/quiet.lock.events.log"
+	# (Only while shared work is waiting for the lock: an unused window would idle the machine.)
+	qsh want shared --owner "$waiter" --label window-demand
 	GSW_QUIET_SHARE_MAX_S=60 qsh try exclusive --owner "$waiter" --label window-x >"$OUT/try-window.out" 2>&1
 	rc=$?
 	check "try: exclusive respects an open share window" test "$rc" = 75
@@ -81,6 +83,16 @@ p = Path(sys.argv[1])
 assert not list((p / 'quiet.lock.deferred').glob('*'))
 assert not list((p / 'quiet.lock.waiters').glob('*'))
 PYTEST
+	GSW_QUIET_SHARE_MAX_S=60 qsh want exclusive --owner "$waiter" --label window-x
+	check "want: inside a window in use, the exclusive marker is one shared work may pass" bash -c \
+		'[ -f "$1/$2" ] && [ ! -e "$1/$2.v2" ]' _ "$GSW_QUIET_DIR/quiet.lock.waiters" "$waiter"
+	qsh unwant exclusive --owner "$waiter" --label window-x
+	check "unwant: removes that marker too" test ! -e "$GSW_QUIET_DIR/quiet.lock.waiters/$waiter"
+	qsh unwant shared --owner "$waiter" --label window-demand
+	token="$(GSW_QUIET_SHARE_MAX_S=60 qsh try exclusive --owner "$waiter" --label window-unused)"
+	rc=$?
+	check "try: an open share window nobody can use does not hold an exclusive back" test "$rc" = 0
+	"$adapter" release "$token"
 
 	output="$("$adapter" watch)"
 	rc=$?

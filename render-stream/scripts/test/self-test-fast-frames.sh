@@ -95,7 +95,7 @@ expect "a g2e refusal leg stays" "$(case_of all run-gate2 sabotage-no-token/host
 expect "an allowed timing group (g1d) runs fast" \
 	"$(case_of all run-gate1 live-stall/host g1d b --max-fps 60 --path /f)" "b --max-fps 240 --disable-vsync --path /f | $HOST_ENV"
 applies() { in_legs all "$1" "$2" "$3" "legs_fast_applies \"\$OUT/$4\" && echo yes || echo no"; }
-expect "a timing_leg label stays real time" "$(applies run-gate1 "" g6s:reference-step11 live/host)" no
+expect "a timing_leg label stays real time" "$(applies run-gate1 "" g6x:reference live/host)" no
 expect "gate 7's live-leg label runs fast" "$(applies run-gate1 "" gate7-live:live live/host)" yes
 # Frames -> milliseconds at the host's own rate: exactly the old milliseconds at 60 fps.
 ms() { in_legs "$1" "$2" "$3" "" "legs_frames_ms \"\$OUT/$4\" $5"; }

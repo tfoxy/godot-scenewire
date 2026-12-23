@@ -716,8 +716,7 @@ for group in "${GROUPS_RUN[@]}"; do
 	g5d) run_g5d ;;
 	g5e) run_g5e ;;
 	g5f)
-		# A timing group (lib/legs.sh): each of its legs holds the exclusive quiet lock from its host's
-		# start to its finish_bg; its references and imports stay shared.
+		# Judged on frames and pixels at real pace: shared quiet lock (lib/legs.sh LEGS_SHARED_GROUPS).
 		if ! legs_skip_group g5f "$OUT/mesh/reference-live" "$OUT/mesh/live-mesh" "$OUT/mesh/live-mesh-warm" "$OUT/mesh/live-mesh-stall" \
 			"$OUT/mesh/sabotage-mesh-stale-coalesce"; then
 			LEGS_TIMING_GROUP=g5f

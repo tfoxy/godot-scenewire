@@ -62,7 +62,9 @@ and `quiet.sh shared -- command`) use `rig exec` for executable files so builds 
 CPU/memory queue. Shell functions, builtins and aliases keep the in-process shared path and are not
 CPU-accounted. In-process shared acquires and light commands keep their existing behavior. Ancestor holds nest
 without another rig request; timing legs still acquire and release individually. Rig acquisitions
-and releases are logged with `via=rig`. Set `GSW_QUIET_VIA_RIG=0` to use the standalone quiet lock;
+and releases are logged with `via=rig`. An exclusive acquire needs a quiet run the user approved
+(`rig quiet --help`) and otherwise fails at once with exit 77. Set `GSW_QUIET_VIA_RIG=0` to use the
+standalone quiet lock for shared holds;
 private locks (including `RS_QUIET_LOCK_DIR`) and installations without rig use it automatically.
 Rig waits use the remaining quiet wait budget, or 60 minutes when no budget is set.
 An exclusive acquire under any rig hold that includes the CPU pool without a quiet ancestor

@@ -964,7 +964,7 @@ Cost and opt-in (capture `targets` option):
 The client's desktop metadata cost probe runs from the repository root:
 
 ```bash
-render-stream/scripts/lib/quiet.sh exclusive -- mise exec -- pnpm exec tsx \
+rig quiet run --approval ID -- render-stream/scripts/lib/quiet.sh exclusive -- mise exec -- pnpm exec tsx \
   --conditions=development packages/render-stream-client/scripts/bench-item-meta.ts
 ```
 

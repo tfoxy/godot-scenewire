@@ -40,7 +40,11 @@ an unavailable row: it explains a runner exit 1 and never fails the verdict, nev
 and never hides a real failure beside it. The checker types it only on evidence; this file only
 trusts the type.
 
-Prints a JSON verdict; exit 0 on pass.
+Quiet time: a runner without the user's approval skips the timing groups that need the exclusive
+lock and names them in `quiet-not-run.txt` (lib/legs.sh). Their legs are marked and excused as above,
+but a run that would otherwise pass is then `incomplete`, never a pass (`quiet_not_run`).
+
+Prints a JSON verdict; exit 0 on pass, 3 on incomplete, 1 on fail.
 """
 import json
 import os
@@ -69,9 +73,11 @@ def walk_checks(node, out):
 
 def verdict(run, sabotage_skipped, smoke_legs, runner_rc=None):
     marked, launched = [], set()
-    remote_marked, remote_groups = [], set()
+    remote_marked, remote_groups, quiet_not_run = [], set(), set()
     for root, dirs, files in os.walk(run):
         rel = os.path.relpath(root, run)
+        if "quiet-not-run.txt" in files:
+            quiet_not_run.update(open(os.path.join(root, "quiet-not-run.txt")).read().split())
         if "skipped-by-tier.txt" in files or "skipped-remote.txt" in files:
             marked.append(rel)
             dirs[:] = []
@@ -143,12 +149,12 @@ def verdict(run, sabotage_skipped, smoke_legs, runner_rc=None):
     if runner_rc is not None and runner_rc != 0:
         if runner_rc >= 2:
             ok, runner = False, f"the runner exited {runner_rc} (a usage error or refusal)"
-        elif not (excused or unavailable or flakes or real or missing or not_run):
+        elif not (excused or unavailable or flakes or real or missing or not_run or quiet_not_run):
             ok, runner = False, "the runner exited 1 but no check explains it"
-    out = {"verdict": "pass" if ok else "fail", "checks": len(checks), "skipped_dirs": len(marked),
+    out = {"verdict": ("incomplete" if quiet_not_run else "pass") if ok else "fail", "checks": len(checks), "skipped_dirs": len(marked),
            "skipped_by_tier": sorted(set(excused)), "unavailable": sorted(set(unavailable)),
            "known_flakes": sorted(set(flakes)), "failing": sorted(set(real)), "smoke_legs_not_run": missing,
-           "skipped_remote": sorted(remote_marked), "skipped_remote_groups": sorted(remote_groups)}
+           "skipped_remote": sorted(remote_marked), "skipped_remote_groups": sorted(remote_groups), "quiet_not_run": sorted(quiet_not_run)}
     if runner_rc is not None:
         out["runner_rc"] = runner_rc
     if runner:
@@ -295,6 +301,14 @@ def self_test():
     okc = v["failing"] == ["pixels"] and v["skipped_by_tier"] == ["warm-host-no-gets"]
     print(("PASS " if okc else "FAIL ") + "a check whose criterion names the skipped timing group is excused, a bare one is not")
     fails += not okc
+    quiet = "skipped-remote: no approved quiet time (timing group g1c-rate)"
+    case("a timing group not run for want of approval makes the run incomplete, not a pass",
+         {"result.json": res(("a", True, ""), ("live-rate-30", False, "live-rate-30: no evidence")),
+          "live-rate-30/skipped-remote.txt": quiet, "quiet-not-run.txt": "g1c-rate\n"}, "incomplete", rc=1)
+    case("a gate 6 group left out for want of approval makes the run incomplete",
+         {"result.json": res(("a", True, "")), "quiet-not-run.txt": "g6c\n"}, "incomplete", rc=1)
+    case("a real failure beside it stays a failure",
+         {"result.json": res(("a", False, "broken")), "quiet-not-run.txt": "g6c\n"}, "fail", rc=1)
     case("an unexplained failure stays real beside a skipped-remote leg",
          {"result.json": res(("a", False, "pixels differ")), "live/applied.json": "{}",
           "live-stall/host/skipped-remote.txt": mark}, "fail")
@@ -382,4 +396,4 @@ if __name__ == "__main__":
     rc = int(a[a.index("--runner-rc") + 1]) if "--runner-rc" in a else None
     v = verdict(run, "--sabotage-skipped" in a, smoke, rc)
     print(json.dumps(v, indent=2))
-    sys.exit(0 if v["verdict"] == "pass" else 1)
+    sys.exit({"pass": 0, "incomplete": 3}.get(v["verdict"], 1))

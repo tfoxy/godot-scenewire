@@ -32,7 +32,8 @@ mise exec -- pnpm exec tsx --conditions=development render-stream/scripts/<file>
   Do not prune a native run that gate 7 will still replay as a source (`--source gate<N>=<dir>`).
 - **Exit codes.** `0` when every check passes, `1` when a check fails, `2` for a usage error or a
   refused precondition (nothing run). `75` means a quiet-lock wait budget was exhausted:
-  verdicts are incomplete; inspect `quiet.sh status` and rerun.
+  verdicts are incomplete; inspect `quiet.sh status` and rerun. `77` means the run needs quiet time the
+  user has not approved: do not retry, ask (below).
 
 ## Measurement isolation: the quiet lock
 
@@ -46,6 +47,15 @@ never for a whole run.
 - **Exclusive** holds are for timing legs (rate, cadence, pacing and bench measurements): nothing
   else heavy runs meanwhile. A runner marks them with `LEGS_TIMING_GROUP` or `timing_leg`
   (`lib/legs.sh`).
+- **Approval.** An exclusive hold stops every other agent, so where `rig` is installed the user approves
+  each run first (`rig quiet --help`). Every exclusive hold goes through rig, which counts it. Without
+  approval it fails at once with exit 77. A whole gate still runs its correctness legs, skips the timing
+  groups, lists them in `<out>/quiet-not-run.txt` and ends INCOMPLETE, never as a pass. Asking for a timing
+  group by name (`--legs g6c`, `g7-p`, `g7-bench`) is refused. Prefer skipping a timing leg the change
+  cannot affect, or a measure that load does not move (counts, CPU time, paired A/B runs).
+- **Paced but shared.** g1d, g2c-pins, g5f, g55f, g6l and g6s run at real pace but judge frames, pixels and
+  sizes, so they hold the lock shared (`LEGS_SHARED_GROUPS`). If one fails under load, fix the leg or its
+  check. Do not take the lock exclusive.
 - **Shared** holds are for correctness legs, every build script and every checker. Shared holders
   run together but wait while a timing leg holds the lock or is waiting for it. A waiting exclusive
   acquirer leaves a marker, so a stream of shared holders cannot starve it.
@@ -57,8 +67,8 @@ never for a whole run.
 ```bash
 # Heavy work outside a runner (a cargo build, a pnpm suite):
 bash render-stream/scripts/lib/quiet.sh shared -- <command...>
-# Exclusive, for a one-off measurement:
-bash render-stream/scripts/lib/quiet.sh exclusive [--label L] [--log F] -- <command...>
+# Exclusive, for a one-off measurement the user approved:
+rig quiet run --approval ID -- bash render-stream/scripts/lib/quiet.sh exclusive [--label L] -- <command...>
 # Holds nothing, runs niced (pure self-tests only):
 bash render-stream/scripts/lib/quiet.sh light -- <command...>
 # Current holders, waiters and share window:
@@ -74,10 +84,11 @@ remove its `.exhausted` sentinel before a new direct run.
 
 Tuning knobs (rarely needed): `GSW_QUIET_MARKER_MAX_S` (stale-marker age, default 3600),
 `GSW_QUIET_SHARE_PCT` / `GSW_QUIET_SHARE_MAX_S` / `GSW_QUIET_SHARE_LINGER_S` (the share window after
-an exclusive release), `GSW_QUIET_SCHED=v1` (the older admission order), and core pinning with
+an exclusive release, kept only while shared work waits on the lock itself), `GSW_QUIET_SCHED=v1` (the older admission order), and core pinning with
 `RS_TIMING_CPUSET` / `RS_BACKGROUND_CPUSET` (off by default). Each run writes
 `<out>/quiet-lock.jsonl` and `<out>/quiet-lock-summary.json`. Self-tests:
-`test/self-test-quiet.sh` (private lock) and `test/self-test-quiet-sched.sh` (scheduling).
+`test/self-test-quiet.sh` (private lock), `test/self-test-quiet-sched.sh` (scheduling) and
+`test/self-test-quiet-approval.py` (approval, and no idle gap between a run's exclusive legs).
 
 ## Build scripts
 

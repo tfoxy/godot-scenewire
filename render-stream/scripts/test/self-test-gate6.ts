@@ -908,7 +908,7 @@ async function main(): Promise<void> {
   // 9. Group g6l (self-test-gate6l.ts).
   selfTestG6l(e, { assert, passes, fails });
   // 10. Group g6s (self-test-gate6s.ts).
-  selfTestG6s({ assert, passes, fails });
+  await selfTestG6s(e, { assert, passes, fails });
 
   // 11. Gate 6b (test/self-test-gate6b.ts).
   selfTestGate6b(assert, hdExpected);

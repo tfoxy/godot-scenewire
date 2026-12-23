@@ -583,11 +583,13 @@ function loadInputs(path: string, only: string[]): BenchInput[] {
 
 // ------------------------------------------------------------------------------------------ native
 
-/** One bench arm's exclusive quiet hold (lib/quiet-lock.ts):
+/** One bench arm's quiet hold (lib/quiet-lock.ts), exclusive on the desktop:
  * nested, and so free, when run-gate7.sh or `quiet.sh exclusive --` already holds it. */
 function benchQuietHold(args: Args): Promise<QuietHold> {
   return quietAcquire(
-    "exclusive",
+    // A phone measures itself: it needs only that no exclusive leg runs here meanwhile. Under
+    // `rig run --ext shared:gsw-quiet`, or an exclusive one, this nests in that hold.
+    args.env === "device" ? "shared" : "exclusive",
     `g7-bench:${args.arm}-${args.env}${args.device ? `-${args.device}` : ""}`,
     { log: join(args.out, "quiet-lock.jsonl") },
   );

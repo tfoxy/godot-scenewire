@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Linux-only RTC send-window matrix, using a private user/network namespace (no sudo).
-# Run under quiet.sh exclusive; RTC_MATRIX_LOCK_WAIT_S records that admission wait per result.
+# Run under quiet.sh exclusive, inside a quiet run the user approved (rig quiet --help); RTC_MATRIX_LOCK_WAIT_S records that admission wait per result.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 if [ "${1:-}" = --inside ]; then

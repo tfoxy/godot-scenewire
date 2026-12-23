@@ -194,6 +194,7 @@ if t:
         c = cost.get(r["id"])
         known += c or 0
         print(f"  {r['id']:<28} est idle wall {f'{c} s (~{c / 60:.0f} min)' if c else 'unknown'}")
+    print("  legs that need the exclusive lock run only inside a quiet run the user approved (rig quiet --help)")
     print(f"  estimated idle total {known} s (known runs only; every other agent's lock use adds to it)")
 PY
 )"
@@ -263,8 +264,9 @@ run_one() {
 		launch "$dir" -- bash "$SCRIPT_DIR/test/run-pure-self-tests.sh" --out "$dir" >"$dir/run.log" 2>&1 || rc=$?
 		;;
 	lock-tests)
-		launch "$dir" -- bash -c 'rc=0; bash "$1" --out "$4/quiet" || rc=$?; bash "$2" --out "$4/sched" || rc=$?; bash "$3" --out "$4/rig" || rc=$?; exit $rc' _ \
-			"$SCRIPT_DIR/test/self-test-quiet.sh" "$SCRIPT_DIR/test/self-test-quiet-sched.sh" "$SCRIPT_DIR/test/self-test-quiet-rig.sh" "$dir" >"$dir/run.log" 2>&1 || rc=$?
+		launch "$dir" -- bash -c 'rc=0; bash "$1" --out "$4/quiet" || rc=$?; bash "$2" --out "$4/sched" || rc=$?; bash "$3" --out "$4/rig" || rc=$?; python3 "$5" --out "$4/approval" || rc=$?; exit $rc' _ \
+			"$SCRIPT_DIR/test/self-test-quiet.sh" "$SCRIPT_DIR/test/self-test-quiet-sched.sh" "$SCRIPT_DIR/test/self-test-quiet-rig.sh" "$dir" \
+			"$SCRIPT_DIR/test/self-test-quiet-approval.py" >"$dir/run.log" 2>&1 || rc=$?
 		;;
 	libcxx)
 		launch "$dir" -- bash "$SCRIPT_DIR/libcxx-control.sh" --extension "$EXT" --calibration "$CAL" --out "$dir/run" 2>&1 | tee "$dir/run.log" || rc=$?
@@ -339,7 +341,7 @@ run_one() {
 		# (apart from typed unavailable rows, below).
 		if [ "$sab" != true ]; then
 			python3 "$SCRIPT_DIR/lib/tier-verdict.py" --run "$dir/run" --sabotage-skipped --runner-rc "$rc" \
-				>"$dir/tier-verdict.json" 2>&1 && rc=0 || rc=1
+				>"$dir/tier-verdict.json" 2>&1 && rc=0 || rc=$? # 3: incomplete
 			judged=1
 		fi
 		# A rust-core full run with every leg feeds gate 7's source cache (a leg shard holds only part
@@ -379,7 +381,7 @@ run_one() {
 	# Rejudge a selected run through the tier verdict and record any excused rows.
 	if [ "$judged" = 0 ] && [ "$rc" = 1 ] && [ -f "$dir/run/result.json" ]; then
 		python3 "$SCRIPT_DIR/lib/tier-verdict.py" --run "$dir/run" --runner-rc "$rc" \
-			>"$dir/tier-verdict.json" 2>&1 && rc=0 || rc=1
+			>"$dir/tier-verdict.json" 2>&1 && rc=0 || rc=$? # 3: incomplete
 	elif [ "$judged" = 0 ] && [ "$rc" = 0 ] && [ -n "${RS_SKIP_TIMING_GROUPS:-}" ] && [ -f "$dir/run/result.json" ]; then
 		# R3: a remote run that passed still lists the timing groups it skipped (a gate 7 run's
 		# sources excuse theirs inside source-run-valid, so its runner exits 0): the verdict is

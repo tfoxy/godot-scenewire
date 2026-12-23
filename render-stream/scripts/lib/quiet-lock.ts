@@ -1,8 +1,8 @@
 // The TS twin of lib/quiet.sh: the machine-wide
 // measurement-isolation lock, for runners written in TS (gate7-bench.ts, the gate 7 browser legs).
 //
-// It holds nothing itself: every hold is a `quiet.sh hold` HOLDER process, exactly as the bash
-// library's, so the lock path, the waiter marker (no starvation), the nesting check (this process or
+// It holds nothing itself: every hold is a `quiet.sh hold` HOLDER process (which takes the machine's
+// exclusive lock through rig, with the user's approval), exactly as the bash library's, so the lock path, the waiter marker (no starvation), the nesting check (this process or
 // an ancestor -- a bash runner calling this TS -- already holding), the optional core pinning
 // (RS_TIMING_CPUSET / RS_BACKGROUND_CPUSET: the holder pins this process's whole tree, all
 // threads) and the JSON-lines logging are one implementation. The holder exits within 0.25 s of
@@ -88,6 +88,16 @@ export function quietAcquire(
         // Signal them before exiting, since process.exit skips the callers' finally blocks.
         spawnSync("pkill", ["-TERM", "-P", String(process.pid)]);
         process.exit(75);
+      }
+      // An exclusive hold the user has not approved (77), or rig could not grant: never run the
+      // measurement anyway. quiet.sh already said why.
+      const failed = line.startsWith("refused")
+        ? 77
+        : Number(line.match(/^failed (\d+)$/)?.[1] ?? 0);
+      if (failed) {
+        console.error(`quiet-lock: ${label} did not get the ${mode} lock`);
+        spawnSync("pkill", ["-TERM", "-P", String(process.pid)]);
+        process.exit(failed);
       }
       if (line.startsWith("acquired")) {
         resolveHold({

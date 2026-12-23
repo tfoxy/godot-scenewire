@@ -11,15 +11,13 @@
 //
 // Evidence layout under <out>/g6s/:
 //   import/{fixture,receiver}/        editor --import passes
-//   reference-step11/shots/step-11.png   a rendered `animate` reference on the SOAK timeline
-//                                        itself at --max-fps 60 (not the file timeline, and not
-//                                        uncapped: step 11's freeze stops every continuous update
-//                                        -- MS, SM, AN, and animate's SC/LB/CD/TEXA -- wherever it
-//                                        happened to be on the frame before the freeze fired, and
-//                                        that frame depends on both the timeline and the achieved
-//                                        frame rate; a file-timeline or uncapped reference froze
-//                                        at a different phase and mismatched by thousands of
-//                                        pixels, measured)
+//   <leg>/reference/shots/step-11.png    the leg's own rendered `animate` reference: the file
+//                                        timeline with the state the leg's host logged when step 11
+//                                        froze it (steps.jsonl `freeze`, RS_FIXTURE_FREEZE_STATE).
+//                                        Step 11 stops every continuous update wherever real-time
+//                                        pacing had brought it, which depends on the achieved frame
+//                                        rate, so one reference for all legs held only on an idle
+//                                        machine
 //   <leg>/host/       a live host (headless, armed, GRC_HOOK_LOG=off, the soak timeline,
 //                     `--max-fps 60`); evidence/perf-timeline.jsonl (entry.cpp, 1 Hz: rss_bytes,
 //                     mirror_items/textures/meshes/materials, host_retained(_bytes), and per
@@ -28,6 +26,7 @@
 //   <leg>/receiver/   a rendered live receiver (RS_RECEIVER_PERF_OUT set, RS_RECEIVER_LOG=summary,
 //                     the tight memory/disk budgets of Q7e, --max-fps 60); applied.json (shots,
 //                     resources_summary.{evictions_memory,evictions_disk,refetch_after_evict});
+//                     (applied.json's `final` shot, shots/final.png, is the settled state);
 //                     perf.json (render-stream-receiver-perf/1: its `timeline` array, 1 Hz,
 //                     cache_entries_memory/cache_bytes_memory and live_rids filled in by G6s);
 //                     proc-samples.jsonl (sample-proc.ts on the receiver's pid); shots/seq-<n>.png
@@ -39,6 +38,7 @@ import {
   readJson,
   readTextOrUndefined,
 } from "./gate-minus1-checks";
+import { parseStepLog } from "./gate0-checks";
 import { parseJsonl } from "./gate2-checks";
 import type { Applied3 } from "./gate2b-checks";
 import type { G2cApplied } from "./gate2c-checks";
@@ -179,6 +179,8 @@ export interface G6sLegEvidence {
   receiverPerf: ReceiverPerf | undefined;
   receiverProc: ProcSample[];
   applied: G6sApplied | undefined;
+  /** The host's frame when step 11 froze the scene (steps.jsonl); null when it never did. */
+  freezeFrame: number | null;
   hostExitCode: number | null;
   receiverExitCode: number | null;
 }
@@ -224,6 +226,10 @@ export async function loadG6sLeg(
     receiverPerf,
     receiverProc,
     applied,
+    freezeFrame:
+      parseStepLog(
+        await readTextOrUndefined(join(hostDir, "steps.jsonl")),
+      )?.find((s) => s.step === 11)?.applied_frame ?? null,
     hostExitCode: await readExitCodeFile(hostDir),
     receiverExitCode: await readExitCodeFile(receiverDir),
   };
@@ -677,10 +683,6 @@ async function loadPng(path: string): Promise<Frame6 | null> {
   return png ? { width: png.width, height: png.height, rgba: png.data } : null;
 }
 
-function shotNameFor(stream: number, seq: number): string {
-  return stream === 1 ? `seq-${seq}.png` : `stream-${stream}-seq-${seq}.png`;
-}
-
 export async function checkSoakPixels(
   leg: G6sLeg,
   ev: G6sLegEvidence,
@@ -690,34 +692,29 @@ export async function checkSoakPixels(
   const problems: string[] = [];
   const referencePath = join(
     g6sDir,
-    "reference-step11",
+    leg.leg,
+    "reference",
     "shots",
     "step-11.png",
   );
   const reference = await loadPng(referencePath);
-  const shots = ev.applied?.shots ?? [];
-  // realtime pacing means no frame number is known in advance (unlike g6l's frame-indexed
-  // `steps` time): the runner requests many windows late in the run (g6s_windows()) and this
-  // picks whichever one actually landed latest, by its own recorded wire frame.
-  const last = shots.reduce<(typeof shots)[number] | undefined>((best, s) => {
-    if (s.frame === undefined) return best;
-    if (best === undefined || (best.frame ?? -1) < s.frame) return s;
-    return best;
-  }, undefined);
-  let final: Frame6 | null = null;
-  if (last && last.seq !== undefined) {
-    final = await loadPng(
-      join(
-        g6sDir,
-        leg.leg,
-        "receiver",
-        "shots",
-        shotNameFor(last.stream ?? 1, last.seq),
-      ),
+  const last = (
+    (ev.applied?.shots ?? []) as {
+      final?: boolean;
+      frame?: number;
+      seq?: number;
+    }[]
+  ).find((s) => s.final === true);
+  const final = last
+    ? await loadPng(join(g6sDir, leg.leg, "receiver", "shots", "final.png"))
+    : null;
+  if (ev.freezeFrame === null) problems.push("the host logged no step 11");
+  else if (last && (last.frame ?? -1) < ev.freezeFrame)
+    problems.push(
+      `the final shot is of frame ${last.frame}, before step 11 at ${ev.freezeFrame}`,
     );
-  }
   if (!reference) problems.push(`cannot read ${referencePath}`);
-  if (!last) problems.push("applied.json has no shots with a recorded frame");
+  if (!last) problems.push("applied.json has no final shot");
   if (last && !final)
     problems.push(`cannot read the final shot (seq ${last?.seq})`);
   let mismatched = 0;
@@ -736,7 +733,7 @@ export async function checkSoakPixels(
   }
   return check(
     `g6s-soak-pixels-${leg.leg}`,
-    `${leg.leg}: the final shot equals the soak-timeline reference's step-11 shot, whole frame outside HU, budget 0`,
+    `${leg.leg}: the final shot equals the leg's own reference (step 11 with the state its host froze at), whole frame outside HU, budget 0`,
     problems,
     `${mismatched} mismatched pixels, max delta ${maxDelta}`,
     [referencePath, join(g6sDir, leg.leg, "receiver", "shots")],

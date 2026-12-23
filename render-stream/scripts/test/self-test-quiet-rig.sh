@@ -467,9 +467,11 @@ assert s['modes']['exclusive']['holds'] >= 2
 assert s['modes']['shared']['holds'] >= 3
 assert not s['open_holds'], s
 PY
-	# The shim catches recursion even when rig happens to be available to the caller.
+	# The shim catches recursion. The approval check is the one call allowed: it reads files only and
+	# takes no registry lock, so it cannot wait for the rig process that runs the adapter.
 	cat >"$OUT/rig-pool-bin/rig" <<SH
 #!/usr/bin/env bash
+[ "\$1 \$2" != "quiet check" ] || exit 0
 touch "$OUT/adapter-called-rig"
 exit 99
 SH
@@ -479,7 +481,7 @@ SH
 	rc=$?
 	read -r token <"$OUT/rig-adapter-token" || true
 	[ -z "$token" ] || PATH="$OUT/rig-pool-bin:$PATH" "$SCRIPT_DIR/lib/rig-quiet-adapter.sh" release "$token"
-	check "rig pool: adapter never calls rig" bash -c '[ "$1" = 0 ] && [ -n "$2" ] && [ ! -f "$3/adapter-called-rig" ]' _ "$rc" "$token" "$OUT"
+	check "rig pool: adapter calls rig only to check the approval" bash -c '[ "$1" = 0 ] && [ -n "$2" ] && [ ! -f "$3/adapter-called-rig" ]' _ "$rc" "$token" "$OUT"
 	printf '%s %s\n' "$PASSES" "$FAILS" >"$OUT/rig-pool-counts"
 )
 quiet_rig_pool_cases

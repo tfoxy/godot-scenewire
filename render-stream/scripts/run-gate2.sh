@@ -626,8 +626,8 @@ run_g2c() {
 	g2c_leg live-stall rendered -- RS_RECEIVER_STALL="$G2C_STALL_SPEC"
 	echo "run-gate2: live-reconnect (RS_RECEIVER_RECONNECT=$G2C_RECONNECT_STEP)"
 	g2c_leg live-reconnect rendered -- RS_RECEIVER_RECONNECT="$G2C_RECONNECT_STEP"
-	# The live-animate pins (live-animate, sabotage-unpin) are timing legs: each holds the
-	# exclusive quiet lock from its host's start to its finish (lib/legs.sh).
+	# The live-animate pins (live-animate, sabotage-unpin) judge frames and pixels at real pace: shared
+	# quiet lock (lib/legs.sh LEGS_SHARED_GROUPS).
 	if ! legs_skip_group g2c-pins "$OUT/live-animate" "$OUT/sabotage-unpin"; then
 		LEGS_TIMING_GROUP=g2c-pins
 		G2C_FETCH_DELAY_MS="$(legs_frames_ms "$OUT/live-animate/host" "$G2C_FETCH_DELAY_FRAMES")"
