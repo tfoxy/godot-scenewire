@@ -255,6 +255,34 @@ void test_mesh_region_in_place() {
   check(m.stats().mesh_payload_copies == copies + 1, "the copy is the mirror's own");
 }
 
+void test_digest_scratch() {
+  Mirror m;
+  start(&m);
+  m.canvas_item_create(100, 0);
+  m.set_parent(100, kCanvas, 0);
+  record_polyline(&m, 100, 2, 1.0f, 1);
+  m.snapshot(1, 1);
+  const std::size_t before = m.retained_storage_bytes();
+  record_polyline(&m, 100, 200000, 2.0f, 2);
+  m.snapshot(2, 2);
+  // No list is recorded after the large one, so nothing else would let its encoding go.
+  for (std::uint64_t frame = 3; frame < 6; ++frame) {
+    m.set_transform(100, {1, 0, 0, 1, static_cast<float>(frame), 0}, frame);
+    m.snapshot(frame, frame);
+  }
+  check(m.retained_storage_bytes() <= before + (64u << 10),
+        "the encoding of one large list is not kept");
+  m.reset();
+  check(m.retained_storage_bytes() < 64, "reset keeps no storage");  // an empty string has room inline
+}
+
+bool refuses_material(const Captured &c, std::uint32_t item) {
+  for (const UnsupportedRef &ref : c.state.unsupported) {
+    if (ref.has_item && ref.item == item && ref.reason == UnsupportedReason::UnsupportedMaterial) return true;
+  }
+  return false;
+}
+
 // An unpublished item moves under its own id when it enters a subtree that is held back together with
 // a published one. It is held back all the same.
 void test_unpublished_item_under_an_unknown_parent() {
@@ -273,6 +301,57 @@ void test_unpublished_item_under_an_unknown_parent() {
         "both items are left out while their root's parent is unknown");
 }
 
+// The walk up a parent cycle ends after as many steps as there are items, so an item nobody touches
+// changes its effective material when an unrelated one is created or freed.
+void test_material_through_a_parent_cycle() {
+  for (const bool touched : {true, false}) {
+    Mirror m;
+    start(&m);
+    m.set_hc_shadow(true);
+    m.canvas_item_create(100, 0);
+    m.canvas_item_create(101, 0);
+    m.set_parent(100, 101, 0);
+    m.set_parent(101, 100, 0);
+    m.set_use_parent_material(100, true, 0);
+    m.set_use_parent_material(101, true, 0);
+    m.material_create_from_shader(60, 66, 0);  // an unknown shader: unsupported
+    m.set_material(100, 60, 0);
+    const Captured two = m.snapshot(1, 1);
+    check(refuses_material(two, 1) && !refuses_material(two, 2), "two items: the walk ends on the first");
+    m.canvas_item_create(102, 2);
+    if (touched) {
+      m.set_transform(100, {1, 0, 0, 1, 5, 0}, 2);
+      m.set_transform(101, {1, 0, 0, 1, 5, 0}, 2);
+    }
+    const Captured three = m.snapshot(2, 2);
+    check(!refuses_material(three, 1) && refuses_material(three, 2), "three items: it ends on the second");
+    m.free_rid(102, 3);
+    const Captured again = m.snapshot(3, 3);
+    check(refuses_material(again, 1) && !refuses_material(again, 2), "and back");
+    check(m.hc_shadow_failure().empty(), "the full walk agrees");
+  }
+
+  // A cycle with other items below it: every one is derived again when the cycle's material moves.
+  Mirror m;
+  start(&m);
+  m.set_hc_shadow(true);
+  for (std::uint64_t i = 0; i < 12; ++i) {
+    m.canvas_item_create(100 + i, 0);
+    m.set_use_parent_material(100 + i, true, 0);
+  }
+  for (std::uint64_t i = 2; i < 12; ++i) m.set_parent(100 + i, 100, 0);
+  m.set_parent(100, 101, 0);
+  m.set_parent(101, 100, 0);
+  m.snapshot(1, 1);
+  m.material_create_from_shader(60, 66, 2);
+  m.set_material(100, 60, 2);
+  m.set_material(101, 60, 2);
+  const Captured all = m.snapshot(2, 2);
+  bool every = true;
+  for (std::uint32_t id = 1; id <= 12; ++id) every = every && refuses_material(all, id);
+  check(every && m.hc_shadow_failure().empty(), "every item below a cycle follows its material");
+}
+
 }  // namespace
 
 int main() {
@@ -281,7 +360,9 @@ int main() {
   test_steady_rerecords_allocate_no_list();
   test_snapshots_keep_their_lists();
   test_mesh_region_in_place();
+  test_digest_scratch();
   test_unpublished_item_under_an_unknown_parent();
+  test_material_through_a_parent_cycle();
   std::printf("rs_mirror_reuse_test: %d failures\n", g_failures);
   return g_failures == 0 ? 0 : 1;
 }

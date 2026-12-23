@@ -433,7 +433,7 @@ void Mirror::refresh_cv(Item *item) {
     held.state.commands = held.cv_commands;
     ++stats_.cv_rerecords_kept;
   } else {
-    held.cv_digest = command_list_digest(now.vector());
+    held.cv_digest = command_list_digest(now.vector(), &digest_scratch_);
     command_pool_.put(std::move(held.cv_commands), false);  // snapshots may still hold it
     held.cv_commands = now;
     ++stats_.cv_digests;
@@ -507,6 +507,7 @@ void Mirror::publish_items(const std::set<std::uint32_t> &withheld, ItemsPublish
     mm_refs_.clear();
     pt_refs_.clear();
     material_users_.clear();
+    cyclic_items_.clear();
     mm_verdicts_.clear();
     pt_verdicts_.clear();
     material_verdicts_.clear();
@@ -547,13 +548,13 @@ void Mirror::publish_items(const std::set<std::uint32_t> &withheld, ItemsPublish
     return it != map.end() && withheld.count(id) == 0 ? &it->second : nullptr;
   };
   std::vector<std::uint32_t> derive;  // items whose own entries may have changed
-  std::set<std::uint32_t> tie_items;  // containers whose draw-index ties may have changed
-  std::set<std::uint32_t> tie_canvases;
+  std::vector<std::uint32_t> tie_items;  // containers whose draw-index ties may have changed
+  std::vector<std::uint32_t> tie_canvases;
   const auto container = [&tie_items, &tie_canvases](const ParentRef &parent) {
     if (parent.kind == ParentKind::Item) {
-      tie_items.insert(parent.id);
+      tie_items.push_back(parent.id);
     } else if (parent.kind == ParentKind::Canvas) {
-      tie_canvases.insert(parent.id);
+      tie_canvases.push_back(parent.id);
     }
   };
   const auto uncount = [this](PubItem *pub) {
@@ -577,6 +578,7 @@ void Mirror::publish_items(const std::set<std::uint32_t> &withheld, ItemsPublish
     pub->counted = false;
   };
 
+  ++material_walk_;
   command_pool_.next_publication();
   // 2. Each visited item: its published entry (republished only when it really differs), its
   // references, and the containers and items whose derived parts it can move.
@@ -585,15 +587,16 @@ void Mirror::publish_items(const std::set<std::uint32_t> &withheld, ItemsPublish
     const auto found = pub_.find(id);
     PubItem *pub = found != pub_.end() ? &found->second : nullptr;
     const ItemState *old = pub_items_.find(id);
-    if (old != nullptr) {
-      container(old->parent);
-    }
-    tie_items.insert(id);
-    derive.push_back(id);
-    if (pub != nullptr) {
-      uncount(pub);
-    }
     if (item == nullptr) {
+      if (old != nullptr) {
+        container(old->parent);
+      }
+      tie_items.push_back(id);
+      derive.push_back(id);
+      if (pub != nullptr) {
+        uncount(pub);
+        pub->own_valid = false;
+      }
       if (old != nullptr) {
         pub_items_.erase(id);
         ++stats_.hc_items_republished;
@@ -604,24 +607,55 @@ void Mirror::publish_items(const std::set<std::uint32_t> &withheld, ItemsPublish
       pub = &pub_[id];
     }
     refresh_cv(item);
-    ItemState state = item->state;
-    stamp_cv(*item, &state);
-    container(state.parent);
-    if (old == nullptr || item_state_difference(*old, state) != nullptr) {
-      pub_items_.set(std::move(state));
-      ++stats_.hc_items_republished;
+    ItemState &state = item->state;
+    // refresh_cv publishes an equal re-record as the very list published before, so a shared list
+    // answers for every comparison and walk over the commands below.
+    const bool same_commands = old != nullptr && old->commands.shares(state.commands);
+    // A tie reads the children of a container, and of each its index and whether it draws.
+    const auto draws = [](const ItemState &s) { return !s.commands.empty() || !s.children.empty(); };
+    if (old == nullptr || old->parent.kind != state.parent.kind ||
+        old->parent.id != state.parent.id || old->draw_index != state.draw_index ||
+        draws(*old) != draws(state)) {
+      if (old != nullptr) {
+        container(old->parent);
+      }
+      container(state.parent);
+    }
+    if (old == nullptr || old->children != state.children) {
+      tie_items.push_back(id);
+    }
+    {
+      // Compared in place under the published content_version; copied only when it differs.
+      const std::uint64_t counter = state.content_version;
+      stamp_cv(*item, &state);
+      if (old == nullptr || item_state_difference(*old, state) != nullptr) {
+        pub_items_.set(state);
+        ++stats_.hc_items_republished;
+      }
+      state.content_version = counter;
     }
     item->published = true;
-    for (const Command &command : item->state.commands) {
-      if (command.kind == CommandKind::AddMultimesh) {
-        pub->multimeshes.push_back(command.multimesh);
-        ++mm_refs_[command.multimesh];
-      } else if (command.kind == CommandKind::AddParticles) {
-        pub->particles.push_back(command.particles);
-        ++pt_refs_[command.particles];
+    if (!same_commands || !pub->counted) {
+      uncount(pub);
+      for (const Command &command : state.commands) {
+        if (command.kind == CommandKind::AddMultimesh) {
+          pub->multimeshes.push_back(command.multimesh);
+          ++mm_refs_[command.multimesh];
+        } else if (command.kind == CommandKind::AddParticles) {
+          pub->particles.push_back(command.particles);
+          ++pt_refs_[command.particles];
+        }
       }
+      pub->counted = true;
     }
-    pub->counted = true;
+    const std::uint8_t own_flags =
+        static_cast<std::uint8_t>((item->unknown_material ? 1 : 0) |
+                                  (item->instance_param_unsupported.empty() ? 0 : 2) |
+                                  (item->unsupported_skeleton ? 4 : 0));
+    if (!same_commands || pub->own_flags != own_flags) {
+      pub->own_flags = own_flags;
+      pub->own_valid = false;
+    }
     // D9: what decides the effective material of this item and of every descendant that uses its
     // parent's material. When it moved, those descendants' entries are rederived too.
     const ItemState &now = item->state;
@@ -632,18 +666,34 @@ void Mirror::publish_items(const std::set<std::uint32_t> &withheld, ItemsPublish
     if (!pub->has_material_key || pub->material_key != key) {
       pub->has_material_key = true;
       pub->material_key = key;
+      pub->own_valid = false;
       std::vector<std::uint32_t> stack(now.children.begin(), now.children.end());
-      for (std::size_t steps = 0; !stack.empty() && steps <= map.size(); ++steps) {
+      while (!stack.empty()) {
         const std::uint32_t child = stack.back();
         stack.pop_back();
         const Item *c = items_.find(child);
         if (c == nullptr || !c->state.use_parent_material) {
           continue;
         }
+        // Once per publication: parents can form a cycle, and nothing moves under the lock.
+        PubItem &reached = pub_[child];
+        if (reached.material_walk == material_walk_) {
+          continue;
+        }
+        reached.material_walk = material_walk_;
         derive.push_back(child);
         stack.insert(stack.end(), c->state.children.begin(), c->state.children.end());
       }
     }
+    if (!pub->own_valid) {
+      derive.push_back(id);
+    }
+  }
+
+  // The effective material of an item in a parent cycle also depends on the number of items.
+  if (material_item_count_ != items_.size()) {
+    material_item_count_ = items_.size();
+    derive.insert(derive.end(), cyclic_items_.begin(), cyclic_items_.end());
   }
 
   // 3. The inputs other items' entries read. A texture or mesh turning unsupported (or back), or
@@ -668,16 +718,25 @@ void Mirror::publish_items(const std::set<std::uint32_t> &withheld, ItemsPublish
   const auto count_materials = [&]() {
     for (std::uint32_t id : derived) {
       const Item *item = live(id);
+      bool cyclic = false;
       const std::uint32_t effective =
-          item != nullptr && !item->unknown_material ? effective_material(*item) : 0;
+          item != nullptr && !item->unknown_material ? effective_material(*item, &cyclic) : 0;
       auto found = pub_.find(id);
       if (found == pub_.end()) {
-        if (effective == 0) {
+        if (effective == 0 && !cyclic) {
           continue;
         }
         found = pub_.emplace(id, PubItem()).first;
       }
       PubItem &pub = found->second;
+      if (pub.cyclic != cyclic) {
+        pub.cyclic = cyclic;
+        if (cyclic) {
+          cyclic_items_.insert(id);
+        } else {
+          cyclic_items_.erase(id);
+        }
+      }
       if (pub.material == effective) {
         continue;
       }
@@ -691,6 +750,7 @@ void Mirror::publish_items(const std::set<std::uint32_t> &withheld, ItemsPublish
         ++material_users_[effective];
       }
       pub.material = effective;
+      pub.own_valid = false;
     }
   };
   derive_list();
@@ -772,12 +832,16 @@ void Mirror::publish_items(const std::set<std::uint32_t> &withheld, ItemsPublish
 
   // 4. The own item-level entries of every rederived item.
   std::vector<std::uint32_t> buckets;  // items whose list of entries may have changed
+  std::vector<UnsupportedRef> own;
   for (std::uint32_t id : derived) {
-    std::vector<UnsupportedRef> own;
+    auto found = pub_.find(id);
+    if (!all && found != pub_.end() && found->second.own_valid) {
+      continue;
+    }
+    own.clear();
     if (const Item *item = live(id)) {
       own_entries(*item, &memo, &own);
     }
-    auto found = pub_.find(id);
     if (found == pub_.end()) {
       if (own.empty()) {
         continue;
@@ -785,13 +849,15 @@ void Mirror::publish_items(const std::set<std::uint32_t> &withheld, ItemsPublish
       found = pub_.emplace(id, PubItem()).first;
     }
     if (refs_equal(found->second.own, own)) {
+      found->second.own_valid = true;
       continue;
     }
     if (hc_stale_derived_ && !hc_stale_derived_used_) {
       hc_stale_derived_used_ = true;  // hc-stale-derived: this item keeps its stale entries
       continue;
     }
-    found->second.own = std::move(own);
+    found->second.own.swap(own);
+    found->second.own_valid = true;
     buckets.push_back(id);
   }
 
@@ -801,7 +867,7 @@ void Mirror::publish_items(const std::set<std::uint32_t> &withheld, ItemsPublish
     const CanvasState *old = pub_canvases_.find(entry.first);
     if (old == nullptr || canvas_state_difference(*old, entry.second.state) != nullptr) {
       pub_canvases_.set(entry.second.state);
-      tie_canvases.insert(entry.first);
+      tie_canvases.push_back(entry.first);
     }
   }
   {
@@ -813,8 +879,12 @@ void Mirror::publish_items(const std::set<std::uint32_t> &withheld, ItemsPublish
     }
     for (std::uint32_t id : removed) {
       pub_canvases_.erase(id);
-      tie_canvases.insert(id);
+      tie_canvases.push_back(id);
     }
+  }
+  for (std::vector<std::uint32_t> *list : {&tie_items, &tie_canvases}) {
+    std::sort(list->begin(), list->end());
+    list->erase(std::unique(list->begin(), list->end()), list->end());
   }
   const auto retie = [this, &buckets](std::vector<std::uint32_t> *cached,
                                       const std::vector<UnsupportedRef> &ties) {

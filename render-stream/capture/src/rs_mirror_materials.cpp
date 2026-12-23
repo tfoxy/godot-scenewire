@@ -902,7 +902,7 @@ bool Mirror::to_param(const std::string &name, const DecodedParam &value, Param 
   return true;
 }
 
-std::uint32_t Mirror::effective_material(const Item &item) const {
+std::uint32_t Mirror::effective_material(const Item &item, bool *cyclic) const {
   // D9 (renderer_canvas_cull.cpp:2514-2525): own material, or the item parent's while
   // use_parent_material chains up; a top-level item keeps its own.
   std::uint32_t material = item.state.has_material ? item.state.material : 0;
@@ -911,7 +911,15 @@ std::uint32_t Mirror::effective_material(const Item &item) const {
   }
   ParentRef parent = item.state.parent;
   std::size_t guard = 0;
-  while (parent.kind == ParentKind::Item && guard++ < items_.size()) {
+  while (parent.kind == ParentKind::Item) {
+    if (guard++ == items_.size()) {
+      // More steps than items: the parents form a cycle, and where the walk stops depends on how
+      // many items there are.
+      if (cyclic != nullptr) {
+        *cyclic = true;
+      }
+      break;
+    }
     const Item *found = items_.find(parent.id);
     if (found == nullptr) {
       break;

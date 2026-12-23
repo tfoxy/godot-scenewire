@@ -65,6 +65,7 @@
 
 #include "rs2_snapshot.h"
 #include "rs_captured.h"
+#include "rs_command_digest.h"
 #include "rs_command_pool.h"
 #include "rs_resource_log.h"
 #include "rs_rid_map.h"
@@ -1786,8 +1787,9 @@ class Mirror {
   bool to_param(const std::string &name, const DecodedParam &value, rs2::Param *out,
                 rs2::MaterialReason *reason) const;
   // D9: the material id an item draws with (own, or up the parent chain while
-  // use_parent_material), 0 for none.
-  std::uint32_t effective_material(const Item &item) const;
+  // use_parent_material), 0 for none. `cyclic` is set when that chain is a parent cycle: the
+  // answer then moves with the number of items as well.
+  std::uint32_t effective_material(const Item &item, bool *cyclic = nullptr) const;
   // render-stream.md "Unsupported operations": the effective material is unsupported,
   // names an unsupported shader, or names a texture parameter or default texture whose entry is
   // unsupported (or unresolvable).
@@ -1813,6 +1815,12 @@ class Mirror {
     std::uint32_t material = 0;  // the effective material it counts in material_users_ (0: none)
     bool has_material_key = false;
     std::array<std::uint32_t, 5> material_key = {};
+    // `own` holds for the published command list, `own_flags` and `material`, while no texture,
+    // mesh or verdict the item reads moved (that rederives every item).
+    bool own_valid = false;
+    bool cyclic = false;  // in cyclic_items_
+    std::uint8_t own_flags = 0;
+    std::uint64_t material_walk = 0;  // the last publication that rederived its descendants
   };
   // The unknown_items account and the withheld set, as the full walk takes them.
   void publish_items(const std::set<std::uint32_t> &withheld, ItemsPublished *out);
@@ -2132,6 +2140,11 @@ class Mirror {
   std::map<std::uint32_t, std::uint32_t> mm_refs_;
   std::map<std::uint32_t, std::uint32_t> pt_refs_;
   std::map<std::uint32_t, std::uint32_t> material_users_;
+  // The published items whose effective material comes out of a parent cycle, and the number of
+  // items it was last derived with.
+  std::set<std::uint32_t> cyclic_items_;
+  std::size_t material_item_count_ = 0;
+  std::uint64_t material_walk_ = 0;  // counts publications (PubItem::material_walk)
   // The inputs other items' derived entries read, as of the last snapshot: a change recomputes
   // every item's entries (rare: a texture or mesh turning unsupported, a verdict moving). HC4b:
   // kept per marked texture and mesh (`tex_key_`: a texture's own unsupported-or-pending bit and
@@ -2326,6 +2339,8 @@ class Mirror {
   // HC2: the storage of re-records found equal to the published list and of lists a new one
   // replaced, reused by the next canvas_item_clear so a steady re-record allocates nothing.
   CommandPool command_pool_;
+  CommandDigestScratch digest_scratch_;  // refresh_cv
+  static_assert(CommandPool::kMaxBytes + CommandDigestScratch::kMaxBytes <= 512u << 10);
   std::unordered_set<std::uint64_t> untracked_items_;
   std::vector<rs2::Failure> failures_;
   std::vector<rs2::UnsupportedRef> session_unsupported_;

@@ -1,11 +1,14 @@
 // Drives the armed hook thunks through a fake server's shadow table, with adoption active, and
 // snapshots every frame.
-//   (no argument)  randomized edits; every snapshot is compared with the mirror's full walk
-//   digest [seeds] the same edits, printing one SHA-256 over every encoded transaction and payload
+//   (no argument)  randomized edits; every snapshot is compared with the mirror's full walk. A second
+//                  set adds parent cycles, multimeshes, emitters, viewports, shaders and generated
+//                  texture variants
+//   digest [seeds] the first edits, printing one SHA-256 over every encoded transaction and payload
 //   threads        hooks on worker threads while the main thread snapshots (for a race detector)
 //   bench          times each hook and the snapshot of a scene shaped like a busy 2D game
 // The digest of two builds of the capture must agree.
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -13,6 +16,7 @@
 #include <cstring>
 #include <deque>
 #include <memory>
+#include <optional>
 #include <random>
 #include <string>
 #include <thread>
@@ -32,6 +36,8 @@
 #include "rs_mirror.h"
 #include "rs_resource_log.h"
 #include "rs_sha256.h"
+#include "rs_shader_payload.h"
+#include "rs_texture_delivery.h"
 #include "rs_texture_payload.h"
 #include "vtable.h"
 
@@ -158,12 +164,16 @@ rs::PayloadCopy image_copy() {
   return copy;
 }
 
-void start_stream() {
+void start_stream(bool wide = false) {
   rs::mirror_enable(false);
   rs::mirror_release();
   rs::resource_log().release();
   hooks_release_arm();  // the hooks' own mesh buffers: RIDs restart with every run
   auto &m = rs::mirror_instance();
+  m.set_multimesh({.enabled = wide});
+  m.set_particles({.enabled = wide});
+  m.set_viewports(wide);
+  m.set_v11({});
   rs::mirror_enable(true);
   m.set_root(1, 2, rs2::kIdentityXform);
   m.set_unknown_item_policy(rs2::UnknownItemPolicy::Skip);
@@ -194,16 +204,237 @@ void glyph(Server &s, RID item, RID texture, float x) {
 
 // ---- randomized edits ------------------------------------------------------------------------
 
-struct Outcome {
-  std::string digest, failure, references;
-  std::uint64_t dirty_visits = 0;
+// The edits only some streams make, sent to the mirror directly. Every table an item's published
+// entry can read moves here: materials and their shaders, meshes behind multimeshes and emitters,
+// textures behind canvas textures and proxies, and the parent chain, cycles included.
+class WideEdits {
+ public:
+  using Mirror = rs::Mirror;
+  WideEdits(Server &s, std::mt19937 &random, std::vector<RID> &items, std::vector<RID> &meshes,
+            std::vector<RID> &materials, std::vector<RID> &textures, const rs::PayloadCopy &refused)
+      : s_(s), random_(random), items_(items), meshes_(meshes), materials_(materials),
+        textures_(textures), refused_(refused) {
+    rs::BasisConfig config;
+    config.min_px = 1;
+    rs::texture_delivery_set_basis(true, config);
+    rs::DeliveryPolicy policy;
+    policy.mode = "basis-uastc";
+    rs::texture_delivery_set_policy(policy);
+    m_.set_basis_submit([this](const rs::BasisJobPtr &job) {
+      jobs_.push_back(job);
+      return true;
+    });
+    for (auto &rid : shaders_) new_shader(&rid, 0);
+    for (auto &rid : multimeshes_) new_multimesh(&rid, 0);
+    for (auto &rid : emitters_) new_emitter(&rid, 0);
+    for (auto &rid : viewports_) new_viewport(&rid, 0);
+  }
+  ~WideEdits() {
+    m_.set_basis_submit({});
+    rs::texture_delivery_set_basis(false, rs::BasisConfig());
+    rs::texture_delivery_set_policy(rs::DeliveryPolicy());
+  }
+
+  void edit(std::uint64_t f) {
+    if (items_.size() < 2) return;
+    switch (pick(22)) {
+      case 0: case 1: {
+        // A parent cycle of two or three, all drawing with their parent's material.
+        const RID ring[3] = {item(), item(), item()};
+        const std::uint32_t n = 2 + pick(2);
+        for (std::uint32_t i = 0; i < n; ++i) {
+          s_.call<kItemParent>(ring[i], ring[(i + 1) % n]);
+          s_.call<kItemUseParentMaterial>(ring[i], true);
+        }
+        s_.call<kItemMaterial>(ring[0], material());
+        break;
+      }
+      case 2: s_.call<kItemUseParentMaterial>(item(), pick(4) != 0); break;
+      case 3: m_.material_set_shader(material().id, pick(5) == 0 ? 66 : any(shaders_), f); break;
+      case 4: {
+        rs::DecodedParam value;
+        value.type = pick(4) == 0 ? "string" : "rid";
+        value.status = value.type == "rid" ? "ok" : "unsupported";
+        value.n = 1;
+        value.tex_rid = texture();
+        m_.material_set_param(material().id, "map", value, f);
+        break;
+      }
+      case 5: m_.shader_set_code(any(shaders_), code(), f); break;
+      case 6: m_.shader_set_default_texture_parameter(any(shaders_), "map", texture(), 0, f); break;
+      case 7: {
+        const std::size_t at = pick(3);
+        s_.call<kFreeSlot>(RID{shaders_[at]});
+        new_shader(&shaders_[at], f);
+        break;
+      }
+      case 8: {
+        const std::size_t at = pick(3);
+        s_.call<kFreeSlot>(RID{multimeshes_[at]});
+        new_multimesh(&multimeshes_[at], f);
+        break;
+      }
+      case 9: m_.multimesh_set_mesh(any(multimeshes_), mesh(), f); break;
+      case 10: m_.add_multimesh(item().id, pick(8) == 0 ? 66 : any(multimeshes_), texture(), f); break;
+      case 11: {
+        const std::size_t at = pick(3);
+        s_.call<kFreeSlot>(RID{emitters_[at]});
+        new_emitter(&emitters_[at], f);
+        break;
+      }
+      case 12: set_pass(any(emitters_), f); break;
+      case 13: m_.add_particles(item().id, pick(8) == 0 ? 66 : any(emitters_), texture(), f); break;
+      case 14: {
+        const std::uint64_t rid = next_++;
+        m_.canvas_texture_create(rid, f);
+        m_.canvas_texture_set_channel(rid, pick(5) == 0 ? 1 : 0, texture(), f);
+        put(rid);
+        break;
+      }
+      case 15: {
+        const std::uint64_t rid = next_++;
+        m_.texture_proxy_create(rid, texture(), pick(2) == 0 ? any(viewports_) : 0, f);
+        put(rid);
+        proxies_.push_back(rid);
+        break;
+      }
+      case 16:
+        if (!proxies_.empty())
+          m_.texture_proxy_update(any(proxies_), texture(), pick(3) == 0 ? any(viewports_) : 0, f);
+        break;
+      case 17: {
+        const std::size_t at = pick(2);
+        s_.call<kFreeSlot>(RID{viewports_[at]});
+        new_viewport(&viewports_[at], f);
+        break;
+      }
+      case 18: {
+        const auto vp = any(viewports_);
+        m_.viewport_set_active(vp, pick(2) == 0, f);
+        m_.viewport_set_size(vp, 8 + static_cast<int>(pick(3)), 8, f);
+        s_.call<kItemParent>(item(), RID{vp + 1});  // the canvas made with it
+        break;
+      }
+      case 19: {
+        const bool bad = pick(3) == 0;
+        m_.texture_2d_update(texture(), bad ? refused_ : image_copy(), bad ? nullptr : g_image, 0, f);
+        break;
+      }
+      case 20: {
+        // The source of a replacement is gone afterwards; its place takes the target.
+        const std::size_t to = pick(textures_.size()), from = pick(textures_.size());
+        if (textures_[to].id != textures_[from].id) {
+          m_.texture_replace(textures_[to].id, textures_[from].id, f);
+          textures_[from] = textures_[to];
+        }
+        break;
+      }
+      case 21: m_.attach_skeleton(item().id, pick(2), f); break;
+    }
+  }
+
+  // A generated variant arrives (or fails) some frames after its image.
+  void before_snapshot() {
+    while (!jobs_.empty() && pick(3) == 0) {
+      const std::size_t at = pick(jobs_.size());
+      rs::BasisJob::Outcome made;
+      made.ok = pick(4) != 0;
+      if (made.ok) {
+        const std::vector<std::uint8_t> bytes(32, static_cast<std::uint8_t>(pick(5)));
+        const auto body = std::make_shared<rs::PayloadBytes>(bytes);
+        made.hash = sha256_hex(body->data(), body->size());
+        made.params = "test";
+        made.body = body;
+        ++variants;
+      }
+      if (jobs_[at]->try_start()) jobs_[at]->finish(std::move(made));
+      jobs_.erase(jobs_.begin() + static_cast<std::ptrdiff_t>(at));
+    }
+    m_.service_basis(true, false);
+  }
+
+  std::uint64_t variants = 0;
+
+ private:
+  std::uint32_t pick(std::size_t n) { return static_cast<std::uint32_t>(random_() % n); }
+  template <typename T> std::uint64_t any(const T &from) { return from[pick(from.size())]; }
+  RID item() { return items_[pick(items_.size())]; }
+  RID material() { return materials_[pick(materials_.size())]; }
+  std::uint64_t mesh() { return pick(6) == 0 ? 66 : meshes_[pick(meshes_.size())].id; }
+  std::uint64_t texture() { return textures_[pick(textures_.size())].id; }
+  void put(std::uint64_t rid) {
+    // Frees what it replaces, unless a replacement left the same texture in two places.
+    RID &slot = textures_[pick(textures_.size())];
+    if (std::count_if(textures_.begin(), textures_.end(), [&](RID t) { return t.id == slot.id; }) == 1)
+      s_.call<kFreeSlot>(slot);
+    slot = RID{rid};
+  }
+  rs::ShaderCodeInput code() {
+    rs::ShaderCodeInput input;
+    const std::string text = "shader_type canvas_item; // " + std::to_string(pick(4));
+    const auto payload = std::make_shared<rs::PayloadBytes>(rs::encode_payload(text));
+    input.copy.status = pick(3) == 0 ? "unsupported" : "ok";
+    input.copy.reason = input.copy.status == "ok" ? "" : "shader-time";
+    input.copy.mode = "canvas_item";
+    input.copy.code_bytes = static_cast<std::int64_t>(text.size());
+    input.copy.hash = sha256_hex(payload->data(), payload->size());
+    input.copy.payload_bytes = static_cast<std::int64_t>(payload->size());
+    input.bytes = payload;
+    return input;
+  }
+  void new_shader(std::uint64_t *rid, std::uint64_t f) {
+    m_.shader_create_from_code(*rid = next_++, code(), f);
+  }
+  void new_multimesh(std::uint64_t *rid, std::uint64_t f) {
+    m_.multimesh_create(*rid = next_++, f);
+    m_.multimesh_allocate_data(*rid, 2, static_cast<int>(pick(2)), pick(2) == 0, false, pick(4) == 0, f);
+    m_.multimesh_set_mesh(*rid, mesh(), f);
+  }
+  void new_emitter(std::uint64_t *rid, std::uint64_t f) {
+    m_.particles_create(*rid = next_++, f);
+    m_.particles_call(*rid, Mirror::ParticlesOp::SetMode, {.i = pick(4) == 0, .f = {}}, f);
+    m_.particles_call(*rid, Mirror::ParticlesOp::SetDrawPasses, {.i = 1, .f = {}}, f);
+    set_pass(*rid, f);
+  }
+  void set_pass(std::uint64_t rid, std::uint64_t f) {
+    if (pick(2) == 0) {
+      m_.particles_call(rid, Mirror::ParticlesOp::SetProcessMaterial,
+                        {.rid = pick(5) == 0 ? 66 : material().id, .f = {}}, f);
+    }
+    m_.particles_call(rid, Mirror::ParticlesOp::SetDrawPassMesh, {.i = 0, .rid = mesh(), .f = {}}, f);
+  }
+  void new_viewport(std::uint64_t *rid, std::uint64_t f) {
+    *rid = next_;
+    next_ += 3;  // the viewport, its canvas and its render target
+    m_.viewport_create(*rid, f);
+    m_.canvas_create(*rid + 1, f);
+    m_.viewport_attach_canvas(*rid, *rid + 1, f);
+    m_.viewport_get_texture(*rid, *rid + 2, f);
+  }
+
+  rs::Mirror &m_ = rs::mirror_instance();
+  Server &s_;
+  std::mt19937 &random_;
+  std::vector<RID> &items_, &meshes_, &materials_, &textures_;
+  const rs::PayloadCopy &refused_;
+  std::uint64_t next_ = 1u << 20;
+  std::array<std::uint64_t, 3> shaders_{}, multimeshes_{}, emitters_{};
+  std::array<std::uint64_t, 2> viewports_{};
+  std::vector<std::uint64_t> proxies_;
+  std::vector<rs::BasisJobPtr> jobs_;
 };
 
-Outcome run_random(Server &s, std::uint32_t seed, bool shadow) {
+struct Outcome {
+  std::string digest, failure, references;
+  // Item entries seen, to know that the edits reach each kind.
+  std::uint64_t materials = 0, multimeshes = 0, emitters = 0, textures = 0, variants = 0;
+};
+
+Outcome run_random(Server &s, std::uint32_t seed, bool shadow, bool wide = false) {
   std::mt19937 random(seed);
   const auto pick = [&random](std::uint32_t n) { return static_cast<std::uint32_t>(random() % n); };
   g_next_rid = 1000;
-  start_stream();
+  start_stream(wide);
   hooks_set_frame(0);
   auto &m = rs::mirror_instance();
   if (shadow) m.set_hc_shadow(true);
@@ -223,6 +454,8 @@ Outcome run_random(Server &s, std::uint32_t seed, bool shadow) {
   for (int i = 0; i < 5; ++i) textures.push_back(new_texture(0));
   for (int i = 0; i < 4; ++i) meshes.push_back(make_mesh(s, 16, static_cast<std::uint8_t>(i)));
   for (int i = 0; i < 3; ++i) materials.push_back(s.create<kMaterialCreateSlot>());
+  std::optional<WideEdits> more;
+  if (wide) more.emplace(s, random, items, meshes, materials, textures, refused);
   const auto item = [&]() -> RID { return pick(40) == 0 ? RID{77} : items[pick(items.size())]; };
   const auto tex = [&]() -> RID {
     const auto k = pick(12);
@@ -313,6 +546,10 @@ Outcome run_random(Server &s, std::uint32_t seed, bool shadow) {
         }
       }
     }
+    if (more) {
+      for (std::uint32_t edits = pick(8); edits > 0; --edits) more->edit(frame);
+      more->before_snapshot();
+    }
     if (pick(4) == 0) continue;  // hooks of several frames can fall into one snapshot
     rs::Captured now = m.snapshot(frame, frame);
     rs2::TxMeta meta;
@@ -333,7 +570,14 @@ Outcome run_random(Server &s, std::uint32_t seed, bool shadow) {
     if (shadow) out.failure = m.hc_shadow_failure();
     out.references = m.reference_count_difference();
     if (out.failure.empty()) out.failure = out.references;
+    for (const auto &ref : previous.state.unsupported) {
+      out.materials += ref.reason == rs2::UnsupportedReason::UnsupportedMaterial;
+      out.multimeshes += ref.reason == rs2::UnsupportedReason::UnsupportedMultimesh;
+      out.emitters += ref.reason == rs2::UnsupportedReason::UnsupportedParticles;
+      out.textures += ref.reason == rs2::UnsupportedReason::UnsupportedTexture;
+    }
   }
+  if (more) out.variants = more->variants;
   const auto digest = sha.finish();
   out.digest = sha256_hex(digest);
   rs::adopt_resources_end();
@@ -478,6 +722,7 @@ void run_bench(Server &s) {
 
 int main(int argc, char **argv) {
   const std::string mode = argc > 1 ? argv[1] : "";
+  const bool wide_digest = mode == "digest-wide";
   fake::install();
   hooks_set_main_thread();
   Server server;
@@ -496,19 +741,37 @@ int main(int argc, char **argv) {
     const std::uint32_t seeds = argc > 2 ? static_cast<std::uint32_t>(std::atoi(argv[2])) : 12;
     std::string all;
     for (std::uint32_t seed = 1; seed <= seeds; ++seed) {
-      const Outcome plain = run_random(server, seed, false);
+      const Outcome plain = run_random(server, seed, false, wide_digest);
       all += plain.digest;
       if (!plain.failure.empty()) {
         ++failures;
         std::fprintf(stderr, "FAIL seed %u: %s\n", seed, plain.failure.c_str());
       }
-      if (mode == "digest") continue;
+      if (mode == "digest" || wide_digest) continue;
       const Outcome checked = run_random(server, seed, true);
       if (!checked.failure.empty() || checked.digest != plain.digest) {
         ++failures;
         std::fprintf(stderr, "FAIL seed %u with the full walk: %s\n", seed,
                      checked.failure.empty() ? "the transactions differ" : checked.failure.c_str());
       }
+    }
+    Outcome seen;
+    for (std::uint32_t seed = 1; mode.empty() && seed <= 2 * seeds; ++seed) {
+      const Outcome checked = run_random(server, seed, true, true);
+      if (!checked.failure.empty()) {
+        ++failures;
+        std::fprintf(stderr, "FAIL wide seed %u: %s\n", seed, checked.failure.c_str());
+      }
+      seen.materials += checked.materials;
+      seen.multimeshes += checked.multimeshes;
+      seen.emitters += checked.emitters;
+      seen.textures += checked.textures;
+      seen.variants += checked.variants;
+    }
+    if (mode.empty() && (seen.materials == 0 || seen.multimeshes == 0 || seen.emitters == 0 ||
+                         seen.textures == 0 || seen.variants == 0)) {
+      ++failures;
+      std::fprintf(stderr, "FAIL the wide edits miss a kind of entry\n");
     }
     std::printf("rs_hook_stream_test: %u seeds, %d failures, digest %s\n", seeds, failures,
                 sha256_hex(reinterpret_cast<const std::uint8_t *>(all.data()), all.size()).c_str());

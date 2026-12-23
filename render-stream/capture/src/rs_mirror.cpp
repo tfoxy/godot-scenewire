@@ -106,6 +106,7 @@ void Mirror::reset() {
   canvas_by_rid_.clear();
   item_by_rid_.clear();
   command_pool_.clear();
+  digest_scratch_.release();
   untracked_items_.clear();
   clear_live_basis();
   textures_.clear();
@@ -1211,7 +1212,7 @@ void Mirror::clear(std::uint64_t rid, std::uint64_t frame) {
 
 std::size_t Mirror::retained_storage_bytes() const {
   std::lock_guard<std::mutex> lock(mutex_);
-  return command_pool_.retained_bytes();
+  return command_pool_.retained_bytes() + digest_scratch_.bytes();
 }
 
 void Mirror::add_rect(std::uint64_t rid, const Rect4 &rect, const Color4 &color, bool antialiased,
