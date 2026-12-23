@@ -98,6 +98,10 @@ legs_lock_leave() {
 # runner still has (a background process of an earlier leg) is dropped first.
 timing_leg_begin() {
 	[ -z "$LEGS_TIMING_LABEL" ] || return 0
+	if [ "${GSW_EVIDENCE_ROUTED:-}" = 1 ]; then
+		echo "$LEGS_LOG: timing leg $1 refused: this run writes to the evidence volume (lib/evidence-out.sh)" >&2
+		exit 2
+	fi
 	if [ -n "$LEGS_LOCK_MODE" ]; then
 		quiet_release
 		LEGS_LOCK_MODE=""
@@ -858,7 +862,9 @@ legs_sabotage_skipped() {
 legs_skip_group() {
 	local want="${RS_SKIP_TIMING_GROUPS:-}" group="$1" d
 	if [ -z "$want" ] || { [ "$want" != 1 ] && [[ ",$want," != *",$group,"* ]]; }; then
-		if legs__shared_group "$group" || quiet_approved 2>/dev/null; then return 1; fi
+		if legs__shared_group "$group"; then return 1; fi
+		# A run on the evidence volume holds no timing leg (lib/evidence-out.sh).
+		if [ "${GSW_EVIDENCE_ROUTED:-}" != 1 ] && quiet_approved 2>/dev/null; then return 1; fi
 		shift
 		for d in "$@"; do
 			mkdir -p "$d"

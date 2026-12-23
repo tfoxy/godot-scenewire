@@ -25,6 +25,13 @@ mise exec -- pnpm exec tsx --conditions=development render-stream/scripts/<file>
 - **Evidence goes to `--out`.** The default is `artifacts/render-stream/<gate>/<UTC>/` at the repo
   root, which is ignored; an explicit `--out` must be empty or absent. Nothing a run writes is
   committed.
+- **An evidence volume is optional.** Without `--out`, the native runners and `validate-increment.sh` can
+  write to another mounted volume and link the run from its default path. Set `GSW_EVIDENCE_ROOT=DIR`, or
+  put `DIR` in `${XDG_CONFIG_HOME:-~/.config}/godot-scenewire/evidence-root`. A run that would hold an
+  exclusive timing leg stays in the checkout, and so does all of gate 7. A run on the volume never starts a
+  timing leg. The runner exits `2` before any leg if the volume is unmounted or has less than
+  `GSW_EVIDENCE_MIN_FREE_GB` (default 3) free. An empty `GSW_EVIDENCE_ROOT` turns this off. See
+  `lib/evidence-out.sh`.
 - **Raw evidence is pruned once a run has passed.** Recordings, stores and `resources.jsonl` cost
   hundreds of MB a leg. `python3 lib/prune-run-evidence.py <run or parent dir>` removes them from
   passing runs, leaving result.json, reports, logs and shots and a `PRUNED.json` listing. Failing runs

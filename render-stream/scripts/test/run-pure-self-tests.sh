@@ -84,7 +84,7 @@ CMDS+=("python3 '$SCRIPT_DIR/test/self-test-canvas-textures-checker.py'")
 # self-test-socket-owners.sh is not here, because its old-scan half walks every /proc fd (~1 min).
 # self-test-gamescope-owner.sh is not here either: it starts real gamescope compositors on the GPU.
 for b in self-test-gate7-watchdog.sh self-test-par-legs.sh self-test-fast-frames.sh self-test-free-port.sh self-test-validate-tier.sh self-test-source-cache.sh self-test-bench-instr.sh \
-	self-test-bench-capture-scale.sh self-test-bench-capture-instr.sh self-test-bench-live-scale.sh self-test-wire-budget.sh self-test-calibrate.sh self-test-gate6-calibration.sh self-test-stress-policy.sh; do
+	self-test-bench-capture-scale.sh self-test-bench-capture-instr.sh self-test-bench-live-scale.sh self-test-wire-budget.sh self-test-calibrate.sh self-test-gate6-calibration.sh self-test-stress-policy.sh self-test-evidence-out.sh; do
 	NAMES+=("${b%.sh}")
 	CMDS+=("bash '$SCRIPT_DIR/test/$b'")
 done

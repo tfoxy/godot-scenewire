@@ -113,7 +113,8 @@ case "$FAST_FRAMES" in
 on | off) ;;
 *) echo "validate-increment: --fast-frames must be on or off" >&2 && exit 2 ;;
 esac
-[ -n "$OUT" ] || OUT="$REPO_ROOT/artifacts/render-stream/validate/$(date -u +%Y%m%dT%H%M%SZ)"
+OUT_SET=1
+[ -n "$OUT" ] || { OUT_SET=0 && OUT="$REPO_ROOT/artifacts/render-stream/validate/$(date -u +%Y%m%dT%H%M%SZ)"; }
 mkdir -p "$OUT"
 OUT="$(realpath "$OUT")"
 
@@ -207,6 +208,45 @@ fi
 if [ "$PLAN_ONLY" = 1 ]; then
 	cost_block
 	exit 0
+fi
+# Without --out, a plan with no timing run may write to the machine's evidence volume. Gate 7 pacing and
+# bench runs always stay in the checkout.
+if [ "$OUT_SET" = 0 ]; then
+	# shellcheck source=lib/evidence-out.sh
+	source "$SCRIPT_DIR/lib/evidence-out.sh"
+	mapfile -t timing_gates < <(python3 - "$OUT/plan.json" "$ONLY" <<'PY'
+import json, sys
+only = set(filter(None, sys.argv[2].split(",")))
+runs = [r for r in json.load(open(sys.argv[1]))["runs"] if not only or r["id"] in only]
+if any(r["kind"] in ("g7x", "g7live") for r in runs):
+    print("gate7")
+if any(r["kind"] == "g7" for r in runs):
+    print("sources")
+for r in runs:
+    if r["kind"] == "native":
+        print(r["gate"])
+PY
+	)
+	routed=1
+	for gate in ${timing_gates[@]+"${timing_gates[@]}"}; do
+		case "$gate" in
+		gate7) routed=0 ;;
+		# whole runs of these gates; --make-sources runs the same runners
+		gate1) ! evidence_timing gate1 g1c || routed=0 ;;
+		gate6) ! evidence_timing gate6 g6c || routed=0 ;;
+		gate8 | sources) ! evidence_timing gate8 g8a || routed=0 ;;
+		esac
+	done
+	if [ "$routed" = 1 ] && [ -n "$(evidence_root)" ]; then
+		home="$OUT"
+		mv "$home" "$home.plan"
+		if ! evidence_route validate-increment validate "$home"; then
+			mv "$home.plan" "$home"
+			exit 2
+		fi
+		mv "$home.plan"/* "$OUT/" && rmdir "$home.plan"
+		echo "validate-increment: evidence directory: $OUT"
+	fi
 fi
 # Fresh accounting for this invocation, shared by every child runner and acquisition.
 export GSW_QUIET_WAIT_LEDGER="$OUT/quiet-wait-ledger"

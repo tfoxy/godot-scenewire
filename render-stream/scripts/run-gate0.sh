@@ -121,7 +121,9 @@ if [ "$ACTUAL_BINARY_SHA256" != "$EXPECTED_BINARY_SHA256" ]; then
 fi
 
 if [ -z "$OUT" ]; then
-	OUT="$REPO_ROOT/artifacts/render-stream/gate0/$(date -u +%Y%m%dT%H%M%SZ)"
+	# shellcheck source=lib/evidence-out.sh
+	source "$SCRIPT_DIR/lib/evidence-out.sh"
+	evidence_default_out run-gate0 gate0 || exit 2
 fi
 if [ -d "$OUT" ] && [ -n "$(ls -A "$OUT" 2>/dev/null)" ]; then
 	echo "run-gate0: $OUT already holds files; pass a fresh --out" >&2

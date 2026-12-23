@@ -91,7 +91,9 @@ if [ "$ACTUAL_BINARY_SHA256" != "$EXPECTED_BINARY_SHA256" ]; then
 fi
 
 if [ -z "$OUT" ]; then
-	OUT="$REPO_ROOT/artifacts/render-stream/gate-minus1/$(date -u +%Y%m%dT%H%M%SZ)"
+	# shellcheck source=lib/evidence-out.sh
+	source "$SCRIPT_DIR/lib/evidence-out.sh"
+	evidence_default_out run-gate-minus1 gate-minus1 || exit 2
 fi
 mkdir -p "$OUT"
 echo "run-gate-minus1: evidence directory: $OUT"
