@@ -58,6 +58,8 @@ def main():
     library = args.library or (None if macos else rs / 'capture/build' / library_name)
     if library is not None:
         shutil.copy2(library, ext / library_name)
+        if not macos:  # debug information is two thirds of the bundle, and no reference run reads it
+            subprocess.run(['strip', '--strip-debug', ext / library_name], check=True)
     descriptor = (rs / 'capture/render_stream_capture.gdextension.in').read_text()
     configuration = descriptor[descriptor.index('[configuration]'):descriptor.index('[libraries]')]
     arches = ('arm64', 'x86_64') if macos else ('x86_64',)

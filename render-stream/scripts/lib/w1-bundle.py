@@ -51,6 +51,8 @@ def main():
     else:
         library = rs / "capture/build/librender_stream_capture.so"
     shutil.copy2(library, ext / library.name)
+    if args.target == 'linux':  # debug information is two thirds of the bundle, and no reference run reads it
+        subprocess.run(['strip', '--strip-debug', ext / library.name], check=True)
     descriptor = (rs / "capture/render_stream_capture.gdextension.in").read_text()
     configuration = descriptor[descriptor.index("[configuration]"):descriptor.index("[libraries]")]
     (ext / "render_stream_capture.gdextension").write_text(configuration + f'[libraries]\n{args.target}.x86_64 = "{library.name}"\n', encoding="utf-8")
