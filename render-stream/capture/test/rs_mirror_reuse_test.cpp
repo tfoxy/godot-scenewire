@@ -13,7 +13,9 @@
 #include <vector>
 
 #include "rs_captured.h"
+#include "rs_mesh_payload.h"
 #include "rs_mirror.h"
+#include "rs_sha256.h"
 
 namespace {
 std::size_t g_live = 0;    // bytes allocated now (this test has one thread)
@@ -190,6 +192,69 @@ void test_snapshots_keep_their_lists() {
   check(same, "a snapshot's lists are never the storage of a later record");
 }
 
+grc::rs::MeshSurfaceInput triangle() {
+  grc::rs::MeshSurfaceInput s;
+  s.copy.status = "ok";
+  s.copy.primitive = 3;
+  s.copy.format = 1u | (1ull << 25);
+  s.copy.vertex_count = 3;
+  auto payload = std::make_shared<grc::rs::PayloadBytes>(std::size_t{4096}, std::uint8_t{1});
+  // The header's magic and an empty meta block; the rest is the body.
+  for (std::size_t i = 8; i < 12; ++i) (*payload)[i] = 0;
+  s.copy.hash = grc::sha256_hex(payload->data(), payload->size());
+  s.bytes = payload;
+  return s;
+}
+
+void test_mesh_region_in_place() {
+  Mirror m;
+  start(&m);
+  Mirror::V11Options options;
+  options.mesh_dynamic.mode = MeshDynamicMode::All;
+  m.set_v11(options);
+  m.set_dynamic_hash_readers(false);
+  m.mesh_create(50, 1);
+  m.mesh_add_surface(50, triangle(), 1);
+  Captured last = m.snapshot(1, 1);
+  const auto write = [&m](std::uint8_t value, std::uint64_t frame) {
+    const std::vector<std::uint8_t> bytes(8, value);
+    grc::rs::MeshRegionWrite w;
+    w.offset = 100;
+    w.data = bytes.data();
+    w.size = bytes.size();
+    m.mesh_surface_update_region(50, "mesh_surface_update_vertex_region", 0, true, &w, frame);
+  };
+  std::uint64_t frame = 2;
+  bool right = true;
+  for (; frame <= 10; ++frame) {
+    const Captured before = std::move(last);
+    const auto held = before.state.meshes[0].surfaces[0].body;
+    const std::uint8_t old = (*held)[100 - 12];
+    write(static_cast<std::uint8_t>(frame), frame);
+    last = m.snapshot(frame, frame);
+    const auto now = last.state.meshes[0].surfaces[0].body;
+    right = right && (*held)[100 - 12] == old && (*now)[100 - 12] == frame && (*now)[99 - 12] == 1 &&
+            (*now)[108 - 12] == 1;
+  }
+  check(right, "each snapshot has the bytes of its own frame");
+  check(m.stats().mesh_payload_copies == 1,
+        "a keyed surface is copied from the hook once and written in place from then on");
+
+  // With a hash reader the snapshot names the payload: a write copies it while it is held, and not
+  // after the snapshot is gone.
+  m.set_dynamic_hash_readers(true);
+  last = Captured();
+  Captured hashed = m.snapshot(frame, frame);
+  const auto payload = hashed.payloads.begin()->second;
+  const std::uint8_t old = (*payload)[100];
+  const auto copies = m.stats().mesh_payload_copies;
+  write(99, ++frame);
+  check((*payload)[100] == old && m.stats().mesh_payload_copies == copies + 1,
+        "a held payload is copied before it is written");
+  write(98, ++frame);
+  check(m.stats().mesh_payload_copies == copies + 1, "the copy is the mirror's own");
+}
+
 }  // namespace
 
 int main() {
@@ -197,6 +262,7 @@ int main() {
   test_identical_rerecords_share_the_budget();
   test_steady_rerecords_allocate_no_list();
   test_snapshots_keep_their_lists();
+  test_mesh_region_in_place();
   std::printf("rs_mirror_reuse_test: %d failures\n", g_failures);
   return g_failures == 0 ? 0 : 1;
 }

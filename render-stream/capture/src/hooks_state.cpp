@@ -216,7 +216,7 @@ uint64_t g_test_released_generation = 0;
 std::map<uint64_t, uint64_t> g_test_readers_after_release;
 #endif
 
-std::map<uint64_t, std::vector<MeshSurfaceBuffer>> g_mesh_buffers;  // guarded by g_mutex
+rs::RidMap<std::vector<MeshSurfaceBuffer>> g_mesh_buffers;  // guarded by g_mutex
 // region updates the hook re-encoded and re-hashed for its own log
 // line (only while resources.jsonl is open; counters.json mesh_region_rehashes).
 std::atomic<uint64_t> g_mesh_region_rehashes{0};

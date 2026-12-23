@@ -28,6 +28,7 @@
 #include "rs_standby.h"
 #include "rs_particles_shim.h"
 #include "rs_registry.h"
+#include "rs_rid_map.h"
 #include "rs_resource_log.h"
 #include "rs_sha256.h"
 #include "rs_shader_clock.h"
@@ -1080,7 +1081,7 @@ struct MeshSurfaceBuffer {
   size_t payload_data_offset = 0;
 };
 
-extern std::map<uint64_t, std::vector<MeshSurfaceBuffer>> g_mesh_buffers;
+extern rs::RidMap<std::vector<MeshSurfaceBuffer>> g_mesh_buffers;
 extern std::atomic<uint64_t> g_mesh_region_rehashes;
 
 // Classifies and, when ok, copies and hashes one SurfaceData-shaped pointer. `copy_ns`/`hash_ns`

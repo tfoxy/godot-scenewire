@@ -42,6 +42,8 @@
 
 #include "hooks_internal.h"
 
+#include <optional>
+
 namespace grc {
 
 namespace {
@@ -342,8 +344,10 @@ void handle_mesh_region_update(MeshBuffer which, RID mesh, int32_t surface, int3
   const bool omit = omitted(mesh_region_op_name(which));
   std::lock_guard<std::mutex> lock(g_mutex);
   const char *outcome = "unknown";
-  rs::MeshSurfaceInput updated;
-  const rs::MeshSurfaceInput *new_surface = nullptr;
+  // The surface the hook log keeps: with its lines on, re-encoded and hashed; without them, only
+  // the buffer whose shape it has, so that nothing is built here.
+  std::optional<rs::MeshSurfaceCopy> logged;
+  const MeshSurfaceBuffer *written = nullptr;
   rs::MeshRegionWrite write;
   const rs::MeshRegionWrite *new_write = nullptr;
   auto it = g_mesh_buffers.find(mesh.id);
@@ -380,18 +384,11 @@ void handle_mesh_region_update(MeshBuffer which, RID mesh, int32_t surface, int3
           write.size = static_cast<size_t>(bytes);
           new_write = &write;
           if (resources().wants_lines()) {
-            updated.copy = rehash_mesh_surface(buffer, &updated.bytes);
-            updated.bytes.reset();
+            rs::PayloadPtr encoded;
+            logged = rehash_mesh_surface(buffer, &encoded);
             g_mesh_region_rehashes.fetch_add(1, std::memory_order_relaxed);
-          } else {
-            // The log's registry keeps the surface's status only; no line is formatted (HC1).
-            updated.copy.status = "ok";
-            updated.copy.primitive = buffer.primitive;
-            updated.copy.format = buffer.format;
-            updated.copy.vertex_count = buffer.vertex_count;
-            updated.copy.index_count = buffer.index_count;
           }
-          new_surface = &updated;
+          written = &buffer;
         }
       }
     }
@@ -402,9 +399,20 @@ void handle_mesh_region_update(MeshBuffer which, RID mesh, int32_t surface, int3
                                         std::strcmp(outcome, "applied") == 0, new_write,
                                         current_frame());
   }
+  if (!resources().wants_lines()) {
+    if (!omit && std::strcmp(outcome, "applied") == 0) {
+      if (written != nullptr) {
+        resources().mesh_surface_rewritten(mesh.id, surface, written->primitive, written->format,
+                                           written->vertex_count, written->index_count);
+      } else {
+        resources().mesh_surface_rewritten(mesh.id, -1, 0, 0, 0, 0);
+      }
+    }
+    return;
+  }
   resources().mesh_surface_update_region(tap_context(), mesh.id, mesh_buffer_name(which), surface,
                                          offset, bytes, outcome,
-                                         new_surface != nullptr ? &new_surface->copy : nullptr,
+                                         logged ? &*logged : nullptr,
                                          omit);
 }
 

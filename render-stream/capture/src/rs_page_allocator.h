@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <limits>
 #include <memory>
 #include <new>
@@ -72,6 +73,15 @@ class PageBytes : public std::vector<std::uint8_t, PageAllocator<std::uint8_t>> 
   using Base = std::vector<std::uint8_t, PageAllocator<std::uint8_t>>;
   using Base::Base;
   PageBytes() = default;
+#if defined(__GLIBCXX__)
+  // libstdc++ copies into storage of any allocator but its own one element at a time.
+  PageBytes(const PageBytes &other) : Base(other.size()) {
+    if (!other.empty()) std::memcpy(data(), other.data(), other.size());
+  }
+  PageBytes(PageBytes &&) noexcept = default;
+  PageBytes &operator=(const PageBytes &) = default;
+  PageBytes &operator=(PageBytes &&) noexcept = default;
+#endif
   // Legacy producers may still hand over a small wire record or a cache buffer.
   PageBytes(const std::vector<std::uint8_t> &bytes) : Base(bytes.begin(), bytes.end()) {}
 };

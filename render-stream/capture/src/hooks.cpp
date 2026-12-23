@@ -774,11 +774,11 @@ bool hooks_plan(const Calibration &calib, HookPlan *plan) {
 }
 
 std::size_t hooks_release_arm() {
-  std::map<uint64_t, std::vector<MeshSurfaceBuffer>> meshes;
+  rs::RidMap<std::vector<MeshSurfaceBuffer>> meshes;
   {
     std::lock_guard<std::mutex> order(g_texture_order);
     std::lock_guard<std::mutex> lock(g_mutex);
-    meshes.swap(g_mesh_buffers);
+    std::swap(meshes, g_mesh_buffers);
   }
   {
     // Release the arm's cache evidence notes.

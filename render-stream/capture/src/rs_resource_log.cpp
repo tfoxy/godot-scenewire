@@ -512,7 +512,7 @@ std::size_t ResourceLog::held() const {
 
 std::size_t ResourceLog::release() {
   std::map<std::uint64_t, Entry> by_rid;
-  std::map<std::uint64_t, MeshEntry> meshes;
+  std::unordered_map<std::uint64_t, MeshEntry> meshes;
   std::map<std::uint64_t, ShaderEntry> shaders;
   std::map<std::uint64_t, MaterialEntry> materials;
   std::string pending;
@@ -1467,6 +1467,33 @@ void ResourceLog::mesh_add_surface(const TapContext &ctx, std::uint64_t rid,
   line.reason = entry->reason;
   line.outcome = "applied";
   emit(line);
+}
+
+void ResourceLog::mesh_surface_rewritten(std::uint64_t rid, std::int32_t surface,
+                                         std::int32_t primitive, std::uint64_t format,
+                                         std::int64_t vertex_count, std::int64_t index_count) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  MeshEntry *entry = active_ ? find_mesh(rid) : nullptr;
+  if (entry == nullptr) {
+    return;
+  }
+  entry->version += 1;
+  if (surface < 0 || static_cast<std::size_t>(surface) >= entry->surfaces.size()) {
+    return;
+  }
+  MeshSurfaceCopy &held = entry->surfaces[static_cast<std::size_t>(surface)];
+  const bool was_ok = held.status == "ok";
+  held.primitive = primitive;
+  held.format = format;
+  held.vertex_count = vertex_count;
+  held.index_count = index_count;
+  held.hash.clear();
+  held.reason.clear();
+  held.copy_ns = held.hash_ns = -1;
+  if (!was_ok) {
+    held.status = "ok";
+    recompute_mesh_status(entry);
+  }
 }
 
 void ResourceLog::mesh_surface_update_region(const TapContext &ctx, std::uint64_t rid,

@@ -1387,14 +1387,14 @@ class Mirror {
   // One mesh surface (G5e): `ok` with its payload, or refused (D7) with its reason only.
   //
   // `bytes` is the surface's true GRM1 payload, which region updates
-  // write into (`writable` is the same buffer while no snapshot has published it; a write after a
-  // publication copies it first). `hash`, the perturb-vertex copy and the /11 body are derived
-  // from it on demand and dropped when it changes.
+  // write into through `writable`, the same buffer (copied first while anything else holds it).
+  // `hash`, the perturb-vertex copy and the /11 body are derived from it on demand and dropped when
+  // it changes.
   struct MeshSurf {
     bool ok = false;
     rs2::MeshReason reason = rs2::MeshReason::MeshFormat;
     PayloadPtr bytes;
-    std::shared_ptr<PayloadBytes> writable;  // == bytes while unpublished and mirror-owned
+    std::shared_ptr<PayloadBytes> writable;  // == bytes once the mirror made that copy
     bool perturb = false;  // perturb-vertex applies to this surface (taken at or after its frame)
     std::uint64_t key = 0;  // a fresh number whenever the published bytes change (HC3 payload key)
     std::string hash;      // the SHA-256 of the published bytes; empty until something reads it

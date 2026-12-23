@@ -103,7 +103,7 @@ Mirror::MeshSurf Mirror::mesh_surface(const MeshSurfaceInput &input, std::uint64
     return out;
   }
   // HC3: the hook's payload, shared with nothing else the mirror keeps (a region write copies it
-  // first, `writable` being null), and the hook's own hash of it.
+  // first, `writable` being null until then), and the hook's own hash of it.
   out.bytes = input.bytes;
   out.key = next_surface_key_++;
   out.hash = input.copy.hash;
@@ -161,8 +161,9 @@ bool Mirror::apply_region(MeshSurf *surface, const MeshRegionWrite &write, std::
                       surface->vertex_count > 0 && !surface->perturb &&
                       first_vertex_offset(*surface->bytes) != 0;
   if (differs) {
-    if (surface->writable == nullptr) {
-      // Published (or still the hook's): copy before writing. Once per surface per snapshot.
+    // `bytes` and `writable` are the mirror's own two references. Any other is a snapshot's.
+    if (surface->writable == nullptr || !only_holder(surface->writable, 2)) {
+      // Held by a snapshot (or still the hook's): copy before writing.
       surface->writable = std::make_shared<PayloadBytes>(*surface->bytes);
       surface->bytes = surface->writable;
       ++stats_.mesh_payload_copies;
@@ -191,7 +192,6 @@ PayloadPtr Mirror::publish_surface(MeshSurf *surface) {
     return nullptr;
   }
   if (!surface->perturb) {
-    surface->writable.reset();  // a snapshot shares `bytes` now: the next write copies it
     return surface->bytes;
   }
   if (surface->perturbed == nullptr) {

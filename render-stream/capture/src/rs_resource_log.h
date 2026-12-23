@@ -164,6 +164,7 @@
 #include <mutex>
 #include <string>
 #include <type_traits>
+#include <unordered_map>
 #include <vector>
 
 namespace grc {
@@ -477,6 +478,12 @@ class ResourceLog {
                                   std::int32_t surface, std::int32_t offset, std::int64_t bytes,
                                   const char *outcome, const MeshSurfaceCopy *new_surface,
                                   bool omitted = false);
+  // The same applied update while no line is kept: the entry moves exactly as above, from the shape
+  // of the surface written alone (its hash is unknown, as nothing encoded it). A negative
+  // `surface` is an update to a refused surface: version + 1 only.
+  void mesh_surface_rewritten(std::uint64_t rid, std::int32_t surface, std::int32_t primitive,
+                              std::uint64_t format, std::int64_t vertex_count,
+                              std::int64_t index_count);
   // mesh_surface_remove: in range, the surface is removed and later ones renumbered, version + 1;
   // out of range or an unknown mesh is "unknown" and changes nothing.
   void mesh_surface_remove(const TapContext &ctx, std::uint64_t rid, std::int32_t surface,
@@ -747,7 +754,7 @@ class ResourceLog {
   bool hold_viewports_ = false;
   std::vector<std::function<void()>> held_viewport_taps_;
   std::uint64_t next_mesh_id_ = 1;
-  std::map<std::uint64_t, MeshEntry> mesh_by_rid_;
+  std::unordered_map<std::uint64_t, MeshEntry> mesh_by_rid_;
   std::uint64_t next_shader_id_ = 1;
   std::map<std::uint64_t, ShaderEntry> shader_by_rid_;
   std::uint64_t next_material_id_ = 1;
