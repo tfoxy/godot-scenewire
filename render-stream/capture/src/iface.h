@@ -105,6 +105,31 @@ class StringName {
 GDExtensionMethodBindPtr method_bind(const char *class_name, const char *method_name,
                                      int64_t hash);
 
+// The engine lookups below cost two StringName constructions and a ClassDB probe under its lock,
+// which is too much for a getter read on every frame. Each holder resolves once and keeps the
+// answer until the epoch moves: iface_load and root finalization advance it. Engine classes never
+// leave ClassDB before then. A miss is not kept, so a class registered later is still found.
+// Main thread only, like the calls they serve.
+inline std::uint32_t g_engine_lookup_epoch = 1;
+inline void forget_engine_lookups() { ++g_engine_lookup_epoch; }
+
+template <typename T>
+class EngineLookup {
+ public:
+  template <typename Resolve>
+  T get(Resolve resolve) {
+    if (epoch_ != g_engine_lookup_epoch) {
+      value_ = resolve();
+      epoch_ = value_ != nullptr ? g_engine_lookup_epoch : 0;
+    }
+    return value_;
+  }
+
+ private:
+  T value_ = nullptr;
+  std::uint32_t epoch_ = 0;  // 0: nothing resolved
+};
+
 // `int64_t`-returning ptrcall on a bound method with no arguments. Godot's
 // ptrcall encodes every integer and enum return as int64_t.
 bool call_int_getter(GDExtensionMethodBindPtr bind, void *instance, int64_t *out);

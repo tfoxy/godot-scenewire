@@ -1416,6 +1416,7 @@ void on_frame() {
 void on_shutdown() {
   g_identity_digest.shutdown();
   g_root_finalized = true;  // SceneTree::finalize deletes root before shutdown_func runs.
+  forget_engine_lookups();
   log_line("shutdown: root-finalized");
   audio::shutdown();
   g_api->shutdown([] {

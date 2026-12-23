@@ -1266,6 +1266,15 @@ target_sources(rs_tweens_test PRIVATE test/rs_material_tweens_test.cpp test/rs_t
   src/rs_texture_payload.cpp src/rs_mesh_payload.cpp src/rs_sha256.cpp src/rs2_diff.cpp)
 target_link_libraries(rs_tweens_test PRIVATE Threads::Threads)
 
+# seat-hooks: capture hook, publication and engine lookup cost, with their equivalence tests.
+add_executable(rs_engine_lookup_test test/rs_engine_lookup_test.cpp src/iface.cpp src/rs_tweens_host.cpp src/rs_tweens.cpp
+  src/rs2_codec.cpp ${GRC_MIRROR_SOURCES} src/rs_texture_delivery.cpp src/rs_shader_payload.cpp
+  src/rs_texture_payload.cpp src/rs_mesh_payload.cpp src/rs_sha256.cpp src/rs2_diff.cpp)
+target_include_directories(rs_engine_lookup_test PRIVATE src vendor)
+target_link_libraries(rs_engine_lookup_test PRIVATE grc_warnings grc_codecs Threads::Threads)
+grc_add_test(NAME rs_engine_lookup COMMAND rs_engine_lookup_test)
+# seat-hooks end
+
 add_executable(rs_tweens_gd_test test/rs_tweens_gd_test.cpp src/rs_capture_gd.cpp)
 target_include_directories(rs_tweens_gd_test PRIVATE src vendor)
 target_link_libraries(rs_tweens_gd_test PRIVATE grc_warnings)

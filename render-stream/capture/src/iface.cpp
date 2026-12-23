@@ -28,6 +28,7 @@ bool iface_load(GDExtensionInterfaceGetProcAddress get_proc_address,
                 GDExtensionClassLibraryPtr library) {
   g_iface = Iface();
   g_root_finalized = false;
+  forget_engine_lookups();
   g_iface.library = library;
   g_iface.object_get_instance_id = reinterpret_cast<GDExtensionInterfaceObjectGetInstanceId>(
       get_proc_address("object_get_instance_id"));
