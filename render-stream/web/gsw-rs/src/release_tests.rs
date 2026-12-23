@@ -135,7 +135,7 @@ fn restore_with_prepared_upload(initial_upload_drawn: bool, still_named: bool) {
         needed.is_empty(),
         "the accepted transaction already has the pixels"
     );
-    restore_applier(&mut q, &mut a, &store);
+    restore_applier(&mut q, &mut a, &store, 0, None);
     a.list.consumed();
     queue_uploaded(&mut q, &mut store, &mut a, Some(&state), true);
 
@@ -233,7 +233,7 @@ pub fn regression_release_restore_transcode_needed_by_prepared_flipbook() {
     a.append_flipbook_payloads(&state, &store, &mut needed);
     assert!(needed.is_empty());
 
-    restore_applier(&mut q, &mut a, &store);
+    restore_applier(&mut q, &mut a, &store, 0, None);
     a.list.consumed();
     queue_uploaded(&mut q, &mut store, &mut a, Some(&state), true);
 
@@ -468,7 +468,7 @@ pub fn regression_release_restore_mid_drain_requeues_same_paint() {
     queue_uploaded(&mut q, &mut store, &mut a, None, true);
     assert_eq!(drain_releases(&mut q, &mut store, &a, None, true, 1024), 1);
     assert!(store.has_pixels(&h));
-    restore_applier(&mut q, &mut a, &store);
+    restore_applier(&mut q, &mut a, &store, 0, None);
     assert!(q.is_empty());
     assert!(a.uploaded_hashes.contains(&h));
     assert_eq!(a.paint_digest(), want);

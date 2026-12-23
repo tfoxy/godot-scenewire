@@ -200,7 +200,7 @@ impl GswRs {
             declares,
             typed,
         };
-        let mut viewport = Viewport {
+        let presentation = Viewport {
             width: window[0],
             height: window[1],
             clear: s.clear_color,
@@ -212,30 +212,30 @@ impl GswRs {
                 Format::Rgb10A2
             },
         };
-        self.presentation_viewport = Some(viewport);
         self.presentation_overrides = (Vec::new(), Vec::new());
         self.transaction_pending = false;
         self.flipbook_picture = false;
         self.needed_flipbook_count = 0;
-        if let Some(scale) = self.opts.backing {
-            viewport = backing_viewport(viewport, scale);
-            self.presentation.target = [viewport.width, viewport.height];
-        }
-        // A live executor sizes the canvas when it presents the new root target.
-        // Keep the current bitmap visible until then.
-        if self.executor.is_none() {
-            if self.canvas.width() != viewport.width {
-                self.canvas.set_width(viewport.width);
-            }
-            if self.canvas.height() != viewport.height {
-                self.canvas.set_height(viewport.height);
-            }
+        // Read the device limit before sizing even the first session's canvas.
+        let new_executor = self.executor.is_none();
+        if new_executor {
             self.executor = Some(if self.live {
                 CanvasItemsExecutor::begin(self.canvas.clone(), self.opts.exec)?
             } else {
                 CanvasItemsExecutor::new(self.canvas.clone(), self.opts.exec)?
             });
             self.draw_loss = Some(LossWatch::new(self.canvas.as_ref()));
+        }
+        let limit = self.executor.as_ref().unwrap().max_texture_side();
+        let viewport = self.session_backing(presentation, limit);
+        // A retained executor keeps the current bitmap visible until it presents the new root.
+        if new_executor {
+            if self.canvas.width() != viewport.width {
+                self.canvas.set_width(viewport.width);
+            }
+            if self.canvas.height() != viewport.height {
+                self.canvas.set_height(viewport.height);
+            }
         }
         let mut applier = Applier::new(viewport);
         applier.policy = self.opts.policy;
@@ -246,7 +246,7 @@ impl GswRs {
         applier.set_cover_tiles(!self.opts.no_cover_tiles);
         applier.set_group_sink(!self.opts.no_group_sink);
         applier.viewports_enabled = !self.opts.no_viewports;
-        set_max_texture_side(&mut applier, self.executor.as_ref());
+        applier.max_texture_side = limit;
         applier.ov_sabotage = self.opts.ov;
         applier.log_removed(self.log_removed);
         // Checked when it was set; an applier cannot refuse it.

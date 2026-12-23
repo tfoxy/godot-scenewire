@@ -42,6 +42,7 @@ pub mod payloads;
 pub mod pick_snapshot;
 pub mod programs;
 pub mod residency;
+mod restore;
 pub mod retention;
 mod rows;
 pub mod static_cache;
@@ -1577,9 +1578,6 @@ impl Applier {
         for bake in self.static_render.bakes.values() {
             self.list.alias_surface(bake.texture, bake.surface);
         }
-        if let Some(set) = self.surfaces.as_mut() {
-            set.context_restored();
-        }
         let ids: Vec<(Id, crate::state::Hash)> = self
             .resident
             .iter()
@@ -1599,6 +1597,13 @@ impl Applier {
         }
         for (id, [w, h]) in logical_sizes {
             self.list.set_texture_size(id, w, h);
+        }
+        if let Some(mut set) = self.surfaces.take() {
+            let refused = set.restore_with_limit(Some(self));
+            self.surfaces = Some(set);
+            if refused != 0 {
+                self.note(ApplyShortcut::ViewportTooLarge.as_str(), refused);
+            }
         }
         // A cover whose pixels could not be re-uploaded no longer hides anything.
         if self.request_cover(false) {

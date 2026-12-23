@@ -663,6 +663,51 @@ fn a_surface_over_the_largest_texture_side_is_refused_and_typed() {
 }
 
 #[test]
+fn restore_limit_filters_nested_once_and_blur_passes_before_redraw() {
+    let mut s = scene();
+    s.canvases.insert(3, canvas(3, false, vec![30]));
+    s.textures.insert(101, texture(101, TextureKind::Viewport, Some(6), None));
+    s.items.insert(20, item(20, on(2), tex_rect(101, [0., 0., 16., 8.])));
+    let mut group = item(30, on(3), rect([1., 1., 8., 4.]));
+    group.children = vec![31];
+    group.canvas_group = Some(CanvasGroup {
+        mode: CanvasGroupMode::ClipOnly,
+        clear_margin: 5.,
+        fit_empty: false,
+        fit_margin: 0.,
+        blur_mipmaps: true,
+    });
+    s.items.insert(30, group);
+    s.items.insert(31, item(31, Parent { kind: ParentKind::Item, id: 30 }, rect([0., 0., 8., 4.])));
+    let mut inner = surface(6, 5, &[3], [16, 65]);
+    inner.update = ViewportUpdate::Once;
+    inner.once_seq = 1;
+    s.viewports.insert(6, inner);
+    let mut a = applier();
+    a.max_texture_side = 128;
+    assert_eq!(frame(&mut a, &s, &full_delta(&s)).0, [(6, true), (5, true)]);
+    let store = PayloadStore::default();
+    for limit in [128, 256, 64, 64] {
+        a.max_texture_side = limit;
+        a.context_restored(&store);
+        let set = a.surfaces.as_mut().unwrap();
+        let passes: Vec<_> = set.passes().map(|(l, _)| l.target.surface).collect();
+        if limit >= 65 {
+            assert_eq!(passes, [6, 5]);
+            assert!(!set.applier(6).unwrap().list.screen_ops.is_empty());
+        } else {
+            assert_eq!(passes, [5]);
+            assert_eq!(a.shortcut_totals["viewport-too-large"], 1);
+        }
+        set.consumed();
+        a.list.consumed();
+    }
+    a.max_texture_side = 128;
+    a.context_restored(&store);
+    assert_eq!(a.surfaces.as_ref().unwrap().passes().count(), 1);
+}
+
+#[test]
 fn a_one_pixel_or_inactive_viewport_is_not_rendered() {
     let mut s = scene();
     s.viewports.get_mut(&5).unwrap().size = [1, 16];
@@ -1542,4 +1587,85 @@ fn released_image_existing_pass_drops_stale_hash_until_refetched() {
     assert!(pass.list.draws.iter().any(|d| d.texture == 5));
     assert_eq!(pass.paint_digest(), original);
     assert!(pass.list.texture_ops.is_empty());
+}
+
+/// At full size the rightmost sample is opaque. A 2x box includes the transparent neighbour.
+pub(super) fn alpha_edge(s: &mut ResolvedState, id: Id) -> PayloadStore {
+    let hash = Hash([91; 32]);
+    let mut t = texture(9, TextureKind::Image, None, None);
+    t.width = 6000;
+    t.height = 4;
+    t.format = Some("RGBA8".into());
+    t.hash = Some(hash);
+    t.payload_bytes = 6000 * 4 * 4;
+    s.textures.insert(9, t);
+    let mut pixels = vec![255; 6000 * 4 * 4];
+    for row in pixels.chunks_exact_mut(6000 * 4) {
+        for pixel in row[3001 * 4..].chunks_exact_mut(4) {
+            pixel[3] = 0;
+        }
+    }
+    let mut store = PayloadStore::default();
+    store.textures.insert(
+        hash,
+        payloads::texture_rgba8("RGBA8", 6000, 4, &pixels).unwrap(),
+    );
+    let item = s.items.get_mut(&id).unwrap();
+    item.content_version += 1;
+    // Expose 100x50 pixels to clear the production walk's 4096-pixel threshold.
+    item.xform = [1., 0., 0., 1., -2900., 0.];
+    item.texture_filter = Filter::Linear;
+    item.commands = rect([2990., 10., 10., 30.]);
+    item.commands.list.push(Command::TextureRectRegion {
+        tex: Some(9),
+        transpose: false,
+        clip_uv: false,
+        rect: [0., 0., 3000., 50.],
+        src: [0., 0., 3000., 4.],
+        modulate: [1.; 4],
+    });
+    store
+}
+
+#[test]
+fn restore_limit_rechecks_once_coverage_without_advancing_snapshot() {
+    let mut s = scene();
+    let v = s.viewports.get_mut(&5).unwrap();
+    v.update = ViewportUpdate::Once;
+    v.once_seq = 1;
+    v.size = [128, 64];
+    let store = alpha_edge(&mut s, 20);
+    let mut a = applier();
+    a.max_texture_side = 16384;
+    a.apply(&s, &full_delta(&s), &store);
+    let count = |a: &Applier| {
+        a.surfaces
+            .as_ref()
+            .unwrap()
+            .passes()
+            .next()
+            .unwrap()
+            .0
+            .draws
+            .len()
+    };
+    assert_eq!(count(&a), 1);
+    a.surfaces.as_mut().unwrap().consumed();
+    a.list.consumed();
+    s.items.get_mut(&20).unwrap().commands = Commands::default();
+    s.items.get_mut(&20).unwrap().content_version += 1;
+    a.apply(
+        &s,
+        &TxDelta {
+            items_upserted: vec![20],
+            items_commands: vec![20],
+            ..TxDelta::default()
+        },
+        &store,
+    );
+    assert!(!a.restore_for_executor(&store, 4096, None));
+    assert_eq!(count(&a), 2);
+    a.surfaces.as_mut().unwrap().consumed();
+    a.apply(&s, &TxDelta::default(), &store);
+    assert_eq!(a.surfaces.as_ref().unwrap().passes().count(), 0);
 }

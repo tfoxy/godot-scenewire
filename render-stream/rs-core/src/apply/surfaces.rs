@@ -134,7 +134,7 @@ pub struct SurfaceSet {
     /// Several applies before one draw accumulate here (a pass ordered by an earlier apply is
     /// carried until `consumed`, its clear ORed with later ones).
     order: Vec<(PassKey, bool)>,
-    static_passes: BTreeMap<Id, DrawList>,
+    static_passes: BTreeMap<Id, (DrawList, super::cover::CoverState)>,
     /// Bake order survives consumption: an enclosing bake can sample earlier static aliases.
     static_order: Vec<Id>,
     /// Godot's order over every active viewport at the last apply (a restored context re-renders
@@ -145,11 +145,15 @@ pub struct SurfaceSet {
     pub stats: SurfaceStats,
 }
 
+fn too_large([w, h]: [u32; 2], limit: u32) -> bool {
+    limit != 0 && (w > limit || h > limit)
+}
+
 impl SurfaceSet {
     /// Cached targets clone the root's clear/blend contract. A receiver may temporarily
     /// override those fields for execution, restoring them before the next apply.
     pub fn static_targets_mut(&mut self) -> impl Iterator<Item = &mut Target> + '_ {
-        self.static_passes.values_mut().map(|list| &mut list.target)
+        self.static_passes.values_mut().map(|(list, _)| &mut list.target)
     }
 
     /// This frame's passes, in execution order, with whether each clears first.
@@ -157,7 +161,7 @@ impl SurfaceSet {
         self.order.iter().filter_map(|(key, clear)| {
             match key {
                 PassKey::Viewport(id) => self.passes.get(id).map(|p| &p.applier.list),
-                PassKey::Static(id) => self.static_passes.get(id),
+                PassKey::Static(id) => self.static_passes.get(id).map(|(list, _)| list),
             }
             .map(|list| (list, *clear))
         })
@@ -192,7 +196,7 @@ impl SurfaceSet {
                     }
                 }
                 PassKey::Static(id) => {
-                    if let Some(list) = self.static_passes.get_mut(id) {
+                    if let Some((list, _)) = self.static_passes.get_mut(id) {
                         list.consumed();
                     }
                 }
@@ -208,12 +212,32 @@ impl SurfaceSet {
     /// Godot order (a static scene's surfaces and a `once` snapshot, from its current list, come
     /// back without a new transaction).
     pub fn context_restored(&mut self) {
+        self.restore_with_limit(None);
+    }
+
+    pub(super) fn restore_with_limit(&mut self, mut root: Option<&mut Applier>) -> u64 {
+        let limit = root.as_ref().map_or(0, |a| a.max_texture_side);
+        let mut refused = 0;
         let mut live: Vec<Id> = Vec::new();
         for (id, p) in self.passes.iter_mut() {
             p.applier.list.dirty.all = true;
             p.applier.list.dirty.draws = true;
             p.stale = false;
+            // The old target is already gone. As on first allocation, its alias samples
+            // transparent and no pass (including its back buffer) reaches the executor.
+            if p.allocated.is_some_and(|size| too_large(size, limit)) {
+                p.allocated = None;
+                refused += 1;
+            }
             if p.allocated.is_some() {
+                // A once snapshot can predate the current state. Revisit its retained
+                // draw table without advancing its sequence or applying a pending delta.
+                let child = &mut p.applier;
+                if super::restore::smaller(limit, child.max_texture_side) {
+                    child.max_texture_side = limit;
+                    child.opacity_changed();
+                    child.request_cover(false);
+                }
                 p.rendered = true;
                 live.push(*id);
             } else {
@@ -250,14 +274,26 @@ impl SurfaceSet {
             .into_iter()
             .map(|(id, clear)| (PassKey::Viewport(id), clear))
             .collect();
-        for &root in &self.static_order {
-            if let Some(list) = self.static_passes.get_mut(&root) {
+        for &id in &self.static_order {
+            if let Some(pass) = self.static_passes.get_mut(&id) {
+                if let Some(a) = root.as_deref_mut() {
+                    let size = [a.list.target.width, a.list.target.height];
+                    if super::restore::smaller(limit, pass.1.texture_limit)
+                        || [pass.0.target.width, pass.0.target.height] != size
+                    {
+                        a.refresh_static_cover(pass, Some(size));
+                    }
+                }
+                let list = &mut pass.0;
                 list.dirty.all = true;
                 list.dirty.draws = true;
-                self.order.push((PassKey::Static(root), true));
+                if !too_large([list.target.width, list.target.height], limit) {
+                    self.order.push((PassKey::Static(id), true));
+                }
             }
         }
         self.freed.clear();
+        refused
     }
 
     pub(super) fn has_surface(&self, id: u32) -> bool {
@@ -265,11 +301,11 @@ impl SurfaceSet {
             || self
                 .static_passes
                 .values()
-                .any(|list| list.target.surface == id)
+                .any(|(list, _)| list.target.surface == id)
             || self.freed.contains(&id)
     }
 
-    pub(super) fn queue_static(&mut self, root: Id, list: DrawList) {
+    pub(super) fn queue_static(&mut self, root: Id, list: (DrawList, super::cover::CoverState)) {
         self.static_passes.insert(root, list);
         self.static_order.retain(|id| *id != root);
         self.static_order.push(root);
@@ -279,7 +315,7 @@ impl SurfaceSet {
 
     pub(super) fn release_static(&mut self, root: Id) {
         self.static_order.retain(|id| *id != root);
-        if let Some(list) = self.static_passes.remove(&root) {
+        if let Some((list, _)) = self.static_passes.remove(&root) {
             self.freed.push(list.target.surface);
         }
         self.order.retain(|(key, _)| *key != PassKey::Static(root));
@@ -808,7 +844,7 @@ impl SurfaceSet {
         queue.extend(scratch.iter().copied());
         for (key, _) in &static_order {
             if let PassKey::Static(id) = key {
-                if let Some(list) = self.static_passes.get(id) {
+                if let Some((list, _)) = self.static_passes.get(id) {
                     sampled(list, &root.surface_aliases, &mut scratch);
                     queue.extend(scratch.iter().copied());
                 }
@@ -847,7 +883,7 @@ impl SurfaceSet {
                 continue;
             }
             let (w, h) = (e.size[0] as u32, e.size[1] as u32);
-            if max_side != 0 && (w > max_side || h > max_side) {
+            if too_large([w, h], max_side) {
                 root.note(ApplyShortcut::ViewportTooLarge.as_str(), 1);
                 self.free(v);
                 carried.remove(&v);
@@ -1072,7 +1108,7 @@ impl SurfaceSet {
         self.order.extend(static_order);
         self.stats.rendered = self.order.len() as u32;
         self.stats.live = (self.passes.len() + self.static_passes.len()) as u32;
-        for list in self.static_passes.values() {
+        for (list, _) in self.static_passes.values() {
             self.stats.allocated += 1;
             self.stats.allocated_pixels +=
                 u64::from(list.target.width) * u64::from(list.target.height);

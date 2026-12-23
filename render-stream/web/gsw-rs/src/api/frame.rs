@@ -297,9 +297,13 @@ impl GswRs {
                 let _ = begin.call0(&JsValue::NULL);
             }
         }
-        let restore_before_draw = self.draw_loss.as_ref().is_some_and(|watch| {
-            watch.lost() && x.context_state() != ContextState::Lost && watch.take_restored()
+        // Observe a restored context before even a fully dirty frame can submit its old
+        // targets. Preparation may also have consumed the executor's restore event.
+        let context = x.context_state();
+        let watched_restore = self.draw_loss.as_ref().is_some_and(|watch| {
+            watch.lost() && context != ContextState::Lost && watch.take_restored()
         });
+        let restore_before_draw = watched_restore || context == ContextState::Restored;
         self.last_upload_bytes = (0, 0);
         let first_result = (!restore_before_draw).then(|| {
             self.last_upload_bytes = a.list.queued_texture_bytes();
@@ -322,7 +326,10 @@ impl GswRs {
                 result
             }
             _ => {
-                restore_applier(&mut self.opacity_resolve, a, &self.payloads);
+                let limit = x.max_texture_side();
+                self.restore_executor(limit);
+                let a = self.applier.as_mut().unwrap();
+                let x = self.executor.as_mut().unwrap();
                 let cover_t = if LAT { prof::start() } else { None };
                 a.settle_cover();
                 if LAT {
@@ -348,6 +355,8 @@ impl GswRs {
                 result
             }
         };
+        let a = self.applier.as_mut().unwrap();
+        let x = self.executor.as_mut().unwrap();
         let mut fallback = None;
         let mut refused_bodies = None;
         if let (Err(ExecError::OversizedCompressedTexture { max_side }), Some(v)) =

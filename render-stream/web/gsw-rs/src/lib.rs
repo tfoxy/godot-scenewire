@@ -130,9 +130,15 @@ fn queue_uploaded(
     }
 }
 
-fn restore_applier(queue: &mut ReleaseQueue, a: &mut Applier, store: &PayloadStore) {
+fn restore_applier(
+    queue: &mut ReleaseQueue,
+    a: &mut Applier,
+    store: &PayloadStore,
+    limit: u32,
+    backing: Option<(Viewport, f64)>,
+) -> bool {
     queue.clear();
-    a.context_restored(store);
+    a.restore_for_executor(store, limit, backing)
 }
 
 fn drain_releases(
@@ -319,26 +325,9 @@ fn check_backing_scale(scale: f64) -> Result<(), &'static str> {
     }
 }
 
-fn backing_viewport(mut viewport: Viewport, scale: f64) -> Viewport {
-    // Keep the default viewport bit for bit, including signed zeroes in its transform.
-    if scale == 1.0 {
-        return viewport;
-    }
-    let scale = scale as f32;
-    let width = ((viewport.width as f32 * scale).floor() as u32).max(1);
-    let height = ((viewport.height as f32 * scale).floor() as u32).max(1);
-    let xf = [
-        width as f32 / viewport.width as f32,
-        0.0,
-        0.0,
-        height as f32 / viewport.height as f32,
-        0.0,
-        0.0,
-    ];
-    viewport.global_xform = geom::mul(&xf, &viewport.global_xform);
-    viewport.width = width;
-    viewport.height = height;
-    viewport
+#[cfg(test)]
+fn backing_viewport(viewport: Viewport, scale: f64) -> Viewport {
+    viewport.backing(scale)
 }
 
 // Use the actual floored dimensions, independently per axis, rather than the requested scale.
@@ -1130,6 +1119,35 @@ fn cast_canvas(canvas: JsValue) -> Result<GlCanvas, JsValue> {
 }
 
 impl GswRs {
+    fn session_backing(&mut self, presentation: Viewport, limit: u32) -> Viewport {
+        self.presentation_viewport = Some(presentation);
+        let viewport = presentation.limited_backing(self.opts.backing.unwrap_or(1.0), limit);
+        self.presentation.target = [viewport.width, viewport.height];
+        viewport
+    }
+
+    fn restore_executor(&mut self, limit: u32) {
+        let a = self.applier.as_mut().unwrap();
+        let backing = self.presentation_viewport.map(|p| (p, self.opts.backing.unwrap_or(1.0)));
+        if !restore_applier(&mut self.opacity_resolve, a, &self.payloads, limit, backing) {
+            return;
+        }
+        let viewport = *a.viewport();
+        self.viewport = Some(viewport);
+        self.presentation.target = [viewport.width, viewport.height];
+        if let Some(presentation) = self.presentation_viewport {
+            let ratio = backing_ratio(&viewport, &presentation);
+            a.set_overrides(
+                &self.presentation_overrides.0,
+                &backing_overrides(&self.presentation_overrides.1, ratio),
+            ).expect("validated presentation overrides");
+        }
+        if let Some(v) = &self.validator {
+            a.reapply(v.state(), &self.payloads);
+        }
+    }
+
+
     fn new_with_canvas(canvas: GlCanvas, options: &str) -> Result<Self, JsValue> {
         let opts = parse_options(options).map_err(|e| JsValue::from_str(&e))?;
         let mut payloads = PayloadStore::default();
@@ -1379,7 +1397,8 @@ impl GswRs {
         let Some(presentation) = self.presentation_viewport else {
             return Ok(());
         };
-        let viewport = backing_viewport(presentation, scale);
+        let limit = self.applier.as_ref().map_or(0, |a| a.max_texture_side);
+        let viewport = presentation.limited_backing(scale, limit);
         self.viewport = Some(viewport);
         self.presentation.target = [viewport.width, viewport.height];
         let ratio = self.backing_ratio();
@@ -1397,7 +1416,7 @@ impl GswRs {
         Ok(())
     }
 
-    /// Current backing and presentation dimensions (zero before adopting a session).
+    /// Requested scale and effective backing and presentation dimensions (zero before adopting a session).
     pub fn backing_info(&self) -> String {
         let p = self
             .presentation_viewport
@@ -1561,7 +1580,8 @@ impl GswRs {
         }
         // Include the last unmeasured apply: its draw may be the restore draw itself.
         self.deferred_frees.collect(a);
-        restore_applier(&mut self.opacity_resolve, a, &self.payloads);
+        self.restore_executor(self.executor.as_ref().map_or(0, CanvasItemsExecutor::max_texture_side));
+        let a = self.applier.as_mut().unwrap();
         if let Some(id) = a.restore_forward_sampler() {
             self.error = format!("resync_executor cannot restore surface {id}: it samples a later surface");
             return -1;

@@ -59,6 +59,8 @@ fn group_check_digest(list: &DrawList) -> [u8; 32] {
 /// The cover walk's state between applies.
 #[derive(Default)]
 pub(super) struct CoverState {
+    /// Limit used for the retained draw table, even if a new device limit was already announced.
+    pub(super) texture_limit: u32,
     pub(super) deferred: bool,
     pub(super) due: bool,
     assembled: bool,
@@ -76,6 +78,8 @@ pub(super) struct CoverState {
     tiles_off: bool,
     pub(super) alpha_ranges: super::programs::alpha_range::Cache,
     pub(super) alpha_zero: Vec<bool>,
+    /// Only a bake retains bindings after the live slots can be reassigned.
+    baked_programs: Option<Box<[ProgramFacts]>>,
     pub(super) groups: gsw_canvas_draw_list::cover::groups::GroupWalk,
     pub(super) group_ranges: Vec<gsw_canvas_draw_list::cover::groups::GroupRange>,
     pub(super) groups_off: bool,
@@ -109,6 +113,12 @@ impl CoverFacts for Facts<'_> {
     }
 
     fn program(&self, slot: u32) -> ProgramFacts {
+        if let Some(programs) = &self.applier.cover.baked_programs {
+            return programs
+                .get(slot as usize)
+                .copied()
+                .unwrap_or(ProgramFacts::UNKNOWN);
+        }
         let Some(key) = self.applier.binding_key(slot) else {
             return ProgramFacts::UNKNOWN;
         };
@@ -153,8 +163,17 @@ impl CoverFacts for Facts<'_> {
 
 impl Applier {
     /// A bake has its own cover walk, group ranges and no depth tiles or outside occluders.
-    pub(super) fn cover_static(&mut self, mut list: DrawList, prefix: usize) -> DrawList {
-        let mut cover = CoverState {
+    pub(super) fn cover_static(&mut self, list: DrawList, prefix: usize) -> (DrawList, CoverState) {
+        let facts = Facts {
+            resident: &self.resident,
+            applier: self,
+        };
+        let cover = CoverState {
+            baked_programs: Some(
+                (0..list.bindings.len())
+                    .map(|slot| facts.program(slot as u32))
+                    .collect(),
+            ),
             tiles_off: true,
             group_ranges: self
                 .cover
@@ -170,15 +189,32 @@ impl Applier {
             group_merge_check: self.cover.group_merge_check,
             ..CoverState::default()
         };
-        cover.groups.cells_off = self.cover.groups.cells_off;
+        let mut pass = (list, cover);
+        pass.1.groups.cells_off = self.cover.groups.cells_off;
+        self.refresh_static_cover(&mut pass, None);
+        pass
+    }
+
+    /// Keep the pre-compaction table with a bake so a restore can revisit its alpha proof
+    /// without reading a transaction that has not yet been applied.
+    pub(super) fn refresh_static_cover(
+        &mut self,
+        (list, cover): &mut (DrawList, CoverState),
+        size: Option<[u32; 2]>,
+    ) {
         let stats = self.stats.clone();
-        std::mem::swap(&mut self.cover, &mut cover);
-        std::mem::swap(&mut self.list, &mut list);
+        std::mem::swap(&mut self.cover, cover);
+        std::mem::swap(&mut self.list, list);
+        if let Some(size) = size {
+            self.cover_unswap();
+            super::restore::resize_picture(&mut self.list, size);
+        }
         self.cull_covered();
-        std::mem::swap(&mut self.list, &mut list);
-        self.cover = cover;
+        self.cover.walk = None;
+        self.cover.shown = Table::default();
+        std::mem::swap(&mut self.list, list);
+        std::mem::swap(&mut self.cover, cover);
         self.stats = stats;
-        list
     }
 
     /// Proof changes can leave vertices untouched; discard cover memos that trust vertex dirt.
@@ -257,6 +293,7 @@ impl Applier {
     /// draw table dirty when what the executor reads changed; returns whether it did.
     pub(super) fn cull_covered(&mut self) -> bool {
         self.cover_unswap();
+        self.cover.texture_limit = self.max_texture_side;
         let mut groups = std::mem::take(&mut self.cover.groups);
         let facts = Facts {
             resident: &self.resident,

@@ -443,6 +443,16 @@ pub fn regression_loading_previews_survive_rebuild_and_prune() {
 }
 
 #[test]
+fn restore_takes_the_executor_limit_before_replaying_the_frame() {
+    let (mut g, _, _, _) = preview_receiver();
+    g.applier.as_mut().unwrap().max_texture_side = 8192;
+    for limit in [4096, 8192] {
+        g.restore_executor(limit);
+        assert_eq!(g.applier.as_ref().unwrap().max_texture_side, 4096);
+    }
+}
+
+#[test]
 #[wasm_bindgen]
 pub fn regression_a_resync_keeps_the_smallest_texture_limit() {
     let (mut g, _, _, _) = preview_receiver();
@@ -458,4 +468,78 @@ pub fn regression_a_resync_keeps_the_smallest_texture_limit() {
     assert_eq!(g.opts.max_texture_side, Some(8192), "the next session's");
     g.set_max_texture_side(2048);
     assert_eq!(limit(&g), Some(2048));
+}
+
+#[test]
+#[wasm_bindgen]
+pub fn regression_restore_limit_synchronizes_backing_and_presentation() {
+    let (mut g, _, _, _) = preview_receiver();
+    g.presentation_viewport = g.viewport;
+    g.presentation.target = [640, 360];
+    for (limit, size, scale) in [(8192, [640, 360], 1.), (320, [320, 180], 0.5)] {
+        g.set_max_texture_side(limit);
+        assert_eq!(g.resync_executor(), 0);
+        let a = g.applier.as_ref().unwrap();
+        assert_eq!([a.list.target.width, a.list.target.height], size);
+        assert_eq!(g.presentation.target, size);
+        assert_eq!(g.backing_ratio(), [scale, scale]);
+        assert_eq!(g.presentation_viewport.unwrap().width, 640);
+        assert!(g.backing_info().contains(&format!("\"backing_w\":{}", size[0])));
+    }
+}
+
+fn large_presentation() -> GswRs {
+    let (mut g, _, _, _) = preview_receiver();
+    let vp = Viewport { width: 5120, height: 2880, ..g.viewport.unwrap() };
+    g.presentation_viewport = Some(vp);
+    g.presentation.target = [vp.width, vp.height];
+    g.viewport = Some(vp);
+    let a = g.applier.as_mut().unwrap();
+    a.set_viewport(vp);
+    a.max_texture_side = 8192;
+    g
+}
+
+fn assert_backing(g: &GswRs, size: [u32; 2]) {
+    let a = g.applier.as_ref().unwrap();
+    assert_eq!(g.presentation.target, size);
+    assert_eq!([a.list.target.width, a.list.target.height], size);
+    let p = g.presentation_viewport.unwrap();
+    assert_eq!([p.width, p.height], [5120, 2880]);
+    let ratio = g.backing_ratio();
+    assert_eq!(presentation_xform(a.viewport().global_xform, ratio).map(|v| v as f32), geom::IDENTITY);
+}
+
+#[test]
+#[wasm_bindgen]
+pub fn regression_scale_change_after_restore_respects_device_limit() {
+    let mut g = large_presentation();
+    g.restore_executor(4096);
+    assert_backing(&g, [4096, 2304]);
+    g.set_backing_scale(0.9).unwrap();
+    assert_backing(&g, [4096, 2304]);
+    g.set_backing_scale(0.5).unwrap();
+    assert_backing(&g, [2560, 1440]);
+    for limit in [4096, 8192] {
+        g.restore_executor(limit);
+        assert_backing(&g, [2560, 1440]);
+        assert_eq!(g.opts.backing, Some(0.5));
+    }
+}
+
+#[test]
+#[wasm_bindgen]
+pub fn regression_reconnect_uses_requested_backing_scale() {
+    let mut g = large_presentation();
+    g.restore_executor(4096);
+    let next = Viewport { width: 1920, height: 1080, ..g.presentation_viewport.unwrap() };
+    assert_eq!(g.live_reset(true), 0);
+    let viewport = g.session_backing(next, 4096);
+    assert_eq!([viewport.width, viewport.height], [1920, 1080]);
+    assert_eq!(viewport.global_xform, next.global_xform);
+    let large = Viewport { width: 5120, height: 2880, ..next };
+    let viewport = g.session_backing(large, 4096);
+    assert_eq!([viewport.width, viewport.height], [4096, 2304]);
+    assert_eq!(g.presentation_viewport.unwrap().width, 5120);
+    assert_eq!(g.presentation.target, [4096, 2304]);
 }

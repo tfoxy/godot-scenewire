@@ -1083,6 +1083,190 @@ fn static_cache_thrash_fallback_releases_and_retries_after_sixty_applies() {
 }
 
 #[test]
+fn restore_limit_fits_root_and_static_backing() {
+    let s = prefix();
+    let store = PayloadStore::default();
+    let mut a = applier();
+    a.max_texture_side = 8192;
+    a.set_viewport(Viewport {
+        width: 5120,
+        height: 2880,
+        global_xform: [8., 0., 0., 8., 0., 0.],
+        ..*a.viewport()
+    });
+    cache(&mut a, &[P]);
+    a.apply(&s, &full_delta(&s), &store);
+    for (limit, size) in [(8192, [5120, 2880]), (4096, [4096, 2304])] {
+        consume(&mut a);
+        // The browser can announce the new limit before the restore draw.
+        a.max_texture_side = limit;
+        assert_eq!(a.restore_for_executor(&store, limit, None), limit == 4096);
+        if limit == 4096 {
+            assert!(a.reapply(&s, &store));
+        }
+        assert_eq!([a.list.target.width, a.list.target.height], size);
+        let mut passes = a.surfaces.as_ref().unwrap().passes();
+        let target = passes.next().unwrap().0.target;
+        assert_eq!([target.width, target.height], size);
+        assert!(passes.next().is_none());
+        assert_eq!(a.viewport().global_xform[0], size[0] as f32 / 640.);
+    }
+}
+
+#[test]
+fn restore_limit_rechecks_static_coverage() {
+    let mut s = prefix();
+    s.items.get_mut(&C2).unwrap().commands.list.clear();
+    let store = super::surface_tests::alpha_edge(&mut s, C1);
+    let mut a = applier();
+    a.max_texture_side = 16384;
+    cache(&mut a, &[P]);
+    a.apply(&s, &full_delta(&s), &store);
+    let count = |a: &Applier| {
+        a.surfaces
+            .as_ref()
+            .unwrap()
+            .passes()
+            .next()
+            .unwrap()
+            .0
+            .draws
+            .len()
+    };
+    assert_eq!(count(&a), 1);
+    consume(&mut a);
+    assert!(!a.restore_for_executor(&store, 4096, None));
+    assert_eq!(count(&a), 2);
+}
+
+#[test]
+fn restore_limit_uses_baked_program_after_slot_reuse() {
+    let mut s = prefix();
+    let shader = screen_fixture(false, false);
+    s.shaders = shader.shaders;
+    s.shaders.get_mut(&41).unwrap().uses.clear();
+    s.materials = shader.materials;
+    s.items.get_mut(&C1).unwrap().material = Some(40);
+    s.items.get_mut(&C2).unwrap().commands.list.clear();
+    let mut store = PayloadStore::default();
+    store.shaders.insert(
+        CODE,
+        "shader_type canvas_item; uniform float amount; void fragment() { COLOR.r = amount; }".into(),
+    );
+    let mut a = applier();
+    let mut info = programs::ProgramInfo::from_meta_json(
+        1,
+        r#"{"blend":"mix","lightMode":"unshaded","uniforms":[],"samplers":[]}"#,
+    ).unwrap();
+    info.uniforms.push(programs::UniformDecl {
+        name: "amount".into(),
+        kind: programs::UniformKind::Float,
+        components: 1,
+        array: None,
+        instance: false,
+        unset: vec![0.],
+    });
+    a.set_program(CODE, ProgramEntry::Ready(info.clone()));
+    a.max_texture_side = 8192;
+    cache(&mut a, &[P]);
+    a.apply(&s, &full_delta(&s), &store);
+    let bake = |a: &Applier| {
+        let list = a.surfaces.as_ref().unwrap().passes().next().unwrap().0;
+        assert_eq!(list.draws.len(), 1);
+        list.draws[0].program
+    };
+    let program = bake(&a);
+    assert_ne!(program, 0);
+    consume(&mut a);
+
+    // A different shader now uses the same slot. Its first uniform multiplies alpha,
+    // so applying its proof to the old binding would incorrectly hide the baked draw.
+    let replacement = Hash([0x72; 32]);
+    info.program = 2;
+    info.alpha = Some(gsw_canvas_draw_list::cover::AlphaUniform {
+        uniform: 0,
+        component: 0,
+    });
+    a.set_program(replacement, ProgramEntry::Ready(info));
+    a.binding_keys[(program - 1) as usize].as_mut().unwrap().hash = replacement;
+    assert!(!a.restore_for_executor(&store, 4096, None));
+    assert_eq!(bake(&a), program);
+}
+
+#[test]
+fn restore_limit_preserves_pending_provision_and_merged_changes() {
+    for merge in [false, true] {
+        let mut s = prefix();
+        s.items.get_mut(&Q).unwrap().clip = true;
+        let empty = PayloadStore::default();
+        let mut a = fresh(&s, &empty, *applier().viewport());
+        consume(&mut a);
+        let store = super::surface_tests::alpha_edge(&mut s, Q);
+        let mut delta = TxDelta {
+            items_upserted: vec![Q],
+            items_commands: vec![Q],
+            textures_upserted: vec![9],
+            ..TxDelta::default()
+        };
+        a.prepare(&s, &delta);
+        if merge {
+            s.items.get_mut(&Q).unwrap().xform[5] = 20.;
+            delta = TxDelta {
+                items_upserted: vec![Q],
+                ..TxDelta::default()
+            };
+            a.prepare(&s, &delta);
+        }
+        assert!(a.restore_for_executor(&empty, 320, None));
+        assert!(!a.reapply(&s, &empty));
+        assert!(a.prepared);
+        assert_eq!(a.merged.is_some(), merge);
+        let mut needed = Vec::new();
+        a.needed(&s, &delta, &empty, &mut needed);
+        assert_eq!(needed, [Hash([91; 32])]);
+        assert_eq!(a.list.target.width, 320);
+        assert_eq!(
+            a.surfaces
+                .as_ref()
+                .unwrap()
+                .passes()
+                .next()
+                .unwrap()
+                .0
+                .target
+                .width,
+            320
+        );
+        assert_eq!(a.list.draws.len(), 2);
+        assert!(a.list.draws.iter().all(|d| d.texture != 9));
+        assert_eq!(a.list.items.last().unwrap().xform[0], 0.5);
+        // The provision is still outstanding. Pick the visible picture at half scale.
+        assert_eq!(a.pick(&s, 155., 10.), Some(Q));
+        assert_eq!(a.pick(&s, 310., 20.), None);
+        assert_eq!(a.items[&Q].scissor, Some([150., 5., 10., 10.]));
+        assert_eq!(a.items[&Q].final_xform[0], 0.5);
+        consume(&mut a);
+        a.apply(&s, &delta, &store);
+        assert!(!a.prepared && a.merged.is_none());
+        assert_eq!(a.list.draws.iter().filter(|d| d.texture == 9).count(), 1);
+        let draw = a.list.draws.iter().find(|d| d.texture == 9).unwrap();
+        let vertex = a.list.indices[draw.first_index as usize];
+        let row = a.list.vertices[vertex as usize].item;
+        assert_eq!(
+            a.list.items[row as usize].xform[5],
+            if merge { 10. } else { 0. }
+        );
+        consume(&mut a);
+        a.apply(&s, &TxDelta::default(), &store);
+        assert!(a
+            .list
+            .texture_ops
+            .iter()
+            .all(|op| !matches!(op, TextureOp::Upload { id: 9, .. })));
+    }
+}
+
+#[test]
 fn static_cache_size_guard_after_bake_is_live_and_unfrozen() {
     let s = prefix();
     let store = PayloadStore::default();

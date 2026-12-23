@@ -587,7 +587,7 @@ impl Applier {
             side.target.surface = surface;
             side.dirty.all = true;
             side.dirty.draws = true;
-            side = self.cover_static(side, draws);
+            let side = self.cover_static(side, draws);
             let entries = n as u32
                 + self.attach[..n]
                     .iter()
