@@ -43,6 +43,7 @@ uint32_t rsc_policy_caps(RsCore *h);
 int32_t rsc_set_delivery(RsCore *h, const uint8_t *encodings, size_t encodings_len,
                          const uint8_t *gpu_formats, size_t gpu_formats_len);
 // G8ku: D6 keep (0) or upgrade (1); and a SHA-256 hex (64 bytes, no NUL) of `len` bytes.
+void rsc_set_max_texture_side(RsCore *h, int64_t side);
 void rsc_set_variant_upgrade(RsCore *h, int32_t on);
 // G8kwh: WebGL's BC alignment rule (D3 skips BC payloads of a texture not 4-aligned): 1 on, 0 off.
 void rsc_set_bc_aligned_only(RsCore *h, int32_t on);

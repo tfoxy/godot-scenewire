@@ -255,6 +255,7 @@ impl Core {
                 // G8kwh: nor is WebGL's alignment rule.
                 p.bc_aligned_only = self.planner.delivery.bc_aligned_only;
                 p.astc_session = self.planner.delivery.astc_session;
+                p.max_texture_side = self.planner.delivery.max_texture_side;
                 self.planner.delivery = p;
                 true
             }

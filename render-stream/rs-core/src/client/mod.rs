@@ -62,6 +62,8 @@ impl HelloParams {
                 "decoded"
             }
         });
+        crate::delivery::stated_limit(encodings)
+            .map_err(|e| format!("render-stream client: {e}"))?;
         let mut out = object(vec![
             ("type", "hello".into()),
             ("protocol", format!("render-stream/{version}").into()),
@@ -452,6 +454,7 @@ mod tests {
             ("s3tc,bptc,rgtc,etc2,astc", "block,uastc,decoded"),
             ("etc2,astc", "block,uastc,decoded"),
             ("etc2,astc", "block,astc,uastc,decoded"),
+            ("etc2,astc", "block,astc,astcmax4096,uastc,decoded"),
             ("none", "decoded"),
             ("none", "uastc,decoded"),
             ("s3tc,bptc,rgtc,etc2,astc", "uastc,block,decoded"),
@@ -472,6 +475,16 @@ mod tests {
             assert_eq!(out["protocol"], "render-stream/24");
             assert_eq!(out["gpu_formats"], gpu_formats);
             assert_eq!(out["texture_encodings"], texture_encodings, "{gpu_formats}");
+        }
+        for limit in ["-5", "0", "0.5", "1000000000", "", "04096"] {
+            let facts = json!({
+                "protocol": 24, "creditWindow": 2, "token": null, "backing": [640, 360],
+                "css": [640, 360], "dprMilli": 1000, "receiverKind": "native",
+                "gpuFormats": "etc2,astc",
+                "textureEncodings": format!("block,astc,astcmax{limit},decoded"),
+            });
+            let error = HelloParams { facts }.encode().unwrap_err();
+            assert!(error.contains("limit"), "{limit}: {error}");
         }
     }
 

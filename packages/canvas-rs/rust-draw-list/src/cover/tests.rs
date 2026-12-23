@@ -982,6 +982,88 @@ fn a_texture_the_executor_reduces_covers_only_where_its_reduced_texels_are_opaqu
     assert_eq!(walk(&l, &facts).0, [false, true]);
 }
 
+/// A texture whose table describes the full image, held as a body of its own size.
+struct Resized(Facts, u32, u32);
+
+impl CoverFacts for Resized {
+    fn opacity(&self, texture: u32) -> Option<&Opacity> {
+        self.0.opacity(texture)
+    }
+    fn program(&self, slot: u32) -> ProgramFacts {
+        self.0.program(slot)
+    }
+    fn held(&self, _: u32, _: &Opacity) -> Held {
+        Held::Resized(self.1, self.2)
+    }
+}
+
+fn walk_resized(l: &L, facts: &Resized) -> Vec<bool> {
+    let mut w = CoverWalk { min_cover_area: 0, ..CoverWalk::default() };
+    w.run(&l.list, facts);
+    w.keep_draw
+}
+
+/// A table opaque in the texels `opaque` accepts.
+fn table(w: u32, h: u32, opaque: impl Fn(u32, u32) -> bool) -> Opacity {
+    let mut px = vec![255u8; (4 * w * h) as usize];
+    for (i, texel) in px.chunks_exact_mut(4).enumerate() {
+        let i = i as u32;
+        texel[3] = if opaque(i % w, i / w) { 255 } else { 0 };
+    }
+    Opacity::from_rgba8(w, h, &px)
+}
+
+#[test]
+fn a_body_that_arrived_reduced_covers_by_its_own_texels() {
+    // 6000x4 held as 4096x3, opaque up to texel 3000. A sprite of texels [0, 3000) covers at full
+    // size. Its right edge samples held texel 2048, which reaches texel 3001.
+    let mut full = Facts::default();
+    full.opacity.insert(9, table(6000, 4, |x, _| x <= 3000));
+    let mut l = L::new(true);
+    l.rect([40.0, 10.0, 50.0, 40.0], Blend::Mix, 0.5);
+    let x = [1.0, 0.0, 0.0, 1.0, -2950.0, 0.0];
+    let r = [0.0, 0.0, 3000.0, 50.0];
+    l.grid(x, r, 1, 1, [0.0, 0.0, 0.5, 1.0], 9, Blend::Mix, 1.0);
+    assert_eq!(walk(&l, &full).0, [false, true]);
+    assert_eq!(walk_resized(&l, &Resized(full, 4096, 3)), [true, true]);
+}
+
+#[test]
+fn a_reduced_body_wraps_where_its_own_texels_do() {
+    // 12288x25 held as 4096x8, opaque in the lower half only. At v 0.94 linear filtering reads
+    // held rows 7 and, repeated, 0. A 4096x9 body would read rows 7 and 8.
+    let mut l = L::new(true);
+    l.rect([10.0, 10.0, 80.0, 30.0], Blend::Mix, 0.5);
+    let at = [0.25, 0.94, 0.26, 0.94];
+    let r = [0.0, 0.0, 100.0, 50.0];
+    l.grid([1.0, 0.0, 0.0, 1.0, 0.0, 0.0], r, 1, 1, at, 9, Blend::Mix, 1.0);
+    for (wrap, hidden) in [(Sampler::REPEAT, false), (Sampler::CLAMP, true)] {
+        l.list.draws[1].sampler = Sampler::LINEAR | wrap;
+        let mut own = Facts::default();
+        own.opacity.insert(9, table(12288, 25, |_, y| y > 11));
+        let kept = walk_resized(&l, &Resized(own, 4096, 8));
+        assert_eq!(kept, [!hidden, true], "wrap {wrap}");
+    }
+}
+
+#[test]
+fn a_held_region_has_every_texel_its_samples_touch() {
+    let o = Opacity::from_uniform_map(12288, 25, true);
+    for sampler in [Sampler::CLAMP, Sampler::LINEAR | Sampler::CLAMP] {
+        for t in 0..25 {
+            let v = (t as f64 + 0.5) / 25.0;
+            let region = texel_region(&o, sampler, [0.5, v, 0.5, v], Held::Resized(4096, 8));
+            // The held row the point is in, and the table rows under it.
+            let row = (v * 8.0).floor();
+            let (from, to) = (row * 25.0 / 8.0, (row + 1.0) * 25.0 / 8.0);
+            assert!(region[1] as f64 <= from && to <= (region[3] + 1) as f64, "row {t}: {region:?}");
+            assert!(region[1] <= t && t <= region[3], "row {t}: {region:?}");
+        }
+    }
+    let whole = texel_region(&o, 0, [0.0, 0.0, 1.0, 1.0], Held::Resized(4096, 8));
+    assert_eq!((whole[0], whole[1], whole[2], whole[3]), (0, 0, 12287, 24));
+}
+
 #[test]
 fn geometry_placed_past_far_claims_no_cover_and_is_bounded_by_its_scissor() {
     let f = Facts::default();

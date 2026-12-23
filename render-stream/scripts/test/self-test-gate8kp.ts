@@ -130,6 +130,42 @@ const block = (format: string, c: string) => ({
     predictD3(pending, order, ["etc2"])?.encoding === "decoded",
     "a receiver without ASTC ignores pending",
   );
+  const small = {
+    ...astc,
+    encoding: "astc4096" as const,
+    hash: H("f"),
+    params: `${astc.params}/max4096`,
+  };
+  const big = { width: 5380, height: 1320 };
+  for (const [max, want] of [
+    [2048, "decoded"],
+    [4096, "astc4096"],
+    [8192, "astc"],
+  ] as const) {
+    const stated = ["block", "astc", `astcmax${max}`, "decoded"];
+    expect(
+      predictD3(
+        { ...entry(7, [block("ASTC_4x4", "e"), astc, small]), ...big },
+        stated,
+        ["astc"],
+      )?.encoding === (max === 8192 ? "block" : want),
+      `a 5380 image with its block under a ${max} limit`,
+    );
+    expect(
+      predictD3({ ...entry(8, [astc, small]), ...big }, stated, ["astc"])
+        ?.encoding === want,
+      `a 5380 image under a ${max} limit`,
+    );
+    const waits = predictD3(
+      { ...entry(9, []), ...big, pending: "astc4096" },
+      stated,
+      ["astc"],
+    );
+    expect(
+      (waits === null) === (max === 4096),
+      `only a 4096 limit waits for astc4096, not ${max}`,
+    );
+  }
 }
 
 // 2. deliverySelectProblems

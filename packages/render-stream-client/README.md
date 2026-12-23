@@ -468,6 +468,9 @@ succeeds. They need no transcoder worker. While the host prepares a texture, the
 one still loading, or keeps the copy it already has, and does not fetch the uncompressed one.
 Transactions do not wait for it.
 
+The offer states the context's `MAX_TEXTURE_SIZE`. A texture over it is drawn from a copy the host
+reduces to 4096 pixels on its longest side, or from the uncompressed one if the limit is lower.
+
 After the first frame that uploads ASTC, the client reads the context's error state once. If the
 context rejected an upload, the client stops using ASTC, fetches another encoding for the affected
 textures and leaves ASTC out of later hellos. A restored context repeats both checks.

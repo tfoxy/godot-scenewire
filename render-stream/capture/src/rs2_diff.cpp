@@ -469,7 +469,8 @@ bool texture_entry_equal(const TextureEntry &a, const TextureEntry &b) {
     return false;
   }
   if (a.width != b.width || a.height != b.height || a.mipmaps != b.mipmaps ||
-      a.pending_astc != b.pending_astc || a.size_override_w != b.size_override_w || a.size_override_h != b.size_override_h ||
+      a.pending_astc != b.pending_astc || a.pending_astc4096 != b.pending_astc4096 ||
+      a.size_override_w != b.size_override_w || a.size_override_h != b.size_override_h ||
       a.payload_bytes != b.payload_bytes || a.has_canvas != b.has_canvas) {
     return false;
   }
@@ -1092,7 +1093,7 @@ const char *texture_entry_difference(const TextureEntry &a, const TextureEntry &
     return "id";
   }
   // texture_entry_equal compares every other field (kind, status, reason, version, hash, format,
-  // source_format, shape, size_override, payload_bytes, variants, pending_astc, canvas, origin,
+  // source_format, shape, size_override, payload_bytes, variants, both pending flags, canvas, origin,
   // adopted_content, and /16's viewport / target).
   return texture_entry_equal(a, b) ? nullptr : "entry";
 }

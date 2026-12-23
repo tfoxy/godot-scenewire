@@ -20,7 +20,7 @@ fn delta(seq: i64) -> TxDelta {
 
 fn settle(state: &mut ResolvedState, opacity: Option<(Hash, u64)>) {
     let t = state.textures.get_mut(&5).unwrap();
-    t.pending_astc = false;
+    t.pending = PendingVariants::NONE;
     t.variants.push(TextureVariant {
         encoding: VariantEncoding::Astc,
         opacity,
@@ -56,7 +56,7 @@ fn a_late_variant_uploads_once_and_decoded_is_never_needed() {
         drawn.apply(&s, &full_delta_tex(&s), &full);
         let draws = drawn.list.draws.len();
 
-        s.textures.get_mut(&5).unwrap().pending_astc = true;
+        s.textures.get_mut(&5).unwrap().pending = PendingVariants::ASTC;
         let mut store = PayloadStore::default();
         let mut a = prefs(upgrade);
         assert!(step(&mut a, &s, &full_delta_tex(&s), &store).is_empty());
@@ -84,11 +84,11 @@ fn a_late_variant_uploads_once_and_decoded_is_never_needed() {
 #[test]
 fn a_dropped_pending_key_falls_back_to_decoded() {
     let (mut s, full, decoded) = tex_scene();
-    s.textures.get_mut(&5).unwrap().pending_astc = true;
+    s.textures.get_mut(&5).unwrap().pending = PendingVariants::ASTC;
     let mut a = prefs(true);
     let empty = PayloadStore::default();
     assert!(step(&mut a, &s, &full_delta_tex(&s), &empty).is_empty());
-    s.textures.get_mut(&5).unwrap().pending_astc = false;
+    s.textures.get_mut(&5).unwrap().pending = PendingVariants::NONE;
     a.prepare(&s, &delta(2));
     let mut needed = Vec::new();
     a.needed(&s, &delta(2), &empty, &mut needed);
@@ -104,7 +104,7 @@ fn a_resident_payload_of_the_same_version_keeps_drawing_while_pending() {
         let mut a = prefs(upgrade);
         a.apply(&s, &full_delta_tex(&s), &store);
         let draws = a.list.draws.len();
-        s.textures.get_mut(&5).unwrap().pending_astc = true;
+        s.textures.get_mut(&5).unwrap().pending = PendingVariants::ASTC;
         assert!(step(&mut a, &s, &delta(2), &store).is_empty());
         assert_eq!(a.list.draws.len(), draws);
         assert_eq!(a.resident[&5].hash, Some(decoded));
@@ -139,7 +139,7 @@ fn older_content_is_not_drawn_while_pending() {
     a.apply(&s, &full_delta_tex(&s), &store);
     let draws = a.list.draws.len();
     let t = s.textures.get_mut(&5).unwrap();
-    (t.version, t.hash, t.pending_astc) = (2, Some(Hash([43; 32])), true);
+    (t.version, t.hash, t.pending) = (2, Some(Hash([43; 32])), PendingVariants::ASTC);
     assert!(step(&mut a, &s, &delta(2), &store).is_empty());
     assert_eq!((a.list.draws.len(), a.stats.texture_frees), (draws - 1, 1));
     assert!(!a.resident.contains_key(&5));
@@ -162,7 +162,7 @@ fn a_refused_variant_requests_the_decoded_payload() {
 #[test]
 fn a_pending_flipbook_frame_requests_nothing() {
     let (mut s, _, _) = tex_scene();
-    s.textures.get_mut(&5).unwrap().pending_astc = true;
+    s.textures.get_mut(&5).unwrap().pending = PendingVariants::ASTC;
     let begin = std::sync::Arc::new(crate::flipbooks::Begin {
         id: 1,
         item: C1,
@@ -191,7 +191,7 @@ fn a_pending_flipbook_frame_requests_nothing() {
 fn a_static_subtree_waits_for_a_pending_image_then_rebakes() {
     let (mut s, _, _) = tex_scene();
     s.items.get_mut(&G).unwrap().commands.list.clear();
-    s.textures.get_mut(&5).unwrap().pending_astc = true;
+    s.textures.get_mut(&5).unwrap().pending = PendingVariants::ASTC;
     let mut store = PayloadStore::default();
     let mut a = prefs(true);
     a.cover_walk = false;
@@ -239,7 +239,7 @@ fn stopping_astc_replaces_uploaded_awaited_and_in_flight_textures_once() {
         let mut a = prefs(true);
         let d = full_delta_tex(&s);
         if state == "awaited" {
-            s.textures.get_mut(&5).unwrap().pending_astc = true;
+            s.textures.get_mut(&5).unwrap().pending = PendingVariants::ASTC;
         } else {
             settle(&mut s, None);
         }
@@ -281,7 +281,7 @@ fn a_context_restore_fetches_no_decoded_body_for_an_awaited_texture() {
     a.apply(&s, &full_delta_tex(&s), &store);
     let draws = a.list.draws.len();
     // Held pixels are uploaded again, so the texture stays.
-    s.textures.get_mut(&5).unwrap().pending_astc = true;
+    s.textures.get_mut(&5).unwrap().pending = PendingVariants::ASTC;
     step(&mut a, &s, &delta(2), &store);
     assert_eq!(a.restore_awaited(&s, &store), 0);
     assert!(store.release_pixels(&decoded));
@@ -573,7 +573,7 @@ fn an_idle_restore_rebuilds_a_flipbook_whose_page_awaits_astc() {
     assert_eq!(drawn(&a), lower::TexRef::Wire(6));
     a.list.consumed();
 
-    s.textures.get_mut(&6).unwrap().pending_astc = true;
+    s.textures.get_mut(&6).unwrap().pending = PendingVariants::ASTC;
     assert!(store.release_pixels(&page));
     assert_eq!(a.restore_awaited(&s, &store), 1);
     assert!(a.restore_missing(&store).is_empty(), "no decoded GET");

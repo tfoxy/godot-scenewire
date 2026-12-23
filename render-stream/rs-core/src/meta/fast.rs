@@ -467,7 +467,7 @@ fn texture(c: &mut Cur) -> O<Texture> {
         mipmaps,
         payload_bytes,
         variants: Vec::new(),
-        pending_astc: false,
+        pending: Default::default(),
         size_override: None,
         viewport: None,
         target: None,

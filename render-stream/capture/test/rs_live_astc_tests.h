@@ -8,6 +8,11 @@ namespace {
 
 const std::string kAstcParams = "astcenc-5.3.0/4x4/ldr-linear/fastest";
 const char *const kAstcOffer = "block,astc,decoded";
+const std::string kReducedParams = kAstcParams + "/max4096";
+// A viewer that uploads textures up to 4096, and one up to 8192.
+const char *const kSmallOffer = "block,astc,astcmax4096,decoded";
+const char *const kLargeOffer = "block,astc,astcmax8192,decoded";
+using grc::rs::GeneratedKind;
 
 struct AstcRig {
   using JobPtr = grc::rs::BasisJobPtr;
@@ -58,6 +63,13 @@ struct AstcRig {
     }
     return copy;
   }
+  // One over the 4096 limit and under the 8192 one.
+  static grc::rs::PayloadCopy wide(char digit, const char *block = nullptr, int width = 5380, int height = 1320) {
+    auto copy = copy_of(digit, 16, block);
+    copy.width = width;
+    copy.height = height;
+    return copy;
+  }
   static grc::rs::PayloadPtr body() { return std::make_shared<const grc::rs::PayloadBytes>(32, 0); }
   void draw(std::uint64_t rid) {
     mirror.canvas_item_create(300 + rid, 1);
@@ -85,7 +97,7 @@ struct AstcRig {
     source.variant_bodies = std::move(bodies);
     source.hold = mirror.hint_hold(copy);
     const auto held = source.hold;
-    if (table.add(std::move(source)) && held != 0) mirror.add_warm_image(copy, body());
+    if (table.add(std::move(source)) && held) mirror.add_warm_image(copy, body());
   }
   void unwarm(char digit) {
     check(table.remove(std::string(64, digit)), "the hint leaves");
@@ -98,7 +110,9 @@ struct AstcRig {
   }
   // The decode stays on a worker until the caller finishes it.
   std::shared_ptr<grc::rs::TextureJob> add_async(std::uint64_t rid, int size = 16) {
-    grc::rs::PayloadCopy predicted = copy_of('0', size);
+    return add_async(rid, copy_of('0', size));
+  }
+  std::shared_ptr<grc::rs::TextureJob> add_async(std::uint64_t rid, grc::rs::PayloadCopy predicted) {
     predicted.hash.clear();
     auto job = std::make_shared<grc::rs::TextureJob>(predicted);
     mirror.texture_2d_create(rid, predicted, nullptr, 1, job);
@@ -174,13 +188,26 @@ struct AstcRig {
   void finish(const JobPtr &job, char digit) {
     grc::rs::BasisJob::Outcome out;
     out.ok = true;
-    out.hash = std::string(63, digit) + "a";
-    out.params = kAstcParams;
+    const bool reduced = job->kind() == GeneratedKind::Reduced;
+    out.hash = std::string(63, digit) + (reduced ? "c" : "a");
+    out.params = reduced ? kReducedParams : kAstcParams;
     out.body = std::make_shared<const grc::rs::PayloadBytes>(32, 1);
-    out.opacity.hash = std::string(63, digit) + "0";
+    out.opacity.hash = std::string(63, digit) + (reduced ? "1" : "0");
     out.opacity.payload_bytes = 18;
     out.opacity.body = std::make_shared<const grc::rs::PayloadBytes>(18, 1);
     settle(job, std::move(out));
+  }
+  void fail(const JobPtr &job, bool miss = false) {
+    grc::rs::BasisJob::Outcome out;
+    out.lookup_miss = miss;
+    if (!miss) out.error = "encoder";
+    settle(job, std::move(out));
+  }
+  // The jobs made so far for one variant, finished ones included.
+  std::vector<JobPtr> jobs_of(GeneratedKind kind) const {
+    std::vector<JobPtr> out;
+    for (const auto &job : jobs) if (job->kind() == kind) out.push_back(job);
+    return out;
   }
   void settle(const JobPtr &job, grc::rs::BasisJob::Outcome out) {
     check(job->try_start(), "the encoder starts the job");
@@ -260,6 +287,12 @@ struct AstcRig {
   }
 };
 
+// The id of the entry whose decoded hash is `digit`'s, or 0.
+std::uint32_t wide_id(const AstcRig &rig, char digit) {
+  for (const auto &entry : rig.last->state.textures) if (entry.hash == std::string(64, digit)) return entry.id;
+  return 0;
+}
+
 const std::string kPending = "\"variants\":[],\"pending\":\"astc\"";
 
 bool astc_row(const std::string &row, char digit) {
@@ -284,8 +317,8 @@ void test_astc_demand() {
   check(demand(kAstcOffer, "bptc,astc", "web-export").wants(odd), "ASTC needs no BC retarget in a web export");
   check(demand("astc,block,decoded", "bptc,astc").wants(bc), "ASTC ahead of the block wins");
   check(demand("block,astc,uastc,decoded", "astc").wants(plain), "a later UASTC offer changes nothing");
-  check(demand("decoded,astc", "astc").cases == 0, "decoded ahead of ASTC wants nothing");
-  check(demand(kAstcOffer, "bptc").cases == 0 && demand("block,uastc,decoded", "astc").cases == 0,
+  check(!demand("decoded,astc", "astc").any(), "decoded ahead of ASTC wants nothing");
+  check(!demand(kAstcOffer, "bptc").any() && !demand("block,uastc,decoded", "astc").any(),
         "ASTC needs both lists");
   check(BasisDemand::from_hello("block,astc,uastc,decoded", "astc", "gsw-canvas").wants(plain),
         "a basis-uastc host skips the ASTC token");
@@ -616,7 +649,7 @@ void test_astc_passthrough_bytes() {
     rig.add(3, AstcRig::copy_of('3', 4));
     rig.frame();
     // Occupies connection 2 on both hosts. Granted on the ASTC one.
-    rig.join(2, kAstcOffer, "astc");
+    rig.join(2, kSmallOffer, "astc");
     rig.join(3, encodings, gpu);
     rig.frames(2);
     const auto finish = [&](char digit) {
@@ -635,6 +668,12 @@ void test_astc_passthrough_bytes() {
     rig.frames(2);
     finish('6');
     rig.mirror.free_rid(4, 10);
+    rig.add(8, AstcRig::wide('8'));
+    rig.add(9, AstcRig::wide('9'));
+    rig.frames(2);
+    check(!astc || (rig.entry(wide_id(rig, '8')) != nullptr && rig.entry(wide_id(rig, '8'))->pending_astc4096),
+          "the oversized image is pending beside the ungranted viewers");
+    finish('8');
     rig.frames(2);
     rig.leave(2);
     rig.frames(2);
@@ -967,7 +1006,471 @@ void test_astc_warm_hints() {
   }
 }
 
+// --- astc4096: textures over a viewer's size limit -------------------------------------------------
+
+std::string listed(char digit, GeneratedKind kind) {
+  const bool reduced = kind == GeneratedKind::Reduced;
+  return std::string("{\"encoding\":\"") + (reduced ? "astc4096" : "astc") + "\",\"hash\":\"" + std::string(63, digit) +
+         (reduced ? "c" : "a") + "\",\"payload_bytes\":32,\"format\":\"ASTC_4x4\",\"params\":\"" +
+         (reduced ? kReducedParams : kAstcParams) + "\",\"opacity\":{\"hash\":\"" + std::string(63, digit) +
+         (reduced ? "1" : "0") + "\",\"payload_bytes\":18}}";
+}
+std::string name_of(GeneratedKind kind) { return kind == GeneratedKind::Reduced ? "astc4096" : "astc"; }
+// The `variants` and `pending` part of a row, as the codec writes them.
+std::string part(const std::vector<std::string> &variants, const std::string &pending) {
+  std::string out = "\"variants\":[";
+  for (const auto &variant : variants) out += (out.back() == '[' ? "" : ",") + variant;
+  return out + "]" + (pending.empty() ? "" : ",\"pending\":\"" + pending + "\"") + ",\"canvas\"";
+}
+GeneratedKind other_of(GeneratedKind kind) {
+  return kind == GeneratedKind::Full ? GeneratedKind::Reduced : GeneratedKind::Full;
+}
+bool balanced(const AstcRig &rig) {
+  const auto stats = rig.mirror.live_basis_stats();
+  return stats.pending_published == stats.pending_settled + stats.pending_fallback;
+}
+
+void test_astc_limit_demand() {
+  using grc::rs::BasisDemand;
+  const auto demand = [](const std::string &encodings, const char *gpu = "astc", const char *generated = "astc") {
+    return BasisDemand::from_hello(encodings, gpu, "gsw-canvas", generated);
+  };
+  const auto wants = [](const BasisDemand &d, const grc::rs::PayloadCopy &copy) {
+    return std::pair{d.wants(copy, GeneratedKind::Full), d.wants(copy, GeneratedKind::Reduced)};
+  };
+  const std::pair none{false, false}, full{true, false}, reduced{false, true}, both{true, true};
+  for (const int limit : {2048, 4096, 8192, 16384}) {
+    const auto d = demand("block,astc,astcmax" + std::to_string(limit) + ",decoded");
+    for (const int side : {4096, 4097, 5380, 9000}) {
+      const auto want = side <= limit ? full : limit >= 4096 ? reduced : none;
+      const std::string what = "limit " + std::to_string(limit) + ", side " + std::to_string(side);
+      check(wants(d, AstcRig::wide('1', nullptr, side, 16)) == want && wants(d, AstcRig::wide('1', nullptr, 16, side)) == want, what);
+      // An original block the viewer can upload is used within the limit, and is over it too. This
+      // viewer uploads no BC block of an unaligned size.
+      for (const char *block : {"BPTC_RGBA", "ASTC_4x4"}) {
+        const auto gpu = demand("block,astc,astcmax" + std::to_string(limit) + ",decoded", "bptc,astc");
+        const bool uploads = side <= limit && (side % 4 == 0 || block[0] == 'A');
+        check(wants(gpu, AstcRig::wide('1', block, side, 16)) == (uploads ? none : want), what + " with " + block);
+      }
+    }
+  }
+  const auto wide = AstcRig::wide('1'), huge = AstcRig::wide('1', nullptr, 9000, 9000);
+  check(wants(demand(kAstcOffer), huge) == full, "no token is no limit");
+  for (const char *bad : {"astcmax", "astcmax0", "astcmax04096", "astcmax4096x", "astcmax1234567890", "astcmaxmax4096", "xastcmax4096"}) {
+    check(demand(std::string("block,astc,") + bad + ",decoded") == demand(kAstcOffer), std::string(bad) + " is ignored");
+    check(demand(std::string("block,astc,") + bad + ",astcmax4096,astcmax8192,decoded") == demand(kSmallOffer),
+          std::string("the first well-formed limit wins after ") + bad);
+  }
+  check(wants(demand("astc,astcmax999999999"), huge) == full, "nine digits are a limit");
+  check(!demand("astcmax4096,decoded").any() && !demand("decoded,astc,astcmax4096").any(), "a limit asks for nothing itself");
+  check(demand("block,uastc,astcmax4096,decoded", "bptc", "uastc") == demand("block,uastc,decoded", "bptc", "uastc"),
+        "a UASTC host reads no ASTC limit");
+  auto united = demand(kSmallOffer);
+  united.unite(demand(kLargeOffer));
+  check(wants(united, wide) == both && wants(united, huge) == reduced && wants(united, AstcRig::copy_of('1')) == full,
+        "two viewers want what either does");
+  check(united.covers(demand(kSmallOffer)) && united.covers(demand(kLargeOffer)) && !united.covers(demand(kAstcOffer)) &&
+            !demand(kSmallOffer).covers(demand(kLargeOffer)) && !demand(kLargeOffer).covers(demand(kSmallOffer)) &&
+            demand(kSmallOffer).covers({}) && BasisDemand::all().covers(united),
+        "coverage");
+}
+
+// Nobody gets an encode no viewer asked for, and each viewer's variant is made once.
+void test_astc_limit_streams() {
+  for (const auto kind : {GeneratedKind::Reduced, GeneratedKind::Full}) {
+    AstcRig rig;
+    const char *const offer = kind == GeneratedKind::Reduced ? kSmallOffer : kLargeOffer;
+    rig.join(1, offer, "astc");
+    rig.add(1, AstcRig::wide('1'));
+    rig.add(2, AstcRig::copy_of('2', 4096));
+    rig.frame();
+    check(rig.jobs.size() == 2 && rig.jobs_of(kind).size() == (kind == GeneratedKind::Full ? 2 : 1) &&
+              rig.jobs[0]->source_hash()[0] == '1' && rig.jobs[0]->kind() == kind && rig.jobs[1]->kind() == GeneratedKind::Full,
+          "a viewer causes only " + name_of(kind) + " of an oversized image");
+    check(has(rig.row(1, 1), part({}, name_of(kind))) && has(rig.row(1, 2), kPending), "and only that name is pending");
+    rig.finish(rig.jobs[0], '1');
+    rig.frame();
+    check(has(rig.row(1, 1), part({listed('1', kind)}, "")) && has(rig.row(1, 1), "\"version\":1,") &&
+              has(rig.row(1, 1), "\"width\":5380,\"height\":1320"),
+          "the variant arrives at the same version, and the entry keeps its size");
+    const auto jobs = rig.jobs.size();
+    rig.join(2, offer, "astc");
+    rig.frames(2);
+    check(has(rig.rows(2, 1).front(), part({listed('1', kind)}, "")) && rig.jobs.size() == jobs,
+          "a late viewer of the same kind finds it, without another encode");
+    // A later viewer of the other kind adds the other one, once.
+    const auto other = other_of(kind);
+    rig.join(3, kind == GeneratedKind::Reduced ? kLargeOffer : kSmallOffer, "astc");
+    rig.frame();
+    check(has(rig.row(3, 1), part({listed('1', kind)}, name_of(other))) && has(rig.row(1, 1), part({listed('1', kind)}, name_of(other))),
+          "the other variant is pending beside the finished one");
+    check(rig.jobs.size() == jobs + 1 && rig.jobs.back()->kind() == other, "and encoded alone");
+    rig.finish(rig.jobs.back(), '1');
+    rig.frame();
+    const auto complete = part({listed('1', GeneratedKind::Full), listed('1', GeneratedKind::Reduced)}, "");
+    check(has(rig.row(1, 1), complete) && has(rig.row(3, 1), complete) && rig.jobs.size() == jobs + 1, "both are listed in wire order");
+    rig.finish(rig.jobs[1], '2');
+    rig.frame();
+    check(balanced(rig) && rig.last->payloads.count(std::string(63, '1') + "c") == 1 &&
+              rig.last->payloads.count(std::string(63, '1') + "1") == 1,
+          "the reduced body and its proof are served");
+  }
+  {
+    AstcRig rig;
+    rig.join(1, kSmallOffer, "astc");
+    rig.join(2, kLargeOffer, "astc");
+    rig.add(1, AstcRig::wide('1'));
+    rig.frames(3);
+    check(rig.jobs.size() == 2 && rig.jobs_of(GeneratedKind::Full).size() == 1 && rig.jobs_of(GeneratedKind::Reduced).size() == 1 &&
+              rig.rows(1, 1).size() == 1 && has(rig.row(1, 1), part({}, "astc,astc4096")) && has(rig.row(2, 1), part({}, "astc,astc4096")),
+          "two kinds of viewer cause one encode of each");
+  }
+  {
+    // A limit under 4096 leaves the viewer the decoded image. A block it could upload is over the limit too.
+    AstcRig rig;
+    rig.join(1, "block,astc,astcmax2048,decoded", "astc");
+    rig.add(1, AstcRig::wide('1'));
+    rig.add(2, AstcRig::copy_of('2'));
+    rig.frames(2);
+    check(rig.jobs.size() == 1 && rig.jobs[0]->source_hash()[0] == '2' && has(rig.row(1, 1), part({}, "")), "a limit under 4096");
+    rig.join(2, kLargeOffer, "bptc,astc");
+    rig.add(3, AstcRig::wide('3', "BPTC_RGBA"));
+    rig.frames(2);
+    check(rig.jobs_of(GeneratedKind::Reduced).empty() && !rig.pending(wide_id(rig, '3')), "a block within the limit needs no encode");
+    rig.finish(rig.jobs[0], '2');
+    rig.join(3, kSmallOffer, "bptc,astc");
+    rig.frames(2);
+    const auto three = wide_id(rig, '3');
+    check(has(rig.row(3, three), "\"encoding\":\"block\"") && has(rig.row(3, three), "}],\"pending\":\"astc4096\""), "a block over the limit does");
+    for (int round = 0; round < 4; ++round) {
+      for (const auto &job : rig.jobs) if (!job->done()) rig.finish(job, job->source_hash()[0]);
+      rig.frame();
+    }
+    check(has(rig.row(3, three), "},{\"encoding\":\"astc4096\"") && rig.jobs_of(GeneratedKind::Full).size() == 2 &&
+              rig.jobs_of(GeneratedKind::Reduced).size() == 2 && balanced(rig),
+          "and the block's image is never encoded in full");
+  }
+}
+
+// Each way out of `pending`, for each variant, while the other one goes its own way.
+void test_astc_limit_exits() {
+  for (const auto kind : {GeneratedKind::Full, GeneratedKind::Reduced}) {
+    const auto other = other_of(kind);
+    const std::string name = name_of(kind);
+    // Connection 1 wants `kind`, connection 2 the other one. Connection 3 watches.
+    const auto offer = [](GeneratedKind k) { return k == GeneratedKind::Reduced ? kSmallOffer : kLargeOffer; };
+    const auto start = [&](AstcRig &rig) {
+      rig.join(1, offer(kind), "astc");
+      rig.join(2, offer(other), "astc");
+      rig.join(3, "decoded,astc", "astc");
+      rig.add(1, AstcRig::wide('1'));
+      rig.frame();
+      check(rig.jobs_of(kind).size() == 1 && rig.jobs_of(other).size() == 1 && has(rig.row(3, 1), part({}, "astc,astc4096")),
+            "both variants are pending");
+    };
+    for (const bool miss : {false, true}) {
+      for (const bool first : {true, false}) {
+        AstcRig rig;
+        start(rig);
+        if (!first) {
+          rig.finish(rig.jobs_of(other)[0], '1');
+          rig.frame();
+          check(has(rig.row(3, 1), part({listed('1', other)}, name)), "the other variant's success leaves " + name + " pending");
+        }
+        rig.fail(rig.jobs_of(kind)[0], miss);
+        rig.frame();
+        if (first) {
+          check(has(rig.row(3, 1), part({}, name_of(other))), "a failed " + name + " leaves the other one pending");
+          rig.finish(rig.jobs_of(other)[0], '1');
+          rig.frame();
+        }
+        check(has(rig.row(3, 1), part({listed('1', other)}, "")) && has(rig.row(3, 1), "\"version\":1,"),
+              "a failed " + name + " does not take the other variant with it");
+        rig.join(4, offer(kind), "astc");
+        rig.frames(3);
+        const auto stats = rig.mirror.live_basis_stats();
+        check(rig.jobs.size() == 2 && has(rig.row(4, 1), part({listed('1', other)}, "")) && stats.pending_settled == 1 &&
+                  stats.pending_fallback == 1 && balanced(rig),
+              "that is final for " + name + " alone");
+      }
+    }
+    {
+      // The pool stops with one job running and the other variant still queued.
+      AstcRig rig;
+      rig.pool_limit = 1;
+      rig.join(1, offer(other), "astc");
+      rig.join(2, "decoded,astc", "astc");
+      rig.add(1, AstcRig::wide('1'));
+      rig.frame();
+      rig.join(3, offer(kind), "astc");
+      rig.frames(2);
+      check(rig.jobs.size() == 1 && has(rig.row(2, 1), part({}, "astc,astc4096")), "a refused " + name + " job stays queued and pending");
+      rig.pool_running = false;
+      rig.frame();
+      check(has(rig.row(2, 1), part({}, name_of(other))), "a stopped pool drops " + name + " alone");
+      rig.finish(rig.jobs[0], '1');
+      rig.frame();
+      check(has(rig.row(2, 1), part({listed('1', other)}, "")) && balanced(rig), "and the running encode still attaches");
+    }
+    {
+      // The last viewer that wants it leaves.
+      AstcRig rig;
+      start(rig);
+      rig.leave(1);
+      rig.frame();
+      check(rig.jobs_of(kind)[0]->done() && !rig.jobs_of(other)[0]->done() && has(rig.row(3, 1), part({}, name_of(other))),
+            "a dropped demand abandons " + name + " alone");
+      rig.finish(rig.jobs_of(other)[0], '1');
+      rig.frame();
+      rig.join(4, offer(kind), "astc");
+      rig.frame();
+      check(rig.jobs_of(kind).size() == 2 && rig.jobs_of(other).size() == 1 && has(rig.row(4, 1), part({listed('1', other)}, name)),
+            "a returning viewer finds it pending again");
+      // Running this time.
+      check(rig.jobs_of(kind)[1]->try_start(), "the encode runs");
+      rig.leave(4);
+      rig.frame();
+      check(has(rig.row(3, 1), part({listed('1', other)}, name)), "a running encode keeps its name");
+      grc::rs::BasisJob::Outcome out;
+      out.ok = true;
+      out.hash = std::string(63, '1') + "f";
+      out.params = kAstcParams;
+      out.body = AstcRig::body();
+      rig.jobs_of(kind)[1]->finish(std::move(out));
+      rig.frame();
+      check(!has(rig.row(3, 1), "pending") && has(rig.row(3, 1), std::string(63, '1') + "f") && balanced(rig), "and is attached");
+    }
+    {
+      // Mutations, with the other variant already finished.
+      AstcRig rig;
+      rig.pool_limit = 100;
+      start(rig);
+      rig.finish(rig.jobs_of(other)[0], '1');
+      rig.frame();
+      const auto queued = rig.jobs_of(kind)[0];
+      rig.mirror.texture_2d_create(21, AstcRig::wide('b'), AstcRig::body(), 2);
+      rig.mirror.texture_replace(1, 21, 2);
+      rig.frame();
+      check(queued->done() && has(rig.row(3, 1), "\"version\":2,\"hash\":\"" + std::string(64, 'b')) &&
+                has(rig.row(3, 1), part({}, "astc,astc4096")),
+            "a replacement drops the old variants and is pending for its own");
+      rig.mirror.texture_set_size_override(1, 800, 200, 3);
+      rig.frame();
+      check(has(rig.row(3, 1), "\"version\":3,") && has(rig.row(3, 1), "\"variants\":[],\"pending\":\"astc,astc4096\",\"size_override\""),
+            "a logical resize keeps both");
+      rig.finish(rig.jobs_of(kind).back(), 'b');
+      rig.frame();
+      rig.mirror.texture_2d_update(1, AstcRig::wide('d'), AstcRig::body(), 0, 4);
+      rig.frame();
+      check(has(rig.row(3, 1), "\"version\":4,") && has(rig.row(3, 1), "\"variants\":[]") && !has(rig.row(3, 1), "pending"),
+            "an update drops both, for good");
+      rig.add(5, AstcRig::wide('5'));
+      rig.frame();
+      const auto five = wide_id(rig, '5');
+      check(has(rig.row(3, five), part({}, "astc,astc4096")), "another image");
+      rig.mirror.free_rid(5, 5);
+      rig.frame();
+      check(has(rig.row(3, five), "\"status\":\"freed\"") && !has(rig.row(3, five), "pending") && balanced(rig), "a freed image keeps no name");
+      for (const auto &job : rig.jobs) check(job->done(), "no job outlives its content");
+    }
+    {
+      AstcRig rig;
+      start(rig);
+      rig.finish(rig.jobs_of(other)[0], '1');
+      rig.frame();
+      rig.mirror.set_basis_submit(nullptr);
+      rig.frame();
+      check(has(rig.row(3, 1), part({listed('1', other)}, "")) && balanced(rig), "the encoder's end clears " + name + " and keeps the other");
+    }
+  }
+}
+
+// Decodes on a worker, and snapshots held for them.
+void test_astc_limit_held() {
+  {
+    AstcRig rig;
+    rig.join(1, kSmallOffer, "astc");
+    const auto late = rig.add_async(1, AstcRig::wide('0'));
+    rig.mirror_serviced = false;
+    rig.frame();
+    const auto blocker = rig.add_async(2);
+    AstcRig::finish_copy(late, AstcRig::wide('1'));
+    rig.frame();
+    check(rig.rows(1, 1).size() == 1 && has(rig.row(1, 1), part({}, "astc4096")), "a resolved snapshot names only what its demand wants");
+    AstcRig::finish_copy(blocker, AstcRig::copy_of('2'));
+    rig.mirror_serviced = true;
+    rig.frame();
+    check(rig.rows(1, 1).size() == 1 && rig.jobs_of(GeneratedKind::Reduced).size() == 1, "the next snapshot agrees with it");
+  }
+  {
+    // The viewer whose demand the held snapshot carries leaves before the table ever names it.
+    AstcRig rig;
+    rig.join(1, kSmallOffer, "astc");
+    rig.join(2, "decoded,astc", "astc");
+    const auto job = rig.add_async(1, AstcRig::wide('0'));
+    rig.mirror_serviced = false;
+    rig.frame();
+    const auto blocker = rig.add_async(2);
+    AstcRig::finish_copy(job, AstcRig::wide('1'));
+    rig.leave(1);
+    rig.frame();
+    check(has(rig.row(2, 1), part({}, "astc4096")), "the held snapshot publishes the name");
+    rig.mirror_serviced = true;
+    AstcRig::finish_copy(blocker, AstcRig::copy_of('2'));
+    rig.frame();
+    check(has(rig.row(2, 1), part({}, "")) && balanced(rig), "and the next one takes it back");
+  }
+  for (const bool small_first : {true, false}) {
+    // A snapshot that knows one viewer's demand says nothing about the other's.
+    AstcRig rig;
+    rig.join(1, small_first ? kSmallOffer : kLargeOffer, "astc");
+    rig.add(1, AstcRig::wide('1'));
+    rig.frame();
+    const auto old = rig.add_async(2);
+    rig.frame();
+    rig.join(2, small_first ? kLargeOffer : kSmallOffer, "astc");
+    const auto fresh = rig.add_async(3);
+    AstcRig::finish_copy(old, AstcRig::copy_of('2'));
+    rig.frame();
+    check(rig.rows(1, 2).size() == 1 && rig.transactions(2).empty(), "a snapshot older than a viewer's demand is not sent to it");
+    AstcRig::finish_copy(fresh, AstcRig::copy_of('3'));
+    rig.frame();
+    check(has(rig.rows(2, 1)[0], part({}, "astc,astc4096")), "its first full names both variants");
+  }
+}
+
+// A hint waits for the variant its viewer would use, and no other.
+void test_astc_limit_hints() {
+  for (const bool ok : {true, false}) {
+    for (const auto kind : {GeneratedKind::Reduced, GeneratedKind::Full}) {
+      AstcRig rig;
+      rig.hint_everything = true;
+      rig.join(1, "decoded", "none");
+      rig.join(2, kSmallOffer, "astc");
+      rig.join(3, kLargeOffer, "astc");
+      rig.join(4, "block,astc,astcmax2048,decoded", "astc");
+      rig.add(1, AstcRig::wide('1'));
+      rig.frames(2);
+      check(rig.hinted(1, '1') && rig.hinted(4, '1') && !rig.hinted(2, '1') && !rig.hinted(3, '1'),
+            "only a viewer that would use a coming variant waits");
+      const std::uint32_t served = kind == GeneratedKind::Reduced ? 2 : 3, waits = kind == GeneratedKind::Reduced ? 3 : 2;
+      if (ok) rig.finish(rig.jobs_of(kind)[0], '1');
+      else rig.fail(rig.jobs_of(kind)[0]);
+      rig.frames(2);
+      check(rig.hinted(served, '1') && !rig.hinted(waits, '1') && has(rig.hints_of(served).back(), listed('1', kind)) == ok,
+            name_of(kind) + " releases the hint of the viewer that waits for it alone");
+      rig.finish(rig.jobs_of(other_of(kind))[0], '1');
+      rig.frames(2);
+      check(rig.hinted(waits, '1') && has(rig.hints_of(waits).back(), listed('1', other_of(kind))) &&
+                has(rig.hints_of(waits).back(), listed('1', kind)) == ok,
+            "the other viewer gets it with every variant there is");
+      check(rig.hints_of(served).size() == 1 && rig.hints_of(1).size() == 1 && !has(rig.hints_of(1).back(), "astc"),
+            "no hint is repeated, and an ungranted viewer's names no ASTC");
+    }
+  }
+  {
+    // With an original block: within the limit the viewer uses it, over the limit it waits.
+    AstcRig rig;
+    rig.hint_everything = true;
+    rig.add(1, AstcRig::wide('1', "BPTC_RGBA"));
+    rig.join(1, kLargeOffer, "bptc,astc");
+    rig.join(2, kSmallOffer, "bptc,astc");
+    rig.frames(2);
+    check(rig.hinted(1, '1') && !rig.hinted(2, '1') && rig.jobs.size() == 1 && rig.jobs[0]->kind() == GeneratedKind::Reduced,
+          "a block over the limit does not release the hint");
+  }
+}
+
+void test_astc_limit_warm() {
+  for (const auto kind : {GeneratedKind::Reduced, GeneratedKind::Full}) {
+    const char *const offer = kind == GeneratedKind::Reduced ? kSmallOffer : kLargeOffer;
+    const char *const other_offer = kind == GeneratedKind::Reduced ? kLargeOffer : kSmallOffer;
+    const auto other = other_of(kind);
+    for (const bool ok : {true, false}) {
+      AstcRig rig;
+      rig.warm(50, AstcRig::wide('1'));
+      rig.join(1, offer, "astc");
+      rig.frames(2);
+      check(rig.jobs.size() == 1 && rig.jobs[0]->kind() == kind && !rig.hinted(1, '1'), "a warm image is encoded for the viewer there is");
+      if (ok) rig.finish(rig.jobs[0], '1');
+      else rig.fail(rig.jobs[0]);
+      rig.frame();
+      check(rig.hinted(1, '1') && has(rig.hints_of(1).back(), listed('1', kind)) == ok, "its outcome releases the hint");
+      // The scene names it: the outcome is adopted, and the other variant is still to be made.
+      rig.adopt(50, AstcRig::wide('1'));
+      rig.frame();
+      const auto made = ok ? std::vector<std::string>{listed('1', kind)} : std::vector<std::string>{};
+      check(rig.jobs.size() == 1 && rig.rows(1, 1).size() == 1 && has(rig.row(1, 1), part(made, "")), "the adopted texture takes that outcome");
+      rig.join(2, other_offer, "astc");
+      rig.frames(2);
+      check(rig.jobs.size() == 2 && rig.jobs[1]->kind() == other && has(rig.row(2, 1), part(made, name_of(other))), "the other variant is encoded once");
+      rig.finish(rig.jobs[1], '1');
+      rig.frames(2);
+      check(rig.jobs.size() == 2 && has(rig.row(2, 1), listed('1', other)) && !has(rig.row(2, 1), "pending") && balanced(rig), "and attached");
+    }
+    {
+      // The adopted texture's own encode fails and its twin's works. The other variant settles later.
+      AstcRig rig;
+      rig.hint_everything = true;
+      rig.warm(50, AstcRig::wide('1'));
+      rig.adopt(50, AstcRig::wide('1'));
+      rig.add(2, AstcRig::wide('1'));
+      rig.join(1, offer, "astc");
+      rig.join(2, other_offer, "astc");
+      rig.frames(2);
+      check(rig.jobs.size() == 2, "one encode of each variant");
+      rig.fail(rig.jobs_of(kind)[0]);
+      rig.frames(2);
+      check(rig.jobs_of(kind).size() == 2 && !rig.hinted(1, '1'), "the twin tries again");
+      rig.finish(rig.jobs_of(kind).back(), '1');
+      rig.frames(2);
+      check(rig.hinted(1, '1') && has(rig.hints_of(1).back(), listed('1', kind)), "the twin's variant is hinted");
+      rig.finish(rig.jobs_of(other)[0], '1');
+      rig.frames(2);
+      rig.join(3, offer, "astc");
+      rig.frames(2);
+      check(rig.hinted(3, '1') && has(rig.hints_of(3).back(), listed('1', kind)) && has(rig.hints_of(3).back(), listed('1', other)),
+            "and stays in the hint when the other variant arrives");
+    }
+    {
+      // Adopted while both of its encodes run.
+      AstcRig rig;
+      rig.warm(50, AstcRig::wide('1'));
+      rig.join(1, offer, "astc");
+      rig.join(2, other_offer, "astc");
+      rig.frame();
+      check(rig.jobs.size() == 2, "both variants of a warm image");
+      rig.adopt(50, AstcRig::wide('1'));
+      rig.frame();
+      rig.fail(rig.jobs_of(kind)[0]);
+      rig.finish(rig.jobs_of(other)[0], '1');
+      rig.frames(2);
+      check(rig.jobs.size() == 2 && has(rig.row(1, 1), part({listed('1', other)}, "")) && balanced(rig),
+            "each outcome reaches the adopted texture on its own");
+    }
+    {
+      AstcRig rig;
+      rig.warm(50, AstcRig::wide('1'));
+      rig.join(1, offer, "astc");
+      rig.join(2, other_offer, "astc");
+      rig.frame();
+      rig.leave(1);
+      check(rig.jobs_of(kind)[0]->done() && !rig.jobs_of(other)[0]->done(), "a dropped demand abandons its own warm job");
+      rig.unwarm('1');
+      check(rig.jobs_of(other)[0]->done(), "a removed hint abandons the rest");
+      rig.frames(2);
+      check(rig.jobs.size() == 2 && rig.hints_of(2).empty(), "and nothing comes back");
+    }
+  }
+}
+
 void test_astc_live() {
+  test_astc_limit_demand();
+  test_astc_limit_streams();
+  test_astc_limit_exits();
+  test_astc_limit_held();
+  test_astc_limit_hints();
+  test_astc_limit_warm();
   test_astc_demand();
   test_astc_cold_stream();
   test_astc_fallbacks();

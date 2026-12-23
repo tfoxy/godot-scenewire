@@ -7,16 +7,22 @@
 //   live/first           an ASTC viewer from the first transaction on
 //   live/late            a second one, joining after the encodes
 //   mixed/host           synchronous copies
-//   mixed/astc           an ASTC viewer
+//   mixed/astc           an ASTC viewer that uploads textures up to 4096
 //   mixed/plain          a viewer without the offer
 //
 // The live leg has ASTC viewers only, so its host's HTTP log is the evidence that none of them fetched
-// the decoded body of an eligible texture.
+// the decoded body of an eligible texture. One texture has a side over 4096: the live leg's viewers state
+// no limit and take it in full, the mixed leg's takes the reduced variant.
 
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { AstcClientLog, AstcRow } from "./astc-live-client";
+import {
+  type AstcClientLog,
+  type AstcRow,
+  astcName,
+  sizeLimit,
+} from "./astc-live-client";
 import { parseJsonl } from "./gate6c-checks";
 import { check, readJson, readText, skipped } from "./gate8-delivery-checks";
 import type { G8tCheck } from "./gate8-tex-checks";
@@ -57,6 +63,12 @@ const nameOf = (
 ): G8astcTexture | undefined =>
   ex.textures.find((t) => t.width === row.width && t.height === row.height);
 
+/** The variant a log's viewer uses for a texture. */
+const usedBy = (
+  log: AstcClientLog,
+  t: { width: number; height: number },
+): string => astcName(t, sizeLimit(log.encodings.split(","))) ?? "none";
+
 /** The rows of a texture the host encodes, at the versions it does. */
 export function eligibleRows(ex: G8astcExpected, rows: AstcRow[]): AstcRow[] {
   return rows.filter((row) => {
@@ -86,27 +98,46 @@ export function predCold(
       // A late joiner meets `updated` at its second version.
       if (!(late && t.until_version !== undefined))
         out.push(`${t.name}: never named`);
-    } else if (first.variants.includes("astc")) {
+    } else if (first.variants.includes(usedBy(log, t))) {
       if (!late && t.wave === undefined)
         out.push(`${t.name}: named with its variant, not cold`);
-    } else if (!first.pending) {
+    } else if (!first.pending.includes(usedBy(log, t))) {
       out.push(`${t.name}: first named (seq ${first.seq}) without pending`);
     }
   }
   for (const row of log.rows)
-    if (row.pending && (nameOf(ex, row)?.astc !== true || row.status !== "ok"))
+    if (
+      row.pending.length > 0 &&
+      (nameOf(ex, row)?.astc !== true || row.status !== "ok")
+    )
       out.push(`texture ${row.id}: pending at seq ${row.seq}, not eligible`);
   return out;
 }
 
-/** Every pending key is settled by the variant at its version, but for an updated texture's. */
+/** No row names, pending or made, an ASTC variant that none of the host's viewers use: `log`'s viewer
+ * speaks for them all. */
+export function predUnasked(ex: G8astcExpected, log: AstcClientLog): string[] {
+  const out: string[] = [];
+  for (const row of eligibleRows(ex, log.rows)) {
+    const used = usedBy(log, row);
+    for (const name of [...row.pending, ...row.variants])
+      if (name.startsWith("astc") && name !== used)
+        out.push(`texture ${row.id}: ${name} at seq ${row.seq}, not ${used}`);
+  }
+  return out;
+}
+
+/** Every pending name is settled by its variant at its version, but for an updated texture's. */
 export function predSettled(ex: G8astcExpected, log: AstcClientLog): string[] {
   const out: string[] = [];
   const last = new Map<number, AstcRow>();
   for (const row of log.rows) last.set(row.id, row);
   for (const row of last.values())
-    if (row.pending) out.push(`texture ${row.id}: still pending at the end`);
-  for (const row of eligibleRows(ex, log.rows).filter((r) => r.pending)) {
+    if (row.pending.length > 0)
+      out.push(`texture ${row.id}: still pending at the end`);
+  for (const row of eligibleRows(ex, log.rows).filter(
+    (r) => r.pending.length > 0,
+  )) {
     const t = nameOf(ex, row);
     if (t?.until_version !== undefined) continue;
     const settled = log.rows.some(
@@ -114,7 +145,7 @@ export function predSettled(ex: G8astcExpected, log: AstcClientLog): string[] {
         r.id === row.id &&
         r.version === row.version &&
         r.seq > row.seq &&
-        r.variants.includes("astc"),
+        row.pending.every((name) => r.variants.includes(name)),
     );
     if (!settled)
       out.push(`${t?.name}: no variant at version ${row.version} after it`);
@@ -164,10 +195,11 @@ export function predNoDecodedGet(
   return out;
 }
 
-/** Whether GOM1 proves the 4x4 cell that holds (x, y). */
+/** Whether GOM1 proves the cell that holds (x, y). */
 export function provenAt(map: Uint8Array, x: number, y: number): boolean {
   const { width } = decodeOpacityPayload(map);
-  if (map[16] !== 2) throw new Error("the host writes 4x4 cells");
+  const log2 = map[16];
+  const side = 32 >> log2;
   if (map[17] !== 0) return map[17] === 1;
   const columns = Math.ceil(width / 32);
   const { height } = decodeOpacityPayload(map);
@@ -176,8 +208,8 @@ export function provenAt(map: Uint8Array, x: number, y: number): boolean {
   const block = (y >> 5) * columns + (x >> 5);
   if (cls(block) !== 3) return cls(block) === 1;
   let at = 18 + Math.ceil(blocks / 4);
-  for (let i = 0; i < block; i++) if (cls(i) === 3) at += 8;
-  const bit = ((y & 31) >> 2) * 8 + ((x & 31) >> 2);
+  for (let i = 0; i < block; i++) if (cls(i) === 3) at += (side * side) / 8;
+  const bit = ((y & 31) >> log2) * side + ((x & 31) >> log2);
   return (map[at + (bit >> 3)] & (1 << (bit % 8))) !== 0;
 }
 
@@ -190,11 +222,12 @@ export function predOpacity(t: G8astcTexture, map: Uint8Array): string[] {
   let missing = 0;
   let wrong = 0;
   // Only whole cells can be proven at the texture's edge.
-  for (let y = 0; y + 4 <= t.height; y += 4)
-    for (let x = 0; x + 4 <= t.width; x += 4) {
+  const cell = 1 << map[16];
+  for (let y = 0; y + cell <= t.height; y += cell)
+    for (let x = 0; x + cell <= t.width; x += cell) {
       const proven = provenAt(map, x, y);
-      if (proven && x + 4 > edge) wrong++;
-      if (!proven && x + 4 <= edge) missing++;
+      if (proven && x + cell > edge) wrong++;
+      if (!proven && x + cell <= edge) missing++;
     }
   const out: string[] = [];
   if (wrong) out.push(`${t.name}: ${wrong} translucent cells proven opaque`);
@@ -220,7 +253,7 @@ function predWire(
     const metas = JSON.stringify(
       decodeRecording(bytes, 24).records.map((r) => r.meta),
     );
-    if (/"astc"|ASTC_4x4|astcenc/.test(metas))
+    if (/"astc|ASTC_4x4|astcenc/.test(metas))
       out.push("a record names the ASTC delivery");
   }
   return out;
@@ -332,6 +365,49 @@ export async function runG8astc(
     }
   }
 
+  let limited: string[] | null = null;
+  if (first && late && astc) {
+    limited = [
+      ...predUnasked(ex, first.log).map((p) => `first: ${p}`),
+      ...predUnasked(ex, late.log).map((p) => `late: ${p}`),
+      ...predUnasked(ex, astc.log).map((p) => `mixed astc: ${p}`),
+    ];
+    const over = ex.textures.filter((e) => usedBy(astc.log, e) === "astc4096");
+    if (over.length === 0) limited.push("no texture is over the limit");
+    for (const t of over) {
+      const ids = astc.log.rows
+        .filter((r) => nameOf(ex, r) === t)
+        .map((r) => r.id);
+      const read = async (encoding: string) => {
+        const hash = astc.log.fetches.find(
+          (f) => f.encoding === encoding && ids.includes(f.texture ?? -1),
+        )?.hash;
+        return readFile(join(g, "mixed/astc/bodies", hash ?? "-")).catch(
+          () => null,
+        );
+      };
+      const body = await read("astc4096");
+      const map = await read("astc4096-opacity");
+      if (body === null || map === null) {
+        limited.push(`${t.name}: no reduced body or proof`);
+        continue;
+      }
+      const p = decodeTexturePayload(body);
+      const longest = Math.max(t.width, t.height);
+      const side = (n: number) =>
+        Math.max(1, Math.floor((2 * n * 4096 + longest) / (2 * longest)));
+      if (
+        p.format !== "ASTC_4x4" ||
+        p.width !== side(t.width) ||
+        p.height !== side(t.height)
+      )
+        limited.push(
+          `${t.name}: the reduced body is ${p.format} ${p.width}x${p.height}`,
+        );
+      limited.push(...predOpacity(t, map));
+    }
+  }
+
   let counters: string[] | null = null;
   if (stats) {
     counters = [];
@@ -346,6 +422,8 @@ export async function runG8astc(
     )
       counters.push("a published key has no outcome");
     if (!(n("astc_built") >= eligible - 1)) counters.push(`${n("astc_built")}`);
+    if (n("astc4096_encodes_run") !== 0)
+      counters.push(`${n("astc4096_encodes_run")} reduced encodes`);
     if (!(n("encode_us_total") > 0) || !(n("queue_us_max") >= 0))
       counters.push("no encode or queue time");
     if (result?.stream?.status !== "closed")
@@ -393,8 +471,13 @@ export async function runG8astc(
       mixed,
     ),
     check(
+      "astc-limit",
+      "a texture with a side over 4096 gets only the variant its viewers use: `astc` where they state no limit, and `astc4096` for a limit of 4096, with a body reduced to that side and a proof in the texture's size",
+      limited,
+    ),
+    check(
       "astc-counters",
-      "result.json counts one pending key per eligible texture, each with an outcome, and the encodes' queue and run time",
+      "result.json counts one pending name per eligible texture, each with an outcome, the encodes' queue and run time, and no reduced encode for viewers without a limit",
       counters,
     ),
   ];

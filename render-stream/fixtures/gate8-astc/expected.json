@@ -58,6 +58,13 @@
       "opaque": "all"
     },
     {
+      "name": "wide",
+      "width": 4400,
+      "height": 40,
+      "astc": true,
+      "opaque": "all"
+    },
+    {
       "name": "late",
       "width": 176,
       "height": 104,

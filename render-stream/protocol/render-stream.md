@@ -80,7 +80,7 @@ inside the canonical `loading_previews` object.
 | `presentation_backing_w`, `presentation_backing_h` | Presentation width and height in backing pixels |
 | `presentation_css_w`, `presentation_css_h` | Presentation width and height in CSS pixels |
 | `dpr_milli` | Device pixel ratio multiplied by 1000 |
-| `texture_encodings` | Receiver's preferred encodings in order, using `block`, `uastc`, `etc1s`, `astc` and `decoded` |
+| `texture_encodings` | Receiver's preferred encodings in order, using `block`, `uastc`, `etc1s`, `astc` and `decoded`. `astcmax<N>` follows `astc` and states a size limit |
 | `gpu_formats` | GPU upload features such as `s3tc`, `bptc`, `rgtc`, `etc2` and `astc`. Send `none` if none apply. |
 
 Both capability lists are nonempty, comma-separated lowercase alphanumeric
@@ -91,6 +91,14 @@ which representation to use. Offer `astc` only if `gpu_formats` includes
 both lists include `astc`. The grant is session texture delivery mode `astc`.
 An ASTC host uses mode `passthrough` for other live connections and omits
 all generated ASTC variants, their opacity references and pending keys.
+
+A receiver that offers `astc` adds the token `astcmax<N>` right after it,
+such as `block,astc,astcmax4096,decoded`. `N` is the largest texture side
+the receiver can upload, in 1 to 9 decimal digits without a leading zero.
+The token is a limit and has no place in the preference order. Without it
+the receiver states no limit. List it at most once. A receiver refuses its
+own malformed or misplaced token before sending the hello. A host ignores
+malformed tokens and uses the first well-formed one.
 
 A headless receiver reports its logical size and a `dpr_milli` of 1000. A host requiring a
 token compares it with its configured token and rejects a missing or incorrect value with
@@ -340,7 +348,7 @@ fetch, http_path, auth, decode, texture_delivery, mesh_dynamic
 - `texture_delivery` has `mode, encoder`. Mode `rgba` offers only the
   decoded body, `passthrough` also offers `block`, `basis-uastc` also offers
   `block` and `uastc`, and `basis-etc1s` also offers `etc1s`.
-  Mode `astc` offers `block` and `astc`, with encoder `astcenc-5.3.0`.
+  Mode `astc` offers `block`, `astc` and `astc4096`, with encoder `astcenc-5.3.0`.
   The encoder is a lowercase identifier prefix, or null. An ASTC file
   sink declares mode `astc`. Readers that do not recognize the mode
   reject the session.
@@ -589,12 +597,17 @@ an engine-decoded `ok` image and differs from its delivered `format`.
 
 A variant has ordered keys `encoding, hash, payload_bytes, format, params,
 [opacity]`. An `ok` image may have at most one per advertised encoding,
-in order `block`, `uastc`, `etc1s`, `astc`. Hashes are distinct from one another
+in order `block`, `uastc`, `etc1s`, `astc`, `astc4096`. Hashes are distinct from one another
 and from the decoded hash. Lengths are positive. A block variant has a
 block `format` and null `params`. Basis encodings have null format
 and a parameter string beginning with the session's encoder and `/`.
 An `astc` variant has format `ASTC_4x4` and a parameter string beginning
 with the encoder and `/`, such as `astcenc-5.3.0/4x4/ldr-linear/fastest`.
+An `astc4096` variant has the same format, and its parameter string also
+ends with `/max4096`, which no `astc` variant's does. It is legal only in
+mode `astc` and on an entry with a side over 4096. It holds the image
+reduced to fit 4096 for receivers that cannot upload the full size. The
+entry's width and height still describe the full image.
 Only block, UASTC or ASTC variants may append `opacity:{hash,payload_bytes}`.
 The byte count is positive, and the hash names the complete GOM1 body.
 Variant and opacity references follow the same content-address rules as the
@@ -604,19 +617,23 @@ Texture versions start at 1 and increase when state or content changes.
 At equal version, variants may be added while earlier variants remain
 identical, including their opacity references.
 
-A live session of mode `astc` may include the optional key `"pending":"astc"`
-right after variants, on an ok image without an ASTC variant. It indicates
-that the host has queued or started preparing ASTC. The decoded hash and
-length remain valid. A later transaction settles preparation by adding
-the variant or dropping the key at the same version. The key may appear
-or disappear at equal version. It is forbidden on file sinks and hints.
+A live session of mode `astc` may include the optional key `pending` right
+after variants, on an ok image. Its value is `astc`, `astc4096` or
+`astc,astc4096`. Each name is a variant that is legal on the entry, is not
+listed, and that the host has queued or started preparing. The decoded hash
+and length remain valid. Later transactions settle each name separately, by
+adding the variant or dropping the name at the same version. The key goes
+with its last name. Names may appear or disappear at equal version. The key
+is forbidden on file sinks and hints.
 
-Choose the first usable encoding in the receiver's preference order. If
-a compressed variant exceeds the receiver's maximum texture side, choose
-decoded. A block needs its corresponding GPU family. An ASTC variant needs
+Choose the first usable encoding in the receiver's preference order. A
+texture is oversized if a side exceeds the receiver's maximum texture side.
+For an oversized texture skip block and Basis variants, and at the ASTC
+preference use `astc4096` in place of `astc`, provided the maximum is at
+least 4096. For any other texture ignore `astc4096`. `decoded` is last. A block needs its corresponding GPU family. An ASTC variant needs
 ASTC support and a hash that the receiver has not refused, with partial edge
-blocks allowed. At the ASTC preference, if preparation is pending and ASTC
-is supported, select no payload, retain a same-version resident, and draw
+blocks allowed. At the ASTC preference, if the variant this receiver would use is
+pending and ASTC is supported, select no payload, retain a same-version resident, and draw
 as for an in-flight payload otherwise. Pending textures do not delay the
 `applied` acknowledgement. A failed ASTC upload refuses the hash and selection
 continues to the next usable encoding.
@@ -920,8 +937,14 @@ to 1×1. Without mipmaps only level zero appears.
 | `ASTC_8x8` | 16 bytes per 8×8 block |
 
 A generated ASTC variant uses the same GRT1 body, with format `ASTC_4x4`
-and its owning entry's dimensions and mipmap flag. It uses the same HTTP
-content coding as a block body.
+and its owning entry's mipmap flag. An `astc` body also has the entry's
+dimensions. Both use the same HTTP content coding as a block body.
+
+An `astc4096` body has its own dimensions. The longest side is 4096 and the
+other is `max(1, floor((2 * side * 4096 + longest) / (2 * longest)))` in
+integer arithmetic. A 5380×1320 entry has a 4096×1005 body. The mipmap flag
+is the entry's, with the chain of the reduced size. Refuse any other size.
+`golden-24/astc4096-sizes.txt` lists reference results.
 
 Sum the bytes over levels, rounding both dimensions up to whole blocks
 for block formats. The decoded image uses an uncompressed format.
@@ -966,7 +989,9 @@ dimensions before using the proof. Block-variant proofs are from
 the engine-decoded level zero. UASTC proofs apply only to the ASTC 4×4
 transcode of the delivered UASTC data, evaluated with linear LDR decode.
 ASTC proofs are derived from the delivered ASTC blocks using linear LDR
-decode and apply only to that ASTC variant. A proof covers level zero and
+decode and apply only to that ASTC variant. A proof of an `astc4096` body
+has the entry's dimensions. Each of its cells covers every reduced texel the
+cell's area can sample, with one more texel on each side for filtering. A proof covers level zero and
 the proven sampling footprint only.
 Reject invalid magic, dimensions, cell size, flags, length and padding.
 

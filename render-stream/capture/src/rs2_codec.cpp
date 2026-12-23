@@ -390,8 +390,11 @@ void append_texture_entry(std::string &out, const TextureEntry &t) {
   append_json_int(out, t.payload_bytes);
   // render-stream.md "Textures and variants": variants, right after payload_bytes.
   append_texture_variants(out, t.variants);
-  if (t.pending_astc) {
-    out += ",\"pending\":\"astc\"";
+  if (t.pending_astc || t.pending_astc4096) {
+    out += ",\"pending\":\"";
+    if (t.pending_astc) out += t.pending_astc4096 ? "astc," : "astc";
+    if (t.pending_astc4096) out += "astc4096";
+    out += "\"";
   }
   if (t.size_override_w != 0) {
     // render-stream.md "Textures and variants": optional, after variants and before canvas.

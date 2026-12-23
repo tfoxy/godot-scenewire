@@ -306,9 +306,9 @@ oversampling. The existing session retains its recorded geometry and may report
 | Variable | Effect |
 | -------- | ------ |
 | `GRC_HTTP_ENCODING` | `zstd,gzip` (default), a single `zstd` or `gzip`, either order of the two, or `off`: the content codings of payload GETs, most preferred first, negotiated per request (a request that takes neither gets identity bytes). The first is how texture bodies are held at rest. With a second one, each coded texture a live listener serves is also coded in it once, on background threads after publication (for the default pair, a parallel level-3 deflate on up to four threads), and kept beside the first (two small coded bodies, never an identity copy); a request that takes only the second coding while that copy is being made is answered at once with a chunked response that follows the encode, and gets identity bytes only when the copy cannot be made. Browsers send `zstd` only to loopback and https origins, and a plain-http LAN page sends `gzip, deflate`, so the default serves such a page gzip. Before the default listed both codings, that page got identity bytes. |
-| `GRC_TEXTURE_DELIVERY` | `passthrough` (default: `decoded` plus the game's own `block` bytes where the host decodes), `rgba` (`decoded` only), `basis-uastc` (adds a KTX2 UASTC variant) or `astc` (adds an ASTC 4x4 variant for receivers that can upload it, see below). `decoded` is always offered. |
+| `GRC_TEXTURE_DELIVERY` | `passthrough` (default: `decoded` plus the game's own `block` bytes where the host decodes), `rgba` (`decoded` only), `basis-uastc` (adds a KTX2 UASTC variant) or `astc` (adds an ASTC 4x4 variant for receivers that can upload it, and one reduced to 4096 for receivers that cannot upload the full size, see below). `decoded` is always offered. |
 | `GRC_TEXTURE_PREPARE_ONLY` | Set to `1` to arm the texture hooks and warm a persistent cache without starting a recording, live listener or resource store. UASTC and ASTC preparation also derives their opacity maps. Set `GRC_TEXTURE_CACHE_DIR` and omit the sink and store settings. |
-| `GRC_TEXTURE_ENCODE_WORKERS` | Encode pool size for the UASTC or ASTC variant, from 0 to 64 (default 2). A prepare instance can set this to the host's available hardware threads, up to 64. With 0, one background worker looks up and verifies cached variants without encoding. On a miss the host offers `decoded` and, when available, `block`. |
+| `GRC_TEXTURE_ENCODE_WORKERS` | Encode pool size for the UASTC or ASTC variants, from 0 to 64 (default 2). A prepare instance can set this to the host's available hardware threads, up to 64. With 0, one background worker looks up and verifies cached variants without encoding. On a miss the host offers `decoded` and, when available, `block`. |
 | `GRC_TEXTURE_UASTC_LEVEL`, `GRC_TEXTURE_BASIS_MIN_PX` | UASTC encoder level (part of the cache key), and the smallest texture, in texels, that gets a UASTC or ASTC variant (default 16384). |
 | `GRC_TEXTURE_CACHE_DIR`, `GRC_TEXTURE_CACHE_MAX_BYTES` | A persistent cache for decoded payloads, KTX2 files and ASTC payloads with an optional LRU byte budget. Must be outside any git repository. The cache keys files by source, encoding and encoder parameters and verifies them before serving. Later sessions reuse those payloads and hashes while they remain cached. |
 | `GRC_TEXTURE_CACHE_ENCODINGS` | Comma-separated encodings to persist, such as `uastc` to reserve the budget for KTX2, or `astc,opacity`. By default all encodings can be written. Existing entries remain readable. Host decodes missing from the cache are regenerated and served as usual. |
@@ -338,23 +338,33 @@ receiver gets a `passthrough` session, and the same bytes a `passthrough` host w
 kinds can watch one host. The demand rules above apply to ASTC as they do to UASTC, for textures
 of the same formats and sizes. A texture updated in place gets no variant.
 
-A live-only `astc` stream marks a texture `"pending":"astc"` in the first transaction that names it,
-so a receiver waits for the variant instead of fetching a decoded body it would replace. The key goes
-when the variant is attached. It also goes, and the receiver falls back to the block or decoded body,
+A receiver can state the largest texture side it uploads with `astcmax<N>` in `texture_encodings`. For a
+texture with a longer side, and an `N` of at least 4096, the host prepares `astc4096` instead of `astc`: the same
+encoding of the image reduced so its longest side is 4096. That holds even if the texture has an original block,
+which is over the limit too. An `N` under 4096 leaves such textures `decoded`. Without the token there is no limit.
+The host encodes only the variants its receivers use, so a phone limited to 4096 causes no full-size encode, and
+receivers of both kinds cause one encode of each. The reduction averages areas with colour weighted by alpha and
+runs on the encode workers. Each variant has its own job, cache entry, opacity map and outcome, and one can fail
+without the other.
+
+A live-only `astc` stream names the variants it is preparing in a texture's `pending` key, such as
+`"pending":"astc"`, in the first transaction that names the texture, so a receiver waits for its variant instead of
+fetching a decoded body it would replace. A name goes when its variant is attached. It also goes, and the receiver falls back to the block or decoded body,
 when the encode fails, a lookup finds nothing, the encode pool is unavailable, or the last
 receiver that wanted it leaves. A failure is final for that content. With
 `GRC_TEXTURE_ENCODE_WORKERS=0` and no cache directory nothing is ever pending. Transactions never wait for
 an encode, and other receivers draw the texture meanwhile.
 
-A texture whose variant is still coming is not hinted to a receiver that wants it. The hint goes out once
-the encode settles, with the variant if there is one. Other receivers are hinted at once. A hinted
+A texture is not hinted to a receiver while the variant that receiver would use is still coming. The hint goes out once
+that encode settles, with the variant if there is one. Other receivers are hinted at once. A hinted
 texture the scene does not name yet is encoded too, after every texture the scene is waiting for. A stream with a
 file sink encodes every eligible texture without waiting for demand, declares mode `astc` in the
-recording and marks nothing pending.
+recording and marks nothing pending. Such a stream and a prepare-only instance make both variants of a texture with
+a side over 4096.
 
 In development builds, `result.json` reports under `stream.gate8.delivery_stats` the codec, the variants built, cache
-hits, the encode and queue times, and how many pending keys were published, settled by a variant, and
-dropped without one. `perf-timeline.jsonl` carries the running totals.
+hits, the encode and queue times, and how many pending names were published, settled by a variant, and
+dropped without one. The `astc4096_*` counters say how much of those totals was the reduced variant. `perf-timeline.jsonl` carries the running totals.
 
 Capture processes on the same host can share a cache directory on a local filesystem. Use a
 capture build with shared-cache support in every process and set the same byte budget for

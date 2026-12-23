@@ -72,6 +72,8 @@ func _run_checks() -> void:
 	_check_pending_astc(true)
 	_check_refused_astc_upload(false)
 	_check_refused_astc_upload(true)
+	_check_astc_limit()
+	_check_masked_astc_limit()
 	_check_input_echo_replay()
 	_check_input_echo_records()
 	_check_input_echo_view()
@@ -641,6 +643,14 @@ func _check_json_descriptor() -> void:
 			client.peer.close()
 
 
+## An applier whose renderer reports `limit`.
+class LimitedApplier extends RsRustApplier:
+	var limit: int = 0
+
+	func max_texture_side() -> int:
+		return limit
+
+
 class InputView extends "res://receiver.gd":
 	func _ready() -> void:
 		set_process(false)
@@ -1182,6 +1192,91 @@ func _check_refused_astc_upload(replacement: bool) -> void:
 	view.free()
 
 
+## A 5000x3 image whose reduced 4096x2 variant settles before its full one. Each texture limit takes
+## its own body, once, after waiting for nothing else; the drawn size stays 5000x3.
+func _check_astc_limit() -> void:
+	const DECODED := "f36bd04f4098d1faec24c05f89e56f7e9b14bb44bdda8e2808eaa421573d6df4"
+	const FULL := "0ba9ae0765a2fce565f299e4d750341ab3ed83bcdde806d451dd635fb0f20246"
+	const REDUCED := "dcb552fefe6d32ad558c728da2e9470955909aad5206a03b728f2505c4649586"
+	var base: String = ProjectSettings.globalize_path("res://../protocol/golden-24").simplify_path()
+	var data: PackedByteArray = FileAccess.get_file_as_bytes(base.path_join("astc4096-pending-both.rs24"))
+	var records: Array[Dictionary] = RsWire.split_records(data)["records"]
+	# The limit, then the uploads of each transaction.
+	for row: Array in [[2048, [[DECODED], [], []]], [4096, [[], [REDUCED], []]], [8192, [[], [], [FULL]]]]:
+		var limit: int = row[0]
+		var view := InputView.new()
+		root.add_child(view)
+		view._new_applier()
+		view._init_report("file")
+		view.set("_gpu_formats", "etc2,astc")
+		view.set("_max_texture_side", limit)
+		var applier: RsRustApplier = view.get("_applier")
+		var cache: RsResourceCache = view.get("_cache")
+		var stated: String = view._hello_texture_encodings()
+		_checked += 1
+		if stated != "block,astc,astcmax%d,uastc,decoded" % limit or applier.set_delivery(stated, "etc2,astc") != "":
+			_fail("limit %d stated %s" % [limit, stated])
+		applier.accept_session(data, RsWire.as_int(records[0]["offset"]))
+		applier.begin_session()
+		for seq: int in [1, 2, 3]:
+			applier.accept(data, RsWire.as_int(records[seq]["offset"]))
+			var expected: Array = row[1][seq - 1]
+			var hashes: Array = applier.needed()["hashes"]
+			var known: Array = hashes.filter(func(hash: String) -> bool: return hash in [DECODED, FULL, REDUCED])
+			_checked += 1
+			if known != expected:
+				_fail("limit %d, seq %d needs %s" % [limit, seq, hashes])
+			for value: Variant in hashes:
+				var hash: String = value
+				cache.add_inline(hash, FileAccess.get_file_as_bytes(base.path_join("sha256").path_join(hash + ".grt")))
+			_checked += 1
+			if not applier.screen_variants(cache).is_empty():
+				_fail("limit %d, seq %d refused a variant that fits" % [limit, seq])
+			var stats: Dictionary = applier.apply_state(cache)
+			if stats.has("error"):
+				_fail("limit %d, seq %d did not apply: %s" % [limit, seq, stats["error"]])
+				break
+			var rows: Array = stats["uploads"]
+			var uploaded: Array = rows.map(func(upload: Dictionary) -> String: return str(upload["hash"]))
+			var refused: Array = stats["refused_uploads"]
+			_checked += 1
+			if uploaded.filter(func(hash: String) -> bool: return hash in [DECODED, FULL, REDUCED]) != expected or not refused.is_empty():
+				_fail("limit %d, seq %d uploaded %s, refused %s" % [limit, seq, uploaded, refused])
+		view._dispose_applier()
+		view.free()
+
+
+## With ASTC masked the hello states no limit, but the core still skips a block over it: the golden's
+## 16x16 image lists a DXT5 block. The limit goes the receiver's own way, from the renderer's answer.
+func _check_masked_astc_limit() -> void:
+	const DECODED := "bcc010178a1b6a9be042937b35b5213d1062f6a456202704ba21d7a4a3172d8d"
+	const BLOCK := "c5389bc4c39e22a05e572659b3a045dbc76d8d88bb19ce177a0cd61c3b8f48b6"
+	var base: String = ProjectSettings.globalize_path("res://../protocol/golden-24").simplify_path()
+	var data: PackedByteArray = FileAccess.get_file_as_bytes(base.path_join("astc-block.rs24"))
+	var records: Array[Dictionary] = RsWire.split_records(data)["records"]
+	for row: Array in [[8, DECODED], [16, BLOCK], [0, BLOCK]]:
+		var view := InputView.new()
+		root.add_child(view)
+		var limit: int = row[0]
+		var applier := LimitedApplier.new(root.get_viewport_rid(), root.find_world_2d().canvas)
+		applier.limit = limit
+		view.set("_applier", applier)
+		view._apply_delivery()
+		# Headless detects no GPU format.
+		applier.set_delivery("block,decoded", "s3tc")
+		applier.accept_session(data, RsWire.as_int(records[0]["offset"]))
+		applier.begin_session()
+		# Three carried bodies, then the transaction.
+		for index: int in [1, 2, 3, 4]:
+			applier.accept(data, RsWire.as_int(records[index]["offset"]))
+		var hashes: Array = applier.needed()["hashes"]
+		_checked += 1
+		if not hashes.has(row[1]) or hashes.has(BLOCK if row[1] == DECODED else DECODED):
+			_fail("a block under a limit of %d needs %s" % [limit, hashes])
+		view._dispose_applier()
+		view.free()
+
+
 func _check_native_hello_delivery() -> void:
 	var saved: Dictionary = {}
 	for key: String in ["RS_RECEIVER_TEXTURE_ENCODINGS", "RS_RECEIVER_GPU_FORMAT_MASK", "RS_RECEIVER_VARIANT_POLICY"]:
@@ -1205,10 +1300,12 @@ func _check_native_hello_delivery() -> void:
 		_fail("native hello texture preference: expected uastc,block,decoded, got %s" % str(facts.get("textureEncodings")))
 	# The default offers astc exactly when the effective formats list it.
 	OS.unset_environment("RS_RECEIVER_TEXTURE_ENCODINGS")
-	for row: Array in [["etc2,astc", "block,astc,uastc,decoded"], ["s3tc,bptc,rgtc", "block,uastc,decoded"], ["none", "uastc,decoded"]]:
+	for row: Array in [["etc2,astc", "block,astc,uastc,decoded", 0], ["etc2,astc", "block,astc,astcmax4096,uastc,decoded", 4096],
+			["s3tc,bptc,rgtc", "block,uastc,decoded", 4096], ["none", "uastc,decoded", 4096]]:
 		var formats_view := InputView.new()
 		root.add_child(formats_view)
 		formats_view.set("_gpu_formats", row[0])
+		formats_view.set("_max_texture_side", row[2])
 		_checked += 1
 		var offered: Variant = formats_view._native_hello_facts().get("textureEncodings")
 		if offered != row[1]:

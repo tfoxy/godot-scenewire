@@ -84,7 +84,7 @@ function(grc_macos_engine_free_tests)
   include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/capture-deps.cmake)
   grc_macos_test(rs_basis_encode test/rs_basis_encode_test.cpp src/rs_basis_encode.cpp)
   target_link_libraries(rs_basis_encode_test PRIVATE grc_basisu)
-  grc_macos_test(rs_astc_encode test/rs_astc_encode_test.cpp src/rs_astc_encode.cpp src/rs_sha256.cpp)
+  grc_macos_test(rs_astc_encode test/rs_astc_encode_test.cpp src/rs_astc_encode.cpp src/rs_astc_reduce.cpp src/rs_sha256.cpp)
   target_link_libraries(rs_astc_encode_test PRIVATE grc_astcenc grc_basisu)
 
   # The Darwin platform has its own translation unit; Linux and Windows retain theirs.

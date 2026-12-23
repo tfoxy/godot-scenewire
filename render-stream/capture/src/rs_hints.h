@@ -88,7 +88,7 @@ struct Source {
   rs2::HintCause origin = rs2::HintCause::Create;  // create or warm, for leavers
   PayloadPtr body;  // the decoded payload (null only for the unknown-hash sabotage's entry)
   std::vector<std::pair<std::string, PayloadPtr>> variant_bodies;  // (variant hash, body)
-  std::uint16_t hold = 0;  // Entry::hold
+  GeneratedHold hold;  // Entry::hold
   std::uint64_t version = 0;  // Entry::version
 };
 
@@ -105,9 +105,9 @@ struct Entry {
   // The record without ASTC, for a viewer whose session has no such variant. The same object as
   // `record` when it lists none.
   std::shared_ptr<const std::vector<std::uint8_t>> passthrough_record;
-  // The demand case (BasisDemand) of an image whose ASTC variant may still come, else 0. A viewer
-  // wanting that case gets no hint: it would fetch the decoded body for nothing.
-  std::uint16_t hold = 0;
+  // The ASTC variants that may still come for this image. A viewer that would use one of them gets no
+  // hint: it would fetch the decoded body for nothing.
+  GeneratedHold hold;
   std::uint64_t version = 0;  // the texture version the variants and `hold` were read at, 0 before any
   bool in_state = false;  // the current captured state names `hint.hash`
   bool admitted = false;  // within the budget: hinted
@@ -115,9 +115,9 @@ struct Entry {
 };
 
 // The bytes an entry holds at rest: body, its sibling once made (in `sibling` coding), variants. A body
-// only an ASTC variant names is left out, so the budget admits the same hints as on a host that makes
+// only ASTC variants name is left out, so the budget admits the same hints as on a host that makes
 // none. The texture table shares that body once the scene names the texture. Until then it is extra
-// memory, at most one ASTC body and its proof for each warm entry.
+// memory, at most the ASTC bodies and their proofs of each warm entry.
 using SiblingBytes = std::function<std::uint64_t(const PayloadPtr &)>;
 std::uint64_t at_rest_bytes(const Entry &entry, const SiblingBytes &sibling);
 
@@ -130,7 +130,7 @@ class Table {
   bool add(Source source, Sabotage sabotage = Sabotage::None);
   // Gives an entry the variants and the hold its texture has at `version`. A sink that already has the hint
   // is not hinted again.
-  void refresh(const std::string &hash, std::uint64_t version, std::uint16_t hold,
+  void refresh(const std::string &hash, std::uint64_t version, const GeneratedHold &hold,
                std::vector<rs2::TextureVariant> variants,
                std::vector<std::pair<std::string, PayloadPtr>> bodies);
   // Removes a hash from the table (unhinted on every sink that hinted it). False when absent.
@@ -185,7 +185,7 @@ struct Diff {
 // What a sink may be hinted. The default is a file sink, which gets every variant at once.
 struct Viewer {
   bool astc = true;           // its session is of mode `astc`, or the host makes no ASTC
-  std::uint16_t demand = 0;   // its BasisDemand cases
+  BasisDemand demand;
 };
 
 // One sink's records for frame callback `frame`: unhints first, then hints in priority order, at

@@ -396,7 +396,8 @@ export function harness(
     | "inputEchoRun"
     | "onInputPresented"
     | "onInputEchoReady"
-  > = {},
+  > &
+    Partial<Pick<LoopOptions, "canvas">> = {},
   core: FakeCore = new FakeCore(),
   endpoint: RenderStreamEndpoint = ENDPOINT,
 ) {
@@ -415,12 +416,14 @@ export function harness(
       transports.push(t);
       return t;
     },
-    canvas: () => ({
-      backing: [640, 360],
-      css: [640, 360],
-      dprMilli: 1000,
-      gpuFormats: "none",
-    }),
+    canvas:
+      pacing.canvas ??
+      (() => ({
+        backing: [640, 360],
+        css: [640, 360],
+        dprMilli: 1000,
+        gpuFormats: "none",
+      })),
   });
   const last = () => transports[transports.length - 1];
   return { core, clock, transports, statuses, loop, last };

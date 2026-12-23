@@ -220,7 +220,7 @@ fn synthetic() -> (ResolvedState, Applier, PayloadStore) {
             mipmaps: false,
             payload_bytes: 4,
             variants: vec![],
-            pending_astc: false,
+            pending: Default::default(),
             size_override: None,
             canvas: None,
             target: None,

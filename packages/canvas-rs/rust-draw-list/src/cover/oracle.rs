@@ -22,7 +22,7 @@
 //! here (rasterizing every triangle, the texels per pixel) is independent of the walk's
 //! rectangles, so a walk that drops something a pixel still depends on shows up as a mismatch.
 
-use super::{CoverFacts, PxRect, MARGIN};
+use super::{CoverFacts, Held, PxRect, MARGIN};
 use crate::{
     Blend, DrawList, ScreenOpKind, BUILTIN_PROGRAM, DRAW_GROUP_CLIP, DRAW_GROUP_COMPOSITE,
     DRAW_INSTANCED, DRAW_MSDF, DRAW_SCISSOR, DRAW_SCREEN_OPS, DRAW_TO_BACK_BUFFER, DRAW_UNTEXTURED,
@@ -284,10 +284,9 @@ fn overwrite_state(list: &DrawList, d: usize, facts: &impl CoverFacts) -> Option
 }
 
 /// Whether every texel the draw's sampler reads at texture coordinate `uv` is opaque, the
-/// texture held reduced by `k` ([`crate::downscale_factor`]): a reduced texel is then the
-/// alpha-weighted mean of a `k`x`k` block, counted opaque when the whole block is.
-fn texels_opaque(o: &crate::opacity::Opacity, sampler: u32, uv: [f64; 2], k: u32) -> bool {
-    let (rw, rh) = crate::downscaled_size(o.width(), o.height(), k);
+/// texture held as `held`: a held texel counts as opaque when every table texel it touches is.
+fn texels_opaque(o: &crate::opacity::Opacity, sampler: u32, uv: [f64; 2], held: Held) -> bool {
+    let (rw, rh) = held.size(o.width(), o.height());
     let size = [rw, rh];
     let mut span = [(0i64, 0i64); 2];
     for k in 0..2 {
@@ -320,12 +319,11 @@ fn texels_opaque(o: &crate::opacity::Opacity, sampler: u32, uv: [f64; 2], k: u32
             }
         }
     };
-    let k = i64::from(k);
-    let (w, h) = (i64::from(o.width()), i64::from(o.height()));
     for ty in span[1].0..=span[1].1 {
         for tx in span[0].0..=span[0].1 {
-            let (x, y) = (k * fix(tx, size[0]), k * fix(ty, size[1]));
-            if !o.region(x, y, (x + k - 1).min(w - 1), (y + k - 1).min(h - 1)) {
+            let (x0, x1) = held.texels(fix(tx, rw), rw, o.width());
+            let (y0, y1) = held.texels(fix(ty, rh), rh, o.height());
+            if !o.region(x0, y0, x1, y1) {
                 return false;
             }
         }
@@ -470,9 +468,7 @@ pub fn provenance(list: &DrawList, facts: &impl CoverFacts) -> Provenance {
         if !vertex_stage {
             let over = overwrite_state(list, d, facts);
             let opacity = facts.opacity(draw.texture);
-            let reduce = opacity.map_or(1, |o| {
-                crate::downscale_factor(o.width(), o.height(), facts.max_texture_side())
-            });
+            let reduce = opacity.map_or(Held::Blocks(1), |o| facts.held(draw.texture, o));
             // Per pixel: bit 0 touched; bits 1..=9 the centre and eight points MARGIN around it
             // lie in some triangle (closed); bit 10 a triangle holding the centre found its
             // texels opaque, bit 11 one found them not.

@@ -1,15 +1,49 @@
 #pragma once
 
+#include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <string_view>
+
+#include "rs_astc_reduce.h"
 
 namespace grc::rs {
 
 struct PayloadCopy;
 
-// One bit per offered block family (including no block), for aligned and unaligned
-// level zero. The hub unions the cases of its accepted active hellos.
+// The variants the host makes for one texture. `Full` has the texture's size (uastc or astc, as the
+// delivery mode says). `Reduced` is `astc4096`, for a texture with a side over 4096 and viewers that
+// cannot upload that size. Each has its own job, outcome and pending name.
+enum class GeneratedKind : std::uint8_t { Full, Reduced };
+inline constexpr GeneratedKind kGeneratedKinds[] = {GeneratedKind::Full, GeneratedKind::Reduced};
+
+// One value for each generated variant.
+template <typename T>
+struct PerKind {
+  std::array<T, std::size(kGeneratedKinds)> values{};
+  T &operator[](GeneratedKind kind) { return values[static_cast<std::size_t>(kind)]; }
+  const T &operator[](GeneratedKind kind) const { return values[static_cast<std::size_t>(kind)]; }
+  auto begin() { return values.begin(); }
+  auto end() { return values.end(); }
+  auto begin() const { return values.begin(); }
+  auto end() const { return values.end(); }
+  bool operator==(const PerKind &) const = default;
+};
+
+// What an image is to the demand: its block case, its longest side, and the generated variants that
+// may still come for it (none: nothing to wait for).
+struct GeneratedHold {
+  std::uint8_t block_case = 0;
+  std::uint32_t side = 0;
+  PerKind<bool> open;
+  explicit operator bool() const { return open[GeneratedKind::Full] || open[GeneratedKind::Reduced]; }
+  bool operator==(const GeneratedHold &) const = default;
+};
+
+// Which images need which generated variant, for one hello or for the union of several. A case is one
+// offered block family (including no block), for aligned or unaligned level zero.
 struct BasisDemand {
  private:
   static constexpr std::string_view kBlockFamilies[] = {"", "s3tc", "bptc", "rgtc", "etc2", "astc"};
@@ -17,14 +51,50 @@ struct BasisDemand {
 
  public:
   static constexpr std::size_t kCases = 2 * kBlockCases;
-  std::uint16_t cases = 0;
+  static constexpr std::uint32_t kNoLimit = std::numeric_limits<std::uint32_t>::max();
+  // For each case, the longest side up to which the full variant is wanted. 0: not at all.
+  std::array<std::uint32_t, kCases> full{};
+  // The side over which the reduced variant is wanted. A viewer's limit, so no smaller than 4096.
+  std::uint32_t reduced_over = kNoLimit;
 
-  // `generated`: the encoding the host makes (`uastc` or `astc`).
+  // `generated`: the encoding the host makes (`uastc` or `astc`). Only an ASTC demand reads the hello's
+  // `astcmax<N>`.
   static BasisDemand from_hello(std::string_view encodings, std::string_view gpu_formats,
                                 std::string_view receiver_kind, std::string_view generated = "uastc");
-  // The bit of the case an image falls in.
-  static std::uint16_t case_of(const PayloadCopy &copy);
-  bool wants(const PayloadCopy &copy) const { return cases != 0 && (cases & case_of(copy)) != 0; }
+  // A demand that covers every other one.
+  static constexpr BasisDemand all() {
+    BasisDemand demand;
+    demand.full.fill(kNoLimit);
+    demand.reduced_over = 0;
+    return demand;
+  }
+  // The image's case and longest side, with no variant open.
+  static GeneratedHold describe(const PayloadCopy &copy);
+
+  bool any() const { return *this != BasisDemand{}; }
+  bool wants(const GeneratedHold &image, GeneratedKind kind) const {
+    if (kind == GeneratedKind::Reduced) return image.side > reduced_over;
+    return full[image.block_case] != 0 && image.side <= full[image.block_case];
+  }
+  bool wants(const PayloadCopy &copy, GeneratedKind kind = GeneratedKind::Full) const {
+    return any() && wants(describe(copy), kind);
+  }
+  // Whether it wants a variant of the image that may still come.
+  bool waits_for(const GeneratedHold &image) const {
+    return std::any_of(std::begin(kGeneratedKinds), std::end(kGeneratedKinds),
+                       [&](GeneratedKind kind) { return image.open[kind] && wants(image, kind); });
+  }
+  void unite(const BasisDemand &other) {
+    for (std::size_t i = 0; i < kCases; ++i) full[i] = std::max(full[i], other.full[i]);
+    reduced_over = std::min(reduced_over, other.reduced_over);
+  }
+  // Whether it wants everything `other` does.
+  bool covers(const BasisDemand &other) const {
+    BasisDemand both = *this;
+    both.unite(other);
+    return both == *this;
+  }
+  bool operator==(const BasisDemand &) const = default;
 
  private:
   static std::size_t block_case(std::string_view family) {
@@ -37,17 +107,38 @@ struct BasisDemand {
   static bool bc_family(std::size_t family) {
     return family >= 1 && family <= 3;
   }
+
+  static std::string_view next_offer(std::string_view &list) {
+    const auto comma = list.find(',');
+    const auto token = list.substr(0, comma);
+    list = comma == std::string_view::npos ? std::string_view{} : list.substr(comma + 1);
+    return token;
+  }
+
+  // The first well-formed `astcmax<N>` of the list, 1 to 9 digits without a leading zero.
+  static std::uint32_t astc_limit(std::string_view encodings) {
+    constexpr std::string_view name = "astcmax";
+    while (!encodings.empty()) {
+      auto token = next_offer(encodings);
+      if (!token.starts_with(name)) continue;
+      token.remove_prefix(name.size());
+      if (token.empty() || token.size() > 9 || token[0] == '0' ||
+          !std::all_of(token.begin(), token.end(), [](char c) { return c >= '0' && c <= '9'; })) {
+        continue;
+      }
+      std::uint32_t limit = 0;
+      for (const char c : token) limit = limit * 10 + static_cast<std::uint32_t>(c - '0');
+      return limit;
+    }
+    return kNoLimit;
+  }
 };
 
 inline BasisDemand BasisDemand::from_hello(std::string_view encodings, std::string_view gpu_formats,
                                            std::string_view receiver_kind,
                                            std::string_view generated) {
-  const auto next_offer = [](std::string_view &list) {
-    const auto comma = list.find(',');
-    const auto token = list.substr(0, comma);
-    list = comma == std::string_view::npos ? std::string_view{} : list.substr(comma + 1);
-    return token;
-  };
+  const bool astc = generated == "astc";
+  const std::uint32_t limit = astc ? astc_limit(encodings) : kNoLimit;
   bool prefer_block = false;
   while (!encodings.empty()) {
     const auto encoding = next_offer(encodings);
@@ -64,18 +155,21 @@ inline BasisDemand BasisDemand::from_hello(std::string_view encodings, std::stri
       has_bc = has_bc || bc_family(family);
     }
     // An ASTC variant has no transcoder to fall back on.
-    if (generated == "astc" && (gpu & (1u << block_case("astc"))) == 0) return {};
+    if (astc && (gpu & (1u << block_case("astc"))) == 0) return {};
     BasisDemand demand;
     for (std::size_t slot = 0; slot < kCases; ++slot) {
       const auto family = slot % kBlockCases;
       const bool unaligned = slot >= kBlockCases;
       // The web export's loader cannot retarget a BC transcode. The canvas worker
       // filters out BC targets at this size and can still take UASTC.
-      if (generated == "uastc" && unaligned && has_bc && receiver_kind == "web-export") continue;
+      if (!astc && unaligned && has_bc && receiver_kind == "web-export") continue;
       const bool refused_block = unaligned && bc_family(family) && receiver_kind != "native";
       if (prefer_block && (gpu & (1u << family)) && !refused_block) continue;
-      demand.cases |= static_cast<std::uint16_t>(1u << slot);
+      demand.full[slot] = limit;
     }
+    // Over the limit the viewer can upload no original block either. A limit under 4096 leaves
+    // it the decoded image.
+    if (limit >= astc::kReducedSide) demand.reduced_over = limit;
     return demand;
   }
   return {};

@@ -1,6 +1,8 @@
 // The astcenc wrapper on synthetic images: exact block bytes, partial edge blocks, mip chains,
 // determinism across threads, refusals, and the opacity proof. Decoded pixels are checked with a
-// second, independent ASTC decoder (Android's, from the vendored basisu tree).
+// second, independent ASTC decoder (Android's, from the vendored basisu tree). Then the image an
+// `astc4096` variant is made of: its size, the resize, its mip chain and the proof in the
+// texture's own dimensions, against direct evaluations of their definitions.
 //   rs_astc_encode_test          the checks
 //   rs_astc_encode_test --bench  print the single-thread encode time per megapixel
 #include <algorithm>
@@ -15,6 +17,7 @@
 
 #include "encoder/3rdparty/android_astc_decomp.h"
 #include "rs_astc_encode.h"
+#include "rs_astc_reduce.h"
 #include "rs_sha256.h"
 
 namespace astc = grc::rs::astc;
@@ -284,7 +287,242 @@ void check_refusals() {
   refuses({{16, 16, im.px.data()}, {4, 8, im.px.data()}}, "a level of the wrong size");
 }
 
+std::uint32_t next_random(std::uint32_t *state) {
+  *state = *state * 1664525u + 1013904223u;
+  return *state >> 16;
+}
+
+Image noise(std::uint32_t w, std::uint32_t h, std::uint32_t seed) {
+  return make(w, h, [&seed](std::uint32_t, std::uint32_t, std::uint8_t *p) {
+    for (int c = 0; c < 3; ++c) p[c] = std::uint8_t(next_random(&seed));
+    // A third transparent, a third opaque, the rest anything.
+    const auto a = next_random(&seed);
+    p[3] = a % 3 == 0 ? 0 : a % 3 == 1 ? 255 : std::uint8_t(a >> 3);
+  });
+}
+
+Image resize(const Image &im, std::uint32_t w, std::uint32_t h) {
+  Image out{w, h, {}};
+  PageBytes px;
+  CHECK(astc::area_average(im.px.data(), {im.w, im.h}, {w, h}, &px), "%ux%u to %ux%u refused", im.w, im.h, w, h);
+  out.px.assign(px.begin(), px.end());
+  return out;
+}
+
+// The definition, one destination texel at a time: areas in units of 1/w by 1/h of a source texel.
+Image resize_by_definition(const Image &im, std::uint32_t w, std::uint32_t h) {
+  return make(w, h, [&](std::uint32_t dx, std::uint32_t dy, std::uint8_t *p) {
+    std::uint64_t plain[3] = {}, weighted[3] = {}, alpha = 0, area = 0;
+    for (std::uint64_t y = 0; y < im.h; ++y) {
+      const auto y0 = std::max<std::uint64_t>(y * h, std::uint64_t(dy) * im.h);
+      const auto y1 = std::min<std::uint64_t>((y + 1) * h, std::uint64_t(dy + 1) * im.h);
+      if (y0 >= y1) continue;
+      for (std::uint64_t x = 0; x < im.w; ++x) {
+        const auto x0 = std::max<std::uint64_t>(x * w, std::uint64_t(dx) * im.w);
+        const auto x1 = std::min<std::uint64_t>((x + 1) * w, std::uint64_t(dx + 1) * im.w);
+        if (x0 >= x1) continue;
+        const std::uint64_t part = (x1 - x0) * (y1 - y0);
+        const std::uint8_t *q = &im.px[(y * im.w + x) * 4];
+        for (int c = 0; c < 3; ++c) plain[c] += part * q[c], weighted[c] += part * q[3] * q[c];
+        alpha += part * q[3];
+        area += part;
+      }
+    }
+    CHECK(area == std::uint64_t(im.w) * im.h, "a texel covers the wrong area");
+    const auto half_up = [](std::uint64_t sum, std::uint64_t over) {
+      return std::uint8_t(sum / over + (2 * (sum % over) >= over ? 1 : 0));
+    };
+    for (int c = 0; c < 3; ++c) p[c] = alpha == 0 ? half_up(plain[c], area) : half_up(weighted[c], alpha);
+    p[3] = half_up(alpha, area);
+  });
+}
+
+void check_reduced_sizes() {
+  std::FILE *file = std::fopen(GRC_GOLDEN24_DIR "/astc4096-sizes.txt", "r");
+  CHECK(file != nullptr, "no size table");
+  if (file == nullptr) return;
+  char line[128];
+  int rows = 0;
+  while (std::fgets(line, sizeof line, file) != nullptr) {
+    unsigned w = 0, h = 0, rw = 0, rh = 0;
+    if (line[0] == '#' || std::sscanf(line, "%u %u %u %u", &w, &h, &rw, &rh) != 4) continue;
+    const auto got = astc::reduced_size(w, h);
+    CHECK(got.width == rw && got.height == rh, "%ux%u reduces to %ux%u, want %ux%u", w, h, got.width, got.height, rw, rh);
+    ++rows;
+  }
+  std::fclose(file);
+  CHECK(rows == 27, "%d rows in the size table", rows);
+}
+
+void check_resize() {
+  const auto flat = [](std::uint32_t w, std::uint32_t h, std::uint8_t a) {
+    return make(w, h, [a](std::uint32_t, std::uint32_t, std::uint8_t *p) { p[0] = 12, p[1] = 201, p[2] = 77, p[3] = a; });
+  };
+  for (const int a : {0, 1, 128, 254, 255}) {
+    const Image out = resize(flat(5380, 7, std::uint8_t(a)), 4096, 5);
+    CHECK(out.px == flat(4096, 5, std::uint8_t(a)).px, "a constant image changed at alpha %d", a);
+  }
+
+  // Half size: plain averages, halves up.
+  const Image pairs = make(4, 2, [](std::uint32_t x, std::uint32_t y, std::uint8_t *p) {
+    const std::uint8_t v[2][4] = {{0, 1, 10, 20}, {0, 1, 30, 41}};
+    p[0] = v[y][x], p[1] = 5, p[2] = 255, p[3] = 255;
+  });
+  const Image halved = resize(pairs, 2, 1);
+  CHECK(halved.px == (std::vector<std::uint8_t>{1, 5, 255, 255, 25, 5, 255, 255}), "2:1 averages");
+
+  // No bleed: hidden red takes no part in the colour, and alpha is a plain average.
+  const Image edge = make(4, 1, [](std::uint32_t x, std::uint32_t, std::uint8_t *p) {
+    const bool clear = x == 0 || x == 3;
+    p[0] = clear ? 255 : 0, p[1] = 0, p[2] = clear ? 0 : 200, p[3] = clear ? 0 : 255;
+  });
+  CHECK(resize(edge, 2, 1).px == (std::vector<std::uint8_t>{0, 0, 200, 128, 0, 0, 200, 128}), "transparent red bled");
+  // 3:2 at an edge: texel 0 is all of source 0 and half of source 1.
+  const Image third = make(3, 1, [](std::uint32_t x, std::uint32_t, std::uint8_t *p) {
+    p[0] = x == 0 ? 30 : 90, p[1] = p[2] = 0, p[3] = 255;
+  });
+  CHECK(resize(third, 2, 1).px == (std::vector<std::uint8_t>{50, 0, 0, 255, 90, 0, 0, 255}), "3:2 coverage");
+  // Nothing visible: the hidden colour is the plain average.
+  const Image hidden = make(2, 1, [](std::uint32_t x, std::uint32_t, std::uint8_t *p) {
+    p[0] = x ? 100 : 40, p[1] = 9, p[2] = 0, p[3] = 0;
+  });
+  CHECK(resize(hidden, 1, 1).px == (std::vector<std::uint8_t>{70, 9, 0, 0}), "a transparent average");
+
+  const std::uint32_t sizes[][4] = {{13, 7, 5, 3},     {17, 17, 16, 16}, {9, 4, 9, 3},   {40, 1, 13, 1},
+                                    {1, 31, 1, 7},     {5, 5, 5, 5},     {64, 48, 1, 1}, {4101, 5, 4096, 5},
+                                    {1, 5000, 1, 4096}, {8193, 1, 4096, 1}};
+  for (const auto &z : sizes) {
+    const Image im = noise(z[0], z[1], z[0] * 31 + z[1]);
+    CHECK(resize(im, z[2], z[3]).px == resize_by_definition(im, z[2], z[3]).px, "%ux%u to %ux%u differs from its definition",
+          z[0], z[1], z[2], z[3]);
+  }
+  PageBytes out;
+  CHECK(!astc::area_average(edge.px.data(), {4, 1}, {5, 1}, &out) && !astc::area_average(edge.px.data(), {4, 1}, {0, 1}, &out) &&
+            !astc::area_average(nullptr, {4, 1}, {2, 1}, &out) && !astc::area_average(edge.px.data(), {65536, 1}, {2, 1}, &out),
+        "an impossible resize was accepted");
+
+  // The chain: every level from the one before it, down to 1x1.
+  const Image wide = noise(5000, 11, 3);
+  std::vector<PageBytes> levels;
+  CHECK(astc::reduced_levels(wide.px.data(), {5000, 11}, false, &levels) && levels.size() == 1, "one level without mipmaps");
+  CHECK(astc::reduced_levels(wide.px.data(), {5000, 11}, true, &levels) && levels.size() == 13, "%zu levels", levels.size());
+  Image want = resize_by_definition(wide, 4096, 9);
+  for (std::size_t i = 0; i < levels.size(); ++i) {
+    if (i != 0) want = resize_by_definition(want, std::max(1u, want.w / 2), std::max(1u, want.h / 2));
+    CHECK(std::vector<std::uint8_t>(levels[i].begin(), levels[i].end()) == want.px, "level %zu", i);
+  }
+  // Integer arithmetic only, so these bytes are the same on every platform.
+  std::string all;
+  for (const PageBytes &level : levels) all.append(level.begin(), level.end());
+  const std::string hash = grc::sha256_hex(reinterpret_cast<const std::uint8_t *>(all.data()), all.size());
+  CHECK(hash == "a77892354d7ff525171c0f3ba104da1d150d6fdf873b113e086bbe8d822d1363", "the reduced image's bytes changed: %s; a change of bytes needs a new params id", hash.c_str());
+}
+
+// Whether a GOM1 of any cell size proves the texel (x, y) opaque.
+bool texel_proven(const PageBytes &map, std::uint32_t w, std::uint32_t h, std::uint32_t x, std::uint32_t y) {
+  if (map[17] != 0) return map[17] == 1;
+  const std::uint32_t side = 32u >> map[16];
+  const std::size_t bw = (std::size_t(w) + 31) / 32, blocks = bw * ((std::size_t(h) + 31) / 32);
+  const std::size_t want = (y / 32) * bw + x / 32;
+  const auto cls = [&](std::size_t i) { return (map[18 + i / 4] >> (2 * (i % 4))) & 3; };
+  if (cls(want) != 3) return cls(want) == 1;
+  std::size_t mask = 18 + (blocks + 3) / 4;
+  for (std::size_t i = 0; i < want; ++i) mask += cls(i) == 3 ? side * side / 8 : 0;
+  const std::uint32_t bit = ((y % 32) >> map[16]) * side + ((x % 32) >> map[16]);
+  return ((map[mask + bit / 8] >> (bit % 8)) & 1) != 0;
+}
+
+void check_reduced_opacity() {
+  // Against the definition: a cell is proven when no reduced texel under it, or beside one, is short of
+  // opaque. The reduced images here are arbitrary, so each size meets many alignments.
+  const std::uint32_t sizes[][4] = {{53, 21, 40, 16}, {64, 64, 32, 32}, {97, 3, 41, 1}, {33, 70, 33, 69}, {7, 130, 1, 31},
+                                    {40, 40, 7, 9}};
+  for (const auto &z : sizes) {
+    const std::uint32_t W = z[0], H = z[1], w = z[2], h = z[3];
+    for (std::uint32_t round = 0; round < 12; ++round) {
+      std::uint32_t seed = round * 77 + W;
+      PageBytes alpha(std::size_t(w) * h, 255);
+      const std::uint32_t holes = round == 0 ? 0 : 1 + (round * w * h) / 300;
+      for (std::uint32_t i = 0; i < holes; ++i) alpha[next_random(&seed) % alpha.size()] = round % 2 ? 1 : 0;
+      const PageBytes map = astc::reduced_opacity(alpha, {w, h}, {W, H});
+      CHECK(map.size() >= 18 && map[16] == 2, "no proof of 4-texel cells");
+      if (map.size() < 18) continue;
+      std::uint32_t gw = 0, gh = 0;
+      std::memcpy(&gw, map.data() + 8, 4), std::memcpy(&gh, map.data() + 12, 4);
+      CHECK(gw == W && gh == H, "the proof is %ux%u", gw, gh);
+      const auto touches = [](std::uint64_t texel, std::uint64_t from, std::uint64_t to, std::uint64_t small, std::uint64_t whole) {
+        for (std::int64_t t = std::int64_t(texel) - 1; t <= std::int64_t(texel) + 1; ++t) {
+          if (t < 0 || t >= std::int64_t(small)) continue;
+          if (std::uint64_t(t) * whole < to * small && std::uint64_t(t + 1) * whole > from * small) return true;
+        }
+        return false;
+      };
+      for (std::uint32_t y = 0; y < H; y += 4) {
+        for (std::uint32_t x = 0; x < W; x += 4) {
+          bool opaque = true;
+          for (std::uint32_t ry = 0; ry < h && opaque; ++ry) {
+            if (!touches(ry, y, std::min(y + 4, H), h, H)) continue;
+            for (std::uint32_t rx = 0; rx < w && opaque; ++rx)
+              if (alpha[std::size_t(ry) * w + rx] != 255 && touches(rx, x, std::min(x + 4, W), w, W)) opaque = false;
+          }
+          CHECK(texel_proven(map, W, H, x, y) == opaque, "%ux%u over %ux%u: cell at %u,%u", W, H, w, h, x, y);
+        }
+      }
+    }
+  }
+  CHECK(astc::reduced_opacity(PageBytes(16, 0), {4, 4}, {9, 9}).at(17) == 2, "a clear image is not whole-transparent");
+  CHECK(astc::reduced_opacity(PageBytes(15, 0), {4, 4}, {9, 9}).empty() && astc::reduced_opacity(PageBytes(16, 0), {4, 4}, {3, 9}).empty(),
+        "a wrong shape gave a proof");
+
+  // Through the encoder: sample the texture's proven texels densely, as a bilinear lookup in the reduced
+  // image reads them, with the independent decoder.
+  const Image source = make(5000, 24, [](std::uint32_t x, std::uint32_t y, std::uint8_t *p) {
+    p[0] = std::uint8_t(x), p[1] = std::uint8_t(y * 9), p[2] = 40;
+    p[3] = x % 700 < 300 ? 255 : x % 700 < 500 ? std::uint8_t(x * 7) : 0;
+  });
+  const auto size = astc::reduced_size(5000, 24);
+  std::vector<PageBytes> levels;
+  CHECK(astc::reduced_levels(source.px.data(), {5000, 24}, false, &levels), "reduce");
+  const PageBytes blocks = encode({{size.width, size.height, std::vector<std::uint8_t>(levels[0].begin(), levels[0].end())}});
+  const auto pixels = decode(blocks.data(), size.width, size.height);
+  astc::Codec codec;
+  const PageBytes map = codec.reduced_opacity(blocks.data(), blocks.size(), size, {5000, 24});
+  CHECK(map.size() > 18, "no mixed proof");
+  if (map.size() <= 18) return;
+  int proven = 0, wrong = 0;
+  for (std::uint32_t y = 0; y < 24; ++y) {
+    for (std::uint32_t x = 0; x < 5000; ++x) {
+      if (!texel_proven(map, 5000, 24, x, y)) continue;
+      ++proven;
+      for (const double fx : {0.0, 0.5, 0.999}) for (const double fy : {0.0, 0.5, 0.999}) {
+        const int u = int(std::floor((x + fx) * size.width / 5000 - 0.5)), v = int(std::floor((y + fy) * size.height / 24 - 0.5));
+        for (int dy = 0; dy < 2; ++dy) for (int dx = 0; dx < 2; ++dx) {
+          const int rx = std::clamp(u + dx, 0, int(size.width) - 1), ry = std::clamp(v + dy, 0, int(size.height) - 1);
+          wrong += pixels[(std::size_t(ry) * size.width + rx) * 4 + 3] != 255;
+        }
+      }
+    }
+  }
+  CHECK(wrong == 0, "%d samples of proven texels are not opaque", wrong);
+  // 300 of each 700 columns are opaque. The margins and the encoder's blocks cost a few at each edge.
+  CHECK(proven > 24 * 5000 * 3 / 7 * 9 / 10, "only %d texels proven", proven);
+  CHECK(codec.reduced_opacity(blocks.data(), blocks.size() - 16, size, {5000, 24}).empty(), "a short body gave a proof");
+}
+
+void bench_reduce() {
+  const Image im = noise(5380, 1320, 1);
+  for (int i = 0; i < 5; ++i) {
+    std::vector<PageBytes> levels;
+    const auto t0 = std::chrono::steady_clock::now();
+    astc::reduced_levels(im.px.data(), {im.w, im.h}, i % 2 != 0, &levels);
+    const auto t1 = std::chrono::steady_clock::now();
+    std::printf("reduce 5380x1320, %zu levels: %.1f ms\n", levels.size(),
+                std::chrono::duration<double, std::milli>(t1 - t0).count());
+  }
+}
+
 void bench() {
+  bench_reduce();
   const Image im = sprite(2048, 2048);
   for (int i = 0; i < 3; ++i) {
     const auto t0 = std::chrono::steady_clock::now();
@@ -313,6 +551,10 @@ int main(int argc, char **argv) {
   check_opacity();
   check_threads();
   check_refusals();
+  check_reduced_sizes();
+  check_resize();
+  check_reduced_opacity();
+  CHECK(astc::kReducedParamsId == std::string(astc::kParamsId) + "/max4096", "reduced params");
   if (g_fail == 0) std::printf("rs_astc_encode_test: ok\n");
   return g_fail == 0 ? 0 : 1;
 }

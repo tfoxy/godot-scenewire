@@ -268,9 +268,10 @@ PayloadCopy ramp_copy(int w, int h, std::uint8_t seed, std::uint8_t alpha, Paylo
 }
 
 grc::rs::BasisJobPtr run_astc(const PayloadCopy &copy, const PayloadPtr &bytes,
-                              const grc::rs::BasisConfig &config) {
+                              const grc::rs::BasisConfig &config,
+                              grc::rs::GeneratedKind kind = grc::rs::GeneratedKind::Full) {
   auto job = std::make_shared<grc::rs::BasisJob>(1, 1, copy.hash, bytes, "RGBA8", copy.width, copy.height,
-                                                 true, copy.source_key);
+                                                 true, copy.source_key, kind);
   grc::rs::run_basis_job(job.get(), config);
   return job;
 }
@@ -360,6 +361,140 @@ void test_astc_jobs() {
   texture_cache().close();
   texture_delivery_set_basis(false, BasisConfig());
   check(grc::test::remove_tree(dir), "remove the ASTC cache");
+}
+
+// The reduced variant of an oversized image: its own body size, cache entry and proof.
+void test_astc_reduced_jobs() {
+  using namespace grc::rs;
+  const std::string dir = grc::test::temp_directory("grc-astc-reduced");
+  std::string error;
+  check(texture_cache().open({dir, 0}, &error), "open the ASTC cache");
+  BasisConfig config;
+  config.codec = GeneratedCodec::Astc;
+  config.astc_opacity = true;
+  config.min_px = 1;
+  texture_delivery_set_basis(true, config);
+  BasisConfig lookup = config;
+  lookup.encode_workers = 0;
+  constexpr auto kReduced = GeneratedKind::Reduced;
+
+  PayloadPtr bytes;
+  const auto copy = ramp_copy(5000, 6, 40, 255, &bytes);
+  const auto full = run_astc(copy, bytes, config);
+  const auto full_hash = full->outcome().hash;
+  check(run_astc(copy, bytes, lookup, kReduced)->outcome().lookup_miss, "the full variant's entry is not the reduced one's");
+  const auto cold = run_astc(copy, bytes, config, kReduced);
+  const auto &made = cold->outcome();
+  check(made.ok && made.cache == "miss" && !made.store_failed && made.hash != full_hash &&
+            made.params == "astcenc-5.3.0/4x4/ldr-linear/fastest/max4096",
+        "a reduced job encodes and stores");
+  if (!made.ok || made.body == nullptr) return;
+  const auto identity = identity_of(made.body, InflateSite::Basis);
+  const auto data = block_data_bytes("ASTC_4x4", 4096, 5, true);
+  std::vector<std::uint8_t> header;
+  payload_header(payload_meta("ASTC_4x4", 4096, 5, true, data), static_cast<std::size_t>(data), &header);
+  check(identity != nullptr && identity->size() == header.size() + static_cast<std::size_t>(data) &&
+            std::equal(header.begin(), header.end(), identity->begin()) &&
+            grc::sha256_hex(identity->data(), identity->size()) == made.hash,
+        "the body is an ASTC_4x4 GRT1 of 4096x5 with that size's mip chain");
+  const auto map = identity_of(made.opacity.body, InflateSite::Basis);
+  const auto dimension = [](const PageBytes &m, std::size_t at) {
+    return m[at] | m[at + 1] << 8 | m[at + 2] << 16 | m[at + 3] << 24;
+  };
+  check(map != nullptr && map->size() == 18 && (*map)[17] == 1 && dimension(*map, 8) == 5000 && dimension(*map, 12) == 6,
+        "the proof has the texture's dimensions");
+  const auto runs = texture_delivery_basis_stats();
+  check(runs.encodes_run == 2 && runs.reduced.encodes_run == 1, "the reduced encode is counted as one");
+
+  // A restart: no encode of either.
+  texture_cache().close();
+  check(texture_cache().open({dir, 0}, &error) && texture_cache().stats().entries == 4, "two bodies and two proofs persist");
+  const auto warm = run_astc(copy, bytes, lookup, kReduced);
+  check(warm->outcome().ok && warm->outcome().cache == "hit" && warm->outcome().hash == made.hash &&
+            warm->outcome().opacity.hash == made.opacity.hash && run_astc(copy, bytes, lookup)->outcome().hash == full_hash &&
+            texture_delivery_basis_stats().encodes_run == 2,
+        "a warm restart serves both without an encode");
+
+  // Two sizes can reduce to one body. Each keeps a proof of its own size.
+  PayloadPtr flat_bytes[2];
+  PayloadCopy flat[2];
+  std::string bodies[2], proofs[2];
+  for (int i = 0; i < 2; ++i) {
+    const int w = 8192 << i, h = 4 << i;
+    PageBytes pixels(static_cast<std::size_t>(w) * h * 4, 255);
+    flat_bytes[i] = std::make_shared<const PayloadBytes>(encode_payload(5, w, h, false, pixels.data(), pixels.size()));
+    flat[i].status = "ok";
+    flat[i].format = 5;
+    flat[i].width = w;
+    flat[i].height = h;
+    flat[i].hash = flat[i].source_key = grc::sha256_hex(flat_bytes[i]->data(), flat_bytes[i]->size());
+    BasisJob job(1, 1, flat[i].hash, flat_bytes[i], "RGBA8", w, h, false, flat[i].source_key, kReduced);
+    run_basis_job(&job, config);
+    check(job.outcome().ok, "reduce a flat image");
+    bodies[i] = job.outcome().hash;
+    proofs[i] = job.outcome().opacity.hash;
+  }
+  check(bodies[0] == bodies[1] && !proofs[0].empty() && !proofs[1].empty() && proofs[0] != proofs[1],
+        "one reduced body has a proof for each texture size");
+
+  PayloadPtr small_bytes;
+  const auto small = ramp_copy(10, 6, 40, 255, &small_bytes);
+  check(!run_astc(small, small_bytes, config, kReduced)->outcome().ok, "an image within 4096 has no reduced variant");
+  texture_cache().close();
+  texture_delivery_set_basis(false, BasisConfig());
+  check(grc::test::remove_tree(dir), "remove the ASTC cache");
+}
+
+// An eager stream (a file sink, the prepare step) makes both variants of an oversized image, and only
+// the full one of any other.
+void test_astc_reduced_eager() {
+  using namespace grc::rs;
+  BasisConfig config;
+  config.codec = GeneratedCodec::Astc;
+  config.min_px = 1;
+  texture_delivery_set_basis(true, config);
+  DeliveryPolicy policy;
+  policy.mode = "astc";
+  texture_delivery_set_policy(policy);
+  Mirror mirror;
+  mirror.set_root(kRootViewport, kRootCanvas, kRootXform);
+  std::vector<BasisJobPtr> jobs;
+  mirror.set_basis_submit([&](const BasisJobPtr &job) {
+    jobs.push_back(job);
+    return true;
+  });
+  PayloadPtr wide_bytes, small_bytes;
+  const auto wide = ramp_copy(4100, 2, 9, 255, &wide_bytes);
+  const auto small = ramp_copy(4096, 2, 9, 255, &small_bytes);
+  mirror.texture_2d_create(400, wide, wide_bytes, 1);
+  mirror.texture_2d_create(500, small, small_bytes, 1);
+  drawing_item(&mirror, 600, 400, 1);
+  drawing_item(&mirror, 601, 500, 1);
+  mirror.service_basis(true, false);
+  check(jobs.size() == 3, "three encodes for two images");
+  if (jobs.size() != 3) return;
+  for (std::size_t i = 0; i < 3; ++i) {
+    check(mirror.basis_prepare_result(400) == BasisResult::Pending || i == 2, "prepare waits for both variants");
+    run_basis_job(jobs[i].get(), config);
+    mirror.service_basis(true, false);
+  }
+  check(mirror.basis_prepare_result(400) == BasisResult::Encoded && mirror.basis_prepare_result(500) == BasisResult::Encoded &&
+            jobs.size() == 3,
+        "and reports their outcome once");
+  const auto frame = mirror.snapshot(1, 1);
+  int two = 0, one = 0;
+  for (const auto &entry : frame.state.textures) {
+    if (entry.variants.size() == 2 && entry.width == 4100 && entry.variants[0].encoding == grc::rs2::VariantEncoding::Astc &&
+        entry.variants[1].encoding == grc::rs2::VariantEncoding::Astc4096 &&
+        frame.payloads.count(entry.variants[0].hash) == 1 && frame.payloads.count(entry.variants[1].hash) == 1) {
+      ++two;
+    }
+    if (entry.variants.size() == 1 && entry.width == 4096) ++one;
+    check(!entry.pending_astc && !entry.pending_astc4096, "an eager stream names nothing pending");
+  }
+  check(two == 1 && one == 1, "the oversized image lists both, the other one the full variant");
+  texture_delivery_set_basis(false, BasisConfig());
+  texture_delivery_set_policy(DeliveryPolicy());
 }
 
 // Another process stores the key while this job encodes: its body is published, and the proof
@@ -1115,6 +1250,8 @@ int main() {
   test_basis_lookup_only(true);
   test_astc_jobs();
   test_astc_winner();
+  test_astc_reduced_jobs();
+  test_astc_reduced_eager();
   test_astc_mirror();
   test_basis_prepare_result();
   test_live_basis_copy_settlement();

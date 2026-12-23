@@ -1223,8 +1223,9 @@ fn replace_once(hay: &[u8], from: &str, to: &str) -> Vec<u8> {
     [&hay[..at], to.as_bytes(), &hay[at + from.len()..]].concat()
 }
 
-/// Applying hints does not emit a shim batch. A new logical size changes the image's
-/// override, and re-stamping the same size does not issue it again.
+/// Applying hints does not emit a shim batch. A new logical size replaces the image and sets its
+/// override, since Godot reads a drawn texture's size only once. Re-stamping the same size does
+/// neither again.
 #[test]
 fn sets_the_size_override_and_ignores_hints() {
     let g15 = golden();
@@ -1236,9 +1237,9 @@ fn sets_the_size_override_and_ignores_hints() {
     // Batch 0 is begin_session; batch k is the apply after seq k.
     let mut tex11 = None;
     for (k, ((hw, ha), (pw, pa))) in hints.iter().zip(&patch).enumerate() {
-        assert_eq!(ha, pa, "batch {k}: arena");
         let found = size_overrides(hw);
         if k != 8 {
+            assert!(ha == pa, "batch {k}: arena");
             assert!(found.is_empty(), "batch {k}: unexpected override {found:?}");
             assert!(hw == pw, "batch {k} differs from the unhinted scene");
             continue;
@@ -1248,8 +1249,11 @@ fn sets_the_size_override_and_ignores_hints() {
         assert_eq!((w, h), (17, 12));
         tex11 = Some(rid);
         let mut without = hw.clone();
-        without.drain(at..at + 4);
-        assert!(&without == pw, "seq 8: the override is not the only extra call");
+        let replace = [rs_core_capi::ops::Op::TextureReplaceWithImage as u32, rid];
+        let from = hw.windows(2).position(|w| w == replace).unwrap();
+        without.drain(from..at + 4);
+        assert!(&without == pw, "seq 8: the replacement is not the only extra call");
+        assert_eq!(ha.len(), pa.len() + 4 * (256 + 64 + 16 + 4 + 1), "seq 8: the image and its mipmaps");
     }
     assert!(tex11.is_some());
     assert!(patch.iter().all(|(w, _)| size_overrides(w).is_empty()));
@@ -1269,14 +1273,14 @@ fn sets_the_size_override_and_ignores_hints() {
     assert_eq!(seen, 5);
 }
 
-/// A changed override is set again, and a removed one is set back to the payload's size (Godot
-/// cannot clear one): edit the full transaction at seq 21 to give texture 11 a new override or remove it.
+/// A changed override is set again, and a removed one goes with the image the replacement drops:
+/// edit the full transaction at seq 21 to give texture 11 a new override or remove it.
 #[test]
 fn a_changed_or_removed_size_override_is_set_again() {
     let g15 = golden();
     let path = g15.join("hints.rs24");
     let data = std::fs::read(&path).unwrap();
-    for (to, want) in [("\"size_override\":[14,13],", (14, 13)), ("", (16, 16))] {
+    for (to, want) in [("\"size_override\":[14,13],", Some((21, 14, 13))), ("", None)] {
         let edited = edit_records(&data, 24, 21, |seq, meta| {
             if seq != 21 {
                 return meta.to_vec();
@@ -1293,7 +1297,14 @@ fn a_changed_or_removed_size_override_is_set_again() {
             .enumerate()
             .flat_map(|(k, (w, _))| size_overrides(w).into_iter().map(move |o| (k, o.2, o.3)))
             .collect();
-        assert_eq!(set, vec![(8, 17, 12), (21, want.0, want.1)], "{to:?}");
+        let expected: Vec<_> = [(8, 17, 12)].into_iter().chain(want).collect();
+        assert_eq!(set, expected, "{to:?}");
+        let replaced = |words: &[u32]| {
+            let op = rs_core_capi::ops::Op::TextureReplaceWithImage as u32;
+            let kind = rs_core_capi::ops::KIND_TEXTURE;
+            words.windows(2).any(|w| w[0] == op && w[1] >> 29 == kind)
+        };
+        assert!(replaced(&batches[8].0) && replaced(&batches[21].0), "{to:?}");
     }
 }
 

@@ -30,7 +30,9 @@ class Generator {
   virtual const char *encoding() const = 0;  // the cache's encoding name
   virtual std::string params() const = 0;
   virtual const char *ext() const = 0;
-  virtual const char *opacity_params() const = 0;
+  virtual std::string opacity_params() const = 0;
+  // Whether encode() reads level 0 alone.
+  virtual bool base_only() const { return false; }
   // Whether a stored body can be this job's variant.
   virtual bool accepts(const PageBytes &body) const = 0;
   virtual bool encode(const std::vector<PageBytes> &levels, PageBytes *body, std::string *error) = 0;
@@ -39,11 +41,10 @@ class Generator {
 
  protected:
   explicit Generator(const BasisJob &job) : job_(job) {}
-  // Calls `level(width, height, rgba)` for each level.
+  // Calls `level(width, height, rgba)` for each level, the first of size `size`.
   template <typename F>
-  void each_level(const std::vector<PageBytes> &levels, F &&level) const {
-    auto w = static_cast<std::uint32_t>(job_.width());
-    auto h = static_cast<std::uint32_t>(job_.height());
+  static void each_level(astc::Size size, const std::vector<PageBytes> &levels, F &&level) {
+    auto [w, h] = size;
     for (const PageBytes &l : levels) {
       level(w, h, l.data());
       w = std::max<std::uint32_t>(1, w >> 1);
@@ -62,11 +63,12 @@ class UastcGenerator final : public Generator {
     return id != nullptr ? id : "";
   }
   const char *ext() const override { return "ktx2"; }
-  const char *opacity_params() const override { return "basisu-1.60/astc4x4-linear/gom1/cell2"; }
+  std::string opacity_params() const override { return "basisu-1.60/astc4x4-linear/gom1/cell2"; }
   bool accepts(const PageBytes &) const override { return true; }
   bool encode(const std::vector<PageBytes> &levels, PageBytes *body, std::string *error) override {
     std::vector<::rs::basis::Level> in;
-    each_level(levels, [&in](std::uint32_t w, std::uint32_t h, const std::uint8_t *rgba) {
+    const astc::Size size{static_cast<std::uint32_t>(job_.width()), static_cast<std::uint32_t>(job_.height())};
+    each_level(size, levels, [&in](std::uint32_t w, std::uint32_t h, const std::uint8_t *rgba) {
       in.push_back({w, h, rgba});
     });
     ::rs::basis::EncodeResult r = ::rs::basis::encode_uastc_ktx2(in.data(), in.size(), level_);
@@ -82,26 +84,40 @@ class UastcGenerator final : public Generator {
   int level_;
 };
 
-// An ASTC_4x4 GRT1 payload of the entry's shape.
+// An ASTC_4x4 GRT1 payload of the entry's shape, or for a Reduced job of the reduced one.
 class AstcGenerator final : public Generator {
  public:
-  explicit AstcGenerator(const BasisJob &job) : Generator(job) {
-    const std::int64_t bytes = block_data_bytes(kFormat, job.width(), job.height(), job.mipmaps());
+  explicit AstcGenerator(const BasisJob &job)
+      : Generator(job), reduced_(job.kind() == GeneratedKind::Reduced),
+        entry_{static_cast<std::uint32_t>(job.width()), static_cast<std::uint32_t>(job.height())},
+        size_(reduced_ ? astc::reduced_size(entry_.width, entry_.height) : entry_) {
+    const std::int64_t bytes = block_data_bytes(kFormat, size_.width, size_.height, job.mipmaps());
     data_bytes_ = static_cast<std::size_t>(std::max<std::int64_t>(bytes, 0));
-    payload_header(payload_meta(kFormat, job.width(), job.height(), job.mipmaps(), bytes), data_bytes_,
+    payload_header(payload_meta(kFormat, size_.width, size_.height, job.mipmaps(), bytes), data_bytes_,
                    &header_);
   }
   const char *encoding() const override { return "astc"; }
-  std::string params() const override { return astc::kParamsId; }
+  std::string params() const override { return reduced_ ? astc::kReducedParamsId : astc::kParamsId; }
   const char *ext() const override { return "grt.zst"; }
-  const char *opacity_params() const override { return astc::kOpacityParamsId; }
+  std::string opacity_params() const override {
+    if (!reduced_) return astc::kOpacityParamsId;
+    return std::string(astc::kReducedOpacityParamsId) + "/" + std::to_string(entry_.width) + "x" +
+           std::to_string(entry_.height);
+  }
+  bool base_only() const override { return reduced_; }
   bool accepts(const PageBytes &body) const override {
     return body.size() == header_.size() + data_bytes_ &&
            std::equal(header_.begin(), header_.end(), body.begin());
   }
   bool encode(const std::vector<PageBytes> &levels, PageBytes *body, std::string *error) override {
+    std::vector<PageBytes> small;
+    if (reduced_ && (std::max(entry_.width, entry_.height) <= astc::kReducedSide ||
+                     !astc::reduced_levels(levels[0].data(), entry_, job_.mipmaps(), &small))) {
+      *error = "the image cannot be reduced to 4096";
+      return false;
+    }
     std::vector<astc::Level> in;
-    each_level(levels, [&in](std::uint32_t w, std::uint32_t h, const std::uint8_t *rgba) {
+    each_level(size_, reduced_ ? small : levels, [&in](std::uint32_t w, std::uint32_t h, const std::uint8_t *rgba) {
       in.push_back({w, h, rgba});
     });
     *body = header_;
@@ -112,13 +128,17 @@ class AstcGenerator final : public Generator {
   }
   PageBytes opacity(const PageBytes &body) override {
     if (!accepts(body)) return {};
-    const auto w = static_cast<std::uint32_t>(job_.width());
-    const auto h = static_cast<std::uint32_t>(job_.height());
-    return codec_.opacity(body.data() + header_.size(), astc::level_bytes(w, h), w, h);
+    const std::uint8_t *blocks = body.data() + header_.size();
+    const std::size_t bytes = astc::level_bytes(size_.width, size_.height);
+    return reduced_ ? codec_.reduced_opacity(blocks, bytes, size_, entry_)
+                    : codec_.opacity(blocks, bytes, size_.width, size_.height);
   }
 
  private:
   static constexpr const char *kFormat = "ASTC_4x4";
+  bool reduced_;
+  astc::Size entry_;
+  astc::Size size_;  // the body's
   PageBytes header_;
   std::size_t data_bytes_ = 0;
   astc::Codec codec_;
@@ -202,12 +222,12 @@ void run_basis_job(BasisJob *job, const BasisConfig &config) {
   const auto source = rs::identity_of(job->source(), rs::InflateSite::Basis);
   std::vector<PageBytes> levels;
   if (source == nullptr || !grt1_rgba8_levels(*source, job->format(), job->width(), job->height(),
-                                              job->mipmaps(), &levels)) {
+                                              job->mipmaps(), &levels, generator->base_only())) {
     out.error = "decoded payload is not an RGBA8/RGB8 GRT1 of the entry's shape";
     job->finish(std::move(out));
     return;
   }
-  texture_delivery_note_encode_run();
+  texture_delivery_note_encode_run(job->kind());
   PageBytes body;
   const std::uint64_t t0 = now_ns();
   const bool encoded = generator->encode(levels, &body, &out.error);

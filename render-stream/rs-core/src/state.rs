@@ -93,7 +93,10 @@ pub use particles::{
     ParticleFloats, Particles, ParticlesDrawOrder, ParticlesMode, ParticlesTransformAlign,
     ProcessBuiltin, ProcessParam, SubEmitterMode, PARTICLE_EMIT_FLOATS,
 };
-pub use texture::{CanvasTexture, Texture, TextureKind, TextureVariant, VariantEncoding};
+pub use texture::{
+    astc4096_size, CanvasTexture, PendingVariants, Texture, TextureKind, TextureVariant,
+    VariantEncoding, ASTC_LIMIT,
+};
 pub use viewport::{ViewportCanvas, ViewportClear, ViewportSurface, ViewportUpdate, ViewportsMode};
 
 wire_enum!(Origin { Created = "created", RootQuery = "root-query", Adopted = "adopted" });

@@ -6,6 +6,8 @@ import { mismatches, NEVER, PICKED, type PickOracle } from "./gate8-id-checks";
 
 interface Report {
   gpuFormats: string;
+  /** The page's own reading of MAX_TEXTURE_SIZE. */
+  maxTextureSide: number;
   mode: string;
   sabotage: string | null;
   provenance: { ok: boolean };
@@ -97,14 +99,18 @@ export const PURE_HELLO =
   '{"type":"hello","protocol":"render-stream/24","receiver":"gsw-render-stream-client","receiver_kind":"gsw-canvas","credit_stage":"submitted","credit_window":8,"inbound_buffer_bytes":16777216,"token":null,"manifest_sha256":null,"presentation_backing_w":640,"presentation_backing_h":360,"presentation_css_w":640,"presentation_css_h":360,"dpr_milli":1000,"texture_encodings":"decoded","gpu_formats":"none","live_coding":"zstd-base,zstd"}';
 /** F2: the hello a context with `gpuFormats` sends: the pinned bytes with gpu_formats filled in and
  * texture_encodings `block,decoded` once any family is stated (`decoded` for `none`), with `astc`
- * between them when that family is. Written out
+ * and the page's own texture limit between them when that family is. Written out
  * here, not taken from the client, like the bytes themselves. */
-export function helloFor(pinned: string, gpuFormats: string): string {
+export function helloFor(
+  pinned: string,
+  gpuFormats: string,
+  maxTextureSide: number,
+): string {
   const encodings =
     gpuFormats === "none"
       ? "decoded"
       : gpuFormats.split(",").includes("astc")
-        ? "block,astc,decoded"
+        ? `block,astc,astcmax${maxTextureSide},decoded`
         : "block,decoded";
   return pinned
     .replace('"gpu_formats":"none"', `"gpu_formats":"${gpuFormats}"`)
@@ -219,7 +225,7 @@ export async function runG8id2(g: string): Promise<G8aCheck[]> {
     "The /24 hello with no extensions matches the expected bytes",
     (r) =>
       r.hellos.length === 1 &&
-      r.hellos[0] === helloFor(PURE_HELLO, r.gpuFormats)
+      r.hellos[0] === helloFor(PURE_HELLO, r.gpuFormats, r.maxTextureSide)
         ? []
         : ["pure hello bytes changed"],
   );
@@ -229,7 +235,7 @@ export async function runG8id2(g: string): Promise<G8aCheck[]> {
     "The /24 hello with TAG1-only wants matches the expected bytes",
     (r) =>
       r.hellos.length === 1 &&
-      r.hellos[0] === helloFor(TAG1_HELLO, r.gpuFormats)
+      r.hellos[0] === helloFor(TAG1_HELLO, r.gpuFormats, r.maxTextureSide)
         ? []
         : ["TAG1 hello bytes changed"],
   );

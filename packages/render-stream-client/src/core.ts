@@ -351,6 +351,9 @@ export interface StreamCore {
   motion?(): CoreMotion | null;
   draw(seq: number): void;
   takeUploadFallback?(): UploadFallback | undefined;
+  /** The context's MAX_TEXTURE_SIZE. When it shrank, `takeUploadFallback` then answers what to
+   * fetch instead of the bodies over it. */
+  setMaxTextureSide?(side: number): void;
   /** Use no ASTC from here on; `takeUploadFallback` then answers what to fetch instead. */
   stopAstc?(): void;
   /** This context rejected an ASTC upload: later hellos leave the family out. */
@@ -797,7 +800,8 @@ export class WasmStreamCore implements StreamCore, ExtensionCore {
 
   setMaxTextureSide(side: number): void {
     this.maxTextureSide = side;
-    this.g.set_max_texture_side?.(side);
+    this.uploadFallbackPending ||=
+      (this.g.set_max_texture_side?.(side) ?? 0) > 0;
   }
 
   prepareExecutor(): void {

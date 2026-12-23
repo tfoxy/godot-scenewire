@@ -512,6 +512,7 @@
       "paths": [
         "render-stream/third_party/astcenc/**",
         "render-stream/capture/src/rs_astc_encode.*",
+        "render-stream/capture/src/rs_astc_reduce.*",
         "render-stream/capture/test/rs_astc_encode_test.cpp",
         "render-stream/capture/src/rs_passthrough_view.h",
         "render-stream/capture/test/rs_live_astc_tests.h"

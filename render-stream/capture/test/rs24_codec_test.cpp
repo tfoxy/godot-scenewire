@@ -1614,6 +1614,119 @@ void test_astc_entries() {
         "a pending key takes part in the entry's identity");
 }
 
+// The text of `key` in the JSON object `object`, up to the comma or bracket that ends it.
+std::string json_field(const std::string &object, const std::string &key) {
+  const std::string name = "\"" + key + "\":";
+  const auto found = object.find(name);
+  if (found == std::string::npos) return "";
+  const auto begin = found + name.size();
+  auto end = begin;
+  bool quoted = false;
+  for (int depth = 0; end < object.size(); ++end) {
+    const char c = object[end];
+    if (c == '"') quoted = !quoted;
+    if (quoted) continue;
+    if (depth == 0 && (c == ',' || c == '}' || c == ']')) break;
+    depth += c == '{' || c == '[' ? 1 : c == '}' || c == ']' ? -1 : 0;
+  }
+  return object.substr(begin, end - begin);
+}
+
+std::string json_text(const std::string &object, const std::string &key) {
+  const std::string value = json_field(object, key);
+  return value.size() >= 2 && value.front() == '"' ? value.substr(1, value.size() - 2) : "";
+}
+
+std::vector<TextureVariant> parse_variants(const std::string &object) {
+  std::vector<TextureVariant> out;
+  const std::string list = json_field(object, "variants");
+  for (auto at = list.find("{\"encoding\""); at != std::string::npos; at = list.find("{\"encoding\"", at + 1)) {
+    const std::string row = list.substr(at, list.find("{\"encoding\"", at + 1) - at);
+    TextureVariant v;
+    const std::string encoding = json_text(row, "encoding");
+    for (const auto e : {VariantEncoding::Block, VariantEncoding::Uastc, VariantEncoding::Etc1s, VariantEncoding::Astc,
+                         VariantEncoding::Astc4096}) {
+      if (encoding == to_wire(e)) v.encoding = e;
+    }
+    v.hash = json_text(row, "hash");
+    v.payload_bytes = std::stoull(json_field(row, "payload_bytes"));
+    v.format = json_text(row, "format");
+    v.has_format = !v.format.empty();
+    v.params = json_text(row, "params");
+    v.has_params = !v.params.empty();
+    const std::string opacity = json_field(row, "opacity");
+    if (!opacity.empty()) {
+      v.opacity_hash = json_text(opacity, "hash");
+      v.opacity_payload_bytes = std::stoull(json_field(opacity, "payload_bytes"));
+    }
+    out.push_back(std::move(v));
+  }
+  return out;
+}
+
+// Every texture row and hint of every ASTC golden, read into the codec's own structs and written again,
+// is the golden's text.
+void test_astc_goldens() {
+  std::size_t rows = 0, hints = 0, lists = 0;
+  for (const char *name :
+       {"astc-only", "astc-opacity", "astc-block", "astc-pending-ready", "astc-pending-dropped", "astc-pending-block",
+        "astc-hinted", "astc-hinted-block", "astc-carried", "astc-delayed-carried", "astc-odd-mips",
+        "astc-optional-blocks", "astc-optional-decoded", "astc4096-only", "astc4096-both", "astc4096-opacity",
+        "astc4096-carried-mips", "astc4096-pending", "astc4096-pending-both", "astc4096-pending-dropped",
+        "astc4096-hinted"}) {
+    for (const Bytes &record : read_recording(std::string(name) + ".rs24")) {
+      const std::string meta = metadata(record);
+      if (meta.starts_with(R"({"type":"resource_hint",)")) {
+        ResourceHint hint;
+        hint.hash = json_text(meta, "hash");
+        hint.format = json_text(meta, "format");
+        hint.width = std::stoi(json_field(meta, "width"));
+        hint.height = std::stoi(json_field(meta, "height"));
+        hint.mipmaps = json_field(meta, "mipmaps") == "true";
+        hint.payload_bytes = std::stoull(json_field(meta, "payload_bytes"));
+        hint.variants = parse_variants(meta);
+        hint.cause = HintCause::Warm;
+        check(encode_resource_hint(hint) == record, std::string(name) + ": the hint is the golden's");
+        ++hints;
+        continue;
+      }
+      if (!is_transaction(record)) continue;
+      const std::string list = json_field(meta, "textures");
+      if (list == "[]") continue;
+      const std::string row = list.substr(1, list.size() - 2);
+      auto entry = golden::texture_a(1, json_text(row, "hash"));
+      entry.width = std::stoi(json_field(row, "width"));
+      entry.height = std::stoi(json_field(row, "height"));
+      entry.mipmaps = json_field(row, "mipmaps") == "true";
+      entry.version = std::stoull(json_field(row, "version"));
+      entry.payload_bytes = std::stoull(json_field(row.substr(0, row.find("\"variants\"")), "payload_bytes"));
+      entry.variants = parse_variants(row);
+      const std::string pending = json_text(row, "pending");
+      entry.pending_astc = pending == "astc" || pending == "astc,astc4096";
+      entry.pending_astc4096 = pending == "astc4096" || pending == "astc,astc4096";
+      lists += entry.pending_astc && entry.pending_astc4096;
+      if (const std::string size = json_field(row, "size_override"); !size.empty()) {
+        entry.size_override_w = static_cast<std::uint16_t>(std::stoi(size.substr(1)));
+        entry.size_override_h = static_cast<std::uint16_t>(std::stoi(size.substr(size.find(',') + 1)));
+      }
+      auto txn = make_full(mini_state());
+      txn.textures = {entry};
+      check(json_field(metadata(encode_transaction(txn)), "textures") == list,
+            std::string(name) + ": the texture row is the golden's");
+      ++rows;
+    }
+  }
+  check(rows == 29 && hints == 3 && lists == 2, "the ASTC goldens hold the rows this test expects");
+
+  // The two pending names are separate parts of an entry's identity.
+  const auto plain = golden::texture_a(1, "524bb5df83fffab2bd29cd43f1a470032fbca3c70481bba9329e17ae4684a6a1");
+  auto full = plain, reduced = plain;
+  full.pending_astc = true;
+  reduced.pending_astc4096 = true;
+  check(texture_entry_difference(plain, reduced) != nullptr && texture_entry_difference(full, reduced) != nullptr,
+        "a pending astc4096 takes part in the entry's identity");
+}
+
 void test_refilled_session_viewport() {
   namespace root = grc::rs;
   Session session = draw_session(Encoding::Full, golden::kFullStreamId,
@@ -2085,6 +2198,7 @@ int main() {
   test_hand_built_draw_patches();
   test_uastc_opacity();
   test_astc_entries();
+  test_astc_goldens();
   test_patch_u8_rule();
   test_records_from_base_and_target();
   test_multimesh_patch_rules();

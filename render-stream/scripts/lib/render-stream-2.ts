@@ -818,7 +818,7 @@ export interface TransactionTexture {
   /** new at /9 (render-stream.md "Textures and variants"): the alternative payloads, sorted by
    * encoding, at most one each; present only in a /9 stream. */
   variants?: TextureVariant[];
-  pending?: "astc";
+  pending?: "astc" | "astc4096" | "astc,astc4096";
   /** new at /15 (render-stream.md "Textures and variants"): the logical size Godot draws an "ok"
    * image at, present only when it differs from width/height. */
   size_override?: [number, number];
@@ -833,7 +833,7 @@ export interface TransactionTexture {
 
 /** render-stream.md "Textures and variants": one alternative payload of an ok image texture. */
 export interface TextureVariant {
-  encoding: "block" | "uastc" | "etc1s" | "astc";
+  encoding: "block" | "uastc" | "etc1s" | "astc" | "astc4096";
   hash: string;
   payload_bytes: number;
   format: string | null;
@@ -1591,7 +1591,42 @@ export function viewportFloatCount(rows: number): number {
 }
 const VARIANT_KEYS = ["encoding", "hash", "payload_bytes", "format", "params"];
 const VARIANT_KEYS_WITH_OPACITY = [...VARIANT_KEYS, "opacity"];
-const VARIANT_ENCODINGS = ["block", "uastc", "etc1s", "astc"] as const;
+const VARIANT_ENCODINGS = [
+  "block",
+  "uastc",
+  "etc1s",
+  "astc",
+  "astc4096",
+] as const;
+const PENDING_VARIANTS = ["astc", "astc4096", "astc,astc4096"] as const;
+const isAstcEncoding = (encoding: string): boolean =>
+  encoding === "astc" || encoding === "astc4096";
+
+/** render-stream.md "Texture payload": the size of a w x h entry's `astc4096` body, or null when the
+ * entry has no side over 4096 and may not have one. */
+export function astc4096Size(w: number, h: number): [number, number] | null {
+  const longest = Math.max(w, h);
+  if (longest <= 4096) return null;
+  const side = (s: number): number =>
+    Math.max(1, Math.floor((2 * s * 4096 + longest) / (2 * longest)));
+  return [side(w), side(h)];
+}
+
+/** What is wrong with an ASTC variant of a w x h entry beside its encoder prefix, or null. */
+function astcVariantProblem(
+  v: TextureVariant,
+  w: number,
+  h: number,
+): string | null {
+  if (v.format !== "ASTC_4x4")
+    return `an ${v.encoding} variant requires format ASTC_4x4`;
+  const limited = v.encoding === "astc4096";
+  if (limited && astc4096Size(w, h) === null)
+    return "an astc4096 variant on an entry within 4096";
+  if ((v.params?.endsWith("/max4096") ?? false) !== limited)
+    return `an ${v.encoding} variant has another size's params`;
+  return null;
+}
 const TEXTURE_DELIVERY_KEYS = ["mode", "encoder"];
 // The variants each mode offers beside `decoded`.
 const DELIVERY_MODE_ENCODINGS: Record<string, readonly string[]> = {
@@ -1599,7 +1634,7 @@ const DELIVERY_MODE_ENCODINGS: Record<string, readonly string[]> = {
   passthrough: ["block"],
   "basis-uastc": ["block", "uastc"],
   "basis-etc1s": ["etc1s"],
-  astc: ["block", "astc"],
+  astc: ["block", "astc", "astc4096"],
 };
 const CANVAS_TEXTURE_KEYS = ["diffuse", "filter", "repeat"];
 const BASE_MESH_KEYS = [
@@ -2788,7 +2823,7 @@ function variantsSchemaProblem(variants: unknown): string | null {
       if (
         variant.encoding !== "block" &&
         variant.encoding !== "uastc" &&
-        variant.encoding !== "astc"
+        !isAstcEncoding(variant.encoding)
       )
         return "has an opacity reference on an unsupported variant encoding";
       const opacity = variant.opacity;
@@ -2877,7 +2912,8 @@ function checkTextureEntrySchema(t: unknown, offset: number): string[] {
   if (!isInt(t.payload_bytes) || t.payload_bytes < 0) {
     return err('"payload_bytes" is not a non-negative integer');
   }
-  if (pending && t.pending !== "astc") return err('"pending" must be "astc"');
+  if (pending && !isOneOf(t.pending, PENDING_VARIANTS))
+    return err('"pending" must be "astc", "astc4096" or "astc,astc4096"');
   const problem = variantsSchemaProblem(t.variants);
   if (problem !== null) return err(problem);
   if (hasOverride) {
@@ -8179,12 +8215,17 @@ function checkDeliveryInvariants(
       (!okImage ||
         declaration.mode !== "astc" ||
         !live ||
-        variants.some((v) => v.encoding === "astc"))
+        variants.some((v) => t.pending?.split(",").includes(v.encoding)))
     ) {
       return err(
-        "pending astc requires a live ok image without an astc variant in astc mode",
+        "pending requires a live ok image without the named variants in astc mode",
       );
     }
+    if (
+      t.pending?.split(",").includes("astc4096") &&
+      astc4096Size(t.width, t.height) === null
+    )
+      return err("pending astc4096 on an entry within 4096");
     let previous = -1;
     const hashes = new Set<string>(t.hash === null ? [] : [t.hash]);
     for (const v of variants) {
@@ -8214,9 +8255,9 @@ function checkDeliveryInvariants(
         }
         if (v.params !== null) return err("a block variant has params");
       } else {
-        if (v.encoding === "astc") {
-          if (v.format !== "ASTC_4x4")
-            return err("an astc variant requires format ASTC_4x4");
+        if (isAstcEncoding(v.encoding)) {
+          const problem = astcVariantProblem(v, t.width, t.height);
+          if (problem !== null) return err(problem);
         } else if (v.format !== null)
           return err(`a ${v.encoding} variant has a format`);
         if (declaration.encoder === null) {
@@ -10336,7 +10377,7 @@ export function createRecordingValidator(
       const delivery = res.texture_delivery;
       if (
         delivery?.mode === "astc" ||
-        meta.variants.some((v) => v.encoding === "astc")
+        meta.variants.some((v) => isAstcEncoding(v.encoding))
       ) {
         const hashes = new Set([meta.hash]);
         for (const v of meta.variants) {
@@ -10346,8 +10387,8 @@ export function createRecordingValidator(
               ? v.format !== null &&
                 v.format in BLOCK_FORMATS &&
                 v.params === null
-              : v.encoding === "astc" &&
-                v.format === "ASTC_4x4" &&
+              : isAstcEncoding(v.encoding) &&
+                astcVariantProblem(v, meta.width, meta.height) === null &&
                 delivery.encoder !== null &&
                 v.params?.startsWith(`${delivery.encoder}/`));
           if (!valid || hashes.has(v.hash)) {
@@ -11051,22 +11092,25 @@ export function createRecordingValidator(
           if (
             !astcMode &&
             t.payload_bytes > inlineMaxBytes &&
-            v.encoding !== "astc"
+            !isAstcEncoding(v.encoding)
           )
             continue;
           if (!carriedHashes.has(v.hash)) continue;
-          if (v.encoding === "block" || v.encoding === "astc") {
+          if (v.encoding === "block" || isAstcEncoding(v.encoding)) {
+            // delivery-entry already refused an astc4096 variant without a size.
+            const [width, height] = (v.encoding === "astc4096" &&
+              astc4096Size(t.width, t.height)) || [t.width, t.height];
             const blockShape = resourcePayloadShapes.get(v.hash);
             if (
               blockShape === undefined ||
               blockShape.format !== v.format ||
-              blockShape.width !== t.width ||
-              blockShape.height !== t.height ||
+              blockShape.width !== width ||
+              blockShape.height !== height ||
               blockShape.mipmaps !== t.mipmaps ||
               (resourcePayloadLengths.get(v.hash) ?? -1) !== v.payload_bytes
             ) {
               return [
-                `resource-payload: record at offset ${offset}: the resource for ${v.encoding} variant ${v.hash} of texture ${t.id} is not a ${v.format} ${t.width}x${t.height} GRT1 payload of ${v.payload_bytes} bytes`,
+                `resource-payload: record at offset ${offset}: the resource for ${v.encoding} variant ${v.hash} of texture ${t.id} is not a ${v.format} ${width}x${height} GRT1 payload of ${v.payload_bytes} bytes`,
               ];
             }
           } else {

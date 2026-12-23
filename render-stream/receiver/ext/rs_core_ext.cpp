@@ -26,6 +26,13 @@
 #include <utility>
 #include <vector>
 
+#ifdef _WIN32
+extern "C" __declspec(dllimport) void *__stdcall GetModuleHandleA(const char *name);
+extern "C" __declspec(dllimport) void *__stdcall GetProcAddress(void *module, const char *name);
+#else
+#include <dlfcn.h>
+#endif
+
 #include "gdextension_interface.h"
 #include "rs_core_capi.h"
 #include "ct_ledger.h"
@@ -1917,6 +1924,69 @@ void ret_string(GDExtensionVariantPtr r, const std::string &s) {
   gd.from[GDEXTENSION_VARIANT_TYPE_STRING](r, &str.s);
 }
 
+// PFB: RenderingServer.get_current_rendering_method() is
+// "gl_compatibility". Read once.
+bool rendering_is_gl_compatibility() {
+  static int known = -1;
+  if (known >= 0) return known == 1;
+  known = 0;
+  StringName rs_name("RenderingServer"), method("get_current_rendering_method");
+  void *rs = gd.global_get_singleton(rs_name.ptr());
+  GDExtensionMethodBindPtr bind =
+      rs != nullptr ? gd.classdb_get_method_bind(rs_name.ptr(), method.ptr(), 201670096) : nullptr;
+  if (bind != nullptr) {
+    Str name{};
+    gd.ptrcall(bind, rs, nullptr, &name);
+    GDExtensionInt n = gd.string_to_utf8(&name, nullptr, 0);
+    std::string text(static_cast<size_t>(n > 0 ? n : 0), '\0');
+    if (n > 0) gd.string_to_utf8(&name, text.data(), n);
+    gd.dtor[GDEXTENSION_VARIANT_TYPE_STRING](&name);
+    known = text == "gl_compatibility" ? 1 : 0;
+  }
+  return known == 1;
+}
+
+// GL_MAX_TEXTURE_SIZE of the context current on this thread, 0 when there is none. Godot tells
+// scripts no texture limit under gl_compatibility, so this asks the GL library the engine loaded.
+int64_t gl_max_texture_side() {
+#ifdef _WIN32
+#define RS_GL_CALL __stdcall
+#else
+#define RS_GL_CALL
+#endif
+  using GetIntegerv = void(RS_GL_CALL *)(unsigned int, int *);
+#undef RS_GL_CALL
+  constexpr unsigned int MAX_TEXTURE_SIZE = 0x0D33;
+  auto ask = [](void *function) {
+    int side = 0;
+    if (function != nullptr) reinterpret_cast<GetIntegerv>(function)(MAX_TEXTURE_SIZE, &side);
+    return side > 0 ? side : 0;
+  };
+#ifdef _WIN32
+  void *gl = GetModuleHandleA("opengl32.dll");
+  return gl != nullptr ? ask(GetProcAddress(gl, "glGetIntegerv")) : 0;
+#else
+  for (const char *name : {"libGLESv2.so", "libGL.so.1", "libOpenGL.so.0", "libGLESv2.so.2"}) {
+    void *gl = dlopen(name, RTLD_LAZY | RTLD_NOLOAD);
+    if (gl == nullptr) continue;
+    int side = ask(dlsym(gl, "glGetIntegerv"));
+    dlclose(gl);
+    if (side > 0) return side;
+  }
+  // An EGL context can come without any of these loaded by name.
+  for (const char *name : {"libEGL.so", "libEGL.so.1"}) {
+    void *egl = dlopen(name, RTLD_LAZY | RTLD_NOLOAD);
+    if (egl == nullptr) continue;
+    using GetProc = void *(*)(const char *);
+    auto get = reinterpret_cast<GetProc>(dlsym(egl, "eglGetProcAddress"));
+    int side = ask(get != nullptr ? get("glGetIntegerv") : nullptr);
+    dlclose(egl);
+    if (side > 0) return side;
+  }
+  return 0;
+#endif
+}
+
 // ------------------------------------------------------------------------------ methods
 
 enum Method : int {
@@ -1943,6 +2013,8 @@ enum Method : int {
   M_UNSTAGE,
   M_APPLY_TIMING,
   M_SET_DELIVERY,
+  M_MAX_TEXTURE_SIDE,
+  M_SET_MAX_TEXTURE_SIDE,
   M_SET_VARIANT_UPGRADE,
   M_SET_TRANSCODE_LOG,
   M_TAKE_TRANSCODES,
@@ -2002,6 +2074,8 @@ constexpr MethodSpec METHODS[M_COUNT] = {
     {"unstage", 1},          // (hash: String) -> void (G7o3)
     {"apply_timing", 0},     // () -> int: the last apply's plan | execute << 21 | stats << 42, in us (G7o3)
     {"set_delivery", 2},     // (texture_encodings: String, gpu_formats: String) -> String ("" ok; G8kp)
+    {"max_texture_side", 0}, // () -> int: gl_compatibility's largest texture side (0 unknown)
+    {"set_max_texture_side", 1}, // (side: int) -> void: no compressed texture over it is chosen
     {"set_variant_upgrade", 1}, // (on: bool) -> void (G8ku: D6 upgrade instead of keep)
     {"set_transcode_log", 1}, // (hash_uploads: bool) -> void (G8ku: hash each transcoded upload)
     {"take_transcodes", 0},  // () -> String: a JSON array of the KTX2 transcodes since the last call
@@ -2185,6 +2259,14 @@ void method_call(void *userdata, GDExtensionClassInstancePtr instance, const GDE
       } else {
         text_string(inst, static_cast<Variant *>(ret));
       }
+      return;
+    }
+    case M_MAX_TEXTURE_SIDE: {
+      ret_int(ret, rendering_is_gl_compatibility() ? gl_max_texture_side() : 0);
+      return;
+    }
+    case M_SET_MAX_TEXTURE_SIDE: {
+      rsc_set_max_texture_side(inst->core, arg_int(args[0]));
       return;
     }
     case M_SET_VARIANT_UPGRADE: {
@@ -2436,28 +2518,6 @@ void method_ptrcall(void *, GDExtensionClassInstancePtr, const GDExtensionConstT
 // ------------------------------------------------------------------------------ class
 
 const char *CLASS_NAME = "RsCore";
-
-// PFB: RenderingServer.get_current_rendering_method() is
-// "gl_compatibility". Read once.
-bool rendering_is_gl_compatibility() {
-  static int known = -1;
-  if (known >= 0) return known == 1;
-  known = 0;
-  StringName rs_name("RenderingServer"), method("get_current_rendering_method");
-  void *rs = gd.global_get_singleton(rs_name.ptr());
-  GDExtensionMethodBindPtr bind =
-      rs != nullptr ? gd.classdb_get_method_bind(rs_name.ptr(), method.ptr(), 201670096) : nullptr;
-  if (bind != nullptr) {
-    Str name{};
-    gd.ptrcall(bind, rs, nullptr, &name);
-    GDExtensionInt n = gd.string_to_utf8(&name, nullptr, 0);
-    std::string text(static_cast<size_t>(n > 0 ? n : 0), '\0');
-    if (n > 0) gd.string_to_utf8(&name, text.data(), n);
-    gd.dtor[GDEXTENSION_VARIANT_TYPE_STRING](&name);
-    known = text == "gl_compatibility" ? 1 : 0;
-  }
-  return known == 1;
-}
 
 GDExtensionObjectPtr create_instance(void *, GDExtensionBool) {
   StringName parent("RefCounted");

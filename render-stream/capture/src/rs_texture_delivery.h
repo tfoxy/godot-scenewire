@@ -10,8 +10,9 @@
 // a `uastc` variant (a KTX2 payload), encoded lazily on the encode pool (rs_texture_basis.h) and
 // published as a patch entry with one more variant at an equal `version`. `astc` runs the same
 // pipeline (eligibility, queue, cache, attach) with another codec: the generated variant is an
-// ASTC 4x4 GRT1 payload instead of a KTX2 one. The names below that say Basis belong to that shared
-// pipeline and serve both codecs. `basis-etc1s` stays
+// ASTC 4x4 GRT1 payload instead of a KTX2 one. An image with a side over 4096 can also get an
+// `astc4096` variant, reduced to that side (rs_astc_reduce.h), as a second job of that pipeline.
+// The names below that say Basis belong to the shared pipeline and serve both codecs. `basis-etc1s` stays
 // refused at /9 (`delivery_mode_implemented`). Below /9 nothing here runs: the hooks build a
 // block payload only when `texture_delivery_block_enabled()` (a /9 stream under a mode offering
 // `block`), and the codec never writes the key, so the seam changes no existing byte.
@@ -89,8 +90,8 @@ struct OpacityPayload {
   PayloadPtr body;
 };
 
-// The one variant the host makes for a texture (uastc or astc, as the mode says), as an entry lists
-// it. An empty hash means none.
+// One variant the host makes for a texture (GeneratedKind), as an entry lists it. An empty hash means
+// none.
 struct GeneratedVariant {
   std::string hash;
   std::string params;
@@ -180,30 +181,35 @@ enum class BasisResult : std::uint8_t {
   Pending, Updated, Format, Small, Encoded, CacheHit, CacheMiss, Failed, Unavailable, Cancelled, StoreFailed,
 };
 const char *basis_result_name(BasisResult result);
-// Pending when an ok image can enter the Basis queue, otherwise the eligibility rule it fails.
+// Whether the codec makes this variant for an image of that size. Only ASTC has a reduced one, for a
+// side over 4096.
+bool generates_kind(GeneratedCodec codec, GeneratedKind kind, std::int64_t width, std::int64_t height);
+// Pending when an ok image can enter the Basis queue, otherwise the eligibility rule it fails. It
+// holds for every variant of the image.
 // A block-compressed source counts by the format of its decoded payload.
 BasisResult basis_decline(const std::string &format, std::int64_t width,
                           std::int64_t height, bool updated, std::int64_t min_px);
 
 // The mip levels of a GRT1 payload of `format` (RGBA8 or RGB8), as straight RGBA8 (RGB8 gains
 // alpha 255), level 0 first, each max(1, w >> i) x max(1, h >> i). False on a payload whose
-// header or size disagrees.
+// header or size disagrees. `base_only` checks every level and returns level 0 alone.
 bool grt1_rgba8_levels(const PageBytes &grt1, const std::string &format,
                        std::int64_t width, std::int64_t height, bool mipmaps,
-                       std::vector<PageBytes> *levels);
+                       std::vector<PageBytes> *levels, bool base_only = false);
 
 // One lazy encode (D6): the entry's decoded payload at the version it was taken from. Header-only:
 // the mirror creates it, the encode pool (rs_texture_basis.h) finishes it exactly once.
 class BasisJob {
  public:
   // `cache_source`: the entry's D7 source key (G8kc, PayloadCopy::source_key), empty when the
-  // persisted cache is closed; the job then always encodes.
+  // persisted cache is closed; the job then always encodes. The shape is always the source's.
   BasisJob(std::uint32_t id, std::uint64_t version, std::string source_hash,
            PayloadPtr source, std::string format,
-           std::int64_t width, std::int64_t height, bool mipmaps, std::string cache_source = "")
+           std::int64_t width, std::int64_t height, bool mipmaps, std::string cache_source = "",
+           GeneratedKind kind = GeneratedKind::Full)
       : id_(id), version_(version), source_hash_(std::move(source_hash)),
         source_(std::move(source)), format_(std::move(format)), width_(width), height_(height),
-        mipmaps_(mipmaps), cache_source_(std::move(cache_source)) {}
+        mipmaps_(mipmaps), cache_source_(std::move(cache_source)), kind_(kind) {}
 
   struct Outcome {
     bool ok = false;
@@ -260,6 +266,7 @@ class BasisJob {
   std::int64_t height() const { return height_; }
   bool mipmaps() const { return mipmaps_; }
   const std::string &cache_source() const { return cache_source_; }
+  GeneratedKind kind() const { return kind_; }  // the variant it makes
   std::uint64_t created_ns() const { return created_ns_; }
   const Outcome &outcome() const { return outcome_; }  // valid once done()
 
@@ -273,6 +280,7 @@ class BasisJob {
   std::int64_t height_;
   bool mipmaps_;
   std::string cache_source_;
+  GeneratedKind kind_;
   const std::uint64_t created_ns_ = static_cast<std::uint64_t>(
       std::chrono::duration_cast<std::chrono::nanoseconds>(
           std::chrono::steady_clock::now().time_since_epoch()).count());
@@ -284,8 +292,15 @@ class BasisJob {
 };
 using BasisJobPtr = std::shared_ptr<BasisJob>;
 
-// Lazy encode totals since arm, for `stream.gate8.delivery_stats` (Q3 "all typed and counted").
+// Lazy encode totals since arm, for `stream.gate8.delivery_stats` (Q3 "all typed and counted"). They
+// count both variants of a texture, and `reduced` says how many of them were `astc4096`.
 struct BasisStats {
+  struct Reduced {
+    std::int64_t built = 0;
+    std::int64_t failed = 0;
+    std::int64_t encodes_run = 0;
+    std::int64_t cache_hits = 0;
+  } reduced;
   std::int64_t built = 0;        // variants attached to an entry
   std::int64_t bytes = 0;
   std::int64_t failed = 0;       // encoder refusals or failures (no variant)
@@ -300,14 +315,14 @@ struct BasisStats {
   std::int64_t cache_misses = 0;       // jobs the persisted cache had no usable variant for
   std::uint64_t encode_ns_total = 0;
   std::uint64_t encode_ns_max = 0;
-  std::uint64_t encode_px_total = 0;   // level-0 texels encoded (for ms per Mpx)
+  std::uint64_t encode_px_total = 0;   // level-0 texels encoded, a reduced variant's own (for ms per Mpx)
   std::uint64_t queue_ns_total = 0;    // the jobs' waits for a worker
   std::uint64_t queue_ns_max = 0;
 };
 void texture_delivery_note_basis_decline(BasisResult reason);
 void texture_delivery_note_basis_submit();
 // Every encode actually run (on an encode worker), whether or not its result is attached.
-void texture_delivery_note_encode_run();
+void texture_delivery_note_encode_run(GeneratedKind kind = GeneratedKind::Full);
 void texture_delivery_note_basis_result(bool attached, bool stale, const BasisJob &job);
 BasisStats texture_delivery_basis_stats();
 
@@ -321,13 +336,13 @@ struct VariantRequest {
   bool mipmaps = false;
   std::uint64_t version = 1;  // the entry's content version (D6)
   BlockVariant block;         // G8kp: the hooked bytes as a block GRT1 (empty hash: none)
-  GeneratedVariant generated;  // the finished lazy encode of this version's decoded payload
+  PerKind<GeneratedVariant> generated;  // the finished lazy encodes of this version's decoded payload
 };
 
-// The variants the host has ready for this entry, sorted by encoding (block, uastc, etc1s, astc), at
-// most one each: under a mode offering `block`, the request's block variant when it has one
-// (G8kp); under basis-uastc or astc, the request's generated variant when its encode finished, in
-// that mode's encoding. Never a variant whose hash is the entry's own.
+// The variants the host has ready for this entry, sorted by encoding (block, uastc, etc1s, astc,
+// astc4096), at most one each: under a mode offering `block`, the request's block variant when it has
+// one (G8kp); under basis-uastc or astc, the request's generated variants whose encodes finished, in
+// that mode's encodings. Never a variant whose hash is the entry's own.
 std::vector<rs2::TextureVariant> texture_variants(const VariantRequest &request);
 
 }  // namespace rs

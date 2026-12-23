@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "rs_canvas_texture_shim.h"
@@ -267,20 +268,21 @@ void test_delivery_seam() {
   grc::rs::parse_delivery_policy("basis-uastc", &d, &error);
   grc::rs::texture_delivery_set_policy(d);
   check(grc::rs::texture_variants(request).size() == 1, "basis-uastc before an encode: block only");
-  request.generated.hash = std::string(64, 'c');
-  request.generated.payload_bytes = 77;
-  request.generated.params = "basisu-1.60/uastc-l1/zstd6/linear";
+  auto &made = request.generated[grc::rs::GeneratedKind::Full];
+  made.hash = std::string(64, 'c');
+  made.payload_bytes = 77;
+  made.params = "basisu-1.60/uastc-l1/zstd6/linear";
   const std::vector<grc::rs2::TextureVariant> both = grc::rs::texture_variants(request);
   check(both.size() == 2 && both[0].encoding == grc::rs2::VariantEncoding::Block &&
             both[1].encoding == grc::rs2::VariantEncoding::Uastc && !both[1].has_format &&
-            both[1].has_params && both[1].params == request.generated.params &&
+            both[1].has_params && both[1].params == made.params &&
             both[1].payload_bytes == 77,
         "basis-uastc lists block, then the attached uastc variant");
-  request.generated.hash = request.hash;
+  made.hash = request.hash;
   check(grc::rs::texture_variants(request).size() == 1, "never a uastc variant repeating the base hash");
   grc::rs::parse_delivery_policy("passthrough", &d, &error);
   grc::rs::texture_delivery_set_policy(d);
-  request.generated.hash = std::string(64, 'c');
+  made.hash = std::string(64, 'c');
   check(grc::rs::texture_variants(request).size() == 1, "passthrough never lists uastc");
   grc::rs::texture_delivery_set_policy(grc::rs::DeliveryPolicy());
 
@@ -292,18 +294,31 @@ void test_delivery_seam() {
             astc_declared.encoder == "astcenc-5.3.0",
         "astc is implemented, offers block and declares its encoder");
   grc::rs::texture_delivery_set_policy(d);
-  request.generated = {std::string(64, 'd'), "astcenc-5.3.0/4x4/ldr-linear/fastest", 88,
-                       std::string(64, 'e'), 18};
+  made = {std::string(64, 'd'), "astcenc-5.3.0/4x4/ldr-linear/fastest", 88, std::string(64, 'e'), 18};
   const auto astc_listed = grc::rs::texture_variants(request);
   check(astc_listed.size() == 2 && astc_listed[0].encoding == grc::rs2::VariantEncoding::Block &&
             astc_listed[1].encoding == grc::rs2::VariantEncoding::Astc &&
             std::string(grc::rs2::to_wire(astc_listed[1].encoding)) == "astc" &&
             astc_listed[1].has_format && astc_listed[1].format == "ASTC_4x4" &&
-            astc_listed[1].has_params && astc_listed[1].params == request.generated.params &&
+            astc_listed[1].has_params && astc_listed[1].params == made.params &&
             astc_listed[1].payload_bytes == 88 && astc_listed[1].opacity_hash == std::string(64, 'e') &&
             astc_listed[1].opacity_payload_bytes == 18,
         "astc lists block, then the generated variant");
-  request.generated.hash = request.block.hash;
+  // The reduced variant is last, with or without the full one, and only in this mode.
+  auto &reduced = request.generated[grc::rs::GeneratedKind::Reduced];
+  reduced = {std::string(64, 'f'), "astcenc-5.3.0/4x4/ldr-linear/fastest/max4096", 44, "", 0};
+  const auto all_listed = grc::rs::texture_variants(request);
+  check(all_listed.size() == 3 && std::string(grc::rs2::to_wire(all_listed[2].encoding)) == "astc4096" &&
+            all_listed[2].has_format && all_listed[2].format == "ASTC_4x4" &&
+            all_listed[2].params == reduced.params && all_listed[2].payload_bytes == 44,
+        "astc lists the reduced variant after the full one");
+  const auto full = std::exchange(made, {});
+  const auto alone = grc::rs::texture_variants(request);
+  check(alone.size() == 2 && alone[1].encoding == grc::rs2::VariantEncoding::Astc4096,
+        "the reduced variant needs no full one");
+  made = full;
+  reduced = {};
+  made.hash = request.block.hash;
   check(grc::rs::texture_variants(request).size() == 1, "never an astc variant repeating the block hash");
   grc::rs::texture_delivery_set_policy(grc::rs::DeliveryPolicy());
   grc::rs::BasisConfig codec;

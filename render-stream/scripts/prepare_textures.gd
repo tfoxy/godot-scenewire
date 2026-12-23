@@ -9,7 +9,8 @@ extends SceneTree
 ## into an ImageTexture, any other file as an Image turned into an ImageTexture. The capture's texture hooks
 ## then see the same texture_2d_create the game would make, compute the same D7 source key and
 ## fill the cache through the same code as a live session. Hold each texture until the capture
-## reports its encode outcome, with at most two outstanding textures per worker.
+## reports its encode outcome, with at most two outstanding textures per worker. Under ASTC a texture
+## with a side over 4096 has two variants, and the capture reports once, when both have an outcome.
 ##
 ## Environment: RS_PREPARE_LIST (absolute path of the list), RS_PREPARE_LOG (optional: one JSONL
 ## line per file), GRC_EXTENSION (absolute path of the .gdextension).

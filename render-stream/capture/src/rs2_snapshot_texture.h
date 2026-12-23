@@ -67,15 +67,20 @@ inline const char *to_wire(TextureReason v) {
 }
 
 // new at /9 (render-stream.md "Textures and variants"), in wire order.
-enum class VariantEncoding : std::uint8_t { Block, Uastc, Etc1s, Astc };
+enum class VariantEncoding : std::uint8_t { Block, Uastc, Etc1s, Astc, Astc4096 };
 inline const char *to_wire(VariantEncoding v) {
   switch (v) {
   case VariantEncoding::Block: return "block";
   case VariantEncoding::Uastc: return "uastc";
   case VariantEncoding::Etc1s: return "etc1s";
   case VariantEncoding::Astc: return "astc";
+  case VariantEncoding::Astc4096: return "astc4096";
   }
   return "block";
+}
+// The encodings only a session of mode `astc` lists: the full image and the one reduced to 4096.
+inline bool is_astc(VariantEncoding v) {
+  return v == VariantEncoding::Astc || v == VariantEncoding::Astc4096;
 }
 
 // A canvas texture's own state (render-stream.md "Textures and variants", G2d); null ("has_canvas = false")
@@ -96,9 +101,9 @@ struct TextureVariant {
   VariantEncoding encoding = VariantEncoding::Block;
   std::string hash;  // 64 lowercase hex
   std::uint64_t payload_bytes = 0;
-  bool has_format = false;  // block and astc
+  bool has_format = false;  // block, astc and astc4096
   std::string format;
-  bool has_params = false;  // generated variants (uastc, etc1s, astc)
+  bool has_params = false;  // generated variants (uastc, etc1s, astc, astc4096)
   std::string params;       // the params_id
   std::string opacity_hash;  // empty when no map was computed (never on etc1s)
   std::uint64_t opacity_payload_bytes = 0;
@@ -126,16 +131,18 @@ struct TextureEntry {
   std::int32_t width = 0;
   std::int32_t height = 0;
   bool mipmaps = false;
-  // `"pending":"astc"` (render-stream.md "Textures and variants"): the host is preparing an ASTC
-  // variant it has not listed yet. Only on an ok image of a live session of mode `astc`.
+  // The names in `pending` (render-stream.md "Textures and variants"): the ASTC variants the host is
+  // preparing and has not listed yet. Only on an ok image of a live session of mode `astc`, and
+  // `astc4096` only with a side over 4096.
   bool pending_astc = false;
+  bool pending_astc4096 = false;
   // new at /15 (render-stream.md "Textures and variants"): the logical size Godot draws an `ok` image
   // at, set only when it differs from (width, height); 0 x 0 when absent. Written only by a /15
   // mirror, so every earlier entry keeps it absent. (Fits the padding after `mipmaps`.)
   std::uint16_t size_override_w = 0;
   std::uint16_t size_override_h = 0;
   std::uint64_t payload_bytes = 0;
-  // new at /9: sorted by encoding (block, uastc, etc1s, astc), at most one each; empty below /9.
+  // new at /9: sorted by encoding (block, uastc, etc1s, astc, astc4096), at most one each; empty below /9.
   std::vector<TextureVariant> variants;
   bool has_canvas = false;  // false -> "canvas": null
   CanvasTextureInfo canvas;

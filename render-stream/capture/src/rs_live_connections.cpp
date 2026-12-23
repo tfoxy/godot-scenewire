@@ -118,24 +118,13 @@ bool lists(std::string_view list, std::string_view token) {
 }  // namespace
 
 void Hub::set_basis_demand(Conn &c, rs::BasisDemand demand) {
-  const auto changed = c.basis_demand.cases ^ demand.cases;
-  if (changed == 0) return;
-  const auto previous = basis_demand_.cases;
-  for (std::size_t slot = 0; slot < basis_demand_counts_.size(); ++slot) {
-    const auto bit = static_cast<std::uint16_t>(1u << slot);
-    if (!(changed & bit)) continue;
-    auto &count = basis_demand_counts_[slot];
-    if (demand.cases & bit) {
-      ++count;
-      basis_demand_.cases |= bit;
-    } else if (--count == 0) {
-      basis_demand_.cases &= static_cast<std::uint16_t>(~bit);
-    }
-  }
+  if (c.basis_demand == demand) return;
   c.basis_demand = demand;
-  if (!finished_ && basis_demand_observer_ && previous != basis_demand_.cases) {
-    basis_demand_observer_(basis_demand_);
-  }
+  rs::BasisDemand united;
+  for (const auto &entry : conns_) united.unite(entry.second->basis_demand);
+  if (united == basis_demand_) return;
+  basis_demand_ = united;
+  if (!finished_ && basis_demand_observer_) basis_demand_observer_(basis_demand_);
 }
 
 void Hub::release_closed(Conn &c) {

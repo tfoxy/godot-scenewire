@@ -348,7 +348,7 @@
 #       import; `live`, a live-only host under GRC_TEXTURE_DELIVERY=astc with delayed texture workers (no
 #       recording, wait frame or encode drain) and two scripted ASTC viewers (lib/astc-live-client.ts), one
 #       from the first transaction and one joining late; `mixed`, the same with synchronous copies, an
-#       ASTC viewer and one without the offer. Judged by lib/gate8-astc-checks.ts.
+#       ASTC viewer that uploads up to 4096 and one without the offer. Judged by lib/gate8-astc-checks.ts.
 #   g8hint ( resource hints and the texture size override, fixtures/hint-scene
 #       armed late at frame 10 with GRC_ADOPT=arm; every leg under g8hint/): the import (sources,
 #       fixture, receiver); headless /15 file-sink captures `honest/capture` and one per
@@ -4334,8 +4334,8 @@ run_g8astc() {
 	echo "run-gate8: g8astc live (delayed texture workers, an ASTC viewer from the start and one joining late)"
 	local -a G8ASTC_VIEWERS=("first block,astc,decoded astc 0" "late block,astc,decoded astc 3000")
 	run_g8astc_live "$OUT/g8astc/live" GRC_TEXTURE_WORKERS=2 GRC_TEXTURE_WORKER_DELAY_MS=60
-	echo "run-gate8: g8astc mixed (an ASTC viewer beside one without the offer)"
-	G8ASTC_VIEWERS=("astc block,astc,decoded astc 0" "plain block,decoded s3tc 0")
+	echo "run-gate8: g8astc mixed (an ASTC viewer limited to 4096 beside one without the offer)"
+	G8ASTC_VIEWERS=("astc block,astc,astcmax4096,decoded astc 0" "plain block,decoded s3tc 0")
 	run_g8astc_live "$OUT/g8astc/mixed" GRC_LIVE_AWAIT_HELLOS=2
 }
 

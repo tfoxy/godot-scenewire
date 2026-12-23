@@ -35,7 +35,8 @@ export interface AstcRow {
   width: number;
   height: number;
   hash: string | null;
-  pending: boolean;
+  /** The names in the entry's `pending` key. */
+  pending: string[];
   variants: string[];
 }
 
@@ -66,25 +67,51 @@ const BLOCK_FAMILY: Record<string, string> = {
   ASTC_4x4: "astc",
 };
 
+/** The largest texture side an offer states (`astcmax<N>`), or Infinity. */
+export function sizeLimit(encodings: string[]): number {
+  const token = encodings.find((e) => /^astcmax[1-9][0-9]{0,8}$/.test(e));
+  return token === undefined ? Number.POSITIVE_INFINITY : +token.slice(7);
+}
+
+/** The ASTC variant a receiver of this limit uses for a texture, or null for none. */
+export function astcName(
+  size: { width: number; height: number },
+  limit: number,
+): "astc" | "astc4096" | null {
+  if (Math.max(size.width, size.height) <= limit) return "astc";
+  return limit >= 4096 ? "astc4096" : null;
+}
+
 /** The payload a receiver takes, or null while its ASTC is pending. */
 export function selectPayload(
   entry: Selectable,
   encodings: string[],
   gpu: string[],
 ): { encoding: string; hash: string; opacity?: string } | null {
+  const limit = sizeLimit(encodings);
+  const astc = astcName(entry, limit);
   for (const encoding of encodings) {
     if (encoding === "decoded") break;
+    if (encoding === "astc" && gpu.includes("astc") && astc !== null) {
+      const made = entry.variants?.find((v) => v.encoding === astc);
+      if (made)
+        return {
+          encoding: astc,
+          hash: made.hash,
+          opacity: made.opacity?.hash,
+        };
+      if (entry.pending?.split(",").includes(astc)) return null;
+    }
     const variant = entry.variants?.find((v) => v.encoding === encoding);
-    if (encoding === "block" && variant) {
+    if (
+      encoding === "block" &&
+      variant &&
+      Math.max(entry.width, entry.height) <= limit
+    ) {
       const family = BLOCK_FAMILY[variant.format ?? ""];
       const aligned = entry.width % 4 === 0 && entry.height % 4 === 0;
       if (gpu.includes(family) && (family === "astc" || aligned))
         return { encoding, hash: variant.hash, opacity: variant.opacity?.hash };
-    }
-    if (encoding === "astc" && gpu.includes("astc")) {
-      if (variant)
-        return { encoding, hash: variant.hash, opacity: variant.opacity?.hash };
-      if (entry.pending === "astc") return null;
     }
   }
   return entry.hash === null ? null : { encoding: "decoded", hash: entry.hash };
@@ -253,7 +280,7 @@ async function main(): Promise<void> {
           width: t.width,
           height: t.height,
           hash: t.hash,
-          pending: t.pending === "astc",
+          pending: t.pending?.split(",") ?? [],
           variants: (t.variants ?? []).map((v) => v.encoding),
         });
         if (t.kind === "image" && t.status === "ok") take(t, t.id, t.version);

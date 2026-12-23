@@ -15,6 +15,7 @@ const mode = params.get("mode") ?? "pick";
 const metas = new Map<number, ItemMeta>();
 const report = {
   gpuFormats: "none",
+  maxTextureSide: 0,
   offers: [] as string[],
   hellos: [] as string[],
   statuses: [] as { kind: string; reason?: string; detail?: string }[],
@@ -137,10 +138,9 @@ const client = createRenderStreamClient({
   },
   onStatus: (s) => report.statuses.push(s),
 });
-report.gpuFormats = gpuFormatsOf(
-  canvas.getContext("webgl2")?.getSupportedExtensions() ?? [],
-  null,
-);
+const gl = canvas.getContext("webgl2");
+report.gpuFormats = gpuFormatsOf(gl?.getSupportedExtensions() ?? [], null);
+report.maxTextureSide = gl?.getParameter(gl.MAX_TEXTURE_SIZE) ?? 0;
 const resolve = pointerTargetResolver(client);
 Object.assign(window, {
   __id4: report,

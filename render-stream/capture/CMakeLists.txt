@@ -812,7 +812,7 @@ endif()
 # snapshots (full-transaction bytes) and log lines; stop/drain/refusal, mispredict, the fault knob.
 add_executable(rs_texture_worker_test
   test/rs_texture_worker_test.cpp src/rs_texture_worker.cpp ${GRC_MIRROR_SOURCES} src/rs_texture_delivery.cpp
-  src/rs_texture_basis.cpp src/rs_basis_encode.cpp src/rs_astc_encode.cpp src/rs_texture_cache.cpp
+  src/rs_texture_basis.cpp src/rs_basis_encode.cpp src/rs_astc_encode.cpp src/rs_astc_reduce.cpp src/rs_texture_cache.cpp
   src/rs_resource_log.cpp src/rs_shader_payload.cpp src/rs_texture_payload.cpp
   src/rs_mesh_payload.cpp src/rs_sha256.cpp src/rs2_codec.cpp src/rs2_diff.cpp)
 target_include_directories(rs_texture_worker_test PRIVATE src)
@@ -1111,8 +1111,10 @@ else()
 endif()
 
 # The astcenc wrapper on synthetic images, checked with the ASTC decoder in the basisu tree.
-add_executable(rs_astc_encode_test test/rs_astc_encode_test.cpp src/rs_astc_encode.cpp src/rs_sha256.cpp)
+add_executable(rs_astc_encode_test test/rs_astc_encode_test.cpp src/rs_astc_encode.cpp src/rs_astc_reduce.cpp src/rs_sha256.cpp)
 target_include_directories(rs_astc_encode_test PRIVATE src)
+target_compile_definitions(rs_astc_encode_test PRIVATE
+  GRC_GOLDEN24_DIR="${GRC_DATA_PREFIX}protocol/golden-24")
 target_link_libraries(rs_astc_encode_test PRIVATE grc_warnings grc_astcenc grc_basisu)
 grc_add_test(NAME rs_astc_encode COMMAND rs_astc_encode_test)
 

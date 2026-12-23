@@ -86,7 +86,7 @@ std::uint64_t at_rest_bytes(const Entry &entry, const SiblingBytes &sibling) {
     bool other = false;
     for (const auto &variant : entry.hint.variants) {
       if (variant.hash != body->first && variant.opacity_hash != body->first) continue;
-      (variant.encoding == rs2::VariantEncoding::Astc ? astc : other) = true;
+      (rs2::is_astc(variant.encoding) ? astc : other) = true;
     }
     if (!other && astc) continue;
     // A proof an ASTC variant shares with another one is listed twice, and counted for the other.
@@ -118,7 +118,7 @@ void encode_records(Entry *entry) {
   entry->record = encode(entry->hint);
   rs2::ResourceHint plain = entry->hint;
   const auto dropped = std::erase_if(plain.variants, [](const rs2::TextureVariant &variant) {
-    return variant.encoding == rs2::VariantEncoding::Astc;
+    return rs2::is_astc(variant.encoding);
   });
   entry->passthrough_record = dropped != 0 ? encode(plain) : entry->record;
 }
@@ -180,7 +180,7 @@ bool Table::add(Source source, Sabotage sabotage) {
   return true;
 }
 
-void Table::refresh(const std::string &hash, std::uint64_t version, std::uint16_t hold,
+void Table::refresh(const std::string &hash, std::uint64_t version, const GeneratedHold &hold,
                     std::vector<rs2::TextureVariant> variants,
                     std::vector<std::pair<std::string, PayloadPtr>> bodies) {
   const auto it = by_hash_.find(hash);
@@ -339,7 +339,7 @@ void diff(const Table &table, Sent *sent, std::uint64_t frame, Sabotage sabotage
     if (!entry->admitted || entry->in_state || sent->hinted.count(entry->hint.hash) != 0) {
       continue;
     }
-    if (viewer.astc && (entry->hold & viewer.demand) != 0) continue;
+    if (viewer.astc && viewer.demand.waits_for(entry->hold)) continue;
     out->records.push_back(viewer.astc ? entry->record : entry->passthrough_record);
     out->hinted.push_back(entry);
     sent->hinted[entry->hint.hash] = Sent::Hinted{frame, false};

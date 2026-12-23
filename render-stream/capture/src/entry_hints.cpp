@@ -323,7 +323,7 @@ bool hints_path(uint64_t rid, std::string *out) {
 // Whether the table took the hint.
 bool hints_add(const rs2::TextureEntry &entry, uint64_t rid, rs2::HintCause cause,
                rs::PayloadPtr body, std::vector<std::pair<std::string, rs::PayloadPtr>> bodies,
-               std::uint16_t hold, std::uint64_t version, const rs::hints::SourceCandidate *integrator = nullptr) {
+               const rs::GeneratedHold &hold, std::uint64_t version, const rs::hints::SourceCandidate *integrator = nullptr) {
   if (!entry.has_hash || !entry.has_format || entry.payload_bytes <= g_hints.inline_max) {
     ++g_hints.skipped_inline;  // inline payloads are never hinted
     return false;
@@ -396,8 +396,8 @@ void hints_add_warm(rs::WarmHint &warm, rs2::HintCause cause,
                     const rs::hints::SourceCandidate *integrator = nullptr) {
   std::vector<std::pair<std::string, rs::PayloadPtr>> bodies;
   const rs2::TextureEntry entry = rs::Mirror::ok_image_entry(warm.copy, &bodies);
-  const std::uint16_t hold = rs::mirror_instance().hint_hold(warm.copy);
-  if (hints_add(entry, warm.rid, cause, warm.body, std::move(bodies), hold, 0, integrator) && hold != 0) {
+  const rs::GeneratedHold hold = rs::mirror_instance().hint_hold(warm.copy);
+  if (hints_add(entry, warm.rid, cause, warm.body, std::move(bodies), hold, 0, integrator) && hold) {
     rs::mirror_instance().add_warm_image(warm.copy, std::move(warm.body));
   }
 }
@@ -499,7 +499,7 @@ void hints_frame(uint64_t frame) {
       }
     }
   }
-  // Held hints whose texture settled, with the ASTC variant or for good without one, and hints whose
+  // Held hints whose texture settled an ASTC variant, with it or for good without it, and hints whose
   // texture now has a new version of the same content.
   for (const rs::hints::Entry *entry : g_hints.table.live()) {
     rs::Mirror::HintSource now;

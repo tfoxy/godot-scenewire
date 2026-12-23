@@ -19,7 +19,7 @@
 
 use super::programs::ProgramEntry;
 use super::{residency, Applier, IdMap};
-use gsw_canvas_draw_list::cover::{CoverFacts, ProgramFacts};
+use gsw_canvas_draw_list::cover::{CoverFacts, Held, ProgramFacts};
 use gsw_canvas_draw_list::opacity::Opacity;
 use gsw_canvas_draw_list::{Draw, DrawList, InstancedDraw, ScreenOp};
 
@@ -134,6 +134,20 @@ impl CoverFacts for Facts<'_> {
 
     fn max_texture_side(&self) -> u32 {
         self.applier.max_texture_side
+    }
+
+    /// The proof of an `astc4096` body has the entry's size, whatever this context's limit is.
+    fn held(&self, texture: u32, o: &Opacity) -> Held {
+        match self.resident.get(&texture) {
+            Some(r) if r.width.max(r.height) < o.width().max(o.height()) && r.width > 0 => {
+                Held::Resized(r.width, r.height)
+            }
+            _ => Held::Blocks(gsw_canvas_draw_list::downscale_factor(
+                o.width(),
+                o.height(),
+                self.max_texture_side(),
+            )),
+        }
     }
 }
 

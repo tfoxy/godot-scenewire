@@ -326,9 +326,13 @@ async function main(coreDir: string, dir: string, cases: Case[]) {
       );
       await settled("the first ack", () => acks.includes("applied 1"));
       const offered = name !== "off" && name !== "probe-failure";
+      const side = await page.evaluate(() => {
+        const gl = document.createElement("canvas").getContext("webgl2");
+        return gl?.getParameter(gl.MAX_TEXTURE_SIZE);
+      });
       assert.equal(
         hello[0].texture_encodings,
-        offered ? "block,astc,decoded" : "block,decoded",
+        offered ? `block,astc,astcmax${side},decoded` : "block,decoded",
       );
       assert.equal(
         hello[0].gpu_formats.split(",").includes("astc"),

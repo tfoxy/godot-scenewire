@@ -23,7 +23,7 @@ fn atlas(size_override: Option<[u32; 2]>) -> Texture {
         mipmaps: false,
         payload_bytes: 100,
         variants: Vec::new(),
-        pending_astc: false,
+        pending: Default::default(),
         size_override,
         viewport: None,
         target: None,

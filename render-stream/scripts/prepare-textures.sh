@@ -36,7 +36,9 @@
 # session on this cache (same level) then runs zero UASTC encodes. Encoding costs ~1 s per
 # megapixel per thread at the default level, so a large pack takes minutes. With --codec astc the
 # policy is GRC_TEXTURE_DELIVERY=astc, the entries are (source key, astc, params_id), and an encode
-# is several times faster.
+# is several times faster. A texture with a side over 4096 gets two entries, the full size and the
+# one reduced to 4096, whose params_id ends in /max4096. Its reported status and the drained counts
+# cover both: `encoded` when either was encoded, `cache-hit` when both were in the cache.
 #
 # The run strips every inherited GRC_*/RS_* variable and DISPLAY/WAYLAND_DISPLAY. The cache
 # is the only destination for payload bodies. Logs and evidence use a private temp directory.

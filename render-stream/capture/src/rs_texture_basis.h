@@ -19,7 +19,8 @@ namespace rs {
 TextureWorkerPool &texture_encode_pool();
 
 // One job on the calling thread: the decoded GRT1 payload's levels as RGBA8, encoded by the
-// config's codec (a UASTC KTX2 at `uastc_level`, zstd 6, linear; or an ASTC_4x4 GRT1 payload), then
+// config's codec (a UASTC KTX2 at `uastc_level`, zstd 6, linear; or an ASTC_4x4 GRT1 payload, which a
+// Reduced job makes of the image resized to 4096), then
 // the SHA-256 of the body and, when asked, its opacity proof. The body and its proof go through the
 // persisted cache; when another process stored this key first, its bytes are adopted and the proof
 // is derived from them. Under `corrupt` (GRC_TEXTURE_ENCODE_FAULT=corrupt-ktx2, UASTC only) the

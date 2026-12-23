@@ -259,8 +259,7 @@ void Mirror::res_publish_resources(
         share.payloads.emplace_back(texture.copy.hash, texture.bytes);
         // G8kp: every variant the entry lists travels in the same content-addressed map (store,
         // HTTP), never as an inline record (rs_captured.h variant_refs).
-        variant_bodies_of(entry, texture.copy, texture.generated, texture.generated_bytes,
-                          texture.generated_opacity, [&](const auto &hash, const auto &body) {
+        variant_bodies_of(entry, texture.copy, texture.generated, [&](const auto &hash, const auto &body) {
                             share.payloads.emplace_back(hash, body);
                           });
       } else if (texture.job != nullptr && texture.kind == TextureKind::Image &&
@@ -795,12 +794,14 @@ Captured Mirror::snapshot(std::uint64_t seq, std::uint64_t frame) {
     pending.index = out.textures.index_of(job.first);
     pending.job = std::move(job.second);
     Texture &texture = tex_map.at(job.first);
-    pending.astc_eligible = texture.basis_result == BasisResult::Pending &&
-                            astc_eligible(texture.copy, texture.updated);
-    if (pending.astc_eligible) texture.astc_held_cases |= live_basis_demand_.cases;
+    for (const GeneratedKind kind : kGeneratedKinds) {
+      pending.astc_eligible[kind] = texture.generated[kind].result == BasisResult::Pending &&
+                                    astc_eligible(texture.copy, texture.updated, kind);
+      if (pending.astc_eligible[kind]) texture.astc_held.unite(live_basis_demand_);
+    }
     captured.pending.push_back(std::move(pending));
   }
-  if (live_basis_only_) captured.generated_demand = live_basis_demand_.cases;
+  if (live_basis_only_) captured.generated_demand = live_basis_demand_;
   captured.payloads = pub_payloads_;
   captured.dynamic_only = pub_dynamic_only_;
   if (!captured.dynamic_only.empty()) {

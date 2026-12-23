@@ -289,12 +289,12 @@ impl TexturePixels {
         self
     }
 
-    /// Whether this body is what entry `t` describes as its variant `v`: format, physical size,
-    /// mipmaps and encoded length. A hash proves only the bytes, which can be named by an entry
+    /// Whether this body is what entry `t` describes as its variant `v`: format, the size the
+    /// encoding has for the entry, mipmaps and encoded length. A hash proves only the bytes, which can be named by an entry
     /// they do not fit; uploading them would sample blocks of another shape.
     pub fn is_variant(&self, t: &crate::state::Texture, v: &crate::state::TextureVariant) -> bool {
-        i64::from(self.width) == t.width
-            && i64::from(self.height) == t.height
+        let size = (i64::from(self.width), i64::from(self.height));
+        v.encoding.body_size(t.width, t.height) == Some(size)
             && self.mipmaps == t.mipmaps
             // A Basis variant names no format: the transcoder chose this one.
             && v.format.as_deref().is_none_or(|f| f == self.format)
@@ -682,7 +682,7 @@ impl PayloadStore {
     ) -> bool {
         use crate::state::VariantEncoding;
         match variant.encoding {
-            VariantEncoding::Block | VariantEncoding::Astc => true,
+            VariantEncoding::Block | VariantEncoding::Astc | VariantEncoding::Astc4096 => true,
             VariantEncoding::Uastc => self.textures.get(&variant.hash).map_or(astc_available, |px| {
                 px.format == "ASTC_4x4"
             }),
@@ -704,7 +704,9 @@ impl PayloadStore {
             for v in &t.variants {
                 let map_hash = v.opacity.map(|(h, _)| h);
                 let map = match v.encoding {
-                    VariantEncoding::Block | VariantEncoding::Astc => map_hash,
+                    VariantEncoding::Block
+                    | VariantEncoding::Astc
+                    | VariantEncoding::Astc4096 => map_hash,
                     VariantEncoding::Uastc => {
                         let Some(px) = self.textures.get_mut(&v.hash) else { continue; };
                         if px.format == "ASTC_4x4" {
@@ -724,7 +726,7 @@ impl PayloadStore {
                     // Conflicting bindings cannot assign a proof to shared payload pixels.
                     let agree = match (&*old, &binding) {
                         (Some((a, (at, av))), Some((b, _))) => {
-                            let astc = [av.encoding, v.encoding].contains(&VariantEncoding::Astc);
+                            let astc = av.encoding.is_astc() || v.encoding.is_astc();
                             a == b
                                 && (!astc
                                     || (at.width, at.height, at.mipmaps, av.payload_bytes, &av.format)
@@ -740,16 +742,21 @@ impl PayloadStore {
             px.opacity = None;
             let Some(Some((map_hash, (t, v)))) = bindings.get(hash) else { continue; };
             // The proof describes the variant, so it says nothing about a body that is not it.
-            if v.encoding == VariantEncoding::Astc && !px.is_variant(t, v) {
+            if v.encoding.is_astc() && !px.is_variant(t, v) {
                 self.opacity_map_mismatched += 1;
                 continue;
             }
+            // A reduced body's proof has the entry's size (`CoverFacts::reduction` relates them).
+            let (width, height) = match v.encoding {
+                VariantEncoding::Astc4096 => (t.width as u32, t.height as u32),
+                _ => (px.width, px.height),
+            };
             let Some(bytes) = self.maps.get(map_hash) else {
                 self.opacity_map_missing += 1;
                 continue;
             };
             if let Some(table) = self.map_tables.get(map_hash) {
-                if table.width() == px.width && table.height() == px.height {
+                if table.width() == width && table.height() == height {
                     px.opacity = Some(table.clone());
                 } else {
                     self.opacity_map_mismatched += 1;
@@ -757,7 +764,7 @@ impl PayloadStore {
                 continue;
             }
             let map = crate::payload::decode_opacity(bytes).expect("verified map body");
-            if map.width != px.width || map.height != px.height {
+            if map.width != width || map.height != height {
                 self.opacity_map_mismatched += 1;
                 continue;
             }

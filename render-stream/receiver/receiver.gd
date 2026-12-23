@@ -31,7 +31,8 @@ extends Node
 ##   RS_RECEIVER_TEXTURE_ENCODINGS the delivery preference a
 ##                                /9 stream is read with (and a /9 hello states): default
 ##                                "block,astc,uastc,decoded" (G8ku: `uastc` through Godot's own KTX2
-##                                loader, D14; `astc` only when it is in gpu_formats); each texture's payload is the first encoding listed
+##                                loader, D14; `astc` only when it is in gpu_formats, stated with the
+##                                renderer's texture limit); each texture's payload is the first encoding listed
 ##                                that the entry offers, `block` only for a block format whose
 ##                                family is in gpu_formats, `decoded` always last
 ##   RS_RECEIVER_GPU_FORMAT_MASK  G8kp: comma-separated families (s3tc, bptc, rgtc, etc2, astc)
@@ -446,6 +447,8 @@ var _transcodes: Array[Dictionary] = []
 var _variant_fallbacks: Array[Dictionary] = []
 var _gpu_format_mask: Array[String] = []
 var _gpu_formats: String = "none"
+## The renderer's largest texture side, stated beside an `astc` offer; 0 when unknown.
+var _max_texture_side: int = 0
 var _gpu_formats_detected: String = "none"
 var _credit_window: int = 1
 var _manifest_sha256: String = ""
@@ -2765,7 +2768,9 @@ func _apply_delivery() -> void:
 			effective.append(family)
 	_gpu_formats_detected = ",".join(detected) if not detected.is_empty() else "none"
 	_gpu_formats = ",".join(effective) if not effective.is_empty() else "none"
-	var refused: String = _applier.set_delivery(_texture_encodings, _gpu_formats)
+	_max_texture_side = _applier.max_texture_side()
+	_applier.set_max_texture_side(_max_texture_side)
+	var refused: String = _applier.set_delivery(_limited_encodings(_texture_encodings), _gpu_formats)
 	if refused != "":
 		_log("warning: the core refused the delivery preference (%s); every texture stays decoded" % refused)
 	_applier.set_variant_upgrade(_variant_upgrade)
@@ -3216,6 +3221,15 @@ func _echo_drop(seq: int) -> void:
 		_applier.input_echo({"op": "drop", "seq_txn": seq})
 
 
+## `encodings` with the texture limit right after an `astc` the effective formats can take.
+func _limited_encodings(encodings: String) -> String:
+	var out: PackedStringArray = encodings.split(",")
+	var at: int = out.find("astc")
+	if at >= 0 and _max_texture_side > 0 and _gpu_formats.split(",").has("astc"):
+		out.insert(at + 1, "astcmax%d" % _max_texture_side)
+	return ",".join(out)
+
+
 ## List the encodings the delivery selector can reach, including its decoded fallback.
 func _hello_texture_encodings() -> String:
 	var encodings: PackedStringArray = []
@@ -3228,9 +3242,9 @@ func _hello_texture_encodings() -> String:
 			continue
 		encodings.append(encoding)
 		if encoding == "decoded":
-			return ",".join(encodings)
+			return _limited_encodings(",".join(encodings))
 	encodings.append("decoded")
-	return ",".join(encodings)
+	return _limited_encodings(",".join(encodings))
 
 
 func _native_hello_facts() -> Dictionary:

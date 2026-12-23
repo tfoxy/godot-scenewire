@@ -24,6 +24,7 @@ import {
   predNoDecodedGet,
   predOpacity,
   predSettled,
+  predUnasked,
   runG8astc,
 } from "../lib/gate8-astc-checks";
 import {
@@ -85,6 +86,39 @@ assert(
   "a viewer without the offer reads the decoded body",
 );
 
+{
+  // Over the limit: no block, and `astc4096` where the offer has `astc`.
+  const wide = { ...entry, width: 5380, height: 1320 };
+  const reduced = {
+    encoding: "astc4096" as const,
+    hash: h("c"),
+    payload_bytes: 1,
+    format: "ASTC_4x4",
+    params: `${ex.params}/max4096`,
+  };
+  const pick = (over: object, limit: number, gpu = ["s3tc", "astc"]) =>
+    selectPayload(
+      { ...wide, ...over },
+      ["block", "astc", `astcmax${limit}`, "decoded"],
+      gpu,
+    );
+  const both = { variants: [bc, made, reduced] };
+  assert(
+    pick(both, 4096)?.encoding === "astc4096" &&
+      pick(both, 8192)?.encoding === "block" &&
+      pick(both, 8192, ["astc"])?.encoding === "astc" &&
+      pick(both, 2048)?.encoding === "decoded",
+    "the limit decides the variant",
+  );
+  assert(
+    pick({ pending: "astc,astc4096" }, 4096) === null &&
+      pick({ pending: "astc4096" }, 4096) === null &&
+      pick({ pending: "astc" }, 4096)?.encoding === "decoded" &&
+      pick({ pending: "astc4096" }, 8192, ["astc"])?.encoding === "decoded",
+    "a viewer waits only for the variant it uses",
+  );
+}
+
 // logs
 function honest(): { log: AstcClientLog; http: HttpLine[] } {
   const log: AstcClientLog = {
@@ -109,11 +143,11 @@ function honest(): { log: AstcClientLog; http: HttpLine[] } {
       width: t.width,
       height: t.height,
       hash: `decoded-${t.name}`,
-      pending: false,
+      pending: [],
       variants: [],
       ...over,
     });
-    log.rows.push(row(1, { pending: t.astc }));
+    log.rows.push(row(1, { pending: t.astc ? ["astc"] : [] }));
     if (t.until_version !== undefined) {
       log.rows.push(row(2, { version: 2, hash: "decoded-2" }));
     } else if (t.astc) {
@@ -170,7 +204,7 @@ assert(
   predCold(
     ex,
     mutated((rows) => {
-      rows[0].pending = false;
+      rows[0].pending = [];
     }),
   ).length === 1,
   "a cold texture without its key fails",
@@ -179,7 +213,7 @@ assert(
   predCold(
     ex,
     mutated((rows) => {
-      for (const r of rows) if (r.width === 64) r.pending = true;
+      for (const r of rows) if (r.width === 64) r.pending = ["astc"];
     }),
   ).length === 1,
   "a key on an ineligible texture fails",
@@ -193,6 +227,26 @@ assert(
   ).length === 2,
   "a key nothing settles fails",
 );
+assert(
+  predUnasked(ex, honest().log).length === 0 &&
+    predUnasked(
+      ex,
+      mutated((rows) => {
+        for (const r of rows)
+          if (r.width === 4400 && r.variants.length > 0)
+            r.variants.push("astc4096");
+      }),
+    ).length === 1,
+  "a variant nobody asked for fails",
+);
+{
+  const { log } = honest();
+  log.encodings = "block,astc,astcmax4096,decoded";
+  assert(
+    predUnasked(ex, log).length === 2 && predCold(ex, log).length === 1,
+    "the full variant of an oversized texture fails for a limited viewer",
+  );
+}
 
 // opacity: 64x32, 4x4 cells, the first block's left half proven
 const t: G8astcTexture = {
@@ -218,7 +272,7 @@ assert(
 const root = makeSelfTestTempDir(join(tmpdir(), "self-test-gate8-astc-"));
 const empty = await runG8astc(root, ex);
 assert(
-  empty.checks.length === 8 && empty.checks.every((c) => !c.passed),
+  empty.checks.length === 9 && empty.checks.every((c) => !c.passed),
   "an empty tree fails every check",
 );
 removeSelfTestTempDir(root);

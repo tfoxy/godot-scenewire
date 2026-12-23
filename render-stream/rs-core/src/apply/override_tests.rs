@@ -1051,7 +1051,7 @@ pub(super) fn tex_scene() -> (ResolvedState, PayloadStore, Hash) {
             mipmaps: false,
             payload_bytes: 100,
             variants: Vec::new(),
-            pending_astc: false,
+            pending: Default::default(),
             size_override: None,
             viewport: None,
             target: None,

@@ -8,6 +8,7 @@
 #include <cstring>
 
 #include "report.h"
+#include "rs_astc_reduce.h"
 #include "rs_http_coding.h"
 #include "rs_payload_rest.h"
 
@@ -93,9 +94,12 @@ ResourceStore::Put ResourceStore::put_variant(const rs2::TextureEntry &entry,
         ",\"mipmaps\":" + (entry.mipmaps ? "true" : "false");
     return put_bytes(variant.hash, ".ktx2", fields, payload, frame, error);
   }
+  // The index line describes the body, whose size differs from the entry's under `astc4096`.
+  astc::Size size{static_cast<std::uint32_t>(entry.width), static_cast<std::uint32_t>(entry.height)};
+  if (variant.encoding == rs2::VariantEncoding::Astc4096) size = astc::reduced_size(size.width, size.height);
   const std::string fields = ",\"type\":\"texture-2d\",\"format\":\"" + variant.format +
-                             "\",\"width\":" + std::to_string(entry.width) +
-                             ",\"height\":" + std::to_string(entry.height) +
+                             "\",\"width\":" + std::to_string(size.width) +
+                             ",\"height\":" + std::to_string(size.height) +
                              ",\"mipmaps\":" + (entry.mipmaps ? "true" : "false");
   return put_bytes(variant.hash, ".grt", fields, payload, frame, error);
 }

@@ -1,7 +1,7 @@
 //! Dead owner-alpha cells. The caller has already checked the shared group gates.
 use super::{GroupRange, PxRect};
 use crate::{
-    cover::CoverFacts, DrawList, GroupCells, Sampler, DRAW_GROUP_CLIP, DRAW_GROUP_COMPOSITE,
+    cover::{CoverFacts, Held}, DrawList, GroupCells, Sampler, DRAW_GROUP_CLIP, DRAW_GROUP_COMPOSITE,
     DRAW_MSDF, DRAW_UNTEXTURED, ITEM_UNTEXTURED,
 };
 use std::collections::HashMap;
@@ -64,8 +64,7 @@ impl Cells {
                 return None;
             }
             let opacity = facts.opacity(d.texture)?;
-            let max = facts.max_texture_side();
-            if max != 0 && (opacity.width() > max || opacity.height() > max) {
+            if facts.held(d.texture, opacity) != Held::Blocks(1) {
                 return None;
             }
             self.inputs.extend([

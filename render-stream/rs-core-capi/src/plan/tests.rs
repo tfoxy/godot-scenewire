@@ -158,7 +158,7 @@ mod awaited_astc {
             mipmaps: false,
             payload_bytes: 256,
             variants: vec![],
-            pending_astc: false,
+            pending: Default::default(),
             size_override: None,
             viewport: None,
             target: None,
@@ -199,7 +199,7 @@ mod awaited_astc {
 
     fn settle_id(st: &mut ResolvedState, id: Id) {
         let t = st.textures.get_mut(&id).unwrap();
-        t.pending_astc = false;
+        t.pending = PendingVariants::NONE;
         t.variants.push(TextureVariant {
             encoding: VariantEncoding::Astc,
             opacity: None,
@@ -261,7 +261,7 @@ mod awaited_astc {
         for through_canvas in [false, true] {
             for upgrade in [false, true] {
                 let mut st = scene(through_canvas);
-                st.textures.get_mut(&5).unwrap().pending_astc = true;
+                st.textures.get_mut(&5).unwrap().pending = PendingVariants::ASTC;
                 let mut p = planner(upgrade);
                 assert_eq!(apply(&mut p, &st), (vec![], 0, false));
                 assert!(!p.textures.contains_key(&5));
@@ -281,7 +281,7 @@ mod awaited_astc {
             let mut p = planner(upgrade);
             assert_eq!(apply(&mut p, &st), (vec![DECODED], 1, false));
             let handle = p.textures[&5].handle;
-            st.textures.get_mut(&5).unwrap().pending_astc = true;
+            st.textures.get_mut(&5).unwrap().pending = PendingVariants::ASTC;
             assert_eq!(apply(&mut p, &st), (vec![], 0, false));
             assert_eq!((p.textures[&5].handle, p.textures[&5].hash), (handle, Some(DECODED)));
             settle(&mut st);
@@ -299,7 +299,7 @@ mod awaited_astc {
             let mut p = planner(false);
             assert_eq!(apply(&mut p, &st), (vec![DECODED], 1, false));
             let t = st.textures.get_mut(&5).unwrap();
-            (t.version, t.hash, t.pending_astc) = (2, Some(Hash([3; 32])), true);
+            (t.version, t.hash, t.pending) = (2, Some(Hash([3; 32])), PendingVariants::ASTC);
             // The item is cleared and replayed without the draw.
             assert_eq!(apply(&mut p, &st), (vec![], 0, false));
             assert!(!p.textures.contains_key(&5));
@@ -318,6 +318,123 @@ mod awaited_astc {
         assert_eq!(apply(&mut p, &st), (vec![DECODED], 1, false));
     }
 
+    #[test]
+    fn an_oversized_image_uploads_its_reduced_variant_at_the_full_logical_size() {
+        let sized = |w: usize, h: usize| {
+            let data = vec![0u8; 16 * w.div_ceil(4) * h.div_ceil(4)];
+            let meta = format!(
+                r#"{{"type":"texture-2d","format":"ASTC_4x4","width":{w},"height":{h},"mipmaps":false,"data_bytes":{}}}"#,
+                data.len()
+            );
+            let mut out = payload::GRT1_MAGIC.to_vec();
+            out.extend((meta.len() as u32).to_le_bytes());
+            out.extend(meta.as_bytes());
+            out.extend((data.len() as u32).to_le_bytes());
+            out.extend(data);
+            out
+        };
+        const FULL: Hash = Hash([3; 32]);
+        let bodies = HashMap::from([(FULL, sized(5380, 16)), (ASTC, sized(4096, 12))]);
+        let mut st = scene(false);
+        let t = st.textures.get_mut(&5).unwrap();
+        (t.width, t.height) = (5380, 16);
+        t.variants = [(VariantEncoding::Astc, FULL, ""), (VariantEncoding::Astc4096, ASTC, "/max4096")]
+            .map(|(encoding, hash, limit)| TextureVariant {
+                encoding,
+                opacity: None,
+                hash,
+                payload_bytes: bodies[&hash].len() as i64,
+                format: Some("ASTC_4x4".into()),
+                params: Some(format!("astcenc-5.3.0/4x4/ldr-linear/fastest{limit}").into()),
+            })
+            .into();
+        for (max, hash, size) in [(4096, ASTC, (4096, 12)), (8192, FULL, (5380, 16))] {
+            let mut p = planner(false);
+            let stated = format!("block,astc,astcmax{max},decoded");
+            p.delivery = DeliveryPrefs::parse(&stated, "etc2,astc").unwrap();
+            p.touched.items.extend(st.items.keys());
+            p.touched.canvases.insert(1);
+            p.touched.textures.insert(5);
+            let needed = p.needed(&st);
+            assert_eq!((needed.hashes, needed.variant_hashes), (vec![hash], vec![hash]));
+            assert!(p.variant_fits(&st, hash, &bodies[&hash]));
+            for (w, h) in [(5380, 16), (4096, 12), (4096, 11), (2690, 8)] {
+                assert_eq!(p.variant_fits(&st, hash, &sized(w, h)), (w, h) == size, "{w}x{h}");
+            }
+            let payloads = Payloads {
+                provided: &bodies,
+                library: &HashMap::new(),
+                dynamic: &DynamicMeshes::default(),
+                multimeshes: &MmStore::default(),
+                particle_emits: &[],
+            };
+            let mut ops = OpBuf::default();
+            p.apply(&st, &payloads, &mut ops, &mut Vt::default()).unwrap();
+            let t = &p.textures[&5];
+            assert_eq!((t.width, t.height), (size.0 as i64, size.1 as i64));
+            assert_eq!(t.logical, [5380, 16]);
+            let resized = ops.words.windows(4).any(|w| {
+                w[0] == Op::TextureSetSizeOverride as u32 && w[2..] == [5380, 16]
+            });
+            assert_eq!(resized, max == 4096, "Godot is told the full size");
+            assert_eq!(draws(&p, &ops), 1);
+        }
+    }
+
+    #[test]
+    fn another_logical_size_replaces_the_texture() {
+        // Godot reads a texture's size once, so neither a kept nor an updated texture can follow.
+        for same_body in [true, false] {
+            let mut st = scene(false);
+            let mut p = planner(false);
+            apply(&mut p, &st);
+            let t = st.textures.get_mut(&5).unwrap();
+            (t.version, t.size_override) = (2, Some([16, 8]));
+            if !same_body {
+                p.textures.get_mut(&5).unwrap().hash = Some(Hash([9; 32]));
+            }
+            let tex = RidRef::Texture(p.textures[&5].handle).word();
+            let (needed, ops, _) = apply_ops(&mut p, &st);
+            assert_eq!(needed, [DECODED], "same body {same_body}");
+            let replaced = ops.words.windows(2).position(|w| w == [Op::TextureReplaceWithImage as u32, tex]);
+            let sized = ops.words.windows(4)
+                .position(|w| w == [Op::TextureSetSizeOverride as u32, tex, 16, 8]);
+            assert!(replaced.is_some() && replaced < sized, "same body {same_body}");
+            assert_eq!(p.textures[&5].logical, [16, 8]);
+            // An unchanged size still updates in place.
+            p.textures.get_mut(&5).unwrap().hash = Some(Hash([9; 32]));
+            st.textures.get_mut(&5).unwrap().version = 3;
+            let (_, ops, _) = apply_ops(&mut p, &st);
+            assert!(ops.words.windows(2).any(|w| w == [Op::Texture2dUpdate as u32, tex]));
+        }
+    }
+
+    #[test]
+    fn the_renderer_limit_applies_without_an_astc_offer() {
+        let mut st = scene(false);
+        let t = st.textures.get_mut(&5).unwrap();
+        (t.width, t.height) = (5380, 16);
+        t.variants = vec![TextureVariant {
+            encoding: VariantEncoding::Block,
+            opacity: None,
+            hash: ASTC,
+            payload_bytes: 100,
+            format: Some("ETC2_RGBA8".into()),
+            params: None,
+        }];
+        let h = crate::rsc_new();
+        for (side, want) in [(4096, DECODED), (8192, ASTC), (0, ASTC)] {
+            crate::rsc_set_max_texture_side(h, side);
+            // SAFETY: `h` is live and nothing else holds it.
+            let core = unsafe { &mut (*h).core };
+            assert!(core.set_delivery("block,uastc,decoded", "etc2"));
+            assert_eq!(core.planner.delivery.select(&st.textures[&5]).unwrap().hash, want, "{side}");
+            assert_eq!(core.planner.delivery.encodings_text(), "block,uastc,decoded");
+        }
+        // SAFETY: `h` came from `rsc_new` and is not used again.
+        unsafe { crate::rsc_free(h) };
+    }
+
     /// Bind CanvasTexture 6 to `diffuse`, touching no item.
     fn rebind(st: &mut ResolvedState, diffuse: Id) {
         let t = st.textures.get_mut(&6).unwrap();
@@ -331,7 +448,7 @@ mod awaited_astc {
         st.textures.insert(7, texture(7));
         st.textures.insert(8, texture(8));
         for id in [5, 8] {
-            st.textures.get_mut(&id).unwrap().pending_astc = true;
+            st.textures.get_mut(&id).unwrap().pending = PendingVariants::ASTC;
         }
         let mut p = planner(false);
         assert_eq!(apply(&mut p, &st), (vec![], 0, false));

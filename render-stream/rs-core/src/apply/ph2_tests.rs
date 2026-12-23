@@ -85,7 +85,7 @@ fn texture(id: Id, size: u32, version: i64, hash: Hash) -> Texture {
         mipmaps: false,
         payload_bytes: 100,
         variants: Vec::new(),
-        pending_astc: false,
+        pending: Default::default(),
         size_override: None,
         viewport: None,
         target: None,

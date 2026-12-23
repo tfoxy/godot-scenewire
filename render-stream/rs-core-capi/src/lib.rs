@@ -243,6 +243,13 @@ pub extern "C" fn rsc_set_bc_aligned_only(h: *mut RsCore, on: i32) {
     guard(h, (), |c| c.planner.delivery.bc_aligned_only = on != 0);
 }
 
+/// The renderer's largest texture side (0: unknown). No compressed texture over it is chosen,
+/// whatever the hello states.
+#[no_mangle]
+pub extern "C" fn rsc_set_max_texture_side(h: *mut RsCore, side: i64) {
+    guard(h, (), |c| c.planner.delivery.max_texture_side = (side > 0).then_some(side));
+}
+
 /// the receiver could not transcode the variant whose hash is
 /// the `hlen` hex bytes at `hash`; D3 skips it from now on. 1, or 0 for a malformed hash.
 ///

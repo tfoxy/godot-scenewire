@@ -552,7 +552,7 @@ fn canvas_texture_mesh_scene() -> (ResolvedState, PayloadStore) {
         mipmaps: false,
         payload_bytes: 16 * 16 * 4,
         variants: Vec::new(),
-        pending_astc: false,
+        pending: Default::default(),
         size_override: None,
         viewport: None,
         target: None,

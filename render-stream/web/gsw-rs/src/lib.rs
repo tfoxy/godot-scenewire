@@ -1285,10 +1285,25 @@ impl GswRs {
         self.oracle.as_ref().map_or(std::ptr::null(), |o| o.shot(shadow))
     }
 
-    /// The caller supplies its context's compressed upload limit before starting a session.
-    /// Zero leaves delivery selection unconstrained.
-    pub fn set_max_texture_side(&mut self, side: u32) {
+    /// The caller supplies its context's compressed upload limit before starting a session, and
+    /// again when the context may have another. Zero leaves delivery selection unconstrained. A
+    /// running session takes a smaller limit now and a larger one never: its hello stated the old
+    /// one. Returns like `draw`.
+    pub fn set_max_texture_side(&mut self, side: u32) -> i32 {
         self.opts.max_texture_side = (side > 0).then_some(i64::from(side));
+        let (Some(v), Some(a)) = (self.validator.as_ref(), self.applier.as_mut()) else {
+            return 0;
+        };
+        if side == 0 {
+            return 0;
+        }
+        a.max_texture_side = side;
+        if a.delivery.max_texture_side.is_some_and(|known| known <= i64::from(side)) {
+            return 0;
+        }
+        let (refused, mut replacements) = a.refuse_oversized_uploads(v.state(), side);
+        replacements.retain(|hash| !self.payloads.has_pixels(hash));
+        self.set_upload_fallback(refused, replacements)
     }
 
     /// Toggle retained damage planning; the next enabled frame redraws in full.

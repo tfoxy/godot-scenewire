@@ -49,19 +49,20 @@ inline bool names_texture(const Command &command) {
 
 // The variant bodies the mirror holds for `entry`'s variants (block and generated).
 inline void variant_bodies_of(const rs2::TextureEntry &entry, const PayloadCopy &copy,
-                       const GeneratedVariant &generated, const PayloadPtr &generated_bytes,
-                       const PayloadPtr &generated_opacity, auto &&add) {
+                       const auto &generated, auto &&add) {
   for (const rs2::TextureVariant &variant : entry.variants) {
     if (!copy.block_hash.empty() && variant.hash == copy.block_hash &&
         copy.block_bytes != nullptr) {
       add(variant.hash, copy.block_bytes);
       if (!variant.opacity_hash.empty() && copy.opacity_bytes != nullptr)
         add(variant.opacity_hash, copy.opacity_bytes);
-    } else if (!generated.hash.empty() && variant.hash == generated.hash &&
-               generated_bytes != nullptr) {
-      add(variant.hash, generated_bytes);
-      if (!variant.opacity_hash.empty() && generated_opacity != nullptr)
-        add(variant.opacity_hash, generated_opacity);
+      continue;
+    }
+    for (const auto &made : generated) {
+      if (made.made.hash.empty() || variant.hash != made.made.hash || made.bytes == nullptr) continue;
+      add(variant.hash, made.bytes);
+      if (!variant.opacity_hash.empty() && made.opacity != nullptr) add(variant.opacity_hash, made.opacity);
+      break;
     }
   }
 }
@@ -101,7 +102,8 @@ inline void Mirror::retire_texture(std::uint32_t id) {
   proxy_uses_.erase(id);
   if (!texture_referenced(id)) {
     invalidate_live_basis(texture);
-    if (astc_pending_.erase(id) != 0) ++live_basis_stats_.pending_fallback;
+    astc_pending_.erase(id);
+    for (const Generated &made : texture.generated) live_basis_stats_.pending_fallback += made.pending;
     textures_.erase(id);
     return;
   }

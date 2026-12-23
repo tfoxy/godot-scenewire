@@ -529,7 +529,7 @@ fn static_cache_keeps_texture_sampler_scissor_and_global_uploads() {
             mipmaps: false,
             payload_bytes: 1024,
             variants: vec![],
-            pending_astc: false,
+            pending: Default::default(),
             size_override: None,
             viewport: None,
             target: None,

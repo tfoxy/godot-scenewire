@@ -171,7 +171,7 @@ void Hub::on_frame_shared(std::uint64_t frame, std::uint64_t now_ns,
     }
     // Likewise a snapshot taken before this viewer's demand: its entries do not say which decoded
     // bodies the viewer must not fetch.
-    if (snapshot != nullptr && c.astc && (c.basis_demand.cases & ~snapshot->generated_demand) != 0) {
+    if (snapshot != nullptr && c.astc && !snapshot->generated_demand.covers(c.basis_demand)) {
       continue;
     }
     const bool flipbook = c.flipbook_grant_epoch && snapshot && snapshot->flipbook_view;
@@ -371,7 +371,7 @@ void Hub::on_frame_shared(std::uint64_t frame, std::uint64_t now_ns,
       // at most kPerFrame records a callback, behind this callback's transaction.
       rs::hints::Diff d;
       rs::hints::diff(*hints_, &c.hint_sent, frame, hint_sabotage_, rs::hints::kPerFrame, &d,
-                      {c.astc || !astc_host(), c.basis_demand.cases});
+                      {c.astc || !astc_host(), c.basis_demand});
       if (!d.records.empty()) {
         Job &job = batch_job(c);
         if (!job.has_tx) {
@@ -480,7 +480,7 @@ void Hub::finish(EndReason reason, std::uint64_t frame, [[maybe_unused]] std::ui
   }
   finished_ = true;
   finish_reason_ = to_wire(reason);
-  if (basis_demand_observer_ && basis_demand_.cases != 0) basis_demand_observer_({});
+  if (basis_demand_observer_ && basis_demand_.any()) basis_demand_observer_({});
 #if SCENEWIRE_DEV_PATHS
   flush_taps();
 #endif

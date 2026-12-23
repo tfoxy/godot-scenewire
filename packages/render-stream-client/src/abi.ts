@@ -20,7 +20,8 @@ export interface GswRs {
   load(len: number): number;
   start(): number;
   /** Compressed texture selection limit from the adopted context. Zero clears it. */
-  set_max_texture_side?(side: number): void;
+  /** A smaller limit applies to the running session. Returns like `draw`. */
+  set_max_texture_side?(side: number): number;
   /** Context-only preparation before a session; absent on older cores. */
   prepare_executor?(): number;
   /** One builtin per existing frame tick: 0 done, 1 more, -1 error. */

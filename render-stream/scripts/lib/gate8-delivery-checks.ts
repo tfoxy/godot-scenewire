@@ -69,8 +69,8 @@ export interface DeliveryEntry {
   width?: number;
   height?: number;
   variants?: TextureVariant[];
-  /** The host is still preparing the ASTC variant. */
-  pending?: "astc";
+  /** The ASTC variants the host is still preparing. */
+  pending?: string;
 }
 
 /** G8kwh: the BC families WebGL uploads only at a 4-aligned level 0. */
@@ -88,7 +88,8 @@ export interface DeliveryRules {
  * The delivery rule, written independently of the receivers' Rust (rs-core
  * `delivery.rs`): the first encoding of `encodings` that the entry lists, `block` only when its
  * format's family is in `gpuFormats`, `uastc` whenever listed (G8ku), `decoded` (the base entry)
- * always last. `astc` needs its family; while the entry's ASTC is `pending` nothing is chosen.
+ * always last. `astc` needs its family; while the entry's ASTC is `pending` nothing is chosen. For
+ * an entry over the receiver's stated limit only `astc4096` is usable, in the place of `astc`.
  * Null for that, and for anything but an ok image with a hash.
  */
 export function predictD3(
@@ -96,15 +97,24 @@ export function predictD3(
   encodings: readonly string[],
   gpuFormats: readonly string[],
   rules: DeliveryRules = {},
-): { hash: string; encoding: "decoded" | "block" | "uastc" | "astc" } | null {
+): {
+  hash: string;
+  encoding: "decoded" | "block" | "uastc" | "astc" | "astc4096";
+} | null {
   if (entry.kind !== "image" || entry.status !== "ok" || entry.hash === null)
     return null;
   // G8kwh: WebGL refuses a BC level 0 whose width or height is not a multiple of 4.
   const unaligned =
     rules.bcAlignedOnly === true &&
     ((entry.width ?? 0) % 4 !== 0 || (entry.height ?? 0) % 4 !== 0);
+  // `astcmax<N>` is the receiver's texture limit, not a preference.
+  const token = encodings.find((e) => /^astcmax[1-9]\d{0,8}$/.test(e));
+  const limit = token ? Number(token.slice(7)) : Number.POSITIVE_INFINITY;
+  const over = Math.max(entry.width ?? 0, entry.height ?? 0) > limit;
+  const astc = over ? "astc4096" : "astc";
   for (const e of encodings) {
     if (e === "decoded") break;
+    if (over && (e !== "astc" || limit < 4096)) continue;
     // G8ku: a receiver lists uastc only when it can transcode it, so a listed variant wins;
     // G8kwh: unless WebGL's rule refuses the texture as BC and the receiver's transcode (Godot's
     // KTX2 loader) may pick a stated BC family for it.
@@ -120,9 +130,9 @@ export function predictD3(
       if (v) return { hash: v.hash, encoding: "uastc" };
     }
     if (e === "astc" && gpuFormats.includes("astc")) {
-      const v = (entry.variants ?? []).find((x) => x.encoding === "astc");
-      if (v) return { hash: v.hash, encoding: "astc" };
-      if (entry.pending === "astc") return null;
+      const v = (entry.variants ?? []).find((x) => x.encoding === astc);
+      if (v) return { hash: v.hash, encoding: astc };
+      if (entry.pending?.split(",").includes(astc)) return null;
     }
     if (e === "block") {
       const v = (entry.variants ?? []).find(

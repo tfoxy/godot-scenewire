@@ -1,6 +1,7 @@
 """Direct ASTC delivery and same-version pending transitions."""
 
 from copy import deepcopy
+import hashlib
 
 from advisory_cases import hint_for, opacity_header, small_image_state
 from case_builders import draw_oracle, draw_records
@@ -10,9 +11,36 @@ from wire import assemble, before, resource
 
 ENCODER = "astcenc-5.3.0"
 PARAMS = ENCODER + "/4x4/ldr-linear/fastest"
+LIMIT = 4096
+PARAMS_LIMIT = PARAMS + "/max4096"
+
+
+def limited_size(w, h):
+    """The size of an `astc4096` body for a w x h entry with a side over 4096."""
+    longest = max(w, h)
+    assert longest > LIMIT
+    return tuple(max(1, (2 * side * LIMIT + longest) // (2 * longest)) for side in (w, h))
+
+
+# One table for every implementation: entry size, then `astc4096` body size.
+SIZE_TABLE_INPUTS = (
+    (4097, 1), (1, 4097), (4097, 4097), (4097, 4096), (4098, 2049), (5000, 3), (5380, 1320),
+    (1320, 5380), (5380, 5380), (6000, 4097), (8191, 1), (8192, 1), (8192, 3), (8192, 5),
+    (8192, 4097), (8193, 1), (9000, 9000), (9000, 4500), (12288, 1), (12288, 4), (16383, 2),
+    (16384, 1), (16384, 2), (16384, 6), (16384, 9001), (16384, 16384), (3, 16384),
+)
+
+
+def size_table():
+    rows = ["# entry width, entry height, astc4096 width, astc4096 height"]
+    for w, h in SIZE_TABLE_INPUTS:
+        rows.append(" ".join(map(str, (w, h, *limited_size(w, h)))))
+    return "\n".join(rows) + "\n"
 
 
 def astc_cases(suite):
+    suite.output("astc4096-sizes.txt", size_table().encode())
+
     def image(w, h, mipmaps):
         state = small_image_state()
         sizes = []
@@ -218,3 +246,142 @@ def astc_cases(suite):
     for encoding in ("uastc", "etc1s"):
         invalid_hint(encoding + "-in-mode", ready, lambda rows, hint: hint["variants"][0].update(
             encoding=encoding, format=None))
+
+    limited_cases(suite, rows, valid_records)
+
+
+def limited_cases(suite, rows, valid_records):
+    """`astc4096`: the reduced variant of an entry with a side over 4096."""
+    block = bytes.fromhex("fcfdffffffffffffffffffffffffffff")
+
+    def chain(w, h, mipmaps):
+        sizes = [(w, h)]
+        while mipmaps and sizes[-1] != (1, 1):
+            x, y = sizes[-1]
+            sizes.append((max(1, x // 2), max(1, y // 2)))
+        return sizes
+
+    def astc_body(w, h, mipmaps):
+        return draw.build_payload("ASTC_4x4", w, h, mipmaps, block * sum(
+            ((x + 3) // 4) * ((y + 3) // 4) for x, y in chain(w, h, mipmaps)))
+
+    def image(w, h, mipmaps=False):
+        state = small_image_state()
+        decoded = draw.build_payload("RGBA8", w, h, mipmaps, b"\xff" * sum(
+            x * y * 4 for x, y in chain(w, h, mipmaps)))
+        state["textures"][1].update(
+            hash=suite.payload(f"astc-{w}x{h}-decoded.grt", decoded),
+            width=w, height=h, mipmaps=mipmaps, payload_bytes=len(decoded))
+        full = astc_body(w, h, mipmaps)
+        lw, lh = limited_size(w, h) if max(w, h) > LIMIT else (w, h)
+        small = astc_body(lw, lh, mipmaps)
+        if (lw, lh) == (w, h):  # an illegal variant still needs a hash of its own
+            small = small[:-2] + b"\0\0"
+        return (state,
+                variants.variant("astc", suite.payload(f"astc-{w}x{h}.grt", full),
+                                 len(full), format="ASTC_4x4", params=PARAMS),
+                variants.variant("astc4096", suite.payload(f"astc4096-{w}x{h}.grt", small),
+                                 len(small), format="ASTC_4x4", params=PARAMS_LIMIT),
+                small)
+
+    def with_(state, *listed, pending=None):
+        state = deepcopy(state)
+        t = state["textures"][1]
+        t["variants"] = [deepcopy(v) for v in listed]
+        if pending:
+            t["pending"] = pending
+        return state
+
+    plain, astc, small, body = image(5000, 3)
+    both = with_(plain, astc, small)
+    only = with_(plain, small)
+    mip_plain, mip_astc, mip_small, mip_body = image(4101, 5, True)
+    pending_both = with_(plain, pending="astc,astc4096")
+
+    def tex(records):
+        return records[-1][0]["textures"][0]
+
+    def live(name, *states):
+        valid_records(name, rows(list(states), live=True, fulls={1}), list(states))
+
+    live("astc4096-only", only)
+    live("astc4096-both", both)
+    live("astc4096-pending", with_(plain, pending="astc4096"), only)
+    live("astc4096-pending-both", pending_both, with_(plain, small, pending="astc"), both)
+    live("astc4096-pending-dropped", pending_both, with_(plain, astc, pending="astc4096"),
+         with_(plain, astc))
+
+    carried = rows([with_(mip_plain, mip_astc, mip_small)], live=True)
+    carried.insert(1, resource(mip_body))
+    valid_records("astc4096-carried-mips", carried, [with_(mip_plain, mip_astc, mip_small)])
+
+    # The opacity proof is measured on the entry's grid, not on the reduced body's.
+    proof = opacity_header(5000, 3, flags=1)
+    proved = with_(plain, small)
+    proved["textures"][1]["variants"][0]["opacity"] = dict(
+        hash=suite.payload("astc4096-5000x3.gom1", proof), payload_bytes=len(proof))
+    records = rows([proved], live=True)
+    records[1:1] = [resource(body), resource(proof)]
+    valid_records("astc4096-opacity", records, [proved])
+    lw, lh = limited_size(5000, 3)
+    wrong_proof = opacity_header(lw, lh, flags=1)
+    wrong = with_(plain, small)
+    wrong["textures"][1]["variants"][0]["opacity"] = dict(
+        hash=hashlib.sha256(wrong_proof).hexdigest(), payload_bytes=len(wrong_proof))
+    records = rows([wrong], live=True)
+    records.insert(1, resource(wrong_proof))
+    suite.invalid("astc4096-opacity-size", assemble(records, companions=False)[0],
+                  "resource-payload")
+
+    records = rows([both], live=True)
+    records.insert(1, hint_for(tex(records)))
+    valid_records("astc4096-hinted", records, [both])
+
+    # A carried body of any other size is refused, the entry's own size included.
+    for name, size in (("entry-size", (5000, 3)), ("truncated-side", (4096, 3)),
+                       ("short-side", (4095, 2))):
+        other = astc_body(*size, False)
+        state = with_(plain, dict(small, hash=hashlib.sha256(other).hexdigest(),
+                                  payload_bytes=len(other)))
+        records = rows([state], live=True)
+        records.insert(1, resource(other))
+        suite.invalid("astc4096-" + name, assemble(records, companions=False)[0],
+                      "resource-payload")
+
+    def invalid(name, state, mutate=None, *, live=True, code="delivery-entry"):
+        records = rows([state], live=live)
+        if mutate:
+            mutate(records)
+        suite.invalid("astc4096-" + name, assemble(records, companions=False)[0], code)
+
+    fits, fits_astc, fits_small, _ = image(4096, 4)
+    invalid("within-limit", with_(fits, fits_small))
+    invalid("pending-within-limit", with_(fits, pending="astc4096"))
+    invalid("pending-both-within-limit", with_(fits, pending="astc,astc4096"))
+    invalid("order", both, lambda r: tex(r)["variants"].reverse())
+    invalid("duplicate", only, lambda r: tex(r)["variants"].append(small))
+    invalid("same-hash", both, lambda r: tex(r)["variants"][1].update(hash=astc["hash"]))
+    invalid("format", only, lambda r: tex(r)["variants"][0].update(format="ASTC_8x8"))
+    invalid("params", only, lambda r: tex(r)["variants"][0].update(params=PARAMS))
+    invalid("params-prefix", only, lambda r: tex(r)["variants"][0].update(params="other/max4096"))
+    invalid("full-params", with_(plain, dict(astc, params=PARAMS_LIMIT)))
+    invalid("outside-mode", only, lambda r: r[0][0]["resources"].update(
+        texture_delivery=dict(mode="passthrough", encoder=None)))
+    invalid("pending-with-variant", with_(plain, small, pending="astc4096"))
+    invalid("pending-both-with-variant", with_(plain, astc, pending="astc,astc4096"))
+    for name, text in (("order", "astc4096,astc"), ("repeat", "astc4096,astc4096"),
+                       ("empty", ""), ("unknown", "astc,uastc"), ("trailing", "astc,")):
+        invalid("pending-list-" + name, with_(plain, pending="astc"),
+                lambda r, text=text: tex(r).update(pending=text), code="meta-schema")
+
+    def invalid_hint(name, state, mutate, code="delivery-entry"):
+        records = rows([state], live=True)
+        hint = hint_for(tex(records))
+        mutate(hint[0])
+        records.insert(1, hint)
+        suite.invalid("astc4096-hint-" + name, assemble(records, companions=False)[0], code)
+
+    invalid_hint("within-limit", with_(fits, fits_astc),
+                 lambda hint: hint["variants"].append(fits_small))
+    invalid_hint("params", only, lambda hint: hint["variants"][0].update(params=PARAMS))
+    invalid_hint("order", both, lambda hint: hint["variants"].reverse(), "meta-schema")

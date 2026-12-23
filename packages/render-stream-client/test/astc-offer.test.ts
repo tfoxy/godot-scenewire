@@ -3,7 +3,7 @@ import { probeAstc } from "../src/astc-probe";
 import { createRenderStreamClient } from "../src/index";
 import { loadCore } from "../src/loader";
 import { createOffscreenClient } from "../src/offscreen-client";
-import { flush, harness, session, tx } from "./fakes";
+import { ENDPOINT, flush, harness, session, tx } from "./fakes";
 import { scriptedEnv } from "./loader-env";
 
 vi.mock("../src/loader", { spy: true });
@@ -92,7 +92,12 @@ describe("probeAstc", () => {
 async function offer(
   kind: "main" | "worker",
   gl: ReturnType<typeof context>,
-  options: { directAstc?: boolean; transcoder?: boolean; oldCore?: boolean },
+  options: {
+    directAstc?: boolean;
+    transcoder?: boolean;
+    oldCore?: boolean;
+    beforeOpen?: () => void;
+  },
 ) {
   const { glueModule } = scriptedEnv();
   const mod = glueModule.default();
@@ -176,6 +181,7 @@ async function offer(
   try {
     client.connect();
     await vi.waitFor(() => expect(socket).toBeDefined());
+    options.beforeOpen?.();
     socket?.onopen?.();
     return { core: JSON.parse(start), hello: JSON.parse(sent[0]) };
   } finally {
@@ -185,12 +191,18 @@ async function offer(
 
 describe.each(["main", "worker"] as const)("%s client ASTC offer", (kind) => {
   it.each([
-    ["with ASTC", {}, [ETC, ASTC], "block,astc,decoded", "etc2,astc"],
+    [
+      "with ASTC",
+      {},
+      [ETC, ASTC],
+      "block,astc,astcmax4096,decoded",
+      "etc2,astc",
+    ],
     [
       "with a transcoder",
       { transcoder: true },
       [ETC, ASTC],
-      "block,astc,uastc,decoded",
+      "block,astc,astcmax4096,uastc,decoded",
       "etc2,astc",
     ],
     ["without ASTC", {}, [ETC], "block,decoded", "etc2"],
@@ -240,6 +252,24 @@ describe.each(["main", "worker"] as const)("%s client ASTC offer", (kind) => {
     expect(core.opacity_maps).toBe(on ? true : undefined);
   });
 
+  it.each([
+    [8192, 8192],
+    // A lost context answers null; the last known limit stands.
+    [null, 4096],
+  ])("states the limit the context has when the socket opens (%s)", async (now, stated) => {
+    const gl = context([ETC, ASTC]);
+    const read = gl.getParameter;
+    const { hello } = await offer(kind, gl, {
+      beforeOpen: () => {
+        gl.getParameter = ((name: number) =>
+          name === gl.MAX_TEXTURE_SIZE
+            ? now
+            : read(name)) as typeof gl.getParameter;
+      },
+    });
+    expect(hello.texture_encodings).toBe(`block,astc,astcmax${stated},decoded`);
+  });
+
   it("masks ASTC everywhere when the probe upload fails", async () => {
     const gl = context([ETC, ASTC], 0x0502);
     const { core, hello } = await offer(kind, gl, {});
@@ -250,6 +280,92 @@ describe.each(["main", "worker"] as const)("%s client ASTC offer", (kind) => {
       texture_encodings: "block,decoded",
       gpu_format_mask: "astc",
     });
+  });
+});
+
+describe("the texture limit in the loop", () => {
+  function limitLoop(initial = 8192) {
+    let side: number | undefined = initial;
+    const h = harness(2, {
+      directAstc: true,
+      canvas: () => ({
+        backing: [640, 360],
+        css: [640, 360],
+        dprMilli: 1000,
+        gpuFormats: "etc2,astc",
+        maxTextureSide: side,
+      }),
+    });
+    const setMaxTextureSide = vi.fn();
+    Object.assign(h.core, { setMaxTextureSide });
+    h.loop.connect();
+    h.last().on.open();
+    const hello = () => h.last().sent[0].texture_encodings;
+    return { h, hello, setMaxTextureSide, set: (n?: number) => (side = n) };
+  }
+
+  it("states and selects under the limit read when each socket opens", async () => {
+    const { h, hello, setMaxTextureSide, set } = limitLoop();
+    expect(hello()).toBe("block,astc,astcmax8192,decoded");
+    expect(setMaxTextureSide).toHaveBeenLastCalledWith(8192);
+    set(4096);
+    h.loop.setEndpoint({ ...ENDPOINT, token: "next" });
+    h.last().on.open();
+    expect(hello()).toBe("block,astc,astcmax4096,decoded");
+    expect(setMaxTextureSide).toHaveBeenLastCalledWith(4096);
+  });
+
+  it("selects under no larger limit than the hello stated, before its session and not after", () => {
+    const { h, hello, setMaxTextureSide, set } = limitLoop(4096);
+    expect(hello()).toBe("block,astc,astcmax4096,decoded");
+    set(8192);
+    h.loop.contextLost();
+    h.loop.contextRestored();
+    h.clock.frame();
+    expect(setMaxTextureSide.mock.calls).toEqual([[4096], [4096]]);
+    // The next hello states the larger one.
+    h.loop.setEndpoint({ ...ENDPOINT, token: "next" });
+    h.last().on.open();
+    expect(hello()).toBe("block,astc,astcmax8192,decoded");
+    expect(setMaxTextureSide).toHaveBeenLastCalledWith(8192);
+    // A smaller one applies at once.
+    set(2048);
+    h.loop.contextLost();
+    h.loop.contextRestored();
+    h.clock.frame();
+    expect(setMaxTextureSide).toHaveBeenLastCalledWith(2048);
+  });
+
+  it("applies a restored context's limit before fetching any resident body", async () => {
+    const { h, setMaxTextureSide, set } = limitLoop();
+    const t = h.last();
+    t.on.message(session());
+    t.on.message(tx(1));
+    h.clock.frame();
+    let fallback: { refused: string[]; replacements: string[] } | undefined;
+    setMaxTextureSide.mockImplementation(() => {
+      fallback = { refused: ["full"], replacements: ["reduced"] };
+    });
+    Object.assign(h.core, {
+      takeUploadFallback: () => {
+        const f = fallback;
+        fallback = undefined;
+        return f;
+      },
+    });
+    const missing = vi.spyOn(h.core, "restoreMissing");
+    setMaxTextureSide.mockClear();
+    set(4096);
+    h.loop.contextLost();
+    h.clock.frame();
+    expect(setMaxTextureSide).not.toHaveBeenCalled();
+    h.loop.contextRestored();
+    h.clock.frame();
+    expect(setMaxTextureSide).toHaveBeenCalledExactlyOnceWith(4096);
+    expect(setMaxTextureSide).toHaveBeenCalledBefore(missing);
+    await flush();
+    h.clock.frame();
+    expect(t.gets.map((g) => g.path.split("/").at(-1))).toEqual(["reduced"]);
   });
 });
 

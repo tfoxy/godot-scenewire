@@ -129,6 +129,40 @@ astc = {row["source"]: row["hash"] for row in rows if row["encoding"] == "astc"}
 proofs = {row["source"] for row in rows if row["encoding"] == "opacity" and row["params"].startswith("astcenc-")}
 assert len(astc) == 2 and proofs == set(astc.values()), (astc, proofs)
 PY
+# A texture with a side over 4096 is prepared in both sizes, reported once, and warm for both.
+cat >"$WORK/wide.svg" <<'SVG'
+<svg xmlns="http://www.w3.org/2000/svg" width="4400" height="40"><rect width="4400" height="40" fill="teal"/></svg>
+SVG
+printf '%s\n' "$WORK/wide.svg" >"$WORK/wide.txt"
+for run in wide-cold wide-warm; do
+	TMPDIR="$WORK" PREPARE_TIMEOUT_S=45 bash "$HERE/../../scripts/prepare-textures.sh" \
+		--binary "$BINARY" --extension "$EXTENSION" --cache "$WORK/wide-cache" --list "$WORK/wide.txt" \
+		--codec astc --cache-encodings astc,opacity --out "$WORK/$run" >"$WORK/$run.log" 2>&1 || { cat "$WORK/$run.log"; exit 1; }
+	cat "$WORK/$run.log"
+done
+python3 - "$WORK" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+for arm, result, encodes, hits in [("wide-cold", "encoded", 2, 0), ("wide-warm", "cache-hit", 0, 2)]:
+    lines = (root / f"{arm}.log").read_text().splitlines()
+    events = [line.split()[1:4] for line in lines if line.startswith("prepare-textures: texture ")]
+    assert events == [["texture", "1/1", result]], (arm, events)
+    stats = json.loads((root / arm / "evidence" / "result.json").read_text())["stream"]["gate8"]["delivery_stats"]
+    assert (stats["encodes_run"], stats["cache_hits"], stats["astc_built"]) == (encodes, hits, 2), (arm, stats)
+    assert (stats["astc4096_encodes_run"], stats["astc4096_cache_hits"], stats["astc4096_built"]) == (
+        encodes // 2, hits // 2, 1), (arm, stats)
+rows = [json.loads(line) for line in (root / "wide-cache/index-v1.jsonl").read_text().splitlines()]
+astc = {row["params"]: row for row in rows if row["encoding"] == "astc"}
+base = "astcenc-5.3.0/4x4/ldr-linear/fastest"
+assert sorted(astc) == [base, base + "/max4096"], astc
+assert len({row["source"] for row in astc.values()}) == 1, astc
+proofs = {row["source"]: row["params"] for row in rows if row["encoding"] == "opacity"}
+assert proofs[astc[base]["hash"]] == "astcenc-5.3.0/astc4x4-linear/gom1/cell2", proofs
+assert proofs[astc[base + "/max4096"]["hash"]].endswith("/cell2/max4096/4400x40"), proofs
+PY
 # Without the prepare step the mode opens a live stream that declares it.
 mkdir -p "$WORK/astc-live" "$WORK/astc-project"
 printf 'config_version=5\n' >"$WORK/astc-project/project.godot"

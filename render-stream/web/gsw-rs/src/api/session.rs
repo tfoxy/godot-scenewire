@@ -281,11 +281,19 @@ impl GswRs {
             .filter(|f| !self.opts.gpu_format_mask.iter().any(|m| m == f))
             .filter(|f| !(self.astc_stopped && *f == "astc"))
             .collect();
-        // The default lists astc for a context that uploads it.
+        // The default lists astc for a context that uploads it, with its texture limit.
         // G8kb: with the transcoder worker it also lists uastc (D3: after block, before
         // decoded); without it GSW never states an encoding it cannot transcode (Q3).
+        let max_side = self.opts.max_texture_side.or_else(|| {
+            let side = self.executor.as_ref().map(CanvasItemsExecutor::max_texture_side);
+            side.filter(|&side| side > 0).map(i64::from)
+        });
         let encodings = self.opts.texture_encodings.clone().unwrap_or_else(|| {
-            let astc = if stated.contains(&"astc") { "astc," } else { "" };
+            let astc = match max_side {
+                _ if !stated.contains(&"astc") => String::new(),
+                Some(side) => format!("astc,astcmax{side},"),
+                None => "astc,".into(),
+            };
             let uastc = if self.opts.transcoder { "uastc," } else { "" };
             format!("block,{astc}{uastc}decoded")
         });
@@ -296,6 +304,14 @@ impl GswRs {
         };
         applier.delivery =
             render_stream_core::delivery::DeliveryPrefs::parse(&encodings, &selection)?;
+        // The context can have come back with another limit since the options were written.
+        let encodings = match max_side.filter(|&side| side <= 999_999_999) {
+            Some(side) if applier.delivery.has_family("astc") && encodings.split(',').any(|e| e == "astc") => {
+                applier.delivery.astc_max = Some(side);
+                applier.delivery.encodings_text()
+            }
+            _ => encodings,
+        };
         // `upgrade` is the phone default: a context
         // with neither BC family holds `decoded` at 4 B/px until a uastc variant appears, and
         // upgrading to its ASTC/ETC2 transcode trades one refetch for a quarter of the GPU memory.
@@ -308,7 +324,7 @@ impl GswRs {
         applier.delivery.bc_aligned_only = true;
         applier.delivery.transcoder_aligns = true;
         applier.delivery.astc_session = s.resources.astc_delivery();
-        applier.delivery.max_texture_side = self.opts.max_texture_side;
+        applier.delivery.max_texture_side = max_side;
         applier.stream_version = wire::LATEST;
         if let Some(old) = self.previous_applier.take() {
             let lost = self.draw_loss.as_ref().is_some_and(LossWatch::lost)
@@ -866,7 +882,9 @@ impl GswRs {
                 applier.inherit_pending_texture_ops(&mut old);
             }
         }
-        applier.delivery.max_texture_side = self.opts.max_texture_side;
+        // The session keeps the smallest limit it found; a larger one starts with the next.
+        let known = applier.delivery.max_texture_side;
+        applier.delivery.max_texture_side = known.into_iter().chain(self.opts.max_texture_side).min();
         // J1: a link still settling registers with this applier when it does.
         for (_, hash, _) in &self.linking {
             applier.mark_linking(*hash);

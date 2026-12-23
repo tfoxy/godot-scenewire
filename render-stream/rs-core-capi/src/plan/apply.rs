@@ -25,11 +25,8 @@ impl Planner {
                 continue;
             };
             let resident = self.textures.get(id);
-            let kept = resident.is_some_and(|t| {
-                t.kind == TexKind::Image
-                    && (t.hash == Some(chosen.hash)
-                        || t.hash.is_some_and(|r| self.delivery.keeps(e, r, t.version)))
-            }) && !self.sab.reupload;
+            let kept = resident.is_some_and(|t| t.holds(&self.delivery, e, chosen.hash))
+                && !self.sab.reupload;
             let stale = self.sab.stale_texture
                 && resident.is_some_and(|t| t.kind == TexKind::Image && &*t.format == "RGBA8");
             if kept || stale {
@@ -116,8 +113,9 @@ impl Planner {
             .then_some(image)
     }
 
-    /// Whether `bytes` can be uploaded as the compressed variant `h` of `st`: a whole body with the format, size, mipmaps and length of every entry that selects it. One
-    /// entry it does not fit refuses it, because the refusal is by hash.
+    /// Whether `bytes` can be uploaded as the compressed variant `h` of `st`: a whole body with the
+    /// format, encoded size, mipmaps and length of every entry that selects it. One entry it does
+    /// not fit refuses it, because the refusal is by hash.
     pub fn variant_fits(&self, st: &ResolvedState, h: Hash, bytes: &[u8]) -> bool {
         let texture = payload::decode_texture(bytes).ok();
         let ktx2 = match &texture {
@@ -138,8 +136,13 @@ impl Planner {
             }
             selected = true;
             let fits = match (x.encoding, &texture, &ktx2) {
-                (VariantEncoding::Block | VariantEncoding::Astc, Some(p), _) => {
-                    (t.width, t.height, t.mipmaps) == (p.width, p.height, p.mipmaps)
+                (
+                    VariantEncoding::Block | VariantEncoding::Astc | VariantEncoding::Astc4096,
+                    Some(p),
+                    _,
+                ) => {
+                    x.encoding.body_size(t.width, t.height) == Some((p.width, p.height))
+                        && t.mipmaps == p.mipmaps
                         && x.format.as_deref() == Some(p.format.as_str())
                 }
                 (VariantEncoding::Uastc, _, Some(k)) => {
@@ -596,9 +599,6 @@ impl Planner {
                     // G8kp: D3's choice (the base `decoded` hash unless a usable variant wins).
                     let Some(chosen) = self.delivery.select(e) else {
                         // Awaiting its ASTC variant: a payload of this version stays as it is.
-                        if let Some(t) = self.textures.get_mut(&id) {
-                            sync_logical_size(ops, t, e.logical_size());
-                        }
                         continue;
                     };
                     let hash = chosen.hash;
@@ -606,16 +606,10 @@ impl Planner {
                     let resident = self.textures.get(&id);
                     // D6 (G8ku): `keep` holds any payload of the current version (a variant
                     // appearing at an equal version is not refetched); `upgrade` switches.
-                    if resident.is_some_and(|t| {
-                        t.kind == TexKind::Image
-                            && (t.hash == Some(hash)
-                                || t.hash.is_some_and(|r| self.delivery.keeps(e, r, t.version)))
-                    }) && !self.sab.reupload
+                    if resident.is_some_and(|t| t.holds(&self.delivery, e, hash)) && !self.sab.reupload
                     {
                         if let Some(t) = self.textures.get_mut(&id) {
                             t.version = e.version;
-                            // A /15 override can change with the payload kept.
-                            sync_logical_size(ops, t, e.logical_size());
                         }
                         continue;
                     }
@@ -627,7 +621,7 @@ impl Planner {
                     }
                     let p = prepared.textures.remove(&id).expect("prepared texture");
                     let short =
-                        if self.sab.short_astc_image && chosen.encoding == "astc" { 16 } else { 0 };
+                        if self.sab.short_astc_image && chosen.encoding.starts_with("astc") { 16 } else { 0 };
                     let image = |ops: &mut OpBuf| {
                         ops.u(image_format(&p.format) as u32);
                         ops.i64(p.width);
@@ -673,6 +667,7 @@ impl Planner {
                                 && t.width == p.width
                                 && t.height == p.height
                                 && t.mipmaps == p.mipmaps
+                                && t.logical == e.logical_size()
                             {
                                 ops.op(Op::Texture2dUpdate, 1);
                                 ops.rid(RidRef::Texture(h));

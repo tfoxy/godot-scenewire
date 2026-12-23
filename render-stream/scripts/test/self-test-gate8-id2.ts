@@ -40,6 +40,7 @@ function report(mode: string) {
     mode,
     sabotage: mode === "sabotage" ? "ignore-host-filter" : null,
     gpuFormats: "none",
+    maxTextureSide: 8192,
     provenance: { ok: true },
     statuses: [{ kind: "streaming", firstFrame: true }, { kind: "ended" }],
     offers: ["render-stream.24"],
@@ -145,16 +146,16 @@ await fails("hello-pure", (d) => {
   );
 });
 assert.ok(
-  helloFor(PURE_HELLO, "s3tc,bptc,rgtc").includes(
+  helloFor(PURE_HELLO, "s3tc,bptc,rgtc", 8192).includes(
     '"texture_encodings":"block,decoded","gpu_formats":"s3tc,bptc,rgtc"',
   ),
 );
 assert.ok(
-  helloFor(PURE_HELLO, "etc2,astc").includes(
-    '"texture_encodings":"block,astc,decoded","gpu_formats":"etc2,astc"',
+  helloFor(PURE_HELLO, "etc2,astc", 4096).includes(
+    '"texture_encodings":"block,astc,astcmax4096,decoded","gpu_formats":"etc2,astc"',
   ),
 );
-assert.equal(helloFor(PURE_HELLO, "none"), PURE_HELLO);
+assert.equal(helloFor(PURE_HELLO, "none", 8192), PURE_HELLO);
 assertions += 3;
 await fails("sabotage-ignore-host-filter-caught", (d) => {
   d["sabotage-ignore-host-filter"].samples = samples;

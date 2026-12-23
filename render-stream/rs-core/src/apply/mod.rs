@@ -1639,6 +1639,8 @@ mod deferred_tests;
 #[cfg(test)]
 mod astc_tests;
 #[cfg(test)]
+mod astc4096_tests;
+#[cfg(test)]
 mod rm_tests;
 #[cfg(test)]
 mod pick_tree_tests;

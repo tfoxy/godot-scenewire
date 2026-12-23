@@ -33,14 +33,14 @@ class PassthroughView {
         [&](const rs2::TextureEntry &entry) {
           rs2::TextureEntry plain = entry;
           const auto dropped = std::erase_if(plain.variants, [](const rs2::TextureVariant &variant) {
-            return variant.encoding == rs2::VariantEncoding::Astc;
+            return rs2::is_astc(variant.encoding);
           });
-          if (dropped == 0 && !entry.pending_astc) {
+          if (dropped == 0 && !entry.pending_astc && !entry.pending_astc4096) {
             stripped_.erase(entry.id);
           } else {
             stripped_.insert(entry.id);
           }
-          plain.pending_astc = false;
+          plain.pending_astc = plain.pending_astc4096 = false;
           // An entry that moved in its ASTC part only keeps its storage, and so costs no diff.
           const auto *old = projected_.find(entry.id);
           if (old == nullptr || rs2::texture_entry_difference(*old, plain) != nullptr) {

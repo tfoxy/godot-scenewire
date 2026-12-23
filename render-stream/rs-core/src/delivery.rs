@@ -15,6 +15,11 @@
 //! of the same version, and otherwise draws it as a payload still in flight
 //! ([`DeliveryPrefs::awaits`]).
 //!
+//! **The size limit.** A texture with a side over the receiver's limit skips `block` and `uastc`,
+//! and the walk uses `astc4096`, the reduced variant, where `astc` stands, if the limit is at
+//! least 4096. Any other texture ignores `astc4096`. The hello states the limit as the token
+//! `astcmax<N>` right after `astc`; it is not a preference.
+//!
 //! **WebGL's alignment rule (G8kwh).** WebGL refuses a BC (S3TC, BPTC, RGTC) level 0 whose width
 //! or height is not a multiple of 4; desktop GL takes it. A WebGL receiver sets
 //! [`DeliveryPrefs::bc_aligned_only`], and D3 then skips a BC `block` variant of such a texture,
@@ -26,7 +31,7 @@
 //! [`DeliveryPrefs::default`] is `decoded` alone: every receiver that is not configured, and every
 //! stream below /9 (whose entries carry no variants), picks exactly the hash it always did.
 
-use crate::state::{EntryStatus, Hash, Texture, TextureKind, VariantEncoding};
+use crate::state::{EntryStatus, Hash, Texture, PendingVariants, TextureKind, VariantEncoding, ASTC_LIMIT};
 
 /// Godot's feature name for a block format (`RenderingServer.has_os_feature`):
 /// the family a `block` variant needs in `gpu_formats`. None for every format
@@ -52,6 +57,31 @@ pub fn is_bc_family(family: &str) -> bool {
 pub const FAMILIES: [&str; 5] = ["s3tc", "bptc", "rgtc", "etc2", "astc"];
 /// The encodings a hello may list (render-stream.md "Hello").
 pub const ENCODINGS: [&str; 5] = ["block", "uastc", "etc1s", "astc", "decoded"];
+
+/// The limit an `astcmax<N>` token states: 1 to 9 digits without a leading zero, else None.
+pub fn astc_max(token: &str) -> Option<i64> {
+    let digits = token.strip_prefix("astcmax")?;
+    let ok = (1..=9).contains(&digits.len())
+        && !digits.starts_with('0')
+        && digits.bytes().all(|b| b.is_ascii_digit());
+    ok.then(|| digits.parse().ok())?
+}
+
+/// The limit an encoding list states: at most one well-formed `astcmax<N>`, right after `astc`.
+pub fn stated_limit(encodings: &str) -> Result<Option<i64>, String> {
+    let mut limit = None;
+    let mut previous = "";
+    for e in encodings.split(',') {
+        let after_astc = std::mem::replace(&mut previous, e) == "astc";
+        if e.starts_with("astcmax") {
+            let n = astc_max(e).filter(|_| after_astc && limit.is_none());
+            limit = Some(n.ok_or_else(|| {
+                format!("texture_encodings has a malformed or misplaced limit {e:?}")
+            })?);
+        }
+    }
+    Ok(limit)
+}
 
 /// `^[a-z0-9]+(,[a-z0-9]+)*$`, at most 96 characters (render-stream.md "Hello").
 pub fn valid_list(text: &str) -> bool {
@@ -92,6 +122,8 @@ pub struct DeliveryPrefs {
     pub transcoder_aligns: bool,
     /// Maximum uploadable side for compressed variants. Decoded textures can be resized.
     pub max_texture_side: Option<i64>,
+    /// The limit the hello states (`astcmax<N>`), None without the token.
+    pub astc_max: Option<i64>,
     /// The session's delivery mode is `astc` (not part of the hello): see [`Self::checks_body`].
     pub astc_session: bool,
 }
@@ -106,6 +138,7 @@ impl Default for DeliveryPrefs {
             bc_aligned_only: false,
             transcoder_aligns: false,
             max_texture_side: None,
+            astc_max: None,
             astc_session: false,
         }
     }
@@ -115,7 +148,7 @@ impl Default for DeliveryPrefs {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Selected<'a> {
     pub hash: Hash,
-    /// `"decoded"`, `"block"`, `"uastc"` or `"astc"`.
+    /// `"decoded"`, `"block"`, `"uastc"`, `"astc"` or `"astc4096"`.
     pub encoding: &'static str,
     /// The block or ASTC variant's format (None for `decoded`: the payload names its own).
     pub format: Option<&'a str>,
@@ -137,7 +170,8 @@ impl DeliveryPrefs {
             ));
         }
         let mut enc: Vec<Box<str>> = Vec::new();
-        for e in encodings.split(',') {
+        let limit = stated_limit(encodings)?;
+        for e in encodings.split(',').filter(|e| !e.starts_with("astcmax")) {
             if !ENCODINGS.contains(&e) {
                 return Err(format!(
                     "texture_encodings names {e:?} (expected block, uastc, etc1s, astc, decoded)"
@@ -170,6 +204,7 @@ impl DeliveryPrefs {
             bc_aligned_only: false,
             transcoder_aligns: false,
             max_texture_side: None,
+            astc_max: limit,
             astc_session: false,
         })
     }
@@ -184,7 +219,13 @@ impl DeliveryPrefs {
     }
 
     pub fn encodings_text(&self) -> String {
-        self.encodings.join(",")
+        let mut out = self.encodings.join(",");
+        if let Some(limit) = self.astc_max {
+            let at = self.encodings.iter().take_while(|e| &***e != "astc");
+            let at = at.map(|e| e.len() + 1).sum::<usize>() + "astc".len();
+            out.insert_str(at, &format!(",astcmax{limit}"));
+        }
+        out
     }
 
     /// G8kb: never choose variant `hash` again (its transcode or upload failed).
@@ -198,7 +239,7 @@ impl DeliveryPrefs {
     /// always, and in a session of mode `astc` every compressed one. Other sessions do not promise
     /// it (the validator checks only required inline bodies there), so theirs are taken as they are.
     pub fn checks_body(&self, encoding: &str) -> bool {
-        encoding == "astc" || (self.astc_session && encoding != "decoded")
+        matches!(encoding, "astc" | "astc4096") || (self.astc_session && encoding != "decoded")
     }
 
     /// Whether the receiver can upload `family` (a [`block_family`] name).
@@ -225,7 +266,7 @@ impl DeliveryPrefs {
     /// Whether `t` is an `ok` image with no payload to request yet, because the host is preparing
     /// the ASTC variant this receiver would take. It is loading, neither failed nor unavailable.
     pub fn awaits(&self, t: &Texture) -> bool {
-        t.pending_astc
+        t.pending.any()
             && t.kind == TextureKind::Image
             && t.status == EntryStatus::Ok
             && t.hash.is_some()
@@ -251,7 +292,7 @@ impl DeliveryPrefs {
             mipmaps: h.mipmaps,
             payload_bytes: h.payload_bytes,
             variants: h.variants.clone(),
-            pending_astc: false,
+            pending: PendingVariants::NONE,
             size_override: None,
             viewport: None,
             target: None,
@@ -264,6 +305,15 @@ impl DeliveryPrefs {
             h.variants.iter().find(|v| v.hash == s.hash)?.payload_bytes
         };
         Some((s.hash, s.encoding, bytes))
+    }
+
+    /// Whether a `w` x `h` image is over this receiver's texture limit.
+    pub fn oversize(&self, w: i64, h: i64) -> bool {
+        self.limit().is_some_and(|max| w > max || h > max)
+    }
+
+    fn limit(&self) -> Option<i64> {
+        self.max_texture_side.into_iter().chain(self.astc_max).min()
     }
 
     /// D3 for one texture entry: None unless it is an `ok` image with a hash, and None while such
@@ -279,15 +329,16 @@ impl DeliveryPrefs {
             encoding: "decoded",
             format: None,
         };
-        if self
-            .max_texture_side
-            .is_some_and(|max| t.width > max || t.height > max)
-        {
-            return Some(decoded);
-        }
+        let oversize = self.oversize(t.width, t.height);
+        let astc = match (oversize, self.limit()) {
+            (false, _) => Some((VariantEncoding::Astc, "astc")),
+            (true, Some(max)) if max < ASTC_LIMIT => None,
+            (true, _) => Some((VariantEncoding::Astc4096, "astc4096")),
+        };
         for e in &self.encodings {
             match &**e {
                 "decoded" => return Some(decoded),
+                "block" | "uastc" if oversize => {}
                 "block" => {
                     let hit = t.variants.iter().find(|v| {
                         v.encoding == VariantEncoding::Block
@@ -330,18 +381,20 @@ impl DeliveryPrefs {
                         });
                     }
                 }
-                // An oversized entry already took `decoded` above, so it never waits here.
                 "astc" if self.has_family("astc") => {
+                    let Some((encoding, name)) = astc else {
+                        continue;
+                    };
                     if let Some(v) = t.variants.iter().find(|v| {
-                        v.encoding == VariantEncoding::Astc && !self.refused.contains(&v.hash)
+                        v.encoding == encoding && !self.refused.contains(&v.hash)
                     }) {
                         return Some(Selected {
                             hash: v.hash,
-                            encoding: "astc",
+                            encoding: name,
                             format: v.format.as_deref(),
                         });
                     }
-                    if t.pending_astc {
+                    if t.pending.has(encoding) {
                         return None;
                     }
                 }
@@ -375,7 +428,7 @@ mod tests {
             mipmaps: false,
             payload_bytes: 10,
             variants,
-            pending_astc: false,
+            pending: PendingVariants::NONE,
             size_override: None,
             viewport: None,
             target: None,
@@ -628,7 +681,7 @@ mod tests {
             Case { name: "no original", ..base },
             Case { name: "misaligned BC", original: Some("DXT5"), size: (150, 110), ..base },
             Case { name: "ASTC edge blocks", gpu: "astc", size: (5, 3), ..base },
-            Case { name: "over the maximum side", size: (5380, 8), max: Some(4096),
+            Case { name: "over the maximum side, full-size ASTC only", size: (5380, 8), max: Some(4096),
                 listed: "decoded", pending: Some("decoded"), ..base },
             Case { name: "decoded first", order: "decoded,astc", listed: "decoded",
                 pending: Some("decoded"), ..base },
@@ -656,14 +709,14 @@ mod tests {
                 priority: 0,
             };
 
-            t.pending_astc = true;
+            t.pending = PendingVariants::ASTC;
             for upgrade in [false, true] {
                 p.upgrade = upgrade;
                 assert_eq!(p.select(&t).map(|s| s.encoding), c.pending, "{}: pending", c.name);
                 assert_eq!(p.awaits(&t), c.pending.is_none(), "{}", c.name);
             }
 
-            t.pending_astc = false;
+            t.pending = PendingVariants::NONE;
             t.variants.push(astc(3));
             let s = p.select(&t).unwrap();
             assert_eq!(s.encoding, c.listed, "{}: listed", c.name);
@@ -677,10 +730,102 @@ mod tests {
         }
     }
 
+    /// Every limit against every size: the variant used, awaited, and used after a refusal.
+    #[test]
+    fn size_limit_selection_table() {
+        fn limited(b: u8) -> TextureVariant {
+            TextureVariant {
+                encoding: VariantEncoding::Astc4096,
+                params: Some("astcenc-5.3.0/4x4/ldr-linear/fastest/max4096".into()),
+                ..astc(b)
+            }
+        }
+        for original in [None, Some("DXT5"), Some("ASTC_4x4")] {
+            for (max, side) in [2048i64, 4096, 8192, 16384]
+                .into_iter()
+                .flat_map(|max| [2048i64, 4096, 4097, 5380, 9000].map(|side| (max, side)))
+            {
+                let what = format!("{original:?}, limit {max}, side {side}");
+                let mut p = DeliveryPrefs::parse(
+                    &format!("block,astc,astcmax{max},decoded"),
+                    "s3tc,astc",
+                )
+                .unwrap();
+                p.bc_aligned_only = true;
+                let mut t = tex(original.map(|f| block(f, 2)).into_iter().collect());
+                (t.width, t.height) = (side, 1320);
+                let over = side > max;
+                let has_block = match original {
+                    Some("DXT5") => !over && side % 4 == 0,
+                    Some(_) => !over,
+                    None => false,
+                };
+                let expected = match (has_block, over) {
+                    (true, _) => "block",
+                    (_, false) => "astc",
+                    _ if max >= 4096 => "astc4096",
+                    _ => "decoded",
+                };
+                // Only the variant this receiver would use is waited for.
+                for pending in [PendingVariants::ASTC, PendingVariants::ASTC4096, PendingVariants::BOTH] {
+                    t.pending = pending;
+                    let waits = match expected {
+                        "astc" => pending.astc,
+                        "astc4096" => pending.astc4096,
+                        _ => false,
+                    };
+                    assert_eq!(p.awaits(&t), waits, "{what}, {pending:?}");
+                    let got = p.select(&t).map(|s| s.encoding);
+                    let settled = if has_block { "block" } else { "decoded" };
+                    assert_eq!(got, (!waits).then_some(settled), "{what}, {pending:?}");
+                }
+                t.pending = PendingVariants::NONE;
+                t.variants.push(astc(3));
+                if side > 4096 {
+                    t.variants.push(limited(4));
+                }
+                assert_eq!(p.select(&t).unwrap().encoding, expected, "{what}");
+                let hint = crate::meta::ResourceHint {
+                    hash: t.hash.unwrap(),
+                    format: "RGBA8".into(),
+                    source_format: None,
+                    width: t.width,
+                    height: t.height,
+                    mipmaps: false,
+                    payload_bytes: 64,
+                    variants: t.variants.clone(),
+                    path: None,
+                    cause: crate::meta::HintCause::Create,
+                    priority: 0,
+                };
+                assert_eq!(p.select_hint(&hint).unwrap().1, expected, "{what}: hint");
+                p.refuse(Hash([3; 32]));
+                p.refuse(Hash([4; 32]));
+                let fallback = if has_block { "block" } else { "decoded" };
+                assert_eq!(p.select(&t).unwrap().encoding, fallback, "{what}: refused");
+            }
+        }
+    }
+
+    #[test]
+    fn the_limit_token_is_strict_and_round_trips() {
+        for text in ["block,astc,astcmax4096,decoded", "astc,astcmax1", "astc,decoded",
+            "block,astc,astcmax999999999,uastc,decoded"] {
+            let p = DeliveryPrefs::parse(text, "astc").unwrap();
+            assert_eq!(p.encodings_text(), text);
+            assert!(p.encodings.iter().all(|e| !e.starts_with("astcmax")));
+        }
+        for text in ["astc,astcmax", "astc,astcmax0", "astc,astcmax04096", "astc,astcmax4k",
+            "astc,astcmax1000000000", "astcmax4096", "block,astcmax4096,astc",
+            "astc,decoded,astcmax4096", "astc,astcmax4096,astcmax4096", "astc,astcmax4096,astcmax8192"] {
+            assert!(DeliveryPrefs::parse(text, "astc").is_err(), "{text}");
+        }
+    }
+
     #[test]
     fn a_pending_entry_keeps_a_payload_of_its_version_under_either_policy() {
         let mut t = tex(vec![block("BPTC_RGBA", 2)]);
-        t.pending_astc = true;
+        t.pending = PendingVariants::ASTC;
         let mut p = DeliveryPrefs::parse("block,astc,decoded", "astc").unwrap();
         for upgrade in [false, true] {
             p.upgrade = upgrade;
@@ -690,7 +835,7 @@ mod tests {
             assert!(!p.keeps(&t, Hash([9; 32]), 1), "an unlisted hash is never kept");
         }
         // Settled without a variant, `upgrade` chooses normally again.
-        t.pending_astc = false;
+        t.pending = PendingVariants::NONE;
         assert_eq!(p.select(&t).unwrap().encoding, "decoded");
         assert!(!p.keeps(&t, Hash([2; 32]), 1));
     }

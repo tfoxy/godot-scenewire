@@ -9,6 +9,7 @@ import {
   clientProtocol,
   clientTextureEncodings,
   coreStartOptions,
+  maxTextureSideOf,
   textureVariantPolicy,
   withoutAstc,
 } from "../src/hello";
@@ -215,6 +216,39 @@ describe("clientHello", () => {
     expect(core().texture_encodings).toBe(encodings);
     expect(core()).not.toHaveProperty("gpu_format_mask");
     expect(core(true).gpu_format_mask).toBe("astc");
+  });
+
+  it("states the texture limit only beside an ASTC offer", () => {
+    const text = (gpu: string, ready: boolean, astc: boolean, side?: number) =>
+      clientTextureEncodings(gpu, ready, astc, side);
+    expect(text("etc2,astc", false, true, 4096)).toBe(
+      "block,astc,astcmax4096,decoded",
+    );
+    expect(text("etc2,astc", true, true, 16384)).toBe(
+      "block,astc,astcmax16384,uastc,decoded",
+    );
+    expect(text("etc2,astc", true, true, 999999999).length).toBeLessThan(97);
+    for (const side of [-5, 0, 0.5, 1_000_000_000, Number.NaN])
+      expect(text("etc2,astc", false, true, side)).toBe("block,astc,decoded");
+    for (const [gpu, ready, astc] of [
+      ["etc2,astc", false, false],
+      ["etc2,astc", true, false],
+      ["s3tc,bptc,rgtc", true, true],
+      ["none", false, true],
+    ] as const)
+      expect(text(gpu, ready, astc, 4096)).toBe(text(gpu, ready, astc));
+  });
+
+  it("reads the limit of a context, and none from a lost one", () => {
+    const gl = (side: unknown) =>
+      ({
+        MAX_TEXTURE_SIZE: 0x0d33,
+        getParameter: (name: number) => (name === 0x0d33 ? side : 0),
+      }) as unknown as WebGL2RenderingContext;
+    expect(maxTextureSideOf(gl(8192))).toBe(8192);
+    expect(maxTextureSideOf(gl(null))).toBeUndefined();
+    expect(maxTextureSideOf(gl(0))).toBeUndefined();
+    expect(maxTextureSideOf(null)).toBeUndefined();
   });
 
   it("drops a rejected ASTC family", () => {

@@ -67,8 +67,8 @@
 
 use super::{
     clip_poly, clip_rect, cover_state_of, draw_bounds, far, index_range, local_of, local_tris,
-    mesh_boundary, place, segment_meets_rect, texel_region, whole_opaque, CoverFacts, Local,
-    PxRect, Scratch, MARGIN,
+    mesh_boundary, place, segment_meets_rect, texel_region, whole_opaque, CoverFacts, Held,
+    Local, PxRect, Scratch, MARGIN,
 };
 use crate::{
     Blend, DepthDraw, DepthTile, Draw, DrawList, ScreenOpKind, Vertex, BUILTIN_PROGRAM,
@@ -918,9 +918,7 @@ impl TileWalk {
                 }
             }
         }
-        let k = opacity.map_or(1, |o| {
-            crate::downscale_factor(o.width(), o.height(), facts.max_texture_side())
-        });
+        let held = opacity.map_or(Held::Blocks(1), |o| facts.held(draw.texture, o));
         for j in 0..ny {
             for i in 0..nx {
                 if state[j * nx + i] != 3 {
@@ -999,7 +997,7 @@ impl TileWalk {
                         continue;
                     }
                     // (Each cell reads its own rectangle: no point caching the verdicts.)
-                    let region = texel_region(o, draw.sampler, [u0, v0, u1, v1], k);
+                    let region = texel_region(o, draw.sampler, [u0, v0, u1, v1], held);
                     if !o.region(region[0], region[1], region[2], region[3]) {
                         continue;
                     }

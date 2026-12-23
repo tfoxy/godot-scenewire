@@ -922,7 +922,6 @@ class Hub {
   // view. Null while no such connection is open.
   std::unique_ptr<rs::PassthroughView> passthrough_views_[2];
   rs::BasisDemand basis_demand_;
-  std::array<std::size_t, rs::BasisDemand::kCases> basis_demand_counts_{};
   std::function<void(rs::BasisDemand)> basis_demand_observer_;
   const rs::hints::Table *hints_ = nullptr;
   rs::hints::Sabotage hint_sabotage_ = rs::hints::Sabotage::None;

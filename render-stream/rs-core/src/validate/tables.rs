@@ -86,7 +86,7 @@ impl Validator {
             // a variant's payload, when this stream carries it, has the
             // entry's shape. Variants are never required to arrive as resource records.
             for v in &t.variants {
-                if !astc_mode && t.payload_bytes > inline_max && v.encoding != VariantEncoding::Astc
+                if !astc_mode && t.payload_bytes > inline_max && !v.encoding.is_astc()
                 {
                     continue;
                 }
@@ -99,11 +99,14 @@ impl Validator {
                         format!("record at offset {offset}: {msg}"),
                     )
                 };
-                if matches!(v.encoding, VariantEncoding::Block | VariantEncoding::Astc) {
+                if v.encoding == VariantEncoding::Block || v.encoding.is_astc() {
+                    let Some((want_w, want_h)) = v.encoding.body_size(t.width, t.height) else {
+                        continue; // delivery-entry refused it
+                    };
                     let ok = matches!(carried, Carried::Texture { format, width, height, mipmaps, len }
                         if v.format.as_deref() == Some(format.as_str())
-                            && *width == t.width
-                            && *height == t.height
+                            && *width == want_w
+                            && *height == want_h
                             && *mipmaps == t.mipmaps
                             && *len == v.payload_bytes);
                     if !ok {
@@ -113,8 +116,8 @@ impl Validator {
                             v.hash.to_hex(),
                             t.id,
                             v.format.as_deref().unwrap_or("null"),
-                            t.width,
-                            t.height,
+                            want_w,
+                            want_h,
                             v.payload_bytes
                         )));
                     }

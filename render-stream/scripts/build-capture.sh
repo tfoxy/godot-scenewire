@@ -188,7 +188,11 @@ for directory in manifest["data"]:
     files.update(("dynamic/mesh1-dyn.body", "dynamic/mesh1-tri.body", "dynamic/mesh2-tri.body",
                   "uastc-opacity-hinted.rs24", "zero-runs.json"))
     files.update("astc-" + name + ".rs24" for name in (
-        "only", "opacity", "block", "pending-ready", "pending-dropped", "pending-block", "hinted"))
+        "only", "opacity", "block", "pending-ready", "pending-dropped", "pending-block", "hinted",
+        "hinted-block", "carried", "delayed-carried", "odd-mips", "optional-blocks", "optional-decoded"))
+    files.update("astc4096-" + name + ".rs24" for name in (
+        "only", "both", "opacity", "carried-mips", "pending", "pending-both", "pending-dropped", "hinted"))
+    files.add("astc4096-sizes.txt")
     files.add(index["predictor"]["file"])
     files.update(entry["file"] for entry in index["invalid"]
                  if entry["file"].startswith(("invalid/predict-", "invalid/zr-")))

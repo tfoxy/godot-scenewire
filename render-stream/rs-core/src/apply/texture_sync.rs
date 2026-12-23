@@ -248,53 +248,107 @@ impl Applier {
         self.refuse_variants(state, &[hash])
     }
 
-    /// Drop compressed uploads the context cannot take. Only the latest upload for each
-    /// texture represents its residency: an earlier folded upload can have been superseded.
-    /// Every compressed variant for an affected image has the same dimensions.
+    /// The context takes no side over `max_side`: selection respects it from here on, a smaller
+    /// limit already known included. Compressed uploads over it are dropped and what is resident
+    /// from one leaves the GPU, so an oversized texture can take its reduced variant. Return the
+    /// hashes the caller stops fetching, and the replacements still to upload.
     pub fn refuse_oversized_uploads(
         &mut self,
         state: &ResolvedState,
-        store: &PayloadStore,
         max_side: u32,
     ) -> (Vec<Hash>, Vec<Hash>) {
         let oversized = |width, height| width > max_side || height > max_side;
-        let mut failed = Vec::new();
+        let in_use = self.textures_in_use(state);
         self.list.texture_ops.retain(|op| {
-            let gsw_canvas_draw_list::TextureOp::UploadCompressed { id, width, height, .. } = *op else {
-                return true;
-            };
-            if !oversized(width, height) {
-                return true;
-            }
-            if let Some(hash) = self.resident.get(&id).and_then(|r| r.hash).filter(|hash| {
-                store.textures.get(hash).is_some_and(|px| {
-                    px.compressed.is_some() && oversized(px.width, px.height)
-                })
-            }) {
-                failed.push(hash);
-            }
-            false
+            !matches!(op, gsw_canvas_draw_list::TextureOp::UploadCompressed { width, height, .. }
+                if oversized(*width, *height))
         });
-        failed.sort_unstable();
-        failed.dedup();
-
-        let mut refused = failed.clone();
+        let dropped: IntegerIdSet = self
+            .resident
+            .iter()
+            .filter(|(_, r)| {
+                r.kind == TextureKind::Image
+                    && oversized(r.width, r.height)
+                    && crate::payload::block_format(&r.format).is_some()
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        let failed: std::collections::BTreeSet<Hash> =
+            dropped.iter().filter_map(|id| self.resident[id].hash).collect();
         let max = i64::from(max_side);
+        let mut refused: Vec<Hash> = failed.iter().copied().collect();
         for t in state.textures.values() {
-            if (t.width > max || t.height > max)
-                && t.variants.iter().any(|v| failed.contains(&v.hash))
-            {
-                refused.extend(t.variants.iter().map(|v| v.hash));
-            }
+            let over = |v: &&crate::state::TextureVariant| {
+                let size = v.encoding.body_size(t.width, t.height);
+                size.is_some_and(|(w, h)| w > max || h > max)
+            };
+            refused.extend(t.variants.iter().filter(over).map(|v| v.hash));
         }
-        refused.sort_unstable();
-        refused.dedup();
-
         for hash in failed {
             self.restore_unavailable(hash);
         }
-        let replacements = self.refuse_variants(state, &refused);
+        let known = self.delivery.max_texture_side.unwrap_or(max);
+        self.delivery.max_texture_side = Some(known.min(max));
+        let replacements = self.reselect(state, in_use, &dropped, &mut refused);
+        for hash in &refused {
+            self.deferred.remove(hash);
+        }
         (refused, replacements)
+    }
+
+    /// The `ok` images an item, a material or a flip-book page uses, with the hash each selects.
+    fn textures_in_use(&self, state: &ResolvedState) -> Vec<(Id, Option<Hash>)> {
+        state
+            .textures
+            .values()
+            .filter(|t| {
+                t.kind == TextureKind::Image
+                    && t.status == EntryStatus::Ok
+                    && (self.texture_named(t.id)
+                        || self.flipbooks.as_ref().is_some_and(|b| b.textures.contains(&t.id)))
+            })
+            .map(|t| (t.id, self.delivery.select(t).map(|s| s.hash)))
+            .collect()
+    }
+
+    /// Selection changed since [`Self::textures_in_use`], and `dropped` left residency: defer and
+    /// return what the textures in use now need. What they selected before joins `refused`, which
+    /// keeps nothing that one of them still selects.
+    fn reselect(
+        &mut self,
+        state: &ResolvedState,
+        in_use: Vec<(Id, Option<Hash>)>,
+        dropped: &IntegerIdSet,
+        refused: &mut Vec<Hash>,
+    ) -> Vec<Hash> {
+        let mut replacements = Vec::new();
+        let mut selected = std::collections::BTreeSet::new();
+        for (id, before) in in_use {
+            let t = &state.textures[&id];
+            let Some(sel) = self.delivery.select(t) else {
+                // It waits for a variant now.
+                refused.extend(before);
+                continue;
+            };
+            selected.insert(sel.hash);
+            if before == Some(sel.hash) && !dropped.contains(&id) {
+                continue;
+            }
+            refused.extend(before.filter(|h| *h != sel.hash));
+            let resident = self.resident.get(&id);
+            if resident.is_some_and(|r| r.hash == Some(sel.hash)) {
+                self.kept.remove(&id);
+            } else if resident.is_none_or(|r| kept_hash(&self.delivery, r, t).is_none()) {
+                self.deferred.insert(sel.hash);
+                replacements.push(sel.hash);
+            }
+        }
+        refused.retain(|h| !selected.contains(h));
+        for list in [refused, &mut replacements] {
+            list.sort_unstable();
+            list.dedup();
+        }
+        replacements
     }
 
     /// The context rejected an ASTC upload: use no ASTC for the rest of the session. Every ASTC
@@ -308,17 +362,7 @@ impl Applier {
         staged: &[Hash],
     ) -> (Vec<Hash>, Vec<Hash>) {
         let astc = |format: &str| crate::delivery::block_family(format) == Some("astc");
-        let in_use: Vec<(Id, Option<Hash>)> = state
-            .textures
-            .values()
-            .filter(|t| {
-                t.kind == TextureKind::Image
-                    && t.status == EntryStatus::Ok
-                    && (self.texture_named(t.id)
-                        || self.flipbooks.as_ref().is_some_and(|b| b.textures.contains(&t.id)))
-            })
-            .map(|t| (t.id, self.delivery.select(t).map(|s| s.hash)))
-            .collect();
+        let in_use = self.textures_in_use(state);
         let dropped: IntegerIdSet = self
             .resident
             .iter()
@@ -349,28 +393,7 @@ impl Applier {
         for &hash in &refused {
             self.delivery.refuse(hash);
         }
-        let mut replacements = Vec::new();
-        for (id, before) in in_use {
-            let t = &state.textures[&id];
-            let Some(sel) = self.delivery.select(t) else {
-                continue;
-            };
-            if before == Some(sel.hash) && !dropped.contains(&id) {
-                continue;
-            }
-            refused.extend(before.filter(|h| *h != sel.hash));
-            let resident = self.resident.get(&id);
-            if resident.is_some_and(|r| r.hash == Some(sel.hash)) {
-                self.kept.remove(&id);
-            } else if resident.is_none_or(|r| kept_hash(&self.delivery, r, t).is_none()) {
-                self.deferred.insert(sel.hash);
-                replacements.push(sel.hash);
-            }
-        }
-        for list in [&mut refused, &mut replacements] {
-            list.sort_unstable();
-            list.dedup();
-        }
+        let replacements = self.reselect(state, in_use, &dropped, &mut refused);
         for hash in &refused {
             self.deferred.remove(hash);
             self.delivery.refuse(*hash);
@@ -400,8 +423,9 @@ impl Applier {
                     // A body of another kind: nothing else would ever arrive under this name.
                     None if store.has(&sel.hash) => false,
                     None => resident.is_none_or(|r| {
-                        (i64::from(r.width), i64::from(r.height), r.mipmaps)
-                            == (t.width, t.height, t.mipmaps)
+                        let size = (i64::from(r.width), i64::from(r.height));
+                        v.encoding.body_size(t.width, t.height) == Some(size)
+                            && r.mipmaps == t.mipmaps
                             && v.format.as_deref().is_none_or(|f| f == r.format)
                     }),
                 };
@@ -504,7 +528,6 @@ impl Applier {
             self.deferred.remove(&hash);
             self.delivery.refuse(hash);
         }
-
         let mut replacements = Vec::new();
         for t in affected {
             let Some(sel) = self.delivery.select(t) else {
@@ -919,7 +942,7 @@ impl Applier {
                     let Some(px) = payloads.textures.get(&hash).filter(|_| payloads.has_pixels(&hash)) else {
                         if self.deferred.contains(&hash) {
                             // An upgraded encoding can arrive after the current content was drawn.
-                            if matches!(sel.encoding, "uastc" | "astc") {
+                            if matches!(sel.encoding, "uastc" | "astc" | "astc4096") {
                                 let current = old
                                     .as_ref()
                                     .filter(|r| {
@@ -964,6 +987,12 @@ impl Applier {
                         != Some((TextureKind::Image, px.width, px.height))
                     {
                         resized.push(id);
+                        // A full and a reduced body can share one proof, which then covers
+                        // different texels.
+                        let proof = old.as_ref().and_then(|o| o.opacity.as_ref()).map(|o| o.id());
+                        if proof.is_some() && proof == px.opacity.as_ref().map(|o| o.id()) {
+                            self.opacity_changed();
+                        }
                     }
                     self.resident.insert(
                         id,

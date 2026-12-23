@@ -476,6 +476,18 @@ struct TexM {
 
 /// Brings a resident image's Godot size to the entry's logical size. Godot cannot clear an
 /// override, so a removed one is set back to the payload's size, which is what `want` then is.
+impl TexM {
+    /// Whether this resident image draws entry `e`, which selects `hash`, as it is. Godot caches a
+    /// texture's size on its first draw and reads no later override, so another logical size
+    /// needs a new upload.
+    fn holds(&self, delivery: &DeliveryPrefs, e: &Texture, hash: Hash) -> bool {
+        self.kind == TexKind::Image
+            && self.logical == e.logical_size()
+            && (self.hash == Some(hash)
+                || self.hash.is_some_and(|r| delivery.keeps(e, r, self.version)))
+    }
+}
+
 fn sync_logical_size(ops: &mut OpBuf, t: &mut TexM, want: [i64; 2]) {
     if t.logical == want {
         return;
@@ -1585,11 +1597,7 @@ impl Planner {
                 continue;
             };
             let h = sel.hash;
-            let same = self.textures.get(tid).is_some_and(|t| {
-                t.kind == TexKind::Image
-                    && (t.hash == Some(h)
-                        || t.hash.is_some_and(|r| self.delivery.keeps(e, r, t.version)))
-            });
+            let same = self.textures.get(tid).is_some_and(|t| t.holds(&self.delivery, e, h));
             if same && !self.sab.reupload {
                 continue;
             }

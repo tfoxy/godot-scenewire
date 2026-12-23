@@ -962,7 +962,7 @@ mod pse_tests {
             id: 40, origin: Origin::Created, adopted_content: None, kind: TextureKind::Image,
             status: EntryStatus::Ok, reason: None, version: 1, hash: Some(hash),
             format: Some("RGBAF".into()), source_format: None, width: 2, height: 1,
-            mipmaps: false, payload_bytes: 32, variants: Vec::new(), pending_astc: false, size_override: None,
+            mipmaps: false, payload_bytes: 32, variants: Vec::new(), pending: Default::default(), size_override: None,
             viewport: None, target: None, canvas: None,
         });
         let mut old = PayloadStore::default();

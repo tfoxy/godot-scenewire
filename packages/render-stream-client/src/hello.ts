@@ -30,17 +30,34 @@ const TRANSCODER_ENCODINGS = "block,uastc,decoded";
 
 /** Prefer the game's own blocks where available, then ASTC the host encodes (`directAstc`, only
  * with the `astc` family). A ready transcoder can also take UASTC. `decoded` is always the
- * fallback. The hello and the core's options both state this answer. */
+ * fallback. `maxTextureSide`, the context's MAX_TEXTURE_SIZE, follows an ASTC offer as its limit.
+ * The hello and the core's options both state this answer. */
 export function clientTextureEncodings(
   gpuFormats: string,
   textureTranscoderReady = false,
   directAstc = false,
+  maxTextureSide?: number,
 ): string {
-  const astc = directAstc && gpuFormats.split(",").includes("astc");
-  if (textureTranscoderReady)
-    return astc ? "block,astc,uastc,decoded" : TRANSCODER_ENCODINGS;
-  if (gpuFormats === "" || gpuFormats === "none") return "decoded";
-  return astc ? "block,astc,decoded" : "block,decoded";
+  if (directAstc && gpuFormats.split(",").includes("astc")) {
+    const side = maxTextureSide ?? 0;
+    const stated = Number.isInteger(side) && side > 0 && side <= 999_999_999;
+    const limit = stated ? `,astcmax${side}` : "";
+    return `block,astc${limit},${textureTranscoderReady ? "uastc," : ""}decoded`;
+  }
+  if (textureTranscoderReady) return TRANSCODER_ENCODINGS;
+  return gpuFormats === "" || gpuFormats === "none"
+    ? "decoded"
+    : "block,decoded";
+}
+
+/** The context's MAX_TEXTURE_SIZE, or undefined when it answers none (a lost context). */
+export function maxTextureSideOf(
+  gl: WebGL2RenderingContext | null,
+): number | undefined {
+  const side: unknown = gl?.getParameter(gl.MAX_TEXTURE_SIZE);
+  return Number.isSafeInteger(side) && (side as number) > 0
+    ? (side as number)
+    : undefined;
 }
 
 /** `gpuFormats` without the `astc` family, for a context that rejects its uploads. */
@@ -196,6 +213,8 @@ export interface ClientHelloFacts {
   textureTranscoderReady?: boolean;
   /** Offer ASTC when `gpuFormats` lists it. */
   directAstc?: boolean;
+  /** The canvas's own MAX_TEXTURE_SIZE, stated beside an ASTC offer. */
+  maxTextureSide?: number;
   /** The extensions' merged `item_meta` request. Omit it when no metadata is needed. */
   itemMeta?: {
     fields: readonly string[];
@@ -242,6 +261,7 @@ export function clientHello(
       f.gpuFormats,
       f.textureTranscoderReady,
       f.directAstc,
+      f.maxTextureSide,
     ),
     gpu_formats: f.gpuFormats,
     live_coding: CLIENT_LIVE_CODING,

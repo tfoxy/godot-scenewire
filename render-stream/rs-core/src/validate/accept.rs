@@ -352,7 +352,7 @@ impl Validator {
         if delivery.is_some_and(|d| d.mode == "astc")
             || h.variants
                 .iter()
-                .any(|v| v.encoding == VariantEncoding::Astc)
+                .any(|v| v.encoding.is_astc())
         {
             let mut hashes = vec![h.hash];
             for v in &h.variants {
@@ -366,8 +366,10 @@ impl Validator {
                                     .is_some_and(|f| payload::block_format(f).is_some())
                                     && v.params.is_none()
                             }
-                            VariantEncoding::Astc => {
-                                v.format.as_deref() == Some("ASTC_4x4")
+                            VariantEncoding::Astc | VariantEncoding::Astc4096 => {
+                                v.encoding.body_size(h.width, h.height).is_some()
+                                    && v.astc_params_match()
+                                    && v.format.as_deref() == Some("ASTC_4x4")
                                     && d.encoder.as_ref().is_some_and(|e| {
                                         v.params
                                             .as_deref()

@@ -193,18 +193,20 @@ impl Validator {
             if !t.variants.is_empty() && !ok_image {
                 return Err(err("only an \"ok\" image entry carries variants".into()));
             }
-            if t.pending_astc
+            let settled = |v: &TextureVariant| t.pending.has(v.encoding);
+            if t.pending.any()
                 && (!ok_image
                     || delivery.mode != "astc"
                     || self.session.stream.transport == "file"
-                    || t.variants
-                        .iter()
-                        .any(|v| v.encoding == VariantEncoding::Astc))
+                    || t.variants.iter().any(settled))
             {
                 return Err(err(
-                    "pending astc requires a live ok image without an astc variant in astc mode"
+                    "pending requires a live ok image without the named variants in astc mode"
                         .into(),
                 ));
+            }
+            if t.pending.astc4096 && astc4096_size(t.width, t.height).is_none() {
+                return Err(err("pending astc4096 on an entry within 4096".into()));
             }
             let mut previous: Option<usize> = None;
             let mut hashes: Vec<Hash> = t.hash.into_iter().collect();
@@ -244,9 +246,15 @@ impl Validator {
                         return Err(err("a block variant has params".into()));
                     }
                 } else {
-                    if v.encoding == VariantEncoding::Astc {
+                    if v.encoding.is_astc() {
                         if v.format.as_deref() != Some("ASTC_4x4") {
-                            return Err(err("an astc variant requires format ASTC_4x4".into()));
+                            return Err(err(format!("an {name} variant requires format ASTC_4x4")));
+                        }
+                        if v.encoding.body_size(t.width, t.height).is_none() {
+                            return Err(err(format!("an {name} variant on an entry within 4096")));
+                        }
+                        if !v.astc_params_match() {
+                            return Err(err(format!("an {name} variant has another size's params")));
                         }
                     } else if v.format.is_some() {
                         return Err(err(format!("a {name} variant has a format")));

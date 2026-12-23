@@ -22,6 +22,7 @@ const TEXTURES: Array[Dictionary] = [
 	{"name": "small", "w": 64, "h": 64, "format": "RGBA8", "x": 520, "y": 4},
 	{"name": "gray", "w": 224, "h": 80, "format": "L8", "x": 324, "y": 104},
 	{"name": "updated", "w": 136, "h": 136, "format": "RGBA8", "x": 500, "y": 200},
+	{"name": "wide", "w": 4400, "h": 40, "format": "RGBA8", "x": 0, "y": 326},
 	{"name": "late", "w": 176, "h": 104, "format": "RGBA8", "x": 120, "y": 60, "alpha": true, "wave": 1},
 	{"name": "late_rgb", "w": 200, "h": 100, "format": "RGB8", "x": 430, "y": 90, "wave": 1},
 ]

@@ -313,7 +313,7 @@ fn texture_region_uses_texpixel_size_and_flips() {
             mipmaps: false,
             payload_bytes: 100,
             variants: Vec::new(),
-            pending_astc: false,
+            pending: Default::default(),
             size_override: None,
             viewport: None,
             target: None,
@@ -401,7 +401,7 @@ fn check_rebuilt_applier_resident_upload(consumed: bool) {
         mipmaps: false,
         payload_bytes: 100,
         variants: Vec::new(),
-        pending_astc: false,
+        pending: Default::default(),
         size_override: None,
         viewport: None,
         target: None,
@@ -638,7 +638,7 @@ fn clip_uv_splits_the_quad_where_the_uv_meets_the_half_texel_inset() {
             mipmaps: false,
             payload_bytes: 100,
             variants: Vec::new(),
-            pending_astc: false,
+            pending: Default::default(),
             size_override: None,
             viewport: None,
             target: None,
@@ -914,7 +914,7 @@ fn a_textured_cover_needs_every_sampled_texel_opaque() {
                 mipmaps: false,
                 payload_bytes: 1024,
                 variants: Vec::new(),
-                pending_astc: false,
+                pending: Default::default(),
                 size_override: None,
                 canvas: None,
                 target: None,
@@ -988,7 +988,7 @@ fn block_map_scene(map: Hash, bytes: usize) -> ResolvedState {
         variants: vec![TextureVariant {
             encoding: VariantEncoding::Block, hash: Hash([9; 32]), payload_bytes: 256,
             format: Some("DXT5".into()), params: None, opacity: Some((map, bytes as u64)),
-        }], pending_astc: false, size_override: None, canvas: None, target: None, viewport: None,
+        }], pending: Default::default(), size_override: None, canvas: None, target: None, viewport: None,
     });
     s
 }

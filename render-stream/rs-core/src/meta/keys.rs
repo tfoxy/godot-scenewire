@@ -71,7 +71,7 @@ pub fn mode_offers(mode: &str, encoding: VariantEncoding) -> bool {
     match mode {
         "passthrough" => encoding == VariantEncoding::Block,
         "basis-uastc" => matches!(encoding, VariantEncoding::Block | VariantEncoding::Uastc),
-        "astc" => matches!(encoding, VariantEncoding::Block | VariantEncoding::Astc),
+        "astc" => matches!(encoding, VariantEncoding::Block | VariantEncoding::Astc | VariantEncoding::Astc4096),
         "basis-etc1s" => encoding == VariantEncoding::Etc1s,
         _ => false,
     }

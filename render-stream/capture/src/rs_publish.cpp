@@ -405,7 +405,7 @@ void Publisher::add_hint_records(
           const auto put = store_->put_variant(shape, variant, body.second, frame, &error);
           on_put(put, error);
         } else if ((variant.encoding == VariantEncoding::Uastc ||
-                    variant.encoding == VariantEncoding::Astc) &&
+                    rs2::is_astc(variant.encoding)) &&
                    variant.opacity_hash == body.first && !store_->has(variant.opacity_hash)) {
           const auto put = store_->put_opacity(variant.opacity_hash, body.second, frame, &error);
           on_put(put, error);
@@ -714,7 +714,7 @@ bool Publisher::store_payloads(const rs::Captured &published, std::uint64_t fram
     }
     for (const rs2::TextureVariant &variant : entry.variants) {
       if ((variant.encoding == rs2::VariantEncoding::Uastc ||
-           variant.encoding == rs2::VariantEncoding::Astc) &&
+           rs2::is_astc(variant.encoding)) &&
           !variant.opacity_hash.empty() && !store_->has(variant.opacity_hash)) {
         const auto map = published.payloads.find(variant.opacity_hash);
         if (map == published.payloads.end() || map->second == nullptr) {
@@ -732,7 +732,7 @@ bool Publisher::store_payloads(const rs::Captured &published, std::uint64_t fram
           return false;
         }
       }
-      // `block` and `astc` are `<hash>.grt`, `uastc` is `<hash>.ktx2` (render-stream.md "Texture
+      // `block`, `astc` and `astc4096` are `<hash>.grt`, `uastc` is `<hash>.ktx2` (render-stream.md "Texture
       // payload"). No mode makes etc1s.
       if (variant.encoding == rs2::VariantEncoding::Etc1s ||
           store_->has(variant.hash)) {

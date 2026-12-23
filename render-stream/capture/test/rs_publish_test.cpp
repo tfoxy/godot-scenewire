@@ -963,6 +963,36 @@ void test_store_directory() {
         "one store event per stored hash");
 }
 
+// The index describes each stored body: a variant reduced to 4096 has a size of its own.
+void test_resource_store_reduced_variant() {
+  const std::string dir = tmp_dir("store-reduced");
+  std::string error;
+  grc::rs::ResourceStore store;
+  check(store.open(dir, &error), "store opens: " + error);
+  grc::rs2::TextureEntry entry;
+  entry.width = 5380;
+  entry.height = 1320;
+  const auto put = [&](grc::rs2::VariantEncoding encoding, char digit) {
+    grc::rs2::TextureVariant variant;
+    variant.encoding = encoding;
+    variant.hash = std::string(64, digit);
+    variant.has_format = true;
+    variant.format = "ASTC_4x4";
+    const auto body = std::make_shared<const grc::rs::PayloadBytes>(16, 1);
+    check(store.put_variant(entry, variant, body, 7, &error) == grc::rs::ResourceStore::Put::Stored, "stored: " + error);
+  };
+  put(grc::rs2::VariantEncoding::Astc, 'a');
+  put(grc::rs2::VariantEncoding::Astc4096, 'c');
+  store.close();
+  const std::string index = read_text(dir + "/index.jsonl");
+  const auto line = [](char digit, const char *shape) {
+    return "{\"hash\":\"" + std::string(64, digit) + "\",\"bytes\":16,\"type\":\"texture-2d\",\"format\":\"ASTC_4x4\"," + shape;
+  };
+  check(index.find(line('a', "\"width\":5380,\"height\":1320,")) != std::string::npos &&
+            index.find(line('c', "\"width\":4096,\"height\":1005,")) != std::string::npos,
+        "each line has its body's size");
+}
+
 void test_inline_records() {
   MemoryRecordSink full;
   MemoryRecordSink patch;
@@ -2013,6 +2043,7 @@ int main() {
   test_immediate_geometry();
   test_resources_info();
   test_store_directory();
+  test_resource_store_reduced_variant();
   test_uastc_hint_file_store();
   test_inline_records();
   test_mesh_payloads();

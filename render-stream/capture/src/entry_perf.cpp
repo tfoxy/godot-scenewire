@@ -190,6 +190,8 @@ void perf_timeline_tick(uint64_t now_ns) {
             ",\"cache_hits\":" + std::to_string(basis.cache_hits);
     if (g_stream.basis_config.codec == rs::GeneratedCodec::Astc) {
       line += ",\"cache_misses\":" + std::to_string(basis.cache_misses) +
+              ",\"astc4096_built\":" + std::to_string(basis.reduced.built) +
+              ",\"astc4096_encodes_run\":" + std::to_string(basis.reduced.encodes_run) +
               ",\"astc_pending_published\":" + std::to_string(live_basis.pending_published) +
               ",\"astc_pending_settled\":" + std::to_string(live_basis.pending_settled) +
               ",\"astc_pending_fallback\":" + std::to_string(live_basis.pending_fallback) +

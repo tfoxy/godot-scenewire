@@ -26,7 +26,7 @@ fn feq(a: &[f32], b: &[f32]) -> bool {
 
 pub(super) fn texture_states_equal(a: &Texture, b: &Texture) -> bool {
     texture_core_equal(a, b)
-        && a.pending_astc == b.pending_astc
+        && a.pending == b.pending
         && variants_equal(&a.variants, &b.variants)
 }
 

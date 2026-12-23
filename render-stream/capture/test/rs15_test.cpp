@@ -354,9 +354,9 @@ void test_refresh_keeps_sent_bodies() {
   source.variant_bodies.emplace_back(hex64('a'), body_of(64));
   check(table.add(std::move(source)), "add the hint");
   table.walk();
-  table.refresh(hex64('d'), 2, 0, {}, {});
-  table.refresh(hex64('d'), 3, 0, {}, {{hex64('a'), body_of(64)}});
-  table.refresh(hex64('d'), 4, 0, {}, {});
+  table.refresh(hex64('d'), 2, {}, {}, {});
+  table.refresh(hex64('d'), 3, {}, {}, {{hex64('a'), body_of(64)}});
+  table.refresh(hex64('d'), 4, {}, {}, {});
   std::map<std::string, rs::PayloadPtr> pins;
   hints::pinned(table, {}, &pins);
   check(pins.size() == 2 && pins.count(hex64('a')) == 1, "a body an earlier record named stays servable");

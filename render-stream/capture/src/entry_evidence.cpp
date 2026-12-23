@@ -416,6 +416,11 @@ std::string result_json() {
         const auto live_basis = rs::mirror_instance().live_basis_stats();
         if (g_stream.basis_config.codec == rs::GeneratedCodec::Astc) {
           json.field("codec", codec);
+          // How much of the totals was the variant reduced to 4096.
+          json.field("astc4096_built", basis.reduced.built);
+          json.field("astc4096_failed", basis.reduced.failed);
+          json.field("astc4096_encodes_run", basis.reduced.encodes_run);
+          json.field("astc4096_cache_hits", basis.reduced.cache_hits);
           json.field("astc_pending_published", live_basis.pending_published);
           json.field("astc_pending_settled", live_basis.pending_settled);
           json.field("astc_pending_fallback", live_basis.pending_fallback);

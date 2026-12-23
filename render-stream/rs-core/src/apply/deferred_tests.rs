@@ -412,7 +412,7 @@ fn oversized_compressed_uploads_refetch_the_decoded_texture() {
         let compressed = if first.starts_with("block") { block } else { uastc };
         assert_eq!(a.resident[&5].hash, Some(compressed));
 
-        let (refused, replacements) = a.refuse_oversized_uploads(&state, &store, 4);
+        let (refused, replacements) = a.refuse_oversized_uploads(&state, 4);
         assert_eq!(refused, [uastc, block]);
         assert_eq!(replacements, [decoded]);
         assert!(!a.resident.contains_key(&5));

@@ -17,7 +17,8 @@
 //!   filtering footprint and clamp/repeat included). A texture over the executor's largest side
 //!   ([`CoverFacts::max_texture_side`]) is held reduced by `k` ([`crate::downscale_factor`]), each
 //!   texel the alpha-weighted mean of a `k`x`k` block: the footprint is taken in the reduced
-//!   texels, and each must stand for a block whose every texel is opaque. Add, Sub and Mul never
+//!   texels, and each must stand for a block whose every texel is opaque. A body that arrived
+//!   reduced keeps its own size instead ([`Held::Resized`]). Add, Sub and Mul never
 //!   cover; neither does any item-space program.
 //! - The claimed pixels are the pixel centres strictly inside a rectangle the draw's triangles
 //!   provably fill, by [`MARGIN`] (more than a rasterizer's sub-pixel snapping), intersected with
@@ -248,6 +249,45 @@ pub trait CoverFacts {
     fn max_texture_side(&self) -> u32 {
         0
     }
+    /// How the executor holds texture `texture`, whose opacity table is `o`. Override it for a body
+    /// that arrived reduced while its table describes the full image ([`Held::Resized`]).
+    fn held(&self, _texture: u32, o: &Opacity) -> Held {
+        Held::Blocks(crate::downscale_factor(
+            o.width(),
+            o.height(),
+            self.max_texture_side(),
+        ))
+    }
+}
+
+/// The texels an executor holds for an image, against the texels of its opacity table.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Held {
+    /// One per `k`x`k` block: the alpha-weighted mean, opaque when the whole block is. 1: the image.
+    Blocks(u32),
+    /// A body of this size stretched over the image. A table cell states what every texel of the
+    /// body that its area can sample is.
+    Resized(u32, u32),
+}
+
+impl Held {
+    /// The size held of a `w`x`h` image.
+    fn size(self, w: u32, h: u32) -> (u32, u32) {
+        match self {
+            Held::Blocks(k) => crate::downscaled_size(w, h, k),
+            Held::Resized(rw, rh) => (rw, rh),
+        }
+    }
+
+    /// The image texels, inclusive, that held texel `t` of `held` touches along a side of `side`.
+    fn texels(self, t: i64, held: u32, side: u32) -> (i64, i64) {
+        let (side, held) = (i64::from(side), i64::from(held));
+        let (from, to) = match self {
+            Held::Blocks(k) => (i64::from(k) * t, i64::from(k) * (t + 1)),
+            Held::Resized(..) => (t * side / held, ((t + 1) * side + held - 1) / held),
+        };
+        (from, to.min(side) - 1)
+    }
 }
 
 /// Whether placing item-local `p` under `x` (after `inst`) has a term past [`FAR`].
@@ -266,24 +306,22 @@ fn far(x: &[f32; 6], inst: Option<&[f32; 8]>, p: [f32; 2]) -> bool {
 }
 
 /// The texel rectangle, inclusive and in `o`'s own texels, that texture coordinates
-/// `[u0, v0, u1, v1]` can read through `sampler` when the executor holds the texture reduced by
-/// `k`: the footprint in reduced texels, each widened to the `k`x`k` block it stands for. A reduced
-/// texel is the alpha-weighted mean of its block, so it is opaque when the whole block is.
-fn texel_region(o: &Opacity, sampler: u32, uv: [f64; 4], k: u32) -> [i64; 4] {
+/// `[u0, v0, u1, v1]` can read through `sampler` when the executor holds the texture as `held`:
+/// the footprint in held texels, each widened to the texels of `o` it touches.
+fn texel_region(o: &Opacity, sampler: u32, uv: [f64; 4], held: Held) -> [i64; 4] {
     let (w, h) = (o.width(), o.height());
-    let (rw, rh) = crate::downscaled_size(w, h, k);
+    let (rw, rh) = held.size(w, h);
     let xs = texel_span(uv[0] * f64::from(rw), uv[2] * f64::from(rw), rw, sampler);
     let ys = texel_span(uv[1] * f64::from(rh), uv[3] * f64::from(rh), rh, sampler);
     let (x0, y0, x1, y1) = match (xs, ys) {
         (Some((tx0, tx1)), Some((ty0, ty1))) => (tx0, ty0, tx1, ty1),
         _ => (0, 0, i64::from(rw) - 1, i64::from(rh) - 1),
     };
-    let k = i64::from(k);
     [
-        k * x0,
-        k * y0,
-        (k * x1 + k - 1).min(i64::from(w) - 1),
-        (k * y1 + k - 1).min(i64::from(h) - 1),
+        held.texels(x0, rw, w).0,
+        held.texels(y0, rh, h).0,
+        held.texels(x1, rw, w).1,
+        held.texels(y1, rh, h).1,
     ]
 }
 
@@ -1307,8 +1345,8 @@ fn whole_opaque(draw: &Draw, uv: [f32; 4], facts: &impl CoverFacts, regions: &mu
     if o.all() {
         return true;
     }
-    let k = crate::downscale_factor(o.width(), o.height(), facts.max_texture_side());
-    regions.opaque(o, texel_region(o, draw.sampler, uv.map(f64::from), k))
+    let held = facts.held(draw.texture, o);
+    regions.opaque(o, texel_region(o, draw.sampler, uv.map(f64::from), held))
 }
 
 /// Draw `d`'s triangles in item space (it names one row: [`Local::item`]).
@@ -1565,8 +1603,8 @@ fn cover_rect(
         if !(u0.is_finite() && v0.is_finite() && u1.is_finite() && v1.is_finite()) {
             return None;
         }
-        let k = crate::downscale_factor(o.width(), o.height(), facts.max_texture_side());
-        let region = texel_region(o, draw.sampler, [u0, v0, u1, v1], k);
+        let held = facts.held(draw.texture, o);
+        let region = texel_region(o, draw.sampler, [u0, v0, u1, v1], held);
         if !s.regions.opaque(o, region) {
             return None;
         }

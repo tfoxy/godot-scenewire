@@ -408,6 +408,8 @@ export interface HelloCanvas {
   css: [number, number];
   dprMilli: number;
   gpuFormats: string;
+  /** The context's MAX_TEXTURE_SIZE, which an ASTC offer states; absent when it never told one. */
+  maxTextureSide?: number;
 }
 
 /** @internal Observation only, using the loop's monotonic clock in milliseconds.
@@ -683,6 +685,8 @@ interface Connection {
   opened: boolean;
   closeInfo: { code: number; reason: string } | null;
   sessionSeen: boolean;
+  /** The canvas's texture limit when the hello was sent. */
+  textureLimit?: number;
   sessionId: string;
   keepStreaming: boolean;
   drawn: boolean;
@@ -1091,6 +1095,7 @@ export class StreamLoop {
     this.configureItemUploads();
     this.ctx = "restoring";
     this.astcProbeDue = this.o.probeAstc !== undefined;
+    this.textureLimitDue = true;
     this.dropDrawFences();
     this.resetSaver();
     this.o.core.pauseParticles?.(false);
@@ -1098,6 +1103,7 @@ export class StreamLoop {
   }
 
   private astcProbeDue = false;
+  private textureLimitDue = false;
   private drawSerial = 0;
   private releaseDrain = false;
   private tweenWaitPaused = false;
@@ -1357,11 +1363,19 @@ export class StreamLoop {
     this.startFrames();
   }
 
+  /** The core selects under the limit the hello states. */
+  private updateTextureLimit(c: HelloCanvas): void {
+    if (c.maxTextureSide !== undefined)
+      this.o.core.setMaxTextureSide?.(c.maxTextureSide);
+  }
+
   private onOpen(conn: Connection): void {
     if (conn !== this.conn || this.phase !== "connecting") return;
     conn.opened = true;
     this.phase = "streaming";
     const c = this.o.canvas();
+    this.updateTextureLimit(c);
+    conn.textureLimit = c.maxTextureSide;
     const credit = this.resolveCredit();
     conn.credit = credit;
     this.creditStage = credit.creditStage;
@@ -1380,6 +1394,7 @@ export class StreamLoop {
             : c.gpuFormats,
           textureTranscoderReady: this.o.textureTranscoder !== undefined,
           directAstc: this.o.directAstc,
+          maxTextureSide: c.maxTextureSide,
           itemMeta: this.ext?.request ?? null,
           clientTweens: this.o.clientTweens,
           clientFlipbooks: this.o.clientFlipbooks,
@@ -3152,6 +3167,19 @@ export class StreamLoop {
    * transaction's apply. */
   private stepContext(): void {
     if (this.ctx !== "restoring") return;
+    if (this.textureLimitDue) {
+      // A restored context can be another GPU's.
+      this.textureLimitDue = false;
+      const c = this.o.canvas();
+      // A session selects under the limit its hello stated, or under a smaller one.
+      const stated = this.conn?.sessionSeen
+        ? undefined
+        : this.conn?.textureLimit;
+      if (stated !== undefined && c.maxTextureSide !== undefined)
+        c.maxTextureSide = Math.min(stated, c.maxTextureSide);
+      this.updateTextureLimit(c);
+      if (this.conn?.sessionSeen) this.takeUploadFallback(this.lastAppliedSeq);
+    }
     if (this.astcProbeDue) {
       // Before any resident texture is fetched or uploaded again.
       this.astcProbeDue = false;

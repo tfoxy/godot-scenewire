@@ -79,7 +79,7 @@ fn texture(id: Id, kind: TextureKind, viewport: Option<Id>, target: Option<Id>) 
         mipmaps: false,
         payload_bytes: 0,
         variants: Vec::new(),
-        pending_astc: false,
+        pending: Default::default(),
         size_override: None,
         viewport,
         target,

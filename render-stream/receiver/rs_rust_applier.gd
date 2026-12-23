@@ -145,6 +145,19 @@ func set_delivery(texture_encodings: String, gpu_formats: String) -> String:
 	return refused
 
 
+## The limit compressed textures are chosen under, whatever the hello states. 0: none.
+func set_max_texture_side(side: int) -> void:
+	_core.call("set_max_texture_side", side)
+
+
+## The renderer's largest texture side, or 0 when it reports none.
+func max_texture_side() -> int:
+	var device: RenderingDevice = RenderingServer.get_rendering_device()
+	if device != null:
+		return device.limit_get(RenderingDevice.LIMIT_MAX_TEXTURE_SIZE_2D)
+	return _core.call("max_texture_side")
+
+
 ## `upgrade` (true) refetches when a preferred variant appears
 ## at an equal version; `keep` (false, the default) holds what is resident.
 func set_variant_upgrade(on: bool) -> void:

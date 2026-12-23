@@ -4290,9 +4290,9 @@ void test_basis_hello_demand() {
   copy.block_format = "BPTC_RGBA";
 
   hub.on_event(opened_with(1, kSubprotocolV24), 1);
-  check(hub.basis_demand().cases == 0, "an open carrier without a hello contributes no Basis demand");
+  check(!hub.basis_demand().any(), "an open carrier without a hello contributes no Basis demand");
   hub.on_event(text(1, basis_hello("uastc,decoded", "bptc")), 1);
-  check(hub.basis_demand().cases == 0 && hub.open_connections() == 0,
+  check(!hub.basis_demand().any() && hub.open_connections() == 0,
         "a rejected hello contributes no Basis demand");
   for (const auto *field : {",\"gpu_formats\":\"bptc\"", ",\"texture_encodings\":\"uastc,decoded\""}) {
     hub.on_event(opened_with(2, kSubprotocolV24), 1);
@@ -4300,14 +4300,14 @@ void test_basis_hello_demand() {
     const std::string_view required = field;
     missing.erase(missing.find(required), required.size());
     hub.on_event(text(2, missing), 1);
-    check(hub.basis_demand().cases == 0 && hub.open_connections() == 0,
+    check(!hub.basis_demand().any() && hub.open_connections() == 0,
           "both texture capability fields are still mandatory");
   }
   connect(3, "decoded", "none", "gsw-canvas");
-  check(hub.basis_demand().cases == 0 && hub.has_viewer(), "decoded-only hello is still accepted");
+  check(!hub.basis_demand().any() && hub.has_viewer(), "decoded-only hello is still accepted");
   connect(4, "block,decoded", "bptc", "gsw-canvas");
   connect(5, "decoded,uastc,block", "bptc", "gsw-canvas");
-  check(hub.basis_demand().cases == 0, "no transcoder or decoded before UASTC has no demand");
+  check(!hub.basis_demand().any(), "no transcoder or decoded before UASTC has no demand");
 
   connect(6, "block,uastc,decoded", "bptc", "gsw-canvas");
   check(!hub.basis_demand().wants(copy), "supported aligned first-choice block skips UASTC");
@@ -4354,7 +4354,7 @@ void test_basis_hello_demand() {
   hub.sync();
   check(hub.basis_demand().wants(copy), "the replacement hello contributes demand");
   hub.finish(EndReason::Shutdown, 3, 48000000);
-  check(hub.basis_demand().cases == 0, "finish removes all demand before the carriers close");
+  check(!hub.basis_demand().any(), "finish removes all demand before the carriers close");
 }
 
 void test_live_basis_async_reactivation() {

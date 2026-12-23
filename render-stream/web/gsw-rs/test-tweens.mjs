@@ -19,6 +19,7 @@ writeFileSync(path, callable);
 const require = createRequire(import.meta.url);
 const tests = require(path);
 const names = [
+  "regression_a_resync_keeps_the_smallest_texture_limit",
   "regression_ablation_clip_override_walk",
   "regression_ablation_clip_tween_walk",
   "regression_ablation_options_and_shared_matches",

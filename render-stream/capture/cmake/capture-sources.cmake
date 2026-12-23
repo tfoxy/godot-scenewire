@@ -70,6 +70,7 @@ set(GRC_CAPTURE_SOURCES
   src/rs2_diff.cpp
   ${GRC_ADOPT_SOURCES}
   src/rs_astc_encode.cpp
+  src/rs_astc_reduce.cpp
   src/rs_basis_encode.cpp
   src/rs_texture_basis.cpp
   src/rs_canvas_texture_derive.cpp

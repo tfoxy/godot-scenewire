@@ -41,6 +41,7 @@ import {
   gpuFormatsOf,
   type LoadingPreviewRequest,
   loadingPreviewRequest,
+  maxTextureSideOf,
   textureVariantPolicy,
   withoutAstc,
 } from "./hello";
@@ -1277,6 +1278,7 @@ class Client implements RenderStreamClient {
     const gpuFormats = maskAstc
       ? withoutAstc(listedGpuFormats)
       : listedGpuFormats;
+    let maxTextureSide = maxTextureSideOf(textureGl);
     const protocol = this.endpoint.protocol;
     const lat = this.latProbe;
     if (lat) {
@@ -1318,6 +1320,7 @@ class Client implements RenderStreamClient {
                 gpuFormats,
                 this.textureTranscoder !== null,
                 directAstc,
+                maxTextureSide,
               ),
               maskAstc,
               // Every compressed variant needs its proof to cull, also where the GPU has no ASTC.
@@ -1422,8 +1425,7 @@ class Client implements RenderStreamClient {
       this.canvasGl = gl;
       this.requestDrawingBuffer(gl);
     }
-    const maxTextureSide = gl?.getParameter(gl.MAX_TEXTURE_SIZE);
-    if (Number.isSafeInteger(maxTextureSide) && maxTextureSide > 0)
+    if (maxTextureSide !== undefined)
       this.core.setMaxTextureSide(maxTextureSide);
     if (lat) lat.bindGl(gl);
     // The transferred canvas dispatches context events in its owning worker.
@@ -1484,6 +1486,8 @@ class Client implements RenderStreamClient {
         this.contextAttributes.desynchronized === true &&
         gl?.getContextAttributes()?.desynchronized === true,
       canvas: () => {
+        // A lost context answers none; the last known limit stands until it is restored.
+        maxTextureSide = maxTextureSideOf(gl) ?? maxTextureSide;
         if (layout !== undefined) {
           const { css, dprMilli } = layout();
           return {
@@ -1491,6 +1495,7 @@ class Client implements RenderStreamClient {
             css,
             dprMilli,
             gpuFormats,
+            maxTextureSide,
           };
         }
         const rect = canvas.getBoundingClientRect();
@@ -1499,6 +1504,7 @@ class Client implements RenderStreamClient {
           css: [Math.round(rect.width), Math.round(rect.height)],
           dprMilli: Math.round(window.devicePixelRatio * 1000),
           gpuFormats,
+          maxTextureSide,
         };
       },
     });

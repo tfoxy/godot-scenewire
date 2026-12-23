@@ -356,7 +356,9 @@ impl GswRs {
             // GL validated the whole frame before issuing any uploads. Retry the retained list
             // after removing the rejected uploads and re-lowering their draws and dependents.
             let (refused, mut replacements) =
-                a.refuse_oversized_uploads(v.state(), &self.payloads, *max_side);
+                a.refuse_oversized_uploads(v.state(), *max_side);
+            let known = self.opts.max_texture_side.unwrap_or(i64::MAX);
+            self.opts.max_texture_side = Some(known.min(i64::from(*max_side)));
             replacements.retain(|hash| !self.payloads.has_pixels(hash));
             fallback = Some((refused, replacements));
             a.revisit(v.state(), &self.payloads);

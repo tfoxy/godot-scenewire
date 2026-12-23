@@ -441,3 +441,21 @@ pub fn regression_loading_previews_survive_rebuild_and_prune() {
         assert!(a.loading_preview_revision() > revision);
     }
 }
+
+#[test]
+#[wasm_bindgen]
+pub fn regression_a_resync_keeps_the_smallest_texture_limit() {
+    let (mut g, _, _, _) = preview_receiver();
+    let limit = |g: &GswRs| g.applier.as_ref().unwrap().delivery.max_texture_side;
+    g.set_max_texture_side(4096);
+    assert_eq!(limit(&g), Some(4096));
+    // The context came back with a larger limit: the running session stated the smaller one.
+    g.set_max_texture_side(8192);
+    assert_eq!(limit(&g), Some(4096));
+    assert_eq!(g.applier.as_ref().unwrap().max_texture_side, 8192);
+    assert!(g.live_rebuild() >= 0, "{}", g.error());
+    assert_eq!(limit(&g), Some(4096));
+    assert_eq!(g.opts.max_texture_side, Some(8192), "the next session's");
+    g.set_max_texture_side(2048);
+    assert_eq!(limit(&g), Some(2048));
+}

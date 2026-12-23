@@ -116,8 +116,8 @@ bool Codec::decode_rgba8(const std::uint8_t *blocks, std::size_t size, std::uint
   }
 }
 
-PageBytes Codec::opacity(const std::uint8_t *blocks, std::size_t size, std::uint32_t width,
-                         std::uint32_t height) {
+PageBytes Codec::alpha_classes(const std::uint8_t *blocks, std::size_t size, std::uint32_t width,
+                               std::uint32_t height) {
   if (blocks == nullptr || width == 0 || height == 0 || size != level_bytes(width, height)) return {};
   try {
     if (!ready(nullptr)) return {};
@@ -137,7 +137,25 @@ PageBytes Codec::opacity(const std::uint8_t *blocks, std::size_t size, std::uint
         row[i] = a == kHalfOne ? 255 : a == 0 ? 0 : 1;
       }
     }
+    return alpha;
+  } catch (const std::exception &) {
+    return {};
+  }
+}
+
+PageBytes Codec::opacity(const std::uint8_t *blocks, std::size_t size, std::uint32_t width,
+                         std::uint32_t height) {
+  try {
+    const PageBytes alpha = alpha_classes(blocks, size, width, height);
     return encode_opacity<PageBytes>(width, height, alpha.data(), alpha.size(), 1, 0);
+  } catch (const std::exception &) {
+    return {};
+  }
+}
+
+PageBytes Codec::reduced_opacity(const std::uint8_t *blocks, std::size_t size, Size reduced, Size full) {
+  try {
+    return astc::reduced_opacity(alpha_classes(blocks, size, reduced.width, reduced.height), reduced, full);
   } catch (const std::exception &) {
     return {};
   }

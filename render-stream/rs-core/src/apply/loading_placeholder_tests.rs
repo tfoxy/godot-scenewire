@@ -37,7 +37,7 @@ fn scene(proxy: bool) -> ResolvedState {
         mipmaps: false,
         payload_bytes: 1024,
         variants: Vec::new(),
-        pending_astc: false,
+        pending: Default::default(),
         size_override: None,
         viewport: None,
         target: None,

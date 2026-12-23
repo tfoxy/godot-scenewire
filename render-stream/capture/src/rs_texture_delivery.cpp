@@ -1,5 +1,6 @@
 #include "rs_texture_delivery.h"
 #include "rs_astc_encode.h"
+#include "rs_astc_reduce.h"
 #include "rs_dev_paths.h"
 #include "rs_resource_log.h"
 
@@ -146,13 +147,17 @@ const char *offered_block_family(const std::string &decoded, const std::string &
 }
 }  // namespace
 
-std::uint16_t BasisDemand::case_of(const PayloadCopy &copy) {
+GeneratedHold BasisDemand::describe(const PayloadCopy &copy) {
   const char *family = copy.block_bytes && copy.block_payload_bytes > 0 ?
       offered_block_family(copy.hash, copy.block_hash, copy.block_format,
                            static_cast<std::uint64_t>(copy.block_payload_bytes)) : nullptr;
   const auto size_case = copy.width % 4 != 0 || copy.height % 4 != 0 ? kBlockCases : 0;
   const auto family_case = family == nullptr ? 0 : block_case(family);
-  return static_cast<std::uint16_t>(1u << (size_case + family_case));
+  GeneratedHold out;
+  out.block_case = static_cast<std::uint8_t>(size_case + family_case);
+  out.side = static_cast<std::uint32_t>(
+      std::clamp<std::int64_t>(std::max(copy.width, copy.height), 0, kNoLimit));
+  return out;
 }
 
 std::int64_t block_data_bytes(const std::string &format, std::int64_t width, std::int64_t height,
@@ -228,13 +233,18 @@ std::vector<rs2::TextureVariant> texture_variants(const VariantRequest &request)
     block.opacity_payload_bytes = request.block.opacity_payload_bytes;
     out.push_back(std::move(block));
   }
-  // The generated variant, once its lazy encode finished, in the mode's encoding.
-  const GeneratedVariant &made = request.generated;
+  // The generated variants, once their lazy encodes finished, in the mode's encodings.
   const std::string mode = texture_delivery_policy().mode;
-  if (!made.hash.empty() && made.hash != request.hash && made.hash != request.block.hash &&
-      made.payload_bytes > 0 && !made.params.empty() && mode_generates_variant(mode)) {
+  for (const GeneratedKind kind : kGeneratedKinds) {
+    const GeneratedVariant &made = request.generated[kind];
+    if (made.hash.empty() || made.hash == request.hash || made.hash == request.block.hash ||
+        made.payload_bytes == 0 || made.params.empty() || !mode_generates_variant(mode)) {
+      continue;
+    }
     rs2::TextureVariant variant;
-    variant.encoding = mode == "astc" ? rs2::VariantEncoding::Astc : rs2::VariantEncoding::Uastc;
+    variant.encoding = mode != "astc" ? rs2::VariantEncoding::Uastc
+                       : kind == GeneratedKind::Reduced ? rs2::VariantEncoding::Astc4096
+                                                        : rs2::VariantEncoding::Astc;
     variant.hash = made.hash;
     variant.payload_bytes = made.payload_bytes;
     variant.has_format = mode == "astc";
@@ -342,6 +352,11 @@ const char *basis_result_name(BasisResult result) {
   return "failed";
 }
 
+bool generates_kind(GeneratedCodec codec, GeneratedKind kind, std::int64_t width, std::int64_t height) {
+  return kind == GeneratedKind::Full ||
+         (codec == GeneratedCodec::Astc && std::max(width, height) > astc::kReducedSide);
+}
+
 BasisResult basis_decline(const std::string &format, std::int64_t width,
                           std::int64_t height, bool updated, std::int64_t min_px) {
   if (format != "RGBA8" && format != "RGB8") {
@@ -358,7 +373,7 @@ BasisResult basis_decline(const std::string &format, std::int64_t width,
 
 bool grt1_rgba8_levels(const PageBytes &grt1, const std::string &format,
                        std::int64_t width, std::int64_t height, bool mipmaps,
-                       std::vector<PageBytes> *levels) {
+                       std::vector<PageBytes> *levels, bool base_only) {
   levels->clear();
   const int bpp = format == "RGBA8" ? 4 : (format == "RGB8" ? 3 : 0);
   if (bpp == 0 || width <= 0 || height <= 0 || grt1.size() < 16) {
@@ -390,15 +405,17 @@ bool grt1_rgba8_levels(const PageBytes &grt1, const std::string &format,
       levels->clear();
       return false;
     }
-    PageBytes rgba(n * 4);
-    const std::uint8_t *src = grt1.data() + at;
-    for (std::size_t px = 0; px < n; ++px) {
-      rgba[px * 4 + 0] = src[px * bpp + 0];
-      rgba[px * 4 + 1] = src[px * bpp + 1];
-      rgba[px * 4 + 2] = src[px * bpp + 2];
-      rgba[px * 4 + 3] = bpp == 4 ? src[px * bpp + 3] : 255;
+    if (!base_only || levels->empty()) {
+      PageBytes rgba(n * 4);
+      const std::uint8_t *src = grt1.data() + at;
+      for (std::size_t px = 0; px < n; ++px) {
+        rgba[px * 4 + 0] = src[px * bpp + 0];
+        rgba[px * 4 + 1] = src[px * bpp + 1];
+        rgba[px * 4 + 2] = src[px * bpp + 2];
+        rgba[px * 4 + 3] = bpp == 4 ? src[px * bpp + 3] : 255;
+      }
+      levels->push_back(std::move(rgba));
     }
-    levels->push_back(std::move(rgba));
     at += n * static_cast<std::size_t>(bpp);
     if (!mipmaps || (w == 1 && h == 1)) {
       break;
@@ -423,8 +440,9 @@ void texture_delivery_note_basis_decline(BasisResult reason) {
   }
 }
 
-void texture_delivery_note_encode_run() {
+void texture_delivery_note_encode_run(GeneratedKind kind) {
   std::lock_guard<std::mutex> lock(g_stats_mutex);
+  if (kind == GeneratedKind::Reduced) ++g_basis_stats.reduced.encodes_run;
   ++g_basis_stats.encodes_run;
 }
 
@@ -436,6 +454,7 @@ void texture_delivery_note_basis_submit() {
 void texture_delivery_note_basis_result(bool attached, bool stale, const BasisJob &job) {
   std::lock_guard<std::mutex> lock(g_stats_mutex);
   const BasisJob::Outcome &o = job.outcome();
+  const bool reduced = job.kind() == GeneratedKind::Reduced;
   if (o.error == "abandoned") {
     return;
   }
@@ -444,18 +463,23 @@ void texture_delivery_note_basis_result(bool attached, bool stale, const BasisJo
   if (o.cache == "miss" || o.cache == "corrupt") ++g_basis_stats.cache_misses;
   if (o.cache == "hit") {
     ++g_basis_stats.cache_hits;
+    if (reduced) ++g_basis_stats.reduced.cache_hits;
   } else if (o.encode_ns != 0) {
     g_basis_stats.encode_ns_total += o.encode_ns;
     g_basis_stats.encode_ns_max = std::max(g_basis_stats.encode_ns_max, o.encode_ns);
-    g_basis_stats.encode_px_total += static_cast<std::uint64_t>(job.width() * job.height());
+    astc::Size size{static_cast<std::uint32_t>(job.width()), static_cast<std::uint32_t>(job.height())};
+    if (reduced) size = astc::reduced_size(size.width, size.height);
+    g_basis_stats.encode_px_total += std::uint64_t{size.width} * size.height;
   }
   if (stale) {
     ++g_basis_stats.stale;
   } else if (attached) {
     ++g_basis_stats.built;
+    if (reduced) ++g_basis_stats.reduced.built;
     g_basis_stats.bytes += o.body != nullptr ? static_cast<std::int64_t>(o.body->identity_size()) : 0;
   } else if (!o.lookup_miss) {
     ++g_basis_stats.failed;
+    if (reduced) ++g_basis_stats.reduced.failed;
   }
 }
 
