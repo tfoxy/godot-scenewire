@@ -310,6 +310,42 @@ fn unrelated_dynamic_mesh_does_not_reclaim_a_hidden_reader() {
 }
 
 #[test]
+fn decoded_limit_does_not_hide_a_reader_under_a_filtered_alpha_edge() {
+    let mut st = scene();
+    let hash = Hash([9; 32]);
+    st.textures.insert(5, Texture { id: 5, origin: Origin::Created, adopted_content: None,
+        kind: TextureKind::Image, status: EntryStatus::Ok, reason: None, version: 1,
+        hash: Some(hash), format: Some("RGBA8".into()), source_format: None,
+        width: 8, height: 8, mipmaps: false, payload_bytes: 256, variants: vec![],
+        pending: Default::default(), size_override: None, canvas: None, target: None, viewport: None });
+    // The region is opaque at full size. At 1x1 the transparent right edge contributes too.
+    st.items.get_mut(&20).unwrap().commands.list = vec![Command::TextureRectRegion {
+        rect: [0., 0., 64., 32.], src: [1., 1., 3., 4.], tex: Some(5),
+        clip_uv: false, modulate: [1.; 4], transpose: false }];
+    let meta = br#"{"type":"texture-2d","format":"RGBA8","width":8,"height":8,"mipmaps":false,"data_bytes":256}"#;
+    let mut body = render_stream_core::payload::GRT1_MAGIC.to_vec();
+    body.extend((meta.len() as u32).to_le_bytes());
+    body.extend(meta);
+    body.extend(256u32.to_le_bytes());
+    let mut row = [255; 32];
+    row[31] = 0;
+    body.extend(row.repeat(8));
+    let payloads = Payloads { provided: &HashMap::from([(hash, body)]), library: &HashMap::new(),
+        dynamic: &DynamicMeshes::default(), multimeshes: &MmStore::default(), particle_emits: &[] };
+    for limit in [8, 1] {
+        let mut p = planner(true);
+        p.delivery.max_texture_side = Some(limit);
+        p.touched.items.extend(st.items.keys());
+        p.touched.canvases.insert(1);
+        p.touched.textures.insert(5);
+        p.apply(&st, &payloads, &mut OpBuf::default(), &mut Vt::default()).unwrap();
+        let skip = p.skip_readers.unwrap();
+        assert_eq!(skip.hidden.contains_key(&10), limit == 8, "limit {limit}");
+        assert_eq!(skip.opacity_builds, usize::from(limit == 8));
+    }
+}
+
+#[test]
 fn opacity_is_built_once_per_hash_even_when_the_occluder_is_invalidated() {
     let mut st = scene();
     let h = Hash([9; 32]);

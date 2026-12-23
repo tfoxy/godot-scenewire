@@ -1,5 +1,5 @@
 // rustc builds the production module directly: no browser, bindgen or extra Cargo dependency.
-#[path = "../src/canvas_items/downscale.rs"]
+#[path = "../../rust-draw-list/src/downscale.rs"]
 mod downscale;
 
 #[unsafe(no_mangle)]

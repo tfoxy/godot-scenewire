@@ -31,6 +31,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 mod apply;
 mod geometry;
+mod image;
 mod materials;
 mod items;
 mod stats;

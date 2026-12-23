@@ -14,6 +14,17 @@ pub(super) fn downscale_rgba8_scalar(src: &[u8], width: u32, height: u32, k: u32
     let (w, h, k) = (width as usize, height as usize, k as usize);
     let (dw, dh) = (w.div_ceil(k), h.div_ceil(k));
     let mut out = vec![0u8; dw * dh * 4];
+    filter_rgba8(src, w, h, k, &mut out, dw, dh);
+    out
+}
+
+/// Filter one mip level into a tightly packed destination, discarding odd trailing rows
+/// and columns. A singleton axis contributes its only texel to every box.
+pub fn mip_rgba8(src: &[u8], w: usize, h: usize, dst: &mut [u8]) {
+    filter_rgba8(src, w, h, 2, dst, (w / 2).max(1), (h / 2).max(1));
+}
+
+fn filter_rgba8(src: &[u8], w: usize, h: usize, k: usize, out: &mut [u8], dw: usize, dh: usize) {
     for dy in 0..dh {
         let (y0, y1) = (dy * k, ((dy + 1) * k).min(h));
         for dx in 0..dw {
@@ -33,16 +44,13 @@ pub(super) fn downscale_rgba8_scalar(src: &[u8], width: u32, height: u32, k: u32
             let n = ((x1 - x0) * (y1 - y0)) as u64;
             let o = &mut out[(dy * dw + dx) * 4..][..4];
             for c in 0..3 {
-                o[c] = if a > 0 {
-                    ((premul[c] + a / 2) / a) as u8
-                } else {
-                    ((plain[c] + n / 2) / n) as u8
-                };
+                o[c] = (premul[c] + a / 2)
+                    .checked_div(a)
+                    .unwrap_or_else(|| (plain[c] + n / 2) / n) as u8;
             }
             o[3] = ((a + n / 2) / n) as u8;
         }
     }
-    out
 }
 
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
@@ -145,7 +153,7 @@ mod simd {
 }
 
 #[cfg(test)]
-#[path = "../../tests/downscale_cases.rs"]
+#[path = "downscale/cases.rs"]
 mod cases;
 
 #[cfg(test)]

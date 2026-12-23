@@ -857,32 +857,9 @@ pub fn godot_screen_transform(width: u32, height: u32) -> [f32; 16] {
 
 /// How an image over `MAX_TEXTURE_SIZE` is reduced at upload: the draw list's contract, which
 /// the cover walk reads to know which texels a reduced texture holds.
-pub use gsw_canvas_draw_list::{downscale_factor, downscaled_size};
-
-mod downscale;
-pub use downscale::downscale_rgba8;
-
-/// Reduce an RGBA16F image (8 bytes a texel) by `k`, keeping the first texel of each block (a
-/// half-float box filter would need f16 arithmetic for a format STS2 sends rarely).
-pub fn downscale_texels_nearest(
-    src: &[u8],
-    width: u32,
-    height: u32,
-    k: u32,
-    texel: usize,
-) -> Vec<u8> {
-    let (w, k) = (width as usize, k as usize);
-    let (dw, dh) = downscaled_size(width, height, k as u32);
-    let (dw, dh) = (dw as usize, dh as usize);
-    let mut out = Vec::with_capacity(dw * dh * texel);
-    for dy in 0..dh {
-        for dx in 0..dw {
-            let at = ((dy * k) * w + dx * k) * texel;
-            out.extend_from_slice(&src[at..at + texel]);
-        }
-    }
-    out
-}
+pub use gsw_canvas_draw_list::{
+    downscale_factor, downscale_rgba8, downscale_texels_nearest, downscaled_size,
+};
 
 /// Replace `held`'s arrays with `next`'s, marking dirty only the elements that differ (or
 /// everything for an array whose length changed) and keeping `held`'s queued texture ops: how a

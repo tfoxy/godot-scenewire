@@ -619,7 +619,12 @@ impl Planner {
                     {
                         continue;
                     }
-                    let p = prepared.textures.remove(&id).expect("prepared texture");
+                    let mut reduced = Vec::new();
+                    let p = image::fit(
+                        prepared.textures.remove(&id).expect("prepared texture"),
+                        self.delivery.limit(),
+                        &mut reduced,
+                    );
                     let short =
                         if self.sab.short_astc_image && chosen.encoding.starts_with("astc") { 16 } else { 0 };
                     let image = |ops: &mut OpBuf| {
@@ -1133,7 +1138,14 @@ impl Planner {
             }
         }
         if let Some(skip) = &mut self.skip_readers {
-            let hashes = |id| self.textures.get(&id).and_then(|t| t.hash);
+            // A full-size alpha proof says nothing about filtered texels at the region edge.
+            let hashes = |id| {
+                let entry = st.textures.get(&id)?;
+                if self.delivery.oversize(entry.width, entry.height) {
+                    return None;
+                }
+                self.textures.get(&id)?.hash
+            };
             let mesh = |id| {
                 use render_stream_core::apply::{geom, payloads::{mesh_geometry, MeshBuffers}};
                 let native = self.meshes.get(&id)?;

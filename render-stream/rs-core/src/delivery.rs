@@ -312,7 +312,8 @@ impl DeliveryPrefs {
         self.limit().is_some_and(|max| w > max || h > max)
     }
 
-    fn limit(&self) -> Option<i64> {
+    /// The tighter of the device and negotiated texture limits.
+    pub fn limit(&self) -> Option<i64> {
         self.max_texture_side.into_iter().chain(self.astc_max).min()
     }
 

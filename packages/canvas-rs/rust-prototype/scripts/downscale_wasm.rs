@@ -1,5 +1,5 @@
 // Compiled directly by bench-downscale-wasm.mjs, without Cargo dependencies.
-#[path = "../src/canvas_items/downscale.rs"]
+#[path = "../../rust-draw-list/src/downscale.rs"]
 mod downscale;
 
 use std::{hint::black_box, sync::OnceLock};

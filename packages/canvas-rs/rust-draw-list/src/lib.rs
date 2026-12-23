@@ -424,6 +424,30 @@ pub fn downscaled_size(width: u32, height: u32, k: u32) -> (u32, u32) {
     (width.div_ceil(k), height.div_ceil(k))
 }
 
+mod downscale;
+pub use downscale::{downscale_rgba8, mip_rgba8};
+
+/// Reduce an RGBA16F image by keeping the first texel of each block, bit for bit.
+pub fn downscale_texels_nearest(
+    src: &[u8],
+    width: u32,
+    height: u32,
+    k: u32,
+    texel: usize,
+) -> Vec<u8> {
+    let (w, k) = (width as usize, k as usize);
+    let (dw, dh) = downscaled_size(width, height, k as u32);
+    let (dw, dh) = (dw as usize, dh as usize);
+    let mut out = Vec::with_capacity(dw * dh * texel);
+    for dy in 0..dh {
+        for dx in 0..dw {
+            let at = ((dy * k) * w + dx * k) * texel;
+            out.extend_from_slice(&src[at..at + texel]);
+        }
+    }
+    out
+}
+
 /// Where a [`TextureOp`]'s bytes are ([`DrawList::texture_data`]).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum TextureBytes {

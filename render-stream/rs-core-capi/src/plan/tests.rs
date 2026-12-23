@@ -129,8 +129,12 @@ mod awaited_astc {
     }
 
     fn grt1_sized(format: &str, side: u32, data: &[u8]) -> Vec<u8> {
+        image_body(format, side, side, false, data)
+    }
+
+    fn image_body(format: &str, w: u32, h: u32, mips: bool, data: &[u8]) -> Vec<u8> {
         let meta = format!(
-            r#"{{"type":"texture-2d","format":"{format}","width":{side},"height":{side},"mipmaps":false,"data_bytes":{}}}"#,
+            r#"{{"type":"texture-2d","format":"{format}","width":{w},"height":{h},"mipmaps":{mips},"data_bytes":{}}}"#,
             data.len()
         );
         let mut out = payload::GRT1_MAGIC.to_vec();
@@ -379,6 +383,135 @@ mod awaited_astc {
             assert_eq!(resized, max == 4096, "Godot is told the full size");
             assert_eq!(draws(&p, &ops), 1);
         }
+    }
+
+    fn plan_image(p: &mut Planner, st: &ResolvedState, body: Vec<u8>) -> (OpBuf, Vt) {
+        p.touched.items.extend(st.items.keys());
+        p.touched.canvases.insert(1);
+        p.touched.textures.insert(5);
+        let provided = HashMap::from([(st.textures[&5].hash.unwrap(), body)]);
+        let payloads = Payloads {
+            provided: &provided,
+            library: &HashMap::new(),
+            dynamic: &DynamicMeshes::default(),
+            multimeshes: &MmStore::default(),
+            particle_emits: &[],
+        };
+        let mut ops = OpBuf::default();
+        let mut stats = Vt::default();
+        p.apply(st, &payloads, &mut ops, &mut stats).unwrap();
+        (ops, stats)
+    }
+
+    fn image_bytes(ops: &OpBuf, op: Op, format: u32, w: u32, h: u32, mips: bool) -> &[u8] {
+        let words = ops.words.windows(10).find(|a| {
+            a[0] == op as u32 && a[2..8] == [format, w, 0, h, 0, mips as u32]
+        }).expect("image operation with expected format, size and mipmaps");
+        let at = words[8] as usize;
+        &ops.arena[at..at + words[9] as usize]
+    }
+
+    #[test]
+    fn decoded_limit_reduces_create_and_update_and_rebuilds_mips() {
+        for mips in [false, true] {
+            let mut st = scene(false);
+            st.textures.get_mut(&5).unwrap().mipmaps = mips;
+            for limit in [4, 8] {
+                let mut p = planner(false);
+                p.delivery = DeliveryPrefs::parse(
+                    &format!("astc,astcmax{limit},decoded"), "astc",
+                ).unwrap();
+                for (version, op) in [(1, Op::Texture2dCreate), (2, Op::Texture2dUpdate)] {
+                    let t = st.textures.get_mut(&5).unwrap();
+                    t.version = version;
+                    t.hash = Some(Hash([version as u8; 32]));
+                    let red = 60 * version as u8;
+                    let mut data = [[red, 0, 0, 255], [0, 0, 255, 0]].concat().repeat(32);
+                    if mips {
+                        data.extend([99; 4 * (16 + 4 + 1)]);
+                    }
+                    let (ops, _) = plan_image(&mut p, &st, image_body("RGBA8", 8, 8, mips, &data));
+                    let t = &p.textures[&5];
+                    assert_eq!(t.logical, [8, 8]);
+                    assert_eq!((t.width, t.height), (limit, limit));
+                    let bytes = image_bytes(&ops, op, 5, limit as u32, limit as u32, mips);
+                    if limit == 8 {
+                        assert_eq!(bytes, data);
+                    } else {
+                        assert_eq!(bytes, [red, 0, 0, 128].repeat(if mips { 21 } else { 16 }));
+                        let resized = ops.words.windows(4).any(|w| {
+                            w[0] == Op::TextureSetSizeOverride as u32 && w[2..] == [8, 8]
+                        });
+                        assert_eq!(resized, version == 1);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn decoded_limit_rounds_up_level_zero_and_floors_each_mip_side() {
+        let mut st = scene(false);
+        let t = st.textures.get_mut(&5).unwrap();
+        (t.width, t.height, t.mipmaps) = (9, 3, true);
+        let mut p = planner(false);
+        p.delivery.max_texture_side = Some(5);
+        let mut data = [10, 20, 30, 255].repeat(27);
+        data.extend([99; 4 * (4 + 2 + 1)]);
+        let (ops, _) = plan_image(&mut p, &st, image_body("RGBA8", 9, 3, true, &data));
+        assert_eq!(image_bytes(&ops, Op::Texture2dCreate, 5, 5, 2, true),
+            [10, 20, 30, 255].repeat(10 + 2 + 1));
+        assert_eq!(p.textures[&5].logical, [9, 3]);
+    }
+
+    #[test]
+    fn decoded_limit_expands_channels_and_filters_only_half_float_mips() {
+        for (format, pixel, want) in [
+            ("L8", &[33][..], [33, 33, 33, 255]),
+            ("LA8", &[33, 44], [33, 33, 33, 44]),
+            ("R8", &[33], [33, 0, 0, 255]),
+            ("RG8", &[33, 44], [33, 44, 0, 255]),
+            ("RGB8", &[33, 44, 55], [33, 44, 55, 255]),
+            ("RF", &0.5f32.to_le_bytes(), [128, 0, 0, 255]),
+            ("RGF", &0.5f32.to_le_bytes().repeat(2), [128, 128, 0, 255]),
+            ("RGBF", &0.5f32.to_le_bytes().repeat(3), [128, 128, 128, 255]),
+            ("RGBAF", &0.5f32.to_le_bytes().repeat(4), [128; 4]),
+        ] {
+            let mut st = scene(false);
+            st.textures.get_mut(&5).unwrap().format = Some(format.into());
+            let mut p = planner(false);
+            p.delivery.max_texture_side = Some(3);
+            let (ops, _) = plan_image(&mut p, &st, grt1(format, &pixel.repeat(64)));
+            assert_eq!(image_bytes(&ops, Op::Texture2dCreate, 5, 3, 3, false), want.repeat(9), "{format}");
+        }
+        let mut st = scene(false);
+        let t = st.textures.get_mut(&5).unwrap();
+        t.format = Some("RH".into());
+        t.mipmaps = true;
+        let mut p = planner(false);
+        p.delivery.max_texture_side = Some(4);
+        // Nearest keeps 0 and 4, skipping 1. Each lower mip averages to 2.
+        let mut data = [0, 0, 0, 0x3c, 0, 0x44, 0, 0x3c].repeat(16);
+        data.extend([0; 42]);
+        let (ops, _) = plan_image(&mut p, &st, image_body("RH", 8, 8, true, &data));
+        let mut expected = [0, 0, 0, 0, 0, 0, 0, 0x3c, 0, 0x44, 0, 0, 0, 0, 0, 0x3c].repeat(8);
+        expected.extend([0, 0x40, 0, 0, 0, 0, 0, 0x3c].repeat(5));
+        assert_eq!(image_bytes(&ops, Op::Texture2dCreate, 15, 4, 4, true), expected);
+    }
+
+    #[test]
+    fn decoded_limit_mip_weights_colour_by_alpha() {
+        let mut st = scene(false);
+        let t = st.textures.get_mut(&5).unwrap();
+        (t.width, t.height, t.mipmaps) = (4, 4, true);
+        let mut p = planner(false);
+        p.delivery.max_texture_side = Some(2);
+        let mut data = [255, 0, 0, 255].repeat(8);
+        data.extend([0, 0, 255, 0].repeat(8));
+        data.extend([99; 20]);
+        let (ops, _) = plan_image(&mut p, &st, image_body("RGBA8", 4, 4, true, &data));
+        let bytes = image_bytes(&ops, Op::Texture2dCreate, 5, 2, 2, true);
+        assert_eq!(&bytes[16..], &[255, 0, 0, 128]);
     }
 
     #[test]
