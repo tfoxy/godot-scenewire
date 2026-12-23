@@ -176,6 +176,7 @@ const TEMPORARY_RETRY_DELAYS_MS = [250, 500, 1000] as const;
 interface Retry {
   result: FetchResult;
   background: boolean;
+  proof: boolean;
   due: number;
   attempt: number;
 }
@@ -205,6 +206,7 @@ const MAX_BUFFERED_BYTES = 64 << 20;
 
 export class LiveFetcher {
   private queue: string[] = [];
+  private proofQueue: string[] = [];
   /** The GETs in flight, by hash. */
   private readonly inFlight = new Map<string, InFlight>();
   private delayUntil = -1;
@@ -265,6 +267,7 @@ export class LiveFetcher {
   /** Queues one transaction's misses, in the order wasm needs them. */
   start(hashes: string[]): void {
     this.queue = [...hashes];
+    this.proofQueue = [];
     this.done = [];
     this.failed = false;
     this.delayUntil = -1;
@@ -273,14 +276,21 @@ export class LiveFetcher {
   /** Credit window 2 (a fold in place): queues more misses after those already queued,
    * keeping the GETs in flight and every completed result not yet polled. A hash already queued,
    * in flight or completed and not yet polled is not queued twice. */
-  extend(hashes: readonly string[]): void {
-    for (const h of hashes) if (!this.has(h)) this.queue.push(h);
+  extend(hashes: readonly string[], proof = false): void {
+    const queue = proof ? this.proofQueue : this.queue;
+    for (const h of hashes) if (!this.has(h)) queue.push(h);
   }
 
   /** Starts advisory work only in a free slot after every queued demand. No background queue:
    * the caller rechecks hint validity and its idle condition before each start. */
   prefetch(hash: string): boolean {
-    if (this.failed || this.queue.length > 0 || !this.canIssue()) return false;
+    if (
+      this.failed ||
+      this.queue.length > 0 ||
+      this.proofQueue.length > 0 ||
+      !this.canIssue()
+    )
+      return false;
     const retry = this.retries.get(hash);
     if (retry !== undefined) {
       if (
@@ -290,7 +300,7 @@ export class LiveFetcher {
         return false;
       this.retries.delete(hash);
       this.retry.onRetry();
-      this.issue(hash, retry.background, retry.attempt);
+      this.issue(hash, retry.background, retry.attempt, retry.proof);
     } else {
       if (this.has(hash)) return false;
       this.issue(hash, true);
@@ -307,7 +317,8 @@ export class LiveFetcher {
       this.retries.has(hash)
     )
       return true;
-    if (this.queue.includes(hash)) return true;
+    if (this.queue.includes(hash) || this.proofQueue.includes(hash))
+      return true;
     for (const r of this.done) if (r.hash === hash) return true;
     return false;
   }
@@ -325,17 +336,19 @@ export class LiveFetcher {
   unqueue(hash: string): void {
     const at = this.queue.indexOf(hash);
     if (at >= 0) this.queue.splice(at, 1);
+    const proofAt = this.proofQueue.indexOf(hash);
+    if (proofAt >= 0) this.proofQueue.splice(proofAt, 1);
   }
 
   /** The hashes queued and not yet issued. */
   queued(): readonly string[] {
-    return this.queue;
+    return [...this.queue, ...this.proofQueue];
   }
 
   /** Every hash queued, waiting to retry, in flight, or completed and not yet polled
    * (a fold queues only the others). */
   requested(): Set<string> {
-    const out = new Set(this.queue);
+    const out = new Set(this.queued());
     for (const h of this.inFlight.keys()) out.add(h);
     for (const h of this.staging) out.add(h);
     for (const h of this.buffered.keys()) out.add(h);
@@ -347,6 +360,7 @@ export class LiveFetcher {
   /** Drops the queued (not yet issued) hashes not in `keep`; those in flight are kept. */
   retain(keep: ReadonlySet<string>): void {
     this.queue = this.queue.filter((h) => keep.has(h));
+    this.proofQueue = this.proofQueue.filter((h) => keep.has(h));
   }
 
   /** A request queued, waiting to retry, in flight, or completed and not yet polled. */
@@ -357,7 +371,7 @@ export class LiveFetcher {
       this.buffered.size > 0 ||
       this.done.length > 0 ||
       this.retries.size > 0 ||
-      (!this.failed && this.queue.length > 0)
+      (!this.failed && (this.queue.length > 0 || this.proofQueue.length > 0))
     );
   }
 
@@ -373,6 +387,7 @@ export class LiveFetcher {
   cancel(options: { keepRetries?: boolean } = {}): void {
     this.generation++;
     this.queue = [];
+    this.proofQueue = [];
     if (this.abortOnCancel)
       for (const { abort } of this.inFlight.values()) {
         abort.abort();
@@ -412,6 +427,7 @@ export class LiveFetcher {
           this.staging.size === 0 &&
           this.buffered.size === 0 &&
           this.queue.length === 0 &&
+          this.proofQueue.length === 0 &&
           this.retries.size === 0),
     };
   }
@@ -437,34 +453,45 @@ export class LiveFetcher {
           job.settle("", "ok");
         }
       }
-      while (!this.failed && this.queue.length > 0 && this.canIssue()) {
-        if (this.delayMs > 0 && this.delayUntil < 0)
-          this.delayUntil = performance.now() + this.delayMs;
-        if (this.delayUntil >= 0 && performance.now() < this.delayUntil) break;
-        const hash = this.queue.shift() as string;
-        if (!this.inFlight.has(hash)) this.issue(hash);
-      }
-      // Queued demands get first use of free slots, then demand retries. Hint retries are
-      // started by `prefetch`, so the loop's idle gate and hint priority order still apply.
-      for (const [hash, retry] of this.retries) {
-        if (!this.canIssue()) break;
-        if (
-          this.failed ||
-          this.queue.length > 0 ||
-          this.retry?.mode(hash, retry.background) !== "demand" ||
-          this.retry.now() < retry.due
-        )
-          continue;
-        this.retries.delete(hash);
-        this.retry.onRetry();
-        this.issue(hash, retry.background, retry.attempt);
-      }
+      // Textures, meshes and shaders (including due retries) precede opacity proofs.
+      // Each class preserves the original queue-first, then retry order.
+      this.pumpClass(this.queue, false);
+      if (this.queue.length === 0) this.pumpClass(this.proofQueue, true);
     } finally {
       this.pumping = false;
     }
   }
 
-  private issue(hash: string, background = false, attempt = 0): void {
+  private pumpClass(queue: string[], proof: boolean): void {
+    while (!this.failed && queue.length > 0 && this.canIssue()) {
+      if (this.delayMs > 0 && this.delayUntil < 0)
+        this.delayUntil = performance.now() + this.delayMs;
+      if (this.delayUntil >= 0 && performance.now() < this.delayUntil) break;
+      const hash = queue.shift() as string;
+      if (!this.inFlight.has(hash)) this.issue(hash, false, 0, proof);
+    }
+    // Hint retries are started by `prefetch`, so its idle gate and priority still apply.
+    if (this.failed || queue.length > 0) return;
+    for (const [hash, retry] of this.retries) {
+      if (!this.canIssue()) break;
+      if (
+        retry.proof !== proof ||
+        this.retry?.mode(hash, retry.background) !== "demand" ||
+        this.retry.now() < retry.due
+      )
+        continue;
+      this.retries.delete(hash);
+      this.retry.onRetry();
+      this.issue(hash, retry.background, retry.attempt, proof);
+    }
+  }
+
+  private issue(
+    hash: string,
+    background = false,
+    attempt = 0,
+    proof = false,
+  ): void {
     const gen = this.generation;
     const wholeBody = this.wholeBody?.(hash) === true;
     this.delayUntil = -1;
@@ -531,6 +558,7 @@ export class LiveFetcher {
         this.retries.set(hash, {
           result: r,
           background,
+          proof,
           due: this.retry.now() + TEMPORARY_RETRY_DELAYS_MS[attempt],
           attempt: attempt + 1,
         });
@@ -547,6 +575,7 @@ export class LiveFetcher {
       } else if (error !== "") {
         this.failed = true;
         this.queue = [];
+        this.proofQueue = [];
         this.retries.clear();
         this.clearBuffered();
         // The first error ends the queue: the other GETs in flight are aborted, unseen.

@@ -511,7 +511,7 @@ On a `resourceHints` client, `stats()` includes these fields. Counters accumulat
 | `hintsPrefetched`                               | Hint GETs successfully verified and staged.                                                                        |
 | `hintPrefetchBytes`                             | Payload bytes successfully prefetched, in bytes.                                                                   |
 | `hintPrefetchFailed`                            | Hint payloads whose fetching (after retries) or verification failed.                                               |
-| `getRetries`                                    | Additional GET attempts after temporary failures, for demand and hints.                                            |
+| `getRetries`                                    | Additional fast GET attempts after temporary failures, for demand and hints.                                       |
 
 ## Payloads that arrive late or not at all
 
@@ -551,14 +551,16 @@ verified (SHA-256) and decoded before use.
   - `missing`: 404 or 410.
   - `temporary`: 408, 429, a 5xx status, a network error, or no progress for `fetchTimeoutMs`.
 
-  The other GETs keep going. Only `temporary` failures are retried: at most three additional
-  attempts, after delays of 250, 500 and 1000 ms on the loop clock. Demand retries continue only
-  while the payload is still needed; prefetch retries continue only while it is still hinted and
-  obey the idle and priority rules above. `missing` and fatal failures are never retried.
+  The other GETs keep going. `temporary` failures get three fast retries after delays of 250, 500
+  and 1000 ms on the loop clock. After those attempts a named demand is reported as unavailable
+  and keeps retrying after 2 s, then every 4 s, with a little jitter. Due retries resume on the
+  next frame callback after a page has paused. Textures, meshes and shaders (including due retries) precede
+  opacity proofs in the demand queue. Proofs precede advisory prefetch. Prefetch retries remain
+  limited to three additional attempts and obey the idle, hint and priority rules above.
 
-  A `missing` result or an exhausted temporary retry settles as unavailable: the payload is not
-  fetched again while the stream keeps naming it. It is fetched afresh when a later transaction
-  names it again after one that did not, or after a reconnect.
+  A temporarily unavailable demand joins the drawing when it arrives and leaves the unavailable
+  count. A `missing` result is final while the stream keeps naming it. A later transaction naming
+  a payload again after one that did not, or a reconnect, fetches it afresh.
 
 - **Obsolete payloads.** Once the stream no longer names a payload, its queued GET is dropped. A GET
   already in flight finishes, and its body is kept only if the stream names the payload again.
@@ -567,18 +569,19 @@ verified (SHA-256) and decoded before use.
   errors.
 - **Context restore.** After a WebGL context restore, the client refetches any resident payload it
   no longer holds. One that cannot be fetched is dropped from the GPU, what drew it is left out, and
-  the rest is redrawn.
+  the rest is redrawn. Temporarily unavailable payloads continue on the slow demand retry schedule
+  while the accepted state names them.
 
 ### Diagnostics
 
 `stats().resources` (`ResourceDiagnostics`) reports unavailable payloads. It never changes the
 status.
 
-| Field                           | Meaning                                                                                                                                                                                                                               |
-| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `unavailable`                   | Payloads unavailable now.                                                                                                                                                                                                             |
-| `found`, `missing`, `temporary` | Findings since the client started.                                                                                                                                                                                                    |
-| `recent`                        | The last `RESOURCE_LOG_MAX` findings, one per hash, each with its `hash`, `kind` (0 texture, 1 mesh, 2 shader, 3 KTX2), `seq` (the transaction that first needed it), `reason`, HTTP `status`, `detail`, `restore`, `count` and `at`. |
+| Field                           | Meaning                                                                                                                                                                                                                                                |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `unavailable`                   | Payloads unavailable now.                                                                                                                                                                                                                              |
+| `found`, `missing`, `temporary` | Findings since the client started.                                                                                                                                                                                                                     |
+| `recent`                        | The last `RESOURCE_LOG_MAX` findings, one per hash, each with its `hash`, `kind` (0 texture, 1 mesh, 2 shader, 3 KTX2, 4 opacity proof), `seq` (the transaction that first needed it), `reason`, HTTP `status`, `detail`, `restore`, `count` and `at`. |
 
 The object stays the same until something changes, so polling it is cheap.
 

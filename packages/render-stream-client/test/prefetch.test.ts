@@ -551,19 +551,28 @@ describe("idle hint prefetch", () => {
     h.loop.dispose();
   });
 
-  it("continues hinted retries after a joined demand leaves the accepted names", async () => {
+  it.each([
+    false,
+    true,
+  ])("continues hinted retries after a joined demand leaves the accepted names (during backoff %s)", async (backoff) => {
     const h = setup();
     h.hint(1);
     h.clock.frame();
     h.t.on.message(tx(1, [hash(1)]));
     h.clock.frame();
+    if (backoff) {
+      h.t.gets[0].resolve(503);
+      await flush();
+    }
+    const failedAt = h.clock.t;
     h.core.unnamed.add(hash(1));
     h.t.on.message(tx(2));
     h.clock.frame();
-    const at = h.clock.t;
-    h.t.gets[0].resolve(503);
-    await flush();
-    h.clock.t = at + 250 - 16.7;
+    if (!backoff) {
+      h.t.gets[0].resolve(503);
+      await flush();
+    }
+    h.clock.t = (backoff ? failedAt : h.clock.t) + 250 - 16.7;
     h.clock.frame();
     expect(h.paths()).toEqual([hash(1), hash(1)]);
     h.t.gets[1].resolve(200);
@@ -593,6 +602,47 @@ describe("idle hint prefetch", () => {
     await flush();
     h.clock.frame();
     expect(h.core.calls).toContain("apply 2");
+    h.loop.dispose();
+  });
+
+  it("continues slow demand retries for a still-named folded hint", async () => {
+    const h = setup({ resourceHoldMs: 10000 });
+    h.hint(1);
+    h.clock.frame();
+    h.t.on.message(tx(1, [hash(1)]));
+    h.clock.frame();
+    h.t.on.message(tx(2, [hash(8)]));
+    h.clock.frame();
+    h.t.gets[1].resolve(200);
+    for (const [index, delay] of [
+      [0, 250],
+      [2, 500],
+      [3, 1000],
+    ] as const) {
+      const at = h.clock.t;
+      h.t.gets[index].resolve(503);
+      await flush();
+      h.clock.t = at + delay - 16.7;
+      h.clock.frame();
+    }
+    h.t.gets[4].resolve(503);
+    await flush();
+    h.clock.frame();
+    expect(h.core.calls).toContain("draw 2");
+    expect(h.loop.stats().resources).toMatchObject({
+      unavailable: 1,
+      temporary: 1,
+    });
+    h.clock.frame(2200);
+    expect(h.paths()).toEqual([1, 8, 1, 1, 1, 1].map(hash));
+    h.t.gets[5].resolve(200);
+    await flush();
+    h.clock.frame();
+    expect(h.core.calls).toContain(`take ${hash(1)}`);
+    expect(h.loop.stats().resources).toMatchObject({
+      unavailable: 0,
+      temporary: 1,
+    });
     h.loop.dispose();
   });
 

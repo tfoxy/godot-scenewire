@@ -1,9 +1,10 @@
 // Streaming through payloads the host cannot serve: a GET that is missing or temporarily
-// unavailable settles after bounded retries on its own (the queue and the other GETs go on), the payload is deferred
-// while the accepted state names it (never refetched meanwhile, never a failed status), and the
+// unavailable settles after the fast retries on its own (the queue and the other GETs go on),
+// the payload is deferred while the accepted state names it, with slow retries for temporary
+// failures. These outcomes never produce a failed status, and the
 // payloads the loop tracks follow the accepted names after every transaction (`core.named`).
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { Needed } from "../src/core";
 import { type LoopOptions, RESOURCE_LOG_MAX } from "../src/loop";
 import { flush, harness, msg, session } from "./fakes";
@@ -332,14 +333,16 @@ describe("render-stream client unavailable payloads", () => {
     expect(h.loop.stats().deferredPayloads).toBe(1);
   });
 
-  it("the warm stream asks the core nothing", () => {
+  it("the warm stream asks the core nothing and schedules no retry timers", () => {
     const h = streaming();
     const t = h.last();
+    const timers = vi.spyOn(h.clock, "setTimeout");
     for (let seq = 1; seq <= 20; seq++) {
       t.on.message(txk(seq, []));
       h.clock.frame();
     }
     expect(h.core.namedCalls).toBe(0);
+    expect(timers).not.toHaveBeenCalled();
   });
 
   it("repeated failure churn returns the tracking to baseline, never two GETs of one hash at once", async () => {

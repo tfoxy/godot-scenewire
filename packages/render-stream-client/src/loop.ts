@@ -39,9 +39,9 @@
 // Unavailable payloads: a GET settles on its own (`missing`: 404, 410; `temporary`: 408, 429,
 // 5xx, a rejected request, a stall), the other GETs and the queue go on, and the payload is
 // retried up to three times on temporary failure while still needed (250/500/1000 ms backoff).
-// Missing payloads and exhausted retries settle unavailable: deferred as above (never an older
-// payload in its place), never fetched again while the accepted state keeps naming it. Once a
-// transaction names it again after one that did not, or on a reconnect, it is fetched afresh.
+// Missing payloads and exhausted fast retries settle unavailable: deferred as above (never an
+// older payload in its place). Temporary failures keep retrying at a slower pace while named;
+// missing payloads are fetched afresh after leaving and reentering the names or on reconnect.
 // After each accepted transaction the loop asks the core which tracked payloads (queued, waiting
 // to retry, in flight, deferred, unavailable) the state still names (one batched call, none while
 // it tracks nothing): a queued GET or retry of one no longer
@@ -305,7 +305,7 @@ export interface RenderStreamStats {
   hintPrefetchBytes?: number;
   /** Hint payloads whose fetching (after retries) or verification failed. */
   hintPrefetchFailed?: number;
-  /** Additional GET attempts after temporary failures (demand and hints, over every connection). */
+  /** Additional fast GET attempts after temporary failures (demand and hints, over every connection). */
   getRetries?: number;
   /** `resource_unhint` records received. */
   unhintsReceived?: number;
@@ -362,7 +362,7 @@ export type ResourceUnavailableReason = "missing" | "temporary";
 /** One payload found unavailable (deduplicated by hash). */
 export interface ResourceDiagnostic {
   hash: string;
-  /** wasm's payload kind: 0 texture, 1 mesh, 2 shader, 3 KTX2; -1 unknown. */
+  /** wasm's payload kind: 0 texture, 1 mesh, 2 shader, 3 KTX2, 4 opacity proof; -1 unknown. */
   kind: number;
   /** The transaction that first needed it, at the first finding (0: none applied yet). */
   seq: number;
@@ -372,15 +372,14 @@ export interface ResourceDiagnostic {
   detail: string;
   /** Found by a context restore's refetch. */
   restore: boolean;
-  /** How many times it was found unavailable (once per naming: a payload stays unavailable
-   * while the accepted state keeps naming it). */
+  /** How many times it was found unavailable (consecutive temporary failures are one finding). */
   count: number;
   /** When it was last found (ms, the loop clock). */
   at: number;
 }
 
 export interface ResourceDiagnostics {
-  /** Payloads unavailable now: named by the accepted state and not fetched again. */
+  /** Payloads unavailable now, including named demands on slow retry. */
   unavailable: number;
   /** Findings since the client started, over all its connections, and by reason. */
   found: number;
@@ -717,9 +716,12 @@ export class StreamLoop {
   private ctx: "ok" | "lost" | "restoring" = "ok";
   private restoreFetcher: LiveFetcher | null = null;
   private restoreWant: string[] | null = null;
-  private readonly restoreBodies = new Map<string, string | null>();
-  /** The restore refetches that settled unavailable. */
-  private readonly restoreFailed = new Map<string, FetchResult>();
+  /** Polled restore results; null is a queued request cancelled after leaving the names. */
+  private readonly restoreResults = new Map<string, FetchResult | null>();
+  /** Bodies restored into the store after the newest transaction computed its needed list. */
+  private readonly restoredForPending = new Set<string>();
+  /** Restore requests of a naming that left while the displayed state was being restored. */
+  private readonly restoreStale = new Set<string>();
   private lastAppliedSeq = 0;
   private lastAppliedFrame = 0;
   private holding = false;
@@ -774,12 +776,21 @@ export class StreamLoop {
   /** Payloads an applied transaction went without (the hold ran out), still being fetched, with
    * the seq that needed each (a failure's seq). */
   private readonly deferred = new Map<string, Tracked>();
-  /** Payloads whose GET settled unavailable, deferred while the accepted state keeps naming them
-   * (never fetched again meanwhile). */
-  private readonly unavailable = new Map<string, Tracked>();
+  /** Payloads whose GET settled unavailable: deferred until a temporary failure recovers,
+   * or until the accepted state stops naming them. */
+  private readonly unavailable = new Map<
+    string,
+    Tracked & {
+      reason: ResourceUnavailableReason;
+      attempt: number;
+      due: number;
+    }
+  >();
   /** GETs (in flight, or completed and not polled) of payloads the accepted state stopped naming
    * after they were asked: an older naming's, whose failure says nothing about a newer one. */
   private readonly stale = new Set<string>();
+  /** The payload class is intrinsic to the hash, including after a fold or a new naming. */
+  private readonly proofs = new Set<string>();
   /** `stats().resources`. */
   private readonly diag = {
     found: 0,
@@ -1081,8 +1092,8 @@ export class StreamLoop {
     this.restoreFetcher?.abort();
     this.restoreFetcher = null;
     this.restoreWant = null;
-    this.restoreBodies.clear();
-    this.restoreFailed.clear();
+    this.restoreResults.clear();
+    this.restoreStale.clear();
   }
 
   private configureItemUploads(): void {
@@ -1626,6 +1637,8 @@ export class StreamLoop {
     }
     // Every accepted transaction moves the names: what the loop tracks and the newest state no
     // longer names stops being tracked (a payload may leave and come back in one batch).
+    this.restoredForPending.clear();
+    for (const n of m.needed) if (n.kind === 4) this.proofs.add(n.hash);
     this.sweepNames();
     if (m.needed.length > 0)
       this.cold.referenced(
@@ -1761,8 +1774,19 @@ export class StreamLoop {
             retry: {
               now: () => this.o.clock.now(),
               mode: (hash, background) => {
+                if (
+                  this.conn !== conn ||
+                  conn.closeInfo !== null ||
+                  this.phase !== "streaming"
+                )
+                  return null;
                 if (restore)
-                  return this.restoreWant?.includes(hash) ? "demand" : null;
+                  return this.restoreWant?.includes(hash) &&
+                    !this.restoreStale.has(hash)
+                    ? "demand"
+                    : null;
+                // The frame callback schedules subsequent attempts after fast exhaustion.
+                if (this.unavailable.has(hash)) return null;
                 // An older naming's failure must settle before a new naming asks afresh.
                 if (this.wanted(hash))
                   return this.stale.has(hash) ? null : "demand";
@@ -1899,6 +1923,8 @@ export class StreamLoop {
     if (this.ctx !== "ok") {
       this.stepContext();
     } else {
+      if (this.unavailable.size > 0 && conn.closeInfo === null)
+        this.retryUnavailable(now);
       // Observe every callback, including ones forced by client tweens.
       const saverPresent = this.saver?.presents(frameTimestamp) ?? true;
       present =
@@ -2163,6 +2189,7 @@ export class StreamLoop {
     this.fetcher = null;
     this.makeFetcher = null;
     this.clearContextRestore();
+    this.restoredForPending.clear();
     this.releaseDrain = false;
     this.pending = null;
     this.queue = [];
@@ -2171,6 +2198,7 @@ export class StreamLoop {
     // A reconnect fetches what was unavailable afresh.
     this.unavailable.clear();
     this.stale.clear();
+    this.proofs.clear();
     this.diag.view = null;
     this.cold.reset();
     this.hints?.clear();
@@ -2240,15 +2268,11 @@ export class StreamLoop {
       p.requester.set(n.hash, { seq: next.seq, kind: n.kind });
     const keep = new Set(next.needed.map((n) => n.hash));
     for (const h of this.deferred.keys()) keep.add(h);
+    for (const h of this.unavailable.keys()) keep.add(h);
     fetcher?.retain(keep);
     for (const h of p.bodies.keys()) keep.add(h);
     this.cold.retain(keep);
-    if (misses.length > 0) {
-      const hashes = misses.map((n) => n.hash);
-      const f = this.needFetcher(next.seq, hashes[0]);
-      this.checkFetches(next.seq, hashes);
-      f.extend(hashes);
-    }
+    this.queueNeeded(next.seq, misses);
   }
 
   /** The newest queued transaction becomes the one to apply (receiver.gd `_apply_newest`). */
@@ -2272,6 +2296,7 @@ export class StreamLoop {
       // The rebuilt applier runs from the accepted state: nothing of the old one's is due.
       this.applyDue = null;
       item.needed = this.o.core.rebuild(item.seq);
+      for (const n of item.needed) if (n.kind === 4) this.proofs.add(n.hash);
       // The rebuilt applier needs these (whatever an older transaction named and this one
       // does not is no longer waited for).
       this.cold.retain(new Set(item.needed.map((n) => n.hash)));
@@ -2292,23 +2317,40 @@ export class StreamLoop {
       ),
       since: -1,
     };
-    // An unavailable payload is not fetched again while it stays named; a GET already queued or
-    // in flight (a deferred payload's, a folded one's) is not asked twice.
-    const misses = item.needed
-      .filter(
-        (n) =>
-          !this.unavailable.has(n.hash) &&
-          (!this.stagesAhead() || !this.o.core.isStaged(n.hash)) &&
-          (!n.flipbookOnly || this.canRequestFlipbook(n.hash)),
-      )
-      .map((n) => n.hash);
-    if (misses.length > 0) {
-      const fetcher = this.needFetcher(item.seq, misses[0]);
-      this.checkFetches(item.seq, misses);
-      fetcher.extend(misses);
-    }
+    // Unavailable demands have their own retry schedule (or are finally missing); a GET
+    // already queued or in flight (a deferred payload's, a folded one's) is not asked twice.
+    const misses = item.needed.filter(
+      (n) =>
+        !this.unavailable.has(n.hash) &&
+        (!this.stagesAhead() || !this.o.core.isStaged(n.hash)) &&
+        (!n.flipbookOnly || this.canRequestFlipbook(n.hash)),
+    );
+    this.queueNeeded(item.seq, misses);
     this.advancePending();
     if (this.pending?.stage === "ready") this.applyReady(draw);
+  }
+
+  /** Opacity proofs follow drawing payloads, including ones from subsequent folds. */
+  private queueNeeded(seq: number, needed: readonly Needed[]): void {
+    if (this.restoreWant !== null || this.restoredForPending.size > 0)
+      needed = needed.filter(
+        (n) =>
+          !this.restoreWant?.includes(n.hash) &&
+          !this.restoredForPending.has(n.hash),
+      );
+    if (needed.length === 0) return;
+    const hashes = needed.map((n) => n.hash);
+    const f = this.needFetcher(seq, hashes[0]);
+    this.checkFetches(seq, hashes);
+    this.extendDemand(f, hashes);
+  }
+
+  private extendDemand(f: LiveFetcher, hashes: readonly string[]): void {
+    f.extend(hashes.filter((h) => !this.proofs.has(h)));
+    f.extend(
+      hashes.filter((h) => this.proofs.has(h)),
+      true,
+    );
   }
 
   /** A hint or a variant's fallback can stage a payload before a transaction needs it. */
@@ -2447,6 +2489,9 @@ export class StreamLoop {
       for (const n of p.item.needed) {
         if (!n.flipbookOnly) {
           if (deferred.get(n.hash)?.flipbookOnly) deferred.delete(n.hash);
+          const unavailablePayload = unavailable.get(n.hash);
+          if (unavailablePayload?.flipbookOnly)
+            delete unavailablePayload.flipbookOnly;
         } else if (stagedAhead(n.hash)) {
           p.bodies.set(n.hash, null);
         } else if (
@@ -2465,14 +2510,20 @@ export class StreamLoop {
     /** Missing, not deferred already (a deferred one is not waited for again) and not
      * unavailable. */
     const waiting = (h: string): boolean =>
-      !p.bodies.has(h) && !deferred.has(h) && !unavailable.has(h);
+      !p.bodies.has(h) &&
+      !deferred.has(h) &&
+      !unavailable.has(h) &&
+      !this.restoredForPending.has(h);
     const outstanding = (): boolean =>
       p.item.needed.some((n) => !n.flipbookOnly && waiting(n.hash)) ||
       this.folding();
     if (outstanding() && this.fetcher !== null) {
       for (const r of this.fetcher.poll().results) {
         if (this.prefetchResult(r)) continue;
-        const t = p.requester.get(r.hash) ?? deferred.get(r.hash);
+        const t =
+          unavailable.get(r.hash) ??
+          p.requester.get(r.hash) ??
+          deferred.get(r.hash);
         if (!this.settle(r, t?.seq ?? seq, t?.kind ?? -1)) continue;
         if (r.transcodeFailure !== undefined) {
           this.fetchTranscodeFallback(r.hash, t?.seq ?? seq);
@@ -2498,7 +2549,10 @@ export class StreamLoop {
     for (const n of p.item.needed) {
       if (
         !p.bodies.has(n.hash) &&
-        (n.flipbookOnly || deferred.has(n.hash) || unavailable.has(n.hash))
+        (n.flipbookOnly ||
+          deferred.has(n.hash) ||
+          unavailable.has(n.hash) ||
+          this.restoredForPending.has(n.hash))
       ) {
         const err = core.deferPayload(n.hash);
         if (err !== null)
@@ -2513,6 +2567,7 @@ export class StreamLoop {
       if (err !== null && err !== undefined)
         throw refusal(p.requester.get(n.hash)?.seq ?? seq, err);
     }
+    this.restoredForPending.clear();
     // A body fetched for a folded transaction the newest no longer needs goes to the store
     // too, so it is never refetched (a deferred one is then drawn by this apply), while the
     // state still names it; one it names no longer is dropped. Empty at window 1.
@@ -2553,6 +2608,7 @@ export class StreamLoop {
     if (f === null || !this.windowed()) return false;
     if (
       this.deferred.size === 0 &&
+      this.unavailable.size === 0 &&
       this.stale.size === 0 &&
       (this.prefetch?.active.size ?? 0) === 0
     )
@@ -2560,6 +2616,7 @@ export class StreamLoop {
     for (const h of f.requested())
       if (
         !this.deferred.has(h) &&
+        !this.unavailable.has(h) &&
         !this.stale.has(h) &&
         (!this.prefetch?.active.has(h) || this.pending?.requester.has(h))
       )
@@ -2579,7 +2636,8 @@ export class StreamLoop {
     let ordinaryArrived = false;
     for (const r of f.poll().results) {
       if (this.prefetchResult(r)) continue;
-      const t = this.deferred.get(r.hash);
+      const unavailable = this.unavailable.get(r.hash);
+      const t = this.deferred.get(r.hash) ?? unavailable;
       const forSeq = t?.seq ?? this.lastAppliedSeq;
       if (!this.settle(r, forSeq, t?.kind ?? -1)) continue;
       if (r.transcodeFailure !== undefined) {
@@ -2598,7 +2656,7 @@ export class StreamLoop {
       }
       this.cold.fetched(r);
       this.cold.inStore(r.hash);
-      if (this.deferred.delete(r.hash)) {
+      if (this.deferred.delete(r.hash) || unavailable !== undefined) {
         arrived = true;
         if (!t?.flipbookOnly) ordinaryArrived = true;
       }
@@ -2657,7 +2715,13 @@ export class StreamLoop {
         hints.markFetched(h.hash);
         continue;
       }
-      if (p.attempted.has(selected.hash) || f.has(selected.hash)) continue;
+      if (
+        p.attempted.has(selected.hash) ||
+        f.has(selected.hash) ||
+        this.unavailable.has(selected.hash) ||
+        this.restoreWant?.includes(selected.hash)
+      )
+        continue;
       if (selected.bytes > budget - p.spent) continue;
       this.checkFetches(this.lastAppliedSeq, [selected.hash]);
       if (!f.prefetch(selected.hash)) break;
@@ -2675,8 +2739,11 @@ export class StreamLoop {
     if (p === null || entry === undefined) return false;
     p.active.delete(r.hash);
     p.spent += (r.error === "" && !r.discarded ? r.bytes : 0) - entry.reserved;
+    const demand =
+      this.wanted(r.hash) ||
+      (this.pending?.requester.has(r.hash) === true && this.isNamed(r.hash));
     if (r.discarded) {
-      if (this.wanted(r.hash)) return false;
+      if (demand) return false;
       this.stale.delete(r.hash);
       return true;
     }
@@ -2685,7 +2752,7 @@ export class StreamLoop {
       p.hintPrefetchBytes += r.bytes;
       this.hints?.markFetched(entry.hint);
     } else p.hintPrefetchFailed++;
-    if (this.wanted(r.hash)) return false;
+    if (demand) return false;
     this.stale.delete(r.hash);
     return true;
   }
@@ -2717,11 +2784,17 @@ export class StreamLoop {
   private sweepNames(): void {
     const f = this.fetcher;
     const busy = f?.busy() === true;
-    if (!busy && this.deferred.size === 0 && this.unavailable.size === 0)
+    if (
+      !busy &&
+      this.deferred.size === 0 &&
+      this.unavailable.size === 0 &&
+      this.restoreWant === null
+    )
       return;
     const tracked: string[] = [];
     for (const h of this.deferred.keys()) tracked.push(h);
     for (const h of this.unavailable.keys()) tracked.push(h);
+    for (const h of this.restoreWant ?? []) tracked.push(h);
     // Advisory GETs survive leaving the names, but a joined demand still needs its naming
     // generation tracked: its old failure must not suppress a later naming.
     if (busy)
@@ -2747,6 +2820,12 @@ export class StreamLoop {
       f.unqueue(hash);
       if (f.has(hash)) this.stale.add(hash);
     }
+    if (this.restoreWant?.includes(hash)) {
+      this.restoreStale.add(hash);
+      this.restoreFetcher?.unqueue(hash);
+      if (!this.restoreFetcher?.has(hash) && !this.restoreResults.has(hash))
+        this.restoreResults.set(hash, null);
+    }
     this.deferred.delete(hash);
     if (this.unavailable.delete(hash)) this.diag.view = null;
     this.cold.forget(hash);
@@ -2759,7 +2838,7 @@ export class StreamLoop {
   /** Whether a payload of the newest state is waited for or deferred (a stale GET's failure
    * then asks it again, for this naming). */
   private wanted(hash: string): boolean {
-    if (this.deferred.has(hash)) return true;
+    if (this.deferred.has(hash) || this.unavailable.has(hash)) return true;
     const has = (q: Queued) => q.needed.some((n) => n.hash === hash);
     if (this.pending !== null && has(this.pending.item)) return true;
     return this.queue.some(has);
@@ -2772,21 +2851,26 @@ export class StreamLoop {
     const stale = this.stale.delete(r.hash);
     if (r.discarded) {
       // A hash can become wanted again between releasing its body and polling its result.
-      if (this.wanted(r.hash)) this.fetcher?.extend([r.hash]);
+      if (this.wanted(r.hash))
+        this.fetcher?.extend([r.hash], this.proofs.has(r.hash));
       return false;
     }
-    if (r.error === "") return true;
+    if (r.error === "") {
+      if (this.unavailable.delete(r.hash)) this.diag.view = null;
+      return true;
+    }
     if (r.outcome !== "missing" && r.outcome !== "temporary")
       throw failWith(seq, r.error);
     if (stale) {
       // That naming's answer: the payload is fetched again if the newest state wants it.
-      if (this.wanted(r.hash)) this.fetcher?.extend([r.hash]);
+      if (this.wanted(r.hash))
+        this.fetcher?.extend([r.hash], this.proofs.has(r.hash));
       return false;
     }
     this.markUnavailable(
       r.hash,
       seq,
-      kind,
+      this.proofs.has(r.hash) ? 4 : kind,
       r.outcome,
       r.status,
       r.error,
@@ -2795,8 +2879,8 @@ export class StreamLoop {
     return false;
   }
 
-  /** `hash` is unavailable while the accepted state names it: deferred (what draws it omitted),
-   * never fetched again meanwhile, never counted as fetched or drawn; one diagnostic record. */
+  /** `hash` is unavailable: what draws it is omitted until a temporary failure recovers, or
+   * a new naming fetches it. Consecutive slow temporary failures retain one diagnostic record. */
   private markUnavailable(
     hash: string,
     seq: number,
@@ -2806,9 +2890,25 @@ export class StreamLoop {
     detail: string,
     restore: boolean,
   ): void {
+    const previous = this.unavailable.get(hash);
+    const tracked = this.deferred.get(hash) ?? previous;
     this.deferred.delete(hash);
     this.cold.forget(hash);
-    this.unavailable.set(hash, { seq, kind });
+    const attempt = reason === "temporary" ? (previous?.attempt ?? 0) + 1 : 0;
+    const due =
+      reason === "temporary"
+        ? this.o.clock.now() +
+          (attempt === 1 ? 2000 : 4000) * (1 + Math.random() * 0.1)
+        : Infinity;
+    this.unavailable.set(hash, {
+      seq: previous?.seq ?? seq,
+      kind: previous?.kind ?? kind,
+      reason,
+      flipbookOnly: tracked?.flipbookOnly,
+      attempt,
+      due,
+    });
+    if (previous?.reason === reason) return;
     const d = this.diag;
     d.found++;
     if (reason === "missing") d.missing++;
@@ -2831,6 +2931,22 @@ export class StreamLoop {
       }),
     );
     d.view = null;
+  }
+
+  /** Slow attempts use the same demand queue as initial misses. A paused page resumes on its
+   * next frame; while a GET or its result is in the fetcher, the entry cannot queue again. */
+  private retryUnavailable(now: number): void {
+    const f = this.fetcher;
+    if (f === null) return;
+    for (const [hash, entry] of this.unavailable) {
+      if (entry.due > now || f.has(hash)) continue;
+      if (!this.isNamed(hash)) {
+        this.leave(hash);
+        continue;
+      }
+      this.checkFetches(entry.seq, [hash]);
+      f.extend([hash], this.proofs.has(hash));
+    }
   }
 
   /** `stats().resources`: the same frozen object until it changes. */
@@ -3197,7 +3313,38 @@ export class StreamLoop {
     }
     const core = this.o.core;
     if (this.restoreWant === null) {
-      this.restoreWant = core.restoreMissing();
+      this.restoreWant = [];
+      for (const hash of core.restoreMissing()) {
+        // A body already staged for a waiting transaction can restore residency now.
+        // The transaction will defer its obsolete needed entry and use that resident body.
+        if (this.pending?.bodies.get(hash) === null && core.isStaged(hash)) {
+          const err = core.takeStaged(hash);
+          if (err !== null) throw refusal(this.lastAppliedSeq, err);
+          this.pending.bodies.delete(hash);
+          this.cold.inStore(hash);
+          this.restoredForPending.add(hash);
+          continue;
+        }
+        if (!this.unavailable.has(hash) && !this.fetcher?.has(hash)) {
+          this.restoreWant.push(hash);
+          continue;
+        }
+        // A missing body may also be a demand of a newer texture sharing the hash. The
+        // demand fetcher owns its GET (or its final missing result). Re-lower the restored
+        // picture while it is absent, and let the existing deferred path draw its arrival.
+        const err = core.restoreUnavailable(hash);
+        if (err !== null)
+          throw new StreamFailure(this.lastAppliedSeq, "receiver-error", err);
+        if (
+          !this.unavailable.has(hash) &&
+          !this.deferred.has(hash) &&
+          this.isNamed(hash)
+        )
+          this.deferred.set(hash, {
+            seq: this.pending?.requester.get(hash)?.seq ?? this.lastAppliedSeq,
+            kind: this.proofs.has(hash) ? 4 : core.isKtx2?.(hash) ? 3 : 0,
+          });
+      }
       if (this.restoreWant.length > 0) {
         if (this.makeFetcher === null)
           throw new StreamFailure(
@@ -3206,43 +3353,55 @@ export class StreamLoop {
             `context restore: payload ${this.restoreWant[0]} left the store, and the session has no HTTP fetch`,
           );
         this.restoreFetcher = this.makeFetcher(true);
-        this.restoreFetcher.start(this.restoreWant);
+        this.extendDemand(this.restoreFetcher, this.restoreWant);
       }
     }
     if (this.restoreFetcher !== null) {
       const seq = this.lastAppliedSeq;
       for (const r of this.restoreFetcher.poll().results) {
-        if (r.error !== "") {
-          if (r.outcome !== "missing" && r.outcome !== "temporary")
-            throw failWith(seq, r.error);
-          this.restoreBodies.set(r.hash, r.error);
-          this.restoreFailed.set(r.hash, r);
-          continue;
-        }
+        if (
+          r.error !== "" &&
+          r.outcome !== "missing" &&
+          r.outcome !== "temporary"
+        )
+          throw failWith(seq, r.error);
         if (r.stage_error) throw refusal(seq, r.stage_error);
         if (r.transcodeFailure || r.discarded) {
           const error =
             r.transcodeFailure ?? "context restore: transcode discarded";
-          this.restoreFailed.set(r.hash, { ...r, error, outcome: "temporary" });
+          this.restoreResults.set(r.hash, {
+            ...r,
+            error,
+            outcome: "temporary",
+          });
+        } else {
+          this.restoreResults.set(r.hash, r);
         }
-        this.restoreBodies.set(r.hash, null);
       }
-      if (this.restoreWant.some((h) => !this.restoreBodies.has(h))) return;
+      if (this.restoreWant.some((h) => !this.restoreResults.has(h))) return;
       for (const h of this.restoreWant) {
         const ktx2 = core.isKtx2?.(h, true) === true;
-        const failed = this.restoreFailed.get(h);
-        if (failed !== undefined) {
+        const result = this.restoreResults.get(h);
+        if (result?.error !== "") {
           const err = core.restoreUnavailable(h);
           if (err !== null) throw new StreamFailure(seq, "receiver-error", err);
-          this.markUnavailable(
-            h,
-            seq,
-            ktx2 ? 3 : 0,
-            failed.outcome === "missing" ? "missing" : "temporary",
-            failed.status,
-            failed.error,
-            true,
-          );
+          if (!this.isNamed(h)) continue;
+          const kind = this.proofs.has(h) ? 4 : ktx2 ? 3 : 0;
+          if (this.restoreStale.has(h)) {
+            // A new naming gets a fresh demand once the old restore GET has settled.
+            this.deferred.set(h, { seq, kind });
+            this.fetcher?.extend([h], this.proofs.has(h));
+          } else if (result) {
+            this.markUnavailable(
+              h,
+              seq,
+              kind,
+              result.outcome === "missing" ? "missing" : "temporary",
+              result.status,
+              result.error,
+              true,
+            );
+          }
           continue;
         }
         // The KTX2 arrival already put its transcode in the store.
@@ -3251,10 +3410,11 @@ export class StreamLoop {
           if (err !== null)
             throw new StreamFailure(seq, "resource-invalid", err);
         }
+        if (this.acceptedUntaken()) this.restoredForPending.add(h);
       }
       this.restoreFetcher = null;
-      this.restoreBodies.clear();
-      this.restoreFailed.clear();
+      this.restoreResults.clear();
+      this.restoreStale.clear();
     }
     // The first apply and draw will use the recovered textures.
     if (this.connApplied === 0) {

@@ -301,6 +301,44 @@ describe("LiveFetcher parallel GETs", () => {
     expect(p.finished).toBe(true);
   });
 
+  it("a due demand retry takes a slot before queued proofs", async () => {
+    let now = 0;
+    const { f, gets, by } = fetcher({
+      maxInFlight: 1,
+      failures: "settle",
+      retry: { now: () => now, mode: () => "demand", onRetry: () => {} },
+    });
+    f.extend(["texture", "blocking"]);
+    f.extend(["proof1", "proof2"], true);
+    f.poll();
+    by("texture").resolve({ status: 503, body: null });
+    await flush();
+    f.poll();
+    by("blocking").resolve(ok());
+    await flush();
+    now = 250;
+    f.poll();
+    expect(gets.map((g) => g.path)).toEqual([
+      "/r/texture",
+      "/r/blocking",
+      "/r/texture",
+    ]);
+    gets[2].resolve(ok());
+    await flush();
+    f.poll();
+    by("proof1").resolve(ok());
+    await flush();
+    f.poll();
+    expect(gets.map((g) => g.path)).toEqual([
+      "/r/texture",
+      "/r/blocking",
+      "/r/texture",
+      "/r/proof1",
+      "/r/proof2",
+    ]);
+    f.abort();
+  });
+
   it("abort aborts every GET in flight; cancel lets whole-body GETs complete unseen", async () => {
     const { f, by } = fetcher({ maxInFlight: 2 });
     f.start(["a", "b"]);
