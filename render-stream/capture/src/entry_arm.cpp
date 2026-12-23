@@ -1144,6 +1144,7 @@ void arm_release() {
   if (g_rearm.release_recorded) return;
   g_rearm.release_recorded = true;
   rearm_restore_min_size();
+  collect_private_heap();
   if (g_rearm.trim) {
     rs::heap_trim();  // GRC_TEST_TRIM_AT_DISARM (test only): RSS then reads what is held
   }

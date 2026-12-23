@@ -5,7 +5,7 @@ The DLLs statically link third-party code, and its licences (zstd's BSD licence,
 the notices in binary redistributions. One text file carries every licence text, in sections:
 
 - render_stream_capture.dll: the vendored sources it compiles (Godot's GDExtension interface
-  header, zlib, zstd, basis_universal, astcenc);
+  header, zlib, zstd, mimalloc, basis_universal, astcenc);
 - all three DLLs: the llvm-mingw toolchain runtimes linked statically (libc++, libc++abi,
   libunwind, compiler-rt; LLVM's LICENSE.TXT) and the mingw-w64 runtime;
 - render_stream_net.dll: the Rust standard library (the toolchain's own copyright file and licence
@@ -60,6 +60,7 @@ VENDORED = (
      "capture/vendor/LICENSE.txt"),
     ("zlib", "render_stream_capture.dll", "capture/vendor/zlib/LICENSE"),
     ("Zstandard (zstd)", "render_stream_capture.dll", "capture/vendor/zstd/LICENSE"),
+    ("mimalloc", "render_stream_capture.dll", "capture/vendor/mimalloc/LICENSE"),
     ("basis_universal", "render_stream_capture.dll", "third_party/basis_universal/LICENSE"),
     ("astcenc (Arm ASTC Encoder)", "render_stream_capture.dll", "third_party/astcenc/LICENSE.txt"),
 )

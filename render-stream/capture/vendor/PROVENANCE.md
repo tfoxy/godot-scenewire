@@ -43,3 +43,17 @@ internals are vendored beyond the public extension header above.
 - `zlib.h` sha256: `8a5579af72ea4f427ff00a4150f0ccb3fc5c1e4379f726e101133b1ab9fc600c`
 - Tree digest (as above): 20 files, `fda8b37fed9e1c5e7e9bbaa3d3cc6c75377d61098ff36a410087ae25229ef198`
 - Use: the host's HTTP `Content-Encoding: gzip`, and the tests' decoder (`grc_codecs`).
+
+## `mimalloc/`
+
+- Upstream: [Microsoft mimalloc v2.2.4](https://github.com/microsoft/mimalloc/releases/tag/v2.2.4),
+  MIT (`mimalloc/LICENSE`).
+- [Source archive](https://codeload.github.com/microsoft/mimalloc/tar.gz/refs/tags/v2.2.4)
+  sha256: `754a98de5e2912fddbeaf24830f982b4540992f1bab4a0a8796ee118e0752bda`.
+  Verbatim subset for the static Windows build, including the license, headers and
+  sources used by `src/static.c`.
+- Tree digest: 31 files, `8b49420c05a637fe5f29ca05c580d370d908ef5654ce72959cf6b424814b2d11`
+  (sha256 of sorted relative paths with file hashes, from `mimalloc/` using
+  `find . -type f -printf '%P\0' | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum`).
+- Use: private Windows capture C++ allocation operators, with C allocation and
+  process-wide redirection disabled. Disable with `-DSCENEWIRE_CAPTURE_MIMALLOC=OFF`.

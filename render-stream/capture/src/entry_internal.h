@@ -887,6 +887,17 @@ inline void attachment_callbacks(bool frame) {
   g_frame_registered = frame;
 }
 
+#ifdef GRC_PRIVATE_HEAP
+extern "C" void grc_heap_collect();
+#endif
+// The library's own C++ heap on Windows (cmake/alloc.cmake), which the system's trim does not reach.
+// On the main thread, which made most of what a stream held.
+inline void collect_private_heap() {
+#ifdef GRC_PRIVATE_HEAP
+  grc_heap_collect();
+#endif
+}
+
 inline bool attachment_detach() {
   return cap::detach_release(attachment_detach_free, [] {
     // Initial lean loading has never attached; leave the host allocator alone.
@@ -895,6 +906,7 @@ inline bool attachment_detach() {
 #if SCENEWIRE_DEV_PATHS
     const uint64_t start = monotonic_ns();
 #endif
+    collect_private_heap();
     rs::heap_trim();
 #if SCENEWIRE_DEV_PATHS
     g_detach_release_us = (monotonic_ns() - start) / 1000;

@@ -39,6 +39,9 @@
 #include "rs_texture_delivery.h"
 #if SCENEWIRE_DEV_PATHS
 #include "rs_histogram.h"
+#ifdef GRC_HEAP_ACCOUNTING
+extern "C" std::size_t grc_heap_allocated_bytes();
+#endif
 #endif
 #include "rs_carrier_ext.h"
 #include "rs_carrier_gd.h"
@@ -1093,7 +1096,13 @@ void accounting_fields(JsonWriter *json) {
 #if defined(_WIN32) || defined(__APPLE__)
     if (const auto heap = rs::process_heap()) {
       json->key("process_heap").object_begin();
-      json->field("allocated_bytes", static_cast<int64_t>(heap->allocated));
+      auto allocated = heap->allocated;
+#ifdef GRC_HEAP_ACCOUNTING
+      // HeapSummary covers only the process heap. Include capture's live C++
+      // blocks in allocated_bytes, leaving committed_bytes process-heap only.
+      allocated += grc_heap_allocated_bytes();
+#endif
+      json->field("allocated_bytes", static_cast<int64_t>(allocated));
       json->field("committed_bytes", static_cast<int64_t>(heap->committed));
       json->object_end();
     }

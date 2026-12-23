@@ -323,6 +323,7 @@ if(GRC_WINDOWS)
   target_compile_definitions(render_stream_capture PRIVATE
     WIN32_LEAN_AND_MEAN= NOMINMAX= _WIN32_WINNT=0x0A00 PSAPI_VERSION=2)
   grc_windows_version(render_stream_capture render_stream_capture.dll "Scenewire capture GDExtension")
+  include(cmake/alloc.cmake)  # alloc
 endif()
 find_package(Threads REQUIRED)
 target_link_libraries(render_stream_capture PRIVATE Threads::Threads)
