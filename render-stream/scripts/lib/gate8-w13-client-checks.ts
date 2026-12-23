@@ -113,7 +113,9 @@ export async function runG8w11cClient13(root: string): Promise<G8aCheck[]> {
         report?.resyncs?.length !== 0 ||
         report?.submitted_seq !== (current.stale ?? 0) - 1
       )
-        problems.push(`${leg}: client did not reject the corrupt transaction`);
+        problems.push(
+          `${leg}: client did not reject the corrupt transaction (corrupt seq ${current.stale}, submitted ${report?.submitted_seq}, ended ${report?.ended}, resyncs ${report?.resyncs?.length}, failures ${JSON.stringify(report?.statuses?.filter(({ kind }) => kind === "failed"))})`,
+        );
     }
     if (
       !report?.provenance?.ok ||
