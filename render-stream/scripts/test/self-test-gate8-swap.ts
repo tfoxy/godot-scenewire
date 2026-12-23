@@ -1203,13 +1203,13 @@ try {
       m
         .get("swap-cycle-rss")
         ?.detail?.includes(
-          "slope over cycles 2-3: 1.60 MiB/cycle, not judged: needs >= 4 pairs",
+          "slope over cycles 2-3: 1.60 MiB/cycle, reported without a bound",
         ),
-      "Windows short slope detail reports the value and minimum pair count",
+      "Windows private slope detail reports the value without a bound",
     );
     ok(
       passes(m, "sabotage-keep-served-caught"),
-      "Windows keep-served fails accounting and the heap bound with an unjudged short slope",
+      "Windows keep-served fails accounting and the heap bound with an unjudged private slope",
     );
   }
   {
@@ -1252,7 +1252,18 @@ try {
         j.evidence.length === 0,
         `${platform} ${n - 1}-pair slope has complete evidence`,
       );
-      if (n === 5) {
+      ok(
+        Math.abs((j.private_slope ?? 0) - 1.6) < 1e-6 &&
+          Math.abs(j.slope ?? 1) < 1e-6,
+        `${platform} ${n - 1}-pair slopes are reported separately`,
+      );
+      if (platform === "windows") {
+        ok(
+          j.rule.length === 0 &&
+            j.detail.includes("1.60 MiB/cycle, reported without a bound"),
+          `windows ${n - 1}-pair private slope is reported only`,
+        );
+      } else if (n === 5) {
         ok(
           j.rule.some((r) =>
             r.includes("private_bytes slope over cycles 2-5: 1.60"),
@@ -1274,6 +1285,47 @@ try {
         );
       }
     }
+  }
+  {
+    // Growth below the 1 MiB level bound at every sample still fails the slope.
+    const { root, g } = build("windows-heap-slope", {
+      short: { inUse: (k) => 118.5 + 0.8 * k },
+    });
+    windowsTree(g);
+    const { m } = await verdict(root);
+    ok(!passes(m, "swap-cycle-rss"), "Windows in-use heap growth fails");
+    ok(
+      m
+        .get("swap-cycle-rss")
+        ?.detail?.includes(
+          "process_heap.allocated_bytes slope over cycles 2-3: 0.80 MiB/cycle (bound 0.5)",
+        ),
+      "Windows names the in-use heap slope",
+    );
+  }
+  for (const [offset, pass] of [
+    [32, true],
+    [33, false],
+  ] as const) {
+    const { root, g } = build(`windows-private-offset-${offset}`, {
+      short: { rssAnon: (k) => (k === 2 ? 180 + offset : 180) },
+    });
+    windowsTree(g);
+    rewriteJson(join(g, "short/control/evidence/swap-cycle.jsonl"), (r) => {
+      r.private_bytes = 180 * MB;
+    });
+    const { m } = await verdict(root);
+    ok(
+      passes(m, "swap-cycle-rss") === pass,
+      `Windows ${offset} MiB private offset verdict`,
+    );
+    if (!pass)
+      ok(
+        m
+          .get("swap-cycle-rss")
+          ?.detail?.includes("private_bytes delta 33.00 MiB (bound 32)"),
+        "Windows names the private offset",
+      );
   }
   {
     const { root, g } = build("windows-heap-bound-two-pairs", {

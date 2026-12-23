@@ -31,8 +31,13 @@ import {
 
 /** Linux/Windows allocator in-use heap swap minus control at every idle sample, MiB. */
 export const HEAP_IN_USE_BOUND_MIB = { short: 1, cycle: 1 };
-/** Least-squares growth after cycle 1: RssAnon, private bytes or macOS in-use heap, MiB/cycle. */
+/** Least-squares growth after cycle 1: Linux RssAnon, Windows/macOS in-use heap or macOS
+ * phys_footprint, MiB/cycle. */
 export const RSS_SLOPE_MB = { short: 0.5, cycle: 0.5 };
+/** Windows private bytes swap minus control at every idle sample, MiB. The process heap keeps a
+ * varying amount of freed pages after each disarm, so growth is judged on the in-use heap. This
+ * loose level catches a gross leak outside that heap. */
+export const WINDOWS_PRIVATE_OFFSET_BOUND_MIB = 32;
 /** swap-cycle-standby-cpu: the F1 bound idle-parity uses, a fraction of the control idle phase's
  * median per-frame CPU. */
 export const CPU_BOUND_FRACTION = 0.01;
@@ -572,7 +577,12 @@ function judgePlatformRss(
   n: number,
   bound: number,
   slopeBound: number,
-): Judged & { pairs: RssPair[] | PrivateHeapRssPair[]; slope: number | null } {
+): Judged & {
+  pairs: RssPair[] | PrivateHeapRssPair[];
+  slope: number | null;
+  /** Windows/macOS private-byte growth, beside the in-use heap growth in `slope`. */
+  private_slope?: number | null;
+} {
   if (
     (swap.rows[0]?.platform === "windows" ||
       swap.rows[0]?.platform === "macos") &&
@@ -686,7 +696,11 @@ function judgePrivateHeapRss(
   n: number,
   bound: number,
   slopeBound: number,
-): Judged & { pairs: PrivateHeapRssPair[]; slope: number | null } {
+): Judged & {
+  pairs: PrivateHeapRssPair[];
+  slope: number | null;
+  private_slope: number | null;
+} {
   const macos = swap.rows[0]?.platform === "macos";
   const rule: string[] = [];
   const evidence = pairEvidence(swap, control);
@@ -736,31 +750,34 @@ function judgePrivateHeapRss(
       });
   }
   if (!macos)
-    for (const p of pairs)
+    for (const p of pairs) {
       if (p.process_heap_allocated.diff_mb > bound)
         rule.push(
           `cycle ${p.cycle}: process_heap.allocated_bytes delta ${p.process_heap_allocated.diff_mb.toFixed(2)} MiB (bound ${bound})`,
         );
+      if (p.private_bytes.diff_mb > WINDOWS_PRIVATE_OFFSET_BOUND_MIB)
+        rule.push(
+          `cycle ${p.cycle}: private_bytes delta ${p.private_bytes.diff_mb.toFixed(2)} MiB (bound ${WINDOWS_PRIVATE_OFFSET_BOUND_MIB})`,
+        );
+    }
   let sl: number | null = null;
   const later = pairs.filter((p) => p.cycle >= 2);
   let heapSlope: number | null = null;
-  if (macos) {
-    if (later.length >= 2) {
-      heapSlope = slope(
-        later.map((p) => p.cycle),
-        later.map((p) => p.process_heap_allocated.diff_mb),
-      );
-      if (heapSlope > slopeBound)
-        rule.push(
-          `process_heap.allocated_bytes slope over cycles 2-${n}: ${heapSlope.toFixed(2)} MiB/cycle (bound ${slopeBound})`,
-        );
-    } else
+  if (later.length >= 2) {
+    heapSlope = slope(
+      later.map((p) => p.cycle),
+      later.map((p) => p.process_heap_allocated.diff_mb),
+    );
+    if (heapSlope > slopeBound)
       rule.push(
-        `cannot judge process_heap.allocated_bytes slope over cycles 2-${n}: fewer than two pairs after cycle 1`,
+        `process_heap.allocated_bytes slope over cycles 2-${n}: ${heapSlope.toFixed(2)} MiB/cycle (bound ${slopeBound})`,
       );
-  }
-  // Heap decommit makes short private-byte slopes noisy; wait for four pairs before judging.
-  const judgeSlope = later.length >= 4;
+  } else
+    rule.push(
+      `cannot judge process_heap.allocated_bytes slope over cycles 2-${n}: fewer than two pairs after cycle 1`,
+    );
+  // Heap decommit makes short phys_footprint slopes noisy; wait for four pairs before judging.
+  const judgeSlope = macos && later.length >= 4;
   if (later.length >= 2) {
     sl = slope(
       later.map((p) => p.cycle),
@@ -774,15 +791,25 @@ function judgePrivateHeapRss(
   const heapDeltas = pairs
     .map((p) => p.process_heap_allocated.diff_mb.toFixed(3))
     .join(", ");
+  const heapSlopeDetail = `slope over cycles 2-${n}: ${heapSlope === null ? "cannot judge" : heapSlope.toFixed(2)} MiB/cycle (bound ${slopeBound})`;
   const heapDetail = macos
-    ? `macOS process_heap.allocated_bytes deltas ${heapDeltas} MiB (absolute offset unbounded: one-time allocator residency accepted as debt; slope over cycles 2-${n}: ${heapSlope === null ? "cannot judge" : heapSlope.toFixed(2)} MiB/cycle (bound ${slopeBound}))`
-    : `Process heap allocated deltas ${heapDeltas} MiB (bound ${bound})`;
+    ? `macOS process_heap.allocated_bytes deltas ${heapDeltas} MiB (absolute offset unbounded: one-time allocator residency accepted as debt; ${heapSlopeDetail})`
+    : `Process heap allocated deltas ${heapDeltas} MiB (bound ${bound}; ${heapSlopeDetail})`;
+  const offsetDetail = macos
+    ? "absolute offset unbounded"
+    : `bound ${WINDOWS_PRIVATE_OFFSET_BOUND_MIB}`;
+  const slopeNote = judgeSlope
+    ? ` (bound ${slopeBound})`
+    : macos
+      ? ", not judged: needs >= 4 pairs"
+      : ", reported without a bound";
   return {
     rule,
     evidence,
     pairs,
-    slope: macos ? heapSlope : sl,
-    detail: `${heapDetail}; private_bytes${macos ? " (phys_footprint)" : ""} deltas ${pairs.map((p) => p.private_bytes.diff_mb.toFixed(2)).join(", ")} MiB (absolute offset unbounded; slope over cycles 2-${n}: ${sl === null ? "n/a" : sl.toFixed(2)} MiB/cycle${judgeSlope ? ` (bound ${slopeBound})` : ", not judged: needs >= 4 pairs"}); rss_bytes deltas ${pairs.map((p) => p.rss.diff_mb.toFixed(2)).join(", ")} MiB; process_heap.committed_bytes deltas ${pairs.map((p) => p.process_heap_committed.diff_mb.toFixed(2)).join(", ")} MiB (reported without bounds)`,
+    slope: heapSlope,
+    private_slope: sl,
+    detail: `${heapDetail}; private_bytes${macos ? " (phys_footprint)" : ""} deltas ${pairs.map((p) => p.private_bytes.diff_mb.toFixed(2)).join(", ")} MiB (${offsetDetail}; slope over cycles 2-${n}: ${sl === null ? "n/a" : sl.toFixed(2)} MiB/cycle${slopeNote}); rss_bytes deltas ${pairs.map((p) => p.rss.diff_mb.toFixed(2)).join(", ")} MiB; process_heap.committed_bytes deltas ${pairs.map((p) => p.process_heap_committed.diff_mb.toFixed(2)).join(", ")} MiB (reported without bounds)`,
   };
 }
 
@@ -987,8 +1014,7 @@ export async function runG8sw(
     report.bounds.notes =
       "macOS process_heap.allocated_bytes swap minus control growth over cycles 2..n is bounded at 0.5 MiB/cycle with at least two pairs after cycle 1; fewer pairs cannot judge and fail the rule. The absolute heap offset is unbounded: one-time allocator residency accepted as debt; private_bytes (phys_footprint) growth after cycle 1 is bounded at 0.5 MiB/cycle only with >= 4 pairs after cycle 1, otherwise reported without judgment. The absolute private_bytes offset, rss_bytes and process heap committed bytes are reported without bounds";
   else if (shortSwap.rows[0]?.platform === "windows")
-    report.bounds.notes =
-      "Process heap allocated swap minus control is bounded at 1 MiB per idle sample; private_bytes growth after cycle 1 is bounded at 0.5 MiB/cycle only with >= 4 pairs after cycle 1, otherwise reported without judgment. The absolute private_bytes offset, rss_bytes and process heap committed bytes are reported without bounds";
+    report.bounds.notes = `Process heap allocated swap minus control is bounded at 1 MiB per idle sample and its growth over cycles 2..n at 0.5 MiB/cycle; private_bytes swap minus control is bounded at ${WINDOWS_PRIVATE_OFFSET_BOUND_MIB} MiB per idle sample. private_bytes growth is reported without a bound because the process heap keeps a varying amount of freed pages; rss_bytes and process heap committed bytes are also reported without bounds`;
   report.bounds.notes +=
     "; idle served_bytes must be 0 on every platform, including page-backed bodies outside the malloc heap";
   if (shortSwap.rows[0]?.platform !== shortControl.rows[0]?.platform) {
@@ -1167,6 +1193,7 @@ export async function runG8sw(
     report.rss[l] = {
       pairs: j.pairs,
       slope_mb_per_cycle: j.slope,
+      private_slope_mb_per_cycle: j.private_slope,
       served_bytes: j.served_bytes,
     };
     return j;
