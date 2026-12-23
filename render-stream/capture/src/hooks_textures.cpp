@@ -31,6 +31,7 @@
 #include "rs_shader_clock.h"
 #include "rs_shader_payload.h"
 #include "rs_texture_decode.h"
+#include "rs_texture_memo.h"
 #include "rs_texture_cache.h"
 #include "rs_texture_delivery.h"
 #include "rs_texture_payload.h"
@@ -251,6 +252,7 @@ rs::PayloadCopy copy_decoded(rs::PayloadCopy copy, const rs::DecodeResult &decod
 // hash is the cache's source key, and for a block source it is also the `block` variant.
 struct SourcePayload {
   bool built = false;
+  bool recalled = false;  // the session memo gave the whole derivation, its bodies at rest
   rs::PayloadCopy copy;  // hash, payload_bytes
   rs::PayloadPtr bytes;
   std::string format_name;
@@ -346,17 +348,32 @@ constexpr const char *kDecodeParamsId = "engine-decompress/4.5.1";
 
 rs::PayloadCopy derive_decoded(const rs::PayloadCopy &copy, rs::DecodeRequest request,
                                const uint8_t *src_data, rs::PayloadPtr *bytes, bool *handled,
-                               SourcePayload *source) {
+                               SourcePayload *source, bool use_memo = false) {
   *handled = false;
   rs::TextureCache &cache = rs::texture_cache();
   const bool cached = cache.enabled();
   std::string outcome = cached ? "uncached" : "";
   rs::CacheKey key;
   bool keyed = false;
-  if (cached) {
+  // The memo's key is the block payload, which attach_block_variant() then reuses.
+  const char *name = rs::image_format_name(copy.format);
+  const bool memo = use_memo && name != nullptr && rs::texture_delivery_block_enabled() &&
+                    rs::block_data_bytes(name, copy.width, copy.height, copy.mipmaps) == copy.data_bytes &&
+                    !rs::texture_decode_perturb_active() && rs::texture_memo().active();
+  if (cached || memo) {
     *source = build_source_payload(copy.format, copy.width, copy.height, copy.mipmaps,
                                    copy.data_bytes, src_data);
-    if (source->built) {
+    if (memo && source->built) {
+      rs::PayloadCopy out;
+      if (rs::texture_memo().recall(source->copy.hash, source->bytes, &out, bytes)) {
+        if (cached) out.cache_outcome = "hit";  // what the first derivation stored
+        rs::texture_delivery_note_block(true, static_cast<uint64_t>(out.block_payload_bytes));
+        source->recalled = true;
+        *handled = true;
+        return out;
+      }
+    }
+    if (cached && source->built) {
       key.source = source->copy.hash;
       key.encoding = "decoded";
       key.params = kDecodeParamsId;
@@ -409,7 +426,7 @@ rs::PayloadCopy derive_decoded(const rs::PayloadCopy &copy, rs::DecodeRequest re
   }
   *handled = true;
   rs::PayloadCopy out = copy_decoded(copy, decoded, bytes);
-  out.source_key = source->built ? source->copy.hash : std::string();
+  out.source_key = cached && source->built ? source->copy.hash : std::string();
   out.cache_outcome = outcome;
   if (keyed && out.status == "ok" && *bytes != nullptr && !decoded.perturbed) {
     cache.put(key, out.hash, (*bytes)->data(), (*bytes)->size(), "grt");
@@ -481,13 +498,17 @@ void run_texture_job(const rs::TextureJobPtr &job, std::shared_ptr<ImageDuplicat
                      const std::string &meta) {
   rs::PayloadPtr bytes;
   rs::PayloadCopy actual = base;
+  bool recalled = false;
   if (decode) {
     request.image = dup->object;
     bool handled = false;
     SourcePayload source;
     const uint8_t *src_data = g_iface.image_ptr(dup->object);  // const: never a copy-on-write
-    actual = derive_decoded(base, request, src_data, &bytes, &handled, &source);
-    if (handled) {
+    actual = derive_decoded(base, request, src_data, &bytes, &handled, &source, true);
+    recalled = source.recalled;
+    if (recalled) {
+      // Nothing left to derive.
+    } else if (handled) {
       attach_block_variant(&actual, base.format, base.width, base.height, base.mipmaps,
                            base.data_bytes, src_data, &source);
       attach_opacity(&actual, bytes);
@@ -505,7 +526,11 @@ void run_texture_job(const rs::TextureJobPtr &job, std::shared_ptr<ImageDuplicat
   }
   dup.reset();  // the duplicate dies here, before the job is visible as done
   // TDR: the body's coding at rest is the job's last step, on this worker (rs_payload_rest.h).
-  rs::rest_payloads(&actual, &bytes, true);
+  if (!recalled) {
+    rs::rest_payloads(&actual, &bytes, true);
+    // A copy that is not what was predicted fails the stream; the next one like it must not.
+    if (decode && rs::TextureJob::same_facts(job->predicted(), actual)) rs::texture_memo().remember(actual, bytes);
+  }
   job->finish(actual, std::move(bytes));
 }
 

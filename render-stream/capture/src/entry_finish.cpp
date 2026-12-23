@@ -1,4 +1,5 @@
 #include "rs_payload_recipe.h"
+#include "rs_texture_memo.h"
 #include "rs_platform.h"
 #include "rs_texture_preview_producer.h"
 #include "rs_detach_release.h"
@@ -148,6 +149,7 @@ void recipes_open(bool allowed) {
 void recipes_close() {
   rs::set_recipe_policy(false);
   rs::set_recipe_submit({});
+  rs::texture_memo().stop();
 }
 
 // Any thread: the first request for a body's second coding starts its encode from the I/O thread.
@@ -358,6 +360,14 @@ void emit_at_rest() {
   json.field("failed", static_cast<int64_t>(recipes.failed));
   json.field("dropped", static_cast<int64_t>(recipes.dropped));
   json.field("ns", static_cast<int64_t>(recipes.ns));
+  json.object_end();
+  const rs::TextureMemo::Stats memo = rs::texture_memo().stats();
+  json.key("memo").object_begin();
+  json.field("entries", static_cast<int64_t>(memo.entries));
+  json.field("bytes", static_cast<int64_t>(memo.bytes));
+  json.field("hits", static_cast<int64_t>(memo.hits));
+  json.field("bytes_skipped", static_cast<int64_t>(memo.bytes_skipped));
+  json.field("evicted", static_cast<int64_t>(memo.evicted));
   json.object_end();
   std::unordered_set<const void *> seen_mirror;
   rs::RestCensus mirror;

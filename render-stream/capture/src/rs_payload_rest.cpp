@@ -340,6 +340,15 @@ void sibling_end(const std::shared_ptr<RestSibling> &sib, std::shared_ptr<const 
   g_sibling_generation.fetch_add(1, std::memory_order_release);
 }
 
+struct Observers {
+  std::mutex mutex;
+  std::vector<SiblingObserver *> list;
+};
+Observers &observers() {
+  static auto *all = new Observers();  // never destroyed: an observer may be a static
+  return *all;
+}
+
 void count_inflate(InflateSite site, std::uint64_t coded_bytes, std::uint64_t identity_bytes, std::uint64_t ns) {
   AtomicInflate &slot = stats().inflate[static_cast<std::size_t>(site)];
   slot.count.fetch_add(1, std::memory_order_relaxed);
@@ -479,6 +488,10 @@ struct SiblingTask {
     }
     const std::uint64_t kept_size = kept != nullptr ? kept->size() : 0;
     sibling_end(sib, std::move(kept));
+    if (kept_size != 0) {
+      std::lock_guard<std::mutex> lock(observers().mutex);
+      for (SiblingObserver *observer : observers().list) observer->sibling_made(body);
+    }
     stream->finish(whole);
     // Counted after the body is visible: a reader that sees `made` also gets the body.
     if (outcome == &s.sib_made) {
@@ -620,6 +633,16 @@ bool start_sibling(const PayloadPtr &body, const std::shared_ptr<SiblingQueue> &
   auto turn = std::make_shared<SiblingTurn>(queue, sib);
   sib.reset();
   return queue->submit([turn] { turn->run(); });
+}
+
+void add_sibling_observer(SiblingObserver *observer) {
+  std::lock_guard<std::mutex> lock(observers().mutex);
+  observers().list.push_back(observer);
+}
+
+void remove_sibling_observer(SiblingObserver *observer) {
+  std::lock_guard<std::mutex> lock(observers().mutex);
+  std::erase(observers().list, observer);
 }
 
 void note_held_change() {

@@ -212,6 +212,17 @@ bool start_sibling(const PayloadPtr &body, const std::shared_ptr<SiblingQueue> &
 // and for a recipe the finished body with its second form. A size probe for memory
 // accounting: it is not a request, so it counts nothing and starts nothing.
 std::uint64_t sibling_held_bytes(const PayloadPtr &body);
+// Told of each sibling body as it is made, on the thread that made it and with no lock of this module
+// held. Removing an observer waits for a call that is running.
+class SiblingObserver {
+ public:
+  virtual void sibling_made(const PayloadPtr &body) = 0;
+
+ protected:
+  ~SiblingObserver() = default;
+};
+void add_sibling_observer(SiblingObserver *observer);
+void remove_sibling_observer(SiblingObserver *observer);
 // Moves after any body's sibling_held_bytes() changed. A caller that reads it before the sizes
 // can keep a sum of them until it moves.
 std::uint64_t sibling_generation();

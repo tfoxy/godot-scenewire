@@ -52,10 +52,10 @@ struct Texture {
   PayloadCopy copy;
   PayloadPtr body;
   std::vector<std::uint8_t> pixels;
-  Texture(std::uint32_t w, std::uint32_t h, std::int64_t block_format = kDxt5, bool previews = true) {
+  Texture(std::uint32_t w, std::uint32_t h, std::int64_t block_format = kDxt5, bool previews = true, bool noise = false) {
     std::mt19937 rng(w * 7 + h);
     std::vector<std::uint8_t> block((w + 3) / 4 * ((h + 3) / 4) * 16);
-    for (std::size_t i = 0; i < block.size(); ++i) block[i] = std::uint8_t(i / 512 + rng() % 4);
+    for (std::size_t i = 0; i < block.size(); ++i) block[i] = std::uint8_t(noise ? rng() : i / 512 + rng() % 4);
     const DecodedPixels made = fake_decode({block_format, kRgba8, w, h, false}, block.data(), block.size());
     pixels.assign(made.data, made.data + made.size);
     copy.status = "ok";

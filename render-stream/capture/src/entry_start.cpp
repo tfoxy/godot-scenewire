@@ -1,3 +1,4 @@
+#include "rs_texture_memo.h"
 #include "rs_payload_recipe.h"
 #include "rs_platform.h"
 #include "rs_dev_paths.h"
@@ -1173,6 +1174,7 @@ void stream_start() {
   recipes_open(!g_live.listen.empty() && !files && !prepare_only && g_stream.workers_started &&
                !(g_stream.basis && (g_stream.basis_config.drain || g_stream.basis_config.wait_frame != 0)) &&
                sabotage.config.kind == rs2::SabotageKind::None && rs::has_block_decoder());
+  rs::texture_memo().start(sabotage.config.kind != rs2::SabotageKind::PerturbDecode && !g_stream.rest.keep_identity);
   // G8ku: the encode pool, and the mirror's way to it, before the mirror sees any call.
   const bool live_basis_only = g_stream.basis && !files && !prepare_only &&
       !g_stream.basis_config.drain && g_stream.basis_config.wait_frame == 0;

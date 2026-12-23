@@ -58,7 +58,7 @@ add_library(grc_codecs STATIC
   vendor/zlib/inflate.c vendor/zlib/inftrees.c vendor/zlib/trees.c vendor/zlib/zutil.c
   src/rs_http_coding.cpp src/rs_live_coding.cpp src/rs_payload_rest.cpp
   # Read by rs_texture_source.cpp. A target that compiles its own copy links that one.
-  src/rs_texture_source.cpp src/rs_payload_recipe.cpp src/rs_texture_preview.cpp
+  src/rs_texture_source.cpp src/rs_payload_recipe.cpp src/rs_texture_memo.cpp src/rs_texture_preview.cpp
   src/rs_texture_payload.cpp src/rs_sha256.cpp)
 target_include_directories(grc_codecs PUBLIC vendor/zstd vendor/zlib src)
 target_compile_definitions(grc_codecs PRIVATE ZSTD_DISABLE_ASM=1 ZSTD_LEGACY_SUPPORT=0)
@@ -66,7 +66,7 @@ target_compile_definitions(grc_codecs PRIVATE ZSTD_DISABLE_ASM=1 ZSTD_LEGACY_SUP
 target_compile_definitions(grc_codecs PRIVATE SCENEWIRE_DEV_PATHS=$<BOOL:${SCENEWIRE_DEV_PATHS}>)
 target_compile_options(grc_codecs PRIVATE -w -O2)
 set_source_files_properties(src/rs_http_coding.cpp src/rs_live_coding.cpp src/rs_payload_rest.cpp
-  src/rs_texture_source.cpp src/rs_payload_recipe.cpp PROPERTIES
+  src/rs_texture_source.cpp src/rs_payload_recipe.cpp src/rs_texture_memo.cpp PROPERTIES
   COMPILE_OPTIONS "-Wall;-Wextra;-Werror")
 set_target_properties(grc_codecs PROPERTIES
   POSITION_INDEPENDENT_CODE ON C_VISIBILITY_PRESET hidden)
@@ -1402,6 +1402,10 @@ add_executable(rs_recipe_stream_test test/rs_recipe_stream_test.cpp
 target_include_directories(rs_recipe_stream_test PRIVATE src test)
 target_link_libraries(rs_recipe_stream_test PRIVATE grc_warnings grc_codecs grc_platform Threads::Threads)
 grc_add_test(NAME rs_recipe_stream COMMAND rs_recipe_stream_test)
+add_executable(rs_texture_memo_test test/rs_texture_memo_test.cpp)
+target_include_directories(rs_texture_memo_test PRIVATE src)
+target_link_libraries(rs_texture_memo_test PRIVATE grc_warnings grc_codecs Threads::Threads)
+grc_add_test(NAME rs_texture_memo COMMAND rs_texture_memo_test)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
   # The engine's own decoders: a small extension checks strips against whole decodes in the template.
   add_library(rs_texture_strip_probe MODULE test/rs_texture_strip_probe.cpp
