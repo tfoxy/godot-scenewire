@@ -255,6 +255,24 @@ void test_mesh_region_in_place() {
   check(m.stats().mesh_payload_copies == copies + 1, "the copy is the mirror's own");
 }
 
+// An unpublished item moves under its own id when it enters a subtree that is held back together with
+// a published one. It is held back all the same.
+void test_unpublished_item_under_an_unknown_parent() {
+  Mirror m;
+  start(&m);
+  m.set_unknown_item_policy(UnknownItemPolicy::Skip);
+  m.set_hc_shadow(true);
+  m.canvas_item_create(100, 0);
+  m.set_parent(100, kCanvas, 0);
+  m.snapshot(1, 1);
+  m.canvas_item_create(101, 2);
+  m.set_parent(100, 101, 2);
+  m.set_parent(101, 999, 2);  // nothing has this RID
+  const Captured held = m.snapshot(2, 2);
+  check(held.state.items.size() == 0 && m.hc_shadow_failure().empty(),
+        "both items are left out while their root's parent is unknown");
+}
+
 }  // namespace
 
 int main() {
@@ -263,6 +281,7 @@ int main() {
   test_steady_rerecords_allocate_no_list();
   test_snapshots_keep_their_lists();
   test_mesh_region_in_place();
+  test_unpublished_item_under_an_unknown_parent();
   std::printf("rs_mirror_reuse_test: %d failures\n", g_failures);
   return g_failures == 0 ? 0 : 1;
 }
