@@ -27,6 +27,8 @@ std::vector<std::uint8_t> magic(ProtocolVersion version);
 // ASCII (0x20-0x7E) replaced by '?'.
 std::vector<std::uint8_t> encode_session(const Session &session);
 std::vector<std::uint8_t> encode_transaction(const Transaction &transaction);
+struct TransactionForEncoding;
+std::vector<std::uint8_t> encode_transaction(const TransactionForEncoding &transaction);
 
 // W11b: an item's `commands` exactly as a
 // transaction encodes them -- the JSON array into `json`, their floats and indices into fresh

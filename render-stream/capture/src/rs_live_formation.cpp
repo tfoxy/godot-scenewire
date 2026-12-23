@@ -1424,12 +1424,13 @@ void Hub::run_job(Job &job) {
     }
   }
   if (encoded == nullptr) {
-    const Transaction transaction = full ? make_full(snapshot.state, meta)
-                                         : make_patch(job.tx_base->state, snapshot.state, meta);
+    const TransactionForEncoding formed = full
+        ? TransactionForEncoding{make_full(snapshot.state, meta), {}}
+        : make_patch_for_encoding(job.tx_base->state, snapshot.state, meta);
     t1 = monotonic_ns();
-    encoded = std::make_shared<const std::vector<std::uint8_t>>(encode_transaction(transaction));
+    encoded = std::make_shared<const std::vector<std::uint8_t>>(encode_transaction(formed));
     std::shared_ptr<rs13::PredictMeta> typed = reuse_or_make(&f.spare_meta);  // W13f
-    rs13::predict_meta(transaction, typed.get());
+    rs13::predict_meta(formed.transaction, typed.get());
     f.spare_meta = typed;
     predict = std::move(typed);
     if (shared == nullptr) {

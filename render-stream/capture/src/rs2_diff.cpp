@@ -556,22 +556,25 @@ Transaction make_full(const Snapshot &cur, const TxMeta &meta) {
 
 namespace {
 
-// P3-CAP: a table's entries by id -- what std::map<id, const T *> gave make_patch (the last entry
-// of a repeated id wins, iteration ascending by id), in one sorted vector.
+// The capture's resource vectors are normally already strictly ordered by id. Use that
+// storage directly; for other callers preserve the last-entry-wins rule for repeated ids.
 template <typename T>
 class IdIndex {
  public:
-  explicit IdIndex(const std::vector<T> &table) {
+  explicit IdIndex(const std::vector<T> &table) : table_(table) {
+    if (std::adjacent_find(table.begin(), table.end(),
+                           [](const T &a, const T &b) { return a.id >= b.id; }) == table.end()) {
+      return;
+    }
     entries_.reserve(table.size());
     for (const T &entry : table) {
-      entries_.emplace_back(entry.id, &entry);
+      entries_.push_back(&entry);
     }
-    // Stable, so of a repeated id the last one stays last; keep only that one.
     std::stable_sort(entries_.begin(), entries_.end(),
-                     [](const Entry &a, const Entry &b) { return a.first < b.first; });
+                     [](const T *a, const T *b) { return a->id < b->id; });
     std::size_t out = 0;
     for (std::size_t i = 0; i < entries_.size(); ++i) {
-      if (i + 1 < entries_.size() && entries_[i + 1].first == entries_[i].first) {
+      if (i + 1 < entries_.size() && entries_[i + 1]->id == entries_[i]->id) {
         continue;
       }
       entries_[out++] = entries_[i];
@@ -580,24 +583,36 @@ class IdIndex {
   }
 
   const T *find(std::uint32_t id) const {
+    if (entries_.empty()) {
+      const auto it = std::lower_bound(table_.begin(), table_.end(), id,
+                                      [](const T &e, std::uint32_t key) { return e.id < key; });
+      return it != table_.end() && it->id == id ? &*it : nullptr;
+    }
     const auto it = std::lower_bound(entries_.begin(), entries_.end(), id,
-                                     [](const Entry &e, std::uint32_t key) { return e.first < key; });
-    return it != entries_.end() && it->first == id ? it->second : nullptr;
+                                     [](const T *e, std::uint32_t key) { return e->id < key; });
+    return it != entries_.end() && (*it)->id == id ? *it : nullptr;
   }
 
-  // Appends, ascending, every id of this index that `other` does not hold.
-  template <typename U>
-  void removed_from(const IdIndex<U> &other, std::vector<std::uint32_t> *out) const {
-    for (const Entry &entry : entries_) {
-      if (other.find(entry.first) == nullptr) {
-        out->push_back(entry.first);
+  // Both indexes are sorted and unique. Merge their IDs to emit removals in ascending order.
+  void removed_from(const IdIndex &other, std::vector<std::uint32_t> *out) const {
+    std::size_t j = 0;
+    for (std::size_t i = 0; i < size(); ++i) {
+      const std::uint32_t id = at(i).id;
+      while (j < other.size() && other.at(j).id < id) {
+        ++j;
+      }
+      if (j == other.size() || other.at(j).id != id) {
+        out->push_back(id);
       }
     }
   }
 
  private:
-  using Entry = std::pair<std::uint32_t, const T *>;
-  std::vector<Entry> entries_;
+  std::size_t size() const { return entries_.empty() ? table_.size() : entries_.size(); }
+  const T &at(std::size_t i) const { return entries_.empty() ? table_[i] : *entries_[i]; }
+
+  const std::vector<T> &table_;
+  std::vector<const T *> entries_;
 };
 
 // walks two tables chunk by chunk, ascending by id.
@@ -663,7 +678,8 @@ Transaction make_patch(const Snapshot &base, const Snapshot &cur) {
   return make_patch(base, cur, meta);
 }
 
-Transaction make_patch(const Snapshot &base, const Snapshot &cur, const TxMeta &meta) {
+static Transaction make_patch_impl(const Snapshot &base, const Snapshot &cur, const TxMeta &meta,
+                                   std::vector<BorrowedItemEntry> *borrowed_items) {
   Transaction t;
   t.version = meta.version;
   t.seq = meta.seq;
@@ -694,18 +710,20 @@ Transaction make_patch(const Snapshot &base, const Snapshot &cur, const TxMeta &
 
   diff_tables(
       base.items, cur.items, [&t](std::uint32_t id) { t.removed_items.push_back(id); },
-      [&t](const ItemState &item, const ItemState *prev) {
+      [&t, borrowed_items](const ItemState &item, const ItemState *prev) {
         const bool exists_in_base = prev != nullptr;
         if (exists_in_base && item_state_equal(*prev, item)) {
           return;
         }
-        ItemEntry entry;
-        entry.state = item;
-        entry.commands_null = exists_in_base && prev->content_version == item.content_version;
-        if (entry.commands_null) {
-          entry.state.commands.clear();  // not encoded; keeping it empty avoids ambiguity
+        const bool commands_null = exists_in_base && prev->content_version == item.content_version;
+        if (borrowed_items != nullptr) {
+          borrowed_items->push_back({&item, commands_null});
+        } else {
+          ItemEntry &entry = t.items.emplace_back(item, commands_null);
+          if (commands_null) {
+            entry.state.commands.clear();  // not encoded; keeping it empty avoids ambiguity
+          }
         }
-        t.items.push_back(std::move(entry));
       });
 
   // the resource tables by their shared chunks too; diff_tables
@@ -800,6 +818,17 @@ Transaction make_patch(const Snapshot &base, const Snapshot &cur, const TxMeta &
   }
 
   return t;
+}
+
+Transaction make_patch(const Snapshot &base, const Snapshot &cur, const TxMeta &meta) {
+  return make_patch_impl(base, cur, meta, nullptr);
+}
+
+TransactionForEncoding make_patch_for_encoding(const Snapshot &base, const Snapshot &cur,
+                                               const TxMeta &meta) {
+  TransactionForEncoding out;
+  out.transaction = make_patch_impl(base, cur, meta, &out.borrowed_items);
+  return out;
 }
 
 Snapshot resolve(const Snapshot &base, const Transaction &txn) {

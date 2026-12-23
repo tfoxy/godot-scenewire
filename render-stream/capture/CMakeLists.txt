@@ -754,6 +754,12 @@ target_link_libraries(rs_transaction_formation_bench PRIVATE grc_warnings grc_co
 target_compile_definitions(rs_transaction_formation_bench PRIVATE
   GRC_GOLDEN24_DIR="${GRC_DATA_PREFIX}protocol/golden-24")
 
+add_executable(rs_live_borrowed_patch_test test/rs_live_borrowed_patch_test.cpp
+  test/rs_live_borrowed_patch_allocations.cpp src/rs2_codec.cpp src/rs2_diff.cpp src/rs13_predict.cpp)
+target_include_directories(rs_live_borrowed_patch_test PRIVATE src test)
+target_link_libraries(rs_live_borrowed_patch_test PRIVATE grc_warnings grc_codecs)
+grc_add_test(NAME rs_live_borrowed_patch COMMAND rs_live_borrowed_patch_test)
+
 # Compare the active encoder with the pinned recordings and exercise the diff separately.
 add_executable(rs24_codec_test test/rs24_codec_test.cpp src/rs2_codec.cpp src/rs2_diff.cpp
   src/rs13_predict.cpp src/rs_sha256.cpp)

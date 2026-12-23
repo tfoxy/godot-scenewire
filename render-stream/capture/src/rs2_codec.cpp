@@ -1,11 +1,16 @@
 #include "rs2_codec.h"
 
+#include "rs2_diff.h"
+
 #include "rs_json_number.h"
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <charconv>
 #include <cstring>
+#include <iterator>
+#include <span>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -18,78 +23,61 @@ namespace {
 
 // ----------------------------------------------------------------- bytes
 //
-// These helpers encode the little-endian blocks and record lengths defined in
-// render-stream.md "Magic and framing". Each writes at `out` and returns the end; the caller has
-// sized the record.
-
-std::uint8_t *put_u32le(std::uint8_t *out, std::uint32_t value) {
+// Append little-endian fields to a record whose capacity was reserved once.
+void put_u32le(std::vector<std::uint8_t> &out, std::uint32_t value) {
   for (int i = 0; i < 4; ++i) {
-    out[i] = static_cast<std::uint8_t>(value >> (8 * i));
+    out.push_back(static_cast<std::uint8_t>(value >> (8 * i)));
   }
-  return out + 4;
 }
 
-std::uint8_t *put_bytes(std::uint8_t *out, const void *data, std::size_t size) {
+void put_bytes(std::vector<std::uint8_t> &out, const void *data, std::size_t size) {
   if (size != 0) {
-    std::memcpy(out, data, size);
+    const auto *bytes = static_cast<const std::uint8_t *>(data);
+    out.insert(out.end(), bytes, bytes + size);
   }
-  return out + size;
 }
 
-// render-stream.md "Magic and framing": f32 (IEEE 754 binary32), i32 (two's complement) and f64
-// (binary64) blocks are the values' little-endian bytes, so a little-endian host copies them.
+// f32 (IEEE 754 binary32), i32 (two's complement) and f64 (binary64) blocks are the
+// values' little-endian bytes, so a little-endian host copies them directly.
 template <typename T>
-std::uint8_t *put_values_le(std::uint8_t *out, const std::vector<T> &values) {
+void put_values_le(std::vector<std::uint8_t> &out, std::span<const T> values) {
   if constexpr (std::endian::native == std::endian::little) {
-    return put_bytes(out, values.data(), values.size() * sizeof(T));
+    put_bytes(out, values.data(), values.size_bytes());
   } else {
     for (const T &value : values) {
       std::uint8_t raw[sizeof(T)];
       std::memcpy(raw, &value, sizeof(T));
-      std::reverse_copy(raw, raw + sizeof(T), out);
-      out += sizeof(T);
+      out.insert(out.end(), std::rbegin(raw), std::rend(raw));
     }
-    return out;
   }
 }
 
-// One block's payload, tagged by type (render-stream.md "Magic and framing").
+// The record is assembled before its source arrays go out of scope. Borrow them so
+// forming the block table does not copy the payloads.
 enum class BlockKind { F32, U8, I32, F64 };
 
 struct BlockPayload {
   BlockKind kind = BlockKind::F32;
-  std::vector<float> floats;          // F32
-  std::vector<std::uint8_t> bytes;    // U8
-  std::vector<std::int32_t> ints;     // I32
-  std::vector<double> doubles;        // F64
+  std::span<const float> floats;
+  std::span<const std::uint8_t> bytes;
+  std::span<const std::int32_t> ints;
+  std::span<const double> doubles;
 };
 
-BlockPayload f32_payload(std::vector<float> values) {
-  BlockPayload p;
-  p.kind = BlockKind::F32;
-  p.floats = std::move(values);
-  return p;
+BlockPayload f32_payload(std::span<const float> values) {
+  return {BlockKind::F32, values, {}, {}, {}};
 }
 
-BlockPayload u8_payload(std::vector<std::uint8_t> values) {
-  BlockPayload p;
-  p.kind = BlockKind::U8;
-  p.bytes = std::move(values);
-  return p;
+BlockPayload u8_payload(std::span<const std::uint8_t> values) {
+  return {BlockKind::U8, {}, values, {}, {}};
 }
 
-BlockPayload i32_payload(std::vector<std::int32_t> values) {
-  BlockPayload p;
-  p.kind = BlockKind::I32;
-  p.ints = std::move(values);
-  return p;
+BlockPayload i32_payload(std::span<const std::int32_t> values) {
+  return {BlockKind::I32, {}, {}, values, {}};
 }
 
-BlockPayload f64_payload(std::vector<double> values) {
-  BlockPayload p;
-  p.kind = BlockKind::F64;
-  p.doubles = std::move(values);
-  return p;
+BlockPayload f64_payload(std::span<const double> values) {
+  return {BlockKind::F64, {}, {}, {}, values};
 }
 
 std::size_t payload_size(const BlockPayload &block) {
@@ -103,23 +91,24 @@ std::size_t payload_size(const BlockPayload &block) {
 }
 
 std::vector<std::uint8_t> assemble_record(const std::string &meta,
-                                           const std::vector<BlockPayload> &blocks) {
+                                           std::span<const BlockPayload> blocks) {
   std::size_t body = 4 + meta.size() + 4;
   for (const BlockPayload &block : blocks) {
     body += 4 + payload_size(block);
   }
-  std::vector<std::uint8_t> record(4 + body);
-  std::uint8_t *w = put_u32le(record.data(), static_cast<std::uint32_t>(body));
-  w = put_u32le(w, static_cast<std::uint32_t>(meta.size()));
-  w = put_bytes(w, meta.data(), meta.size());
-  w = put_u32le(w, static_cast<std::uint32_t>(blocks.size()));
+  std::vector<std::uint8_t> record;
+  record.reserve(4 + body);
+  put_u32le(record, static_cast<std::uint32_t>(body));
+  put_u32le(record, static_cast<std::uint32_t>(meta.size()));
+  put_bytes(record, meta.data(), meta.size());
+  put_u32le(record, static_cast<std::uint32_t>(blocks.size()));
   for (const BlockPayload &block : blocks) {
-    w = put_u32le(w, static_cast<std::uint32_t>(payload_size(block)));
+    put_u32le(record, static_cast<std::uint32_t>(payload_size(block)));
     switch (block.kind) {
-    case BlockKind::F32: w = put_values_le(w, block.floats); break;
-    case BlockKind::U8: w = put_bytes(w, block.bytes.data(), block.bytes.size()); break;
-    case BlockKind::I32: w = put_values_le(w, block.ints); break;
-    case BlockKind::F64: w = put_values_le(w, block.doubles); break;
+    case BlockKind::F32: put_values_le(record, block.floats); break;
+    case BlockKind::U8: put_bytes(record, block.bytes.data(), block.bytes.size()); break;
+    case BlockKind::I32: put_values_le(record, block.ints); break;
+    case BlockKind::F64: put_values_le(record, block.doubles); break;
     }
   }
   return record;
@@ -209,8 +198,9 @@ std::vector<std::string> sorted_copy(const std::vector<std::string> &values) {
   return copy;
 }
 
-void append_blocks_descriptor(
-    std::string &out, const std::vector<std::tuple<const char *, const char *, std::size_t>> &blocks) {
+using BlockDescriptor = std::tuple<const char *, const char *, std::size_t>;
+
+void append_blocks_descriptor(std::string &out, std::span<const BlockDescriptor> blocks) {
   out += "\"blocks\":[";
   for (std::size_t i = 0; i < blocks.size(); ++i) {
     if (i != 0) {
@@ -225,6 +215,10 @@ void append_blocks_descriptor(
     out += "}";
   }
   out += "]";
+}
+
+void append_blocks_descriptor(std::string &out, std::initializer_list<BlockDescriptor> blocks) {
+  append_blocks_descriptor(out, std::span<const BlockDescriptor>(blocks.begin(), blocks.size()));
 }
 
 // adopted_content is null for a created entry.
@@ -1402,18 +1396,24 @@ std::vector<std::uint8_t> encode_session(const Session &session) {
                                 {"content_scale_factor", "f32", 1}});
   m += "}";
 
-  const std::vector<BlockPayload> blocks = {
-      f32_payload(std::vector<float>(session.clear_color.begin(), session.clear_color.end())),
-      f32_payload(std::vector<float>(session.root_canvas_xform.begin(), session.root_canvas_xform.end())),
-      f32_payload(std::vector<float>(session.host_visible_rect.begin(), session.host_visible_rect.end())),
-      f32_payload(std::vector<float>(session.host_final_xform.begin(), session.host_final_xform.end())),
-      f32_payload(std::vector<float>{session.content_scale_factor}),
+  const std::array blocks = {
+      f32_payload(session.clear_color),
+      f32_payload(session.root_canvas_xform),
+      f32_payload(session.host_visible_rect),
+      f32_payload(session.host_final_xform),
+      f32_payload(std::span(&session.content_scale_factor, 1)),
   };
   return assemble_record(m, blocks);
 }
 
-std::vector<std::uint8_t> encode_transaction(const Transaction &transaction) {
+static std::vector<std::uint8_t> encode_transaction_impl(
+    const Transaction &transaction, const std::vector<BorrowedItemEntry> *borrowed_items) {
+  const std::size_t item_count = borrowed_items != nullptr ? borrowed_items->size()
+                                                          : transaction.items.size();
   std::string m;
+  // Fixed item and canvas metadata accounts for most of a transaction's JSON.
+  m.reserve(768 + 384 * item_count + 128 * transaction.canvases.size() +
+            256 * transaction.meshes.size());
   m += "{\"type\":\"transaction\",\"seq\":";
   append_json_int(m, transaction.seq);
   m += ",\"frame\":";
@@ -1507,6 +1507,7 @@ std::vector<std::uint8_t> encode_transaction(const Transaction &transaction) {
   append_json_id_array(m, transaction.removed_materials);
 
   std::vector<float> canvas_f32;
+  canvas_f32.reserve(10 * transaction.canvases.size());
   m += ",\"canvases\":[";
   for (std::size_t i = 0; i < transaction.canvases.size(); ++i) {
     if (i != 0) {
@@ -1541,14 +1542,14 @@ std::vector<std::uint8_t> encode_transaction(const Transaction &transaction) {
   m += "]";
 
   std::vector<float> item_f32;
+  item_f32.reserve(18 * item_count);
   std::vector<float> cmd_f32;
   std::vector<std::int32_t> cmd_i32;  // new at /4: add_triangle_array's indices
   // render-stream.md "Shaders and materials" (D8 "param-offset"): "f" is a running offset into
   // param_f64 over MATERIALS IN TABLE ORDER FIRST, then items in item order -- so `materials_json`
   // is built (and claims its floats) before the items loop below, even though "materials" is the
   // LAST key in the transaction's JSON (after "shaders"). `m` only gains the pieces built so far
-  // (through "canvases"); every later piece is assembled into its own buffer and spliced into `m`
-  // in true JSON key order once all of them (and their floats) are known.
+  // (through "canvases"); the material JSON is appended after the items and shaders.
   std::vector<double> param_f64;
   // render-stream.md "Transaction blocks": `f` runs over the items in entry order, within an
   // item canvas_group (2 floats) before copy_to_backbuffer (4 floats).
@@ -1562,93 +1563,93 @@ std::vector<std::uint8_t> encode_transaction(const Transaction &transaction) {
     append_material_entry(materials_json, transaction.materials[i], param_f64);
   }
   materials_json += "]";
-  std::string items_json;
-  items_json += ",\"items\":[";
-  for (std::size_t i = 0; i < transaction.items.size(); ++i) {
+  m += ",\"items\":[";
+  for (std::size_t i = 0; i < item_count; ++i) {
     if (i != 0) {
-      items_json += ",";
+      m += ",";
     }
-    const ItemEntry &entry = transaction.items[i];
-    const ItemState &item = entry.state;
-    items_json += "{\"id\":";
-    append_json_int(items_json, item.id);
-    items_json += ",\"origin\":";
-    append_json_string(items_json, to_wire(item.origin));
-    items_json += ",\"parent\":";
+    const BorrowedItemEntry entry = borrowed_items != nullptr
+        ? (*borrowed_items)[i]
+        : BorrowedItemEntry{&transaction.items[i].state, transaction.items[i].commands_null};
+    const ItemState &item = *entry.state;
+    m += "{\"id\":";
+    append_json_int(m, item.id);
+    m += ",\"origin\":";
+    append_json_string(m, to_wire(item.origin));
+    m += ",\"parent\":";
     if (item.parent.kind == ParentKind::None) {
-      items_json += "null";
+      m += "null";
     } else {
-      items_json += "{\"kind\":";
-      append_json_string(items_json, to_wire(item.parent.kind));
-      items_json += ",\"id\":";
-      append_json_int(items_json, item.parent.id);
-      items_json += "}";
+      m += "{\"kind\":";
+      append_json_string(m, to_wire(item.parent.kind));
+      m += ",\"id\":";
+      append_json_int(m, item.parent.id);
+      m += "}";
     }
-    items_json += ",\"children\":";
-    append_json_id_array(items_json, item.children);
-    items_json += ",\"visible\":";
-    append_json_bool(items_json, item.visible);
-    items_json += ",\"draw_index\":";
-    append_json_int(items_json, item.draw_index);
-    items_json += ",\"z_index\":";
-    append_json_int(items_json, item.z_index);
-    items_json += ",\"z_relative\":";
-    append_json_bool(items_json, item.z_relative);
-    items_json += ",\"behind\":";
-    append_json_bool(items_json, item.behind);
-    items_json += ",\"clip\":";
-    append_json_bool(items_json, item.clip);
-    items_json += ",\"custom_rect\":";
-    append_json_bool(items_json, item.custom_rect);
-    items_json += ",\"visibility_layer\":";
-    append_json_int(items_json, item.visibility_layer);
-    items_json += ",\"texture_filter\":";
-    append_json_string(items_json, to_wire(item.texture_filter));
-    items_json += ",\"texture_repeat\":";
-    append_json_string(items_json, to_wire(item.texture_repeat));
+    m += ",\"children\":";
+    append_json_id_array(m, item.children);
+    m += ",\"visible\":";
+    append_json_bool(m, item.visible);
+    m += ",\"draw_index\":";
+    append_json_int(m, item.draw_index);
+    m += ",\"z_index\":";
+    append_json_int(m, item.z_index);
+    m += ",\"z_relative\":";
+    append_json_bool(m, item.z_relative);
+    m += ",\"behind\":";
+    append_json_bool(m, item.behind);
+    m += ",\"clip\":";
+    append_json_bool(m, item.clip);
+    m += ",\"custom_rect\":";
+    append_json_bool(m, item.custom_rect);
+    m += ",\"visibility_layer\":";
+    append_json_int(m, item.visibility_layer);
+    m += ",\"texture_filter\":";
+    append_json_string(m, to_wire(item.texture_filter));
+    m += ",\"texture_repeat\":";
+    append_json_string(m, to_wire(item.texture_repeat));
     // render-stream.md "Canvases and items": material, use_parent_material, instance_params -- in that
     // order, before content_version. instance_params' floats continue the SAME param_f64 the
     // material table above already claimed (materials in
     // table order, then items in item order).
-    items_json += ",\"material\":";
+    m += ",\"material\":";
     if (item.has_material) {
-      append_json_int(items_json, item.material);
+      append_json_int(m, item.material);
     } else {
-      items_json += "null";
+      m += "null";
     }
-    items_json += ",\"use_parent_material\":";
-    append_json_bool(items_json, item.use_parent_material);
-    items_json += ",\"instance_params\":[";
+    m += ",\"use_parent_material\":";
+    append_json_bool(m, item.use_parent_material);
+    m += ",\"instance_params\":[";
     for (std::size_t p = 0; p < item.instance_params.size(); ++p) {
       if (p != 0) {
-        items_json += ",";
+        m += ",";
       }
-      append_param_entry(items_json, item.instance_params[p], param_f64);
+      append_param_entry(m, item.instance_params[p], param_f64);
     }
-    items_json += "]";
-    append_backbuffer_state(items_json, item, backbuffer_f32);
+    m += "]";
+    append_backbuffer_state(m, item, backbuffer_f32);
     if (item.use_identity_transform) {
       // Omit this optional key when false.
-      items_json += ",\"use_identity_transform\":true";
+      m += ",\"use_identity_transform\":true";
     }
-    items_json += ",\"content_version\":";
-    append_json_int(items_json, item.content_version);
+    m += ",\"content_version\":";
+    append_json_int(m, item.content_version);
 
-    items_json += ",\"commands\":";
+    m += ",\"commands\":";
     if (entry.commands_null) {
-      items_json += "null";
+      m += "null";
     } else {
-      append_commands(items_json, item.commands.vector(), cmd_f32, cmd_i32);
+      append_commands(m, item.commands.vector(), cmd_f32, cmd_i32);
     }
-    items_json += "}";
+    m += "}";
 
     item_f32.insert(item_f32.end(), item.xform.begin(), item.xform.end());
     item_f32.insert(item_f32.end(), item.modulate.begin(), item.modulate.end());
     item_f32.insert(item_f32.end(), item.self_modulate.begin(), item.self_modulate.end());
     item_f32.insert(item_f32.end(), item.custom_rect_rect.begin(), item.custom_rect_rect.end());
   }
-  items_json += "]";
-  m += items_json;
+  m += "]";
 
   m += ",\"textures\":[";
   for (std::size_t i = 0; i < transaction.textures.size(); ++i) {
@@ -1660,9 +1661,20 @@ std::vector<std::uint8_t> encode_transaction(const Transaction &transaction) {
   m += "]";
 
   std::vector<float> mesh_f32;
+  mesh_f32.reserve(kMeshAabbFloats * transaction.meshes.size());
   // render-stream.md "Transaction blocks": the dynamic surface bodies, `u8` running over the
   // mesh entries in entry order.
   std::vector<std::uint8_t> mesh_u8;
+  std::size_t mesh_bytes = 0;
+  for (const auto &mesh : transaction.meshes) {
+    if (mesh.dynamic && mesh.status == MeshStatus::Ok &&
+        !std::binary_search(transaction.mesh_bodies_held.begin(), transaction.mesh_bodies_held.end(), mesh.id)) {
+      for (const auto &surface : mesh.surfaces) {
+        if (surface.body) mesh_bytes += surface.body->size();
+      }
+    }
+  }
+  mesh_u8.reserve(mesh_bytes);
   m += ",\"meshes\":[";
   for (std::size_t i = 0; i < transaction.meshes.size(); ++i) {
     if (i != 0) {
@@ -1716,43 +1728,45 @@ std::vector<std::uint8_t> encode_transaction(const Transaction &transaction) {
   }
 
   m += ",";
-  std::vector<std::tuple<const char *, const char *, std::size_t>> descriptor;
-  descriptor.reserve(11);
-  descriptor.emplace_back("item_f32", "f32", item_f32.size());
-  descriptor.emplace_back("canvas_f32", "f32", canvas_f32.size());
-  descriptor.emplace_back("cmd_f32", "f32", cmd_f32.size());
-  descriptor.emplace_back("cmd_i32", "i32", cmd_i32.size());
-  descriptor.emplace_back("mesh_f32", "f32", mesh_f32.size());
-  descriptor.emplace_back("param_f64", "f64", param_f64.size());
-  descriptor.emplace_back("backbuffer_f32", "f32", backbuffer_f32.size());
-  descriptor.emplace_back("mesh_u8", "u8", mesh_u8.size());
+  std::array<BlockDescriptor, 11> descriptor{{
+      {"item_f32", "f32", item_f32.size()},
+      {"canvas_f32", "f32", canvas_f32.size()},
+      {"cmd_f32", "f32", cmd_f32.size()},
+      {"cmd_i32", "i32", cmd_i32.size()},
+      {"mesh_f32", "f32", mesh_f32.size()},
+      {"param_f64", "f64", param_f64.size()},
+      {"backbuffer_f32", "f32", backbuffer_f32.size()},
+      {"mesh_u8", "u8", mesh_u8.size()},
+      {"mm_f32", "f32", mm_f32.size()},
+  }};
+  std::array<BlockPayload, 11> blocks{
+      f32_payload(item_f32), f32_payload(canvas_f32), f32_payload(cmd_f32),
+      i32_payload(cmd_i32), f32_payload(mesh_f32), f64_payload(param_f64),
+      f32_payload(backbuffer_f32), u8_payload(mesh_u8), f32_payload(mm_f32),
+  };
   // The multimesh block is required even when empty.
-  descriptor.emplace_back("mm_f32", "f32", mm_f32.size());
+  std::size_t count = 9;
   if (!pt_f32.empty()) {
-    descriptor.emplace_back("pt_f32", "f32", pt_f32.size());
+    descriptor[count] = {"pt_f32", "f32", pt_f32.size()};
+    blocks[count++] = f32_payload(pt_f32);
   }
   if (!viewport_f32.empty()) {
-    descriptor.emplace_back("viewport_f32", "f32", viewport_f32.size());
+    descriptor[count] = {"viewport_f32", "f32", viewport_f32.size()};
+    blocks[count++] = f32_payload(viewport_f32);
   }
-  append_blocks_descriptor(m, descriptor);
+  append_blocks_descriptor(m, std::span(descriptor).first(count));
   m += "}";
 
-  std::vector<BlockPayload> blocks = {f32_payload(std::move(item_f32)),
-                                      f32_payload(std::move(canvas_f32)),
-                                      f32_payload(std::move(cmd_f32))};
-  blocks.push_back(i32_payload(std::move(cmd_i32)));
-  blocks.push_back(f32_payload(std::move(mesh_f32)));
-  blocks.push_back(f64_payload(std::move(param_f64)));
-  blocks.push_back(f32_payload(std::move(backbuffer_f32)));
-  blocks.push_back(u8_payload(std::move(mesh_u8)));
-  blocks.push_back(f32_payload(std::move(mm_f32)));
-  if (!pt_f32.empty()) {
-    blocks.push_back(f32_payload(std::move(pt_f32)));
-  }
-  if (!viewport_f32.empty()) {
-    blocks.push_back(f32_payload(std::move(viewport_f32)));
-  }
-  return assemble_record(m, blocks);
+  return assemble_record(m, std::span(blocks).first(count));
+}
+
+std::vector<std::uint8_t> encode_transaction(const Transaction &transaction) {
+  return encode_transaction_impl(transaction, nullptr);
+}
+
+std::vector<std::uint8_t> encode_transaction(const TransactionForEncoding &formed) {
+  return encode_transaction_impl(formed.transaction,
+                                 formed.borrowed_items.empty() ? nullptr : &formed.borrowed_items);
 }
 
 std::vector<std::uint8_t> encode_end(const End &end) {
@@ -1866,7 +1880,7 @@ std::vector<std::uint8_t> encode_resource(const ResourceRecord &record) {
   append_blocks_descriptor(m, {{"payload", "u8", record.payload.size()}});
   m += "}";
 
-  const std::vector<BlockPayload> blocks = {u8_payload(record.payload)};
+  const std::array blocks = {u8_payload(record.payload)};
   return assemble_record(m, blocks);
 }
 

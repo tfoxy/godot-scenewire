@@ -47,6 +47,19 @@ struct TxMeta {
 };
 Transaction make_full(const Snapshot &cur, const TxMeta &meta);
 Transaction make_patch(const Snapshot &base, const Snapshot &cur, const TxMeta &meta);
+// A synchronous patch encoder can borrow changed items while the immutable target
+// snapshot is held. The ordinary Transaction API continues to own all of its entries.
+struct BorrowedItemEntry {
+  const ItemState *state;
+  bool commands_null;
+};
+struct TransactionForEncoding {
+  Transaction transaction;  // items remain empty for a borrowed patch
+  std::vector<BorrowedItemEntry> borrowed_items;
+};
+TransactionForEncoding make_patch_for_encoding(const Snapshot &base, const Snapshot &cur,
+                                               const TxMeta &meta);
+
 Snapshot resolve(const Snapshot &base, const Transaction &txn);
 
 // Compare every command field, with floats compared by their bit patterns. Equal lists

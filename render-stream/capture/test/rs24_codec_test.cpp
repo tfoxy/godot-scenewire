@@ -1238,7 +1238,20 @@ void test_recording(const std::string &name, const Session &session,
       tx.unsupported_as_base = false;
       tx.unsupported = state.unsupported;
     }
-    const Bytes plain = encode_transaction(tx);
+    const Bytes owning_plain = encode_transaction(tx);
+    Bytes plain = owning_plain;
+    if (!full) {
+      TxMeta stamp;
+      stamp.version = state.version;
+      stamp.seq = state.seq;
+      stamp.frame = state.frame;
+      stamp.base_seq = previous->seq;
+      auto formed = make_patch_for_encoding(*previous, state, stamp);
+      formed.transaction.unsupported_as_base = tx.unsupported_as_base;
+      formed.transaction.unsupported = tx.unsupported;
+      plain = encode_transaction(formed);
+      compare_record(plain, owning_plain, name + " borrowed patch " + std::to_string(state.seq));
+    }
     Bytes wire;
     check(writer.encode(tx, plain, &wire) == rs13::Status::Ok, name + " predict");
     if (check_round_trip && records.size() < expected.size()) {
