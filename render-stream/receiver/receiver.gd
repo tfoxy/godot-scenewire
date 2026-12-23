@@ -137,7 +137,9 @@ extends Node
 ##                               (default 16777216)
 ##   RS_RECEIVER_CREDIT_STAGE    submitted (default) or applied; forced to applied under --headless,
 ##                               where frame_post_draw never fires
-##   RS_RECEIVER_CONNECT_TIMEOUT milliseconds to reach STATE_OPEN (default 10000)
+##   RS_RECEIVER_CONNECT_TIMEOUT milliseconds to reach STATE_OPEN (default 10000), counted in
+##                       time the receiver ran: each frame callback adds at most 1000, so a
+##                       freeze does not use it up. A reconnect's retries share one total.
 ##   RS_RECEIVER_STALL           <step>:<ms> (G1d): after the shot for <step>, block the main loop
 ##                               <ms> (OS.delay_msec, an INJECTED receiver delay, not GPU work)
 ##                               before the `submitted` ack
@@ -288,6 +290,8 @@ const DEFAULT_INBOUND_BYTES: int = 16777216
 const DEFAULT_CONNECT_TIMEOUT_MS: int = 10000
 ## How long the receiver waits for the host's close after the end record before closing itself.
 const CLOSE_WAIT_MS: int = 2000
+## The most one frame callback adds to the connecting time.
+const CONNECT_STEP_MAX_MS: int = 1000
 ## RS_RECEIVER_RECONNECT_ON_LOSS: the most lost connections one run reconnects after.
 const LOSS_RECONNECTS_MAX: int = 3
 
@@ -430,6 +434,9 @@ var _acks_sent: Dictionary = {"received": 0, "applied": 0, "submitted": 0}
 var _closing_by_receiver: bool = false
 var _received_base: String = ""  # stream 1's received path; stream n inserts "-<n>"
 var _connect_timeout_ms: int = DEFAULT_CONNECT_TIMEOUT_MS
+## Running time spent on the current logical connect, and when it was last counted.
+var _connect_ran_msec: int = 0
+var _connect_counted_msec: int = 0
 ## G2e: the bearer token read from RS_RECEIVER_TOKEN_FILE, or "" when unset (no auth).
 var _token: String = ""
 ## the delivery preference and the GPU families this
@@ -1720,7 +1727,7 @@ func _ready_live() -> void:
 		_fail(null, "live-connect-failed", "connect_to_url(%s): %s" % [_url, error_string(opened)])
 		return
 	_live_phase = "connecting"
-	_deadline_msec = Time.get_ticks_msec() + timeout_ms
+	_start_connect_clock(Time.get_ticks_msec())
 	if _late_poll:
 		# G7r: read, fetch-poll and apply just before this iteration's draw; the submitted ack is
 		# still the same frame's frame_post_draw (_finish_apply connects it).
@@ -1847,6 +1854,20 @@ func _window_of(step: int) -> Dictionary:
 	return {}
 
 
+## A new logical connect (the first connection, or a reconnect with all its retries).
+func _start_connect_clock(now_msec: int) -> void:
+	_connect_ran_msec = 0
+	_connect_counted_msec = now_msec
+
+
+## Counts one frame callback of connecting; true once the total exceeds the connect timeout. A
+## freeze runs the callback before the socket has moved, so a long gap counts as one step.
+func _connect_timed_out(now_msec: int) -> bool:
+	_connect_ran_msec += mini(now_msec - _connect_counted_msec, CONNECT_STEP_MAX_MS)
+	_connect_counted_msec = now_msec
+	return _connect_ran_msec > _connect_timeout_ms
+
+
 func _process_live() -> void:
 	if _finished:
 		return
@@ -1866,7 +1887,7 @@ func _process_live() -> void:
 				if _client.descriptor.is_empty():
 					_client.peer.send_text(_client.protocol_call("client_hello", JSON.stringify(_native_hello_facts())))
 				_log("connected to %s as connection %d (subprotocol %s); hello sent" % [_url, _conn_index, _client.peer.get_selected_protocol()])
-			elif Time.get_ticks_msec() > _deadline_msec:
+			elif _connect_timed_out(Time.get_ticks_msec()):
 				_fail(null, "live-connect-failed", "no open connection to %s (state %d, close code %d)" % [_url, state, _client.close_code()])
 			elif state == WebSocketPeer.STATE_CLOSED:
 				if not _reconnecting:
@@ -2076,7 +2097,7 @@ func _start_next_connection() -> void:
 		_fail(null, "live-connect-failed", "connect_to_url(%s): %s" % [_url, error_string(opened)])
 		return
 	_live_phase = "connecting"
-	_deadline_msec = Time.get_ticks_msec() + _connect_timeout_ms
+	_start_connect_clock(Time.get_ticks_msec())
 
 
 func _transport_skip() -> void:

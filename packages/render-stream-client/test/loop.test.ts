@@ -1078,6 +1078,76 @@ describe("render-stream client loop", () => {
     });
   });
 
+  it("an 11 s freeze while connecting does not fail a connection that then opens", () => {
+    const h = harness();
+    h.loop.connect();
+    // The frame callback runs before the queued open event.
+    h.clock.frame(11000);
+    h.last().on.open();
+    h.last().on.message(session());
+    expect(h.statuses.at(-1)).toEqual({ kind: "streaming", firstFrame: false });
+    expect(h.transports).toHaveLength(1);
+  });
+
+  it("a connection that never opens fails once 10 s of callbacks have run", () => {
+    const h = harness();
+    h.loop.connect();
+    for (let i = 0; i < 625; i++) h.clock.frame(16);
+    expect(h.statuses.at(-1)).toEqual({ kind: "connecting" });
+    h.clock.frame(16);
+    expect(h.statuses.at(-1)).toEqual({
+      kind: "failed",
+      reason: "live-connect-failed",
+      detail: "no open connection (not open in time)",
+    });
+  });
+
+  it("callbacks 60 s apart count 1 s each toward the connect timeout", () => {
+    const h = harness();
+    h.loop.connect();
+    for (let i = 0; i < 10; i++) h.clock.frame(60000);
+    expect(h.statuses.at(-1)).toEqual({ kind: "connecting" });
+    h.clock.frame(60000);
+    expect(h.statuses.at(-1)).toMatchObject({
+      kind: "failed",
+      reason: "live-connect-failed",
+    });
+  });
+
+  it("a close during a freeze fails in the next callback", () => {
+    const h = harness();
+    h.loop.connect();
+    h.clock.advance(11000);
+    h.last().on.close(1006, "");
+    h.clock.frame();
+    expect(h.statuses.at(-1)).toMatchObject({
+      kind: "failed",
+      reason: "live-connect-failed",
+    });
+  });
+
+  it("a scheduled reconnect starts its connect total from zero", () => {
+    const h = streaming();
+    h.last().on.close(1006, "");
+    h.clock.frame();
+    h.clock.advance(RECONNECT_BACKOFF_MS[0]);
+    expect(h.transports).toHaveLength(2);
+    // Two attempts of 8 s each: more than 10 s together, less each.
+    for (let i = 0; i < 500; i++) h.clock.frame(16);
+    h.last().on.close(1006, "");
+    h.clock.frame(16);
+    h.clock.advance(RECONNECT_BACKOFF_MS[1]);
+    expect(h.transports).toHaveLength(3);
+    for (let i = 0; i < 500; i++) h.clock.frame(16);
+    expect(h.loop.state).toBe("connecting");
+    // Still the third attempt; it fails on its own total and backs off again.
+    for (let i = 0; i < 126; i++) h.clock.frame(16);
+    expect(h.statuses.at(-1)).toMatchObject({
+      kind: "reconnecting",
+      attempt: 3,
+    });
+  });
+
   it("1002/1008/1009 closes are host-error, never retried", () => {
     for (const code of [1002, 1008, 1009]) {
       const h = streaming();

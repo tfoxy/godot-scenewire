@@ -457,6 +457,8 @@ export interface LoopOptions {
   lowLatencyGate?: boolean;
   measureGpuLag?: boolean;
   clock: LoopClock;
+  /** The longest a connection may stay unopened, in time the frame callbacks ran (each counts
+   * at most 1000 ms, so a frozen page does not use it up); default 10000. */
   connectTimeoutMs?: number;
   /** A resource GET with no progress (no response, no body bytes) for this long fails
    * `resource-unavailable`; default 10000. */
@@ -633,6 +635,8 @@ export const RS_CLOSE_PRESENTATION_REASON = "presentation";
 /** Backoff before reconnect attempt n (1-based): 1, 2, 4, 8 s, then 10 s. */
 export const RECONNECT_BACKOFF_MS = [1000, 2000, 4000, 8000, 10000] as const;
 const CLOSE_WAIT_MS = 2000;
+/** The most one frame callback adds to a connection's connecting time. */
+const CONNECT_STEP_MAX_MS = 1000;
 const INPUT_UNGATED_MS = 300;
 const RTT_SAMPLES = 64;
 const APPLY_RING = 256;
@@ -700,7 +704,11 @@ export class StreamLoop {
   private conn: Connection | null = null;
   private frameId: number | null = null;
   private timerId: number | null = null;
-  private deadline = 0;
+  /** Running time the current connection has spent connecting, and when it was last counted. */
+  private connectRanMs = 0;
+  private connectCountedAt = 0;
+  /** When the wait for the close after the end of a stream gives up (wall clock). */
+  private closeDeadline = 0;
   /** Reconnect attempts since the last connection that drew (0: this is not a reconnect). */
   private attempt = 0;
   private grantedWindow = 1;
@@ -1319,7 +1327,8 @@ export class StreamLoop {
     this.resetSaver();
     const core = this.o.core;
     this.phase = "connecting";
-    this.deadline = this.o.clock.now() + (this.o.connectTimeoutMs ?? 10000);
+    this.connectRanMs = 0;
+    this.connectCountedAt = this.o.clock.now();
     const conn: Connection = {
       transport: null,
       rehello,
@@ -1902,11 +1911,21 @@ export class StreamLoop {
       return;
     switch (this.phase) {
       case "connecting":
-        if (conn.closeInfo !== null || now > this.deadline)
+        // A freeze runs this callback before the queued socket events: count a long gap as one
+        // step, so that an open event which arrived meanwhile still gets its turn.
+        this.connectRanMs += Math.min(
+          now - this.connectCountedAt,
+          CONNECT_STEP_MAX_MS,
+        );
+        this.connectCountedAt = now;
+        if (
+          conn.closeInfo !== null ||
+          this.connectRanMs > (this.o.connectTimeoutMs ?? 10000)
+        )
           this.connectFailed(conn);
         return;
       case "draining":
-        if (conn.closeInfo !== null || now > this.deadline) {
+        if (conn.closeInfo !== null || now > this.closeDeadline) {
           this.teardown(1000, "end seen");
           this.phase = "ended";
           this.status({ kind: "ended" });
@@ -2045,7 +2064,7 @@ export class StreamLoop {
       // deferred payloads are drawn (unless the host closed already).
       this.phase = "draining";
       conn.transport?.close(1000, this.holding ? "sequence held" : "end seen");
-      this.deadline = now + CLOSE_WAIT_MS;
+      this.closeDeadline = now + CLOSE_WAIT_MS;
       return;
     }
     if (conn.closeInfo !== null && !this.endSeen && !this.holding) {

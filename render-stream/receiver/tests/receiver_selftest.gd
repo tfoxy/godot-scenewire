@@ -22,6 +22,8 @@ extends SceneTree
 ##      view's run, tap tagging and presentation hooks, with no echo calls at run 0.
 ##   6. (P3-SP) RsResourceCache's memory budget: a running byte total and least-recently-used
 ##      eviction that never drops a needed hash, a re-touched hash moving to the back.
+##   7. The connect timeout counts only time the receiver ran (a long gap is one step), and a
+##      reconnect's refused retries share one total.
 ##
 ## Decoding, validation and resolution of the golden vectors are the Rust core's (rs-core's cargo
 ## tests) and the TypeScript checker decoder's (scripts/test/self-test-rs*.ts); G7gd removed the
@@ -67,6 +69,8 @@ func _run_checks() -> void:
 	_check_fractional_host_content(false)
 	_check_fractional_host_content(true)
 	_check_live_hello()
+	_check_connect_clock()
+	_check_reconnect_total()
 	_check_native_hello_delivery()
 	_check_pending_astc(false)
 	_check_pending_astc(true)
@@ -656,6 +660,34 @@ class InputView extends "res://receiver.gd":
 		set_process(false)
 
 
+## A live socket the test drives: it stays in `socket`, and every open is accepted.
+class ScriptedLiveClient extends RsLiveClient:
+	var socket: WebSocketPeer.State = WebSocketPeer.STATE_CLOSED
+	var opens: int = 0
+
+	func open(_target_url: String, _inbound_bytes: int) -> Error:
+		opens += 1
+		return OK
+
+	func poll() -> void:
+		pass
+
+	func state() -> WebSocketPeer.State:
+		return socket
+
+	func queue_descriptor_hello(_facts: Dictionary) -> void:
+		pass
+
+
+## Keep a failure instead of writing the report and quitting.
+class ConnectView extends InputView:
+	var failures: Array[String] = []
+
+	func _fail(_seq: Variant, reason: String, _detail: String) -> void:
+		failures.append(reason)
+		_finished = true
+
+
 ## Leave the real _begin_apply HTTP transaction open without starting a network request.
 class HeldHttpFetcher extends RsResourceFetcher:
 	func poll() -> bool:
@@ -1078,6 +1110,74 @@ func _check_live_hello() -> void:
 			OS.unset_environment(key)
 		else:
 			OS.set_environment(key, str(saved[key]))
+
+
+func _check_connect_clock() -> void:
+	var view := InputView.new()
+	view._start_connect_clock(0)
+	_checked += 1
+	if view._connect_timed_out(11000):
+		_fail("one 11 s gap used up the connect timeout")
+	for case: Array in [[16, 10016], [60000, 660000]]:
+		var step: int = case[0]
+		var expected: int = case[1]
+		view._start_connect_clock(0)
+		var at: int = step
+		while at < expected * 2 and not view._connect_timed_out(at):
+			at += step
+		_checked += 1
+		if at != expected:
+			_fail("callbacks %d ms apart timed out at %d, expected %d" % [step, at, expected])
+	view.free()
+
+
+## A view waiting for a reconnect, its socket refused.
+func _reconnecting_view(client: ScriptedLiveClient) -> ConnectView:
+	var view := ConnectView.new()
+	# A descriptor connection sends its hello from the client, so no real socket is written.
+	client.descriptor = {"url": "ws://127.0.0.1:1/rs"}
+	client.peer = WebSocketPeer.new()
+	view.set("_client", client)
+	view.set("_live_phase", "connecting")
+	view.set("_reconnecting", true)
+	view.set("_reconnect_record", {"connect_attempts": 1, "opened_us": null})
+	view._start_connect_clock(Time.get_ticks_msec())
+	return view
+
+
+## One frame callback a minute after the last, which counts as exactly one second.
+func _slow_connect_frame(view: ConnectView) -> void:
+	view.set("_connect_counted_msec", Time.get_ticks_msec() - 60000)
+	view._process_live()
+
+
+func _check_reconnect_total() -> void:
+	var refused := ScriptedLiveClient.new()
+	var view: ConnectView = _reconnecting_view(refused)
+	for i: int in 10:
+		_slow_connect_frame(view)
+	_checked += 1
+	if not view.failures.is_empty() or refused.opens != 10:
+		_fail("ten refused seconds: failures %s, %d retries" % [str(view.failures), refused.opens])
+	_slow_connect_frame(view)
+	_checked += 1
+	if view.failures != ["live-connect-failed"] or refused.opens != 10:
+		_fail("refused retries did not share one timeout: failures %s, %d retries" % [str(view.failures), refused.opens])
+	view.free()
+
+	var late := ScriptedLiveClient.new()
+	view = _reconnecting_view(late)
+	var applier := RsRustApplier.new(RID(), RID())
+	view.set("_applier", applier)
+	for i: int in 9:
+		_slow_connect_frame(view)
+	late.socket = WebSocketPeer.STATE_OPEN
+	_slow_connect_frame(view)
+	_checked += 1
+	if not view.failures.is_empty() or view.get("_live_phase") != "streaming" or late.opens != 9:
+		_fail("a reconnect refused nine times did not then open: failures %s, phase %s, %d retries" % [str(view.failures), str(view.get("_live_phase")), late.opens])
+	applier.dispose()
+	view.free()
 
 
 ## A live texture whose ASTC is pending is loading: nothing is needed for it and its transaction
