@@ -14,6 +14,7 @@ interface ClientReport {
   ended?: boolean;
   first_frame?: boolean;
   subprotocol?: string;
+  applied_seq?: number;
   submitted_seq?: number;
   resyncs?: { seq: number; reason: string }[];
   provenance?: { ok?: boolean };
@@ -111,10 +112,13 @@ export async function runG8w11cClient13(root: string): Promise<G8aCheck[]> {
         !rejected ||
         report?.ended ||
         report?.resyncs?.length !== 0 ||
-        report?.submitted_seq !== (current.stale ?? 0) - 1
+        // The corrupt transaction can arrive before the draw of the one it follows.
+        report?.applied_seq !== current.stale - 1 ||
+        report.submitted_seq === undefined ||
+        report.submitted_seq >= current.stale
       )
         problems.push(
-          `${leg}: client did not reject the corrupt transaction (corrupt seq ${current.stale}, submitted ${report?.submitted_seq}, ended ${report?.ended}, resyncs ${report?.resyncs?.length}, failures ${JSON.stringify(report?.statuses?.filter(({ kind }) => kind === "failed"))})`,
+          `${leg}: client did not reject the corrupt transaction (corrupt seq ${current.stale}, applied ${report?.applied_seq}, submitted ${report?.submitted_seq}, ended ${report?.ended}, resyncs ${report?.resyncs?.length}, failures ${JSON.stringify(report?.statuses?.filter(({ kind }) => kind === "failed"))})`,
         );
     }
     if (

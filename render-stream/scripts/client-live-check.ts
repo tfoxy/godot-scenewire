@@ -419,6 +419,7 @@ export default function () {
       const socketErrors: string[] = [];
       let subprotocol: string | undefined;
       const resyncs: { seq: number; reason: string }[] = [];
+      let appliedSeq: number | undefined;
       let submittedSeq: number | undefined;
       await cdp.send("Network.enable");
       cdp.on("Network.webSocketCreated", ({ requestId, url }) => {
@@ -441,6 +442,8 @@ export default function () {
         const message = JSON.parse(response.payloadData);
         if (message.type === "resync")
           resyncs.push({ seq: message.seq, reason: message.reason });
+        if (message.type === "ack" && message.stage === "applied")
+          appliedSeq = message.seq;
         if (message.type === "ack" && message.stage === "submitted")
           submittedSeq = message.seq;
       });
@@ -498,6 +501,7 @@ export default function () {
         ended,
         first_frame: firstFrame,
         resyncs,
+        applied_seq: appliedSeq,
         submitted_seq: submittedSeq,
         statuses,
         stats,
