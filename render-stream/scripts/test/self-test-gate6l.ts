@@ -38,6 +38,8 @@ import {
   evaluateMotionMonotonic,
   evaluateReconnectFetches,
   evaluateWarmFetches,
+  G6L_BUSY_GAP,
+  G6L_BUSY_GAPS,
   G6L_FRAME_US,
   G6L_MOTION_LABEL,
   type G6lApplied,
@@ -281,6 +283,89 @@ export function selfTestG6l(e: Gate6Expected, h: SelfTestHooks): void {
       slowFrame.problems.length === 0 &&
         slowFrame.attributed["receiver-fetch"] === 1 &&
         slowFrame.hold_basis.us === 1,
+    );
+    // The busy-machine allowance: a few unexplained gaps, never many and never a long one.
+    const withGaps = (gaps: number[], busyGaps = G6L_BUSY_GAPS) => {
+      const frames = [320];
+      for (const g of gaps) frames.push((frames.at(-1) ?? 0) + g);
+      return evaluateMotionMonotonic(
+        framed(
+          frames,
+          frames.map(() => null),
+          6000,
+        ),
+        noShots,
+        null,
+        320,
+        1080,
+        1,
+        busyGaps,
+      );
+    };
+    const steady = (n: number) => Array<number>(n).fill(1);
+    const busy = withGaps([...steady(40), 3, ...steady(40), 4, 1, 3, 2, 4]);
+    assert(
+      "motion: a few unexplained gaps pass and are reported",
+      busy.problems.length === 0 && busy.attributed.unexplained === 4,
+      JSON.stringify(busy),
+    );
+    fails(
+      "motion: a fault at eight of the fixture's steps",
+      withGaps(Array.from({ length: 8 }, () => [3, ...steady(57)]).flat())
+        .problems,
+      "gap 3",
+    );
+    fails(
+      "motion: a fault every hundred frames",
+      withGaps(Array.from({ length: 7 }, () => [4, ...steady(96)]).flat())
+        .problems,
+      "gap 4",
+    );
+    fails(
+      "motion: one long slowdown",
+      withGaps([1, 6, 6, 6, 6, 1]).problems,
+      "gap 6",
+    );
+    passes(
+      "motion: one unexplained gap of the allowed length",
+      withGaps([1, G6L_BUSY_GAP, 1]).problems,
+    );
+    fails(
+      "motion: one unexplained gap more than allowed",
+      withGaps([1, ...Array(G6L_BUSY_GAPS + 1).fill(3)]).problems,
+      "gap 3",
+    );
+    fails(
+      "motion: a single gap longer than a busy machine makes",
+      withGaps([1, G6L_BUSY_GAP + 1, 1]).problems,
+      `gap ${G6L_BUSY_GAP + 1}`,
+    );
+    fails(
+      "motion: a 60-frame wire stall",
+      withGaps([1, 60, 1]).problems,
+      "gap 60",
+    );
+    fails(
+      "motion: a fault that repeats every tenth transaction",
+      withGaps(Array.from({ length: 200 }, (_, i) => (i % 10 ? 1 : 3)))
+        .problems,
+      "gap 3",
+    );
+    const callbacks = (frames: number[]): LiveLogLine[] =>
+      frames.map((frame) => ({
+        frame,
+        t_us: frame * 16667,
+        state: "streaming",
+        sent: null,
+      }));
+    passes(
+      "credit-to-send: consecutive host callbacks",
+      creditToSend(callbacks([400, 401, 402])).problems,
+    );
+    fails(
+      "credit-to-send: a host that skips a frame number",
+      creditToSend(callbacks([400, 401, 403])).problems,
+      "401 is followed by 403",
     );
     const twoFrame = evaluateMotionMonotonic(
       framed([320, 321, 325], [null, [501, 503], null], 40000),
