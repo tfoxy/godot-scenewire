@@ -175,7 +175,7 @@ class Source final : public VariantSupplier {
     rs::set_current_thread_name("rs-audio-asset");
     for (;;) {
       Job job;
-      { std::unique_lock guard(mu); cv.wait(guard, [&] { return stopping || !jobs.empty(); });
+      { std::unique_lock guard(mu); rs::wait_for_work(cv, guard, [&] { return stopping || !jobs.empty(); });
         if (jobs.empty()) return;
         job = jobs.front(); jobs.pop_front(); }
       std::string cls; call_string_getter(method_bind("Object", "get_class", 201670096), job.ref, &cls);

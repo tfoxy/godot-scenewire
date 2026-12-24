@@ -576,7 +576,7 @@ class Hub::Former {
   void run() {
     std::unique_lock<std::mutex> lock(mutex_);
     for (;;) {
-      work_.wait(lock, [&] { return stopping_ || !queue_.empty(); });
+      rs::wait_for_work(work_, lock, [&] { return stopping_ || !queue_.empty(); });
       if (queue_.empty()) {
         return;  // stopping, and everything queued has run
       }

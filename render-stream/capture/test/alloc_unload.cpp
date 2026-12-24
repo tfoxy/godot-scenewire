@@ -156,6 +156,15 @@ void child() {
 }
 }  // namespace
 
+void check_retained() {
+  HMODULE test = LoadLibraryW(L"rs_alloc_probe.dll");
+  require(test != nullptr, "LoadLibrary");
+  const auto bytes = symbol<std::size_t (*)(void (*)())>(test, "retained_after_reuse")([] { Sleep(50); });
+  std::printf("retained_after_reuse_bytes=%zu\n", bytes);
+  if (bytes > (2u << 20)) ++failures;
+  unload(test, L"rs_alloc_probe.dll");
+}
+
 int main(int argc, char **argv) {
   if (argc == 3) {
     iteration = std::atoi(argv[2]);
@@ -163,6 +172,7 @@ int main(int argc, char **argv) {
     cycle(true);
     return 1;
   }
+  check_retained();
   constexpr int iterations = 100;
   const auto before = private_bytes();
   for (iteration = 1; iteration <= iterations; ++iteration) {

@@ -247,15 +247,21 @@ void Sender::wake_source() {
 void Sender::run() {
   rs::set_current_thread_name("rs-audio");
   std::unique_lock lock(mu_);
+  // Every notify must reach pump, which also looks for stalled connections: hence no predicate, and no
+  // rs::wait_for_work. After a second without one this thread gives its unused memory back.
+  bool rested = false;
   for (;;) {
     const bool pending = pending_locked(true);
+    bool idle = false;
     if (!stopping_ && !source_pending_.load(std::memory_order_relaxed)) {
-      if (pending) cv_.wait_for(lock, std::chrono::milliseconds(1));
-      else cv_.wait(lock);
+      if (pending) { cv_.wait_for(lock, std::chrono::milliseconds(1)); rested = false; }
+      else if (rested) { cv_.wait(lock); rested = false; }
+      else idle = rested = cv_.wait_for(lock, std::chrono::seconds(1)) == std::cv_status::timeout;
     }
     const bool stop = stopping_;
     const bool drain = source_pending_.exchange(false, std::memory_order_relaxed);
     lock.unlock();
+    if (idle) rs::collect_private_heap();
     if (drain && drain_) drain_();
     pump(true, 0);
     if (stop) return;

@@ -336,7 +336,7 @@ void Hub::media_clock() {
     return false;
   };
   while (!stopping_) {
-    cv_.wait(lock, [&] { return stopping_ || subscribed(); });
+    rs::wait_for_work(cv_, lock, [&] { return stopping_ || subscribed(); });
     if (stopping_) break;
     if (lane_epoch_ == std::numeric_limits<std::uint32_t>::max()) break;
     ++lane_epoch_; lane_block_ = 0;

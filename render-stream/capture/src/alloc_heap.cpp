@@ -9,6 +9,7 @@ typedef struct HeapLink {
   mi_heap_t* heap;
   struct HeapLink* next;
   bool registered;
+  ULONGLONG collected_ms;
 #ifdef GRC_HEAP_ACCOUNTING
   _Atomic(size_t) bytes;
 #endif
@@ -54,13 +55,29 @@ void grc_deallocate(void* p) {
 }
 #endif
 
+// Gives back what the calling thread's heap no longer uses, including blocks that other threads freed.
+void grc_heap_collect(void) {
+  if (!current.heap) return;
+  current.collected_ms = GetTickCount64();
+  mi_heap_collect(current.heap, true);
+}
+
+// Each thread keeps the pages it frees for its next update (see the purge delay below), and mimalloc 2.2.4
+// extends that delay whenever the thread uses one of them again. This is what limits it: a thread that
+// allocates gives everything unused back once a second. One that may sleep calls grc_heap_collect first.
+void grc_heap_collect_when_due(void) {
+  if (current.heap && GetTickCount64() - current.collected_ms >= 1000) grc_heap_collect();
+}
+
 void* grc_allocate(size_t size, size_t alignment) {
   if (current.heap == NULL) {
     mi_heap_t* heap = mi_heap_get_default();
     if (!mi_heap_is_initialized(heap)) return NULL;
     current.heap = heap;
     if (!current.registered) register_thread();
+    current.collected_ms = GetTickCount64();
   }
+  grc_heap_collect_when_due();
   void* p = alignment ? mi_heap_malloc_aligned(current.heap, size, alignment)
                       : mi_heap_malloc(current.heap, size);
 #ifdef GRC_HEAP_ACCOUNTING
@@ -69,18 +86,17 @@ void* grc_allocate(size_t size, size_t alignment) {
   return p;
 }
 
-// Gives back what the calling thread's heap no longer uses. Blocks that other threads freed stay in its
-// pages until it allocates again or collects, and after a stream it does neither.
-void grc_heap_collect(void) {
-  if (current.heap) mi_heap_collect(current.heap, true);
-}
-
 static void NTAPI grc_heap_attach(PVOID module, DWORD reason, LPVOID reserved) {
   // Godot loads us on its main thread, which outlives this DLL. Upstream
   // mimalloc loads system DLLs under the loader lock during process attach.
   mi_win_main_attach(module, reason, reserved);
   if (reason == DLL_PROCESS_ATTACH) {
-    mi_option_set(mi_option_purge_delay, 0);
+    // Each update frees and takes back the same pages of a segment. Returning them to Windows at once would
+    // fault them in again for the next update, so keep them for a few updates. grc_heap_collect_when_due limits how
+    // long that can last.
+    mi_option_set(mi_option_purge_delay, 100);
+    // Whole free segments still go back at once: 2.2.4 can lose track of an arena's delayed purge.
+    mi_option_set(mi_option_arena_purge_mult, 0);
     mi_option_enable(mi_option_abandoned_page_purge);
   }
 }

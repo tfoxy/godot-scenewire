@@ -1,5 +1,7 @@
 #pragma once
 
+#include <chrono>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -18,6 +20,7 @@ extern "C" { extern char **environ; }
 #endif
 #include <filesystem>
 #include <map>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <vector>
@@ -36,6 +39,11 @@ extern "C" { extern char **environ; }
 #define GRC_INITIAL_EXEC_TLS __attribute__((tls_model("initial-exec")))
 #else
 #define GRC_INITIAL_EXEC_TLS
+#endif
+
+#ifdef GRC_PRIVATE_HEAP
+extern "C" void grc_heap_collect(void);  // alloc_heap.cpp
+extern "C" void grc_heap_collect_when_due(void);
 #endif
 
 namespace grc::rs {
@@ -215,6 +223,34 @@ std::string module_path_of(const void *address);
 std::string executable_path();
 void set_current_thread_name(const char *name);
 void lower_current_thread_priority();
+
+// Gives back what the calling thread's part of the library's own C++ heap no longer uses. Windows only
+// (cmake/alloc.cmake): the system's trim does not reach that heap.
+inline void collect_private_heap() {
+#ifdef GRC_PRIVATE_HEAP
+  grc_heap_collect();
+#endif
+}
+
+// The same, at most once a second. Every allocation does it too: this is for a thread that may stop allocating.
+inline void collect_private_heap_when_due() {
+#ifdef GRC_PRIVATE_HEAP
+  grc_heap_collect_when_due();
+#endif
+}
+
+// cv.wait for a thread that may now sleep for long: after a second without work it gives its unused memory
+// back, because only the thread itself can.
+template <typename Ready>
+void wait_for_work(std::condition_variable &cv, std::unique_lock<std::mutex> &lock, Ready ready) {
+#ifdef GRC_PRIVATE_HEAP
+  if (cv.wait_for(lock, std::chrono::seconds(1), ready)) return;
+  lock.unlock();
+  collect_private_heap();
+  lock.lock();
+#endif
+  cv.wait(lock, ready);
+}
 std::filesystem::path fs_path(const std::string &utf8);
 #if defined(_WIN32)
 inline bool is_path_separator(char c) { return c == '/' || c == '\\'; }

@@ -214,7 +214,7 @@ void TextureWorkerPool::run() {
     std::uint64_t delay_ms = 0;
     {
       std::unique_lock<std::mutex> lock(mutex_);
-      work_cv_.wait(lock, [this] { return !queue_.empty() || stopping_; });
+      wait_for_work(work_cv_, lock, [this] { return !queue_.empty() || stopping_; });
       if (queue_.empty()) {
         return;  // stopping and drained
       }

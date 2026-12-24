@@ -1279,6 +1279,7 @@ namespace entry_impl {
 
 void on_frame() {
   audio::sample_frame();
+  rs::collect_private_heap_when_due();
 #if SCENEWIRE_DEV_PATHS
   const uint64_t frame_start_ns = monotonic_ns();
 #else
