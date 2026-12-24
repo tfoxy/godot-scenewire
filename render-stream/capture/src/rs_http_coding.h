@@ -1,6 +1,7 @@
 // HTTP content codings for resource GETs
 // (render-stream.md "Out-of-band resources"): zstd (level 3 by default) and gzip (level 6).
-// Uses vendored zstd 1.5.7 and zlib 1.3.1 (capture/vendor/PROVENANCE.md).
+// Uses vendored zstd 1.5.7, zlib 1.3.1 and, for gzip_parallel alone (rs_http_coding_gzip.cpp),
+// zlib-ng 2.3.3 (capture/vendor/PROVENANCE.md).
 // Engine-free and thread-safe (no shared state).
 // The decoders exist for the tests and the sabotage checks; the host only compresses.
 #ifndef GRC_RS_HTTP_CODING_H

@@ -42,7 +42,24 @@ internals are vendored beyond the public extension header above.
   `.c` and `.h` except `compress.c` and `uncompr.c`, plus `LICENSE`
 - `zlib.h` sha256: `8a5579af72ea4f427ff00a4150f0ccb3fc5c1e4379f726e101133b1ab9fc600c`
 - Tree digest (as above): 20 files, `fda8b37fed9e1c5e7e9bbaa3d3cc6c75377d61098ff36a410087ae25229ef198`
-- Use: the host's HTTP `Content-Encoding: gzip`, and the tests' decoder (`grc_codecs`).
+- Use: the host's `gzip_compress` and the tests' decoder (`grc_codecs`).
+
+## `zlib-ng/`
+
+- Upstream: https://github.com/zlib-ng/zlib-ng, version 2.3.3
+  (`12731092979c6d07f42da27da673a9f6c7b13586`), zlib license (`zlib-ng/LICENSE`)
+- [Source archive](https://github.com/zlib-ng/zlib-ng/archive/refs/tags/2.3.3.tar.gz) sha256:
+  `f9c65aa9c852eb8255b636fd9f07ce1c406f061ec19a2e7d508b318ca0c907d1`. Copied verbatim, not
+  modified: the top-level library sources and headers, `arch/` (without
+  `s390/self-hosted-builder`), `cmake/`, `CMakeLists.txt` and the license (`LICENSE.md`, saved
+  as `LICENSE`). Tests, Markdown files, documentation, tools, CI files, `configure` and the
+  top-level `Makefile.in` are left out.
+- `zlib-ng.h.in` sha256: `0e56e94df2d417619099f8f0f1b97a8af4642b200cb1ade95ceccb962c3f55af`
+- Tree digest: 204 files, `8c5b344d5fe6fee87889dcf436f58476d354ac8177bcbdaafd3bb71944c6c11c`
+  (from `zlib-ng/`, as for `mimalloc/`).
+- Use: the parallel gzip bodies for browsers (`src/rs_http_coding_gzip.cpp`), through the native
+  `zng_` API (`ZLIB_COMPAT` off) beside zlib 1.3.1, which still decodes. Built as a
+  hidden-visibility static library with runtime CPU detection and no native instructions.
 
 ## `mimalloc/`
 

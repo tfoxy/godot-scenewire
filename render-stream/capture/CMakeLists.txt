@@ -50,23 +50,41 @@ endif()
 # G8kz: HTTP content coding (render-stream.md "Out-of-band resources"). zstd 1.5.7 and zlib 1.3.1, the
 # copies Godot 4.5.1 vendors (vendor/PROVENANCE.md), built as one hidden-visibility static library
 # so the host engine's own copies are never interposed.
+# zlib-ng 2.3.3 makes the parallel gzip bodies (src/rs_http_coding_gzip.cpp): its native zng_ API, so
+# its symbols live beside zlib 1.3.1's. A function keeps its settings out of this directory's scope.
+function(grc_add_zlib_ng)
+  set(BUILD_SHARED_LIBS OFF)
+  set(BUILD_TESTING OFF)
+  set(ZLIB_COMPAT OFF)
+  set(ZLIB_ALIASES OFF)
+  set(WITH_GZFILEOP OFF)
+  set(WITH_NATIVE_INSTRUCTIONS OFF)
+  set(WITH_RUNTIME_CPU_DETECTION ON)
+  set(SKIP_INSTALL_ALL ON)
+  add_subdirectory(vendor/zlib-ng EXCLUDE_FROM_ALL)
+  set_target_properties(zlib-ng PROPERTIES C_VISIBILITY_PRESET hidden POSITION_INDEPENDENT_CODE ON)
+  target_compile_options(zlib-ng PRIVATE -w -O2)
+endfunction()
+grc_add_zlib_ng()
+
 file(GLOB GRC_ZSTD_SOURCES CONFIGURE_DEPENDS
   vendor/zstd/common/*.c vendor/zstd/compress/*.c vendor/zstd/decompress/*.c)
 add_library(grc_codecs STATIC
   ${GRC_ZSTD_SOURCES}
   vendor/zlib/adler32.c vendor/zlib/crc32.c vendor/zlib/deflate.c vendor/zlib/inffast.c
   vendor/zlib/inflate.c vendor/zlib/inftrees.c vendor/zlib/trees.c vendor/zlib/zutil.c
-  src/rs_http_coding.cpp src/rs_live_coding.cpp src/rs_payload_rest.cpp
+  src/rs_http_coding.cpp src/rs_http_coding_gzip.cpp src/rs_live_coding.cpp src/rs_payload_rest.cpp
   # Read by rs_texture_source.cpp. A target that compiles its own copy links that one.
   src/rs_texture_source.cpp src/rs_payload_recipe.cpp src/rs_texture_memo.cpp src/rs_texture_preview.cpp
   src/rs_texture_payload.cpp src/rs_sha256.cpp)
 target_include_directories(grc_codecs PUBLIC vendor/zstd vendor/zlib src)
+target_link_libraries(grc_codecs PRIVATE zlib-ng)
 target_compile_definitions(grc_codecs PRIVATE ZSTD_DISABLE_ASM=1 ZSTD_LEGACY_SUPPORT=0)
 # The capture links this archive: GRC_AT_REST_FAULT follows the build mode (rs_payload_rest.cpp).
 target_compile_definitions(grc_codecs PRIVATE SCENEWIRE_DEV_PATHS=$<BOOL:${SCENEWIRE_DEV_PATHS}>)
 target_compile_options(grc_codecs PRIVATE -w -O2)
-set_source_files_properties(src/rs_http_coding.cpp src/rs_live_coding.cpp src/rs_payload_rest.cpp
-  src/rs_texture_source.cpp src/rs_payload_recipe.cpp src/rs_texture_memo.cpp PROPERTIES
+set_source_files_properties(src/rs_http_coding.cpp src/rs_http_coding_gzip.cpp src/rs_live_coding.cpp
+  src/rs_payload_rest.cpp src/rs_texture_source.cpp src/rs_payload_recipe.cpp src/rs_texture_memo.cpp PROPERTIES
   COMPILE_OPTIONS "-Wall;-Wextra;-Werror")
 set_target_properties(grc_codecs PROPERTIES
   POSITION_INDEPENDENT_CODE ON C_VISIBILITY_PRESET hidden)

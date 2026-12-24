@@ -87,6 +87,7 @@
 #include <thread>
 #include <unordered_set>
 #include <vector>
+#include <zlib.h>
 #include <zstd.h>
 
 #include "rs_http_coding.h"
@@ -2205,6 +2206,65 @@ void test_gzip_parallel_roundtrip() {
   check(ok && grc::rs::http_coding::gzip_decompress(out.data(), out.size(), &back) && back == data,
         "gzip_parallel: an encode that follows a progressive inflate gunzips to the identity");
   check(cases == 3 * 6 * 2 * 2 * 2, "gzip_parallel: every case ran");
+}
+
+// zlib, the independent decoder of zlib-ng's bodies: one gzip member of exactly `expected`, with all
+// of the input consumed and nothing after it.
+bool zlib_reads_one_member(const std::vector<std::uint8_t> &body, const std::vector<std::uint8_t> &expected) {
+  z_stream z = {};
+  if (inflateInit2(&z, 15 + 16) != Z_OK) return false;
+  std::vector<std::uint8_t> back(expected.size() + 1);  // room to notice a longer result
+  z.next_in = const_cast<Bytef *>(body.data());
+  z.avail_in = static_cast<uInt>(body.size());
+  z.next_out = back.data();
+  z.avail_out = static_cast<uInt>(back.size());
+  const int rc = inflate(&z, Z_FINISH);
+  const bool whole = rc == Z_STREAM_END && z.avail_in == 0 && z.total_out == expected.size();
+  inflateEnd(&z);
+  return whole && std::equal(expected.begin(), expected.end(), back.begin());
+}
+
+// The parallel encoder as the host runs it (kSiblingGzipLevel, kSiblingBlockBytes): edge sizes and
+// data kinds, the same bytes whatever the thread count, each read back whole by zlib.
+void test_gzip_parallel_production() {
+  using grc::rs::http_coding::GzipParallel;
+  const std::size_t block = grc::rs::kSiblingBlockBytes;
+  int cases = 0;
+  for (const std::size_t size : {std::size_t{0}, block, 2 * block, 3 * block + 12345}) {
+    for (const char *kind : {"text", "noise", "constant"}) {
+      std::vector<std::uint8_t> data = compressible_bytes(size);
+      if (std::string(kind) == "constant") data.assign(size, 0x5a);
+      if (std::string(kind) == "noise") {
+        std::uint32_t x = 2463534242u;  // xorshift: incompressible
+        for (std::uint8_t &b : data) {
+          x ^= x << 13;
+          x ^= x >> 17;
+          x ^= x << 5;
+          b = static_cast<std::uint8_t>(x);
+        }
+      }
+      const std::string what = "gzip production: " + std::string(kind) + " " + std::to_string(size) + " bytes";
+      std::vector<std::uint8_t> one;
+      for (const int threads : {1, 4}) {
+        GzipParallel config;
+        config.level = grc::rs::kSiblingGzipLevel;
+        config.block_bytes = block;
+        config.threads = threads;
+        std::vector<std::uint8_t> out;
+        const bool ok = grc::rs::http_coding::gzip_parallel(
+            data.data(), data.size(), config,
+            [&](std::vector<std::uint8_t> &&c) { out.insert(out.end(), c.begin(), c.end()); });
+        check(ok && zlib_reads_one_member(out, data),
+              what + " is one gzip member on " + std::to_string(threads) + " threads");
+        if (threads == 1)
+          one = std::move(out);
+        else
+          check(out == one, what + " is the same on 1 and 4 threads");
+        ++cases;
+      }
+    }
+  }
+  check(cases == 4 * 3 * 2, "gzip production: every case ran");
 }
 
 // A source whose gzip body is a BodyStream the test drives by hand (what ServedResources hands
@@ -4508,6 +4568,7 @@ int main(int argc, char **argv) {
   test_http_gzip_and_off_and_sabotage();
   test_parse_http_codings();
   test_gzip_parallel_roundtrip();
+  test_gzip_parallel_production();
   test_http_follow_stream();
   test_texture_at_rest_zstd();
   test_http_dual_coding_sibling();
