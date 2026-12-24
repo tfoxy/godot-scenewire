@@ -154,7 +154,8 @@ enters the tree. On web pass `shaderMode: "parametersOnly"` and
 `rejectResourceRedirects: true` to the client. Redirect rejection covers built-in HTTP
 resource requests, including the worker fallback. Custom transports own their requests.
 Source-dependent effects such as custom fragment shading and particle animation may be
-absent. Web playback can still use local blend modes and particle process keys.
+absent. Both receivers still apply the blend and light modes of a `CanvasItemMaterial` from its
+settings, without host code. Web playback can also use particle process keys.
 
 `state()["attachment_state"]` is `attached`, `detaching`, `detached`, `attaching` or `refused`.
 It is independent of `state()["state"]`, the stream phase; after a successful detach the stream

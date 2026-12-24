@@ -623,6 +623,8 @@ struct ParticlesM {
 struct ShaderM {
     handle: u32,
     hash: Option<Hash>,
+    /// The built-in canvas material whose local text was sent, under `parameters_only`.
+    template: Option<Builtin>,
     /// "<name>/<index>" -> (name, index, texture serial), in insertion order.
     defaults: Vec<(String, Box<str>, i64, u64)>,
     /// Rewritten process code, retained only for GLES3 shaders with foldable switches.

@@ -5,6 +5,7 @@ use rs_core_capi::core::{
     Core, KIND_ERROR, KIND_HELD, KIND_HINT, KIND_ITEM_META, KIND_RESOURCE, KIND_SESSION,
     KIND_TRANSACTION,
 };
+use rs_core_capi::ops::Op;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -147,8 +148,9 @@ fn replay_data_options(
 }
 
 #[test]
-fn parameters_only_never_emits_shader_code_even_with_a_warm_stage() {
+fn parameters_only_emits_only_local_blend_shaders_even_with_a_warm_stage() {
     use render_stream_core::payload::{payload_kind, PayloadKind};
+    let mut local_shaders = 0;
     for name in ["scene-patch", "scene-inline", "draw-inline", "params"] {
         let data = std::fs::read(golden().join(format!("{name}.rs24"))).unwrap();
         let spans = wire::split_records(&data, 24).unwrap();
@@ -183,7 +185,16 @@ fn parameters_only_never_emits_shader_code_even_with_a_warm_stage() {
                             core.provide(&h, bytes).unwrap();
                         }
                         core.apply().unwrap();
-                        assert_eq!(stat_int(&core.vt.out, "shader_code_sets"), 0);
+                        let codes = shader_codes(&core);
+                        assert_eq!(
+                            stat_int(&core.vt.out, "shader_code_sets"),
+                            codes.len() as i64
+                        );
+                        for code in codes {
+                            // The host's text carries the engine's generated-by comment.
+                            assert_eq!(code, "shader_type canvas_item;\nrender_mode blend_add;\n");
+                            local_shaders += 1;
+                        }
                         applied += 1;
                     }
                     _ => {}
@@ -192,6 +203,21 @@ fn parameters_only_never_emits_shader_code_even_with_a_warm_stage() {
             assert!(applied > 0, "{name}");
         }
     }
+    assert!(local_shaders > 0, "no recording uses a built-in blend mode");
+}
+
+/// The texts of the last apply's `shader_set_code` calls. Matches the call's whole shape, since an
+/// argument word can equal the opcode.
+fn shader_codes(core: &Core) -> Vec<String> {
+    core.ops
+        .words
+        .windows(4)
+        .filter(|w| w[0] == Op::ShaderSetCode as u32)
+        .filter_map(|w| core.ops.arena.get(w[2] as usize..w[2] as usize + w[3] as usize))
+        .filter_map(|b| std::str::from_utf8(b).ok())
+        .filter(|code| code.starts_with("shader_type "))
+        .map(str::to_owned)
+        .collect()
 }
 
 #[test]

@@ -617,6 +617,64 @@ fn parameters_only_replays_inherited_fill_when_coverage_or_shader_changes() {
 }
 
 #[test]
+fn parameters_only_keeps_builtin_blend_modes_without_host_code() {
+    let mut st = scene();
+    let shader = st.shaders.get_mut(&1).unwrap();
+    shader.uses.clear();
+    shader.builtin = Some(Builtin { blend_mode: BlendMode::Add, light_mode: LightMode::Unshaded,
+        particles_animation: false });
+    let mut p = planner(false);
+    p.parameters_only = true;
+    let codes = |ops: &OpBuf| -> Vec<String> {
+        ops.words.windows(4).filter(|w| w[0] == Op::ShaderSetCode as u32)
+            .filter_map(|w| ops.arena.get(w[2] as usize..w[2] as usize + w[3] as usize))
+            .filter_map(|b| std::str::from_utf8(b).ok())
+            .filter(|s| s.starts_with("shader_type ")).map(str::to_owned).collect()
+    };
+    let bound = |p: &Planner| p.materials[&1].shader;
+    let first = apply(&mut p, &st, &[]);
+    assert_eq!(codes(&first), ["shader_type canvas_item;\nrender_mode blend_add,unshaded;\n"]);
+    assert_eq!(bound(&p), Some(p.shaders[&1].handle));
+    assert!(codes(&apply(&mut p, &st, &[10])).is_empty(), "an unchanged shader is not sent again");
+
+    // The same shader can change its template in place.
+    let b = st.shaders.get_mut(&1).unwrap().builtin.as_mut().unwrap();
+    (b.blend_mode, b.light_mode) = (BlendMode::PremulAlpha, LightMode::Normal);
+    p.touched.shaders.insert(1);
+    let changed = codes(&apply(&mut p, &st, &[]));
+    assert_eq!(changed, ["shader_type canvas_item;\nrender_mode blend_premul_alpha;\n"]);
+
+    // Custom code stays withheld, and the blend mode it replaces must not linger.
+    st.shaders.get_mut(&1).unwrap().builtin = None;
+    p.touched.shaders.insert(1);
+    assert!(codes(&apply(&mut p, &st, &[])).is_empty());
+    assert_eq!(bound(&p), None);
+    assert!(p.shaders.is_empty());
+}
+
+#[test]
+fn local_canvas_template_is_the_engines_text() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../protocol/golden-24/sha256");
+    let mut seen = 0;
+    for file in std::fs::read_dir(dir).unwrap() {
+        let bytes = std::fs::read(file.unwrap().path()).unwrap();
+        let text = String::from_utf8_lossy(&bytes);
+        if let Some((_, body)) = text.split_once("'s CanvasItemMaterial.\n\n") {
+            let add = Builtin { blend_mode: BlendMode::Add, light_mode: LightMode::Normal,
+                particles_animation: false };
+            assert_eq!(body, materials::canvas_template(&add));
+            seen += 1;
+        }
+    }
+    assert_eq!(seen, 1);
+    let sheet = materials::canvas_template(&Builtin { blend_mode: BlendMode::Mix,
+        light_mode: LightMode::LightOnly, particles_animation: true });
+    assert!(sheet.starts_with("shader_type canvas_item;\nrender_mode blend_mix,light_only;\n\
+        uniform int particles_anim_h_frames;\n"));
+}
+
+#[test]
 fn ordinary_movement_never_sets_z_and_lowering_restores_the_latest_host_values_once() {
     let mut st = scene();
     let mut p = planner(false);

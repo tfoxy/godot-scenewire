@@ -426,6 +426,7 @@ func _check_parameters_only() -> void:
 				return
 			applier.begin_session()
 			var applied: int = 0
+			var shader_sets: int = 0
 			for i: int in range(1, records.size()):
 				var accepted: Dictionary = applier.accept(data, RsWire.as_int(records[i]["offset"]))
 				var errors: PackedStringArray = accepted["errors"]
@@ -443,11 +444,17 @@ func _check_parameters_only() -> void:
 					if not shaders.is_empty() or not library.is_empty():
 						_fail("parametersOnly requested shader code")
 					var stats: Dictionary = applier.apply_state(cache)
-					if stats.has("error") or stats["material_resources"]["shader_code_sets"] != 0:
-						_fail("parametersOnly apply failed or sent source: %s" % stats.get("error", ""))
+					if stats.has("error"):
+						_fail("parametersOnly apply failed: %s" % stats["error"])
 						break
+					shader_sets += RsWire.as_int(stats["material_resources"]["shader_code_sets"])
 					applied += 1
 			_checked += 1
+			# `draw-inline` has one additive CanvasItemMaterial, drawn from local text. Every other
+			# shader in the two recordings stays withheld.
+			var local_shaders: int = 1 if name == "draw-inline" else 0
+			if shader_sets != local_shaders:
+				_fail("parametersOnly set %d shaders in %s, want %d" % [shader_sets, name, local_shaders])
 			if applied == 0:
 				_fail("parametersOnly replay applied no transactions")
 			view._dispose_applier()

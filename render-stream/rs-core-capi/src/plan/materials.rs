@@ -2,6 +2,46 @@
 
 use super::*;
 
+/// The animation-sheet block the engine appends for `particles_animation`, verbatim.
+const PARTICLES_ANIMATION: &str = "\
+uniform int particles_anim_h_frames;
+uniform int particles_anim_v_frames;
+uniform bool particles_anim_loop;
+
+void vertex() {
+	float h_frames = float(particles_anim_h_frames);
+	float v_frames = float(particles_anim_v_frames);
+	VERTEX.xy /= vec2(h_frames, v_frames);
+	float particle_total_frames = float(particles_anim_h_frames * particles_anim_v_frames);
+	float particle_frame = floor(INSTANCE_CUSTOM.z * float(particle_total_frames));
+	if (!particles_anim_loop) {
+		particle_frame = clamp(particle_frame, 0.0, particle_total_frames - 1.0);
+	} else {
+		particle_frame = mod(particle_frame, particle_total_frames);
+	}	UV /= vec2(h_frames, v_frames);
+	UV += vec2(mod(particle_frame, h_frames) / h_frames, floor((particle_frame + 0.5) / h_frames) / v_frames);
+}
+";
+
+/// The shader Godot generates for a `CanvasItemMaterial`, written from its three settings alone.
+/// Parameters-only playback uses it, because blend and light modes exist only as render modes.
+pub(super) fn canvas_template(b: &Builtin) -> String {
+    let light = match b.light_mode {
+        LightMode::Normal => "",
+        LightMode::Unshaded => ",unshaded",
+        LightMode::LightOnly => ",light_only",
+    };
+    let vertex = if b.particles_animation {
+        PARTICLES_ANIMATION
+    } else {
+        ""
+    };
+    format!(
+        "shader_type canvas_item;\nrender_mode blend_{}{light};\n{vertex}",
+        b.blend_mode.as_str()
+    )
+}
+
 impl Planner {
     pub(super) fn free_shader(&mut self, id: Id, ops: &mut OpBuf, c: &mut Counters) {
         self.invalidate_process_variants(id, ops, c);
@@ -123,9 +163,6 @@ impl Planner {
         touched: &Touched,
         named: &BTreeSet<Id>,
     ) {
-        if self.parameters_only {
-            return;
-        }
         let free: Vec<Id> = if self.full_scan {
             self.shaders.keys().copied().collect()
         } else {
@@ -137,13 +174,16 @@ impl Planner {
                 .collect()
         };
         for id in free {
-            let gone = st
-                .shaders
-                .get(&id)
-                .is_none_or(|e| e.status != EntryStatus::Ok);
+            let gone = st.shaders.get(&id).is_none_or(|e| {
+                e.status != EntryStatus::Ok || (self.parameters_only && e.builtin.is_none())
+            });
             if gone {
                 self.free_shader(id, ops, c);
             }
+        }
+        if self.parameters_only {
+            self.apply_canvas_templates(st, ops, c, named);
+            return;
         }
         for &id in named {
             let e = &st.shaders[&id];
@@ -194,6 +234,7 @@ impl Planner {
                     ShaderM {
                         handle: h,
                         hash: None,
+                        template: None,
                         defaults: vec![],
                         process_code: None,
                         process_switches: vec![],
@@ -289,6 +330,49 @@ impl Planner {
                 c.default_texture_sets += 1;
                 self.set_process_default_texture(id, &name, index, RidRef::None, ops, c);
             }
+        }
+    }
+
+    /// Parameters-only playback: the engine's own canvas materials, from local text. Every other
+    /// shader stays without a program.
+    fn apply_canvas_templates(
+        &mut self,
+        st: &ResolvedState,
+        ops: &mut OpBuf,
+        c: &mut Counters,
+        named: &BTreeSet<Id>,
+    ) {
+        for &id in named {
+            let Some(builtin) = &st.shaders[&id].builtin else {
+                continue;
+            };
+            if !self.shaders.contains_key(&id) {
+                let handle = self.handle(4);
+                ops.op(Op::ShaderCreate, 1);
+                ops.u(handle);
+                self.created_rids += 1;
+                self.shaders.insert(
+                    id,
+                    ShaderM {
+                        handle,
+                        hash: None,
+                        template: None,
+                        defaults: vec![],
+                        process_code: None,
+                        process_switches: vec![],
+                    },
+                );
+                c.shaders_created += 1;
+            }
+            let shader = self.shaders.get_mut(&id).unwrap();
+            if shader.template.as_ref() == Some(builtin) {
+                continue;
+            }
+            ops.op(Op::ShaderSetCode, 1);
+            ops.rid(RidRef::Shader(shader.handle));
+            ops.bytes(canvas_template(builtin).as_bytes());
+            shader.template = Some(builtin.clone());
+            c.shader_code_sets += 1;
         }
     }
 
