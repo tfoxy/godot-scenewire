@@ -363,6 +363,193 @@ class SignatureAndRunnerTests(unittest.TestCase):
             self.assertTrue((root / "out/evidence/macos-arm64/m-bundle.log").exists())
 
 
+class PhaseTests(unittest.TestCase):
+    """m-run's two phases around the wait for the runtime bundle, on a stubbed host."""
+
+    # What the unphased native run executes; the two phases must execute the same, in order.
+    BUILD = ["m-build", "m-net-tests", "m-net-build", "m-imports", "m-sign"]
+    RUNTIME = (["m-runtime-tests"]
+               + ["m1-" + leg for leg in ("control", "validate", "arm", "refuse-shift", "refuse-image")]
+               + [f"mfile-{gate}-{rep}" for rep in ("a", "b") for gate in ("gate0", "gate1", "gate2", "gate8")]
+               + ["mfile-negative", "m-imports-sabotage-library", "m-imports-sabotage-host",
+                  "m-imports-sabotage", "m-sign-sabotage-thin", "m-sign-sabotage-control",
+                  "m-sign-sabotage-remove", "m-sign-sabotage"])
+    OFF = ["m-capture-dev-paths-off", "m-net-dev-paths-off"]
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.repo = Path(directory.name).resolve()
+        self.out, self.runtime = self.repo / "out", self.repo / "runtime"
+        native = self.repo / "render-stream/capture/build/macos/bundle"
+        (native / "bin").mkdir(parents=True)
+        for name in ("bin/abi_convention_probe", "librender_stream_capture.dylib", "libgrc_fmod.dylib",
+                     "build-info.txt"):
+            (native / name).touch()
+        (native / "rs-net-build.json").write_text(json.dumps(
+            {"tests": {"target": "x86_64-apple-darwin", "ran": True}}))
+        (native / "rs-net-check.json").write_text("{}")
+        (native / "ctest.xml").write_text('<testsuite tests="6">' + "".join(
+            f'<testcase name="{name}"/>' for name in runner.POSIX_CTESTS) + "</testsuite>")
+        for arch in ("arm64", "x86_64"):
+            (native.parent / arch).mkdir()
+            (native.parent / arch / "CTestTestfile.cmake").touch()
+        (self.runtime / "m1/ext").mkdir(parents=True)
+        (self.runtime / "m1/host").touch()
+        (self.runtime / "m1/m1-x86_64.json").write_text('{"template": "host"}')
+        (self.runtime / "m1/godot_macos_release.universal").touch()
+        (self.runtime / "mswap").mkdir()
+        (self.runtime / "mswap/manifest.json").write_text(json.dumps({
+            "schema": "render-stream-m-manifest/1", "tests": [
+                {"name": "mswap", "exe": "mswap/mswap-driver.py", "interpreter": "python",
+                 "args": ["--config", "mswap/mswap-{arch}.json"], "env": {}, "timeout_s": 1500}]}))
+        self.clock, self.calls, self.cost, self.fail = 1000.0, [], {}, set()
+
+    def check_stub(self, name, argv, repo, out, expected_rc=0, timeout_s=300, env=None):
+        self.calls.append((name, argv, expected_rc, timeout_s))
+        self.clock += self.cost.get(name, 1)
+        (out / "logs" / (name + ".log")).write_text(
+            "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;\n")
+        if name == "m-imports-sabotage":
+            (out / "imports-sabotage.json").write_text(json.dumps({"binaries": [{"slices": [
+                {"disallowed": [str(out / "sabotage/non-system.dylib")]}]}]}))
+        return {"name": name, "rc": int(name in self.fail), "wall_s": 1.0}
+
+    def m_run(self, *extra, stub=True):
+        argv = ["m-run", "--repo", str(self.repo), "--out", str(self.out), "--label", "macos-x86_64", *extra]
+        check = patch.object(runner, "run_check", side_effect=self.check_stub) if stub else contextlib.nullcontext()
+        with patch.object(sys, "argv", argv), check, \
+                patch.object(runner.platform, "system", return_value="Darwin"), \
+                patch.object(runner.platform, "machine", return_value="x86_64"), \
+                patch.object(runner.time, "time", side_effect=lambda: self.clock), \
+                patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(self.repo / "summary.md")}), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            return runner.main()
+
+    def build(self, *extra, **kwargs):
+        return self.m_run("--phase", "build", "--job-start", str(self.clock), *extra, **kwargs)
+
+    def resume(self, *extra, wait=0, **kwargs):
+        self.clock += wait
+        return self.m_run("--phase", "runtime", "--resume", str(self.clock),
+                          "--runtime-bundle", str(self.runtime), *extra, **kwargs)
+
+    def report(self):
+        return (json.loads((self.out / "m-run.json").read_text()),
+                json.loads((self.out / "validate-summary.json").read_text()))
+
+    def names(self):
+        return [call[0] for call in self.calls]
+
+    def off_report(self, rc=0):
+        self.out.mkdir(exist_ok=True)
+        (self.out / "logs").mkdir(exist_ok=True)
+        for name in self.OFF:
+            (self.out / "logs" / (name + ".log")).touch()
+        (self.out / "dev-paths-off.json").write_text(json.dumps(
+            [{"name": name, "rc": rc, "wall_s": 2.0} for name in self.OFF]))
+
+    def test_phases_run_the_checks_commands_and_bounds_of_the_whole_run(self):
+        for suite, build, rest in (("capture", self.BUILD, self.RUNTIME),
+                                   ("swap", ["m-build"], ["m-imports", "m-sign", "mswap"])):
+            with self.subTest(suite=suite):
+                selected = ["--suite", suite]
+                off = self.OFF if suite == "capture" else []
+                if off:
+                    self.off_report()
+                    selected.append("--include-dev-paths-off")
+                self.calls = []
+                self.assertEqual(self.m_run(*selected, "--runtime-bundle", str(self.runtime)), 0)
+                whole, (report, summary) = self.calls, self.report()
+                self.assertEqual([call[0] for call in whole], build + rest)
+                (self.out / "validate-summary.json").unlink()
+                self.calls = []
+                self.assertEqual(self.build(*selected), 0)
+                self.assertEqual(self.names(), build)
+                # A runtime phase that never runs must leave the shard unjudged.
+                self.assertFalse((self.out / "validate-summary.json").exists())
+                self.assertEqual(self.resume(*selected, wait=8000), 0)
+                self.assertEqual(self.calls, whole)
+                phased, phased_summary = self.report()
+                self.assertEqual([c["name"] for c in phased["checks"]], off + build + rest)
+                for key in ("checks", "ctest", "net", "groups", "rc"):
+                    self.assertEqual(phased[key], report[key], key)
+                self.assertEqual(phased_summary["runs"][0]["failing"], summary["runs"][0]["failing"])
+
+    def test_waiting_costs_no_active_time_and_lends_none(self):
+        self.cost = {"m-build": 5500}
+        self.assertEqual(self.build(), 0)
+        self.calls = []
+        self.assertEqual(self.resume(wait=9000), 0)
+        self.assertEqual(self.names(), self.RUNTIME)
+        # 6000 s less the build phase's 5504: the 240 s legs keep their bound, the 900 s ones do not.
+        bounds = {call[0]: call[3] for call in self.calls}
+        self.assertEqual(bounds["m1-control"], 240)
+        self.assertEqual(bounds["mfile-gate0-a"], 6000 - 5504 - 6)
+
+    def test_an_exhausted_budget_fails_the_next_check_without_running_it(self):
+        for suite, costly, last, budget in (("capture", "m1-arm", "m1-arm", 6000),
+                                            ("swap", "m-imports", "m-imports", 2700)):
+            with self.subTest(suite=suite):
+                self.calls, self.cost = [], {"m-build": 1000, costly: budget}
+                self.assertEqual(self.build("--suite", suite), 0)
+                self.assertEqual(self.resume("--suite", suite), 1)
+                self.assertEqual(self.names()[-1], last)
+                self.assertEqual(self.report()[1]["runs"][0]["failing"], ["macos-x86_64:m-bundle"])
+                self.assertIn(f"{budget} s of active time ran out", (self.out / "logs/m-bundle.log").read_text())
+
+    def test_a_failed_build_phase_is_reported_without_any_runtime_check(self):
+        for suite in ("capture", "swap"):
+            with self.subTest(suite=suite):
+                self.calls, self.fail = [], {"m-build"}
+                self.assertEqual(self.build("--suite", suite), 1)
+                # The wait was skipped, so there is no bundle and no resume time.
+                self.assertEqual(self.m_run("--suite", suite, "--phase", "runtime",
+                                            "--runtime-bundle", str(self.repo / "absent")), 1)
+                self.assertEqual(self.names(), ["m-build"])
+                report, summary = self.report()
+                self.assertEqual([c["name"] for c in report["checks"]], ["m-build", "m-bundle"])
+                self.assertEqual(summary["failed"], 1)
+                self.assertTrue((self.out / "evidence/macos-x86_64/m-build.log").is_file())
+                self.assertIn("m-build failed", (self.out / "evidence/macos-x86_64/m-bundle.log").read_text())
+
+    def test_a_timed_out_build_phase_runs_no_runtime_check(self):
+        with patch.object(runner.subprocess, "run",
+                          side_effect=subprocess.TimeoutExpired("bash", 1800)) as process:
+            self.assertEqual(self.build(stub=False), 1)
+            self.assertEqual(self.resume(stub=False), 1)
+        self.assertEqual(process.call_count, 1)
+        self.assertEqual(process.call_args.kwargs["timeout"], 1800)
+        self.assertEqual(self.report()[0]["checks"][0]["process_rc"], 124)
+
+    def test_an_off_failure_does_not_stop_either_phase(self):
+        self.off_report(rc=1)
+        self.assertEqual(self.build("--include-dev-paths-off"), 0)
+        self.assertEqual(self.resume(), 1)
+        self.assertEqual(self.names(), self.BUILD + self.RUNTIME)
+        self.assertEqual(self.report()[1]["runs"][0]["failing"], ["macos-x86_64:" + name for name in self.OFF])
+
+    def test_a_missing_or_foreign_build_record_is_a_failure(self):
+        for suite in (None, "swap"):
+            with self.subTest(record=suite):
+                if suite:
+                    self.assertEqual(self.build("--suite", suite), 0)
+                    self.calls = []
+                self.assertEqual(self.resume(), 1)
+                self.assertEqual(self.calls, [])
+                self.assertEqual(self.report()[1]["runs"][0]["failing"], ["macos-x86_64:m-bundle"])
+                self.assertIn("no usable build-phase record", (self.out / "logs/m-bundle.log").read_text())
+
+    def test_the_runtime_phase_cannot_skip_its_bundle_or_resume_time(self):
+        self.assertEqual(self.build(), 0)
+        self.calls = []
+        with self.assertRaises(SystemExit) as refused:
+            self.m_run("--phase", "runtime", "--resume", "1")
+        self.assertEqual(refused.exception.code, 2)
+        self.assertEqual(self.m_run("--phase", "runtime", "--runtime-bundle", str(self.runtime)), 1)
+        self.assertEqual(self.calls, [])
+
+
 if __name__ == "__main__":
     # Expected negative diagnostics are useful under -v, but keep passing ctest output quiet.
     with contextlib.redirect_stdout(io.StringIO()):

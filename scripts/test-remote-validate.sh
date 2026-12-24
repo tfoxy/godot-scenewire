@@ -891,15 +891,16 @@ check "macOS swap runs both native arches under the macos run and merges their s
 import sys, yaml
 w = yaml.safe_load(open(sys.argv[1]))
 j = w['jobs']['macos-swap']
-assert j['needs'] == ['plan', 'macos-bundle']
+assert j['needs'] == ['plan']
 assert "contains(fromJSON(inputs.runs), 'macos')" in j['if']
-assert j['runs-on'] == '${{ matrix.runner }}' and j['timeout-minutes'] <= 45
+assert j['runs-on'] == '${{ matrix.runner }}' and j['timeout-minutes'] <= 45 + 150
 assert j['strategy']['fail-fast'] is False
 assert j['strategy']['matrix']['include'] == '${{ fromJSON(needs.plan.outputs.macos_matrix) }}'
 steps = j['steps']
 assert any(s.get('uses', '').endswith('rs-setup') for s in steps)
 assert any(s.get('with', {}).get('name') == 'mruntime' for s in steps)
-run = next(s for s in steps if '--suite swap' in s.get('run', ''))
+run = next(s for s in steps if '--phase runtime' in s.get('run', ''))
+assert '--suite swap' in run['run']
 assert run['env']['MACOS_ARCH'] == '${{ matrix.arch }}'
 assert 'uname -m' in run['run'] and 'lib/m-run.py' in run['run']
 assert '--runtime-bundle "$RUNNER_TEMP/mruntime"' in run['run']
@@ -925,9 +926,11 @@ for job_id, checks in (
     ('macos-swap', ['m-build']),
 ):
     job = jobs[job_id]
-    assert job['needs'] == ['plan', 'macos-bundle']
+    assert job['needs'] == ['plan']
     steps = job['steps']
-    builds = [i for i, step in enumerate(steps) if 'lib/m-run.py' in step.get('run', '')]
+    # Every m-run stage that compiles; the runtime phase builds nothing.
+    builds = [i for i, step in enumerate(steps) if 'lib/m-run.py' in step.get('run', '')
+              and '--phase runtime' not in step['run']]
     assert len(builds) == len(checks)
     for build, names in zip(builds, checks):
         counts = steps[build + 1]
@@ -944,20 +947,48 @@ expected = r'''      - name: Build and scan macOS libraries with development pat
             --out "$RUNNER_TEMP/art" --label "macos-${{ matrix.arch }}"
 
       - name: Native macOS capture, net and FMOD builds, tests and binary checks
+        id: build
+        # A failure is reported by the runtime step below, which then runs no check.
+        continue-on-error: true
         env:
           MACOS_ARCH: ${{ matrix.arch }}
         run: |
           test "$(uname -m)" = "$MACOS_ARCH"
-          python3 -I render-stream/scripts/lib/m-run.py --repo "$GITHUB_WORKSPACE" \
-            --out "$RUNNER_TEMP/art" --label "macos-$MACOS_ARCH" \
-            --runtime-bundle "$RUNNER_TEMP/mruntime" --include-dev-paths-off
+          python3 -I render-stream/scripts/lib/m-run.py --phase build --job-start "$MACOS_JOB_START" \
+            --repo "$GITHUB_WORKSPACE" --out "$RUNNER_TEMP/art" --label "macos-$MACOS_ARCH" \
+            --include-dev-paths-off
+
+      - name: macOS runtime, file sink and sabotage checks
+        if: ${{ !cancelled() && (steps.build.outcome == 'failure' || steps.mruntime.outcome == 'success') }}
+        env:
+          MACOS_ARCH: ${{ matrix.arch }}
+          MRUNTIME_ENDED: ${{ steps.wait-mruntime.outputs.ended }}
+        run: |
+          test "$(uname -m)" = "$MACOS_ARCH"
+          python3 -I render-stream/scripts/lib/m-run.py --phase runtime ${MRUNTIME_ENDED:+--resume "$MRUNTIME_ENDED"} \
+            --repo "$GITHUB_WORKSPACE" --out "$RUNNER_TEMP/art" --label "macos-$MACOS_ARCH" \
+            --runtime-bundle "$RUNNER_TEMP/mruntime"
+
+      - name: Native macOS swap capture build
+        id: build
+        # A failure is reported by the runtime step below, which then runs no check.
+        continue-on-error: true
+        env:
+          MACOS_ARCH: ${{ matrix.arch }}
+        run: |
+          test "$(uname -m)" = "$MACOS_ARCH"
+          python3 -I -B render-stream/scripts/lib/m-run.py --suite swap --phase build \
+            --job-start "$MACOS_JOB_START" --repo "$GITHUB_WORKSPACE" --out "$RUNNER_TEMP/art" \
+            --label "macos-swap-$MACOS_ARCH"
 
       - name: Native macOS swap cycles
+        if: ${{ !cancelled() && (steps.build.outcome == 'failure' || steps.mruntime.outcome == 'success') }}
         env:
           MACOS_ARCH: ${{ matrix.arch }}
+          MRUNTIME_ENDED: ${{ steps.wait-mruntime.outputs.ended }}
         run: |
           test "$(uname -m)" = "$MACOS_ARCH"
-          python3 -I -B render-stream/scripts/lib/m-run.py --suite swap \
+          python3 -I -B render-stream/scripts/lib/m-run.py --suite swap --phase runtime ${MRUNTIME_ENDED:+--resume "$MRUNTIME_ENDED"} \
             --repo "$GITHUB_WORKSPACE" --out "$RUNNER_TEMP/art" \
             --label "macos-swap-$MACOS_ARCH" --runtime-bundle "$RUNNER_TEMP/mruntime"
 
@@ -965,6 +996,156 @@ expected = r'''      - name: Build and scan macOS libraries with development pat
 macos = workflow.split('\n  macos:\n', 1)[1].split('\n  macos-live:\n', 1)[0]
 steps = re.findall(r'^      - .*?(?=^      - |\n  macos-swap:|\Z)', macos, re.M | re.S)
 assert ''.join(step for step in steps if 'lib/m-run.py' in step) == expected
+PYTEST
+check "macOS native and swap jobs start after plan and wait for mruntime between their phases" \
+    python3 - "$ROOT" "$TMP" <<'PYTEST'
+import importlib.util, os, pathlib, stat, subprocess, sys, yaml
+root, temp = map(pathlib.Path, sys.argv[1:])
+jobs = yaml.safe_load((root / '.github/workflows/remote-validate.yml').read_text())['jobs']
+
+def load(name, path):
+    spec = importlib.util.spec_from_file_location(name, root / path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+budgets = load('m_run', 'render-stream/scripts/lib/m-run.py').PHASE_BUDGET_S
+bound = load('wait', '.github/actions/wait-mruntime/wait.py').WAIT_SECONDS
+assert budgets == {'capture': 100 * 60, 'swap': 45 * 60}
+assert bound == 60 * (jobs['capture']['timeout-minutes'] + jobs['macos-bundle']['timeout-minutes'])
+assert jobs['macos-live']['needs'] == ['plan', 'macos-bundle', 'macos']
+assert jobs['macos-equiv']['needs'] == ['plan', 'macos-bundle', 'macos']
+
+fake = temp / 'phase-bin'
+fake.mkdir()
+(fake / 'python3').write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
+(fake / 'python3').chmod(0o755)
+arch = subprocess.check_output(['uname', '-m'], text=True).strip()
+outcome = "steps.build.outcome == 'success'"
+for job_id, suite in (('macos', 'capture'), ('macos-swap', 'swap')):
+    job = jobs[job_id]
+    assert job['needs'] == ['plan'], job_id
+    assert job['permissions'] == {'actions': 'read', 'contents': 'read'}, job_id
+    assert job['timeout-minutes'] * 60 == budgets[suite] + bound, job_id
+    steps = job['steps']
+
+    def only(match):
+        found = [i for i, step in enumerate(steps) if match(step)]
+        assert len(found) == 1, (job_id, found)
+        return found[0]
+
+    # The active-time clock starts before the checkout and every other setup step.
+    assert steps[0]['run'] == 'echo "MACOS_JOB_START=$(date +%s)" >> "$GITHUB_ENV"', job_id
+    setup = only(lambda s: s.get('uses', '').endswith('rs-setup'))
+    build = only(lambda s: s.get('id') == 'build')
+    wait = only(lambda s: s.get('uses') == './.github/actions/wait-mruntime')
+    download = only(lambda s: s.get('with', {}).get('name') == 'mruntime')
+    runtime = only(lambda s: '--phase runtime' in s.get('run', ''))
+    upload = only(lambda s: s.get('with', {}).get('name', '').startswith('job-macos'))
+    assert setup < build < wait < download < runtime < upload, job_id
+    assert steps[build]['continue-on-error'] is True
+    assert steps[wait]['id'] == 'wait-mruntime' and steps[download]['id'] == 'mruntime'
+    # No status function: a failed wait must skip the download, and a failed download the checks.
+    assert steps[wait]['if'] == steps[download]['if'] == outcome, job_id
+    assert 'continue-on-error' not in steps[wait] and 'continue-on-error' not in steps[download]
+    assert steps[runtime]['if'] == ("${{ !cancelled() && (steps.build.outcome == 'failure' || "
+                                    "steps.mruntime.outcome == 'success') }}"), job_id
+    assert 'continue-on-error' not in steps[runtime]
+    assert steps[runtime]['env']['MRUNTIME_ENDED'] == '${{ steps.wait-mruntime.outputs.ended }}'
+
+    def argv(step, **env):
+        env = dict(os.environ, PATH=f'{fake}:{os.environ["PATH"]}', RUNNER_TEMP='/runner',
+                   GITHUB_WORKSPACE='/repo', MACOS_ARCH=arch, MACOS_JOB_START='100', **env)
+        script = step['run'].replace('${{ matrix.arch }}', arch)
+        return subprocess.check_output(['bash', '-eo', 'pipefail', '-c', script], env=env, text=True).splitlines()
+
+    built = argv(steps[build])
+    assert built[built.index('--phase') + 1] == 'build' and built[built.index('--job-start') + 1] == '100'
+    assert '--runtime-bundle' not in built
+    for ended, resume in (('250', ['--resume', '250']), ('', [])):
+        ran = argv(steps[runtime], MRUNTIME_ENDED=ended)
+        assert [a for i, a in enumerate(ran) if a == '--resume' or ran[i - 1] == '--resume'] == resume, ran
+        assert ran[ran.index('--runtime-bundle') + 1] == '/runner/mruntime'
+    for flag in ('--suite', '--label', '--out', '--repo'):
+        assert (flag in built) == (flag in ran), (job_id, flag)
+        if flag in built:
+            assert built[built.index(flag) + 1] == ran[ran.index(flag) + 1], (job_id, flag)
+PYTEST
+check "macOS runtime bundle wait follows a delayed producer and bounds failures" \
+    python3 - "$ROOT/.github/actions/wait-mruntime" <<'PYTEST'
+import io, os, runpy, subprocess, sys, tempfile, yaml
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from unittest.mock import patch
+
+action = Path(sys.argv[1])
+spec = yaml.safe_load((action / 'action.yml').read_text())
+step, = spec['runs']['steps']
+assert step['env'] == {'GH_TOKEN': '${{ github.token }}', 'MRUNTIME_WAITER': '${{ github.action_path }}/wait.py'}
+assert step['id'] == 'wait' and step['shell'] == 'bash' and step['run'] == 'python3 -I "$MRUNTIME_WAITER"'
+assert spec['outputs']['ended']['value'] == '${{ steps.wait.outputs.ended }}'
+
+waiter = runpy.run_path(str(action / 'wait.py'))
+jobs = 'repos/fixture/repo/actions/runs/123/jobs?per_page=100'
+artifacts = 'repos/fixture/repo/actions/runs/123/artifacts?per_page=100'
+pending = [(jobs, ''), (artifacts, '')]
+ready = [(jobs, ''), (artifacts, 'mruntime\n')]
+cases = (
+    ('ready at once', ready, [], ''),
+    ('delayed producer', pending * 200 + ready, [30] * 200, ''),
+    ('producer finished between the queries', [(jobs, 'success\n'), (artifacts, 'mruntime\n')], [], ''),
+    ('missing artifact', [(jobs, 'success\n'), (artifacts, '')], [],
+     'macos-bundle finished with success without mruntime'),
+    ('producer failure', pending + [(jobs, 'failure\n'), (artifacts, '')], [30],
+     'macos-bundle finished with failure without mruntime'),
+    ('producer skipped', [(jobs, 'skipped\n'), (artifacts, '')], [],
+     'macos-bundle finished with skipped without mruntime'),
+    ('transient API failure',
+     [(jobs, ''), (artifacts, subprocess.TimeoutExpired('gh', 30))] + ready, [30], ''),
+    ('wait timeout', pending * 300, [30] * 300, 'Timed out after 150 minutes waiting for mruntime'),
+)
+
+
+def exercise(output, name, replies, sleeps, error):
+    output.unlink(missing_ok=True)
+    elapsed, intervals, remaining = 0, [], iter(replies)
+
+    def sleep(seconds):
+        nonlocal elapsed
+        intervals.append(seconds)
+        elapsed += seconds
+
+    def api(command, *, timeout, encoding):
+        path, reply = next(remaining)
+        assert command[:5] == ['gh', 'api', '--paginate', path, '--jq'], (name, command)
+        assert timeout == min(30, 9000 - elapsed) and encoding == 'utf-8', (name, timeout)
+        if path == jobs:
+            assert '.name == "macos-bundle"' in command[5] and '.status == "completed"' in command[5], command
+        else:
+            assert '.expired == false' in command[5] and '.name == "mruntime"' in command[5], command
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    stdout, stderr = io.StringIO(), io.StringIO()
+    env = {'GITHUB_REPOSITORY': 'fixture/repo', 'GITHUB_RUN_ID': '123', 'GITHUB_OUTPUT': str(output)}
+    with patch.dict(os.environ, env), patch('time.monotonic', side_effect=lambda: elapsed), \
+            patch('time.time', side_effect=lambda: 1000 + elapsed), \
+            patch('time.sleep', side_effect=sleep), patch('subprocess.check_output', side_effect=api), \
+            redirect_stdout(stdout), redirect_stderr(stderr):
+        rc = waiter['main']()
+    assert next(remaining, None) is None, name
+    assert intervals == sleeps, (name, len(intervals))
+    assert f'macos-runtime-wait: s={elapsed}' in stdout.getvalue(), (name, stdout.getvalue())
+    if error:
+        assert rc == 1 and f'::error::{error}' in stderr.getvalue() and not output.exists(), (name, rc, stderr.getvalue())
+    else:
+        assert rc == 0 and output.read_text() == f'ended={1000 + elapsed}\n', (name, rc, stderr.getvalue())
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    for case in cases:
+        exercise(Path(tmp) / 'output', *case)
 PYTEST
 check "macOS compile counts include Make, Ninja and Cargo compile lines" python3 - "$ROOT" "$TMP" <<'PYTEST'
 import os, pathlib, subprocess, sys, yaml

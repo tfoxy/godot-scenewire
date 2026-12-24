@@ -16,6 +16,9 @@ import xml.etree.ElementTree as ET
 
 POSIX_CTESTS = ("rs_ws", "rs_carrier_set", "rs_texture_cache", "rs_publish",
                "rs_sigpipe", "rs_sigpipe_no_nosigpipe")
+# Active seconds a hosted job may spend on setup and checks, when it runs a suite in two phases.
+PHASE_BUDGET_S = {"capture": 100 * 60, "swap": 45 * 60}
+PHASE_RECORD = "m-phase-build.json"
 
 
 def write_json(path, value):
@@ -90,14 +93,33 @@ def read_swap_manifest(bundle):
     return manifest
 
 
-def run_swap(check, repo, out, runtime_bundle):
+def read_phase_record(path, suite):
+    try:
+        record = json.loads(path.read_text(encoding="utf-8"))
+        if record["suite"] != suite:
+            raise ValueError(f"it belongs to the {record['suite']} suite")
+        if not all(key in record for key in ("checks", "stopped", "ctest", "ctest_retries", "net",
+                                             "active_s", "wall_s")):
+            raise ValueError("it is incomplete")
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise ValueError(f"no usable build-phase record: {exc}") from exc
+    return record
+
+
+def build_swap(check, repo):
+    scripts = repo / "render-stream/scripts"
+    check("m-build", ["bash", str(scripts / "build-capture.sh"), "--target", "macos"], timeout_s=1800)
+
+
+def run_swap(check, repo, out, runtime_bundle, phase=None):
     if runtime_bundle is None:
         raise ValueError("--suite swap requires --runtime-bundle")
     runtime = runtime_bundle.resolve()
     manifest = read_swap_manifest(runtime)
     scripts = repo / "render-stream/scripts"
     native = repo / "render-stream/capture/build/macos/bundle"
-    check("m-build", ["bash", str(scripts / "build-capture.sh"), "--target", "macos"], timeout_s=1800)
+    if phase != "runtime":
+        build_swap(check, repo)
     dylib = native / "librender_stream_capture.dylib"
     shutil.copy2(dylib, runtime / "m1/ext/librender_stream_capture.dylib")
     config = json.loads((runtime / f"m1/m1-{platform.machine()}.json").read_text())
@@ -125,7 +147,20 @@ def main():
     parser.add_argument("--out", required=True)
     parser.add_argument("--label", required=True)
     parser.add_argument("--runtime-bundle", type=Path, help="Ubuntu-prepared stock template and imported fixture")
+    parser.add_argument("--phase", choices=("build", "runtime"),
+                        help="run only the checks before, or from, the first use of the runtime bundle")
+    parser.add_argument("--job-start", type=float,
+                        help="with --phase build: epoch seconds at which the job's active time began")
+    parser.add_argument("--resume", type=float,
+                        help="with --phase runtime: epoch seconds at which the job stopped waiting")
     args = parser.parse_args()
+    if args.phase:
+        if args.suite == "dev-paths-off":
+            parser.error("the dev-paths-off suite has no phases")
+        if args.phase == "build" and args.job_start is None:
+            parser.error("--phase build requires --job-start")
+        if args.phase == "runtime" and args.runtime_bundle is None:
+            parser.error("--phase runtime requires --runtime-bundle")
     start = time.monotonic()
     repo, out = Path(args.repo).resolve(), Path(args.out).resolve()
     (out / "logs").mkdir(parents=True, exist_ok=True)
@@ -147,8 +182,9 @@ def main():
         write_json(off_report, off_checks)
         return int(any(result["rc"] for result in off_checks))
 
-    off_wall = 0
-    if args.include_dev_paths_off:
+    off_wall, build_wall = 0, 0
+    # The runtime phase takes the OFF results, like every earlier check, from the build phase's record.
+    if args.include_dev_paths_off and args.phase != "runtime":
         try:
             off_checks = json.loads(off_report.read_text(encoding="utf-8"))
             if [result["name"] for result in off_checks] != [off_capture, off_net]:
@@ -160,9 +196,21 @@ def main():
             (out / "logs" / (name + ".log")).write_text(f"m-run: {exc}\n", encoding="utf-8")
             checks.append({"name": name, "rc": 1, "wall_s": 0})
 
+    record_path = out / PHASE_RECORD
+    if args.phase == "build":
+        record_path.unlink(missing_ok=True)
+    # Active time already spent, and when the running stretch of it began.
+    spent, since = 0, args.job_start
+    stopped = False
 
     def check(name, argv, **kwargs):
         nonlocal retries
+        if args.phase:
+            budget = PHASE_BUDGET_S[args.suite]
+            left = budget - spent - (time.time() - since)
+            if left <= 0:
+                raise ValueError(f"the job's {budget} s of active time ran out before {name}")
+            kwargs["timeout_s"] = min(kwargs.get("timeout_s", 300), left)
         result = run_check(name, argv, repo, out, **kwargs)
         checks.append(result)
         if name == "m-build":
@@ -177,90 +225,114 @@ def main():
     try:
         if platform.system() != "Darwin" or platform.machine() not in ("arm64", "x86_64"):
             raise ValueError("m-run requires a native arm64 or x86_64 macOS runner")
-        if args.suite == "swap":
-            run_swap(check, repo, out, args.runtime_bundle)
+        if args.phase == "runtime":
+            record = read_phase_record(record_path, args.suite)
+            checks.extend(record["checks"])
+            counts, net, retries = record["ctest"], record["net"], record["ctest_retries"]
+            spent, since, build_wall = record["active_s"], args.resume, record["wall_s"]
+            stopped = record["stopped"]
+            if not stopped and since is None:
+                raise ValueError("--phase runtime requires --resume after a passed build phase")
+        if stopped:
+            print("m-run: the build phase failed; running no runtime check", flush=True)
+        elif args.suite == "swap":
+            if args.phase == "build":
+                build_swap(check, repo)
+            else:
+                run_swap(check, repo, out, args.runtime_bundle, args.phase)
         else:
-            check("m-build", ["bash", str(scripts / "build-capture.sh"), "--target", "macos"], timeout_s=1800)
-            counts = ctest_counts(bundle / "ctest.xml", required=POSIX_CTESTS)
-            binaries = sorted((bundle / "bin").glob("*"))
-            if not binaries or not (bundle / "bin/abi_convention_probe").is_file():
-                raise ValueError("universal test bundle is missing the ABI convention probe")
             dylib = bundle / "librender_stream_capture.dylib"
-            if not dylib.is_file():
-                raise ValueError("universal capture dylib is missing")
-            binaries.append(dylib)
-            fmod = bundle / "libgrc_fmod.dylib"
-            if not fmod.is_file():
-                raise ValueError("universal FMOD host module is missing")
-            binaries.append(fmod)
-            for arch in ("arm64", "x86_64"):
-                shutil.copyfile(build / arch / "CTestTestfile.cmake", out / f"ctest-{arch}.cmake")
-            shutil.copyfile(bundle / "ctest.xml", out / "ctest.xml")
-            shutil.copyfile(bundle / "build-info.txt", out / "build-info.txt")
-            check("m-net-tests", [sys.executable, "-I", str(scripts / "m-net-test.py")])
-            check("m-net-build", ["bash", str(scripts / "build-rs-net.sh"), "--target", "macos"], timeout_s=1800)
-            net = json.loads((bundle / "rs-net-build.json").read_text())
-            host_target = "aarch64-apple-darwin" if platform.machine() == "arm64" else "x86_64-apple-darwin"
-            if net["tests"] != {"target": host_target, "ran": True}:
-                raise ValueError(f"rs-net must run the host slice's crate tests: {net['tests']}")
-            net["test_counts"] = net_test_counts(out / "logs/m-net-build.log")
-            for artifact in ("rs-net-build.json", "rs-net-check.json"):
-                shutil.copyfile(bundle / artifact, out / artifact)
-            binaries.append(bundle / "librender_stream_net.dylib")
             imports = [sys.executable, "-I", str(scripts / "m-imports.py")]
             sign = [sys.executable, "-I", str(scripts / "m-sign.py")]
-            check("m-imports", imports + ["--require-universal", "--json", str(out / "imports.json"),
-                                         *map(str, binaries)])
-            check("m-sign", sign + ["--json", str(out / "signatures.json"), *map(str, binaries), str(bundle / "rs-net-probe")])
+            if args.phase != "runtime":
+                check("m-build", ["bash", str(scripts / "build-capture.sh"), "--target", "macos"], timeout_s=1800)
+                counts = ctest_counts(bundle / "ctest.xml", required=POSIX_CTESTS)
+                binaries = sorted((bundle / "bin").glob("*"))
+                if not binaries or not (bundle / "bin/abi_convention_probe").is_file():
+                    raise ValueError("universal test bundle is missing the ABI convention probe")
+                if not dylib.is_file():
+                    raise ValueError("universal capture dylib is missing")
+                binaries.append(dylib)
+                fmod = bundle / "libgrc_fmod.dylib"
+                if not fmod.is_file():
+                    raise ValueError("universal FMOD host module is missing")
+                binaries.append(fmod)
+                for arch in ("arm64", "x86_64"):
+                    shutil.copyfile(build / arch / "CTestTestfile.cmake", out / f"ctest-{arch}.cmake")
+                shutil.copyfile(bundle / "ctest.xml", out / "ctest.xml")
+                shutil.copyfile(bundle / "build-info.txt", out / "build-info.txt")
+                check("m-net-tests", [sys.executable, "-I", str(scripts / "m-net-test.py")])
+                check("m-net-build", ["bash", str(scripts / "build-rs-net.sh"), "--target", "macos"], timeout_s=1800)
+                net = json.loads((bundle / "rs-net-build.json").read_text())
+                host_target = "aarch64-apple-darwin" if platform.machine() == "arm64" else "x86_64-apple-darwin"
+                if net["tests"] != {"target": host_target, "ran": True}:
+                    raise ValueError(f"rs-net must run the host slice's crate tests: {net['tests']}")
+                net["test_counts"] = net_test_counts(out / "logs/m-net-build.log")
+                for artifact in ("rs-net-build.json", "rs-net-check.json"):
+                    shutil.copyfile(bundle / artifact, out / artifact)
+                binaries.append(bundle / "librender_stream_net.dylib")
+                check("m-imports", imports + ["--require-universal", "--json", str(out / "imports.json"),
+                                             *map(str, binaries)])
+                check("m-sign", sign + ["--json", str(out / "signatures.json"), *map(str, binaries), str(bundle / "rs-net-probe")])
 
-            if args.runtime_bundle:
-                runtime = args.runtime_bundle.resolve() / "m1"
-                config = runtime / f"m1-{platform.machine()}.json"
-                # The template is used byte-for-byte. Only restore mode lost by artifact transport.
-                template = runtime / "godot_macos_release.universal"
-                template.chmod(0o755)
-                shutil.copy2(dylib, runtime / "ext/librender_stream_capture.dylib")
-                check("m-runtime-tests", [sys.executable, "-I", "-B", str(scripts / "m-runtime-test.py")])
-                for leg in ("control", "validate", "arm", "refuse-shift", "refuse-image"):
-                    check("m1-" + leg, [sys.executable, "-I", "-B", str(runtime / "m1-driver.py"),
-                          "--config", str(config), "--leg", leg], timeout_s=240)
-                files = args.runtime_bundle.resolve() / "mfile"
-                file_command = [sys.executable, "-I", "-B", str(files / "mfile-driver.py"),
-                                "--config", str(files / f"mfile-{platform.machine()}.json")]
-                for rep in ("a", "b"):
-                    for gate in ("gate0", "gate1", "gate2", "gate8"):
-                        check(f"mfile-{gate}-{rep}", file_command + ["--gate", gate, "--rep", rep,
-                              "--out", str(out / "mfile")], timeout_s=900)
-                check("mfile-negative", file_command + ["--gate", "gate8", "--rep", "a",
-                      "--sabotage", "decode-off", "--out", str(out / "mfile-negative")], timeout_s=900)
+            if args.phase != "build":
+                if args.runtime_bundle:
+                    runtime = args.runtime_bundle.resolve() / "m1"
+                    config = runtime / f"m1-{platform.machine()}.json"
+                    # The template is used byte-for-byte. Only restore mode lost by artifact transport.
+                    template = runtime / "godot_macos_release.universal"
+                    template.chmod(0o755)
+                    shutil.copy2(dylib, runtime / "ext/librender_stream_capture.dylib")
+                    check("m-runtime-tests", [sys.executable, "-I", "-B", str(scripts / "m-runtime-test.py")])
+                    for leg in ("control", "validate", "arm", "refuse-shift", "refuse-image"):
+                        check("m1-" + leg, [sys.executable, "-I", "-B", str(runtime / "m1-driver.py"),
+                              "--config", str(config), "--leg", leg], timeout_s=240)
+                    files = args.runtime_bundle.resolve() / "mfile"
+                    file_command = [sys.executable, "-I", "-B", str(files / "mfile-driver.py"),
+                                    "--config", str(files / f"mfile-{platform.machine()}.json")]
+                    for rep in ("a", "b"):
+                        for gate in ("gate0", "gate1", "gate2", "gate8"):
+                            check(f"mfile-{gate}-{rep}", file_command + ["--gate", gate, "--rep", rep,
+                                  "--out", str(out / "mfile")], timeout_s=900)
+                    check("mfile-negative", file_command + ["--gate", "gate8", "--rep", "a",
+                          "--sabotage", "decode-off", "--out", str(out / "mfile-negative")], timeout_s=900)
 
-            sabotage = out / "sabotage"
-            sabotage.mkdir(exist_ok=True)
-            (sabotage / "dependency.c").write_text("int external_value(void) { return 42; }\n")
-            (sabotage / "host.c").write_text("int external_value(void); int main(void) { return external_value() != 42; }\n")
-            dependency = sabotage / "non-system.dylib"
-            host = sabotage / "non-system-host"
-            check("m-imports-sabotage-library", ["xcrun", "clang", "-dynamiclib", str(sabotage / "dependency.c"),
-                  "-Wl,-install_name," + str(dependency), "-o", str(dependency)])
-            check("m-imports-sabotage-host", ["xcrun", "clang", str(sabotage / "host.c"),
-                  str(dependency), "-o", str(host)])
-            check("m-imports-sabotage", imports + ["--json", str(out / "imports-sabotage.json"), str(host)], expected_rc=1)
-            rejected = json.loads((out / "imports-sabotage.json").read_text())
-            if rejected["binaries"][0]["slices"][0]["disallowed"] != [str(dependency)]:
-                raise ValueError("import sabotage did not identify the non-system dylib")
+                sabotage = out / "sabotage"
+                sabotage.mkdir(exist_ok=True)
+                (sabotage / "dependency.c").write_text("int external_value(void) { return 42; }\n")
+                (sabotage / "host.c").write_text("int external_value(void); int main(void) { return external_value() != 42; }\n")
+                dependency = sabotage / "non-system.dylib"
+                host = sabotage / "non-system-host"
+                check("m-imports-sabotage-library", ["xcrun", "clang", "-dynamiclib", str(sabotage / "dependency.c"),
+                      "-Wl,-install_name," + str(dependency), "-o", str(dependency)])
+                check("m-imports-sabotage-host", ["xcrun", "clang", str(sabotage / "host.c"),
+                      str(dependency), "-o", str(host)])
+                check("m-imports-sabotage", imports + ["--json", str(out / "imports-sabotage.json"), str(host)], expected_rc=1)
+                rejected = json.loads((out / "imports-sabotage.json").read_text())
+                if rejected["binaries"][0]["slices"][0]["disallowed"] != [str(dependency)]:
+                    raise ValueError("import sabotage did not identify the non-system dylib")
 
-            unsigned = sabotage / "unsigned-arm64"
-            check("m-sign-sabotage-thin", ["lipo", str(bundle / "bin/abi_convention_probe"),
-                  "-thin", "arm64", "-output", str(unsigned)])
-            # Establish that the copy is valid before changing exactly its signature.
-            check("m-sign-sabotage-control", sign + [str(unsigned)])
-            check("m-sign-sabotage-remove", ["codesign", "--remove-signature", str(unsigned)])
-            check("m-sign-sabotage", sign + [str(unsigned)], expected_rc=1)
+                unsigned = sabotage / "unsigned-arm64"
+                check("m-sign-sabotage-thin", ["lipo", str(bundle / "bin/abi_convention_probe"),
+                      "-thin", "arm64", "-output", str(unsigned)])
+                # Establish that the copy is valid before changing exactly its signature.
+                check("m-sign-sabotage-control", sign + [str(unsigned)])
+                check("m-sign-sabotage-remove", ["codesign", "--remove-signature", str(unsigned)])
+                check("m-sign-sabotage", sign + [str(unsigned)], expected_rc=1)
     except (OSError, ValueError, KeyError, TypeError, ET.ParseError) as exc:
         log = out / "logs/m-bundle.log"
         log.write_text(f"m-run: {exc}\n", encoding="utf-8")
         checks.append({"name": "m-bundle", "rc": 1, "wall_s": 0})
         print(log.read_text(), end="", file=sys.stderr)
+        stopped = True
+
+    if args.phase == "build":
+        # No summary here: a runtime phase that never runs leaves the row unjudged.
+        write_json(record_path, {"suite": args.suite, "checks": checks, "stopped": stopped,
+                   "ctest": counts, "ctest_retries": retries, "net": net,
+                   "active_s": round(time.time() - args.job_start, 3),
+                   "wall_s": round(time.monotonic() - start + off_wall, 3)})
+        return int(stopped)
 
     groups = {}
     if args.suite == "swap":
@@ -269,7 +341,7 @@ def main():
         print(f"gate M: m-swap {groups['m-swap']['passed']}/{groups['m-swap']['total']}", flush=True)
     failing = [r["name"] for r in checks if r["rc"]]
     rc = int(bool(failing))
-    wall = round(time.monotonic() - start + off_wall, 3)
+    wall = round(time.monotonic() - start + off_wall + build_wall, 3)
     write_json(out / "m-run.json", {"schema": "render-stream-m-run/1", "platform": platform.platform(),
                "arch": platform.machine(), "ctest": counts, "ctest_retries": retries,
                "net": net, "checks": checks, "groups": groups, "wall_s": wall, "rc": rc})

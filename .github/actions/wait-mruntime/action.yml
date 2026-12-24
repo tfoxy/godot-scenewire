@@ -1,0 +1,17 @@
+name: Wait for macOS runtime bundle
+description: Wait for this run's mruntime artifact, failing if its producer completed without it.
+
+outputs:
+  ended:
+    description: Epoch seconds at which the wait ended, from which active time counts again.
+    value: ${{ steps.wait.outputs.ended }}
+
+runs:
+  using: composite
+  steps:
+    - id: wait
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        MRUNTIME_WAITER: ${{ github.action_path }}/wait.py
+      run: python3 -I "$MRUNTIME_WAITER"
