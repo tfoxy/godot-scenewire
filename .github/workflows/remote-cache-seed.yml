@@ -35,6 +35,7 @@ on:
       - render-stream/scripts/build-rs-net.sh
       - render-stream/scripts/run-gate0.sh
       - .github/actions/rs-setup/**
+      - scripts/trim-ccache-seed.sh
       - .github/workflows/remote-cache-seed.yml
 
 permissions:

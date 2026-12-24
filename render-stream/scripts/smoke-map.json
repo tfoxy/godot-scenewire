@@ -405,6 +405,8 @@
         ".github/**",
         "scripts/remote-*.sh",
         "scripts/test-remote-validate.sh",
+        "scripts/trim-ccache-seed.sh",
+        "scripts/test-trim-ccache-seed.sh",
         "render-stream/scripts/lib/remote-determinism.ts"
       ],
       "reach": ["pure"]

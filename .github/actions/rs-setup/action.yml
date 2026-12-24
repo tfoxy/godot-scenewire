@@ -375,6 +375,12 @@ runs:
           ${{ steps.ccache-config.outputs.prefix }}${{ runner.arch }}-
           ${{ steps.ccache-config.outputs.prefix }}
 
+    # Before any build: a seed saves only what its own builds use (the trim step below).
+    - name: Mark the compiler cache seed start
+      if: inputs.ccache == 'true' && inputs.ccache-seed == 'true' && inputs.save == 'true'
+      shell: bash
+      run: bash scripts/trim-ccache-seed.sh start "$RUNNER_TEMP/ccache-seed-start"
+
     - name: apt tools
       if: inputs.apt == 'true'
       shell: bash
@@ -594,6 +600,13 @@ runs:
         fi
         ccache -s
         exit "$rc"
+
+    # A restored cache keeps every earlier tree's entries until its size limit: drop what this job's
+    # builds did not use, or the main-branch caches outgrow the repository's quota.
+    - name: Trim the seeded compiler cache
+      if: inputs.ccache == 'true' && inputs.ccache-seed == 'true' && inputs.save == 'true'
+      shell: bash
+      run: bash scripts/trim-ccache-seed.sh trim "$RUNNER_TEMP/ccache-seed-start"
 
     - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       if: inputs.ccache == 'true' && inputs.save == 'true' && steps.ccache-cache.outputs.cache-hit != 'true'

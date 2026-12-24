@@ -1466,6 +1466,16 @@ for var in ('CMAKE_C_COMPILER_LAUNCHER=ccache', 'CMAKE_CXX_COMPILER_LAUNCHER=cca
             'CCACHE_DIR=', 'CCACHE_MAXSIZE='):
     assert var in install['run'] and 'GITHUB_ENV' in install['run'], var
 assert steps.index(install) < steps.index(restore) < steps.index(linux) < steps.index(warm) < steps.index(save)
+# A seed saves only what its builds used: the start is marked before the first build, the trim runs
+# after the last one and before the save, and only a seed that saves does either.
+mark = next(s for s in steps if s.get('name') == 'Mark the compiler cache seed start')
+trim = next(s for s in steps if s.get('name') == 'Trim the seeded compiler cache')
+assert steps.index(restore) < steps.index(mark) < steps.index(linux)
+assert steps.index(warm) < steps.index(trim) < steps.index(save)
+for step, phase in ((mark, 'start'), (trim, 'trim')):
+    assert step['if'] == "inputs.ccache == 'true' && inputs.ccache-seed == 'true' && inputs.save == 'true'"
+    assert step['run'] == f'bash scripts/trim-ccache-seed.sh {phase} "$RUNNER_TEMP/ccache-seed-start"'
+assert 'scripts/trim-ccache-seed.sh' in seed[True]['push']['paths']
 assert restore['uses'].startswith('actions/cache/restore@')
 pin = next(s for s in steps if s.get('id') == 'llvm-mingw-pin')
 assert steps.index(pin) < steps.index(install)
