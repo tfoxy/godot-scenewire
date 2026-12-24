@@ -673,6 +673,65 @@ fn client_close_maps_to_host_closed() {
     assert!(h.fake.slots.lock().unwrap().is_empty());
 }
 
+/// The host asks a quinn client to acknowledge less often (ACK_FREQUENCY), so a client that
+/// answers every paced message sends about one datagram per message: the reply carries the
+/// acknowledgment. Counts only; the median window absorbs a stall of a loaded machine.
+#[test]
+fn a_paced_stream_costs_a_quinn_client_about_one_datagram_per_message() {
+    const WARMUP: u32 = 40;
+    const WINDOW: u32 = 40;
+    const WINDOWS: u32 = 5;
+    const TOTAL: u32 = WARMUP + WINDOW * WINDOWS;
+    let h = Harness::start(Opts::default());
+    let rt = rt();
+    let c = rt.block_on(connect(&h));
+    let (mut s, mut r) = rt.block_on(open_live(&c));
+    let local = h.wait_opened(0);
+    let client = rt.spawn(async move {
+        let mut buf = Vec::new();
+        let mut chunk = vec![0u8; 65536];
+        let mut got = 0u32;
+        // The client's sent-datagram count after the warm-up and after each window.
+        let mut marks = Vec::new();
+        while got < TOTAL {
+            let n = r.read(&mut chunk).await.unwrap().expect("live stream open");
+            buf.extend_from_slice(&chunk[..n]);
+            let mut at = 0;
+            while buf.len() - at >= 5 {
+                let len = u32::from_le_bytes(buf[at + 1..at + 5].try_into().unwrap()) as usize;
+                if buf.len() - at < 5 + len {
+                    break;
+                }
+                at += 5 + len;
+                got += 1;
+                s.write_all(&frame(1, b"{\"type\":\"ack\"}")).await.unwrap();
+                if got >= WARMUP && (got - WARMUP).is_multiple_of(WINDOW) {
+                    marks.push(c.quic_connection().stats().udp_tx.datagrams);
+                }
+            }
+            buf.drain(..at);
+        }
+        (marks, c, s)
+    });
+    for i in 0..TOTAL {
+        assert!(h.send(local, body(6000, (i % 251) as u8)));
+        std::thread::sleep(Duration::from_millis(16));
+    }
+    // The connection and the send stream stay open until the host has every reply.
+    let (marks, _c, _s) =
+        rt.block_on(async { tokio::time::timeout(Duration::from_secs(20), client).await }).expect("client done").unwrap();
+    h.wait("every reply", |_| (h.texts(local).len() == TOTAL as usize).then_some(()));
+    let mut windows: Vec<u64> = marks.windows(2).map(|w| w[1] - w[0]).collect();
+    assert_eq!(windows.len(), WINDOWS as usize);
+    windows.sort_unstable();
+    let median = windows[windows.len() / 2];
+    eprintln!("client datagrams per {WINDOW} messages, sorted: {windows:?}");
+    assert!(
+        median * 10 <= u64::from(WINDOW) * 13,
+        "median of {median} datagrams per {WINDOW} messages is more than 1.3 per message: {windows:?}"
+    );
+}
+
 #[test]
 fn inbound_limits_close_like_websocket() {
     let h = Harness::start(Opts::default());

@@ -26,7 +26,7 @@ use tokio::sync::{mpsc, oneshot};
 use wtransport::endpoint::endpoint_side::Server;
 use wtransport::endpoint::IncomingSession;
 use wtransport::error::ConnectionError;
-use wtransport::quinn::{TransportConfig, VarInt as QVarInt};
+use wtransport::quinn::{AckFrequencyConfig, TransportConfig, VarInt as QVarInt};
 use wtransport::{Connection, Endpoint, RecvStream, SendStream, ServerConfig, VarInt};
 
 use crate::abi::*;
@@ -52,6 +52,13 @@ pub const RESOURCE_PREFIX: &str = "/resources/sha256/";
 /// Q4.1 (*estimates*).
 pub const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 pub const KEEP_ALIVE: Duration = Duration::from_secs(5);
+/// How the host asks a peer to acknowledge its packets (QUIC ACK_FREQUENCY): after more than
+/// this many ack-eliciting packets, after this delay, or at once when a packet arrives out of
+/// order. Fewer acknowledgments cost the client less CPU; the host learns of a loss later, so
+/// repair is slower. A peer that does not advertise `min_ack_delay` is not asked.
+pub const ACK_ELICITING_THRESHOLD: u32 = 60;
+pub const ACK_MAX_DELAY: Duration = Duration::from_millis(20);
+pub const ACK_REORDERING_THRESHOLD: u32 = 1;
 /// Q4.5: how long a host close waits for the live stream's data to be acknowledged.
 pub const DRAIN_WAIT: Duration = Duration::from_secs(1);
 /// Q4.4: concurrent bidirectional streams per session: the CONNECT stream, the live stream and
@@ -688,12 +695,18 @@ impl Running {
             key.clear();
             key.shrink_to_fit();
         }
+        let mut ack_frequency = AckFrequencyConfig::default();
+        ack_frequency
+            .ack_eliciting_threshold(QVarInt::from_u32(ACK_ELICITING_THRESHOLD))
+            .max_ack_delay(Some(ACK_MAX_DELAY))
+            .reordering_threshold(QVarInt::from_u32(ACK_REORDERING_THRESHOLD));
         let mut transport = TransportConfig::default();
         transport
             .max_concurrent_bidi_streams(QVarInt::from_u32(MAX_BIDI_STREAMS))
             .max_concurrent_uni_streams(QVarInt::from_u32(MAX_UPLINK_STREAMS))
             .max_idle_timeout(Some(IDLE_TIMEOUT.try_into().expect("30 s is a valid idle timeout")))
-            .keep_alive_interval(Some(KEEP_ALIVE));
+            .keep_alive_interval(Some(KEEP_ALIVE))
+            .ack_frequency_config(Some(ack_frequency));
         let server_config = ServerConfig::builder()
             .with_bind_address(cfg.listen)
             .with_custom_transport(cert.identity, transport)
