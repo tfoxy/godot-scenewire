@@ -367,6 +367,13 @@ var _last_applied_frame: int = -1
 var _fetch_kind: String = ""
 ## Local /24 playback options. Set before adding the receiver to the tree.
 var parameters_only: bool = false
+## Holds every material shader's TIME at the first value applied while on. Unlike the options
+## above it can change during play, from the next transaction. Particles keep moving.
+var static_shaders: bool = false:
+	set(value):
+		static_shaders = value
+		if _applier != null:
+			_applier.set_static_shaders(value)
 var _movement_active: bool = false
 var reject_resource_redirects: bool = false
 var _fetcher: RsResourceFetcher = null
@@ -2755,6 +2762,8 @@ func _new_applier() -> void:
 	var canvas: RID = get_viewport().find_world_2d().canvas
 	_cache.parameters_only = parameters_only
 	_applier = RsRustApplier.new(viewport, canvas)
+	if static_shaders:
+		_applier.set_static_shaders(true)
 	_applier.set_digest_policy(2 if _digest_none else 0)
 	_applier.set_summary_uploads(_log_mode == "summary")
 	_apply_delivery()

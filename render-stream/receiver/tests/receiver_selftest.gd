@@ -54,6 +54,7 @@ func _run_checks() -> void:
 	_check_native_queries()
 	_check_movement()
 	_check_parameters_only()
+	_check_static_shaders()
 	_check_inline_budget()
 	_check_inline_budget(false)
 	_check_digest_policies()
@@ -459,6 +460,21 @@ func _check_parameters_only() -> void:
 				_fail("parametersOnly replay applied no transactions")
 			view._dispose_applier()
 			view.free()
+
+
+func _check_static_shaders() -> void:
+	var view := InputView.new()
+	view.static_shaders = true
+	root.add_child(view)
+	view._new_applier()
+	var applier: RsRustApplier = view.get("_applier")
+	for on: bool in [true, false]:
+		_checked += 1
+		view.static_shaders = on
+		if not applier.set_static_shaders(on):
+			_fail("the core refused static shaders %s" % on)
+	view._dispose_applier()
+	view.free()
 
 
 func _check_scripts() -> void:

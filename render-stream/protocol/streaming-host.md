@@ -157,6 +157,9 @@ Source-dependent effects such as custom fragment shading and particle animation 
 absent. Both receivers still apply the blend and light modes of a `CanvasItemMaterial` from its
 settings, without host code. Web playback can also use particle process keys.
 
+On a receiver that runs shader code, `static_shaders` (native) and `staticShaders` (web) hold
+every material shader's `TIME` at its first value. Both can change during play.
+
 `state()["attachment_state"]` is `attached`, `detaching`, `detached`, `attaching` or `refused`.
 It is independent of `state()["state"]`, the stream phase; after a successful detach the stream
 phase can still read `standby`, while `can_arm` is false. A failed teardown or rebuild sets the
