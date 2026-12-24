@@ -1297,6 +1297,9 @@ cap::Value::Object api_state() {
   snapshot["texture_workers_running"] = rs::texture_worker_pool().running();
   snapshot["hub_active"] = g_live.hub != nullptr;
   snapshot["listener_active"] = g_live.carriers != nullptr;
+  const auto adoption = rs::adopt_material_stats();
+  snapshot["materials_refused"] = std::int64_t(adoption.materials_refused);
+  snapshot["shaders_refused"] = std::int64_t(adoption.shaders_refused);
   const auto threads = rs::thread_census();
   if (threads && threads->named) {
     std::int64_t own = 0;

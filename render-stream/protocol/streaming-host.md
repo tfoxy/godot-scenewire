@@ -174,6 +174,10 @@ code and, on failure, `state()["last_refusal"]`.
 `arm()` while `attachment_state != attached` returns `3` with `last_refusal: capture-detached`.
 After engine shutdown, `arm()` and `disarm()` return `2` with `last_refusal: capture-shutdown`.
 
+`state()["materials_refused"]` and `state()["shaders_refused"]` count the materials and the
+material shaders that adoption could not resolve in the current arm. Items that use them reach
+viewers without that material, so a nonzero count can explain a missing effect.
+
 ## Late attach on a rendered host
 
 Load the extension early, before the resources it must track are created. A typical windowed host
