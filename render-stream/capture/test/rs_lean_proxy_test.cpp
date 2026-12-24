@@ -5,8 +5,11 @@
 
 #include "fake_godot_iface.h"
 #include "hooks.h"
+#include "rs_mirror.h"
 #include "rs_registry.h"
+#include "rs_resource_log.h"
 #include "rs_standby.h"
+#include "rs_variant.h"
 
 namespace {
 struct Rid { std::uint64_t id; };
@@ -85,6 +88,86 @@ void test_internal_shader(bool create_hooked) {
   hooks_attachment_close();
 }
 
+// A String as Godot holds one: a pointer to immutable text. Assigning a String moves the pointer; a
+// copy keeps the text it was made from.
+using SharedText = const std::string *;
+const std::string text_given(2582, 'a'), text_mid_read(3080, 'b'), text_mid_call(4096, 'c');
+SharedText shader_member = nullptr;  // the engine Shader's own String, which the hooks are passed
+void shared_copy(GDExtensionUninitializedTypePtr dest, const GDExtensionConstTypePtr *args) {
+  *static_cast<SharedText *>(dest) = *static_cast<const SharedText *>(args[0]);
+}
+// Another thread's Shader::set_code lands right after each length read. Like the engine, a fill
+// writes at most `size` bytes and returns the full length.
+GDExtensionInt shared_utf8(GDExtensionConstStringPtr ptr, char *out, GDExtensionInt size) {
+  const std::string &text = **static_cast<const SharedText *>(ptr);
+  const auto length = static_cast<GDExtensionInt>(text.size());
+  if (out == nullptr) {
+    shader_member = &text_mid_read;
+  } else {
+    std::memcpy(out, text.data(), static_cast<std::size_t>(length < size ? length : size));
+  }
+  return length;
+}
+Rid replacing_create(void *, const void *, const void *) { shader_member = &text_mid_call; return {801}; }
+void replacing_set_code(void *, Rid, const void *) { shader_member = &text_mid_call; }
+
+void test_shader_text_replaced_mid_hook() {
+  using namespace grc;
+  Calibration calib;
+  calib.slots = {{"shader_create_from_code", 0}, {"shader_set_code", 1}};
+  HookPlan plan;
+  hooks_plan(calib, &plan);
+  void *table[] = {nullptr, nullptr, reinterpret_cast<void *>(&replacing_create),
+                   reinterpret_cast<void *>(&replacing_set_code)};
+  struct Server { void **vptr; } server{table + 2};
+  ShadowVtable shadow;
+  std::string error;
+  expect(shadow.build(&server, 2, plan.replacements, &error), "replaced shader text: vtable builds");
+  expect(shadow.publish(ShadowVtable::Table::Armed), "replaced shader text: vtable arms");
+  const auto old_utf8 = g_iface.string_to_utf8_chars;
+  const auto old_constructor = g_iface.variant_get_ptr_constructor;
+  g_iface.string_to_utf8_chars = &shared_utf8;
+  g_iface.variant_get_ptr_constructor = [](GDExtensionVariantType type, int32_t index) {
+    return type == GDEXTENSION_VARIANT_TYPE_STRING && index == 1 ? &shared_copy
+                                                                 : GDExtensionPtrConstructor(nullptr);
+  };
+  hooks_attachment_open();
+  rs::mirror_enable(true);
+  rs::resource_log().start(0, 0, false);
+
+  const auto carries_given_text = [](const char *payload_label, const char *registry_label) {
+    std::string payload;
+    expect(rs::mirror_instance().shader_code_of(801, &payload) && payload == text_given, payload_label);
+    rs::RegistryShader entry;
+    expect(rs::registry_shader(801, &entry) && entry.code != nullptr &&
+               rs::decode_string(entry.code.get()) == text_given,
+           registry_label);
+  };
+  shader_member = &text_given;
+  reinterpret_cast<Rid (*)(void *, const void *, const void *)>(server.vptr[0])(&server, &shader_member,
+                                                                                nullptr);
+  carries_given_text("created shader's payload is the whole text it was given",
+                     "created shader's registry entry is the whole text it was given");
+
+  // Clear both records, so the second pair of checks reads what shader_set_code recorded.
+  rs::registry_note_shader_code(801, nullptr);
+  rs::mirror_instance().shader_set_code(801, rs::ShaderCodeInput(), 0);
+  shader_member = &text_given;
+  reinterpret_cast<void (*)(void *, Rid, const void *)>(server.vptr[1])(&server, {801}, &shader_member);
+  carries_given_text("set shader code's payload is the whole text it was given",
+                     "set shader code's registry entry is the whole text it was given");
+
+  rs::resource_log().stop();
+  rs::mirror_enable(false);
+  rs::registry_note_free(801);
+  bool was_shadow = false, restored = false;
+  expect(shadow.disarm(&was_shadow, &restored) && was_shadow && restored,
+         "replaced shader text: vtable restores engine");
+  hooks_attachment_close();
+  g_iface.string_to_utf8_chars = old_utf8;
+  g_iface.variant_get_ptr_constructor = old_constructor;
+}
+
 void test_late_version_plans() {
   using namespace grc;
   // Supply both complete families, including the two hooks that bypass standby. Unrelated
@@ -139,6 +222,7 @@ int main() {
   registry_configure(true, RegistryFault::None);
   test_internal_shader(false);
   test_internal_shader(true);
+  test_shader_text_replaced_mid_hook();
   registry_configure(false, RegistryFault::None);
   test_late_version_plans();
 #ifdef _WIN32

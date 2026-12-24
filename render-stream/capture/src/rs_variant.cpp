@@ -1,5 +1,6 @@
 #include "rs_variant.h"
 
+#include <algorithm>
 #include <cstring>
 #include <type_traits>
 
@@ -216,7 +217,7 @@ const char *unsupported_type_name(GDExtensionVariantType type) {
   }
 }
 
-// Length-then-fill UTF-8 read of a String the caller already owns (the pattern
+// Length-then-fill UTF-8 read of a String the caller holds (the pattern
 // `call_string_getter`, iface.cpp, uses for a method bind's return). A generous cap guards
 // against a garbage pointer without truncating any real shader source.
 std::string utf8_from_raw_string(const void *string_ptr) {
@@ -233,7 +234,9 @@ std::string utf8_from_raw_string(const void *string_ptr) {
   if (written <= 0) {
     return std::string();
   }
-  return std::string(buffer.data(), static_cast<size_t>(written));
+  // The engine returns the String's full length, not the bytes it wrote. Another thread may have
+  // replaced an unheld String since the length call, so never read past what was sized.
+  return std::string(buffer.data(), static_cast<size_t>(std::min(written, needed)));
 }
 
 // PM5: an Array's packed form (rs_variant.h `array_form`). The Array is read through

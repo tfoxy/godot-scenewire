@@ -189,7 +189,15 @@ GDExtensionInt fake_string_to_utf8_chars(GDExtensionConstStringPtr p_self, char 
   }
   const GDExtensionInt to_copy = length < p_max_write_length ? length : p_max_write_length;
   std::memcpy(r_text, text, static_cast<size_t>(to_copy));
-  return to_copy;
+  return length;  // the full length, as the engine returns it, not the bytes written
+}
+
+// Another thread replaces the String between a decode's length call and its fill call.
+const char *g_replaced_text = nullptr;
+GDExtensionInt fake_replaced_string_to_utf8_chars(GDExtensionConstStringPtr p_self, char *r_text,
+                                                  GDExtensionInt p_max_write_length) {
+  return fake_string_to_utf8_chars(r_text == nullptr ? p_self : &g_replaced_text, r_text,
+                                   p_max_write_length);
 }
 
 void install_fake_iface() {
@@ -509,6 +517,18 @@ void test_decode_string_name_and_string() {
 
 }  // namespace
 
+void test_string_replaced_mid_decode() {
+  const std::string first(2582, 'a'), longer(3080, 'b'), shorter(7, 'c');
+  const char *code = first.c_str();
+  grc::g_iface.string_to_utf8_chars = &fake_replaced_string_to_utf8_chars;
+  g_replaced_text = longer.c_str();
+  check(grc::rs::decode_string(&code) == longer.substr(0, first.size()),
+       "a String that grew mid-decode reads no more than the sized buffer");
+  g_replaced_text = shorter.c_str();
+  check(grc::rs::decode_string(&code) == shorter, "a String that shrank mid-decode reads its new text");
+  grc::g_iface.string_to_utf8_chars = &fake_string_to_utf8_chars;
+}
+
 int main() {
   install_fake_iface();
   test_nil();
@@ -521,6 +541,7 @@ int main() {
   test_unsupported_types();
   test_decode_unavailable();
   test_decode_string_name_and_string();
+  test_string_replaced_mid_decode();
   if (g_failures != 0) {
     std::fprintf(stderr, "%d check(s) failed\n", g_failures);
     return 1;

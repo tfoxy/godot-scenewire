@@ -311,17 +311,21 @@ RID hook_shader_create_from_code(void *self, const void *code, const void *path_
     return made;
   }
   bump(kShaderCreateFromCode);
+  // Held before anything reads it: `code` aliases a member of the engine's Shader, which another
+  // thread's Shader::set_code can replace mid-hook. The payload and the registry then carry the
+  // same whole version of the text.
+  const rs::RegistryValue held = registry_held_string(code);
   const RID result =
       original<FnShaderCreateFromCode>(kShaderCreateFromCode)(self, code, path_hint);
   rs::adopt_materials_forget(result.id);
   registry_create(result.id, rs::RegistryKind::Shader);
   if (rs::registry_on() && result.id != 0) {  // LAR3: the code the server was given, by reference
-    rs::registry_note_shader_code(result.id, registry_held_string(code));
+    rs::registry_note_shader_code(result.id, held);
   }
   log_entry(&g_shader_creates, rids(result.id));
   if (log_active()) {
     rs::ShaderCodeInput input;
-    input.copy = copy_shader_code(code, &input.bytes);
+    input.copy = copy_shader_code(held != nullptr ? held.get() : code, &input.bytes);
     // Loader threads create shaders too (Q1g): one order for the mirror's and the log's ids.
     std::lock_guard<std::mutex> order(g_texture_order);
     const bool omit = omitted("shader_create_from_code");
@@ -341,10 +345,11 @@ void hook_shader_set_code(void *self, RID shader, const void *code) {
     return;
   }
   bump(kShaderSetCode);
+  const rs::RegistryValue held = registry_held_string(code);  // as in shader_create_from_code
   log_entry(&g_shader_codes, rids(shader.id));
   if (log_active()) {
     rs::ShaderCodeInput input;
-    input.copy = copy_shader_code(code, &input.bytes);
+    input.copy = copy_shader_code(held != nullptr ? held.get() : code, &input.bytes);
     std::lock_guard<std::mutex> order(g_texture_order);
     const bool omit = omitted("shader_set_code");
     if (streaming()) {
@@ -354,7 +359,7 @@ void hook_shader_set_code(void *self, RID shader, const void *code) {
   }
   original<FnShaderSetCode>(kShaderSetCode)(self, shader, code);
   if (rs::registry_on()) {  // LAR3: the last code wins (R5)
-    rs::registry_note_shader_code(shader.id, registry_held_string(code));
+    rs::registry_note_shader_code(shader.id, held);
   }
   rs::adopt_materials_forget(shader.id);
 }

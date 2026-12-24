@@ -1,5 +1,6 @@
 #include "iface.h"
 
+#include <algorithm>
 #include <cstring>
 #include <vector>
 
@@ -148,7 +149,7 @@ bool call_string_getter(GDExtensionMethodBindPtr bind, void *instance, std::stri
     std::vector<char> buffer(static_cast<size_t>(needed) + 1, '\0');
     GDExtensionInt written = g_iface.string_to_utf8_chars(&opaque, buffer.data(), needed);
     if (written > 0) {
-      text.assign(buffer.data(), static_cast<size_t>(written));
+      text.assign(buffer.data(), static_cast<size_t>(std::min(written, needed)));
     }
   }
   GDExtensionPtrDestructor destructor =
