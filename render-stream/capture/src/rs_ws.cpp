@@ -673,7 +673,8 @@ class SendQueue {
 };
 
 // ---------------------------------------------------------------------------
-// Connection state (I/O thread only, guarded by Impl::mu).
+// Connection state, guarded by Impl::mu. Only the I/O thread erases a Conn or closes its socket;
+// an enqueuing thread appends to send_q and may make the one send call of rs_ws.h's Threading.
 // ---------------------------------------------------------------------------
 
 #if SCENEWIRE_DEV_PATHS
@@ -816,6 +817,7 @@ struct Server::Impl {
   Server::TlsStats tls_stats;
 #ifdef RS_WS_TEST_OBSERVER
   Server::LingerObserverForTest *linger_observer = nullptr;
+  Server::SendObserverForTest *send_observer = nullptr;
 #endif
 
   // Wakes the I/O thread from a body stream's producer (an encode thread) when a chunk is
@@ -842,6 +844,9 @@ struct Server::Impl {
   std::atomic<bool> wake_pending{false};
 
   void wake() {
+#ifdef RS_WS_TEST_OBSERVER
+    if (send_observer) send_observer->on_wake();
+#endif
     if (wake_pair.write_handle == rs::kInvalidSocket) return;
     if (wake_pending.exchange(true, std::memory_order_acq_rel)) return;
     // Best effort: a full wake channel is already readable.
@@ -907,6 +912,7 @@ struct Server::Impl {
     if (linger_observer && c.phase == Conn::Phase::Lingering) {
       linger_observer->on_linger(Server::LingerEventForTest::SocketClosed);
     }
+    if (send_observer) send_observer->on_socket_close();
 #endif
     report_closed(c, code, reason);
     c.phase = Conn::Phase::Closed;
@@ -1060,19 +1066,36 @@ struct Server::Impl {
     }
   }
 
+  // Books `n` bytes a plain (no TLS) socket took from the front of send_q.
+  void consume_sent(Conn &c, std::size_t n) {
+    c.send_q.consume(n);
+    c.sent_bytes += static_cast<std::uint64_t>(n);
+#if SCENEWIRE_DEV_PATHS
+    if (std::FILE *file = latency_probe::trace_file(); file && c.opened) trace_write(c, file, n);
+#endif
+  }
+
+  // The enqueuing thread's send: one nonblocking call for the frame that is alone in send_q. False
+  // leaves the rest of it, or a failed send, to the I/O thread, which alone may finalize or close.
+  bool send_direct(Conn &c) {
+#ifdef RS_WS_TEST_OBSERVER
+    if (send_observer) send_observer->on_direct_send(c.fd);
+#endif
+    const std::ptrdiff_t n = rs::socket_send(c.fd, c.send_q.front_data(), c.send_q.front_size());
+    if (n > 0) consume_sent(c, static_cast<std::size_t>(n));
+#ifdef RS_WS_TEST_OBSERVER
+    if (send_observer) send_observer->on_direct_sent(c.send_q.empty());
+#endif
+    return c.send_q.empty();
+  }
+
   void try_flush_plain(Conn &c) {
     std::size_t budget = kFlushSliceBytes;
     while (!c.send_q.empty() && budget > 0) {
       const std::size_t len = std::min(c.send_q.front_size(), budget);
       const std::ptrdiff_t n = rs::socket_send(c.fd, c.send_q.front_data(), len);
       if (n > 0) {
-        c.send_q.consume(static_cast<std::size_t>(n));
-        c.sent_bytes += static_cast<std::uint64_t>(n);
-#if SCENEWIRE_DEV_PATHS
-        if (std::FILE *file = latency_probe::trace_file(); file && c.opened) {
-          trace_write(c, file, static_cast<std::size_t>(n));
-        }
-#endif
+        consume_sent(c, static_cast<std::size_t>(n));
         budget -= static_cast<std::size_t>(n);
         continue;
       }
@@ -1771,7 +1794,11 @@ struct Server::Impl {
       rs::IpAddress addr;
       const auto fd = rs::tcp_accept(listen_fd, &addr);
       if (fd == rs::kInvalidSocket) break;  // Would block or transient error: end this pass.
-      rs::set_nonblocking(fd);
+      // Every send runs under `mu`, so a socket that could block would hold up the caller's thread too.
+      if (!rs::set_nonblocking(fd)) {
+        rs::socket_close(fd);
+        continue;
+      }
       rs::set_tcp_nodelay(fd);
 
       if (next_id == 0) {  // Exhaustion is permanent; never wrap onto an earlier connection.
@@ -1922,9 +1949,13 @@ struct Server::Impl {
 
   bool enqueue_message(std::uint32_t id, std::vector<std::uint8_t> frame) {
     bool ok;
+    bool sent = false;  // the whole frame is on the socket: the I/O thread has nothing to do
     {
       std::lock_guard<std::mutex> lock(mu);
       auto it = conns.find(id);
+      // Judged before the append: a frame behind anything queued is the I/O thread's.
+      const bool direct = it != conns.end() && !it->second.tls && !it->second.follow && !it->second.waiting &&
+                          it->second.send_q.empty() && frame.size() <= kDirectSendMaxBytes;
       if (it == conns.end() || it->second.phase != Conn::Phase::Open || it->second.shutdown_after_flush) {
         ok = false;
       } else if (enqueue_raw(it->second, std::move(frame), /*bypass_limit=*/false)) {
@@ -1943,13 +1974,14 @@ struct Server::Impl {
           latency_probe::trace(file, "enqueue", id, tx, end_offset, c.sent_messages);
         }
 #endif
+        if (direct) sent = send_direct(c);
         ok = true;
       } else {
         begin_close(it->second, 1008, "queued bytes exceeded");
         ok = false;
       }
     }
-    wake();
+    if (!sent) wake();
     return ok;
   }
 };
@@ -1967,6 +1999,10 @@ Server::Server(rs::WinBind win_bind) : impl_(std::make_unique<Impl>()) {
 #ifdef RS_WS_TEST_OBSERVER
 Server::Server(LingerObserverForTest *observer) : Server() {
   impl_->linger_observer = observer;
+}
+
+void Server::set_send_observer_for_test(SendObserverForTest *observer) {
+  impl_->send_observer = observer;
 }
 #endif
 

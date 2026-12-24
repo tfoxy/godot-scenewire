@@ -18,8 +18,9 @@
 // HTTP again; an HTTP connection may serve any number of further requests,
 // sequentially (no pipelining), until it or the peer closes it.
 //
-// Threading: start() spawns one I/O thread that owns every socket and never
-// touches anything outside this file. Every public method below may be
+// Threading: start() spawns one I/O thread that owns every socket, except for
+// the one send described under Socket ownership, and never touches anything
+// outside this file. Every public method below may be
 // called from the main thread and never blocks on the network; take_events()
 // drains what the I/O thread observed since the last call. The I/O thread and
 // the caller's thread communicate only through the Server's internal mutex
@@ -29,6 +30,16 @@
 // the one exception: it is called directly from the I/O thread (never the
 // caller's thread), so it must be thread-safe and must not block on
 // anything slower than memory.
+//
+// Socket ownership: only the I/O thread accepts, polls, receives, shuts down,
+// closes and forgets a connection; it polls the handles without the mutex, so
+// no other thread may do any of that. The one thing another thread does with a
+// socket is send_binary()/send_text()'s own send: for a plain (no TLS) open
+// WebSocket with nothing queued and a frame up to kDirectSendMaxBytes, the
+// enqueuing thread makes one nonblocking send call under the mutex. A frame
+// that went whole wakes nobody. Bytes left over, or any send error, stay
+// queued and wake the I/O thread, which finishes the frame or closes the
+// connection: the enqueuing thread never finalizes, erases or closes one.
 //
 // Protocol subset implemented:
 //   - Handshake: GET <path> HTTP/1.1 with Upgrade: websocket, a Connection
@@ -424,6 +435,9 @@ struct Event {
   std::uint64_t t_ns = 0;
 };
 
+// The largest frame (header included) the enqueuing thread sends itself; see Threading above.
+constexpr std::size_t kDirectSendMaxBytes = 64u << 10;
+
 class Server {
  public:
   Server();
@@ -445,6 +459,23 @@ class Server {
     ~LingerObserverForTest() = default;
   };
   explicit Server(LingerObserverForTest *observer);
+  // Test hooks on the send path. Set before start(); the observer must outlive the server
+  // and must not call into it.
+  class SendObserverForTest {
+   public:
+    // The enqueuing thread, under the server's lock, just before its own send call.
+    virtual void on_direct_send(rs::SocketHandle) {}
+    // Same place, just after it: whether the socket took the whole frame.
+    virtual void on_direct_sent(bool /*whole*/) {}
+    // Any thread, at each request to wake the I/O thread, one a pending wake absorbs included.
+    virtual void on_wake() {}
+    // The closing thread, under the server's lock, after it closed a connection's socket.
+    virtual void on_socket_close() {}
+
+   protected:
+    ~SendObserverForTest() = default;
+  };
+  void set_send_observer_for_test(SendObserverForTest *observer);
 #endif
   ~Server();
   Server(const Server &) = delete;

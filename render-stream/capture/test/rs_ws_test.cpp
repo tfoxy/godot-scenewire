@@ -1284,6 +1284,197 @@ void test_queued_bytes_safety_net() {
   server.stop(1000);
 }
 
+// --- ws-direct: the enqueuing thread's own send (rs_ws.h, Threading). ---
+
+struct SendProbe : grc::live::Server::SendObserverForTest {
+  std::atomic<int> direct_sends{0};
+  std::atomic<int> whole_sends{0};  // direct sends whose frame the socket took entirely
+  std::atomic<int> wakes{0};
+  std::atomic<int> closes{0};
+  std::thread::id close_thread;                   // read after the Closed event
+  std::function<void(SocketHandle)> before_send;  // runs under the server's lock
+
+  void on_direct_send(SocketHandle fd) override {
+    ++direct_sends;
+    if (before_send) before_send(fd);
+  }
+  void on_direct_sent(bool whole) override { whole_sends += whole; }
+  void on_wake() override { ++wakes; }
+  void on_socket_close() override {
+    close_thread = std::this_thread::get_id();
+    ++closes;
+  }
+};
+
+struct SendRig {
+  SendProbe probe;  // outlives the server
+  grc::live::Server server;
+  SocketHandle fd = kInvalidSocket;
+  std::uint32_t conn = 0;
+
+  SendRig() {
+    server.set_send_observer_for_test(&probe);
+    std::string error;
+    check(server.start(test_server_config(), nullptr, &error), "server starts: " + error);
+    fd = connect_loopback(server.port());
+    do_handshake(fd, "dGhlIHNhbXBsZSBub25jZQ==");
+    conn = expect_opened(server);
+    check(conn != 0, "opened for a direct send");
+  }
+  ~SendRig() {
+    if (fd != kInvalidSocket) grc::rs::socket_close(fd);
+    server.stop(1000);
+  }
+};
+
+void set_socket_buffer(SocketHandle fd, int option, int bytes) {
+  check(::setsockopt(fd, SOL_SOCKET, option, reinterpret_cast<const char *>(&bytes), sizeof(bytes)) == 0,
+        "socket buffer size set");
+}
+
+std::size_t frame_bytes(std::size_t payload) { return payload + (payload < 126 ? 2 : payload <= 0xFFFF ? 4 : 10); }
+
+// The largest payload whose frame the enqueuing thread still sends itself (4-byte header).
+constexpr std::size_t kDirectPayload = grc::live::kDirectSendMaxBytes - 4;
+
+void test_direct_send_leaves_no_wake() {
+  SendRig rig;
+  rig.probe.before_send = [](SocketHandle fd) { set_socket_buffer(fd, SO_SNDBUF, 1 << 20); };
+  std::uint64_t bytes = rig.server.stats(rig.conn).sent_bytes;
+  int sends = 0;
+  // A kernel may take less than 64 KiB in one call however large its buffer, so only the small
+  // frames have to go whole. Any frame wakes the I/O thread exactly when bytes were left over.
+  for (const std::size_t len : {std::size_t{3}, std::size_t{1000}, kDirectPayload}) {
+    const auto payload = pattern_bytes(len, 3);
+    check(rig.server.send_binary(rig.conn, payload), "direct send_binary");
+    ++sends;
+    bytes += frame_bytes(len);
+    const bool whole = rig.probe.whole_sends == sends;
+    check(whole || len > 1000, "a small frame goes whole, length " + std::to_string(len));
+    check(rig.probe.direct_sends == sends && rig.probe.wakes == (whole ? 0 : 1),
+          "a frame sent whole leaves no wake, length " + std::to_string(len));
+    // Booked by the sender itself: nothing is left to wait for.
+    const auto stats = rig.server.stats(rig.conn);
+    check(!whole || (stats.queued_bytes == 0 && stats.sent_bytes == bytes &&
+                     stats.sent_messages == std::uint64_t(sends)),
+          "a frame sent whole is booked when send_binary returns, length " + std::to_string(len));
+    const ServerFrame frame = read_server_frame(rig.fd);
+    check(frame.ok && frame.payload == payload, "the direct frame arrives, length " + std::to_string(len));
+  }
+  check(rig.server.stats(rig.conn).max_queued_bytes == grc::live::kDirectSendMaxBytes,
+        "max queued bytes counts a directly sent frame");
+
+  // One byte more takes the I/O thread's path.
+  const int wakes = rig.probe.wakes;
+  const auto over = pattern_bytes(kDirectPayload + 1, 4);
+  check(rig.server.send_binary(rig.conn, over), "send_binary above the direct size");
+  check(rig.probe.direct_sends == sends && rig.probe.wakes == wakes + 1, "a frame above 64 KiB is left to the I/O thread");
+  const ServerFrame frame = read_server_frame(rig.fd);
+  check(frame.ok && frame.payload == over, "the large frame arrives");
+}
+
+void test_direct_send_full_buffer() {
+  SendRig rig;
+  rig.probe.before_send = [](SocketHandle fd) { set_socket_buffer(fd, SO_SNDBUF, 16 << 10); };
+  const std::uint64_t base_bytes = rig.server.stats(rig.conn).sent_bytes;
+  std::vector<std::vector<std::uint8_t>> sent;
+  std::uint64_t bytes = base_bytes;
+  auto send = [&](std::size_t len) {
+    sent.push_back(pattern_bytes(len, static_cast<std::uint8_t>(sent.size())));
+    bytes += frame_bytes(len);
+    check(rig.server.send_binary(rig.conn, sent.back()), "send_binary into a filling socket");
+  };
+  // The client reads nothing, so one of these direct sends has to leave bytes behind.
+  while (rig.probe.wakes == 0 && sent.size() < 2000) send(32000);
+  check(rig.probe.wakes == 1 && rig.probe.direct_sends == static_cast<int>(sent.size()),
+        "a direct send that leaves bytes wakes the I/O thread");
+  const int direct = rig.probe.direct_sends;
+  // More than the socket buffers hold: the queue stays non-empty for the frames behind it.
+  send(4u << 20);
+  for (int i = 0; i < 8; ++i) send(1000);
+  check(rig.probe.direct_sends == direct, "nothing behind queued bytes is sent directly");
+  check(rig.server.stats(rig.conn).queued_bytes > 0, "bytes are queued");
+
+  for (std::size_t i = 0; i < sent.size(); ++i) {
+    const ServerFrame frame = read_server_frame(rig.fd);
+    check(frame.ok && frame.payload == sent[i], "frame " + std::to_string(i) + " arrives in order");
+    if (!frame.ok) return;
+  }
+  const auto drained = wait_stats_until(
+      rig.server, rig.conn, [](const grc::live::Server::ConnStats &s) { return s.queued_bytes == 0; }, 2000);
+  check(drained.queued_bytes == 0 && drained.sent_bytes == bytes, "the I/O thread sends the rest, all counted");
+  const int wakes = rig.probe.wakes;
+  const int whole = rig.probe.whole_sends;
+  send(100);
+  const int left_over = rig.probe.whole_sends == whole ? 1 : 0;
+  check(rig.probe.direct_sends == direct + 1 && rig.probe.wakes == wakes + left_over, "a drained queue is direct again");
+  const ServerFrame frame = read_server_frame(rig.fd);
+  check(frame.ok && frame.payload == sent.back(), "the frame after the backlog arrives");
+}
+
+void test_direct_send_peer_reset() {
+  SendRig rig;
+  bool reset_seen = false;
+  rig.probe.before_send = [&](SocketHandle server_fd) {
+    ::linger abort_on_close{};
+    abort_on_close.l_onoff = 1;
+    ::setsockopt(rig.fd, SOL_SOCKET, SO_LINGER, reinterpret_cast<const char *>(&abort_on_close),
+                 sizeof(abort_on_close));
+    grc::rs::socket_close(rig.fd);
+    rig.fd = kInvalidSocket;
+    // The client sent nothing, so any event is the reset having arrived.
+    grc::rs::PollEntry entry{server_fd, grc::rs::kPollIn, 0};
+    reset_seen = grc::rs::poll_sockets(&entry, 1, 2000) > 0;
+  };
+  check(rig.server.send_binary(rig.conn, {1, 2, 3}), "a send whose socket fails is still accepted");
+  check(reset_seen, "the peer reset had arrived before the send call");
+  check(rig.probe.direct_sends == 1 && rig.probe.wakes == 1, "a failed direct send wakes the I/O thread");
+  const auto events = wait_events(rig.server, 1, 2000);
+  check(events.size() == 1 && events[0].kind == grc::live::Event::Closed && events[0].code == 1006,
+        "the reset closes with 1006");
+  check(rig.probe.closes == 1 && rig.probe.close_thread != std::this_thread::get_id(),
+        "the socket is closed once, not on the sending thread");
+  check(!rig.server.send_binary(rig.conn, {4}), "the closed connection refuses a send");
+  rig.server.stop(1000);
+  check(rig.server.take_events().empty() && rig.probe.closes == 1, "no second close");
+}
+
+void test_direct_send_two_threads() {
+  SendRig rig;
+  rig.probe.before_send = [](SocketHandle fd) { set_socket_buffer(fd, SO_SNDBUF, 64 << 10); };
+  constexpr int kThreads = 2;
+  constexpr std::uint32_t kEach = 600;
+  // Sizes up to 48 KiB, with one in 32 above the direct size so the queued path runs too.
+  auto message = [](int thread, std::uint32_t i) {
+    const std::size_t len = i % 32 == 31 ? 100000 : 5 + (i * 977u + thread * 131u) % 48000u;
+    auto out = pattern_bytes(len, static_cast<std::uint8_t>(thread * 101 + i));
+    out[0] = static_cast<std::uint8_t>(thread);
+    std::memcpy(out.data() + 1, &i, sizeof(i));
+    return out;
+  };
+  std::atomic<int> refused{0};
+  std::vector<std::thread> senders;
+  for (int t = 0; t < kThreads; ++t) {
+    senders.emplace_back([&, t] {
+      for (std::uint32_t i = 0; i < kEach; ++i)
+        if (!rig.server.send_binary(rig.conn, message(t, i))) ++refused;
+    });
+  }
+  std::uint32_t next[kThreads] = {};
+  bool intact = true;
+  for (std::uint32_t i = 0; i < kThreads * kEach && intact; ++i) {
+    const ServerFrame frame = read_server_frame(rig.fd);
+    intact = frame.ok && frame.opcode == 0x2 && frame.payload.size() >= 5 && frame.payload[0] < kThreads;
+    if (!intact) break;
+    const int t = frame.payload[0];
+    intact = frame.payload == message(t, next[t]++);
+  }
+  for (auto &sender : senders) sender.join();
+  check(intact, "messages from two threads arrive whole and in each thread's order");
+  check(refused == 0, "none refused");
+  check(rig.probe.direct_sends > 0 && rig.probe.wakes > 0, "both send paths ran");
+}
+
 void test_stats_track_sent_bytes() {
   grc::live::Server server;
   auto config = test_server_config();
@@ -4014,7 +4205,9 @@ grc::live::ServerConfig wss_config(grc::live::TlsContext *ctx) {
 }
 
 void test_wss_upgrade_frames_and_stop(const TestPki &pki, grc::live::TlsContext *ctx) {
+  SendProbe probe;
   grc::live::Server server;
+  server.set_send_observer_for_test(&probe);
   std::string error;
   check(server.start(wss_config(ctx), nullptr, &error), "wss server starts: " + error);
   auto c = tls_connect(connect_loopback(server.port()), pki);
@@ -4049,6 +4242,11 @@ void test_wss_upgrade_frames_and_stop(const TestPki &pki, grc::live::TlsContext 
   const auto drained = wait_stats_until(
       server, conn, [](const grc::live::Server::ConnStats &s) { return s.queued_bytes == 0; }, 2000);
   check(drained.queued_bytes == 0 && drained.sent_messages == 2, "queued_bytes returns to 0 (ciphertext included)");
+  // With nothing queued, a TLS session is still the I/O thread's to write.
+  check(server.send_text(conn, "idle"), "a text on the drained session");
+  const ServerFrame f3 = tls_read_server_frame(*c);
+  check(f3.ok && std::string(f3.payload.begin(), f3.payload.end()) == "idle", "it arrives");
+  check(probe.direct_sends == 0 && probe.wakes == 3, "no TLS frame is sent by the enqueuing thread");
   const grc::live::Server::TlsStats ts = server.tls_stats();
   check(ts.tls_connections == 1 && ts.handshakes == 1 && ts.tls_failed == 0 && ts.plaintext_loopback == 0,
         "tls_stats: one TLS connection, one handshake");
@@ -4501,8 +4699,81 @@ void test_wss(bool bench) {
 #endif
 }
 
+// --send-contention: how long a thread waits for the server's lock while a second thread sends on
+// another connection, as the duration of stats(), which takes the lock and copies five counters.
+// Uses the public API and the send observer, so the same harness runs against an rs_ws.cpp with no
+// direct send (which never calls the observer: 0 direct). Timing: run it alone.
+void bench_send_contention() {
+  using Clock = std::chrono::steady_clock;
+  constexpr int kSamples = 100000;
+  for (const std::size_t len : {std::size_t{4096}, kDirectPayload}) {
+    SendProbe probe;  // outlives the server
+    grc::live::Server server;
+    server.set_send_observer_for_test(&probe);
+    grc::live::ServerConfig config = test_server_config();
+    config.max_clients = 2;
+    std::string error;
+    check(server.start(config, nullptr, &error), "server starts: " + error);
+    SocketHandle fds[2];
+    std::uint32_t conns[2];
+    std::thread drains[2];
+    for (int i = 0; i < 2; ++i) {
+      fds[i] = connect_loopback(server.port());
+      do_handshake(fds[i], "dGhlIHNhbXBsZSBub25jZQ==");
+      conns[i] = expect_opened(server);
+      check(conns[i] != 0, "opened for contention");
+      drains[i] = std::thread([fd = fds[i]] {
+        std::vector<std::uint8_t> buf(1u << 16);
+        while (grc::rs::socket_recv(fd, buf.data(), buf.size()) > 0) {
+        }
+      });
+    }
+    std::atomic<bool> done{false};
+    std::uint64_t others = 0;
+    std::thread other([&] {
+      const auto frame = pattern_bytes(len, 1);
+      while (!done.load()) {
+        if (server.send_binary(conns[1], frame)) ++others;
+        std::this_thread::sleep_for(std::chrono::microseconds(200));
+      }
+    });
+    const std::vector<std::uint8_t> own(512, 0x11);
+    std::uint64_t own_sends = 0;
+    std::vector<double> waits;
+    waits.reserve(kSamples);
+    auto next_frame = Clock::now();
+    for (int i = 0; i < kSamples; ++i) {
+      // The measuring thread's own frames, at a game's rate.
+      if (Clock::now() >= next_frame) {
+        if (server.send_binary(conns[0], own)) ++own_sends;
+        next_frame += std::chrono::milliseconds(16);
+      }
+      const auto a = Clock::now();
+      server.stats(conns[0]);
+      const auto b = Clock::now();
+      waits.push_back(std::chrono::duration<double, std::micro>(b - a).count());
+      std::this_thread::sleep_for(std::chrono::microseconds(20));
+    }
+    done = true;
+    other.join();
+    server.stop(1000);
+    for (int i = 0; i < 2; ++i) {
+      drains[i].join();
+      grc::rs::socket_close(fds[i]);
+    }
+    check(others > 0, "the second thread sent, so there was contention to measure");
+    std::sort(waits.begin(), waits.end());
+    std::printf("send-contention: other-frame-payload %zu B, %d samples, %llu other sends, %d direct of %llu sends: "
+                "mu wait p50 %.2f us, p99 %.2f us, max %.2f us\n",
+                len, kSamples, static_cast<unsigned long long>(others), probe.direct_sends.load(),
+                static_cast<unsigned long long>(others + own_sends), waits[kSamples / 2], waits[kSamples * 99 / 100],
+                waits.back());
+  }
+}
+
 int main(int argc, char **argv) {
   bool linger_only = false;
+  bool contention_only = false;
   bool tls_only = false;
   bool tls_bench_only = false;
   bool big_body_only = false;
@@ -4513,6 +4784,11 @@ int main(int argc, char **argv) {
     if (arg == "--tls-only") tls_only = true;
     if (arg == "--tls-bench") tls_bench_only = true;
     if (arg == "--big-body") big_body_only = true;
+    if (arg == "--send-contention") contention_only = true;
+  }
+  if (contention_only) {
+    bench_send_contention();
+    return g_failures == 0 ? 0 : 1;
   }
   if (big_body_only) {
     test_big_get_frame_wait();
@@ -4555,6 +4831,10 @@ int main(int argc, char **argv) {
   test_max_clients_503();
   test_non_loopback_refused();
   test_queued_bytes_safety_net();
+  test_direct_send_leaves_no_wake();
+  test_direct_send_full_buffer();
+  test_direct_send_peer_reset();
+  test_direct_send_two_threads();
   test_stats_track_sent_bytes();
   test_large_binary_4mib();
   test_stop_closes_open_connections();
