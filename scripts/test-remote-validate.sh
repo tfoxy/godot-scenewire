@@ -286,7 +286,7 @@ env = dict(os.environ, RV_PLANNER=str(planner))
 wrapper = ["bash", str(clone / "scripts/remote-validate.sh")]
 gh_log = pathlib.Path(os.environ["FAKE_GH_LOG"])
 reason = "arm64 macOS runners suspended by the user on 2026-12-23"
-names = {"macos": ["macos-arm64", "macos-live-arm64", "macos-swap-arm64",
+names = {"macos": ["macos-arm64", "macos-off-arm64", "macos-live-arm64", "macos-swap-arm64",
                    "macos-equiv (arm64 comparison)"], "rtc": ["rtc-macos"]}
 
 def run(*args, code=0, extra_env=None):
@@ -480,7 +480,7 @@ validate = yaml.safe_load((root / ".github/workflows/remote-validate.yml").read_
 seed_workflow = yaml.safe_load((root / ".github/workflows/remote-cache-seed.yml").read_text())
 seed = seed_workflow["jobs"]
 reason = "arm64 macOS runners suspended by the user on 2026-12-23"
-checks = {"macos": ["macos-arm64", "macos-live-arm64", "macos-swap-arm64", "macos-equiv (arm64 comparison)"],
+checks = {"macos": ["macos-arm64", "macos-off-arm64", "macos-live-arm64", "macos-swap-arm64", "macos-equiv (arm64 comparison)"],
           "rtc": ["rtc-macos"]}
 expected_suspended = {run: [{"check": name, "reason": reason} for name in names] for run, names in checks.items()}
 assert str(source.relative_to(root)) not in seed_workflow[True]["push"]["paths"]
@@ -497,7 +497,7 @@ for enabled in (False, True):
     plan = json.loads(subprocess.check_output(planner + ["--runs", json.dumps(runs)]))
     expected_matrix = ([{"runner": "macos-15", "arch": "arm64"}] if enabled else []) + [
         {"runner": "macos-15-intel", "arch": "x86_64"}]
-    assert plan["shards"] == {"macos": 7 if enabled else 4, "rtc": 2 if enabled else 1, "windows": 5}
+    assert plan["shards"] == {"macos": 9 if enabled else 5, "rtc": 2 if enabled else 1, "windows": 5}
     assert plan["suspended"] == ({} if enabled else expected_suspended)
     for requested in (runs, ["macos"], ["rtc"], ["windows"], []):
         output = directory / "output"
@@ -545,7 +545,7 @@ for enabled in (False, True):
                 assert "${{" not in resolved
                 if resolved == "macos-15":
                     arm64_jobs.append(name)
-        assert arm64_jobs == ((["rtc-macos", "macos", "macos-swap", "macos-live"] if workflow is validate else ["seed-macos"]) if enabled else [])
+        assert arm64_jobs == ((["rtc-macos", "macos", "macos-off", "macos-swap", "macos-live"] if workflow is validate else ["seed-macos"]) if enabled else [])
     download = next(s for s in validate["macos-equiv"]["steps"] if s.get("with", {}).get("name") == "job-macos-arm64")
     assert "needs.plan.outputs.macos_arm64 == 'true'" in download["if"]
     judge = next(s for s in validate["macos-equiv"]["steps"] if "lib/m-equiv.py" in s.get("run", ""))
@@ -922,7 +922,8 @@ assert 'macos-build-' not in workflow and 'macos-capture-' not in workflow
 assert guard not in workflow and not (root / guard).exists()
 assert guard not in (root / 'render-stream/scripts/smoke-map.json').read_text()
 for job_id, checks in (
-    ('macos', ['m-capture-dev-paths-off m-net-dev-paths-off', 'm-build m-net-build']),
+    ('macos', ['m-build m-net-build']),
+    ('macos-off', ['m-capture-dev-paths-off m-net-dev-paths-off']),
     ('macos-swap', ['m-build']),
 ):
     job = jobs[job_id]
@@ -939,14 +940,7 @@ for job_id, checks in (
         assert 'macos-compile:' in counts['run']
 
 # Preserve the original steps verbatim, including flags, failure handling and order.
-expected = r'''      - name: Build and scan macOS libraries with development paths disabled
-        # Keep the runtime checks independent. m-run includes the OFF verdict in the uploaded summary.
-        continue-on-error: true
-        run: |
-          python3 -I render-stream/scripts/lib/m-run.py --suite dev-paths-off --repo "$GITHUB_WORKSPACE" \
-            --out "$RUNNER_TEMP/art" --label "macos-${{ matrix.arch }}"
-
-      - name: Native macOS capture, net and FMOD builds, tests and binary checks
+expected = r'''      - name: Native macOS capture, net and FMOD builds, tests and binary checks
         id: build
         # A failure is reported by the runtime step below, which then runs no check.
         continue-on-error: true
@@ -955,8 +949,7 @@ expected = r'''      - name: Build and scan macOS libraries with development pat
         run: |
           test "$(uname -m)" = "$MACOS_ARCH"
           python3 -I render-stream/scripts/lib/m-run.py --phase build --job-start "$MACOS_JOB_START" \
-            --repo "$GITHUB_WORKSPACE" --out "$RUNNER_TEMP/art" --label "macos-$MACOS_ARCH" \
-            --include-dev-paths-off
+            --repo "$GITHUB_WORKSPACE" --out "$RUNNER_TEMP/art" --label "macos-$MACOS_ARCH"
 
       - name: macOS runtime, file sink and sabotage checks
         if: ${{ !cancelled() && (steps.build.outcome == 'failure' || steps.mruntime.outcome == 'success') }}
@@ -968,6 +961,15 @@ expected = r'''      - name: Build and scan macOS libraries with development pat
           python3 -I render-stream/scripts/lib/m-run.py --phase runtime ${MRUNTIME_ENDED:+--resume "$MRUNTIME_ENDED"} \
             --repo "$GITHUB_WORKSPACE" --out "$RUNNER_TEMP/art" --label "macos-$MACOS_ARCH" \
             --runtime-bundle "$RUNNER_TEMP/mruntime"
+
+      - name: Build and scan macOS libraries with development paths disabled
+        # A shard of the macos row of its own: its summary carries the OFF verdict under the same label.
+        env:
+          MACOS_ARCH: ${{ matrix.arch }}
+        run: |
+          test "$(uname -m)" = "$MACOS_ARCH"
+          python3 -I render-stream/scripts/lib/m-run.py --suite dev-paths-off --repo "$GITHUB_WORKSPACE" \
+            --out "$RUNNER_TEMP/art" --label "macos-$MACOS_ARCH"
 
       - name: Native macOS swap capture build
         id: build
@@ -1071,6 +1073,58 @@ for job_id, suite in (('macos', 'capture'), ('macos-swap', 'swap')):
         if flag in built:
             assert built[built.index(flag) + 1] == ran[ran.index(flag) + 1], (job_id, flag)
 PYTEST
+check "macOS builds with development paths disabled in a job of its own, without the bundle" \
+    python3 - "$ROOT" "$TMP" <<'PYTEST'
+import os, pathlib, subprocess, sys, yaml
+root, temp = map(pathlib.Path, sys.argv[1:])
+jobs = yaml.safe_load((root / '.github/workflows/remote-validate.yml').read_text())['jobs']
+off, native = jobs['macos-off'], jobs['macos']
+assert off['name'] == 'macos-off-${{ matrix.arch }}' and off['needs'] == ['plan']
+for key in ('if', 'runs-on', 'strategy'):
+    assert off[key] == native[key], key
+# Setup and the two 1800 s checks.
+assert off['timeout-minutes'] == 75 and off['timeout-minutes'] * 60 > 2 * 1800
+assert 'macos-off' in jobs['merge']['needs']
+assert not any('dev-paths-off' in str(step) for step in native['steps'])
+assert not any('mruntime' in str(step) for step in off['steps'])
+
+
+def only(job, match):
+    found = [step for step in job['steps'] if match(step)]
+    assert len(found) == 1, found
+    return found[0]
+
+
+for job in (off, native):
+    assert only(job, lambda s: s.get('uses', '').endswith('rs-setup'))['with'] == {
+        'ccache': 'true', 'ccache-target': 'macos', 'rs-net-target': 'true'}
+run = only(off, lambda s: 'lib/m-run.py' in s.get('run', ''))
+# A failed build fails the job, and its summary and logs still travel.
+assert 'continue-on-error' not in run and 'if' not in run
+upload = only(off, lambda s: s.get('with', {}).get('name') == 'job-macos-off-${{ matrix.arch }}')
+assert upload['if'] == 'always()' and upload['with']['path'] == '${{ runner.temp }}/art'
+
+# The label is the native job's, so check and failure names are those of one job.
+fake = temp / 'off-bin'
+fake.mkdir()
+(fake / 'python3').write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
+(fake / 'python3').chmod(0o755)
+arch = subprocess.check_output(['uname', '-m'], text=True).strip()
+
+
+def argv(step):
+    env = dict(os.environ, PATH=f'{fake}:{os.environ["PATH"]}', RUNNER_TEMP='/runner',
+               GITHUB_WORKSPACE='/repo', MACOS_ARCH=arch, MACOS_JOB_START='100')
+    return subprocess.check_output(['bash', '-eo', 'pipefail', '-c', step['run']], env=env, text=True).splitlines()
+
+
+built = argv(only(native, lambda s: s.get('id') == 'build'))
+ran = argv(run)
+assert ran[ran.index('--suite') + 1] == 'dev-paths-off' and '--phase' not in ran
+for flag in ('--repo', '--out', '--label'):
+    assert ran[ran.index(flag) + 1] == built[built.index(flag) + 1], flag
+assert ran[ran.index('--label') + 1] == f'macos-{arch}'
+PYTEST
 check "macOS runtime bundle wait follows a delayed producer and bounds failures" \
     python3 - "$ROOT/.github/actions/wait-mruntime" <<'PYTEST'
 import io, os, runpy, subprocess, sys, tempfile, yaml
@@ -1158,10 +1212,8 @@ logs.mkdir(parents=True)
     '[ 56%] Building CXX object a.o\n[2/4] Building C object b.o\n[3/4] Linking CXX executable test\n')
 (logs / 'm-net-build.log').write_text('   Compiling rs-net v0.1.0\n    Finished release\n')
 for job, expected in (
-    ('macos', [
-        ['macos-compile: m-capture-dev-paths-off cxx=1 rust=0'],
-        ['macos-compile: m-build cxx=2 rust=0', 'macos-compile: m-net-build cxx=0 rust=1'],
-    ]),
+    ('macos', [['macos-compile: m-build cxx=2 rust=0', 'macos-compile: m-net-build cxx=0 rust=1']]),
+    ('macos-off', [['macos-compile: m-capture-dev-paths-off cxx=1 rust=0']]),
     ('macos-swap', [['macos-compile: m-build cxx=2 rust=0']]),
 ):
     counts = [s for s in jobs[job]['steps'] if 'MACOS_BUILD_CHECKS' in s.get('env', {})]

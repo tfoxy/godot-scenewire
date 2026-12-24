@@ -138,6 +138,44 @@ def run_swap(check, repo, out, runtime_bundle, phase=None):
               env={"M_RUN_ARTIFACT_DIR": str(out / "artifacts" / test["name"])})
 
 
+def write_report(out, label, checks, wall, *, counts=None, net=None, retries=(), groups=None):
+    """Write m-run.json and the job's partial validate-summary.json; return the verdict."""
+    failing = [r["name"] for r in checks if r["rc"]]
+    rc = int(bool(failing))
+    write_json(out / "m-run.json", {"schema": "render-stream-m-run/1", "platform": platform.platform(),
+               "arch": platform.machine(), "ctest": counts, "ctest_retries": list(retries),
+               "net": net, "checks": checks, "groups": groups or {}, "wall_s": wall, "rc": rc})
+    row = {"id": "macos", "phase": "setup", "rc": str(rc), "wall_s": wall,
+           "lock_wait_s": 0, "lock_hold_s": 0, "lock": {}, "lock_summaries": 0,
+           "skipped_by_tier": 0, "skipped_remote": [], "skipped_remote_groups": [],
+           "unavailable": [], "known_flakes": [label + ":ctest:" + r["name"] for r in retries if r["recovered"]],
+           "ctest_retries": retries, "failing": [label + ":" + name for name in failing]}
+    write_json(out / "validate-summary.json", {"schema": "render-stream-validate-summary/2",
+               "partial": True, "wall_s": wall, "runs": [row], "failed": rc})
+    for name in failing:
+        evidence = out / "evidence" / label
+        evidence.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(out / "logs" / (name + ".log"), evidence / (name + ".log"))
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with open(summary, "a", encoding="utf-8") as stream:
+            stream.write(f"\n{label}\n\n| Check | rc | Wall (s) |\n| --- | --- | --- |\n")
+            for result in checks:
+                stream.write(f"| {result['name']} | {result['rc']} | {result['wall_s']:.3f} |\n")
+            if counts:
+                stream.write(f"\nctest: {counts['tests']} passed, 0 failed/skipped.\n")
+            if retries:
+                stream.write("\n| Retried ctest | Attempts (status, wall s) | Recovered |\n| --- | --- | --- |\n")
+                for retry in retries:
+                    attempts = "; ".join(f"{a['status']} ({a['wall_s']:.3f})" for a in retry["attempts"])
+                    stream.write(f"| {retry['name']} | {attempts} | {retry['recovered']} |\n")
+            if net and "test_counts" in net:
+                stream.write(f"\nrs-net: {net['test_counts']['passed']} passed, 0 failed/skipped "
+                             f"({net['tests']['target']}).\n")
+    print(f"m-run: {sum(r['rc'] == 0 for r in checks)}/{len(checks)} checks pass", flush=True)
+    return rc
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--suite", choices=("capture", "swap", "dev-paths-off"), default="capture")
@@ -180,7 +218,8 @@ def main():
                       "--target", "macos", "--no-dev-paths", "--no-test"], repo, out, timeout_s=1800),
         ]
         write_json(off_report, off_checks)
-        return int(any(result["rc"] for result in off_checks))
+        # Also a whole verdict: a hosted job of its own runs this suite, as one shard of the macos row.
+        return write_report(out, args.label, off_checks, round(time.monotonic() - start, 3))
 
     off_wall, build_wall = 0, 0
     # The runtime phase takes the OFF results, like every earlier check, from the build phase's record.
@@ -339,41 +378,8 @@ def main():
         swap = [r for r in checks if r["name"] == "mswap"]
         groups["m-swap"] = {"passed": sum(r["rc"] == 0 for r in swap), "total": len(swap)}
         print(f"gate M: m-swap {groups['m-swap']['passed']}/{groups['m-swap']['total']}", flush=True)
-    failing = [r["name"] for r in checks if r["rc"]]
-    rc = int(bool(failing))
     wall = round(time.monotonic() - start + off_wall + build_wall, 3)
-    write_json(out / "m-run.json", {"schema": "render-stream-m-run/1", "platform": platform.platform(),
-               "arch": platform.machine(), "ctest": counts, "ctest_retries": retries,
-               "net": net, "checks": checks, "groups": groups, "wall_s": wall, "rc": rc})
-    row = {"id": "macos", "phase": "setup", "rc": str(rc), "wall_s": wall,
-           "lock_wait_s": 0, "lock_hold_s": 0, "lock": {}, "lock_summaries": 0,
-           "skipped_by_tier": 0, "skipped_remote": [], "skipped_remote_groups": [],
-           "unavailable": [], "known_flakes": [args.label + ":ctest:" + r["name"] for r in retries if r["recovered"]],
-           "ctest_retries": retries, "failing": [args.label + ":" + name for name in failing]}
-    write_json(out / "validate-summary.json", {"schema": "render-stream-validate-summary/2",
-               "partial": True, "wall_s": wall, "runs": [row], "failed": rc})
-    for name in failing:
-        evidence = out / "evidence" / args.label
-        evidence.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(out / "logs" / (name + ".log"), evidence / (name + ".log"))
-    summary = os.environ.get("GITHUB_STEP_SUMMARY")
-    if summary:
-        with open(summary, "a", encoding="utf-8") as stream:
-            stream.write(f"\n{args.label}\n\n| Check | rc | Wall (s) |\n| --- | --- | --- |\n")
-            for result in checks:
-                stream.write(f"| {result['name']} | {result['rc']} | {result['wall_s']:.3f} |\n")
-            if counts:
-                stream.write(f"\nctest: {counts['tests']} passed, 0 failed/skipped.\n")
-            if retries:
-                stream.write("\n| Retried ctest | Attempts (status, wall s) | Recovered |\n| --- | --- | --- |\n")
-                for retry in retries:
-                    attempts = "; ".join(f"{a['status']} ({a['wall_s']:.3f})" for a in retry["attempts"])
-                    stream.write(f"| {retry['name']} | {attempts} | {retry['recovered']} |\n")
-            if net and "test_counts" in net:
-                stream.write(f"\nrs-net: {net['test_counts']['passed']} passed, 0 failed/skipped "
-                             f"({net['tests']['target']}).\n")
-    print(f"m-run: {sum(r['rc'] == 0 for r in checks)}/{len(checks)} checks pass", flush=True)
-    return rc
+    return write_report(out, args.label, checks, wall, counts=counts, net=net, retries=retries, groups=groups)
 
 
 if __name__ == "__main__":

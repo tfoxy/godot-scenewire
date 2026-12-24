@@ -599,7 +599,7 @@ jobs:
       contents: read
     runs-on: ${{ matrix.runner }}
     # The Intel runner builds and tests the capture and net crates natively, RTC stack included;
-    # The default leg alone runs 35-47 min. Allow time for the separate OFF build as well.
+    # The default leg alone runs 35-47 min. The build with development paths disabled is macos-off.
     # m-run holds setup and checks to 100 active minutes; the other 150 bound the wait for mruntime.
     timeout-minutes: 250
     strategy:
@@ -623,18 +623,22 @@ jobs:
           ccache-target: macos
           rs-net-target: "true"
 
-      - name: Build and scan macOS libraries with development paths disabled
-        # Keep the runtime checks independent. m-run includes the OFF verdict in the uploaded summary.
+      - name: Native macOS capture, net and FMOD builds, tests and binary checks
+        id: build
+        # A failure is reported by the runtime step below, which then runs no check.
         continue-on-error: true
+        env:
+          MACOS_ARCH: ${{ matrix.arch }}
         run: |
-          python3 -I render-stream/scripts/lib/m-run.py --suite dev-paths-off --repo "$GITHUB_WORKSPACE" \
-            --out "$RUNNER_TEMP/art" --label "macos-${{ matrix.arch }}"
+          test "$(uname -m)" = "$MACOS_ARCH"
+          python3 -I render-stream/scripts/lib/m-run.py --phase build --job-start "$MACOS_JOB_START" \
+            --repo "$GITHUB_WORKSPACE" --out "$RUNNER_TEMP/art" --label "macos-$MACOS_ARCH"
 
-      - name: Count compile lines with development paths disabled
+      - name: Count macOS capture and net compile lines
         if: ${{ !cancelled() }}
         continue-on-error: true
         env:
-          MACOS_BUILD_CHECKS: m-capture-dev-paths-off m-net-dev-paths-off
+          MACOS_BUILD_CHECKS: m-build m-net-build
         run: &macos_compile_counts |
           read -r -a checks <<< "$MACOS_BUILD_CHECKS"
           for check in "${checks[@]}"; do
@@ -646,25 +650,6 @@ jobs:
               END { printf "macos-compile: %s cxx=%d rust=%d\n", check, cxx, rust }
             ' "$log"
           done
-
-      - name: Native macOS capture, net and FMOD builds, tests and binary checks
-        id: build
-        # A failure is reported by the runtime step below, which then runs no check.
-        continue-on-error: true
-        env:
-          MACOS_ARCH: ${{ matrix.arch }}
-        run: |
-          test "$(uname -m)" = "$MACOS_ARCH"
-          python3 -I render-stream/scripts/lib/m-run.py --phase build --job-start "$MACOS_JOB_START" \
-            --repo "$GITHUB_WORKSPACE" --out "$RUNNER_TEMP/art" --label "macos-$MACOS_ARCH" \
-            --include-dev-paths-off
-
-      - name: Count macOS capture and net compile lines
-        if: ${{ !cancelled() }}
-        continue-on-error: true
-        env:
-          MACOS_BUILD_CHECKS: m-build m-net-build
-        run: *macos_compile_counts
 
       - uses: ./.github/actions/wait-mruntime
         id: wait-mruntime
@@ -704,6 +689,57 @@ jobs:
         if: always()
         with:
           name: job-macos-${{ matrix.arch }}
+          path: ${{ runner.temp }}/art
+          retention-days: 1
+          if-no-files-found: ignore
+
+  macos-off:
+    name: macos-off-${{ matrix.arch }}
+    needs: [plan]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON(inputs.runs), 'macos') }}
+    runs-on: ${{ matrix.runner }}
+    # Setup and the two 1800 s checks.
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.macos_matrix) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.sha }}
+          persist-credentials: false
+
+      - uses: ./.github/actions/rs-setup
+        with:
+          ccache: "true"
+          ccache-target: macos
+          rs-net-target: "true"
+
+      - name: Build and scan macOS libraries with development paths disabled
+        # A shard of the macos row of its own: its summary carries the OFF verdict under the same label.
+        env:
+          MACOS_ARCH: ${{ matrix.arch }}
+        run: |
+          test "$(uname -m)" = "$MACOS_ARCH"
+          python3 -I render-stream/scripts/lib/m-run.py --suite dev-paths-off --repo "$GITHUB_WORKSPACE" \
+            --out "$RUNNER_TEMP/art" --label "macos-$MACOS_ARCH"
+
+      - name: Count compile lines with development paths disabled
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        env:
+          MACOS_BUILD_CHECKS: m-capture-dev-paths-off m-net-dev-paths-off
+        run: *macos_compile_counts
+
+      - name: Capture compiler cache statistics
+        if: ${{ !cancelled() && env.CCACHE_DIR != '' }}
+        run: ccache -s
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: job-macos-off-${{ matrix.arch }}
           path: ${{ runner.temp }}/art
           retention-days: 1
           if-no-files-found: ignore
@@ -1440,6 +1476,7 @@ jobs:
         rtc-macos,
         macos-bundle,
         macos,
+        macos-off,
         macos-equiv,
         macos-live,
         macos-swap,

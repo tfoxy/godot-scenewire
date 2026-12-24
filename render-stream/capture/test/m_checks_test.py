@@ -222,7 +222,7 @@ class PlanningTests(unittest.TestCase):
 
     def test_macos_native_live_swap_and_equivalence_plans(self):
         for enabled in (False, True):
-            total = 7 if enabled else 4
+            total = 9 if enabled else 5
             for det in ([], [3, 1]):
                 with self.subTest(arm64=enabled, determinism=det), patch.object(matrix, "MACOS_ARM64", enabled, create=True):
                     plan = matrix.expand(["macos"], determinism=det, table={})
@@ -241,9 +241,9 @@ class PlanningTests(unittest.TestCase):
                 plan = matrix.expand(["macos"], table={})
                 remote.write_text(json.dumps(plan))
                 jobs = []
-                names = ["x86_64", "live-x86_64", "swap-x86_64", "equivalence"]
+                names = ["x86_64", "off-x86_64", "live-x86_64", "swap-x86_64", "equivalence"]
                 if enabled:
-                    names += ["arm64", "live-arm64", "swap-arm64"]
+                    names += ["arm64", "off-arm64", "live-arm64", "swap-arm64"]
                 for name in names:
                     job = root / name
                     job.mkdir()
@@ -273,8 +273,8 @@ class PlanningTests(unittest.TestCase):
                             self.assertNotIn("NOT RUN (suspended)", result.stdout)
                         else:
                             self.assertEqual(row["suspended"], plan["suspended"]["macos"])
-                            self.assertEqual(len(row["suspended"]), 4)
-                            self.assertIn("NOT RUN (suspended): macos-arm64, macos-live-arm64, macos-swap-arm64, macos-equiv (arm64 comparison)", result.stdout)
+                            self.assertEqual(len(row["suspended"]), 5)
+                            self.assertIn("NOT RUN (suspended): macos-arm64, macos-off-arm64, macos-live-arm64, macos-swap-arm64, macos-equiv (arm64 comparison)", result.stdout)
                         if not expected_rc:
                             self.assertEqual(len(row["shards"]), len(names))
 
@@ -528,6 +528,47 @@ class PhaseTests(unittest.TestCase):
         self.assertEqual(self.resume(), 1)
         self.assertEqual(self.names(), self.BUILD + self.RUNTIME)
         self.assertEqual(self.report()[1]["runs"][0]["failing"], ["macos-x86_64:" + name for name in self.OFF])
+
+    def test_the_off_shard_is_judged_as_part_of_the_macos_row(self):
+        with patch.object(matrix, "MACOS_ARM64", False, create=True):
+            plan = matrix.expand(["macos"], table={})
+        remote = self.repo / "remote.json"
+        remote.write_text(json.dumps(plan))
+        others = []
+        for name in ("x86_64", "live-x86_64", "swap-x86_64", "equivalence"):
+            job = self.repo / name
+            job.mkdir()
+            row = {"id": "macos", "phase": "setup", "rc": "0", "wall_s": 12,
+                   "lock_wait_s": 0, "lock_hold_s": 0, "lock": {}, "lock_summaries": 0,
+                   "skipped_by_tier": 0, "skipped_remote": [], "skipped_remote_groups": [],
+                   "unavailable": [], "known_flakes": [], "failing": []}
+            (job / "validate-summary.json").write_text(json.dumps({"partial": True, "runs": [row]}))
+            others.append(str(job))
+
+        def merge(*jobs):
+            merged = self.repo / "merged"
+            result = subprocess.run([sys.executable, "-I", str(SCRIPTS / "lib/validate-summary.py"),
+                "--merge", "--out", str(merged), "--expect", "macos", "--remote-json", str(remote),
+                *jobs], capture_output=True, text=True)
+            row, = json.loads((merged / "validate-summary.json").read_text())["runs"]
+            return result.returncode, row["rc"], row["failing"]
+
+        self.assertEqual(merge(*others), (1, "missing", []))
+        for failed, expected in ((set(), (0, "0", [])),
+                                 ({self.OFF[0]}, (1, "1", ["macos-x86_64:" + self.OFF[0]]))):
+            with self.subTest(failed=failed):
+                self.out, self.fail, self.calls = self.repo / f"off-{len(failed)}", failed, []
+                self.assertEqual(self.m_run("--suite", "dev-paths-off"), len(failed))
+                # Both builds run whatever the first one did, each with its own bound.
+                self.assertEqual([(name, argv[2:], bound) for name, argv, _, bound in self.calls],
+                                 [(self.OFF[0], ["--target", "macos", "--no-dev-paths"], 1800),
+                                  (self.OFF[1], ["--target", "macos", "--no-dev-paths", "--no-test"], 1800)])
+                report, summary = self.report()
+                self.assertEqual([c["name"] for c in report["checks"]], self.OFF)
+                self.assertEqual(summary["failed"], len(failed))
+                self.assertEqual(merge(*others, str(self.out)), expected)
+                for name in failed:
+                    self.assertTrue((self.out / "evidence/macos-x86_64" / (name + ".log")).is_file())
 
     def test_a_missing_or_foreign_build_record_is_a_failure(self):
         for suite in (None, "swap"):

@@ -55,7 +55,7 @@ GAIN_MIN = 1.0  # a leg shard must cut the simulated makespan by more than this 
 MACOS_ARM64 = False
 SUSPENSION_REASON = "arm64 macOS runners suspended by the user on 2026-12-23"
 SUSPENDED_CHECKS = {
-    "macos": ["macos-arm64", "macos-live-arm64", "macos-swap-arm64", "macos-equiv (arm64 comparison)"],
+    "macos": ["macos-arm64", "macos-off-arm64", "macos-live-arm64", "macos-swap-arm64", "macos-equiv (arm64 comparison)"],
     "rtc": ["rtc-macos"],  # desktop Safari, iPhone Simulator Safari, and Apple library sizes for both arches
 }
 
@@ -288,7 +288,7 @@ def expand(runs, run_groups=None, determinism=(), pure_shards=6, max_parallel=16
     if "windows" in runs:
         shards["windows"] = 5  # bundle, tests, live, swap judge, file equivalence
     if "macos" in runs:
-        shards["macos"] = 3 * len(macos_matrix()) + 1  # native, live, swap slices and Ubuntu equivalence
+        shards["macos"] = 4 * len(macos_matrix()) + 1  # native, OFF, live, swap slices and Ubuntu equivalence
     if "rtc" in runs:
         shards["rtc"] = 2 if MACOS_ARM64 else 1  # Linux matrix job and optional macOS/Safari job
     shards = {i: n for i, n in shards.items() if n > 1 or i == "rtc"}
@@ -411,7 +411,7 @@ def self_test():
                       and rtc["shards"] == {"rtc": 2 if enabled else 1})
                 mac = expand(["macos"], determinism=det)
                 check(f"macos: no validate matrix job, arm64={enabled}, determinism={det}",
-                      mac["include"] == [] and mac["shards"] == {"macos": 7 if enabled else 4})
+                      mac["include"] == [] and mac["shards"] == {"macos": 9 if enabled else 5})
                 win = expand(["windows"], determinism=det)
                 check(f"windows: no validate matrix job and five expected shards, determinism={det}",
                       win["include"] == [] and win["shards"] == {"windows": 5})
@@ -693,7 +693,7 @@ def main(argv):
         if "macos" in r["shards"]:
             runners = ", ".join(f"{row['runner']}/{row['arch']}" for row in macos_matrix())
             print(f"  macos: Ubuntu macos-bundle prepares imports and Linux references; native m-1/m-file, "
-                  f"macos-live and macos-swap jobs on each of {runners}, and Ubuntu macos-equiv "
+                  f"macos-off, macos-live and macos-swap jobs on each of {runners}, and Ubuntu macos-equiv "
                   f"(comparison for {runners}); durations not yet measured")
         if "rtc" in r["shards"]:
             print("  rtc: Linux Chromium and WebKit job" +
