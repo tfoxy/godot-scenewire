@@ -11,8 +11,10 @@
 // (the file's bytes become one GRT1 payload's data, or are the payload when they already are a GRT1
 // body such as a `block` variant; levels and threads tune the streamed gzip
 // encode, default the host's). Prints one line per GET: wall ms to the response headers, to the
-// first body byte and to the last, and the body bytes on the wire; per level, the encode's
-// pin-to-ready time and gzip size.
+// first body byte (the first data byte of a chunked body, past the chunk's size line) and to the
+// last, and the body bytes on the wire; per level, the encode's pin-to-ready time and gzip size.
+// Fails when a response is incomplete, is not a 200 in the coding the request should get, or lacks
+// a timing.
 #include "rs_platform.h"
 
 #include <algorithm>
@@ -87,12 +89,23 @@ class Pool {  // the host's sibling pool, minus priority and names
 
 struct Timing {
   double headers_ms = -1;
-  double first_ms = -1;  // the first body byte
+  double first_ms = -1;  // the first body data byte
   double body_ms = -1;
   std::size_t wire = 0;  // body bytes (chunk framing excluded)
   std::string coding = "identity";
   bool chunked = false;
+  bool ok_status = false;
 };
+
+// Where the first data byte of a chunked body starting at `at` is: past the size line of its first
+// nonempty chunk. npos while that line has not arrived, or when the body is empty.
+std::size_t first_chunk_data(const std::vector<char> &buf, std::size_t at) {
+  std::size_t eol = at;
+  while (eol + 1 < buf.size() && !(buf[eol] == '\r' && buf[eol + 1] == '\n')) ++eol;
+  if (eol + 1 >= buf.size()) return std::string::npos;
+  const std::size_t n = std::strtoull(std::string(buf.data() + at, eol - at).c_str(), nullptr, 16);
+  return n == 0 ? std::string::npos : eol + 2;
+}
 
 // The data bytes of a complete chunked body starting at `at`; 0 when incomplete.
 std::size_t chunked_data(const std::vector<char> &buf, std::size_t at, bool *complete) {
@@ -135,6 +148,7 @@ Timing get(std::uint16_t port, const std::string &path, const std::string &accep
       if (head_end != std::string::npos) {
         out.headers_ms = ms_since(t0);
         const std::string head = s.substr(0, head_end);
+        out.ok_status = head.rfind("HTTP/1.1 200", 0) == 0;
         const auto cl = head.find("Content-Length: ");
         if (cl != std::string::npos) length = std::strtoull(head.c_str() + cl + 16, nullptr, 10);
         const auto ce = head.find("Content-Encoding: ");
@@ -144,7 +158,10 @@ Timing get(std::uint16_t port, const std::string &path, const std::string &accep
     }
     if (head_end == std::string::npos) continue;
     const std::size_t body_at = head_end + 4;
-    if (out.first_ms < 0 && buf.size() > body_at) out.first_ms = ms_since(t0);
+    if (out.first_ms < 0) {
+      const std::size_t data_at = out.chunked ? first_chunk_data(buf, body_at) : body_at;
+      if (data_at != std::string::npos && buf.size() > data_at) out.first_ms = ms_since(t0);
+    }
     if (out.chunked) {
       // Cheap tail test first: a chunked body ends with the zero-size chunk.
       if (buf.size() >= 5 && std::string(buf.end() - 5, buf.end()) == "0\r\n\r\n") {
@@ -156,7 +173,7 @@ Timing get(std::uint16_t port, const std::string &path, const std::string &accep
           break;
         }
       }
-    } else if (buf.size() >= body_at + length) {
+    } else if (length > 0 && buf.size() >= body_at + length) {
       out.body_ms = ms_since(t0);
       out.wire = length;
       break;
@@ -166,7 +183,17 @@ Timing get(std::uint16_t port, const std::string &path, const std::string &accep
   return out;
 }
 
-void print(const std::string &mode, const char *what, const Timing &t) {
+int failures = 0;
+
+void print(const std::string &mode, const char *what, const Timing &t, const char *coding) {
+  const char *why = !t.ok_status ? "no 200 response"
+                    : t.headers_ms < 0 || t.first_ms < 0 || t.body_ms < 0 ? "incomplete response or missing timing"
+                    : t.coding != coding ? "wrong coding"
+                                         : nullptr;
+  if (why != nullptr) {
+    std::fprintf(stderr, "FAIL %s %s: %s, coding=%s (want %s)\n", mode.c_str(), what, why, t.coding.c_str(), coding);
+    ++failures;
+  }
   std::printf("%-8s %-22s coding=%-8s %-7s headers_ms=%7.1f first_byte_ms=%7.1f body_ms=%7.1f wire_bytes=%zu\n",
               mode.c_str(), what, t.coding.c_str(), t.chunked ? "chunked" : "length", t.headers_ms, t.first_ms,
               t.body_ms, t.wire);
@@ -244,7 +271,8 @@ int main(int argc, char **argv) {
       // The first GET starts the encode, as a client's does right after the publication.
       const auto tp = Clock::now();
       served.pin({&map}, 1, &events);
-      print(mode, "gzip,deflate (at pin)", get(server.port(), path, "gzip, deflate"));
+      const char *gzip_coding = dual ? "gzip" : "identity";  // a single coding is zstd alone
+      print(mode, "gzip,deflate (at pin)", get(server.port(), path, "gzip, deflate"), gzip_coding);
       double ready_ms = -1;
       if (dual) {
         while (grc::rs::rest_stats().sibling.made + grc::rs::rest_stats().sibling.not_smaller +
@@ -254,9 +282,13 @@ int main(int argc, char **argv) {
           std::this_thread::sleep_for(std::chrono::microseconds(200));
         }
         ready_ms = ms_since(tp);
+        if (grc::rs::rest_stats().sibling.made == 0) {
+          std::fprintf(stderr, "FAIL %s: no gzip sibling was made, so there is no pin-to-ready time\n", mode.c_str());
+          ++failures;
+        }
       }
-      print(mode, "gzip,deflate (ready)", get(server.port(), path, "gzip, deflate"));
-      print(mode, "zstd", get(server.port(), path, "gzip, deflate, br, zstd"));
+      print(mode, "gzip,deflate (ready)", get(server.port(), path, "gzip, deflate"), gzip_coding);
+      print(mode, "zstd", get(server.port(), path, "gzip, deflate, br, zstd"), "zstd");
       server.stop(1000);
       const grc::rs::RestStats st = grc::rs::rest_stats();
       if (dual) {
@@ -273,5 +305,5 @@ int main(int argc, char **argv) {
   }
   grc::rs::set_sibling_tuning(0, 0, 0);
   grc::rs::net_release();
-  return 0;
+  return failures == 0 ? 0 : 1;
 }

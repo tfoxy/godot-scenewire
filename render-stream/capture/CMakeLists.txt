@@ -469,6 +469,10 @@ add_executable(rs_http_sibling_bench test/rs_http_sibling_bench.cpp src/rs_ws.cp
   src/rs_resource_store.cpp src/report.cpp)
 target_include_directories(rs_http_sibling_bench PRIVATE src)
 target_link_libraries(rs_http_sibling_bench PRIVATE grc_warnings grc_codecs grc_platform Threads::Threads)
+# CPU, size and first block of the browsers' gzip bodies over a directory of real texture bodies,
+# against the encoder as it was on zlib 1.3.1 (not a test: run by hand).
+add_executable(rs_gzip_bench test/rs_gzip_bench.cpp)
+target_link_libraries(rs_gzip_bench PRIVATE grc_warnings grc_codecs Threads::Threads)
 
 # the CarrierSet and the grc_carrier_v1 adapter with two
 # fake C ABI carriers and the real rs_ws server as `ws`; also runs the test-only sabotages
