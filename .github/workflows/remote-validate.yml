@@ -666,10 +666,10 @@ jobs:
         if: ${{ !cancelled() && (steps.build.outcome == 'failure' || steps.mruntime.outcome == 'success') }}
         env:
           MACOS_ARCH: ${{ matrix.arch }}
-          MRUNTIME_ENDED: ${{ steps.wait-mruntime.outputs.ended }}
+          MRUNTIME_WAITED: ${{ steps.wait-mruntime.outputs.waited }}
         run: |
           test "$(uname -m)" = "$MACOS_ARCH"
-          python3 -I render-stream/scripts/lib/m-run.py --phase runtime ${MRUNTIME_ENDED:+--resume "$MRUNTIME_ENDED"} \
+          python3 -I render-stream/scripts/lib/m-run.py --phase runtime ${MRUNTIME_WAITED:+--waited "$MRUNTIME_WAITED"} \
             --repo "$GITHUB_WORKSPACE" --out "$RUNNER_TEMP/art" --label "macos-$MACOS_ARCH" \
             --runtime-bundle "$RUNNER_TEMP/mruntime"
 
@@ -808,10 +808,10 @@ jobs:
         if: ${{ !cancelled() && (steps.build.outcome == 'failure' || steps.mruntime.outcome == 'success') }}
         env:
           MACOS_ARCH: ${{ matrix.arch }}
-          MRUNTIME_ENDED: ${{ steps.wait-mruntime.outputs.ended }}
+          MRUNTIME_WAITED: ${{ steps.wait-mruntime.outputs.waited }}
         run: |
           test "$(uname -m)" = "$MACOS_ARCH"
-          python3 -I -B render-stream/scripts/lib/m-run.py --suite swap --phase runtime ${MRUNTIME_ENDED:+--resume "$MRUNTIME_ENDED"} \
+          python3 -I -B render-stream/scripts/lib/m-run.py --suite swap --phase runtime ${MRUNTIME_WAITED:+--waited "$MRUNTIME_WAITED"} \
             --repo "$GITHUB_WORKSPACE" --out "$RUNNER_TEMP/art" \
             --label "macos-swap-$MACOS_ARCH" --runtime-bundle "$RUNNER_TEMP/mruntime"
 

@@ -955,10 +955,10 @@ expected = r'''      - name: Native macOS capture, net and FMOD builds, tests an
         if: ${{ !cancelled() && (steps.build.outcome == 'failure' || steps.mruntime.outcome == 'success') }}
         env:
           MACOS_ARCH: ${{ matrix.arch }}
-          MRUNTIME_ENDED: ${{ steps.wait-mruntime.outputs.ended }}
+          MRUNTIME_WAITED: ${{ steps.wait-mruntime.outputs.waited }}
         run: |
           test "$(uname -m)" = "$MACOS_ARCH"
-          python3 -I render-stream/scripts/lib/m-run.py --phase runtime ${MRUNTIME_ENDED:+--resume "$MRUNTIME_ENDED"} \
+          python3 -I render-stream/scripts/lib/m-run.py --phase runtime ${MRUNTIME_WAITED:+--waited "$MRUNTIME_WAITED"} \
             --repo "$GITHUB_WORKSPACE" --out "$RUNNER_TEMP/art" --label "macos-$MACOS_ARCH" \
             --runtime-bundle "$RUNNER_TEMP/mruntime"
 
@@ -987,10 +987,10 @@ expected = r'''      - name: Native macOS capture, net and FMOD builds, tests an
         if: ${{ !cancelled() && (steps.build.outcome == 'failure' || steps.mruntime.outcome == 'success') }}
         env:
           MACOS_ARCH: ${{ matrix.arch }}
-          MRUNTIME_ENDED: ${{ steps.wait-mruntime.outputs.ended }}
+          MRUNTIME_WAITED: ${{ steps.wait-mruntime.outputs.waited }}
         run: |
           test "$(uname -m)" = "$MACOS_ARCH"
-          python3 -I -B render-stream/scripts/lib/m-run.py --suite swap --phase runtime ${MRUNTIME_ENDED:+--resume "$MRUNTIME_ENDED"} \
+          python3 -I -B render-stream/scripts/lib/m-run.py --suite swap --phase runtime ${MRUNTIME_WAITED:+--waited "$MRUNTIME_WAITED"} \
             --repo "$GITHUB_WORKSPACE" --out "$RUNNER_TEMP/art" \
             --label "macos-swap-$MACOS_ARCH" --runtime-bundle "$RUNNER_TEMP/mruntime"
 
@@ -1053,7 +1053,7 @@ for job_id, suite in (('macos', 'capture'), ('macos-swap', 'swap')):
     assert steps[runtime]['if'] == ("${{ !cancelled() && (steps.build.outcome == 'failure' || "
                                     "steps.mruntime.outcome == 'success') }}"), job_id
     assert 'continue-on-error' not in steps[runtime]
-    assert steps[runtime]['env']['MRUNTIME_ENDED'] == '${{ steps.wait-mruntime.outputs.ended }}'
+    assert steps[runtime]['env']['MRUNTIME_WAITED'] == '${{ steps.wait-mruntime.outputs.waited }}'
 
     def argv(step, **env):
         env = dict(os.environ, PATH=f'{fake}:{os.environ["PATH"]}', RUNNER_TEMP='/runner',
@@ -1064,9 +1064,9 @@ for job_id, suite in (('macos', 'capture'), ('macos-swap', 'swap')):
     built = argv(steps[build])
     assert built[built.index('--phase') + 1] == 'build' and built[built.index('--job-start') + 1] == '100'
     assert '--runtime-bundle' not in built
-    for ended, resume in (('250', ['--resume', '250']), ('', [])):
-        ran = argv(steps[runtime], MRUNTIME_ENDED=ended)
-        assert [a for i, a in enumerate(ran) if a == '--resume' or ran[i - 1] == '--resume'] == resume, ran
+    for waited, passed in (('250.375', ['--waited', '250.375']), ('', [])):
+        ran = argv(steps[runtime], MRUNTIME_WAITED=waited)
+        assert [a for i, a in enumerate(ran) if a == '--waited' or ran[i - 1] == '--waited'] == passed, ran
         assert ran[ran.index('--runtime-bundle') + 1] == '/runner/mruntime'
     for flag in ('--suite', '--label', '--out', '--repo'):
         assert (flag in built) == (flag in ran), (job_id, flag)
@@ -1137,7 +1137,7 @@ spec = yaml.safe_load((action / 'action.yml').read_text())
 step, = spec['runs']['steps']
 assert step['env'] == {'GH_TOKEN': '${{ github.token }}', 'MRUNTIME_WAITER': '${{ github.action_path }}/wait.py'}
 assert step['id'] == 'wait' and step['shell'] == 'bash' and step['run'] == 'python3 -I "$MRUNTIME_WAITER"'
-assert spec['outputs']['ended']['value'] == '${{ steps.wait.outputs.ended }}'
+assert spec['outputs']['waited']['value'] == '${{ steps.wait.outputs.waited }}'
 
 waiter = runpy.run_path(str(action / 'wait.py'))
 jobs = 'repos/fixture/repo/actions/runs/123/jobs?per_page=100'
@@ -1160,14 +1160,14 @@ cases = (
 )
 
 
-def exercise(output, name, replies, sleeps, error):
+def exercise(output, name, replies, sleeps, error, late=0):
     output.unlink(missing_ok=True)
     elapsed, intervals, remaining = 0, [], iter(replies)
 
     def sleep(seconds):
         nonlocal elapsed
         intervals.append(seconds)
-        elapsed += seconds
+        elapsed += seconds + late
 
     def api(command, *, timeout, encoding):
         path, reply = next(remaining)
@@ -1190,16 +1190,18 @@ def exercise(output, name, replies, sleeps, error):
         rc = waiter['main']()
     assert next(remaining, None) is None, name
     assert intervals == sleeps, (name, len(intervals))
-    assert f'macos-runtime-wait: s={elapsed}' in stdout.getvalue(), (name, stdout.getvalue())
+    assert f'macos-runtime-wait: s={elapsed:.0f}' in stdout.getvalue(), (name, stdout.getvalue())
     if error:
         assert rc == 1 and f'::error::{error}' in stderr.getvalue() and not output.exists(), (name, rc, stderr.getvalue())
     else:
-        assert rc == 0 and output.read_text() == f'ended={1000 + elapsed}\n', (name, rc, stderr.getvalue())
+        assert rc == 0 and output.read_text() == f'waited={elapsed}\n', (name, rc, output.read_text())
 
 
 with tempfile.TemporaryDirectory() as tmp:
     for case in cases:
         exercise(Path(tmp) / 'output', *case)
+    # The reported wait keeps its fraction of a second.
+    exercise(Path(tmp) / 'output', 'late wake-up', pending + ready, [30], '', late=0.375)
 PYTEST
 check "macOS compile counts include Make, Ninja and Cargo compile lines" python3 - "$ROOT" "$TMP" <<'PYTEST'
 import os, pathlib, subprocess, sys, yaml

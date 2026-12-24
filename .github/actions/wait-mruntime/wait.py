@@ -59,7 +59,7 @@ def main():
     try:
         wait_for_bundle(run)
         with Path(os.environ['GITHUB_OUTPUT']).open('a', encoding='utf-8') as stream:
-            stream.write(f'ended={time.time():.0f}\n')
+            stream.write(f'waited={time.monotonic() - start}\n')
     except (OSError, RuntimeError) as exc:
         print(f'::error::{exc}', file=sys.stderr)
         return 1

@@ -99,7 +99,7 @@ def read_phase_record(path, suite):
         if record["suite"] != suite:
             raise ValueError(f"it belongs to the {record['suite']} suite")
         if not all(key in record for key in ("checks", "stopped", "ctest", "ctest_retries", "net",
-                                             "active_s", "wall_s")):
+                                             "job_start", "wall_s")):
             raise ValueError("it is incomplete")
     except (OSError, ValueError, KeyError, TypeError) as exc:
         raise ValueError(f"no usable build-phase record: {exc}") from exc
@@ -189,8 +189,8 @@ def main():
                         help="run only the checks before, or from, the first use of the runtime bundle")
     parser.add_argument("--job-start", type=float,
                         help="with --phase build: epoch seconds at which the job's active time began")
-    parser.add_argument("--resume", type=float,
-                        help="with --phase runtime: epoch seconds at which the job stopped waiting")
+    parser.add_argument("--waited", type=float,
+                        help="with --phase runtime: seconds spent waiting for the bundle, which are not active time")
     args = parser.parse_args()
     if args.phase:
         if args.suite == "dev-paths-off":
@@ -238,15 +238,15 @@ def main():
     record_path = out / PHASE_RECORD
     if args.phase == "build":
         record_path.unlink(missing_ok=True)
-    # Active time already spent, and when the running stretch of it began.
-    spent, since = 0, args.job_start
+    # Active time is everything since the job started, less the wait for the runtime bundle.
+    job_start, waited = args.job_start, 0
     stopped = False
 
     def check(name, argv, **kwargs):
         nonlocal retries
         if args.phase:
             budget = PHASE_BUDGET_S[args.suite]
-            left = budget - spent - (time.time() - since)
+            left = budget - (time.time() - job_start - waited)
             if left <= 0:
                 raise ValueError(f"the job's {budget} s of active time ran out before {name}")
             kwargs["timeout_s"] = min(kwargs.get("timeout_s", 300), left)
@@ -268,10 +268,10 @@ def main():
             record = read_phase_record(record_path, args.suite)
             checks.extend(record["checks"])
             counts, net, retries = record["ctest"], record["net"], record["ctest_retries"]
-            spent, since, build_wall = record["active_s"], args.resume, record["wall_s"]
+            job_start, waited, build_wall = record["job_start"], args.waited, record["wall_s"]
             stopped = record["stopped"]
-            if not stopped and since is None:
-                raise ValueError("--phase runtime requires --resume after a passed build phase")
+            if not stopped and waited is None:
+                raise ValueError("--phase runtime requires --waited after a passed build phase")
         if stopped:
             print("m-run: the build phase failed; running no runtime check", flush=True)
         elif args.suite == "swap":
@@ -369,7 +369,7 @@ def main():
         # No summary here: a runtime phase that never runs leaves the row unjudged.
         write_json(record_path, {"suite": args.suite, "checks": checks, "stopped": stopped,
                    "ctest": counts, "ctest_retries": retries, "net": net,
-                   "active_s": round(time.time() - args.job_start, 3),
+                   "job_start": args.job_start,
                    "wall_s": round(time.monotonic() - start + off_wall, 3)})
         return int(stopped)
 

@@ -403,7 +403,7 @@ class PhaseTests(unittest.TestCase):
             "schema": "render-stream-m-manifest/1", "tests": [
                 {"name": "mswap", "exe": "mswap/mswap-driver.py", "interpreter": "python",
                  "args": ["--config", "mswap/mswap-{arch}.json"], "env": {}, "timeout_s": 1500}]}))
-        self.clock, self.calls, self.cost, self.fail = 1000.0, [], {}, set()
+        self.clock, self.calls, self.cost, self.failing = 1000.0, [], {}, set()
 
     def check_stub(self, name, argv, repo, out, expected_rc=0, timeout_s=300, env=None):
         self.calls.append((name, argv, expected_rc, timeout_s))
@@ -413,7 +413,7 @@ class PhaseTests(unittest.TestCase):
         if name == "m-imports-sabotage":
             (out / "imports-sabotage.json").write_text(json.dumps({"binaries": [{"slices": [
                 {"disallowed": [str(out / "sabotage/non-system.dylib")]}]}]}))
-        return {"name": name, "rc": int(name in self.fail), "wall_s": 1.0}
+        return {"name": name, "rc": int(name in self.failing), "wall_s": 1.0}
 
     def m_run(self, *extra, stub=True):
         argv = ["m-run", "--repo", str(self.repo), "--out", str(self.out), "--label", "macos-x86_64", *extra]
@@ -421,17 +421,19 @@ class PhaseTests(unittest.TestCase):
         with patch.object(sys, "argv", argv), check, \
                 patch.object(runner.platform, "system", return_value="Darwin"), \
                 patch.object(runner.platform, "machine", return_value="x86_64"), \
+                patch.object(runner.platform, "platform", return_value="macOS-stub"), \
                 patch.object(runner.time, "time", side_effect=lambda: self.clock), \
                 patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(self.repo / "summary.md")}), \
                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             return runner.main()
 
-    def build(self, *extra, **kwargs):
-        return self.m_run("--phase", "build", "--job-start", str(self.clock), *extra, **kwargs)
+    def build(self, *extra, setup=0, **kwargs):
+        return self.m_run("--phase", "build", "--job-start", str(self.clock - setup), *extra, **kwargs)
 
-    def resume(self, *extra, wait=0, **kwargs):
-        self.clock += wait
-        return self.m_run("--phase", "runtime", "--resume", str(self.clock),
+    def resume(self, *extra, wait=0, before=0, after=0, **kwargs):
+        # before and after: the job's active time on either side of the wait for the bundle.
+        self.clock += before + wait + after
+        return self.m_run("--phase", "runtime", "--waited", str(wait),
                           "--runtime-bundle", str(self.runtime), *extra, **kwargs)
 
     def report(self):
@@ -487,6 +489,36 @@ class PhaseTests(unittest.TestCase):
         self.assertEqual(bounds["m1-control"], 240)
         self.assertEqual(bounds["mfile-gate0-a"], 6000 - 5504 - 6)
 
+    def test_work_around_the_wait_is_charged_and_the_wait_is_not(self):
+        for suite, build, first, budget in (("capture", self.BUILD, "m-runtime-tests", 6000),
+                                            ("swap", ["m-build"], "m-imports", 2700)):
+            # An artifact that is there at once, and one that is late.
+            for wait in (0, 9000.375):
+                with self.subTest(suite=suite, wait=wait):
+                    # 40 s are left after 905 of setup, the build checks, 6 more and a 50 s download.
+                    self.calls = []
+                    self.cost = {"m-build": budget - 40 - 905 - (len(build) - 1) - 6 - 50}
+                    self.assertEqual(self.build("--suite", suite, setup=905), 0)
+                    self.calls = []
+                    self.resume("--suite", suite, wait=wait, before=6, after=50)
+                    self.assertEqual((self.names()[0], self.calls[0][3]), (first, 40))
+
+    def test_work_around_the_wait_can_exhaust_the_budget_before_any_runtime_check(self):
+        for suite, build, budget in (("capture", self.BUILD, 6000), ("swap", ["m-build"], 2700)):
+            for wait in (0, 9000.375):
+                with self.subTest(suite=suite, wait=wait):
+                    # One second over, and only with the work on both sides of the wait counted.
+                    self.calls = []
+                    self.cost = {"m-build": budget + 1 - 905 - (len(build) - 1) - 6 - 50}
+                    self.assertEqual(self.build("--suite", suite, setup=905), 0)
+                    self.assertEqual(self.resume("--suite", suite, wait=wait, before=6, after=50), 1)
+                    self.assertEqual(self.names(), build)
+                    report, summary = self.report()
+                    self.assertEqual(report["rc"], 1)
+                    self.assertEqual(summary["failed"], 1)
+                    self.assertEqual(summary["runs"][0]["failing"], ["macos-x86_64:m-bundle"])
+                    self.assertIn(f"{budget} s of active time ran out", (self.out / "logs/m-bundle.log").read_text())
+
     def test_an_exhausted_budget_fails_the_next_check_without_running_it(self):
         for suite, costly, last, budget in (("capture", "m1-arm", "m1-arm", 6000),
                                             ("swap", "m-imports", "m-imports", 2700)):
@@ -501,7 +533,7 @@ class PhaseTests(unittest.TestCase):
     def test_a_failed_build_phase_is_reported_without_any_runtime_check(self):
         for suite in ("capture", "swap"):
             with self.subTest(suite=suite):
-                self.calls, self.fail = [], {"m-build"}
+                self.calls, self.failing = [], {"m-build"}
                 self.assertEqual(self.build("--suite", suite), 1)
                 # The wait was skipped, so there is no bundle and no resume time.
                 self.assertEqual(self.m_run("--suite", suite, "--phase", "runtime",
@@ -557,7 +589,7 @@ class PhaseTests(unittest.TestCase):
         for failed, expected in ((set(), (0, "0", [])),
                                  ({self.OFF[0]}, (1, "1", ["macos-x86_64:" + self.OFF[0]]))):
             with self.subTest(failed=failed):
-                self.out, self.fail, self.calls = self.repo / f"off-{len(failed)}", failed, []
+                self.out, self.failing, self.calls = self.repo / f"off-{len(failed)}", failed, []
                 self.assertEqual(self.m_run("--suite", "dev-paths-off"), len(failed))
                 # Both builds run whatever the first one did, each with its own bound.
                 self.assertEqual([(name, argv[2:], bound) for name, argv, _, bound in self.calls],
@@ -581,11 +613,11 @@ class PhaseTests(unittest.TestCase):
                 self.assertEqual(self.report()[1]["runs"][0]["failing"], ["macos-x86_64:m-bundle"])
                 self.assertIn("no usable build-phase record", (self.out / "logs/m-bundle.log").read_text())
 
-    def test_the_runtime_phase_cannot_skip_its_bundle_or_resume_time(self):
+    def test_the_runtime_phase_cannot_skip_its_bundle_or_wait_time(self):
         self.assertEqual(self.build(), 0)
         self.calls = []
         with self.assertRaises(SystemExit) as refused:
-            self.m_run("--phase", "runtime", "--resume", "1")
+            self.m_run("--phase", "runtime", "--waited", "1")
         self.assertEqual(refused.exception.code, 2)
         self.assertEqual(self.m_run("--phase", "runtime", "--runtime-bundle", str(self.runtime)), 1)
         self.assertEqual(self.calls, [])

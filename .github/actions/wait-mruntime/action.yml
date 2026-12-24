@@ -2,9 +2,9 @@ name: Wait for macOS runtime bundle
 description: Wait for this run's mruntime artifact, failing if its producer completed without it.
 
 outputs:
-  ended:
-    description: Epoch seconds at which the wait ended, from which active time counts again.
-    value: ${{ steps.wait.outputs.ended }}
+  waited:
+    description: Seconds the wait took, which the job's active time leaves out.
+    value: ${{ steps.wait.outputs.waited }}
 
 runs:
   using: composite
