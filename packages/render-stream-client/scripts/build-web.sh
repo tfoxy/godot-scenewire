@@ -4,7 +4,7 @@
 # wasm32-unknown-unknown` offline and `wasm-bindgen =0.2.129 --target web`, into
 # $GSW_RENDER_STREAM_CLIENT_OUT (or the first argument):
 #
-#   rs_gsw_wasm_bg.wasm     the module
+#   rs_gsw_wasm_bg.wasm     the module, optimized (scripts/wasm-opt.sh)
 #   rs_gsw_wasm_client.js   wasm-bindgen's glue wrapped in a factory (glue-factory.mjs): serve it by
 #                           URL as the client's `core.glueUrl`, never bundle it
 #   basis_transcoder.wasm   the opt-in texture transcoder module
@@ -50,6 +50,8 @@ STAGE="$(mktemp -d "${OUT}/.stage.XXXXXX")"
 trap 'rm -rf "$STAGE"' EXIT
 "$WASM_BINDGEN" --target web --out-name rs_gsw_wasm --out-dir "$STAGE" \
 	"${WASM}/target/wasm32-unknown-unknown/release/rs_gsw_wasm.wasm"
+# -g keeps the function names, which the CPU profiles need.
+"${ROOT}/scripts/wasm-opt.sh" "${STAGE}/rs_gsw_wasm_bg.wasm" -O3 -g
 node "${HERE}/glue-factory.mjs" "${STAGE}/rs_gsw_wasm.js" "${STAGE}/rs_gsw_wasm_client.js"
 basis_dir="$(bash "${ROOT}/render-stream/scripts/build-basis-transcoder.sh")"
 basis_digest="$(basename "$basis_dir")"

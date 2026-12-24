@@ -29,7 +29,7 @@ inputs:
     description: emsdk 4.0.11 at ~/.cache/godot-render-stream/emsdk
     default: "false"
   wasm-bindgen:
-    description: wasm-bindgen-cli 0.2.129 (release tarball, pinned sha) and the wasm32-unknown-unknown target
+    description: wasm-bindgen-cli 0.2.129 and wasm-opt 123 (release tarballs, pinned sha) and the wasm32-unknown-unknown target
     default: "false"
   fonts:
     description: gate 4 fonts, sparse checkout of godotengine/godot 4.5.1-stable thirdparty/fonts next to the repo
@@ -526,9 +526,9 @@ runs:
       if: inputs.wasm-bindgen == 'true'
       with:
         path: ~/.cache/godot-render-stream/bin
-        key: wasm-bindgen-0.2.129-${{ runner.os }}
+        key: wasm-bindgen-0.2.129-wasm-opt-123-${{ runner.os }}
 
-    - name: wasm-bindgen 0.2.129
+    - name: wasm-bindgen 0.2.129 and wasm-opt 123
       if: inputs.wasm-bindgen == 'true'
       shell: bash
       run: |
@@ -543,8 +543,16 @@ runs:
           tar -xzf "$d/wb.tar.gz" -C "$b" --strip-components=1 "$n/wasm-bindgen"
           rm -rf "$d"
         fi
+        if [ ! -x "$b/wasm-opt" ]; then
+          d="$(mktemp -d)"
+          curl -fsSL --retry 3 -o "$d/binaryen.tar.gz" "https://github.com/WebAssembly/binaryen/releases/download/version_123/binaryen-version_123-x86_64-linux.tar.gz"
+          echo "e959f2170af4c20c552e9de3a0253704d6a9d2766e8fdb88e4d6ac4bae9388fe  $d/binaryen.tar.gz" | sha256sum -c --quiet -
+          tar -xzf "$d/binaryen.tar.gz" -C "$b" --strip-components=2 binaryen-version_123/bin/wasm-opt
+          rm -rf "$d"
+        fi
         echo "$b" >>"$GITHUB_PATH"
         "$b/wasm-bindgen" --version
+        "$b/wasm-opt" --version
 
     - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       if: inputs.wasm-bindgen == 'true' && inputs.save == 'true' && steps.wb-cache.outputs.cache-hit != 'true'

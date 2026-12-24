@@ -52,6 +52,8 @@ if [ "${wasm}" = 1 ]; then
   (cd "${WASM}" && cargo build --offline --release --target wasm32-unknown-unknown --manifest-path "${WASM}/Cargo.toml")
   "${WASM_BINDGEN}" --target web --out-name rs_gsw_wasm --out-dir "${OUT}/gsw-rs" \
     "${WASM}/target/wasm32-unknown-unknown/release/rs_gsw_wasm.wasm"
+  # As in the client's build-web.sh: benches and checks measure the module that ships.
+  "${ROOT}/scripts/wasm-opt.sh" "${OUT}/gsw-rs/rs_gsw_wasm_bg.wasm" -O3 -g
 fi
 
 ln -sfn "${sha}" "${ROOT}/artifacts/render-stream/rs-core/latest"
