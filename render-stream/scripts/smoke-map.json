@@ -801,6 +801,22 @@
       "reach": ["native:*@*", "g7live:*@native", "g7x:*"]
     },
     {
+      "why": "Optimizes every WebAssembly module: the shared core, the stream client and the canvas. It reaches what the three scripts that call it reach",
+      "paths": ["scripts/wasm-opt.sh"],
+      "reach": [
+        "native:*@rust",
+        "g7:*@*",
+        "g7live:*@native",
+        "cargo:render-stream/rs-core",
+        "cargo:render-stream/rs-core-capi",
+        "cargo:render-stream/web/gsw-rs",
+        "bench-instr",
+        "g7x:*",
+        "canvas-pixel",
+        "pnpm-test"
+      ]
+    },
+    {
       "why": "The shared Rust core and C API, native receivers, Gate 7 shared-core checks and the native replay benchmark.",
       "paths": [
         "render-stream/rs-core/**",
