@@ -273,25 +273,50 @@ runs:
       shell: bash
       run: echo "os=${ImageOS:?ImageOS is unset on this runner}" >>"$GITHUB_OUTPUT"
 
-    # Build scripts, proc macros and crate tests are host-specific. The hash covers Cargo.lock
-    # and both checkout-local patches (vendor/str0m-rust-crypto and vendor/wtransport).
+    # Apple's compiler and SDK go into the built objects, so the rs-net key names both.
+    - name: Apple toolchain versions
+      id: apple-toolchain
+      if: runner.os == 'macOS' && inputs.rs-net-target == 'true'
+      shell: bash
+      run: |
+        xcode="$(xcodebuild -version | tr -cs '[:alnum:].' '-')"
+        sdk="$(xcrun --show-sdk-version)"
+        echo "xcode=${xcode%-}" >>"$GITHUB_OUTPUT"
+        echo "sdk=$sdk" >>"$GITHUB_OUTPUT"
+
+    # Build scripts, proc macros and crate tests are host-specific. The hash covers Cargo.lock,
+    # both checkout-local patches (vendor/str0m-rust-crypto and vendor/wtransport), the C header
+    # a crate test includes and the build script.
     - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       id: rsnet-target-cache
       if: runner.os == 'macOS' && inputs.rs-net-target == 'true'
       with:
         path: render-stream/rs-net/target
-        key: rsnet-target-macOS-${{ steps.image.outputs.os }}-${{ runner.arch }}-${{ inputs.rust-version }}-${{ hashFiles('render-stream/rs-net/**') }}
+        key: rsnet-target-macOS-${{ steps.image.outputs.os }}-${{ runner.arch }}-${{ inputs.rust-version }}-${{ steps.apple-toolchain.outputs.xcode }}-sdk${{ steps.apple-toolchain.outputs.sdk }}-${{ hashFiles('render-stream/rs-net/**', 'render-stream/capture/src/grc_net_rtc.h', 'render-stream/scripts/build-rs-net.sh') }}
         restore-keys: rsnet-target-macOS-${{ steps.image.outputs.os }}-${{ runner.arch }}-${{ inputs.rust-version }}-
 
-    - name: Invalidate checkout sources after a non-exact rs-net cache restore
-      id: invalidate-rsnet-target
-      if: >-
-        steps.rsnet-target-cache.outcome == 'success' &&
-        steps.rsnet-target-cache.outputs.cache-matched-key != steps.rsnet-target-cache.outputs.cache-primary-key
+    # Cargo judges a local crate by file times, and a fresh checkout is newer than any restored
+    # output. Only a cache of exactly this key whose seed built both variants (its marker says
+    # so) is reused: its sources are dated far into the past. Every other restore is dated now,
+    # so Cargo rebuilds the local host and target units, also when the cache's dep-info is newer
+    # than this checkout. Cargo still runs the crate tests either way.
+    - name: Date checkout sources for the restored rs-net cache
+      id: date-rsnet-sources
+      if: steps.rsnet-target-cache.outcome == 'success'
       shell: bash
-      # A prefix cache's dep-info can be newer than this checkout. Date every local crate
-      # after the restore so Cargo rebuilds its host and target units.
-      run: git ls-files -z -- render-stream/rs-net | xargs -0 touch
+      env:
+        KEY: ${{ steps.rsnet-target-cache.outputs.cache-primary-key }}
+        MATCHED: ${{ steps.rsnet-target-cache.outputs.cache-matched-key }}
+      run: |
+        marker=render-stream/rs-net/target/.seeded-key
+        sources=(render-stream/rs-net render-stream/capture/src/grc_net_rtc.h)
+        if [ "$MATCHED" = "$KEY" ] && [ -f "$marker" ] && [ "$(cat "$marker")" = "$KEY" ]; then
+          git ls-files -z -- "${sources[@]}" | TZ=UTC0 xargs -0 touch -t 200001010000
+          echo 'rs-net cache: seeded for this key; sources dated 2000-01-01'
+        else
+          git ls-files -z -- "${sources[@]}" | xargs -0 touch
+          echo 'rs-net cache: not seeded for this key; local crates rebuild'
+        fi
 
     - name: Install ccache
       id: ccache-config
@@ -619,10 +644,17 @@ runs:
       continue-on-error: true
       if: inputs.save == 'true' && steps.rsnet-target-cache.outcome == 'success' && steps.rsnet-target-cache.outputs.cache-hit != 'true'
       shell: bash
+      env:
+        KEY: ${{ steps.rsnet-target-cache.outputs.cache-primary-key }}
+      # The marker vouches for the saved outputs: a restored one goes first, and only a seed
+      # whose two variants both succeeded writes its own.
       run: |
+        marker=render-stream/rs-net/target/.seeded-key
+        rm -f "$marker"
         rc=0
         bash render-stream/scripts/build-rs-net.sh --target macos || rc=$?
         bash render-stream/scripts/build-rs-net.sh --target macos --no-dev-paths --no-test || rc=$?
+        if [ "$rc" = 0 ]; then printf '%s\n' "$KEY" >"$marker"; fi
         exit "$rc"
 
     - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

@@ -1340,22 +1340,29 @@ action = yaml.safe_load((root / '.github/actions/rs-setup/action.yml').read_text
 steps = action['runs']['steps']
 assert action['inputs']['rs-net-target']['default'] == 'false'
 image = next(s for s in steps if s.get('id') == 'image')
+toolchain = next(s for s in steps if s.get('id') == 'apple-toolchain')
 restore = next(s for s in steps if s.get('id') == 'rsnet-target-cache')
-invalidate = next(s for s in steps if s.get('id') == 'invalidate-rsnet-target')
+dating = next(s for s in steps if s.get('id') == 'date-rsnet-sources')
 warm = next(s for s in steps if s.get('id') == 'seed-rsnet-target')
 save = next(s for s in steps if s.get('with', {}).get('key') ==
             '${{ steps.rsnet-target-cache.outputs.cache-primary-key }}')
-assert steps.index(image) < steps.index(restore) < steps.index(invalidate) < steps.index(warm) < steps.index(save)
+order = [steps.index(s) for s in (image, toolchain, restore, dating, warm, save)]
+assert order == sorted(order)
 assert "inputs.rs-net-target == 'true'" in image['if']
-assert "runner.os == 'macOS'" in restore['if'] and "inputs.rs-net-target == 'true'" in restore['if']
-assert invalidate['if'] == (
-    "steps.rsnet-target-cache.outcome == 'success' && "
-    "steps.rsnet-target-cache.outputs.cache-matched-key != steps.rsnet-target-cache.outputs.cache-primary-key")
+for step in (toolchain, restore):
+    assert step['if'] == "runner.os == 'macOS' && inputs.rs-net-target == 'true'"
+assert dating['if'] == "steps.rsnet-target-cache.outcome == 'success'"
+assert dating['env'] == {
+    'KEY': '${{ steps.rsnet-target-cache.outputs.cache-primary-key }}',
+    'MATCHED': '${{ steps.rsnet-target-cache.outputs.cache-matched-key }}'}
+assert warm['env'] == {'KEY': '${{ steps.rsnet-target-cache.outputs.cache-primary-key }}'}
 prefix = 'rsnet-target-macOS-${{ steps.image.outputs.os }}-${{ runner.arch }}-${{ inputs.rust-version }}-'
 assert restore['uses'].startswith('actions/cache/restore@')
 assert restore['with'] == {
     'path': 'render-stream/rs-net/target',
-    'key': prefix + "${{ hashFiles('render-stream/rs-net/**') }}",
+    'key': prefix + '${{ steps.apple-toolchain.outputs.xcode }}-sdk${{ steps.apple-toolchain.outputs.sdk }}-' +
+           "${{ hashFiles('render-stream/rs-net/**', 'render-stream/capture/src/grc_net_rtc.h', "
+           "'render-stream/scripts/build-rs-net.sh') }}",
     'restore-keys': prefix,
 }
 assert save['uses'].startswith('actions/cache/save@')
@@ -1390,15 +1397,44 @@ assert setup['rs-net-target'] == setup['save'] == 'true'
 assert 'render-stream/rs-net/**' in seed[True]['push']['paths']
 assert 'render-stream/scripts/build-rs-net.sh' in seed[True]['push']['paths']
 PYTEST
-if cargo --version >/dev/null 2>&1; then
-check "a partial rs-net target cache rebuilds failing checkout tests and local dependencies" python3 - "$ROOT" "$TMP" <<'PYTEST'
-import os, pathlib, re, subprocess, sys, yaml
+check "the rs-net cache key names the Apple toolchain the outputs were built with" python3 - "$ROOT" "$TMP" <<'PYTEST'
+import os, pathlib, subprocess, sys, yaml
 root, tmp = map(pathlib.Path, sys.argv[1:])
 steps = yaml.safe_load((root / '.github/actions/rs-setup/action.yml').read_text())['runs']['steps']
-invalidate = next(step['run'] for step in steps if step.get('id') == 'invalidate-rsnet-target')
+step = next(s for s in steps if s.get('id') == 'apple-toolchain')
+stubs = tmp / 'apple-toolchain-stubs'
+stubs.mkdir()
+(stubs / 'xcodebuild').write_text('#!/bin/sh\nprintf "Xcode 16.4\\nBuild version 16F6\\n"\n')
+(stubs / 'xcrun').write_text('#!/bin/sh\necho 15.5\n')
+for stub in stubs.iterdir():
+    stub.chmod(0o755)
+output = tmp / 'apple-toolchain-output'
+env = dict(os.environ, PATH=f'{stubs}:{os.environ["PATH"]}', GITHUB_OUTPUT=str(output))
+command = ['bash', '-eo', 'pipefail', '-c', step['run']]
+subprocess.run(command, env=env, check=True, timeout=10)
+assert output.read_text().splitlines() == ['xcode=Xcode-16.4-Build-version-16F6', 'sdk=15.5']
+# A version that cannot be read fails the step: it never becomes an empty part of the key.
+for tool in ('xcodebuild', 'xcrun'):
+    working = (stubs / tool).read_text()
+    (stubs / tool).write_text('#!/bin/sh\nexit 1\n')
+    output.write_text('')
+    assert subprocess.run(command, env=env, timeout=10).returncode != 0, tool
+    assert output.read_text() == '', tool
+    (stubs / tool).write_text(working)
+PYTEST
+if cargo --version >/dev/null 2>&1; then
+check "rs-net cache reuse: exact seeded restores stay fresh; prefix, unseeded and failed-seed restores rebuild" python3 - "$ROOT" "$TMP" <<'PYTEST'
+import os, pathlib, re, shutil, subprocess, sys, yaml
+root, tmp = map(pathlib.Path, sys.argv[1:])
+steps = yaml.safe_load((root / '.github/actions/rs-setup/action.yml').read_text())['runs']['steps']
+dating = next(step['run'] for step in steps if step.get('id') == 'date-rsnet-sources')
+seeding = next(step['run'] for step in steps if step.get('id') == 'seed-rsnet-target')
 workspace = tmp / 'rs-net-cache-workspace'
 net = workspace / 'render-stream/rs-net'
 dependency = net / 'vendor/probe-dep'
+header = workspace / 'render-stream/capture/src/grc_net_rtc.h'
+target = net / 'target'
+marker = target / '.seeded-key'
 
 for crate, name, deps in (
     (net, 'probe-rs-net', '[dependencies]\nprobe-dep = {path = "vendor/probe-dep"}\n'),
@@ -1408,44 +1444,136 @@ for crate, name, deps in (
     (crate / 'Cargo.toml').write_text(f'[package]\nname = "{name}"\nversion = "0.1.0"\nedition = "2021"\n{deps}')
 net_src = net / 'src/lib.rs'
 dep_src = dependency / 'src/lib.rs'
-
-def write_sources(expected, actual):
-    net_src.write_text(f'#[test] fn checkout_source() {{ assert_eq!(probe_dep::value(), {expected}); }}\n')
-    dep_src.write_text(f'pub fn value() -> i32 {{ {actual} }}\n')
-
-target = net / 'target'
-env = dict(os.environ, CARGO_TARGET_DIR=str(target), CARGO_TERM_COLOR='never')
+header.parent.mkdir(parents=True)
+env = dict(os.environ, CARGO_TARGET_DIR=str(target), CARGO_TERM_COLOR='never', LC_ALL='C')
 host = re.search(r'^host: (\S+)$', subprocess.check_output(['cargo', '-vV'], text=True), re.M)[1]
 
-def cargo_test(*options):
-    return subprocess.run(['cargo', 'test', '-v', '--offline', '--release', '--target', host, *options],
-                          cwd=net, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60)
+# The seed step calls the build script; this one builds the fixture's crates, or fails without
+# building anything, as a broken toolchain would.
+builder = workspace / 'render-stream/scripts/build-rs-net.sh'
+builder.parent.mkdir(parents=True)
+builder.write_text(f"""#!/usr/bin/env bash
+[ -z "${{SEED_FAILS:-}}" ] || exit 1
+cd render-stream/rs-net
+case "$*" in
+  *--no-test*) [ -z "${{OFF_FAILS:-}}" ] || exit 1; cargo build --offline --release --target {host} ;;
+  *) cargo test --offline --release --target {host} ;;
+esac
+""")
 
-write_sources(expected=1, actual=1)
-seed = cargo_test()
-assert seed.returncode == 0 and '1 passed; 0 failed' in seed.stdout, seed.stdout
-archive = tmp / 'rs-net-seed-target'
-target.rename(archive)
 
-write_sources(expected=2, actual=3)
-old = 1600000000
-for source in (net_src, dep_src):
-    os.utime(source, (old, old))
+def checkout(expected, actual, written=None):
+    """A fresh checkout: the tracked sources, dated now unless `written` says otherwise."""
+    net_src.write_text('#[test] fn checkout_source() { assert_eq!(probe_dep::value(), '
+                       f'{expected}); let _ = include_str!("../../capture/src/grc_net_rtc.h"); }}\n')
+    dep_src.write_text(f'pub fn value() -> i32 {{ {actual} }}\n')
+    header.write_text('/* abi */\n')
+    if written:
+        for source in (net_src, dep_src, header):
+            os.utime(source, (written, written))
+
+
+def step(script, **values):
+    return subprocess.run(['bash', '-eo', 'pipefail', '-c', script], cwd=workspace, env=dict(env, **values),
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=120)
+
+
+def restore(cache):
+    shutil.rmtree(target, ignore_errors=True)
+    if cache:
+        shutil.copytree(cache, target)  # keeps file times, as the cache action's tar does
+
+
+def cargo_test():
+    return subprocess.run(['cargo', 'test', '--offline', '--locked', '--release', '--target', host],
+                          cwd=net, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                          text=True, timeout=120)
+
+
+def compiled(result):
+    return sorted(set(re.findall(r'^\s*Compiling (\S+)', result.stdout, re.M)))
+
+
+OLD = 1600000000
+BOTH = ['probe-dep', 'probe-rs-net']
+# No cache: nothing to reuse, and everything compiles.
+checkout(1, 1)
 subprocess.run(['git', 'init', '-q', str(workspace)], check=True)
-subprocess.run(['git', 'add', 'render-stream/rs-net'], cwd=workspace, check=True)
-archive.rename(target)
+subprocess.run(['git', 'add', 'render-stream'], cwd=workspace, check=True)
+restore(None)
+result = step(dating, KEY='key-a', MATCHED='')
+assert result.returncode == 0 and 'local crates rebuild' in result.stdout, result.stdout
+result = step(seeding, KEY='key-a')
+assert result.returncode == 0 and set(BOTH) <= set(compiled(result)), result.stdout
+assert marker.read_text() == 'key-a\n'
+seeded = tmp / 'rs-net-seeded-a'
+shutil.copytree(target, seeded)
 
-stale = cargo_test('--locked')
-assert stale.returncode == 0 and 'Fresh probe-rs-net' in stale.stdout, stale.stdout
-subprocess.run(['bash', '-eo', 'pipefail', '-c', invalidate], cwd=workspace, check=True)
-assert all(source.stat().st_mtime > old for source in (net_src, dep_src))
-checkout = cargo_test('--locked')
-assert checkout.returncode == 101 and '0 passed; 1 failed' in checkout.stdout, checkout.stdout
-assert re.search(r'left: 3\s+right: 2', checkout.stdout), checkout.stdout
-print('seed: 1 passed; stale restore without invalidation: Fresh, 1 passed; after invalidation: 1 failed (3 vs 2)')
+# Exact key and matching marker: a newer checkout compiles nothing and still runs the tests.
+# The control shows Cargo would rebuild it without the dating step.
+checkout(1, 1)
+restore(seeded)
+control = cargo_test()
+assert control.returncode == 0 and compiled(control) == BOTH, control.stdout
+checkout(1, 1)
+restore(seeded)
+result = step(dating, KEY='key-a', MATCHED='key-a')
+assert result.returncode == 0 and 'dated 2000-01-01' in result.stdout, result.stdout
+for source in (net_src, dep_src, header):
+    assert source.stat().st_mtime == 946684800, source
+result = cargo_test()
+assert result.returncode == 0 and compiled(result) == [], result.stdout
+assert '1 passed; 0 failed' in result.stdout, result.stdout
+
+# Prefix hit: the cache is newer than the checkout's changed sources, so only the dating step
+# makes Cargo see them.
+checkout(2, 3, written=OLD)
+restore(seeded)
+stale = cargo_test()
+assert stale.returncode == 0 and compiled(stale) == [], stale.stdout
+restore(seeded)
+result = step(dating, KEY='key-b', MATCHED='key-a')
+assert result.returncode == 0 and 'local crates rebuild' in result.stdout, result.stdout
+assert all(source.stat().st_mtime > OLD for source in (net_src, dep_src, header))
+result = cargo_test()
+assert compiled(result) == BOTH and result.returncode == 101, result.stdout
+assert re.search(r'left: 3\s+right: 2', result.stdout), result.stdout
+
+# A seed that fails on a prefix restore drops the restored marker and writes none. The cache is
+# saved all the same, here holding the older, passing build.
+checkout(2, 3, written=OLD)
+restore(seeded)
+assert step(dating, KEY='key-b', MATCHED='key-a').returncode == 0
+result = step(seeding, KEY='key-b', SEED_FAILS='1')
+assert result.returncode == 1 and not marker.exists(), result.stdout
+failed = tmp / 'rs-net-seeded-b'
+shutil.copytree(target, failed)
+# The exact restore of that save must rebuild: left alone, Cargo reports the stale success.
+checkout(2, 3, written=OLD)
+restore(failed)
+stale = cargo_test()
+assert stale.returncode == 0 and compiled(stale) == [] and '1 passed; 0 failed' in stale.stdout, stale.stdout
+restore(failed)
+result = step(dating, KEY='key-b', MATCHED='key-b')
+assert result.returncode == 0 and 'local crates rebuild' in result.stdout, result.stdout
+result = cargo_test()
+assert compiled(result) == BOTH and result.returncode == 101, result.stdout
+# So does an exact restore of a cache that carries another key's marker.
+checkout(2, 3, written=OLD)
+restore(seeded)
+assert step(dating, KEY='key-b', MATCHED='key-b').returncode == 0
+result = cargo_test()
+assert compiled(result) == BOTH and result.returncode == 101, result.stdout
+
+# A seed whose second variant alone fails writes no marker either.
+checkout(1, 1)
+restore(seeded)
+result = step(seeding, KEY='key-c', OFF_FAILS='1')
+assert result.returncode == 1 and not marker.exists(), result.stdout
+print('exact+marker: 0 compiled; prefix, no cache, failed seed and foreign marker: both crates compiled')
 PYTEST
 else
-  echo "SKIP rs-net partial-cache fixture (cargo unavailable)"
+  echo "SKIP rs-net cache reuse fixture (cargo unavailable)"
 fi
 check "capture compiler caches restore by target and only save after the matching seed build" python3 - "$ROOT" "$TMP" <<'PYTEST'
 import os, pathlib, subprocess, sys, yaml
