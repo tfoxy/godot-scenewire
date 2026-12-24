@@ -628,7 +628,7 @@
       "exclusive": true
     },
     {
-      "why": "Windows toolchain, imports and version-resource gates, bundle runner and release packaging: pure self-tests and the Windows bundle only",
+      "why": "Windows toolchain, imports and version-resource gates, bundle runner and release packaging: pure self-tests and the Windows bundle only (the allocator benchmark scripts are run by hand)",
       "paths": [
         "render-stream/capture/cmake/llvm-mingw-x86_64.cmake",
         "render-stream/capture/cmake/windows.cmake",
@@ -637,6 +637,8 @@
         "render-stream/capture/test/calib_pe_self_test.cpp",
         "render-stream/scripts/lib/llvm-mingw.sh",
         "render-stream/scripts/w-imports.py",
+        "render-stream/scripts/w-alloc-check.py",
+        "render-stream/scripts/build-windows-alloc.sh",
         "render-stream/scripts/w-version.py",
         "render-stream/scripts/test/test-w-version.py",
         "render-stream/scripts/build-windows-release.sh",
@@ -1080,6 +1082,7 @@
       "why": "shared leg machinery and decoders: every native gate and every gate 7 group",
       "paths": [
         "render-stream/scripts/lib/legs.sh",
+        "render-stream/scripts/lib/evidence-out.sh",
         "render-stream/scripts/lib/gamescope.sh",
         "render-stream/scripts/lib/render-stream-*.ts",
         "render-stream/scripts/lib/provenance.ts",
