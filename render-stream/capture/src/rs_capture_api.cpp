@@ -127,8 +127,8 @@ int Api::arm(const Value::Object &options, const Validator &validate) {
     return refuse(31, "arm-config-invalid");
   }
   if (const auto frames = settings.find("GRC_CAPTURE_FRAMES"); frames != settings.end() &&
-      (frames->second != "1" || !settings.contains("GRC_SHADER_POLICY"))) {
-    detail_ = "GRC_CAPTURE_FRAMES requires 1 and a parametersOnly arm";
+      frames->second != "1") {
+    detail_ = "GRC_CAPTURE_FRAMES must be 1";
     return refuse(31, "arm-config-invalid");
   }
   if (validate && !validate(settings, &detail_)) return refuse(31, "arm-config-invalid");

@@ -148,6 +148,14 @@ void test_presentation() {
   check(api.set_presentation(valid, present) != 0 && api.last_refusal() == "capture-shutdown",
         "presentation refuses shutdown");
 }
+void test_capture_frames_without_policy() {
+  Api api;
+  api.loaded(State::Standby);
+  check(api.arm({{"GRC_CAPTURE_FRAMES", 1}}) == 0, "capture frames need no shader policy");
+  const auto settings = api.arm_point();
+  check(settings.at("GRC_CAPTURE_FRAMES") == "1" && !settings.contains("GRC_SHADER_POLICY"),
+        "the arm keeps its configured shader policy");
+}
 void test_lifecycle() {
   Api api;
   check(!api.called() && !api.can_arm() && api.phase() == State::Loading, "initial loading");
@@ -167,7 +175,7 @@ void test_lifecycle() {
   api.take_signals();
   check(std::get<bool>(api.state().at("supports_parameters_only").data), "shader policy available");
   check(api.arm({{"GRC_SHADER_POLICY", "source"}}) == 31, "cannot enable source per arm");
-  check(api.arm({{"GRC_CAPTURE_FRAMES", 1}}) == 31, "capture frames need a strict arm");
+  check(api.arm({{"GRC_CAPTURE_FRAMES", "0"}}) == 31, "capture frames accept only 1");
   check(api.arm({{"GRC_CAPTURE_FRAMES", "0"}, {"GRC_SHADER_POLICY", "parametersOnly"}}) == 31,
         "invalid capture frame opt-in");
   check(api.arm({{"GRC_CAPTURE_FRAMES", 1}, {"GRC_SHADER_POLICY", "parametersOnly"},
@@ -569,6 +577,7 @@ int main() {
   test_presentation();
   test_env_disarm();
   test_refusals();
+  test_capture_frames_without_policy();
   test_lifecycle();
   test_teardown();
   test_attachment();

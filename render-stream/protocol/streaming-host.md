@@ -54,7 +54,7 @@ that header followed by a full transaction starting at sequence 1.
 ## Associating host data with a captured picture
 
 Hosts can check for both signals below before passing `"GRC_CAPTURE_FRAMES": "1"`
-alongside `"GRC_SHADER_POLICY": "parametersOnly"` to `arm`. Confirm `capture_frames` in
+to `arm`, with or without a shader policy. Confirm `capture_frames` in
 `armed(info)`. This option lasts one arm and affects every viewer of it. It dates live
 transactions and their associated records by the original snapshot frame, including
 when a texture worker delays publication. Other arms keep delivery callback numbering.
