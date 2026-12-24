@@ -533,7 +533,7 @@ void Hub::close_open(std::uint64_t frame) {
   }
 }
 
-std::vector<ConnectionSummary> Hub::summaries() const {
+std::vector<ConnectionSummary> Hub::summaries(bool distributions) const {
   std::vector<ConnectionSummary> out;
   for (const auto &entry : conns_) {
     const Conn &c = *entry.second;
@@ -541,12 +541,14 @@ std::vector<ConnectionSummary> Hub::summaries() const {
     s.carried_size = c.carried_count;
     s.w_eff = c.effective_window();
     s.srtt_us = static_cast<std::uint64_t>(c.srtt_ns / 1000);
-    s.credit_rtt_us = latency_stats(c.credit_rtt);
+    if (distributions) s.credit_rtt_us = latency_stats(c.credit_rtt);
 #if SCENEWIRE_DEV_PATHS
-    for (std::size_t i = 0; i < 3; ++i) {
-      s.ack_latency_us[i] = latency_stats(c.latency[i]);
+    if (distributions) {
+      for (std::size_t i = 0; i < 3; ++i) {
+        s.ack_latency_us[i] = latency_stats(c.latency[i]);
+      }
+      s.credit_rtt_frames = latency_stats(c.credit_frames);
     }
-    s.credit_rtt_frames = latency_stats(c.credit_frames);
     s.credit_rtt_count = c.credit_rtt.size();
     for (const std::uint64_t v : c.credit_rtt) s.credit_rtt_sum_us += v;
     for (const std::uint64_t v : c.credit_frames) s.credit_rtt_frames_sum += v;

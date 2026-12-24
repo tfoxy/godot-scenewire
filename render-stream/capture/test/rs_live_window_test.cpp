@@ -1225,6 +1225,8 @@ void test_wide_window_measures_callback_period() {
     rig.step(period);
     check(rig.summary().w_eff == (period == 33333333ULL ? 3 : 7),
           "wide: window uses measured 30/120 Hz callbacks rather than assuming 60 Hz");
+    check(rig.hub.summaries(false).at(0).w_eff == rig.summary().w_eff,
+          "wide: the timeline reads the same effective window");
     rig.credit(2, 2 * period + 96000000);
     check(rig.summary().srtt_us == 54000, "wide: RTT EWMA weights the next sample by 1/8");
   }

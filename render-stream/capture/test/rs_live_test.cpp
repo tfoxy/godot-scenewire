@@ -485,6 +485,14 @@ struct Rig {
   std::string stream_id() const { return hub.summaries().at(0).stream_id; }
 };
 
+// What the perf timeline writes for a connection.
+std::vector<std::uint64_t> timeline_counters(const ConnectionSummary &c) {
+  return {c.connection, c.sent, c.credits, c.coalesced, c.ticks_credit_blocked, c.max_pending_age_us, c.bytes_sent,
+          c.acks[0], c.acks[1], c.acks[2], c.w_eff, c.srtt_us, c.max_in_flight, c.max_queued_bytes,
+          c.credit_rtt_count, c.credit_rtt_sum_us, c.credit_rtt_frames_sum, c.carried_size, c.shared_sends,
+          c.credit_window};
+}
+
 void test_hello_and_first_transaction() {
   Rig rig;
   rig.hub.on_event(opened(7), 0);
@@ -700,7 +708,7 @@ void test_credit_stages() {
   applied.hub.on_event(text(2, ack(applied.stream_id(), 1, "received")), applied.frame);
   applied.step(1);
   check(applied.transport.of(Sent::Binary).size() == 2, "received does not credit under applied");
-  applied.hub.on_event(text(2, ack(applied.stream_id(), 1, "applied")), applied.frame);
+  applied.hub.on_event(text(2, ack(applied.stream_id(), 1, "applied"), applied.frame * 16000000ULL + 5000000), applied.frame);
   applied.step(1);
   bin = applied.transport.of(Sent::Binary);
   check(bin.size() == 3, "applied credits under applied");
@@ -709,6 +717,16 @@ void test_credit_stages() {
     check(has(t2, "\"items\":[]") && has(t2, "\"removed_items\":[]"),
           "an unchanged state is an empty patch");
   }
+
+  // The perf timeline reads counters only: the same values, without the sorted distributions.
+  const ConnectionSummary full = applied.hub.summaries().at(0);
+  const ConnectionSummary tick = applied.hub.summaries(false).at(0);
+  check(full.credit_rtt_us.count == 1 && full.credit_rtt_count == 1 && full.credit_rtt_sum_us == 21000 &&
+            full.credit_rtt_frames_sum == 1 && full.srtt_us == 21000,
+        "one credit sample of 21 ms and one frame");
+  check(tick.credit_rtt_us.count == 0 && tick.credit_rtt_frames.count == 0 && tick.ack_latency_us[1].count == 0,
+        "counters come without distributions");
+  check(timeline_counters(tick) == timeline_counters(full), "the timeline's counters equal the full summary's");
 }
 
 void test_resync() {
@@ -1563,6 +1581,12 @@ std::map<std::uint32_t, std::vector<std::vector<std::uint8_t>>> sp_run(
   }
   if (summaries != nullptr) {
     *summaries = hub.summaries();
+    const auto ticks = hub.summaries(false);
+    bool same = ticks.size() == summaries->size();
+    for (std::size_t i = 0; same && i < ticks.size(); ++i) {
+      same = timeline_counters(ticks[i]) == timeline_counters(summaries->at(i));
+    }
+    check(same, "the timeline's counters equal the full summaries of a busy session");
   }
   return out;
 }

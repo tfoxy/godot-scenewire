@@ -140,7 +140,7 @@ void perf_timeline_tick(uint64_t now_ns) {
                      ",\"connections\":[";
   if (g_live.hub != nullptr) {
     bool first = true;
-    for (const rs2::ConnectionSummary &s : g_live.hub->summaries()) {
+    for (const rs2::ConnectionSummary &s : g_live.hub->summaries(false)) {
       if (!first) {
         line += ",";
       }

@@ -742,7 +742,9 @@ class Hub {
   // Closes every connection still open with 1000 and the finish reason (the end of the linger).
   void close_open(std::uint64_t frame);
 
-  std::vector<ConnectionSummary> summaries() const;
+  // `distributions` false leaves the latency statistics (LatencyStats fields) empty: each one copies and
+  // sorts every sample of the session, too much for a caller that repeats.
+  std::vector<ConnectionSummary> summaries(bool distributions = true) const;
 #if SCENEWIRE_DEV_PATHS
   // render-stream-live-summary/1: {"schema", "connections":[...]} (pretty-printed).
   // `resources`, when given, is written as the summary's `resources` object (G2c2: the host's
