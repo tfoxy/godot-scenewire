@@ -444,6 +444,9 @@ def self_test():
             check(f"{label} k={k}: every shard is estimated shorter than the whole job",
                   all(m < o[1][0][1] for _, m in parts))
         check(f"{label}: the weights name only the runner's groups", set(spec.get("weights", {})) <= set(groups))
+        unweighted = [g for g in groups if g not in spec.get("weights", {})]
+        check(f"{label}: every group of the runner has a weight (without: {','.join(unweighted) or 'none'})",
+              not unweighted)
     check("the real table resolves without warnings", not warns)
     # A complete, busy matrix used to hide gate 8's watchdog risk behind throughput.
     loader = importlib.util.spec_from_file_location("smoke_plan", os.path.join(HERE, "smoke-plan.py"))
@@ -470,6 +473,8 @@ def self_test():
     complete = expand(full_runs, full_groups, tier="full", leg_shards="auto")
     gate8 = [e for e in complete["include"] if e["id"] == "native-rust-gate8"]
     check("full-tier auto shards native-rust-gate8", len(gate8) > 1 and all(e["legs"] for e in gate8))
+    check(f"full-tier gate 8 takes 5 shards, none estimated over 24 min (got {[e['est_min'] for e in gate8]})",
+          len(gate8) == 5 and max(e["est_min"] for e in gate8) <= 24)
     check("full-tier gate 8 shard watchdogs cover at least 1.5x expected validate minutes",
           all(float(e["watchdog"]) >= 1.5 * (e["est_min"] - setup_minutes(real, e["id"]))
               and float(e["watchdog"]) <= WATCHDOG_MAX for e in gate8))
