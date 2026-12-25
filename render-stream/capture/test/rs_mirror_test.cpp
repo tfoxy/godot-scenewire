@@ -226,6 +226,22 @@ void test_canvas2d_root_view() {
   check(same(m.snapshot(20, 20).state.root_view, 5, true, false, {0.0f, 0.5f, 0.0f, 1.0f}),
         "a component that is not finite is carried as 0");
 
+  // A freed viewport's records go, by the streaming free and by the standby and lean one.
+  for (const bool streaming : {true, false}) {
+    Mirror freed;
+    freed.set_canvas2d(true);
+    freed.note_viewport_cull_mask(kRootViewport, 5);
+    if (streaming) {
+      freed.free_rid(kRootViewport, 1);
+    } else {
+      freed.forget_root_calls(kRootViewport);
+    }
+    bind_root(&freed);
+    freed.set_root_view_start(3, false, false);
+    check(freed.root_view().canvas_cull_mask == 3,
+          std::string("a freed viewport keeps no record, ") + (streaming ? "streaming" : "standby"));
+  }
+
   // Without the switch there is no root view, and the session's flags decide.
   Mirror off;
   off.note_viewport_snap_vertices(kRootViewport, true);

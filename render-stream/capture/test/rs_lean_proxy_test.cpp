@@ -214,6 +214,7 @@ void test_late_version_plans() {
 }
 
 void cull_original(void *, Rid, std::uint32_t) {}
+void free_original(void *, Rid) {}
 void snap_original(void *, Rid, bool) {}
 
 // canvas2d: GRC_VIEWPORTS=off keeps the root view's three setters, and each of the armed, standby
@@ -260,6 +261,19 @@ void test_canvas2d_root_hooks() {
                "the root's snap flag is recorded");
       }
     }
+  }
+  // A lean free drops the freed viewport's records.
+  calib.slots = {{"free", 1}};
+  HookPlan freeing;
+  hooks_plan(calib, &freeing);
+  expect(freeing.replacements.size() == 1 && freeing.replacements[0].lean_hook, "free has a lean thunk");
+  if (freeing.replacements.size() == 1 && freeing.replacements[0].lean_hook) {
+    mirror.reset();
+    mirror.set_root(7, 8, rs2::kIdentityXform);
+    mirror.note_viewport_cull_mask(7, 5);
+    *freeing.replacements[0].original_out = reinterpret_cast<void *>(&free_original);
+    reinterpret_cast<void (*)(void *, Rid)>(freeing.replacements[0].lean_hook)(nullptr, {7});
+    expect(mirror.root_view().canvas_cull_mask == 0xFFFFFFFFu, "a lean free drops the root's records");
   }
   hooks_set_canvas2d(false);
   hooks_set_viewports(true, false);

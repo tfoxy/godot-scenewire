@@ -140,6 +140,7 @@ void lean_shader_set_default_texture_parameter(void *self, RID shader, const voi
 void lean_free(void *self, RID rid) {
   bump(kFree);
   if (rs::registry_on()) rs::registry_note_free(rid.id);
+  if (g_canvas2d) mirror().forget_root_calls(rid.id);  // the lean setters record too
   original<FnFree>(kFree)(self, rid);
 }
 

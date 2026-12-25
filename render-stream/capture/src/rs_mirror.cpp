@@ -634,6 +634,9 @@ void Mirror::free_rid_locked(std::uint64_t rid, std::uint64_t frame) {
     ++stats_.dropped_omit_op;
     return;
   }
+  if (!root_calls_.empty()) {
+    root_calls_.erase(rid);  // canvas2d: a freed viewport's setter records
+  }
   if (Item *item = find_item(rid)) {
     ++epoch_;
     // renderer_canvas_cull.cpp:2585-2600: leave the parent, orphan the children.
@@ -1060,6 +1063,13 @@ void Mirror::note_viewport_snap_transforms(std::uint64_t viewport, bool on) {
 
 void Mirror::note_viewport_snap_vertices(std::uint64_t viewport, bool on) {
   note_root_call(viewport, &RootCalls::snap_vertices, on);
+}
+
+void Mirror::forget_root_calls(std::uint64_t rid) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (root_calls_.erase(rid) != 0 && rid == root_viewport_rid_) {
+    ++epoch_;
+  }
 }
 
 void Mirror::viewport_set_canvas_transform(std::uint64_t viewport, std::uint64_t canvas,

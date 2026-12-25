@@ -1064,6 +1064,9 @@ void hook_free(void *self, RID rid) {
   if (rs::registry_on()) {
     rs::registry_note_free(rid.id);  // LAR0 (design R5): erased before the call is forwarded
   }
+  if (g_canvas2d && !streaming()) {
+    mirror().forget_root_calls(rid.id);  // free_rid() below does it while streaming
+  }
   if (g_viewports_live.load(std::memory_order_relaxed)) {
     scenario_note(rid.id, 0);  // VS2: a freed instance leaves its scenario
   }

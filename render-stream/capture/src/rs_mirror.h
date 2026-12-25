@@ -892,6 +892,9 @@ class Mirror {
   void note_viewport_cull_mask(std::uint64_t viewport, std::uint32_t mask);
   void note_viewport_snap_transforms(std::uint64_t viewport, bool on);
   void note_viewport_snap_vertices(std::uint64_t viewport, bool on);
+  // A freed viewport's records go with it. free_rid() does this while the mirror streams; the
+  // hooks call it for a free made in standby or through the lean table, where the setters record too.
+  void forget_root_calls(std::uint64_t rid);
 
   // canvas_item_set_default_texture_filter / _repeat: the item's own fields
   // (RenderingServer enums; an out-of-range value is ignored, as the server's
