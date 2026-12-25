@@ -1,0 +1,33 @@
+; Canvas inputs fixture: resources the capture first sees through a late load. See README.md.
+
+config_version=5
+
+[application]
+
+config/name="render-stream-canvas-inputs-fixture"
+config/features=PackedStringArray("4.5")
+run/main_scene="res://canvas_inputs.tscn"
+
+[debug]
+
+; Typed-GDScript discipline, as every gate fixture (fixtures/gate2/project.godot).
+gdscript/warnings/untyped_declaration=2
+gdscript/warnings/unsafe_property_access=2
+gdscript/warnings/unsafe_method_access=2
+gdscript/warnings/unsafe_cast=2
+gdscript/warnings/unsafe_call_argument=2
+
+[display]
+
+window/size/viewport_width=640
+window/size/viewport_height=360
+window/vsync/vsync_mode=0
+
+[rendering]
+
+renderer/rendering_method="gl_compatibility"
+renderer/rendering_method.mobile="gl_compatibility"
+anti_aliasing/quality/msaa_2d=0
+viewport/hdr_2d=false
+environment/defaults/default_clear_color=Color(0.2, 0.2, 0.4, 1)
+textures/canvas_textures/default_texture_filter=0

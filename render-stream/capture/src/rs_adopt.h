@@ -353,6 +353,11 @@ const char *adopt_fault_name(AdoptFault fault);
 bool holds_dropped_by_fault();
 enum class RecoverPath { Replace, Update };
 bool adopt_texture_refused(std::uint64_t rid);
+// True when texture_replace may register `rid`, a target the mirror does not know: adoption is on
+// and nothing says `rid` names something other than a 2D texture.
+bool adopt_texture_replace_registers(std::uint64_t rid);
+// The target was registered from its replacement: the staged queue no longer owes it a read-back.
+void adopt_texture_replaced(std::uint64_t rid, const RecoverInfo &info);
 void adopt_texture_recovered(std::uint64_t rid, RecoverPath path, std::uint64_t frame,
                              const RecoverInfo &info);
 std::string adopt_refusals_json(std::uint64_t arm, std::uint64_t frame);

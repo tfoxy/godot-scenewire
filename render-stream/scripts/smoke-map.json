@@ -128,6 +128,15 @@
       "reach": ["pure"]
     },
     {
+      "why": "run-canvas-inputs.sh, its checker and its fixture: a headless recording runner that no validation target runs",
+      "paths": [
+        "render-stream/scripts/run-canvas-inputs.sh",
+        "render-stream/scripts/check-canvas-inputs.ts",
+        "render-stream/fixtures/canvas-inputs/**"
+      ],
+      "reach": ["pure"]
+    },
+    {
       "why": "Pinned host trace converter fetch tooling needs pure checks only",
       "paths": ["render-stream/scripts/fetch-traceconv.py"],
       "reach": ["pure"]

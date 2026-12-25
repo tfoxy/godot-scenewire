@@ -370,8 +370,9 @@ class ResourceLog {
   void texture_adopt(const TapContext &ctx, std::uint64_t rid, const PayloadCopy &copy,
                      const char *content, const char *source,
                      std::shared_ptr<TextureJob> job = nullptr);
+  // `registers`: the mirror took an unknown target from this replacement, so the log does too.
   void texture_replace(const TapContext &ctx, std::uint64_t texture, std::uint64_t by_texture,
-                       bool omitted = false);
+                       bool omitted = false, bool registers = false);
   // Logs only RIDs it knows as a texture or a mesh (every other free changes nothing here).
   // VS2: a viewport RID whose `viewport` texture the log holds logs that texture freed.
   void free_rid(const TapContext &ctx, std::uint64_t rid, bool omitted = false);

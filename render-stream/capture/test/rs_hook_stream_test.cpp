@@ -49,7 +49,7 @@ enum Slot : std::size_t {
   kItemCreate, kItemClear, kItemParent, kItemTransform, kItemModulate, kItemDrawIndex, kItemVisible,
   kItemMaterial, kItemUseParentMaterial, kAddTransform, kAddGlyph, kAddTexture, kAddMeshSlot,
   kAddRectSlot, kMeshCreateSlot, kMeshSurface, kMeshVertex, kMeshAttribute, kFreeSlot,
-  kMaterialCreateSlot, kSlots
+  kMaterialCreateSlot, kPlaceholderSlot, kReplaceSlot, kSlots
 };
 const char *const kNames[kSlots] = {
     "canvas_item_create", "canvas_item_clear", "canvas_item_set_parent", "canvas_item_set_transform",
@@ -58,7 +58,7 @@ const char *const kNames[kSlots] = {
     "canvas_item_add_set_transform", "canvas_item_add_msdf_texture_rect_region",
     "canvas_item_add_texture_rect", "canvas_item_add_mesh", "canvas_item_add_rect", "mesh_create",
     "mesh_add_surface", "mesh_surface_update_vertex_region", "mesh_surface_update_attribute_region",
-    "free", "material_create"};
+    "free", "material_create", "texture_2d_placeholder_create", "texture_replace"};
 
 std::atomic<std::uint64_t> g_next_rid{1000};
 // A method of the fake server: creators hand out the next RID, everything else does nothing.
@@ -97,6 +97,8 @@ template <> struct Method<kMeshAttribute>
     : Signature<void(void *, RID, int, int, const Vector<std::uint8_t> *)> {};
 template <> struct Method<kFreeSlot> : Signature<void(void *, RID)> {};
 template <> struct Method<kMaterialCreateSlot> : Signature<RID(void *)> {};
+template <> struct Method<kPlaceholderSlot> : Signature<RID(void *)> {};
+template <> struct Method<kReplaceSlot> : Signature<void(void *, RID, RID)> {};
 
 // The engine's CowData layout: reference count, size, elements.
 struct Bytes {
@@ -718,6 +720,231 @@ void run_bench(Server &s) {
   }
   rs::adopt_resources_end();
 }
+// ---- a texture first seen through texture_replace ---------------------------------------------
+
+int g_replace_failures = 0;
+void expect(bool ok, const std::string &what) {
+  if (ok) return;
+  ++g_replace_failures;
+  std::fprintf(stderr, "FAIL %s\n", what.c_str());
+}
+
+// The last hook-log line naming `rid`, as "id version kind status"; empty when none does.
+std::string logged(const std::string &lines, std::uint64_t rid) {
+  const std::string key = "\"rid\":\"" + std::to_string(rid) + "\"";
+  const std::size_t at = lines.rfind(key);
+  if (at == std::string::npos) return "";
+  const std::size_t begin = lines.rfind('\n', at) + 1;  // npos + 1 == 0 on the first line
+  const std::string line = lines.substr(begin, lines.find('\n', at) - begin);
+  const auto value = [&line](const std::string &name) {
+    const std::size_t found = line.find("\"" + name + "\":");
+    if (found == std::string::npos) return std::string("-");
+    std::size_t from = found + name.size() + 3;
+    const std::size_t to = line.find_first_of(",}", from);
+    std::string out = line.substr(from, to - from);
+    out.erase(std::remove(out.begin(), out.end(), '"'), out.end());
+    return out;
+  };
+  return value("id") + " " + value("version") + " " + value("kind") + " " + value("status");
+}
+
+std::string published(const rs2::Snapshot &s, std::uint32_t id) {
+  for (const auto &t : s.textures) {
+    if (t.id != id) continue;
+    return std::to_string(t.id) + " " + std::to_string(t.version) + " " +
+           rs2::to_wire(t.kind) + " " + rs2::to_wire(t.status);
+  }
+  return "";
+}
+
+const rs2::MaterialEntry *material_entry(const rs2::Snapshot &s, std::uint32_t id) {
+  for (const auto &m : s.materials) {
+    if (m.id == id) return &m;
+  }
+  return nullptr;
+}
+
+enum class Order { ReplaceFirst, NameFirst };
+// `Creation` is a source from before the capture, adopted with its creation content.
+enum class Source { Image, Creation, Unknown, Refused };
+// The target at the replacement: queued by the staged arm, already refused by a synchronous
+// adoption (the fake server has no image to read), known as a material or a canvas, or null.
+enum class Target { Queued, Refused, Material, Canvas, Null };
+
+struct ReplaceRun {
+  rs2::Snapshot snapshot;
+  std::string lines;
+  std::uint64_t target = 0, later = 0, source = 0;
+  bool refused_at_replace = false;
+  std::size_t queued_after_replace = 0;
+  // What the replacement added to the adoption counters.
+  std::uint32_t current = 0, creation = 0;
+};
+
+// A target the mirror has never seen (created before the hooks), an image source and a material
+// naming the target, with adoption staged and not drained.
+ReplaceRun run_replace(Server &s, Order order, bool armed, Source source_kind = Source::Image,
+                       Target target_kind = Target::Queued) {
+  start_stream();
+  auto &m = rs::mirror_instance();
+  m.set_recover(armed, true, armed);
+  rs::resource_log().release();
+  rs::resource_log().start(0, 1, true);
+  if (!armed) {
+    rs::adopt_resources_end();
+  } else if (target_kind != Target::Refused) {
+    rs::adopt_stage_begin(4000, 0);
+  }
+  ReplaceRun run;
+  run.target = target_kind == Target::Null ? 0 : g_next_rid.fetch_add(1);
+  run.source = g_next_rid.fetch_add(1);
+  const RID target{run.target}, source{run.source};
+  if (source_kind != Source::Unknown) {
+    rs::PayloadCopy copy = image_copy();
+    rs::PayloadPtr bytes = g_image;
+    if (source_kind == Source::Refused) {
+      copy.status = "unsupported";
+      copy.reason = "format";
+      bytes = nullptr;
+    }
+    if (source_kind == Source::Creation) {
+      m.texture_adopt(source.id, copy, bytes, rs2::AdoptedContent::Creation, 0);
+    } else {
+      m.texture_2d_create(source.id, copy, bytes, 0);
+    }
+    rs::resource_log().texture_2d_create({}, source.id, copy);
+  }
+  const std::uint64_t material = 77;
+  m.material_create(material, 0);
+  if (target_kind == Target::Material) m.material_create(target.id, 0);
+  if (target_kind == Target::Canvas) m.canvas_create(target.id, 0);
+  const auto name_target = [&] {
+    rs::materialize(target.id, rs::RefKind::Texture);
+    rs::DecodedParam value;
+    value.type = "rid";
+    value.tex_rid = target.id;
+    m.material_set_param(material, "picture", value, 0);
+  };
+  const auto replace = [&] {
+    const rs::AdoptResourceStats before = rs::adopt_resource_stats();
+    s.call<kReplaceSlot>(target, source);
+    const rs::AdoptResourceStats after = rs::adopt_resource_stats();
+    run.current = after.textures_current - before.textures_current;
+    run.creation = after.textures_creation - before.textures_creation;
+    run.refused_at_replace = rs::adopt_texture_refused(target.id);
+  };
+  if (target_kind == Target::Refused) {
+    rs::materialize(target.id, rs::RefKind::Texture);
+    expect(rs::adopt_texture_refused(target.id), "the synchronous adoption refuses the target");
+  }
+  if (order == Order::NameFirst) {
+    name_target();
+    replace();
+    run.queued_after_replace = rs::adopt_stage_stats().pending;
+  } else {
+    replace();
+    run.queued_after_replace = rs::adopt_stage_stats().pending;
+    name_target();
+  }
+  if (armed) rs::adopt_frame_drain();
+  run.later = s.create<kPlaceholderSlot>().id;
+  run.snapshot = m.snapshot(1, 1).state;
+  run.lines = rs::resource_log().take_lines();
+  rs::adopt_resources_end();
+  return run;
+}
+
+// The hook log holds no texture for `rid`.
+bool unlogged(const std::string &lines, std::uint64_t rid) {
+  const std::string entry = logged(lines, rid);
+  return entry.empty() || entry[0] < '0' || entry[0] > '9';
+}
+
+bool adopted(const rs2::Snapshot &s, std::uint32_t id) {
+  for (const auto &t : s.textures) {
+    if (t.id == id) return t.origin == rs2::Origin::Adopted;
+  }
+  return false;
+}
+
+// Mirror and hook log agree on the registered target (2) and on the texture created after it (3).
+void expect_registered(const ReplaceRun &run, const std::string &label) {
+  // The source is texture 1 and leaves the table; the target is texture 2.
+  expect(published(run.snapshot, 2) == "2 1 image ok" && adopted(run.snapshot, 2),
+         label + "the mirror registers the target as adopted: '" + published(run.snapshot, 2) + "'");
+  expect(logged(run.lines, run.target) == "2 1 image ok",
+         label + "the hook log registers the same target: '" + logged(run.lines, run.target) + "'");
+  expect(published(run.snapshot, 3) == "3 1 placeholder ok" &&
+             logged(run.lines, run.later) == "3 1 placeholder ok",
+         label + "the next texture has one ID in both: '" + published(run.snapshot, 3) + "' '" +
+             logged(run.lines, run.later) + "'");
+  expect(published(run.snapshot, 1).empty(), label + "the source leaves the table");
+  const auto *material = material_entry(run.snapshot, 1);
+  expect(material != nullptr && material->status == rs2::MaterialStatus::Ok,
+         label + "the material is ok");
+}
+
+int test_replace_first(Server &s) {
+  for (const Order order : {Order::ReplaceFirst, Order::NameFirst}) {
+    const std::string label = order == Order::ReplaceFirst ? "replace before the material names it: "
+                                                           : "material names it first: ";
+    const ReplaceRun run = run_replace(s, order, true);
+    expect(!run.refused_at_replace, label + "the target is not refused at the replacement");
+    expect(run.queued_after_replace == 0,
+           label + "the replacement takes the target out of the staged queue");
+    expect_registered(run, label);
+  }
+  // The recovery of an already refused target registers it in both tables too.
+  for (const Order order : {Order::ReplaceFirst, Order::NameFirst}) {
+    const ReplaceRun run = run_replace(s, order, true, Source::Image, Target::Refused);
+    expect_registered(run, order == Order::ReplaceFirst ? "refused, replaced first: "
+                                                        : "refused, named first: ");
+  }
+  // The counters follow the content the target's entry declares.
+  for (const Source source : {Source::Image, Source::Creation}) {
+    const bool creation = source == Source::Creation;
+    const std::string label = creation ? "a creation source: " : "a current source: ";
+    const ReplaceRun run = run_replace(s, Order::ReplaceFirst, true, source);
+    rs2::AdoptedContent declared = rs2::AdoptedContent::None;
+    for (const auto &t : run.snapshot.textures) {
+      if (t.id == 2) declared = t.adopted_content;
+    }
+    expect(declared == (creation ? rs2::AdoptedContent::Creation : rs2::AdoptedContent::Current),
+           label + "the target declares its source's content");
+    expect(run.creation == (creation ? 1u : 0u) && run.current == (creation ? 0u : 1u),
+           label + "counted as current " + std::to_string(run.current) + ", creation " +
+               std::to_string(run.creation));
+  }
+  // Exclusions: each leaves the target unregistered and the later texture's IDs in step.
+  const ReplaceRun off = run_replace(s, Order::ReplaceFirst, false);
+  expect(unlogged(off.lines, off.target) && published(off.snapshot, 2) == "2 1 placeholder ok" &&
+             logged(off.lines, off.later) == "2 1 placeholder ok",
+         "adoption off: the target stays unknown: '" + logged(off.lines, off.target) + "'");
+  const ReplaceRun unknown = run_replace(s, Order::ReplaceFirst, true, Source::Unknown);
+  expect(published(unknown.snapshot, 1) == "1 1 placeholder ok" &&
+             logged(unknown.lines, unknown.later) == "1 1 placeholder ok",
+         "unknown source: nothing is registered");
+  const ReplaceRun refused = run_replace(s, Order::ReplaceFirst, true, Source::Refused);
+  expect(published(refused.snapshot, 2) == "2 1 placeholder ok" &&
+             logged(refused.lines, refused.later) == "2 1 placeholder ok",
+         "unsupported source: nothing is registered: '" + published(refused.snapshot, 2) + "'");
+  const ReplaceRun other =
+      run_replace(s, Order::ReplaceFirst, true, Source::Image, Target::Material);
+  expect(unlogged(other.lines, other.target) && published(other.snapshot, 2) == "2 1 placeholder ok" &&
+             logged(other.lines, other.later) == "2 1 placeholder ok",
+         "a target known as a material stays as it is: '" + logged(other.lines, other.target) + "'");
+  for (const Target kind : {Target::Canvas, Target::Null}) {
+    const ReplaceRun run = run_replace(s, Order::ReplaceFirst, true, Source::Image, kind);
+    const std::string label = kind == Target::Canvas ? "a canvas target: " : "a null target: ";
+    expect(unlogged(run.lines, run.target) && published(run.snapshot, 2) == "2 1 placeholder ok",
+           label + "the mirror registers no texture: '" + published(run.snapshot, 2) + "'");
+    expect(logged(run.lines, run.later) == "2 1 placeholder ok",
+           label + "the next texture has ID 2 in the hook log: '" + logged(run.lines, run.later) +
+               "' target '" + logged(run.lines, run.target) + "'");
+  }
+  return g_replace_failures;
+}
+
 }  // namespace
 
 int main(int argc, char **argv) {
@@ -738,6 +965,7 @@ int main(int argc, char **argv) {
     failures = run_threads(server) ? 0 : 1;
     std::printf("rs_hook_stream_test threads: %d failures\n", failures);
   } else {
+    if (mode.empty()) failures += test_replace_first(server);
     const std::uint32_t seeds = argc > 2 ? static_cast<std::uint32_t>(std::atoi(argv[2])) : 12;
     std::string all;
     for (std::uint32_t seed = 1; seed <= seeds; ++seed) {

@@ -1215,6 +1215,30 @@ bool adopt_texture_refused(std::uint64_t rid) {
   return it != g_refused.end() && it->second == Refusal::Texture;
 }
 
+bool adopt_texture_replace_registers(std::uint64_t rid) {
+  if (!adopt_resources_active() || fault() == AdoptFault::NoResources || is_refused(rid))
+    return false;
+  const Mirror &m = mirror_instance();
+  if (m.knows_item(rid) || m.knows_mesh(rid) || m.knows_multimesh(rid) || m.knows_particles(rid) ||
+      m.knows_shader(rid) || m.knows_material(rid))
+    return false;
+  RegistryKind kind;
+  return !registry_on() || !registry_lookup(rid, &kind) || kind == RegistryKind::Texture2d ||
+         kind == RegistryKind::TexturePlaceholder;
+}
+
+void adopt_texture_replaced(std::uint64_t rid, const RecoverInfo &info) {
+  {
+    std::lock_guard<std::mutex> lock(g_stage_mutex);
+    if (g_stage_pending.erase(rid) != 0)
+      g_stage_queue.erase(std::remove(g_stage_queue.begin(), g_stage_queue.end(), rid),
+                          g_stage_queue.end());
+  }
+  std::lock_guard<std::mutex> lock(g_res_mutex);
+  ++g_res_stats.textures;
+  ++(info.declared_creation ? g_res_stats.textures_creation : g_res_stats.textures_current);
+}
+
 void adopt_texture_recovered(std::uint64_t rid, RecoverPath path, std::uint64_t frame,
                              const RecoverInfo &info) {
   if (g_refused_textures.load(std::memory_order_acquire) == 0) return;

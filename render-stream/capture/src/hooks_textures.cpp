@@ -1220,17 +1220,25 @@ void hook_texture_replace(void *self, RID texture, RID by_texture) {
   original<FnSetMaterial>(kTextureReplace)(self, texture, by_texture);
   std::lock_guard<std::mutex> order(g_texture_order);
   const bool omit = omitted("texture_replace");
+  bool registered = false;
   if (streaming() && !omit) {
-    // A refused target takes the replacement content and publishes its material parameters.
+    // A target the mirror does not know takes the replacement content and publishes what named it:
+    // a refused one, or, under adoption, one still queued or never seen.
     rs::RecoverInfo recovered;
-    if (rs::adopt_texture_refused(texture.id) &&
-        mirror().texture_replace_recover(texture.id, by_texture.id, current_frame(), &recovered)) {
+    const bool refused = rs::adopt_texture_refused(texture.id);
+    if (refused || rs::adopt_texture_replace_registers(texture.id)) {
+      registered = mirror().texture_replace_recover(texture.id, by_texture.id, current_frame(),
+                                                    &recovered, !refused);
+    }
+    if (!registered) {
+      mirror().texture_replace(texture.id, by_texture.id, current_frame());
+    } else if (refused) {
       rs::adopt_texture_recovered(texture.id, rs::RecoverPath::Replace, current_frame(), recovered);
     } else {
-      mirror().texture_replace(texture.id, by_texture.id, current_frame());
+      rs::adopt_texture_replaced(texture.id, recovered);
     }
   }
-  resources().texture_replace(tap_context(), texture.id, by_texture.id, omit);
+  resources().texture_replace(tap_context(), texture.id, by_texture.id, omit, registered);
 }
 
 RID hook_canvas_texture_create(void *self) {

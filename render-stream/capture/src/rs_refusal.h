@@ -19,6 +19,7 @@ constexpr std::size_t kRecoverUnresolvedCap = 32;
 struct RecoverInfo {
   std::uint32_t published_id = 0, materials = 0, params = 0;
   bool republish_skipped = false;
+  bool declared_creation = false;  // the registered entry's adopted content is `creation`
 };
 struct RefusalDependents {
   struct Material { std::uint32_t id = 0; std::vector<std::string> params; };

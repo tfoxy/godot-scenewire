@@ -1714,12 +1714,17 @@ void Mirror::texture_set_size_override(std::uint64_t rid, std::int32_t width,
 }
 
 bool Mirror::texture_replace_recover(std::uint64_t t_rid, std::uint64_t b_rid,
-                                     std::uint64_t frame, RecoverInfo *out) {
+                                     std::uint64_t frame, RecoverInfo *out, bool image_only) {
   std::lock_guard<std::mutex> lock(mutex_);
   if (t_rid == b_rid || omit_op_matches("texture_replace", frame) ||
       texture_by_rid_.count(t_rid) != 0) return false;
   const Texture *b = find_texture(b_rid);
   if (b == nullptr || b->kind == TextureKind::Proxy) return false;  // GLES3 refuses a proxy
+  if (image_only && (b->kind != TextureKind::Image || b->status != TextureStatus::Ok)) return false;
+  // The engine refuses these as a target; a refused texture, the other path, is none of them.
+  if (image_only && (t_rid == 0 || canvas_by_rid_.find(t_rid) != canvas_by_rid_.end() ||
+                     viewport_by_rid_.count(t_rid) != 0))
+    return false;
   Texture t;
   t.id = next_texture_id_++;
   t.rid = t_rid;
@@ -1734,6 +1739,7 @@ bool Mirror::texture_replace_recover(std::uint64_t t_rid, std::uint64_t b_rid,
   }
   ++epoch_;
   const auto b_id = b->id;
+  const bool creation = t.adopted_content == AdoptedContent::Creation;
   texture_by_rid_[t_rid] = t.id;
   const std::uint32_t t_id = t.id;
   // t names nothing: the copied content brings no diffuse, and a proxy was refused above.
@@ -1751,6 +1757,7 @@ bool Mirror::texture_replace_recover(std::uint64_t t_rid, std::uint64_t b_rid,
   }
   retire_texture(b_id);
   *out = resolve_recover_locked(t_rid, RecoverBy::Replace);
+  out->declared_creation = creation;
   return true;
 }
 

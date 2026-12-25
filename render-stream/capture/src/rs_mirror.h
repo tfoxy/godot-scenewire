@@ -1049,9 +1049,11 @@ class Mirror {
   // (the `warm` source: a pre-arm texture the warm pass prepared).
   static rs2::TextureEntry ok_image_entry(const PayloadCopy &copy,
                                           std::vector<std::pair<std::string, PayloadPtr>> *bodies);
-  // An unknown refused target takes a known by-texture; other cases change nothing.
+  // Registers an unknown target with a known by-texture's content, as adopted; other cases change
+  // nothing. `image_only`, for a target that was never refused, also requires an `ok` image
+  // by-texture and a target that is not null, a canvas or a viewport.
   bool texture_replace_recover(std::uint64_t texture, std::uint64_t by_texture,
-                               std::uint64_t frame, RecoverInfo *out);
+                               std::uint64_t frame, RecoverInfo *out, bool image_only = false);
 
   // spurious-texture-update sabotage: bumps the version of
   // the lowest-id `ok` image and re-copies its identical bytes. Returns that

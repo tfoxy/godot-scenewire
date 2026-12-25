@@ -6188,6 +6188,31 @@ void test_recover_replace_noops_and_stale() {
         "adopted by-texture preserves its content trust");
 }
 
+// An image-only recovery, the replacement of a target the mirror never saw, registers no texture
+// for a RID that cannot name one.
+void test_recover_image_only_targets() {
+  using namespace grc::rs;
+  PayloadPtr bytes;
+  const auto copy = rgba8_copy(4, 4, fill(4, 4, 9), &bytes);
+  const std::pair<std::uint64_t, const char *> targets[] = {
+      {0, "a null target is not registered"},
+      {0x910, "a canvas is not registered"},
+      {0x911, "a viewport is not registered"}};
+  for (const auto &[target, what] : targets) {
+    Mirror m;  // one each: a registration consumes the source
+    m.set_viewports(true);
+    m.texture_2d_create(0x901, copy, bytes, 1);
+    m.canvas_create(0x910, 1);
+    m.viewport_create(0x911, 1);
+    const auto epoch = m.epoch();
+    RecoverInfo out;
+    check(!m.texture_replace_recover(target, 0x901, 2, &out, true) && m.epoch() == epoch &&
+              m.knows_texture(0x901),
+          what);
+    check(m.texture_replace_recover(0x912, 0x901, 2, &out, true), "an unknown target registers");
+  }
+}
+
 void test_recover_index_bounds() {
   using namespace grc::rs;
   Mirror m;
@@ -6539,6 +6564,7 @@ int main() {
   test_recover_adoption();
   test_recover_replace();
   test_recover_replace_noops_and_stale();
+  test_recover_image_only_targets();
   test_particles_trail_poses_need_trails();
   test_particles_adopt();
   test_particles_reasons_and_publication();

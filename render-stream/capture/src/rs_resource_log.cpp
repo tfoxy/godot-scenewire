@@ -717,10 +717,16 @@ void ResourceLog::texture_2d_placeholder_create(const TapContext &ctx, std::uint
 }
 
 void ResourceLog::texture_replace(const TapContext &ctx, std::uint64_t texture,
-                                  std::uint64_t by_texture, bool omitted) {
+                                  std::uint64_t by_texture, bool omitted, bool registers) {
   std::lock_guard<std::mutex> lock(mutex_);
   if (!active_) {
     return;
+  }
+  if (registers && find(texture) == nullptr && find(by_texture) != nullptr) {
+    Entry entry;
+    entry.id = next_id_++;  // in step with the mirror: both under g_texture_order
+    entry.version = 0;      // the copy below is version 1
+    by_rid_[texture] = entry;
   }
   Line line = base_line(ctx, "texture_replace");
   line.rid = texture;
