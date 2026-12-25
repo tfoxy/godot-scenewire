@@ -524,6 +524,11 @@ var _rigid3d_post_draw: Callable
 var _rigid3d_draw_suspended: bool = false
 var _rigid3d_disconnect_started: bool = false
 var _rigid3d_end_revoked: bool = false
+## Set when a 3D connection is first seen closing after its end record, with what was then
+## unfinished ("" when every accepted picture was settled).
+var _rigid3d_end_close_seen: bool = false
+var _rigid3d_end_unfinished: String = ""
+var _rigid3d_replay_close_hold_us: int = 0
 var _rigid3d_fault: String = ""
 var _rigid3d_fault_seq: int = 0
 var _rigid3d_submit_entry: Dictionary = {}
@@ -1882,12 +1887,12 @@ func _configure_rigid3d(stage: String, display_server: String) -> bool:
 			_rigid3d.reverse_order = true
 		"no-depth":
 			_rigid3d.disable_depth = true
-		"apply-failure", "draw-failure", "send-failure", "observer-failure", "disconnect-before-draw", "end-before-draw", "hello-failure":
+		"apply-failure", "draw-failure", "send-failure", "observer-failure", "disconnect-before-draw", "end-before-draw", "end-peer-close", "hello-failure":
 			_rigid3d_fault = control
 			_rigid3d_fault_seq = 2
 		"submit-drain", "submit-disconnect", "submit-timeout", "submit-overrun", \
 		"submit-partial-timeout", "submit-cross-deadline", "submit-peer-close", "submit-peer-close-policy", "submit-partial-peer-close", \
-		"submit-end-same-poll", "submit-end-before-drain", "submit-end-disconnect", "submit-end-timeout":
+		"submit-end-same-poll", "submit-end-before-drain", "submit-end-disconnect", "submit-end-timeout", "submit-end-peer-close":
 			_rigid3d_fault = control
 			_rigid3d_fault_seq = 2
 			if control in ["submit-overrun", "submit-partial-timeout", "submit-cross-deadline", "submit-peer-close", "submit-peer-close-policy", "submit-partial-peer-close", "submit-end-same-poll"]:
@@ -2088,6 +2093,10 @@ func _process_live() -> void:
 		_client.poll()
 	var poll_returned_us: int = Time.get_ticks_usec() if observe_submit_race else 0
 	var state: WebSocketPeer.State = _client.state()
+	if _rigid3d != null and _end_seen and state != WebSocketPeer.STATE_OPEN and not _rigid3d_end_close_seen:
+		# Read before the loss handling below clears it; CLOSED may come frames after CLOSING.
+		_rigid3d_end_close_seen = true
+		_rigid3d_end_unfinished = _rigid3d_unfinished()
 	var lost_submit: bool = not _rigid3d_submit_entry.is_empty() and state != WebSocketPeer.STATE_OPEN
 	# Observe the send independently of the packets from this poll. Keep Rust
 	# credit held until all of those packets have passed validation.
@@ -2202,6 +2211,9 @@ func _process_live() -> void:
 			_fail(null, "live-connect-failed", "unauthorized: the host closed with %d before any session" % code)
 		elif code == 1002 or code == 1008 or code == 1009:
 			_fail(_last_seq_or_null(), "host-error", "%s: the host closed with %d" % [reason, code])
+		elif _end_seen:
+			# A 3D stream only (the 2D case was taken above). Nothing reconnects past the end record.
+			_end_rigid3d_stream(code, reason)
 		elif _reconnect_on_loss and _session_seen and _loss_reconnects.size() < LOSS_RECONNECTS_MAX:
 			_begin_loss_reconnect(code, reason)
 		else:
@@ -2237,6 +2249,13 @@ func _process_live() -> void:
 		# a WebSocketPeer loses any message that arrives in the same poll() as a close frame
 		# (wsl_peer.cpp: no packets once the state is not OPEN; a clean close clears in_buffer).
 		if _rigid3d != null:
+			if _rigid3d_fault == "end-peer-close":
+				# Replay only: the peer answers the drained ACK with its CLOSE, which must be seen
+				# before this receiver closes. Bounded: without it the leg ends inconclusive.
+				if _rigid3d_replay_close_hold_us == 0:
+					_rigid3d_replay_close_hold_us = Time.get_ticks_usec() + RIGID3D_SUBMIT_TIMEOUT_US
+				if Time.get_ticks_usec() < _rigid3d_replay_close_hold_us:
+					return
 			if not _revoke_rigid3d("end"):
 				_fail(null, "rigid3d-observer", "could not record stream end")
 				return
@@ -2247,6 +2266,27 @@ func _process_live() -> void:
 		_client.close(1000, "end seen")
 		_deadline_msec = Time.get_ticks_msec() + CLOSE_WAIT_MS
 		return
+
+
+## The first thing a 3D stream has not finished for an accepted picture, or "".
+func _rigid3d_unfinished() -> String:
+	if not _pending_apply.is_empty():
+		return "a picture still being fetched or retried"
+	if not _rigid3d_submit_entry.is_empty():
+		return "an acknowledgement not known to be sent"
+	if not _waiting.is_empty() or _submit_pending or _fallback_due or not _rigid3d_end_revoked:
+		return "a picture not drawn"
+	return ""
+
+
+## The host closed a 3D connection after its end record. The stream is finished only when every
+## accepted picture was settled at the first sight of the close and the close is a clean 1000.
+func _end_rigid3d_stream(code: int, reason: String) -> void:
+	if _rigid3d_end_unfinished == "" and code == 1000:
+		_finish_live()
+		return
+	var left: String = "not with a clean 1000" if _rigid3d_end_unfinished == "" else "leaving %s" % _rigid3d_end_unfinished
+	_fail(_last_seq_or_null(), "live-disconnected", "the connection closed (code %d %s) after the end record, %s" % [code, JSON.stringify(reason), left])
 
 
 ## Replay-only wrapper: the call enters before the deadline and returns after it.
@@ -2327,6 +2367,7 @@ func _start_next_connection() -> void:
 		_rigid3d.clear()
 		_rigid3d_disconnect_started = false
 		_rigid3d_end_revoked = false
+		_rigid3d_end_close_seen = false
 		_end_seen = false
 	if _received_file != null:
 		_received_file.flush()
@@ -2623,7 +2664,7 @@ func _receive_binary(message: PackedByteArray) -> void:
 					if not _revoke_rigid3d("end"):
 						_fail(_last_seq_or_null(), "rigid3d-observer", "could not record stream end")
 						return
-				if _rigid3d_fault == "end-before-draw" and _rigid3d_draw_suspended:
+				if _rigid3d_fault in ["end-before-draw", "end-peer-close"] and _rigid3d_draw_suspended:
 					_rigid3d_draw_suspended = false
 					RenderingServer.set_render_loop_enabled(true)
 			_log("end record after %d transactions" % _applier.transactions)
@@ -2920,7 +2961,8 @@ func _finish_apply(entry: Dictionary, meta: Dictionary, prefetched: Dictionary) 
 		_submit_pending = true
 		_rigid3d_post_draw = _after_rigid3d_draw.bind(entry, _conn_index)
 		RenderingServer.frame_post_draw.connect(_rigid3d_post_draw, CONNECT_ONE_SHOT)
-		if _conn_index == 1 and (_rigid3d_injects("disconnect-before-draw", seq) or _rigid3d_injects("end-before-draw", seq)):
+		if _conn_index == 1 and (_rigid3d_injects("disconnect-before-draw", seq) or _rigid3d_injects("end-before-draw", seq) \
+				or _rigid3d_injects("end-peer-close", seq)):
 			RenderingServer.set_render_loop_enabled(false)
 			_rigid3d_draw_suspended = true
 			if not _rigid3d_observer.event("draw_paused", _rigid3d_picture):
@@ -3201,7 +3243,8 @@ func _queue_rigid3d_replay_filler(seq: int) -> bool:
 		return _queue_rigid3d_partial_filler(seq)
 	var filler: String = "R".repeat(RIGID3D_REPLAY_FILLER_BYTES)
 	var target_buffered: int = 1
-	if _rigid3d_fault in ["submit-timeout", "submit-end-before-drain", "submit-end-disconnect", "submit-end-timeout"]:
+	if _rigid3d_fault in ["submit-timeout", "submit-end-before-drain", "submit-end-disconnect", "submit-end-timeout",
+			"submit-end-peer-close"]:
 		# A partial frame alone can drain into the kernel on a later poll.
 		# Queue enough filler to outlast that progress, with room for the ACK.
 		target_buffered = RIGID3D_REPLAY_TIMEOUT_HIGH_WATER

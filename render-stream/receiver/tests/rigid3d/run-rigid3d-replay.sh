@@ -18,6 +18,7 @@ legs=(normal reverse no-depth yaw reset quit-after item-meta overrun malformed a
 	submit-drain submit-disconnect submit-timeout submit-overrun submit-partial-timeout submit-cross-deadline
 	submit-peer-close submit-partial-peer-close submit-peer-close-policy
 	submit-end-same-poll submit-end-before-drain end-before-draw end-with-picture submit-end-disconnect submit-end-timeout
+	end-peer-close submit-end-peer-close end-fetch-close
 	destination-validator
 	startup-userinfo startup-userinfo-rigid3d startup-query startup-query-rigid3d
 	startup-port-zero startup-port-zero-rigid3d startup-port-range startup-port-range-rigid3d
@@ -100,7 +101,7 @@ run_leg() {
 	retry_wire_bytes=""
 	local control=""
 	case "$leg" in
-		reverse|no-depth|*-failure|disconnect-before-draw|end-before-draw|end-with-picture|submit-*) control="$leg" ;;
+		reverse|no-depth|*-failure|disconnect-before-draw|end-before-draw|end-with-picture|end-peer-close|submit-*) control="$leg" ;;
 	esac
 	ensure_display
 	mkdir -- "$dir"
@@ -119,8 +120,13 @@ run_leg() {
 	if [[ -n "$filler_wire_bytes" ]]; then
 		GS_GODOT_ENV+=("RS_RECEIVER_RIGID3D_FILLER_WIRE_BYTES=$filler_wire_bytes")
 	fi
-	if [[ "$leg" == reset || "$leg" == disconnect-before-draw || "$leg" == submit-peer-close-policy ]]; then
-		GS_GODOT_ENV+=("RS_RECEIVER_RECONNECT_ON_LOSS=1")
+	case "$leg" in
+		# The end-* losses run with loss reconnect on: it must not start past an end record.
+		reset|disconnect-before-draw|submit-peer-close-policy|end-peer-close|submit-end-disconnect|submit-end-peer-close|end-fetch-close)
+			GS_GODOT_ENV+=("RS_RECEIVER_RECONNECT_ON_LOSS=1") ;;
+	esac
+	if [[ "$leg" == end-fetch-close ]]; then
+		GS_GODOT_ENV+=("RS_RECEIVER_CACHE_DIR=$dir/resources")
 	fi
 	local observer=()
 	if [[ "$leg" == quit-after ]]; then
@@ -156,7 +162,7 @@ run_leg() {
 		return 1
 	fi
 	case "$leg" in
-		normal|reverse|no-depth|yaw|reset|quit-after|prediction-recovery|disconnect-before-draw|submit-drain|submit-cross-deadline|submit-end-same-poll|submit-end-before-drain|end-before-draw|end-with-picture) [[ "$receiver_status" == 0 ]] ;;
+		normal|reverse|no-depth|yaw|reset|quit-after|prediction-recovery|disconnect-before-draw|submit-drain|submit-cross-deadline|submit-end-same-poll|submit-end-before-drain|end-before-draw|end-with-picture|end-peer-close) [[ "$receiver_status" == 0 ]] ;;
 		*) [[ "$receiver_status" == 3 ]] ;;
 	esac
 	python3 -B "$script_dir/replay-rigid3d-peer.py" check "$leg" "$dir"

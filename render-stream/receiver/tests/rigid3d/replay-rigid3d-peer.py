@@ -26,14 +26,29 @@ PEER_CLOSE_CODES = {"submit-peer-close": 1000, "submit-partial-peer-close": 1000
                     "submit-peer-close-policy": 1008}
 PEER_CLOSE = tuple(PEER_CLOSE_CODES)
 END_DRAIN = ("submit-end-same-poll", "submit-end-before-drain")
-END_LOSS = ("submit-end-disconnect", "submit-end-timeout")
-END_DRAW = ("end-before-draw", "end-with-picture")
+END_LOSS = ("submit-end-disconnect", "submit-end-timeout", "submit-end-peer-close")
+# The receiver sees the peer's CLOSE before it closes itself.
+END_PEER_DRAW = ("end-before-draw", "end-peer-close")
+END_DRAW = (*END_PEER_DRAW, "end-with-picture")
+END_FETCH = "end-fetch-close"
+# Ends by the peer or the transport after the end record, with loss reconnect on: the close code
+# the report keeps and, for a failure, what the text names as unfinished.
+END_CLOSES = {
+    "end-peer-close": (1000, None),
+    "submit-end-disconnect": (-1, "an acknowledgement not known to be sent"),
+    "submit-end-peer-close": (1000, "an acknowledgement not known to be sent"),
+    END_FETCH: (1000, "a picture still being fetched or retried"),
+}
+# A texture that only HTTP can deliver; the peer reads its GET and never answers.
+FETCH_PATH = "/replay-resources/sha256/"
+FETCH_HASH = hashlib.sha256(b"never delivered").hexdigest()
 END_SUCCESS = (*END_DRAIN, *END_DRAW)
 END_CONTROLS = (*END_SUCCESS, *END_LOSS)
 BACKPRESSURE = ("submit-drain", "submit-disconnect", "submit-timeout", "submit-overrun",
                 "submit-cross-deadline", "submit-partial-timeout", *PEER_CLOSE, *END_DRAIN, *END_LOSS)
 DRAIN_SUCCESS = ("submit-drain", "submit-cross-deadline")
 MIN_BUFFERED = dict.fromkeys(("submit-timeout", "submit-end-timeout"), 2 * 1024 * 1024)
+BACKPRESSURE_CLOSE_CODES = {**PEER_CLOSE_CODES, "submit-end-peer-close": END_CLOSES["submit-end-peer-close"][0]}
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 PNG_END = bytes.fromhex("0000000049454e44ae426082")
 HELLO_FAILURES = {
@@ -57,6 +72,8 @@ FAILURES = {
     "submit-timeout": "rigid3d-send-timeout",
     "submit-end-disconnect": "live-disconnected",
     "submit-end-timeout": "rigid3d-send-timeout",
+    "submit-end-peer-close": "live-disconnected",
+    END_FETCH: "live-disconnected",
     "submit-overrun": "rigid3d-credit-overrun",
     "submit-partial-timeout": "rigid3d-send-timeout",
     **dict.fromkeys(PEER_CLOSE, "live-disconnected"),
@@ -251,6 +268,18 @@ class Peer:
                 f"expected coding resync for seq {seq}, received opcode {opcode}: {data!r}")
         self.note("resync", message=expected)
 
+    def close_first(self):
+        """Send CLOSE 1000 and record the reply: an echo, unless the receiver had closed already."""
+        self.sock.sendall(packet(8, struct.pack(">H", 1000)))
+        self.note("sent_close", code=1000)
+        try:
+            opcode, data = read_packet(self.sock)
+        except (EOFError, ConnectionResetError):
+            self.note("eof")
+            return
+        require(opcode == 8, f"expected the reply to CLOSE, received opcode {opcode}: {data!r}")
+        self.note("close", code=int.from_bytes(data[:2], "big"), reason=data[2:].decode("utf-8"))
+
     def finish(self, expected):
         try:
             while self.read() is not None:
@@ -268,6 +297,75 @@ def replace_meta_bytes(record, old, new):
     meta = record[8:meta_end]
     require(len(old) == len(new) and meta.count(old) == 1, f"cannot replace {old!r}")
     return record[:8] + meta.replace(old, new) + record[meta_end:]
+
+
+def split_record(record):
+    """The metadata and block payloads of one length-prefixed record."""
+    meta_len, = struct.unpack_from("<I", record, 4)
+    meta = json.loads(record[8:8 + meta_len])
+    offset = 12 + meta_len
+    blocks = []
+    for _ in meta["blocks"]:
+        length, = struct.unpack_from("<I", record, offset)
+        blocks.append(record[offset + 4:offset + 4 + length])
+        offset += 4 + length
+    require(offset == len(record), "record blocks do not fill the record")
+    return meta, blocks
+
+
+def join_record(meta, blocks):
+    encoded = json.dumps(meta, separators=(",", ":")).encode("ascii")
+    body = struct.pack("<I", len(encoded)) + encoded + struct.pack("<I", len(blocks))
+    body += b"".join(struct.pack("<I", len(data)) + data for data in blocks)
+    return struct.pack("<I", len(body)) + body
+
+
+def fetch_session(session):
+    """The vector session with its payloads served over HTTP."""
+    meta, blocks = split_record(session[8:])
+    meta["resources"].update(delivery="out-of-band", inline_max_bytes=0, fetch="http", http_path=FETCH_PATH)
+    meta["features"]["ops"] = ["add_rect", "add_texture_rect"]
+    meta["features"]["resources"] = ["texture_2d"]
+    return session[:8] + join_record(meta, blocks)
+
+
+def fetch_picture(record):
+    """The vector's second picture with its HUD item also drawing the HTTP texture."""
+    meta, blocks = split_record(record)
+    item, = meta["items"]
+    names = [block["name"] for block in meta["blocks"]]
+    floats = names.index("cmd_f32")
+    item["commands"].append(dict(op="add_texture_rect", tex=1, tile=False, transpose=False,
+                                 f=len(blocks[floats]) // 4))
+    blocks[floats] += struct.pack("<8f", 8, 8, 16, 16, 1, 1, 1, 1)
+    meta["blocks"][floats]["count"] = len(blocks[floats]) // 16 * 4
+    meta["textures"] = [dict(
+        id=1, origin="created", adopted_content=None, kind="image", status="ok", reason=None,
+        version=1, hash=FETCH_HASH, format="RGBA8", source_format=None, width=16, height=16,
+        mipmaps=False, payload_bytes=1135, variants=[], canvas=None,
+    )]
+    return join_record(meta, blocks)
+
+
+def play_end_fetch(peer, listener, session, pictures, directory):
+    second = fetch_picture(pictures[1])
+    peer.send(second, label="seq-2")
+    peer.expect_acks(2, STAGES[:1])
+    listener.settimeout(10)
+    resource, _ = listener.accept()
+    with resource:
+        resource.settimeout(10)
+        request = bytearray()
+        while not request.endswith(b"\r\n\r\n"):
+            require(len(request) < 8192, "oversized resource request")
+            request.extend(read_exact(resource, 1))
+        start = request.decode("ascii").split("\r\n")[0]
+        require(start == f"GET {FETCH_PATH}{FETCH_HASH} HTTP/1.1", f"unexpected request line {start!r}")
+        peer.note("fetch", request=start)
+        peer.send(end_record(session, [pictures[0], second]), label="end")
+        ended = wait_for_observation(directory, "end_read", 2)
+        peer.note("end_read", observer_ordinal=ended["ordinal"])
+        peer.close_first()
 
 
 def play_recovery(peer, leg, session, pictures):
@@ -476,6 +574,16 @@ def play_backpressure(peer, leg, session, pictures, clean, directory, receiver_p
         else:
             ended = wait_for_observation(directory, "end_read", 2)
             peer.note("end_read", observer_ordinal=ended["ordinal"])
+        if leg == "submit-end-peer-close":
+            peer.sock.sendall(packet(8, struct.pack(">H", 1000)))
+            peer.note("sent_close", code=1000)
+            # Read nothing until the receiver has given up the queued ACK, or it could drain.
+            revoked = wait_for_observation(directory, "invalidated", 2)
+            peer.note("close_seen", observer_ordinal=revoked["ordinal"])
+            after, termination = read_to_transport_end(peer.sock)
+            peer.note("after_close", bytes_read=len(after))
+            record_raw_transport(peer, b"", after, termination)
+            return
         if leg == "submit-end-disconnect":
             peer.note("disconnect")
             peer.sock.shutdown(socket.SHUT_RDWR)
@@ -537,8 +645,10 @@ def wait_for_receiver_exit(pid):
         os.close(fd)
 
 
-def play(peer, leg, directory=None, receiver_pid=None):
+def play(peer, leg, directory=None, receiver_pid=None, listener=None):
     session, pictures, peer.stream_id = replay_records(leg, peer.generation)
+    if leg == END_FETCH:
+        session = fetch_session(session)
     peer.send(session, label="session")
     if leg == "item-meta":
         peer.send(ITEM_META, label="unsolicited-item-meta")
@@ -558,6 +668,9 @@ def play(peer, leg, directory=None, receiver_pid=None):
         # No end record: the receiver ends by itself.
         peer.finish(clean)
         return
+    if leg == END_FETCH:
+        play_end_fetch(peer, listener, session, pictures, directory)
+        return
     if leg in BACKPRESSURE:
         play_backpressure(peer, leg, session, pictures, clean, directory, receiver_pid)
         return
@@ -572,6 +685,10 @@ def play(peer, leg, directory=None, receiver_pid=None):
             peer.note("draw_paused", observer_ordinal=paused["ordinal"])
             peer.send(end, label="end")
             peer.expect_acks(2, STAGES[2:])
+        if leg == "end-peer-close":
+            peer.close_first()
+            require(peer.acks == clean + [(2, stage) for stage in STAGES], f"wrong ACKs: {peer.acks}")
+            return
         peer.finish(clean + [(2, stage) for stage in STAGES])
         return
     if leg in RECOVERY:
@@ -643,7 +760,7 @@ def serve(leg, directory):
                 if leg in HELLO_FAILURES:
                     play_unsolicited_grant(sock, log, leg)
                 else:
-                    play(Peer(sock, generation, log), leg, directory, receiver_pid)
+                    play(Peer(sock, generation, log), leg, directory, receiver_pid, listener)
 
 
 def check_short_write(failed, expected_event, fragment):
@@ -848,7 +965,7 @@ def check_backpressure(leg, rows, peer_rows, terminal, report):
                 "receiver-initiated abort must have no close code")
     elif expected_outcome == "submit_unresolved":
         stream = report["streams"][0]
-        require(stream["closed_by"] == "host" and stream["close_code"] == PEER_CLOSE_CODES.get(leg, -1),
+        require(stream["closed_by"] == "host" and stream["close_code"] == BACKPRESSURE_CLOSE_CODES.get(leg, -1),
                 f"host close lost its observed close code: {stream}")
         if leg == "submit-peer-close-policy":
             require(report["live"]["loss_reconnects"] == [] and len(report["streams"]) == 1,
@@ -877,6 +994,10 @@ def check_backpressure(leg, rows, peer_rows, terminal, report):
         loss, = (row for row in peer_rows if row["event"] == "disconnect")
         require(terminal["seq"] == 2 and peer_rows.index(armed) < peer_rows.index(loss),
                 "disconnect did not revoke the queued picture")
+    if leg == "submit-end-peer-close":
+        close, = (row for row in peer_rows if row["event"] == "sent_close")
+        require(terminal["seq"] == 2 and close["code"] == 1000 and peer_rows.index(armed) < peer_rows.index(close),
+                "the peer's CLOSE did not revoke the queued picture")
     if leg == "submit-overrun":
         poll, = raced
         early, = (row for row in peer_rows if row.get("label") == "seq-3-before-submit-drain")
@@ -1037,14 +1158,14 @@ def check_end_control(leg, rows, peer_rows):
                 and peer_rows.index(armed) < peer_rows.index(sent) < peer_rows.index(observed),
                 "inconclusive: the peer did not observe end_read while the ACK was queued")
         following = {"submit-end-before-drain": "ack", "submit-end-disconnect": "disconnect",
-                     "submit-end-timeout": "submit_timeout"}[leg]
+                     "submit-end-timeout": "submit_timeout", "submit-end-peer-close": "sent_close"}[leg]
         peer_action = one([row for row in peer_rows if row["event"] == following and (following != "ack"
                            or row["message"]["seq"] == 2 and row["message"]["stage"] == "submitted")], following)
         require(peer_rows.index(observed) < peer_rows.index(peer_action),
                 "inconclusive: peer acted before observing end_read")
         require(leg != "submit-end-before-drain" or end["process_frame"] < outcome["process_frame"],
                 "inconclusive: the ACK did not drain in a later poll than end_read")
-    elif leg == "end-before-draw":
+    elif leg in END_PEER_DRAW:
         paused = one(picture_rows("draw_paused"), "draw_paused")
         observed = one([row for row in peer_rows if row["event"] == "draw_paused"], "peer draw pause")
         sent = one([row for row in peer_rows if row.get("label") == "end"], "peer end send")
@@ -1067,6 +1188,38 @@ def check_end_control(leg, rows, peer_rows):
                 "inconclusive: the submitted ACK did not settle in the post-draw callback")
 
 
+def check_end_close(leg, peer_rows, report):
+    code, unfinished = END_CLOSES[leg]
+    require(len(report["streams"]) == 1 and report["live"].get("loss_reconnects") == [],
+            f"{leg}: wanted one connection with loss reconnect on and unused: {report['live'].get('loss_reconnects')}")
+    stream = report["streams"][0]
+    require(stream["end_seen"] is True and stream["closed_by"] == "host" and stream["close_code"] == code,
+            f"{leg}: wrong end of the stream, wanted the peer's close {code}: {stream}")
+    if unfinished is None:
+        require(report["status"] == "ok" and report["failure"] is None, f"{leg}: settled stream did not finish")
+    else:
+        detail = f'the connection closed (code {code} "") after the end record, leaving {unfinished}'
+        require(report["failure"]["detail"] == detail, f"{leg}: wrong failure text {report['failure']['detail']!r}")
+
+    def only(event, **match):
+        matches = [i for i, row in enumerate(peer_rows)
+                   if row["event"] == event and all(row.get(key) == value for key, value in match.items())]
+        require(len(matches) == 1, f"inconclusive: expected one peer {event} for {leg}, found {len(matches)}")
+        return matches[0]
+
+    if leg == "end-peer-close":
+        submitted = only("ack", message=next((row["message"] for row in peer_rows if row["event"] == "ack"
+                                              and row["message"]["seq"] == 2
+                                              and row["message"]["stage"] == "submitted"), None))
+        sent, reply = only("sent_close", code=1000), only("close", code=1000)
+        # The receiver's own close carries the reason "end seen"; an echo carries none.
+        require(submitted < sent < reply and peer_rows[reply]["reason"] == "",
+                "inconclusive: the receiver closed before it saw the peer's CLOSE")
+    elif leg == END_FETCH:
+        require(only("fetch") < only("sent", label="end") < only("end_read") < only("sent_close", code=1000),
+                "inconclusive: the peer did not close with the fetch outstanding after end_read")
+
+
 def check(leg, directory):
     rows = [json.loads(line) for line in (directory / "observations.jsonl").read_text().splitlines()]
     require([row["ordinal"] for row in rows] == list(range(1, len(rows) + 1)), "invalid observer order")
@@ -1083,6 +1236,8 @@ def check(leg, directory):
     if leg in END_CONTROLS:
         check_end_control(leg, rows, peer_rows)
     check_end_history(rows, report)
+    if leg in END_CLOSES:
+        check_end_close(leg, peer_rows, report)
     check_ack_histories(leg, rows, peer_rows, report)
     if leg in HELLO_FAILURES:
         require([row["event"] for row in rows] == ["policies", "invalidated"]
@@ -1171,7 +1326,9 @@ def check(leg, directory):
                         {(1, 2): ["accepted", "received", "applied", "draw", "submit_unresolved"]}),
         **dict.fromkeys((*END_DRAIN, "end-with-picture"),
                         {(1, 2): ["accepted", "received", "applied", "draw", "submitted"]}),
-        "end-before-draw": {(1, 2): ["accepted", "received", "applied", "draw_paused", "draw", "submitted"]},
+        **dict.fromkeys(END_PEER_DRAW,
+                        {(1, 2): ["accepted", "received", "applied", "draw_paused", "draw", "submitted"]}),
+        END_FETCH: {(1, 2): ["accepted", "received"]},
         **dict.fromkeys(END_LOSS,
                         {(1, 2): ["accepted", "received", "applied", "draw", "submit_unresolved"]}),
     }.get(leg, {})
@@ -1179,7 +1336,7 @@ def check(leg, directory):
     require(pending == expected_pending, f"wrong pending pictures: {pending}")
     invalidations = [row for row in rows if row["event"] == "invalidated"]
     terminal = "disconnect" if failure == "live-disconnected" else failure or "end"
-    if leg in END_CONTROLS:
+    if leg in (*END_CONTROLS, END_FETCH):
         terminal = "end"
     if leg == QUIT:
         terminal = QUIT
@@ -1549,6 +1706,73 @@ def self_test():
     drained[-3] = dict(drained[-3], process_frame=20)
     rejected(lambda: check_end_control("submit-end-before-drain", drained, drain_peer), "did not drain in a later poll")
     print("PASS: end checker rejects a queued ACK that drains in the end_read frame")
+
+    def close_report(leg):
+        code, unfinished = END_CLOSES[leg]
+        made = dict(status="ok", failure=None, streams=[dict(end_seen=True, closed_by="host", close_code=code)],
+                    live=dict(loss_reconnects=[]))
+        if unfinished:
+            made.update(status="replay-failure", failure=dict(
+                detail=f'the connection closed (code {code} "") after the end record, leaving {unfinished}'))
+        return made
+
+    echo = [peer_second[2], dict(event="sent_close", code=1000), dict(event="close", code=1000, reason="")]
+    fetched = [dict(event="fetch"), dict(event="sent", label="end"), dict(event="end_read"),
+               dict(event="sent_close", code=1000)]
+    close_peers = {"end-peer-close": echo, END_FETCH: fetched}
+    for leg in END_CLOSES:
+        good = close_report(leg)
+        rows_for_leg = close_peers.get(leg, [])
+        check_end_close(leg, rows_for_leg, good)
+        stream = good["streams"][0]
+        for altered, message in (
+            (dict(good, live=dict(loss_reconnects=[dict()])), "one connection"),
+            (dict(good, live=dict()), "one connection"),
+            (dict(good, streams=[stream, stream]), "one connection"),
+            (dict(good, streams=[dict(stream, closed_by="receiver")]), "wrong end of the stream"),
+            (dict(good, streams=[dict(stream, close_code=1001)]), "wrong end of the stream"),
+            (dict(good, streams=[dict(stream, end_seen=False)]), "wrong end of the stream"),
+        ):
+            rejected(lambda: check_end_close(leg, rows_for_leg, altered), message)
+        if END_CLOSES[leg][1] is None:
+            rejected(lambda: check_end_close(leg, rows_for_leg, dict(good, status="replay-failure")), "did not finish")
+        else:
+            for detail in ('the connection closed (code 1000 "") without an end record',
+                           good["failure"]["detail"].rsplit(", ", 1)[0] + ", leaving a picture not drawn"):
+                rejected(lambda: check_end_close(leg, rows_for_leg, dict(good, failure=dict(detail=detail))),
+                         "wrong failure text")
+    rejected(lambda: check_end_close("end-peer-close", [*echo[:2], dict(echo[2], reason="end seen")],
+                                     close_report("end-peer-close")), "closed before it saw")
+    rejected(lambda: check_end_close("end-peer-close", [echo[1], echo[0], echo[2]],
+                                     close_report("end-peer-close")), "closed before it saw")
+    rejected(lambda: check_end_close(END_FETCH, fetched[1:], close_report(END_FETCH)), "expected one peer fetch")
+    rejected(lambda: check_end_close(END_FETCH, [fetched[1], fetched[2], fetched[0], fetched[3]],
+                                     close_report(END_FETCH)), "fetch outstanding")
+    print("PASS: end-close checker rejects a second connection, the wrong closer, code or text, and a wrong order")
+
+    closing = ordered([*prefix, applied, drawn, queued, end_read, dict(unresolved, socket_state=2), revoked])
+    closing_peer = [*observed, *peer_second[:2],
+                    dict(event="submit_backpressure", observer_ordinal=closing[-4]["ordinal"], filler_frames=400),
+                    dict(event="sent", label="end"), dict(event="end_read", observer_ordinal=closing[-3]["ordinal"]),
+                    dict(event="sent_close", code=1000)]
+    check_end_control("submit-end-peer-close", closing, closing_peer)
+    rejected(lambda: check_end_control("submit-end-peer-close", closing, closing_peer[:-1]), "expected one sent_close")
+    drained_closing = [*closing[:-2], dict(closing[-2], event="ack_sent", stage="submitted"), closing[-1]]
+    rejected(lambda: check_end_control("submit-end-peer-close", drained_closing, closing_peer),
+             "wrong send outcome after end_read")
+    print("PASS: end checker requires the peer's CLOSE and an unresolved ACK for a queued send")
+
+    picture = replay_records("normal", 1)[1][1]
+    meta, blocks = split_record(picture)
+    require(join_record(meta, blocks) == picture, "record split and join changed the vector")
+    edited, edited_blocks = split_record(fetch_picture(picture))
+    require(edited["textures"][0]["hash"] == FETCH_HASH and len(edited_blocks[2]) == len(blocks[2]) + 32
+            and edited["items"][0]["commands"][-1]["f"] == len(blocks[2]) // 4,
+            "fetch picture does not draw the HTTP texture")
+    resources = split_record(fetch_session(replay_records("normal", 1)[0])[8:])[0]["resources"]
+    require((resources["delivery"], resources["fetch"], resources["http_path"]) == ("out-of-band", "http", FETCH_PATH),
+            "fetch session does not serve payloads over HTTP")
+    print("PASS: the fetch session and picture edit the vectors without changing their files")
 
 
 def main():
