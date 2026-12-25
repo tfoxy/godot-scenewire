@@ -1744,6 +1744,8 @@ mod static_shader_tests;
 mod accept_names_tests;
 #[cfg(test)]
 mod globals_tests;
+#[cfg(test)]
+mod maps_tests;
 
 #[cfg(test)]
 mod material_tween_tests;
