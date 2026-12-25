@@ -30,7 +30,7 @@ const OUTPUTS: readonly ItemLightingOutput[] = [
 
 /** The tainted built-ins: each one's local, with its type and start value. NORMAL_MAP and
  *  NORMAL_MAP_DEPTH start as Godot's do; the others are placeholders. SPECULAR_SHININESS is an
- *  input (the specular texture, not held either). */
+ *  input (the specular texture), tainted only for a renderer without canvas textures' maps. */
 const LOCALS: Record<ItemLightingOutput | "SPECULAR_SHININESS", string> = {
   NORMAL: "vec3 NORMAL = vec3(0.0, 0.0, 1.0);",
   NORMAL_MAP: "vec3 NORMAL_MAP = vec3(0.0, 0.0, 1.0);",
@@ -279,6 +279,8 @@ export function checkLightingOutputs(input: {
   helpers: readonly LightingHelper[];
   unnamedBlock: boolean;
   varyings: readonly string[];
+  /** SPECULAR_SHININESS is a real input (the caller declares it), so it taints nothing. */
+  canvasMaps?: boolean;
 }): { locals: string[]; written: ItemLightingOutput[] } {
   const { body, helpers } = input;
   const sources = Object.keys(LOCALS) as (keyof typeof LOCALS)[];
@@ -287,7 +289,11 @@ export function checkLightingOutputs(input: {
       throw new UnsupportedShaderError(
         `unsupported built-in "${source}" outside fragment()`,
       );
-  const used = sources.filter((source) => hasToken(body, source));
+  const used = sources.filter(
+    (source) =>
+      hasToken(body, source) &&
+      !(input.canvasMaps && source === "SPECULAR_SHININESS"),
+  );
   if (used.length === 0) return { locals: [], written: [] };
   // Such a block could be a function the proof would then never look into.
   if (input.unnamedBlock)

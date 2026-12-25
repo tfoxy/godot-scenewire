@@ -11,6 +11,14 @@ impl GswRs {
         self.opts.parameters_only
     }
 
+    /// Whether the session holds canvas textures' maps (`canvas2d`): the translator then reads
+    /// SPECULAR_SHININESS from them.
+    pub fn canvas_maps(&self) -> bool {
+        self.validator
+            .as_ref()
+            .is_some_and(|v| v.session().canvas2d.is_some())
+    }
+
     /// After `accept` (and every `provide`): the custom shaders the transaction's named materials
     /// name that have no program yet (`Applier::pending_shaders_held`: not one whose code a live
     /// client deferred and the store does not hold yet). Each must be answered with

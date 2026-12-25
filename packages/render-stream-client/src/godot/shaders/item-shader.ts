@@ -34,7 +34,8 @@
 // `vertex()` with varyings (a matrix varying only as a smooth, non-array `mat2`; see `vertexGlsl`
 // below). The lighting outputs NORMAL, NORMAL_MAP, NORMAL_MAP_DEPTH, LIGHT_VERTEX and
 // SHADOW_VERTEX (and the input SPECULAR_SHININESS) are taken only where nothing that depends on
-// them can reach the picture (lighting-outputs.ts). Anything else throws `UnsupportedShaderError`
+// them can reach the picture (lighting-outputs.ts). With `canvasMaps` (the renderer holds canvas
+// textures' specular maps) SPECULAR_SHININESS is an ordinary input of fragment(). Anything else throws `UnsupportedShaderError`
 // with a message naming it, which a renderer reports as a typed refusal and draws the item without
 // its material. `light()` is dropped: Godot runs it only per light, and an item-space renderer has
 // none.
@@ -87,6 +88,12 @@ export const ITEM_SHADER_PRELUDE_NAMES = {
   texture: "TEXTURE",
   /** Optional logical texel size, declared by an opted-in module and set by its renderer. */
   texturePixelSize: "GSW_TEXTURE_PIXEL_SIZE",
+  /** Declared BY THE MODULE when the code reads SPECULAR_SHININESS under `canvasMaps`: the draw's
+   *  canvas texture's specular map (white without one), sampled with the draw's filter and repeat. */
+  specularMap: "GSW_SPECULAR_MAP",
+  /** Declared with it (`uniform vec4`): the canvas texture's specular colour and shininess as
+   *  Godot packs them, each truncated to 8 bits (1 without a canvas texture). */
+  specularShininess: "GSW_SPECULAR_SHININESS",
   /** Declared BY THE MODULE when the code reads the screen (`uniform sampler2D SCREEN_TEXTURE;`):
    *  the renderer binds its back-buffer copy here (`screenTexture`), never a user texture. */
   screenTexture: "SCREEN_TEXTURE",
@@ -225,6 +232,9 @@ export interface TranspiledItemShader {
   /** The lighting outputs `fragment()` writes, for a light pass to consume. Without lights they
    *  do not reach the colour. */
   lightingOutputs: ItemLightingOutput[];
+  /** fragment() reads SPECULAR_SHININESS from a canvas texture's map (`canvasMaps` only; absent
+   *  otherwise): the renderer supplies `specularMap` and `specularShininess` per draw. */
+  specularShininess?: true;
   /** The program needs its own vertex stage (a `vertex()`, or `skip_vertex_transform`):
    *  `vertexGlsl` is its module (see the file note). False: the renderer's plain vertex stage. */
   vertexStage: boolean;
@@ -606,10 +616,12 @@ function unsetValue(
 /** Transpile a `canvas_item` shader to an item-space module. Throws `UnsupportedShaderError`.
  * `texturePixelSizeUniform` declares GSW_TEXTURE_PIXEL_SIZE in stages that read TEXTURE_PIXEL_SIZE;
  * the renderer supplies 1 / logical texture size. By default it reads the bound allocation's size.
+ * `canvasMaps` says the renderer holds canvas textures' specular maps and shading (the stream's
+ * `canvas2d` grant), so SPECULAR_SHININESS is a real input.
  */
 export function transpileGodotItemShader(
   code: string,
-  options: { texturePixelSizeUniform?: boolean } = {},
+  options: { texturePixelSizeUniform?: boolean; canvasMaps?: boolean } = {},
 ): TranspiledItemShader {
   const stripped = stripComments(stripIncludeMarkers(code));
   // A global is looked up by name in the stream's table, which may hold the renamed spelling
@@ -700,7 +712,11 @@ export function transpileGodotItemShader(
     ),
     unnamedBlock: pieces.some((p) => p.fn === ""),
     varyings: varyings.map((v) => v.name),
+    canvasMaps: options.canvasMaps,
   });
+  const specularShininess =
+    options.canvasMaps === true &&
+    hasToken(parsed.fragmentBody, "SPECULAR_SHININESS");
   const { blend, lightMode, skipVertexTransform, worldVertexCoords } = modes;
 
   const declOf = (name: string) =>
@@ -920,6 +936,11 @@ export function transpileGodotItemShader(
     decls.push(
       `#define SCREEN_UV (gl_FragCoord.xy * ${ITEM_SHADER_PRELUDE_NAMES.screenPixelSize})`,
     );
+  if (specularShininess)
+    decls.push(
+      `uniform sampler2D ${ITEM_SHADER_PRELUDE_NAMES.specularMap};`,
+      `uniform vec4 ${ITEM_SHADER_PRELUDE_NAMES.specularShininess};`,
+    );
   decls.push(...builtinDefines(logic));
   for (const v of varyings)
     decls.push(varyingDecl(v, v.fromVertex ? "in" : null));
@@ -932,6 +953,12 @@ export function transpileGodotItemShader(
   const helpers = promote(parsed.helpers).trim();
   const body = [
     ...lighting.locals.map((line) => `  ${line}`),
+    // canvas.glsl:670-673 samples it before the fragment code, at the UV the code starts from.
+    ...(specularShininess
+      ? [
+          `  vec4 SPECULAR_SHININESS = texture(${ITEM_SHADER_PRELUDE_NAMES.specularMap}, UV) * ${ITEM_SHADER_PRELUDE_NAMES.specularShininess};`,
+        ]
+      : []),
     indentBody(promote(parsed.fragmentBody)),
   ].join("\n");
   const glsl = `${decls.join("\n")}
@@ -972,6 +999,7 @@ ${indentBody(promote(vertexBody))}
     blend,
     lightMode,
     lightingOutputs: lighting.written,
+    ...(specularShininess ? { specularShininess: true as const } : {}),
     vertexStage,
     vertexGlsl,
     skipVertexTransform,

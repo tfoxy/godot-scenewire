@@ -994,4 +994,48 @@ describe("shared parser additions", () => {
       ).uniforms.map((u) => u.name),
     ).toEqual(["inputValue", "input_scale"]);
   });
+
+  describe("SPECULAR_SHININESS with canvas textures' maps", () => {
+    const code = (body: string) =>
+      `shader_type canvas_item;\nvoid fragment() {\n\t${body}\n}`;
+    const withMaps = (body: string) =>
+      transpileGodotItemShader(code(body), { canvasMaps: true });
+
+    it("is an ordinary input, sampled at the starting UV before the code", () => {
+      const t = withMaps("UV += vec2(0.5);\n\tCOLOR = SPECULAR_SHININESS;");
+      expect(t.specularShininess).toBe(true);
+      expect(t.glsl).toContain("uniform sampler2D GSW_SPECULAR_MAP;");
+      expect(t.glsl).toContain("uniform vec4 GSW_SPECULAR_SHININESS;");
+      const at = t.glsl.indexOf(
+        "vec4 SPECULAR_SHININESS = texture(GSW_SPECULAR_MAP, UV) * GSW_SPECULAR_SHININESS;",
+      );
+      expect(at).toBeGreaterThan(0);
+      expect(t.glsl.indexOf("UV += vec2(0.5);")).toBeGreaterThan(at);
+      // The renderer's own inputs are not the shader's parameters.
+      expect(t.samplers).toEqual([]);
+      expect(t.uniforms).toEqual([]);
+    });
+
+    it("keeps its refusal without the maps", () => {
+      expect(() =>
+        transpileGodotItemShader(code("COLOR = SPECULAR_SHININESS;")),
+      ).toThrow(/SPECULAR_SHININESS can affect the picture/);
+    });
+
+    it("leaves the other lighting names tainted", () => {
+      expect(() => withMaps("COLOR.rgb = NORMAL;")).toThrow(/NORMAL/);
+      expect(() =>
+        withMaps("COLOR = SPECULAR_SHININESS;\n\tCOLOR.rg = SHADOW_VERTEX;"),
+      ).toThrow(/SHADOW_VERTEX/);
+      expect(() => withMaps("COLOR = SPECULAR_SHININESS_TEXTURE;")).toThrow(
+        /SPECULAR_SHININESS_TEXTURE/,
+      );
+    });
+
+    it("changes nothing in a shader that does not read it", () => {
+      const body = "NORMAL = vec3(0.0);\n\tCOLOR.a = 0.5;";
+      expect(withMaps(body)).toEqual(transpileGodotItemShader(code(body)));
+    });
+  });
 });
+
