@@ -258,7 +258,8 @@ FAST_ENV=()
 # HC4a: every gate leg of the full tier
 # and of a milestone sweep runs once with the capture's shadow oracle on (HC_SHADOW=1 reaches every
 # host as GRC_HC_SHADOW=1: lib/gamescope.sh gs_strip_env_args, run-hc1.sh). Never in the timing
-# phase, whose legs it would slow (it builds every snapshot twice). After each such run,
+# phase, whose legs it would slow (it builds every snapshot twice), nor in the cost and rate legs
+# inside a correctness gate (lib/legs.sh legs_measures). After each such run,
 # lib/hc-shadow-scan.py reads every host's counters.json into <run>/hc-shadow.json and fails the run
 # on any mismatch.
 SHADOW_ENV=()

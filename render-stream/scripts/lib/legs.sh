@@ -139,6 +139,13 @@ legs__timing_opens() {
 	[ -n "$LEGS_TIMING_GROUP" ] && ! legs__shared_group "$LEGS_TIMING_GROUP"
 }
 
+# legs_measures: true for a launch whose cost or rate is measured: inside a timing leg, or in a
+# timing group that needs the exclusive lock.
+legs_measures() {
+	[ -n "${LEGS_TIMING_LABEL:-}" ] ||
+		{ [ -n "$LEGS_TIMING_GROUP" ] && ! legs__shared_group "$LEGS_TIMING_GROUP"; }
+}
+
 legs__shared_group() {
 	case " ${LEGS_SHARED_GROUPS[*]} " in
 	*" $1 "*) return 0 ;;

@@ -320,8 +320,10 @@ gs_strip_env_args() {
 	# environment (never an RS_/GRC_ name: those are stripped) turns the capture's shadow oracle on
 	# in every launch (GRC_HC_SHADOW=1: each snapshot also built by the full walk and compared, the
 	# stream ended at the first difference). validate-increment.sh sets it for the full tier's
-	# correctness runs. Last in the list, after the -u words, so a leg's own word still wins.
-	if [ "${HC_SHADOW:-}" = 1 ]; then
+	# correctness runs. Never in a leg that measures cost or rate (lib/legs.sh legs_measures): the
+	# second build of each snapshot would be in its numbers. Last in the list, after the -u words, so a
+	# leg's own word still wins.
+	if [ "${HC_SHADOW:-}" = 1 ] && ! { declare -F legs_measures >/dev/null && legs_measures; }; then
 		GS_STRIP_ARGS+=(GRC_HC_SHADOW=1)
 	fi
 	# HC4a: HC_SABOTAGE=<name> likewise reaches every launch as GRC_HC_SABOTAGE=<name> (run-hc1.sh's

@@ -182,6 +182,17 @@ check "--milestone: each shadow run has its hc-shadow.json (lib/hc-shadow-scan.p
 	"[ -f '$OUT/native-rust-gate1/hc-shadow.json' ] && [ ! -e '$OUT/native-rust-gate6/hc-shadow.json' ]"
 check "HC_SHADOW=1: gs_strip_env_args ends every launch's env with GRC_HC_SHADOW=1" \
 	"[ \"\$(HC_SHADOW=1 bash -c 'source \"$SCRIPT_DIR/lib/gamescope.sh\"; gs_strip_env_args; echo \"\${GS_STRIP_ARGS[-1]}\"' 2>/dev/null)\" = GRC_HC_SHADOW=1 ]"
+shadow_in() { # <timing group> <timing label>: is the oracle on for a launch of lib/legs.sh there?
+	HC_SHADOW=1 OUT="$TMP/legs" SCRIPT_DIR="$SCRIPT_DIR" bash -c "
+		LEGS_LOG=run-gate8; source '$SCRIPT_DIR/lib/gamescope.sh'; source '$SCRIPT_DIR/lib/legs.sh'
+		LEGS_TIMING_GROUP='$1'; LEGS_TIMING_LABEL='$2'; gs_strip_env_args
+		case \" \${GS_STRIP_ARGS[*]} \" in *' GRC_HC_SHADOW=1 '*) echo on ;; *) echo off ;; esac" 2>/dev/null
+}
+mkdir -p "$TMP/legs"
+check "HC_SHADOW=1: off in a timing leg and in an exclusive timing group" \
+	"[ \"\$(shadow_in '' g8a-registry-cost-on-1)\" = off ] && [ \"\$(shadow_in id-cost '')\" = off ]"
+check "HC_SHADOW=1: on in a correctness leg and in a group that is only paced" \
+	"[ \"\$(shadow_in '' '')\" = on ] && [ \"\$(shadow_in g1d '')\" = on ]"
 legs_fast() { # <env file> <runner> <timing group> <leg>: lib/legs.sh's decision under that env
 	env $(cat "$1") OUT="$TMP/legs" SCRIPT_DIR="$SCRIPT_DIR" bash -c "
 		LEGS_LOG=$2; source '$SCRIPT_DIR/lib/gamescope.sh'; source '$SCRIPT_DIR/lib/legs.sh'
