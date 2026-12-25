@@ -1,6 +1,13 @@
 import { createHash } from "node:crypto";
 import { lstat, readdir, readFile, writeFile } from "node:fs/promises";
-import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import {
+  basename,
+  dirname,
+  isAbsolute,
+  join,
+  relative,
+  resolve,
+} from "node:path";
 import { pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { decodePngRgba } from "./gate-minus1-checks";
@@ -531,6 +538,51 @@ export interface Model {
   pixels: Uint8Array;
   interiors: Uint8Array;
   edges: Edge[];
+  /** Color indices of the quads that show only next to the picture border. */
+  borderOnly: number[];
+}
+// The outermost pixel centers are half a pixel in from the picture border.
+const CENTER = 0.5;
+const QUADS = [
+  [1, "front"],
+  [2, "rear"],
+] as const;
+function inside([x, y]: Point, margin: number): boolean {
+  return x > margin && x < WIDTH - margin && y > margin && y < HEIGHT - margin;
+}
+/** Whether a segment has some length inside the picture less a margin. */
+function crosses(edge: Edge, margin: number): boolean {
+  let from = 0;
+  let to = 1;
+  for (const [axis, size] of [WIDTH, HEIGHT].entries()) {
+    const start = edge.a[axis];
+    const step = edge.b[axis] - start;
+    if (step === 0) {
+      if (start <= margin || start >= size - margin) return false;
+      continue;
+    }
+    const a = (margin - start) / step;
+    const b = (size - margin - start) / step;
+    from = Math.max(from, Math.min(a, b));
+    to = Math.min(to, Math.max(a, b));
+  }
+  return from < to;
+}
+/**
+ * A quad that reaches no further into the picture than a permitted shift past the
+ * outermost pixel centers: a right picture and one without it look alike.
+ */
+function borderOnly(pixels: Uint8Array, edges: Edge[], color: number): boolean {
+  const reaches = (margin: number) =>
+    edges.some(
+      (e) => (e.left === color || e.right === color) && crosses(e, margin),
+    ) ||
+    pixels.some(
+      (c, i) =>
+        c === color &&
+        inside([(i % WIDTH) + 0.5, Math.floor(i / WIDTH) + 0.5], margin),
+    );
+  return reaches(0) && !reaches(CENTER + EDGE_TOLERANCE);
 }
 export function makeModel(world: WorldValues): Model {
   const pixels = new Uint8Array(WIDTH * HEIGHT);
@@ -546,7 +598,15 @@ export function makeModel(world: WorldValues): Model {
         ? 1
         : 0;
     }
-  return { world, pixels, interiors, edges };
+  return {
+    world,
+    pixels,
+    interiors,
+    edges,
+    borderOnly: QUADS.map(([color]) => color).filter((color) =>
+      borderOnly(pixels, edges, color),
+    ),
+  };
 }
 // Used by the offline controls to produce real lossless synthetic pictures.
 export function modelRgba(model: Model): Uint8Array {
@@ -959,7 +1019,10 @@ interface Scores {
   camera: number;
   hud: number;
   association: number;
+  /** Set when the picture cannot show whether some quad is there. */
+  unresolved?: string;
 }
+type Region = Exclude<keyof Scores, "unresolved">;
 
 function actualEdgeNear(picture: Picture, point: Point, edge: Edge): boolean {
   for (
@@ -997,6 +1060,48 @@ function actualEdgeNear(picture: Picture, point: Point, edge: Edge): boolean {
     }
   }
   return false;
+}
+function onCenters([x, y]: Point): boolean {
+  return (
+    x >= CENTER && x <= WIDTH - CENTER && y >= CENTER && y <= HEIGHT - CENTER
+  );
+}
+/**
+ * A permitted shift can carry a change near the border past the outermost pixel
+ * centers. Accept that only where the picture shows the color such a shift
+ * leaves behind, up to the border and around the point.
+ */
+function shiftedOff(picture: Picture, point: Point, edge: Edge): boolean {
+  const [px, py] = point;
+  const [dx, dy] = delta(edge.b, edge.a);
+  const length = Math.hypot(dx, dy);
+  // (-dy, dx) points to the left color, so a shift that way leaves the right one.
+  return (
+    [
+      [-dy / length, dx / length, edge.right],
+      [dy / length, -dx / length, edge.left],
+    ] as const
+  ).some(([nx, ny, stays]) => {
+    if (onCenters([px + nx * EDGE_TOLERANCE, py + ny * EDGE_TOLERANCE]))
+      return false;
+    const shows = (x: number, y: number) =>
+      x < 0 ||
+      x >= WIDTH ||
+      y < 0 ||
+      y >= HEIGHT ||
+      pixelColor(picture.data, y * WIDTH + x) === stays;
+    for (let t = 0; t <= EDGE_TOLERANCE; t += 0.5)
+      if (!shows(Math.floor(px + nx * t), Math.floor(py + ny * t)))
+        return false;
+    for (let y = Math.floor(py) - 2; y <= Math.floor(py) + 2; y++)
+      for (let x = Math.floor(px) - 2; x <= Math.floor(px) + 2; x++)
+        if (
+          Math.hypot(x + 0.5 - px, y + 0.5 - py) <= EDGE_TOLERANCE &&
+          !shows(x, y)
+        )
+          return false;
+    return true;
+  });
 }
 function scorePicture(picture: Picture, model: Model, step: number): Scores {
   requireFact(
@@ -1046,16 +1151,35 @@ function scorePicture(picture: Picture, model: Model, step: number): Scores {
   // Interior agreement alone can hide a thin or shifted edge. Check the expected
   // visible boundary against actual neighboring pixels of the two expected colors.
   for (const edge of model.edges) {
+    // Nothing near such a quad's edges can be judged; the picture stays unresolved.
+    if (
+      model.borderOnly.includes(edge.left) ||
+      model.borderOnly.includes(edge.right)
+    )
+      continue;
     const length = Math.hypot(...delta(edge.b, edge.a));
     const n = Math.max(1, Math.ceil(length));
     for (let i = 0; i < n; i++) {
       const p = at(edge.a, edge.b, (i + 0.5) / n);
-      if (p[0] < 0.5 || p[0] > WIDTH - 0.5 || p[1] < 0.5 || p[1] > HEIGHT - 0.5)
-        continue;
-      if (!actualEdgeNear(picture, p, edge)) scores.edges++;
+      if (!onCenters(p)) continue;
+      if (!actualEdgeNear(picture, p, edge) && !shiftedOff(picture, p, edge))
+        scores.edges++;
     }
   }
+  const unresolved = QUADS.filter(([color]) =>
+    model.borderOnly.includes(color),
+  ).map(([, name]) => name);
+  if (unresolved.length)
+    scores.unresolved = `the ${unresolved.join(" and ")} quad shows only within ${EDGE_TOLERANCE} pixels of the outermost pixel centers, so this picture cannot tell it from a missing quad`;
   return scores;
+}
+
+/** Disarm can suppress the selection callback for the final in-flight send. */
+function finalSendAtDisarm(records: LiveRecord[], row: LiveRecord): boolean {
+  return (
+    row === records.filter((r) => r.sent).at(-1) &&
+    records.some((r) => r.event === "end" && r.reason === "disarm")
+  );
 }
 
 /** Immutable models and scores keyed by world, step and picture content hash. */
@@ -1481,11 +1605,10 @@ class Judge {
   ready(): ReceiverRecord[] {
     return this.observations.filter((r) => r.event === "ready");
   }
-  async pixels(
-    side: "host" | "receiver",
-    region?: keyof Scores,
-  ): Promise<string> {
+  async pixels(side: "host" | "receiver", region?: Region): Promise<string> {
     let count = 0;
+    // A fault in any picture still fails; only then does an open quad count.
+    let unresolved = "";
     if (side === "host") {
       const pngs = this.host.filter((r) => r.event === "png");
       need(pngs.length, "no host PNG records");
@@ -1506,6 +1629,8 @@ class Judge {
             : scores.interior === 0 && scores.edges === 0,
           `host version ${row.version}: ${JSON.stringify(scores)} mismatches`,
         );
+        if (!region && scores.unresolved)
+          unresolved ||= `host version ${row.version}: ${scores.unresolved}`;
         count++;
       }
     } else {
@@ -1524,9 +1649,12 @@ class Judge {
             : scores.interior === 0 && scores.edges === 0,
           `receiver ${key(pictureRef(row))}: ${JSON.stringify(scores)} mismatches`,
         );
+        if (!region && scores.unresolved)
+          unresolved ||= `receiver ${key(pictureRef(row))}: ${scores.unresolved}`;
         count++;
       }
     }
+    need(!unresolved, unresolved);
     return `${count} ${side} pictures match ${region ?? "interiors and visible edges"}`;
   }
 
@@ -2051,7 +2179,6 @@ class Judge {
     }
     for (const [stream, { records }] of connections) {
       let full = true;
-      const sends = records.filter((r) => r.sent);
       for (const row of records) {
         if (row.event === "resync" && row.credited) full = true;
         const sent = row.sent;
@@ -2067,19 +2194,15 @@ class Judge {
         full = false;
         if (selections.has(streamKey({ stream_id: stream, seq: sent.seq })))
           continue;
-        // A refused enqueue does not emit selection. Disarm can also suppress
-        // the selection callback for the final in-flight, unaccepted send.
+        // A refused enqueue does not emit selection, and neither may disarm.
         const refused = records.some(
           (r) =>
             r.event === "error" &&
             r.reason === "send-failed" &&
             r.detail === `the transport refused seq ${sent.seq}`,
         );
-        const finishing =
-          row === sends.at(-1) &&
-          records.some((r) => r.event === "end" && r.reason === "disarm");
         need(
-          sent.dropped || refused || finishing,
+          sent.dropped || refused || finalSendAtDisarm(records, row),
           "missing selection for live send",
         );
       }
@@ -4450,7 +4573,8 @@ class Judge {
       fresh(this.sampleForSelection(selected), "post-registration selection");
     for (const { records } of this.transcript.live) {
       const stream = records.find((r) => r.event === "open")?.stream_id;
-      for (const { sent } of records) {
+      for (const row of records) {
+        const { sent } = row;
         if (!sent) continue;
         need(finite(sent.delivery_frame), "missing live delivery frame");
         if (sent.delivery_frame < registered.process_frame) continue;
@@ -4461,6 +4585,26 @@ class Judge {
         const matches = selects.filter(
           (r) => r.stream_id === stream && r.seq === sent.seq,
         );
+        if (!matches.length && finalSendAtDisarm(records, row)) {
+          need(
+            finite(sent.sample_frame),
+            "missing post-registration live sample frame",
+          );
+          // With no selection, only its capture frame can show the send is fresh.
+          for (const sample of this.host) {
+            if (
+              sample.event !== "sample" ||
+              sample.ordinal >= registered.ordinal
+            )
+              continue;
+            need(finite(sample.frame), "missing pre-registration sample frame");
+            requireFact(
+              sent.sample_frame > sample.frame,
+              "post-registration live send used a sample from before fresh registration",
+            );
+          }
+          continue;
+        }
         need(
           matches.length,
           "missing selection for post-registration live send",
@@ -5565,8 +5709,9 @@ export async function readLeg(
   const observations = paths.filter(
     (p) => basename(p) === "observations.jsonl",
   );
+  // Only the part below the leg names the receivers.
   const secondPath = observations.find((p) =>
-    dirname(p).split("/").includes("receiver-2"),
+    relative(directory, dirname(p)).split("/").includes("receiver-2"),
   );
   const firstPath = observations.find((p) => p !== secondPath);
   const secondDriverPath =

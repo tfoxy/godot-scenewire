@@ -98,7 +98,12 @@ class Pictures {
           data[i + 2] = 255;
         }
       }
-    const path = join(this.directory, `picture-${this.paths.size}.png`);
+    const path = await this.save(data);
+    this.paths.set(key, path);
+    return path;
+  }
+  async save(data: Uint8Array): Promise<string> {
+    const path = join(this.directory, `picture-${this.images.size}.png`);
     const png = await sharp(data, {
       raw: { width: WIDTH, height: HEIGHT, channels: 4 },
     })
@@ -108,7 +113,6 @@ class Pictures {
     const picture = await readPng(path);
     assert(picture);
     this.images.set(path, picture);
-    this.paths.set(key, path);
     return path;
   }
   hash(path: string): string {
@@ -166,6 +170,7 @@ class Builder {
   constructor(
     readonly leg: Leg,
     readonly pictures: Pictures,
+    readonly pose = EXAMPLE_POSE,
   ) {}
   record(event: string, extra: Partial<HostRecord> = {}): HostRecord {
     const row: HostRecord = {
@@ -278,7 +283,7 @@ class Builder {
   async start(): Promise<void> {
     const off = this.leg === "unarmed-peer";
     this.record("start", {
-      pose: this.leg === "pose" ? EXAMPLE_POSE : [0, 0, 0, 0, 0, 0],
+      pose: this.leg === "pose" ? this.pose : [0, 0, 0, 0, 0, 0],
       options: {
         prelude: PRELUDE.has(this.leg),
         local_input: this.leg === "local-reference",
@@ -307,7 +312,7 @@ class Builder {
     this.version++;
     this.state = expectedWorld(
       step,
-      this.leg === "pose" ? EXAMPLE_POSE : undefined,
+      this.leg === "pose" ? this.pose : undefined,
     );
     if (invalid) this.state = { ...this.state, hud: [255, 0, 255, 255] };
     this.record("state", {
@@ -1153,6 +1158,281 @@ function required<T>(value: T | undefined): T {
   return value;
 }
 
+/**
+ * Pose cameras that put a quad's edge next to the picture border. Each picture
+ * stands for every host or every receiver picture of the pose leg's one state.
+ */
+async function borderCases(pictures: Pictures, scores: PictureScoreCache) {
+  // The camera that draws the rear quad's edge at a given screen coordinate.
+  // Beside x = 4.7 the front quad is off screen.
+  const bottomAt = (y: number, roll = 0): CameraArgument => [
+    4.7,
+    (y - 180) / 45 - 2,
+    0,
+    0,
+    0,
+    roll,
+  ];
+  const topAt = (y: number): CameraArgument => [
+    4.7,
+    2 + (y - 180) / 45,
+    0,
+    0,
+    0,
+    0,
+  ];
+  const leftAt = (x: number): CameraArgument => [
+    (320 - x) / 45 - 2,
+    0,
+    0,
+    0,
+    0,
+    0,
+  ];
+  const rightAt = (x: number): CameraArgument => [
+    2 - (x - 320) / 45,
+    0,
+    0,
+    0,
+    0,
+    0,
+  ];
+  // Here the front quad's top edge is at y = 359.45, over the rear quad.
+  const frontSliver: CameraArgument = [0, 0.5 + 179.45 / 90, 0, 0, 0, 0];
+
+  type Draw = (world: WorldValues) => Uint8Array;
+  const right: Draw = (world) => modelRgba(makeModel(world));
+  const from = (camera: CameraArgument): Draw => {
+    return () => right(expectedWorld(0, camera));
+  };
+  const without = (quad: "front" | "rear"): Draw => {
+    return (world) => right({ ...world, [quad]: null } as WorldValues);
+  };
+  const fill = (
+    data: Uint8Array,
+    [x0, y0, x1, y1]: number[],
+    rgb: number[],
+    where: (x: number, y: number) => boolean = () => true,
+  ) => {
+    for (let y = y0; y < y1; y++)
+      for (let x = x0; x < x1; x++)
+        if (where(x, y)) data.set([...rgb, 255], (y * WIDTH + x) * 4);
+  };
+  // Draw the color change of one rear edge at a whole pixel row or column.
+  const change = (
+    edge: "bottom" | "left" | "right",
+    at: number,
+  ): ((world: WorldValues) => Uint8Array) => {
+    return (world) => {
+      const model = makeModel(world);
+      const data = modelRgba(model);
+      const rear = (x: number, y: number) => model.pixels[y * WIDTH + x] === 2;
+      if (edge === "bottom")
+        fill(data, [0, at, WIDTH, HEIGHT], [0, 0, 0], (x) => rear(x, at - 10));
+      else if (edge === "left")
+        fill(data, [0, 0, at, HEIGHT], [0, 0, 0], (_, y) => rear(at + 10, y));
+      else
+        fill(data, [at, 0, WIDTH, HEIGHT], [0, 0, 0], (_, y) =>
+          rear(at - 10, y),
+        );
+      return data;
+    };
+  };
+
+  const match = /pictures match interiors and visible edges/;
+  const mismatch = /mismatches/;
+  // Only the edge check can see these.
+  const edgesOnly = /"interior":0,"edges":[1-9]\d*,/;
+  const openFront = /the front quad shows only within 2 pixels/;
+  const openRear = /the rear quad shows only within 2 pixels/;
+  const cases: [string, CameraArgument, Draw, Verdict, RegExp][] = [
+    ["edge shifted out", bottomAt(359.4), from(bottomAt(359.9)), "pass", match],
+    [
+      "edge crossing at a small angle",
+      [4.7, 2.03, 0, 0, 0, 0.5],
+      from([4.7, 2.03 + 0.5 / 45, 0, 0, 0, 0.5]),
+      "pass",
+      match,
+    ],
+    ["left edge shifted out", leftAt(0.6), from(leftAt(0.1)), "pass", match],
+    [
+      "right edge shifted out",
+      rightAt(639.4),
+      from(rightAt(639.9)),
+      "pass",
+      match,
+    ],
+    [
+      "edge shifted in",
+      bottomAt(359.4),
+      change("bottom", 356),
+      "fail",
+      mismatch,
+    ],
+    ["left edge shifted in", leftAt(0.6), change("left", 4), "fail", mismatch],
+    [
+      "right edge shifted in",
+      rightAt(639.4),
+      change("right", 636),
+      "fail",
+      mismatch,
+    ],
+    [
+      "shift past the border shows the wrong side",
+      bottomAt(358.2),
+      change("bottom", 356),
+      "fail",
+      edgesOnly,
+    ],
+    [
+      "edge too far in to leave the picture",
+      bottomAt(357.3),
+      change("bottom", 355),
+      "fail",
+      edgesOnly,
+    ],
+    [
+      "left shift past the border shows the wrong side",
+      leftAt(1.8),
+      change("left", 4),
+      "fail",
+      edgesOnly,
+    ],
+    [
+      "right shift past the border shows the wrong side",
+      rightAt(638.2),
+      change("right", 636),
+      "fail",
+      edgesOnly,
+    ],
+    [
+      "interior edge shifted",
+      bottomAt(300.3),
+      change("bottom", 298),
+      "fail",
+      edgesOnly,
+    ],
+    ["half a pixel of rear", topAt(359.45), right, "unknown", openRear],
+    [
+      "half a pixel missing",
+      topAt(359.45),
+      without("rear"),
+      "unknown",
+      openRear,
+    ],
+    ["rear between centers", topAt(359.6), right, "unknown", openRear],
+    ["2.2 pixels of rear", topAt(357.8), right, "unknown", openRear],
+    ["2.2 pixels missing", topAt(357.8), without("rear"), "unknown", openRear],
+    ["half a pixel of front", frontSliver, right, "unknown", openFront],
+    [
+      "half a pixel of front missing",
+      frontSliver,
+      without("front"),
+      "unknown",
+      openFront,
+    ],
+    [
+      "open front with an interior fault",
+      frontSliver,
+      (world) => {
+        const data = right(world);
+        fill(data, [245, 245, 256, 256], [0, 0, 0]);
+        return data;
+      },
+      "fail",
+      mismatch,
+    ],
+    [
+      // The rear quad's top edge, at y = 202.2, drawn at y = 200.
+      "open front with an edge fault",
+      frontSliver,
+      (world) => {
+        const data = right(world);
+        fill(data, [240, 200, 270, 202], [0, 0, 255]);
+        return data;
+      },
+      "fail",
+      edgesOnly,
+    ],
+    ["3 pixels of rear", topAt(357), right, "pass", match],
+    ["3 pixels missing", topAt(357), without("rear"), "fail", mismatch],
+    ["4 pixels of rear", topAt(356), right, "pass", match],
+    ["4 pixels missing", topAt(356), without("rear"), "fail", mismatch],
+  ];
+
+  const built = new Map<string, Transcript>();
+  let count = 0;
+  for (const [name, camera, draw, verdict, reason] of cases) {
+    const label = `border: ${name}`;
+    if (!selected(label)) continue;
+    const key = JSON.stringify(camera);
+    const base =
+      built.get(key) ?? (await new Builder("pose", pictures, camera).run());
+    built.set(key, base);
+    const path = await pictures.save(draw(expectedWorld(0, camera)));
+    await focusedCheck(label, async () => {
+      for (const side of ["host", "receiver"] as const) {
+        const t = copy(base);
+        if (side === "host") {
+          for (const row of t.host) if (row.event === "png") row.path = path;
+        } else {
+          for (const row of t.receiver) if (row.png) row.png = path;
+          for (const row of t.driver)
+            if (row.png_sha256) row.png_sha256 = pictures.hash(path);
+        }
+        const report = await checkLeg("pose", t, scores);
+        const checked = required(
+          report.checks.find((c) => c.name === `${side}-pixels`),
+        );
+        const context = `${label} ${side}: ${JSON.stringify(report.checks.filter((c) => c.verdict !== "pass"))}`;
+        assert.equal(checked.verdict, verdict, context);
+        assert.match(checked.reason, reason, context);
+        assert.equal(report.verdict, verdict, context);
+        if (focus) console.log(`${label} ${side}: ${checked.reason}`);
+      }
+      count++;
+    });
+  }
+  console.log(`${count} border picture cases passed`);
+}
+
+/** The leg's own folders name its receivers; the folders above it do not. */
+async function receiverFolderCases(
+  baseline: Map<Leg, Transcript>,
+  directory: string,
+) {
+  for (const leg of ["pose", "direct"] as const) {
+    const label = `receiver-folder: ${leg} leg below receiver-2`;
+    if (!selected(label)) continue;
+    const transcript = required(baseline.get(leg));
+    const root = join(directory, `below-${leg}`, "receiver-2", leg);
+    const receivers = [
+      ["receiver", transcript.receiver],
+      ...(leg === "direct"
+        ? ([["receiver-2", required(transcript.receiver2)]] as const)
+        : []),
+    ] as const;
+    for (const [folder, rows] of receivers) {
+      await mkdir(join(root, folder), { recursive: true });
+      await writeFile(
+        join(root, folder, "observations.jsonl"),
+        rows.map(({ png, ...row }) => `${JSON.stringify(row)}\n`).join(""),
+      );
+    }
+    const loaded = await readLeg(root, leg);
+    const runs = (rows: ReceiverRecord[] | undefined) =>
+      rows && [...new Set(rows.map((r) => r.run))];
+    await focusedCheck(label, () => {
+      assert.deepEqual(
+        [runs(loaded.receiver), runs(loaded.receiver2)],
+        [["receiver"], leg === "direct" ? ["receiver-2"] : undefined],
+        label,
+      );
+    });
+    console.log(`read ${label}`);
+  }
+}
+
 async function run(directory: string): Promise<Pictures> {
   const pictures = new Pictures(directory);
   const scores = new PictureScoreCache();
@@ -1864,6 +2144,86 @@ async function run(directory: string): Promise<Pictures> {
         },
         mutation === "missing send" ? "unknown" : "fail",
         /selection|send/,
+      );
+  }
+  // Disarm can leave the last send without a selection. Recovery must accept
+  // that one send, and still date its sample.
+  function dropSelection(t: Transcript, selection: HostRecord) {
+    t.host.splice(t.host.indexOf(selection), 1);
+    t.host.forEach((r, i) => {
+      r.ordinal = i + 1;
+    });
+  }
+  function unselectedSend(t: Transcript) {
+    const added = unacceptedSend(t, 0);
+    dropSelection(t, added.selection);
+    return added.send.sent;
+  }
+  for (const leg of ["invalid-camera", "invalid-geometry"] as const) {
+    const unmatched = /missing selection for post-registration live send/;
+    const cases: [string, (t: Transcript) => void, Verdict, RegExp][] = [
+      [
+        "last send before disarm",
+        (t) => {
+          unselectedSend(t);
+        },
+        "pass",
+        /resumed press used sample frame/,
+      ],
+      [
+        "last send with an old sample",
+        (t) => {
+          const registered = required(
+            t.host.find((r) => r.cause === "register"),
+          );
+          unselectedSend(t).sample_frame = required(
+            t.host
+              .filter(
+                (r) => r.event === "sample" && r.ordinal < registered.ordinal,
+              )
+              .at(-1),
+          ).frame;
+        },
+        "fail",
+        /live send used a sample from before fresh registration/,
+      ],
+      [
+        "last send without a sample frame",
+        (t) => {
+          Object.assign(unselectedSend(t), { sample_frame: undefined });
+        },
+        "unknown",
+        /missing post-registration live sample frame/,
+      ],
+      [
+        "unselected send before the last",
+        (t) => {
+          const first = unacceptedSend(t, 0);
+          unacceptedSend(t, 0);
+          dropSelection(t, first.selection);
+        },
+        "unknown",
+        unmatched,
+      ],
+      [
+        "unselected last send without a disarm",
+        (t) => {
+          unselectedSend(t);
+          required(t.live[0].records.find((r) => r.event === "end")).reason =
+            "shutdown";
+        },
+        "unknown",
+        unmatched,
+      ],
+    ];
+    for (const [name, change, verdict, reason] of cases)
+      await control(
+        `unselected-send: ${leg} ${name}`,
+        leg,
+        "recovery",
+        change,
+        verdict,
+        reason,
       );
   }
   for (const leg of ["late-ack-close", "late-ack-end"] as const) {
@@ -7231,6 +7591,8 @@ async function run(directory: string): Promise<Pictures> {
     "fail",
     /^host direct state \d+ does not match the model$/,
   );
+  await borderCases(pictures, scores);
+  await receiverFolderCases(baseline, directory);
   console.log(`${legs.length} legitimate legs and ${controls} controls passed`);
   return pictures;
 }
