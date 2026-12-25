@@ -8778,7 +8778,16 @@ try {
     const suites = [
       { command: "python3", script: "rigid3d-relay-selftest.py", cases: [] },
       ...[
-        ["wait", "deadline", "interrupt", "retry", "start", "real"],
+        [
+          "wait",
+          "deadline",
+          "interrupt",
+          "retry",
+          "start",
+          "real",
+          "staged",
+          "repeated",
+        ],
         ["signals"],
         ["commands", "active", "windows"],
         ["held", "lost"],

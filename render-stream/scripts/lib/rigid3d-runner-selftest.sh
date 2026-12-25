@@ -5,8 +5,21 @@ source "$(dirname -- "${BASH_SOURCE[0]}")/../run-rigid3d.sh"
 mode="$1"
 out="$2"
 mkdir -p "$out/staging/.local"
-ln -s "$root/render-stream" "$out/staging/render-stream"
-cd -- "$root"
+if [[ -n "${RIGID3D_TEST_SOURCE:-}" ]]; then
+	# A source tree of its own, whose fixture folder also holds files that git does not track.
+	git -C "$root" ls-files -z render-stream/fixtures/rigid3d render-stream/fixtures/rigid3d-adapter render-stream/receiver |
+		tar -C "$root" -c --null -T - | tar -x -C "$out/staging"
+	git -C "$out/staging" init -q
+	git -C "$out/staging" add render-stream
+	echo '.godot/' >"$out/staging/.gitignore"
+	fixture="$out/staging/render-stream/fixtures/rigid3d"
+	mkdir "$fixture/.godot"
+	touch "$fixture/.godot/uid_cache.bin" "$fixture/untracked.gd"
+	cd -- "$out/staging"
+else
+	ln -s "$root/render-stream" "$out/staging/render-stream"
+	cd -- "$root"
+fi
 root="$out/staging"
 legs=(pose)
 if [[ "$mode" == commands ]]; then legs=("$3"); fi
@@ -180,6 +193,7 @@ gs_teardown() {
 }
 gs_launch_godot() {
 	if [[ "$3" == "$secret/host" ]]; then
+		if [[ -n "${RIGID3D_TEST_SOURCE:-}" ]]; then (cd -- "$3" && find . -type f | LC_ALL=C sort) >"$out/host-project"; fi
 		if [[ "$mode" == commands ]]; then
 			python3 -B "$process_test" --stub-wait "$secret/control/finish" &
 		else

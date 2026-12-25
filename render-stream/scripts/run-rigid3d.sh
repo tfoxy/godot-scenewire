@@ -17,12 +17,16 @@ prepare_run() {
 	all_legs=(direct live local-reference no-send delay fault-none fault-submit fault-draw fault-malformed fault-disconnect invalid-camera invalid-geometry late-ack-close late-ack-end center-stuck pose unarmed-peer)
 	legs=("${all_legs[@]}")
 	if [[ $# -gt 0 ]]; then legs=("$@"); fi
+	local -A named=()
 	for leg in "${legs[@]}"; do
 		found=false
 		for known in "${all_legs[@]}"; do
 			if [[ "$known" == "$leg" ]]; then found=true; break; fi
 		done
 		if ! "$found"; then echo "unknown rigid3d leg: $leg" >&2; exit 2; fi
+		# A leg's name names its folder, so a second run of it would replace the first record.
+		if [[ -n "${named[$leg]:-}" ]]; then echo "repeated rigid3d leg: $leg" >&2; exit 2; fi
+		named[$leg]=1
 	done
 	out="$(realpath -m -- "$out")"
 	if [[ "$out" != "$root"/artifacts/* || -e "$out" ]]; then
@@ -344,7 +348,8 @@ PY
 	esac
 	quiet_held=true
 	quiet_acquire shared "run-rigid3d:$leg"
-	cp -a -- "$root/render-stream/fixtures/rigid3d/." "$secret/host/"
+	# Copy tracked fixture files only. The import below builds the project's cache.
+	git ls-files -z render-stream/fixtures/rigid3d | tar -c --null -T - | tar -x -C "$secret/host" --strip-components=3
 	cp -- "$root/render-stream/fixtures/rigid3d-adapter/adapter.gd" "$secret/host/"
 	# Copy tracked receiver files only, excluding the source project's import cache.
 	git ls-files -z render-stream/receiver | tar -c --null -T - | tar -x -C "$secret"

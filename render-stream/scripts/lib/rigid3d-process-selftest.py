@@ -335,6 +335,47 @@ def real_runner_cases(directory):
     assert not failures, "\n".join(failures)
 
 
+def staged_cases(directory):
+    """The host project holds the tracked fixture files and no other file of the source folder."""
+    adopt_children()
+    directory.mkdir()
+    out = directory / "pose"
+    runner = start_runner("commands", out, "pose", env={**os.environ, "RIGID3D_TEST_SOURCE": "1"})
+    try:
+        output, _ = runner.communicate(timeout=10)
+        print(f"staged: {output}runner exit {runner.returncode}")
+        assert_cleanup(out, "pose", runner, ("host", "receiver"))
+        assert runner.returncode == 0, "the leg failed"
+        fixture = out / "staging/render-stream/fixtures/rigid3d"
+        assert (fixture / ".godot/uid_cache.bin").is_file() and (fixture / "untracked.gd").is_file(), (
+            "the source folder has no file that git does not track"
+        )
+        copied = (out / "host-project").read_text().splitlines()
+        tracked = ["./adapter.gd", "./loader.gd", "./project.godot", "./rigid3d.gd", "./rigid3d.tscn"]
+        assert copied == tracked, f"the host project holds {copied}"
+        print("pass real runner stages the tracked fixture files only")
+    finally:
+        cleanup_runner(runner)
+
+
+def repeated_cases(directory):
+    """The real prepare_run, which the other cases replace, refuses a leg that is named twice."""
+    out = HERE.parents[2] / "artifacts" / f"rigid3d-selftest-repeated-{os.getpid()}"
+    missing = str(directory / "no-binary")
+    # Missing binaries end with status 2 as well, so only the message tells the two refusals apart.
+    for legs, message in ((("pose", "direct", "pose"), "repeated rigid3d leg: pose"),
+                          (("pose", "direct"), f"missing executable: {missing}")):
+        result = subprocess.run(
+            ["bash", "-c", 'source "$1"; shift; prepare_run "$@"', "bash", str(HERE.parent / "run-rigid3d.sh"),
+             missing, missing, str(out), *legs],
+            capture_output=True, text=True, timeout=TIMEOUT,
+        )
+        print(f"legs {' '.join(legs)}: {result.stderr}final result={result.returncode}")
+        assert result.returncode == 2 and result.stderr == message + "\n", f"expected status 2 and {message!r}"
+        assert not out.exists(), "a refused run wrote its output folder"
+    print("pass real runner refuses a repeated leg before it checks or writes anything")
+
+
 def signal_cases(directory):
     adopt_children()
     failures = []
@@ -1183,6 +1224,6 @@ if __name__ == "__main__":
              "signals": signal_cases, "commands": command_cases, "active": active_cleanup_cases,
              "held": held_wait_cases, "lost": lost_wait_cases, "windows": window_cases,
              "offsets": offset_cases, "cleanup": cleanup_failure_cases,
-             "deadline": deadline_cases}
+             "deadline": deadline_cases, "staged": staged_cases, "repeated": repeated_cases}
     for name in sys.argv[2:] or (name for name in cases if name != "offsets"):
         cases[name](directory / name)

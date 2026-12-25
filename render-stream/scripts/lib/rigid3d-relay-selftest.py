@@ -199,6 +199,98 @@ def cut_race(directory, mode="cut", target=1):
     print(f"pass relay {label} excludes the next transaction")
 
 
+def early_end(directory, second_watched):
+    """A first connection that ends before its cut request leaves the second one alone."""
+    spec = importlib.util.spec_from_file_location("rigid3d_relay", RELAY)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    armed = threading.Event()
+
+    class NotedRelay(module.Relay):
+        def note(self, event, **fields):
+            super().note(event, **fields)
+            if event == "cut-armed":
+                armed.set()
+
+    label = "watched" if second_watched else "unwatched"
+    log_path = directory / f"relay-early-end-{label}.jsonl"
+    cut_file = directory / f"early-end-{label}"
+    earlier = set(threading.enumerate())
+
+    @contextmanager
+    def bridged(relay):
+        client, bridge_client = socket.socketpair()
+        host, bridge_host = socket.socketpair()
+        with client, bridge_client, host, bridge_host:
+            for sock in (client, bridge_client, host, bridge_host):
+                sock.settimeout(TIMEOUT)
+            worker = threading.Thread(target=relay.bridge, args=(bridge_client, bridge_host), daemon=True)
+            worker.start()
+            try:
+                client.sendall(REQUEST)
+                assert exact(host, len(REQUEST)) == REQUEST
+                host.sendall(RESPONSE)
+                assert exact(client, len(RESPONSE)) == RESPONSE
+                yield client, host
+                worker.join(TIMEOUT)
+                assert not worker.is_alive(), "relay did not finish the connection"
+            finally:
+                for sock in (client, host):
+                    try:
+                        sock.shutdown(socket.SHUT_RDWR)
+                    except OSError:
+                        pass
+                worker.join(TIMEOUT)
+
+    def watchers():
+        # Besides bridge and pump workers, only a cut watcher outlives its connection.
+        return [thread for thread in threading.enumerate() if thread not in earlier]
+
+    with log_path.open("x") as log:
+        relay = NotedRelay(SimpleNamespace(cut_file=cut_file, cut_wait=0.5, late_ack=None, fault=None), log)
+        with bridged(relay) as (client, host):
+            transfer(host, client, transaction(1))
+            client.shutdown(socket.SHUT_WR)
+            ended(host)
+            host.shutdown(socket.SHUT_WR)
+            ended(client)
+        first = watchers()
+        assert len(first) == 1, "the first connection's watcher is not waiting"
+        # Without a watcher of its own, the second connection only meets the first one's.
+        relay.cut_done = not second_watched
+        with bridged(relay) as (client, host):
+            transfer(host, client, transaction(1))
+            cut_file.touch()
+            if second_watched:
+                assert armed.wait(TIMEOUT), "relay did not arm the cut"
+                transfer(client, host, ack(1))
+                ended(host)
+                ended(client)
+            else:
+                first[0].join(TIMEOUT)
+                assert not first[0].is_alive(), "the first connection's watcher did not finish"
+                for seq in (2, 3):
+                    wire = transaction(seq)
+                    host.sendall(wire)
+                    received = client.recv(len(wire), socket.MSG_WAITALL)
+                    assert received == wire, f"the first connection's watcher closed the second before {seq}"
+                client.shutdown(socket.SHUT_WR)
+                ended(host)
+                host.shutdown(socket.SHUT_WR)
+                ended(client)
+        for thread in watchers():
+            thread.join(TIMEOUT)
+        assert not watchers(), "a cut watcher did not finish"
+
+    events = [json.loads(line)["event"] for line in log_path.read_text().splitlines()]
+    expected = int(second_watched)
+    found = (events.count("cut-armed"), events.count("cut"), relay.errors)
+    assert found == (expected, expected, []), (
+        f"the first connection's watcher marked the second: cut-armed, cut, errors = {found}"
+    )
+    print(f"pass relay early first end leaves the {label} second connection alone")
+
+
 def main(directory):
     secret = b"fixture-test-credential"
     hello_payload = b'{"type":"hello","credential":"' + secret + b'"}'
@@ -312,7 +404,9 @@ def main(directory):
     cut_race(directory)
     cut_race(directory, "drop", 1)
     cut_race(directory, "drop", 2)
-    print("8 relay cases passed")
+    early_end(directory, True)
+    early_end(directory, False)
+    print("10 relay cases passed")
 
 
 if __name__ == "__main__":

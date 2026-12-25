@@ -264,7 +264,8 @@ class Relay:
 
     def bridge(self, client, host):
         self.resumed = threading.Event()
-        self.closing = threading.Event()
+        # One per connection: a cut watcher can outlive its own.
+        closing = threading.Event()
         cut_enabled = bool(self.args.cut_file and not self.cut_done)
         drop_enabled = bool(self.args.fault and self.args.fault.startswith("drop:") and not self.fault_done)
         cut_armed = False
@@ -272,7 +273,7 @@ class Relay:
         cut_state = threading.Lock()
         forwarding = threading.Lock()
         def stop():
-            self.closing.set()
+            closing.set()
             for sock in (client, host):
                 try:
                     sock.shutdown(socket.SHUT_RDWR)
@@ -286,18 +287,18 @@ class Relay:
                 return
             # The receiver treats a loss during a send as terminal, so cut between pictures.
             with cut_state:
-                if self.closing.is_set():
+                if closing.is_set():
                     return
                 self.note("cut-armed")
                 cut_armed = True
-            if not cut_applied.wait(self.args.cut_wait) and not self.closing.is_set():
+            if not cut_applied.wait(self.args.cut_wait) and not closing.is_set():
                 self.errors.append("no submitted acknowledgement arrived to cut after")
                 stop()
 
         def pump(source, destination, direction):
             prefix = b""
             try:
-                while not self.closing.is_set():
+                while not closing.is_set():
                     frame = read_frame(source, prefix)
                     prefix = b""
                     fields = metadata(frame)
@@ -312,14 +313,14 @@ class Relay:
                             self.note("fault", kind="malformed", transaction=self.transactions)
                     if (cut_enabled or drop_enabled) and direction == DOWN:
                         with forwarding:
-                            if self.closing.is_set():
+                            if closing.is_set():
                                 return
                             self.forward(destination, frame, direction)
                     elif ((cut_enabled or drop_enabled) and direction == UP
                           and fields.get("stage") == "submitted"):
                         # Decide before returning credit; hold downstream delivery until cut.
                         with forwarding:
-                            if self.closing.is_set():
+                            if closing.is_set():
                                 return
                             self.submitted += 1
                             with cut_state:
@@ -364,7 +365,7 @@ class Relay:
                 except OSError:
                     pass
             except Exception as error:
-                if not self.closing.is_set():
+                if not closing.is_set():
                     self.errors.append(str(error))
                 stop()
         host.sendall(http_header(client))
