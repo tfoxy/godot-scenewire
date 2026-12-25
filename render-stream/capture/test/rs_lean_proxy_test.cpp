@@ -23,6 +23,8 @@ void update(void *, Rid, Rid) { ++updates; }
 void size(void *, Rid, int, int) { ++sizes; }
 void replace(void *, Rid, Rid) { ++replaces; }
 void free_rid(void *, Rid) { ++frees; }
+int shadings = 0;
+void shading_original(void *, Rid, const float *, float) { ++shadings; }
 
 int shader_empty_creates = 0, shader_code_creates = 0;
 std::uint64_t shader_freed = 0;
@@ -278,6 +280,35 @@ void test_canvas2d_root_hooks() {
   hooks_set_canvas2d(false);
   hooks_set_viewports(true, false);
 }
+// canvas2d: the lean shading thunk calls the engine once and keeps the registry's colour and
+// shininess current, which adoption reads at the next arm.
+void test_lean_canvas_shading() {
+  using namespace grc;
+  Calibration calib;
+  calib.slots = {{"canvas_texture_set_shading_parameters", 1}};
+  hooks_set_canvas2d(true);
+  rs::registry_configure(true, rs::RegistryFault::None);
+  rs::registry_note_create(300, rs::RegistryKind::CanvasTexture);
+  HookPlan plan;
+  hooks_plan(calib, &plan);
+  expect(plan.replacements.size() == 1 && plan.replacements[0].lean_hook,
+         "the shading setter has a lean thunk");
+  if (plan.replacements.size() == 1 && plan.replacements[0].lean_hook) {
+    *plan.replacements[0].original_out = reinterpret_cast<void *>(&shading_original);
+    const float color[4] = {0.5f, 0.25f, 0.125f, 1.0f};
+    reinterpret_cast<void (*)(void *, Rid, const float *, float)>(plan.replacements[0].lean_hook)(
+        nullptr, {300}, color, 0.25f);
+    rs::RegistryCanvasTexture recorded;
+    expect(shadings == 1, "the lean shading thunk calls the engine once");
+    expect(rs::registry_canvas_texture(300, &recorded) && recorded.shading_set &&
+               recorded.base_color == std::array<float, 4>{0.5f, 0.25f, 0.125f, 1.0f} &&
+               recorded.shininess == 0.25f,
+           "the lean shading thunk records the colour and shininess");
+  }
+  rs::registry_configure(false, rs::RegistryFault::None);
+  hooks_set_canvas2d(false);
+}
+
 }  // namespace
 
 int main() {
@@ -292,6 +323,7 @@ int main() {
   registry_configure(false, RegistryFault::None);
   test_late_version_plans();
   test_canvas2d_root_hooks();
+  test_lean_canvas_shading();
 #ifdef _WIN32
   _putenv_s("GRC_STREAM_VERSION", "24");
 #else
