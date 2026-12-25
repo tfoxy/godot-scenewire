@@ -74,6 +74,7 @@ var _viewport: RID
 var _root_canvas: RID
 
 var _core: Object = null
+var _rigid3d_enabled: bool = false
 ## needed()'s answer for the stream as it stands (receiver.gd asks before fetching and again at
 ## apply); dropped whenever a record is accepted or the applier changes residency.
 var _need: Dictionary = {}
@@ -124,6 +125,18 @@ func enable_parameters_only() -> bool:
 
 func set_static_shaders(on: bool) -> bool:
 	return _core.has_method("set_static_shaders") and _core.call("set_static_shaders", on) == true
+
+
+## The core's opt-in lasts for this applier. Each accept_session() starts a fresh
+## validator, clears pending credit, and requires a new grant and initial full.
+func enable_rigid3d() -> bool:
+	if not _rigid3d_enabled:
+		_rigid3d_enabled = _core.has_method("enable_rigid3d") and _core.call("enable_rigid3d") == true
+	return _rigid3d_enabled
+
+
+func rigid3d_submitted() -> void:
+	_core.call("rigid3d_submitted")
 
 
 ## The first record of a stream (file mode: the recording's first record; live: the first

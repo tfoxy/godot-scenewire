@@ -404,6 +404,11 @@ namespace entry_impl {
 // them yet), the at-rest census, the mirror, adoption, the hook log, item meta's watch and the
 // live end records. False when no stream was open. Logs the store before the sinks close it.
 bool stream_finish_main(rs2::EndReason reason) {
+  if (g_rearm.rigid3d) {
+    if (g_live.hub) g_live.hub->set_rigid3d_generation(0);
+    g_stream.rigid3d = {};
+    g_stream.holdback.clear();
+  }
   if (g_stream.status != "open") {
     return false;
   }

@@ -1,0 +1,923 @@
+#!/usr/bin/env python3
+"""Exercise the fixture relay with two loopback peers and bounded socket waits."""
+
+from contextlib import contextmanager
+import hashlib
+import importlib.util
+import json
+from pathlib import Path
+import select
+import socket
+import struct
+import subprocess
+import sys
+import threading
+import time
+from types import SimpleNamespace
+
+
+TIMEOUT = 3
+RELAY = Path(__file__).with_name("rigid3d-relay.py")
+REQUEST = b"GET /live HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\n\r\n"
+RESPONSE = b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n\r\n"
+
+
+def exact(sock, length):
+    chunks = bytearray()
+    while len(chunks) < length:
+        chunk = sock.recv(length - len(chunks))
+        assert chunk, "unexpected end of relay stream"
+        chunks.extend(chunk)
+    return bytes(chunks)
+
+
+def frame(opcode, payload, masked=False):
+    mask_bit = 128 if masked else 0
+    size = len(payload)
+    if size < 126:
+        head = bytes([128 | opcode, mask_bit | size])
+    elif size <= 65535:
+        head = bytes([128 | opcode, mask_bit | 126]) + struct.pack("!H", size)
+    else:
+        head = bytes([128 | opcode, mask_bit | 127]) + struct.pack("!Q", size)
+    if masked:
+        mask = b"\x01\x02\x03\x04"
+        payload = bytes(value ^ mask[i % 4] for i, value in enumerate(payload))
+        return head + mask + payload
+    return head + payload
+
+
+def transfer(source, destination, wire, expected=None):
+    source.sendall(wire)
+    expected = wire if expected is None else expected
+    assert exact(destination, len(expected)) == expected, "relay changed frame bytes"
+
+
+def transaction(seq):
+    meta = json.dumps({"type": "transaction", "seq": seq}).encode()
+    body = b"mesh-data\x01"
+    payload = struct.pack("<II", 4 + len(meta) + len(body), len(meta)) + meta + body
+    if seq == 1:
+        payload = b"GRSO\r\n\x1a\n" + payload
+    return frame(2, payload)
+
+
+def ack(seq):
+    return frame(1, json.dumps({"type": "ack", "stage": "submitted",
+                                "stream_id": "test", "seq": seq}).encode(), True)
+
+
+def ended(sock):
+    assert sock.recv(1) == b"", "relay did not cut the connection"
+
+
+class Peers:
+    def __init__(self, listener, port):
+        self.listener = listener
+        self.port = port
+
+    @contextmanager
+    def connect(self):
+        with socket.create_connection(("127.0.0.1", self.port), TIMEOUT) as client:
+            host, _ = self.listener.accept()
+            with host:
+                host.settimeout(TIMEOUT)
+                transfer(client, host, REQUEST)
+                transfer(host, client, RESPONSE)
+                yield client, host
+
+
+def run_case(directory, name, test, *args, failure=None):
+    log = directory / f"relay-{name}.jsonl"
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(2)
+        listener.settimeout(TIMEOUT)
+        process = subprocess.Popen(
+            [sys.executable, "-B", str(RELAY), "--port", str(listener.getsockname()[1]),
+             "--out", str(log), *args],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        try:
+            assert select.select([process.stdout], [], [], TIMEOUT)[0], "relay port timeout"
+            port = int(process.stdout.readline())
+            test(Peers(listener, port))
+            _, stderr = process.communicate(timeout=TIMEOUT)
+            if failure is None:
+                assert process.returncode == 0, stderr
+            else:
+                assert process.returncode != 0 and failure in stderr, stderr
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.communicate(timeout=TIMEOUT)
+    rows = [json.loads(line) for line in log.read_text().splitlines()]
+    assert [row["ordinal"] for row in rows] == list(range(1, len(rows) + 1))
+    return rows
+
+
+def load():
+    spec = importlib.util.spec_from_file_location("rigid3d_relay", RELAY)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def cut_race(directory, mode="cut", target=1):
+    module = load()
+    armed = threading.Event()
+    received_second = threading.Event()
+    forwarded_second = threading.Event()
+
+    class HeldRelay(module.Relay):
+        def note(self, event, **fields):
+            super().note(event, **fields)
+            if event == "cut-armed":
+                armed.set()
+            if (event == "frame" and fields.get("record") == "transaction"
+                    and fields.get("seq") == target + 1 and fields.get("side") == "received"):
+                received_second.set()
+
+        def forward(self, sock, frame, direction, **extra):
+            super().forward(sock, frame, direction, **extra)
+            fields = module.metadata(frame)
+            if fields.get("record") == "transaction" and fields.get("seq") == target + 1:
+                forwarded_second.set()
+            if fields.get("stage") == "submitted" and fields.get("seq") == target:
+                # Hold the real acknowledgement forward until the host's reply
+                # reaches the downstream worker. Give an unguarded forward time to finish.
+                assert received_second.wait(TIMEOUT), "next transaction did not reach relay"
+                forwarded_second.wait(0.5)
+
+    label = f"{mode}-{target}"
+    log_path = directory / f"relay-{label}-race.jsonl"
+    cut_file = directory / f"{label}-race" if mode == "cut" else None
+    client, bridge_client = socket.socketpair()
+    host, bridge_host = socket.socketpair()
+    with client, bridge_client, host, bridge_host, log_path.open("x") as log:
+        for sock in (client, bridge_client, host, bridge_host):
+            sock.settimeout(TIMEOUT)
+        relay = HeldRelay(SimpleNamespace(cut_file=cut_file, cut_wait=TIMEOUT,
+                                          late_ack=None, fault=f"drop:{target}" if mode == "drop" else None), log)
+        worker = threading.Thread(target=relay.bridge, args=(bridge_client, bridge_host), daemon=True)
+        worker.start()
+        try:
+            client.sendall(REQUEST)
+            assert exact(host, len(REQUEST)) == REQUEST
+            host.sendall(RESPONSE)
+            assert exact(client, len(RESPONSE)) == RESPONSE
+            for seq in range(1, target):
+                transfer(host, client, transaction(seq))
+                transfer(client, host, ack(seq))
+            transfer(host, client, transaction(target))
+            if cut_file:
+                cut_file.touch()
+                assert armed.wait(TIMEOUT), "relay did not arm the cut"
+            transfer(client, host, ack(target))
+            # The host spends the returned credit immediately.
+            host.sendall(transaction(target + 1))
+            delivered = client.recv(65536)
+            worker.join(TIMEOUT)
+            assert not worker.is_alive(), "relay did not finish the cut"
+            assert not relay.errors, relay.errors
+        finally:
+            for sock in (client, host):
+                sock.shutdown(socket.SHUT_RDWR)
+            worker.join(TIMEOUT)
+
+    rows = [json.loads(line) for line in log_path.read_text().splitlines()]
+    cuts = [row for row in rows if row["event"] in ("cut", "fault")]
+    acknowledgement = next(row for row in rows if row.get("stage") == "submitted"
+                           and row.get("side") == "forwarded" and row.get("seq") == target)
+    after_ack = [row for row in rows if row["ordinal"] > acknowledgement["ordinal"]]
+    print(f"{label} race:", json.dumps(after_ack), f"delivered={delivered.hex()}")
+    assert len(cuts) == 1 and cuts[0].get("seq" if mode == "cut" else "submitted") == target, (
+        f"relay did not {mode} exactly once after submitted {target}"
+    )
+    assert cuts[0]["ordinal"] > acknowledgement["ordinal"], (
+        f"relay logged {mode} before the triggering acknowledgement"
+    )
+    assert not delivered and not any(row.get("record") == "transaction"
+                                     and row.get("side") == "forwarded" for row in after_ack), (
+        f"relay forwarded a new transaction after the acknowledgement triggering the {mode}"
+    )
+    # It was read before the marker was written, and dropped after it.
+    read = next(row for row in after_ack if row.get("seq") == target + 1
+                and row.get("side") == "received")
+    dropped = [row for row in rows if row["event"] == "undelivered"]
+    assert [(row["seq"], row["error"], row["connection"]) for row in dropped] == [
+        (target + 1, "discarded", 1)], "the discarded transaction has no undelivered row"
+    assert read["ordinal"] < cuts[0]["ordinal"] < dropped[0]["ordinal"]
+    print(f"pass relay {label} excludes the next transaction")
+
+
+def early_end(directory, second_watched):
+    """A first connection that ends before its cut request leaves the second one alone."""
+    module = load()
+    armed = threading.Event()
+
+    class NotedRelay(module.Relay):
+        def note(self, event, **fields):
+            super().note(event, **fields)
+            if event == "cut-armed":
+                armed.set()
+
+    label = "watched" if second_watched else "unwatched"
+    log_path = directory / f"relay-early-end-{label}.jsonl"
+    cut_file = directory / f"early-end-{label}"
+    earlier = set(threading.enumerate())
+
+    @contextmanager
+    def bridged(relay):
+        client, bridge_client = socket.socketpair()
+        host, bridge_host = socket.socketpair()
+        with client, bridge_client, host, bridge_host:
+            for sock in (client, bridge_client, host, bridge_host):
+                sock.settimeout(TIMEOUT)
+            worker = threading.Thread(target=relay.bridge, args=(bridge_client, bridge_host), daemon=True)
+            worker.start()
+            try:
+                client.sendall(REQUEST)
+                assert exact(host, len(REQUEST)) == REQUEST
+                host.sendall(RESPONSE)
+                assert exact(client, len(RESPONSE)) == RESPONSE
+                yield client, host
+                worker.join(TIMEOUT)
+                assert not worker.is_alive(), "relay did not finish the connection"
+            finally:
+                for sock in (client, host):
+                    try:
+                        sock.shutdown(socket.SHUT_RDWR)
+                    except OSError:
+                        pass
+                worker.join(TIMEOUT)
+
+    def watchers():
+        # Besides bridge and pump workers, only a cut watcher outlives its connection.
+        return [thread for thread in threading.enumerate() if thread not in earlier]
+
+    with log_path.open("x") as log:
+        relay = NotedRelay(SimpleNamespace(cut_file=cut_file, cut_wait=0.5, late_ack=None, fault=None), log)
+        with bridged(relay) as (client, host):
+            transfer(host, client, transaction(1))
+            client.shutdown(socket.SHUT_WR)
+            ended(host)
+            host.shutdown(socket.SHUT_WR)
+            ended(client)
+        first = watchers()
+        assert len(first) == 1, "the first connection's watcher is not waiting"
+        # Without a watcher of its own, the second connection only meets the first one's.
+        relay.cut_done = not second_watched
+        with bridged(relay) as (client, host):
+            transfer(host, client, transaction(1))
+            cut_file.touch()
+            if second_watched:
+                assert armed.wait(TIMEOUT), "relay did not arm the cut"
+                transfer(client, host, ack(1))
+                ended(host)
+                ended(client)
+            else:
+                first[0].join(TIMEOUT)
+                assert not first[0].is_alive(), "the first connection's watcher did not finish"
+                for seq in (2, 3):
+                    wire = transaction(seq)
+                    host.sendall(wire)
+                    received = client.recv(len(wire), socket.MSG_WAITALL)
+                    assert received == wire, f"the first connection's watcher closed the second before {seq}"
+                client.shutdown(socket.SHUT_WR)
+                ended(host)
+                host.shutdown(socket.SHUT_WR)
+                ended(client)
+        for thread in watchers():
+            thread.join(TIMEOUT)
+        assert not watchers(), "a cut watcher did not finish"
+
+    events = [json.loads(line)["event"] for line in log_path.read_text().splitlines()]
+    expected = int(second_watched)
+    found = (events.count("cut-armed"), events.count("cut"), relay.errors)
+    assert found == (expected, expected, []), (
+        f"the first connection's watcher marked the second: cut-armed, cut, errors = {found}"
+    )
+    print(f"pass relay early first end leaves the {label} second connection alone")
+
+
+class Tapped:
+    """A relay-side socket whose reads and sends a case can watch, hold or fail."""
+
+    def __init__(self, sock, send=None, read=None):
+        self.sock = sock
+        self.send = send
+        self.read = read
+
+    def sendall(self, data):
+        if self.send:
+            self.send(data)
+        self.sock.sendall(data)
+
+    def recv(self, count):
+        chunk = self.sock.recv(count)
+        if self.read:
+            self.read(chunk)
+        return chunk
+
+    def __getattr__(self, name):
+        return getattr(self.sock, name)
+
+
+def failing(wire, error):
+    def send(data):
+        if data == wire:
+            raise error()
+    return send
+
+
+def rows_of(log_path):
+    rows = [json.loads(line) for line in log_path.read_text().splitlines()]
+    assert all(row["failed_us"] >= row["t_us"] for row in rows if row["event"] == "undelivered"), rows
+    assert [row["ordinal"] for row in rows] == list(range(1, len(rows) + 1)), rows
+    return rows
+
+
+@contextmanager
+def journalled(directory, name, module, note=None, **args):
+    """An in-process relay; note sees every event after the relay has taken it."""
+
+    class NotedRelay(module.Relay):
+        def note(self, event, **fields):
+            super().note(event, **fields)
+            if note:
+                note(event, fields)
+
+    log_path = directory / f"relay-{name}.jsonl"
+    settings = dict(cut_file=None, cut_wait=TIMEOUT, late_ack=None, fault=None)
+    with log_path.open("x") as log:
+        yield NotedRelay(SimpleNamespace(**{**settings, **args}), log), log_path
+
+
+@contextmanager
+def bridged(relay, receiver=None, hosted=None):
+    """One connection; receiver and hosted tap the relay's socket to that peer."""
+    client, bridge_client = socket.socketpair()
+    host, bridge_host = socket.socketpair()
+    with client, bridge_client, host, bridge_host:
+        for sock in (client, bridge_client, host, bridge_host):
+            sock.settimeout(TIMEOUT)
+        worker = threading.Thread(target=relay.bridge, daemon=True,
+                                  args=(Tapped(bridge_client, **(receiver or {})),
+                                        Tapped(bridge_host, **(hosted or {}))))
+        worker.start()
+        try:
+            transfer(client, host, REQUEST)
+            transfer(host, client, RESPONSE)
+            yield client, host
+            worker.join(TIMEOUT)
+            assert not worker.is_alive(), "relay did not finish the connection"
+        finally:
+            for sock in (client, host):
+                try:
+                    sock.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+            worker.join(TIMEOUT)
+
+
+def close_both(client, host):
+    """The receiver closes first, then the host; each sees the other's close."""
+    client.shutdown(socket.SHUT_WR)
+    ended(host)
+    host.shutdown(socket.SHUT_WR)
+    ended(client)
+
+
+def outline(rows):
+    return [(row["event"], row.get("direction"), row.get("side"), row.get("seq")) for row in rows]
+
+
+UP = "receiver-to-host"
+DOWN = "host-to-receiver"
+
+
+def send_failure(directory):
+    module = load()
+    lost = transaction(2)
+    for error in (ConnectionResetError, TimeoutError):
+        reset = error is ConnectionResetError
+        with journalled(directory, f"send-{error.__name__}", module) as (relay, log_path):
+            with bridged(relay, receiver={"send": failing(lost, error)}) as (client, host):
+                transfer(host, client, transaction(1))
+                host.sendall(lost)
+                ended(client)
+                if reset:
+                    # A reset half-closes; the other direction still drains.
+                    transfer(client, host, ack(1))
+                    client.shutdown(socket.SHUT_WR)
+                ended(host)
+        rows = rows_of(log_path)
+        of_lost = [row for row in rows if row.get("seq") == 2]
+        assert [row["event"] for row in of_lost] == ["frame", "undelivered"], of_lost
+        row = of_lost[1]
+        assert list(row) == ["ordinal", "t_us", "event", "direction", "opcode", "length", "sha256",
+                             "record", "seq", "connection", "error", "failed_us"], list(row)
+        assert (row["direction"], row["opcode"], row["length"], row["sha256"]) == (
+            DOWN, 2, len(lost) - 2, hashlib.sha256(lost).hexdigest())
+        assert row["error"] == error.__name__ and row["failed_us"] >= row["t_us"]
+        assert bool(relay.errors) != reset, relay.errors
+        assert sum(row.get("side") == "forwarded" for row in rows) == (2 if reset else 1)
+
+    def refuse(_):
+        raise BrokenPipeError()
+
+    with journalled(directory, "send-relay-made", module) as (relay, log_path):
+        try:
+            relay.forward(SimpleNamespace(sendall=refuse), module.Frame(b"\x88\x02", b"", b"\x03\xe8"),
+                          DOWN, relay_made=True)
+        except BrokenPipeError:
+            pass
+    row, = rows_of(log_path)
+    assert (row["event"], row["relay_made"], row["close_code"], "side" in row) == (
+        "undelivered", True, 1000, False), row
+    print("pass relay send failure is undelivered, not forwarded")
+
+
+def stuck_send(directory, module, label, settings, direction):
+    """One delivery stays in sendall while the other direction flows."""
+    down = direction == DOWN
+    held = transaction(2) if down else ack(1)
+    entered, release = threading.Event(), threading.Event()
+
+    def send(data):
+        if data == held:
+            entered.set()
+            assert release.wait(TIMEOUT), "the case did not release the send"
+
+    # With drop:2 the second acknowledgement cuts, and waits for a delivery under way.
+    drop = settings.get("fault") == "drop:2"
+    name = f"blocked-delivery-{label}-{'down' if down else 'up'}"
+    tap = {"receiver" if down else "hosted": {"send": send}}
+    with journalled(directory, name, module, **settings) as (relay, log_path):
+        with bridged(relay, **tap) as (client, host):
+            transfer(host, client, transaction(1))
+            (host if down else client).sendall(held)
+            assert entered.wait(TIMEOUT), "relay did not begin the delivery"
+            # The other direction flows while this send is stuck.
+            if down:
+                transfer(client, host, ack(1))
+                if not drop:
+                    transfer(client, host, ack(2))
+            else:
+                transfer(host, client, transaction(2))
+                transfer(host, client, transaction(3))
+            waiting = outline(rows_of(log_path))
+            assert len(waiting) == 3, f"rows were written past an unresolved delivery: {waiting}"
+            release.set()
+            assert exact(client if down else host, len(held)) == held
+            if down and drop:
+                transfer(client, host, ack(2))
+                ended(host)
+                ended(client)
+            else:
+                close_both(client, host)
+    first, later = (DOWN, UP) if down else (UP, DOWN)
+    expected = [("frame", DOWN, "received", 1), ("frame", DOWN, "forwarded", 1)]
+    for direction_of, seq in ((first, 2 if down else 1), (later, 1 if down else 2), (later, 2 if down else 3)):
+        expected += [("frame", direction_of, "received", seq), ("frame", direction_of, "forwarded", seq)]
+    if down and drop:
+        expected.append(("fault", None, None, None))
+    rows = rows_of(log_path)
+    assert outline(rows) == expected, outline(rows)
+    slow = rows[3]
+    # Its time is the delivery's start; sent_us is when sendall returned.
+    assert slow["t_us"] <= rows[4]["t_us"] <= rows[5]["t_us"] <= slow["sent_us"], rows
+    frames = [row for row in rows if row["event"] == "frame"]
+    assert all(row["sent_us"] >= row["t_us"] for row in frames if row["side"] == "forwarded")
+    assert all(("sent_us" in row) == (row["side"] == "forwarded") for row in frames)
+
+
+def blocked_delivery(directory):
+    module = load()
+    modes = (("plain", {}), ("drop", {"fault": "drop:2"}),
+             ("unrequested-cut", {"cut_file": directory / "blocked-delivery-never"}))
+    for label, settings in modes:
+        for direction in (DOWN, UP):
+            stuck_send(directory, module, label, settings, direction)
+    print("pass relay blocked delivery keeps order and does not block the other direction")
+
+
+def cut_off(directory):
+    module = load()
+    short = frame(2, b"p" * 200, True)
+    long = frame(2, b"p" * 70000, True)
+    for part, wire, count in (("head", short, 1), ("length", short, 3), ("long-length", long, 7),
+                              ("mask", short, 6), ("body", short, 20)):
+        with journalled(directory, f"cut-off-{part}", module) as (relay, log_path):
+            with bridged(relay) as (client, host):
+                client.sendall(wire[:count])
+                close_both(client, host)
+        row, = rows_of(log_path)
+        assert list(row) == ["ordinal", "t_us", "event", "direction", "bytes_read", "connection"], row
+        assert (row["event"], row["direction"], row["bytes_read"], row["connection"]) == (
+            "truncated", UP, count, 1), f"{part}: {row}"
+
+    def reset(chunk):
+        if not chunk:
+            raise ConnectionResetError()
+
+    with journalled(directory, "cut-off-reset", module) as (relay, log_path):
+        with bridged(relay, receiver={"read": reset}) as (client, host):
+            client.sendall(short[:20])
+            close_both(client, host)
+    row, = rows_of(log_path)
+    assert (row["event"], row["bytes_read"]) == ("truncated", 20), row
+
+    with journalled(directory, "closed-between-frames", module) as (relay, log_path):
+        with bridged(relay) as (client, host):
+            transfer(host, client, transaction(1))
+            transfer(client, host, ack(1))
+            close_both(client, host)
+    assert [row["event"] for row in rows_of(log_path)] == ["frame"] * 4
+    print("pass relay cut-off frames are truncated and a close between frames is not")
+
+
+def private_frames(directory):
+    module = load()
+    secret = b"fixture-test-credential"
+    hello = frame(1, b'{"type":"hello","credential":"' + secret + b'"}', True)
+    for name, wire, tap in (("cut-off", hello[:-3], None),
+                            ("undelivered", hello, failing(hello, ConnectionResetError))):
+        with journalled(directory, f"private-{name}", module) as (relay, log_path):
+            with bridged(relay, hosted={"send": tap}) as (client, host):
+                client.sendall(wire)
+                if tap:
+                    ended(host)
+                    host.shutdown(socket.SHUT_WR)
+                    ended(client)
+                else:
+                    close_both(client, host)
+            relay.discard(module.Frame(hello[:2], hello[2:6], hello[6:]), UP)
+        text = log_path.read_text()
+        assert secret.decode() not in text and "sha256" not in text, text
+        assert [row["event"] for row in rows_of(log_path)] == ([] if tap else ["truncated"]), text
+    print("pass relay cut-off and undelivered hellos write nothing private")
+
+
+def cut_partial(directory):
+    """The cut interrupts a transaction on its way down; the next connection is good."""
+    module = load()
+    cut_file = directory / "cut-partial"
+    armed, read = threading.Event(), threading.Event()
+    seen = bytearray()
+    part = transaction(2)[:10]
+
+    def watch(chunk):
+        seen.extend(chunk)
+        if len(seen) == len(RESPONSE) + len(transaction(1)) + len(part):
+            read.set()
+
+    def note(event, _):
+        if event == "cut-armed":
+            armed.set()
+
+    with journalled(directory, "cut-partial", module, note=note, cut_file=cut_file) as (relay, log_path):
+        with bridged(relay, hosted={"read": watch}) as (client, host):
+            transfer(host, client, transaction(1))
+            cut_file.touch()
+            assert armed.wait(TIMEOUT), "relay did not arm the cut"
+            host.sendall(part)
+            assert read.wait(TIMEOUT), "relay did not read the partial frame"
+            transfer(client, host, ack(1))
+            ended(host)
+            ended(client)
+        with bridged(relay) as (client, host):
+            transfer(host, client, transaction(1))
+            transfer(client, host, ack(1))
+            close_both(client, host)
+    rows = rows_of(log_path)
+    events = [row["event"] for row in rows]
+    cut, = [row for row in rows if row["event"] == "cut"]
+    row, = [row for row in rows if row["event"] == "truncated"]
+    assert (row["direction"], row["bytes_read"], row["connection"]) == (DOWN, len(part), 1), row
+    assert cut["ordinal"] < row["ordinal"], events
+    assert [r["connection"] for r in rows if r["event"] == "frame"] == [1] * 4 + [2] * 4, rows
+    print("pass relay partial transaction at the cut is truncated on the first connection")
+
+
+def read_after_marker(directory):
+    """A transaction read after the fault marker, before the sockets are shut."""
+    module = load()
+    read = threading.Event()
+    late = transaction(2)
+    peers = {}
+
+    def note(event, fields):
+        if event == "fault":
+            peers["host"].sendall(late)
+            assert read.wait(TIMEOUT), "relay did not read the late transaction"
+        if fields.get("side") == "received" and fields.get("seq") == 2:
+            read.set()
+
+    with journalled(directory, "read-after-marker", module, note=note, fault="drop:1") as (relay, log_path):
+        with bridged(relay) as (client, host):
+            peers["host"] = host
+            transfer(host, client, transaction(1))
+            transfer(client, host, ack(1))
+            ended(client)
+            ended(host)
+    rows = rows_of(log_path)
+    fault, = [row for row in rows if row["event"] == "fault"]
+    after = [row for row in rows if row["ordinal"] > fault["ordinal"]]
+    assert outline(after) == [("frame", DOWN, "received", 2), ("undelivered", DOWN, None, 2)], rows
+    assert (after[1]["error"], after[1]["connection"], relay.errors) == ("discarded", 1, []), after
+    print("pass relay transaction read after the marker is undelivered")
+
+
+def stopped_while_waiting(directory):
+    """The relay stops while an acknowledgement waits for the transaction ahead of it."""
+    module = load()
+    cut_file = directory / "stopped-waiting"
+    held = transaction(1)
+    entered, release, read, armed = (threading.Event() for _ in range(4))
+
+    def send(data):
+        if data == held:
+            entered.set()
+            assert release.wait(TIMEOUT), "the case did not release the send"
+
+    def note(event, fields):
+        if event == "cut-armed":
+            armed.set()
+        if fields.get("side") == "received" and fields.get("stage") == "submitted":
+            read.set()
+
+    with journalled(directory, "stopped-waiting", module, note=note, cut_file=cut_file,
+                    cut_wait=1) as (relay, log_path):
+        with bridged(relay, receiver={"send": send}) as (client, host):
+            host.sendall(held)
+            assert entered.wait(TIMEOUT), "relay did not begin the delivery"
+            cut_file.touch()
+            # Only an acknowledgement that cuts waits, so this one follows the arming.
+            assert armed.wait(TIMEOUT), "relay did not arm the cut"
+            client.sendall(ack(1))
+            assert read.wait(TIMEOUT), "relay did not read the acknowledgement"
+            ended(host)
+            release.set()
+            ended(client)
+    rows = rows_of(log_path)
+    lost = [(row["direction"], row["error"]) for row in rows if row["event"] == "undelivered"]
+    assert lost == [(DOWN, "BrokenPipeError"), (UP, "discarded")], rows
+    assert relay.errors == ["no submitted acknowledgement arrived to cut after"], relay.errors
+    print("pass relay acknowledgement waiting at the stop is undelivered")
+
+
+def stray_filler(directory):
+    module = load()
+    filler = frame(1, b"R" * 8, True)
+    with journalled(directory, "stray-filler", module, late_ack="end") as (relay, log_path):
+        with bridged(relay) as (client, host):
+            client.sendall(filler)
+            ended(host)
+            ended(client)
+    rows = rows_of(log_path)
+    assert outline(rows) == [("frame", UP, "received", None), ("undelivered", UP, None, None)], rows
+    assert rows[1]["error"] == "discarded"
+    assert relay.errors == ["filler arrived outside measured submit hold"]
+    print("pass relay frame refused by the relay is undelivered")
+
+
+def measured_prefix(directory):
+    module = load()
+    wire = ack(2)
+    for more, ending in ((b"", EOFError), (wire[5:9], EOFError), (wire[5:9], ConnectionResetError)):
+        chunks = [more] if more else []
+
+        def recv(count):
+            if chunks:
+                return chunks.pop()
+            if ending is ConnectionResetError:
+                raise ConnectionResetError()
+            return b""
+
+        try:
+            module.read_frame(SimpleNamespace(recv=recv), wire[:5])
+        except ending as error:
+            assert error.bytes_read == 5 + len(more), error.bytes_read
+        else:
+            raise AssertionError("a cut-off frame was returned")
+
+    # The connection stops after the hold, so no read finishes the measured prefix.
+    stopped = threading.Event()
+    applied = frame(1, b'{"type":"ack","stage":"applied","stream_id":"test","seq":2}', True)
+    with journalled(directory, "prefix-unfinished", module, late_ack="end") as (relay, log_path):
+        def hold(client):
+            assert stopped.wait(TIMEOUT), "relay did not stop"
+            return wire[:3]
+
+        relay.late_prefix = hold
+        lost = transaction(1)
+        with bridged(relay, receiver={"send": failing(lost, TimeoutError)}) as (client, host):
+            transfer(client, host, applied)
+            host.sendall(lost)
+            ended(host)
+            ended(client)
+            stopped.set()
+    row = rows_of(log_path)[-1]
+    assert (row["event"], row.get("direction"), row.get("bytes_read")) == ("truncated", UP, 3), row
+    print("pass relay cut-off measured prefix is counted")
+
+
+def abandoned_hold(directory):
+    """What a submit hold read past its filler is journalled when the relay gives up."""
+    wire = ack(2)
+    filler = frame(1, b"R" * 200, True)
+
+    def closed(read, data):
+        read.extend(data)
+        raise EOFError("transport closed during pause")
+
+    def whole(read, data):
+        read.extend(data)
+        return bytes(read)
+
+    def queued(read, data):
+        # The real read loop, with bytes still queued when the peer closes.
+        chunks = [b"", data]
+        sock = SimpleNamespace(recv=lambda _: chunks.pop(), settimeout=lambda _: None,
+                               setsockopt=lambda *_: None)
+        return real(sock, read)
+
+    truncated = [("truncated", UP, None, None)]
+    discarded = [("frame", UP, "received", 2), ("undelivered", UP, None, 2)]
+    measured = [("submit_prefix", None, None, None)]
+    for name, take, rest, error, expected in (
+            ("closed", closed, wire[:5], EOFError, truncated),
+            ("closed-queued", queued, wire[:5], EOFError, truncated),
+            ("closed-in-filler", closed, b"", EOFError, truncated),
+            ("no-end", whole, wire[:5], TimeoutError, measured + truncated),
+            ("retry", whole, wire, RuntimeError, measured + discarded)):
+        module = load()
+        real, module.tcp_queues = module.kernel_prefix, lambda _: (1, 0)
+        data = filler + rest if name != "closed-in-filler" else filler[:9]
+        module.kernel_prefix = lambda sock, read, take=take, data=data: take(read, data)
+        observations = directory / f"hold-{name}"
+        observations.mkdir()
+        (observations / "observations.jsonl").write_text(json.dumps(
+            {"event": "submit_waiting", "seq": 2, "filler_frames": 1,
+             "filler_wire_bytes": len(filler), "buffered": len(wire) - 6}) + "\n")
+        with journalled(directory, f"hold-{name}", module, late_ack="end", observations=observations,
+                        finish_file=observations / "finish") as (relay, log_path):
+            relay.resumed = SimpleNamespace(wait=lambda _: False)
+            try:
+                relay.late_prefix(None)
+            except error:
+                pass
+            else:
+                raise AssertionError(f"{name}: the hold did not fail")
+        rows = rows_of(log_path)
+        assert outline(rows) == expected, f"{name}: {rows}"
+        if expected[-1] == truncated[0]:
+            assert rows[-1]["bytes_read"] == len(data) - (len(filler) if rest else 0), rows
+    print("pass relay abandoned submit hold journals what it read")
+
+
+def main(directory):
+    secret = b"fixture-test-credential"
+    hello_payload = b'{"type":"hello","credential":"' + secret + b'"}'
+    hello = frame(1, hello_payload, True)
+    private_payload = b'{"type":"other","nested":{"credential":"' + secret + b'"}}'
+    private = frame(1, private_payload, True)
+    ordinary = frame(1, b'{"type":"control"}')
+    large = frame(2, b"x" * 65536)
+
+    def passthrough(peers):
+        with peers.connect() as (client, host):
+            transfer(client, host, hello)
+            transfer(client, host, private)
+            transfer(host, client, transaction(1))
+            transfer(client, host, ack(1))
+            transfer(host, client, ordinary)
+            transfer(host, client, large)
+            transfer(host, client, frame(9, b"ping"))
+            transfer(client, host, frame(10, b"ping", True))
+            client.shutdown(socket.SHUT_WR)
+            ended(host)
+            host.shutdown(socket.SHUT_WR)
+            ended(client)
+
+    rows = run_case(directory, "unchanged bytes and credential privacy", passthrough)
+    serialized = json.dumps(rows)
+    assert secret.decode() not in serialized
+    for value in (hello, hello_payload, private, private_payload):
+        assert hashlib.sha256(value).hexdigest() not in serialized
+    for wire in (transaction(1), ack(1), ordinary, large, frame(9, b"ping"), frame(10, b"ping", True)):
+        records = [row for row in rows if row.get("sha256") == hashlib.sha256(wire).hexdigest()]
+        assert [row["side"] for row in records] == ["received", "forwarded"]
+    assert len(rows) == 12, "credential-bearing text was recorded"
+    assert not any(row["event"] == "fault" for row in rows)
+    print("pass relay unchanged bytes and credential privacy")
+
+    def malformed(peers):
+        with peers.connect() as (client, host):
+            for seq in (1, 2, 3):
+                wire = transaction(seq)
+                transfer(host, client, wire, wire[:-1] + b"\x09" if seq == 2 else wire)
+                transfer(client, host, ack(seq))
+
+    rows = run_case(directory, "malformed once", malformed, "--fault", "malformed:2")
+    faults = [row for row in rows if row["event"] == "fault"]
+    assert len(faults) == 1 and faults[0]["transaction"] == 2
+    changed = [row for row in rows if row.get("record") == "transaction" and row.get("seq") == 2]
+    assert [row["sha256"] for row in changed] == [hashlib.sha256(wire).hexdigest() for wire in
+        (transaction(2), transaction(2)[:-1] + b"\x09")]
+    print("pass relay malformed once")
+
+    def drop(peers):
+        with peers.connect() as (client, host):
+            for seq in (1, 2):
+                transfer(host, client, transaction(seq))
+                transfer(client, host, ack(seq))
+            ended(host)
+            ended(client)
+
+    rows = run_case(directory, "drop once after second submitted", drop, "--fault", "drop:2")
+    faults = [row for row in rows if row["event"] == "fault"]
+    assert len(faults) == 1 and faults[0]["submitted"] == 2
+    assert sum(row.get("stage") == "submitted" and row.get("side") == "forwarded" for row in rows) == 2
+    print("pass relay drop once after second submitted")
+
+    cut_file = directory / "cut-relay"
+    cut_name = "cut file waits for submitted, once, and reconnects"
+
+    def request_cut(name, path, *sockets):
+        # The connection must stay open while the relay takes note of the request.
+        log = directory / f"relay-{name}.jsonl"
+        deadline = time.monotonic() + TIMEOUT
+        path.touch()
+        while '"cut-armed"' not in log.read_text():
+            assert not select.select(sockets, [], [], 0.02)[0], "relay cut mid-picture"
+            assert time.monotonic() < deadline, "relay did not take the cut request"
+        assert not select.select(sockets, [], [], 0.1)[0], "relay cut mid-picture"
+
+    def cut(peers):
+        with peers.connect() as (client, host):
+            transfer(host, client, transaction(1))
+            request_cut(cut_name, cut_file, client, host)
+            transfer(client, host, ack(1))
+            ended(host)
+            ended(client)
+        with peers.connect() as (client, host):
+            transfer(host, client, transaction(1))
+            transfer(client, host, ack(1))
+
+    rows = run_case(directory, cut_name, cut, "--cut-file", str(cut_file))
+    cuts = [i for i, row in enumerate(rows) if row["event"] == "cut"]
+    assert len(cuts) == 1
+    before = rows[cuts[0] - 1]
+    assert (before.get("stage"), before.get("side"), before.get("seq")) == ("submitted", "forwarded", 1)
+    frames = [(i > cuts[0], row["connection"]) for i, row in enumerate(rows) if row["event"] == "frame"]
+    assert set(frames) == {(False, 1), (True, 2)}, "accepted connections are not numbered"
+    print(f"pass relay {cut_name}")
+
+    idle_file = directory / "cut-relay-idle"
+    idle_name = "cut without a submitted fails"
+
+    def idle(peers):
+        with peers.connect() as (client, host):
+            transfer(host, client, transaction(1))
+            request_cut(idle_name, idle_file, client, host)
+            ended(host)
+            ended(client)
+
+    rows = run_case(directory, idle_name, idle, "--cut-file", str(idle_file), "--cut-wait", "0.5",
+                    failure="no submitted acknowledgement arrived to cut after")
+    assert not any(row["event"] == "cut" for row in rows)
+    print(f"pass relay {idle_name}")
+    cut_race(directory)
+    cut_race(directory, "drop", 1)
+    cut_race(directory, "drop", 2)
+    early_end(directory, True)
+    early_end(directory, False)
+    send_failure(directory)
+    blocked_delivery(directory)
+    cut_off(directory)
+    private_frames(directory)
+    cut_partial(directory)
+    read_after_marker(directory)
+    stopped_while_waiting(directory)
+    stray_filler(directory)
+    measured_prefix(directory)
+    abandoned_hold(directory)
+    print("20 relay cases passed")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) == 2:
+        main(Path(sys.argv[1]))
+    else:
+        failures = []
+        for mode, target in (("cut", 1), ("drop", 1), ("drop", 2)):
+            try:
+                cut_race(Path(sys.argv[1]), mode, target)
+            except AssertionError as error:
+                failures.append(f"{mode}-{target}: {error}")
+        for failure in failures:
+            print(f"FAIL: {failure}")
+        assert not failures, failures

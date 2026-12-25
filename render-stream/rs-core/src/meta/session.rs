@@ -228,6 +228,11 @@ pub(super) fn check_session(ck: &mut Ck, meta: Value, blocks: &mut Vec<BlockDesc
         let i = keys.iter().position(|&k| k == "blocks").unwrap();
         keys.insert(i, "input_echo");
     }
+    let rigid3d = ck.has_key(meta, "rigid3d");
+    if rigid3d {
+        let i = keys.iter().position(|&k| k == "blocks").unwrap();
+        keys.insert(i, "rigid3d");
+    }
     let loading_previews = ck.has_key(meta, "loading_previews");
     if loading_previews {
         let i = keys.iter().position(|&k| k == "blocks").unwrap();
@@ -250,6 +255,15 @@ pub(super) fn check_session(ck: &mut Ck, meta: Value, blocks: &mut Vec<BlockDesc
     }
     if input_echo && ck.boolean(at("input_echo")) != Some(true) {
         return Err(ck.schema("input_echo must be true"));
+    }
+    if rigid3d
+        && (ck.int(at("rigid3d")) != Some(i64::from(crate::rigid3d::VERSION))
+            || client_tweens
+            || input_echo
+            || loading_previews
+            || client_flipbooks)
+    {
+        return Err(ck.err("rigid3d-grant", "invalid or incompatible rigid3d grant"));
     }
     let loading_previews = if loading_previews {
         let f = ck.fields(at("loading_previews"), &["page", "region"])
@@ -391,6 +405,27 @@ pub(super) fn check_session(ck: &mut Ck, meta: Value, blocks: &mut Vec<BlockDesc
     let Some(stretch) = stretch else {
         return Err(ck.schema("\"viewport.stretch\" has the wrong keys or an invalid field"));
     };
+    // Before the general size rule, which would answer a rigid3d size with `viewport-entry`.
+    if rigid3d {
+        for (name, value) in [
+            ("presentation_size", presentation_size),
+            ("logical_size", logical_size),
+            ("host_window_size", host_window_size),
+        ] {
+            if value != crate::rigid3d::SIZE {
+                return Err(ck.err(
+                    "rigid3d-grant",
+                    format!("rigid3d requires viewport.{name} of 640 × 360"),
+                ));
+            }
+        }
+        if stretch.mode != "disabled" {
+            return Err(ck.err(
+                "rigid3d-grant",
+                "rigid3d requires viewport.stretch.mode \"disabled\"",
+            ));
+        }
+    }
     if root_size_policy != "presentation" {
         if presentation_size != logical_size {
             return Err(ck.err(
@@ -517,6 +552,14 @@ pub(super) fn check_session(ck: &mut Ck, meta: Value, blocks: &mut Vec<BlockDesc
         Some(p)
     };
 
+    if rigid3d
+        && (stream.transport != "websocket"
+            || stream.connection.is_none()
+            || publication.as_ref().and_then(|p| p.credit_window) != Some(1))
+    {
+        return Err(ck.err("rigid3d-grant", "rigid3d requires a live stream with credit window 1"));
+    }
+
     let sab_v = at("sabotage");
     let mut sabotage = None;
     if !ck.null(sab_v) {
@@ -622,6 +665,7 @@ pub(super) fn check_session(ck: &mut Ck, meta: Value, blocks: &mut Vec<BlockDesc
         unknown_item_skip: skip_declared,
         client_tweens,
         input_echo,
+        rigid3d,
         loading_previews,
         client_flipbooks,
         viewports,

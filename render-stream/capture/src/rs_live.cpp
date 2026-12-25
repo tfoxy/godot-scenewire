@@ -44,6 +44,7 @@ struct Value {
   // integers, per the class comment above).
   bool is_null = false;
   std::string text;
+  std::size_t utf8_bytes = 0;  // decoded size, before escapes become '?'
   std::uint64_t number = 0;
   // the one nested value of any control message, the
   // /13 hello's `item_meta`: an object whose values are arrays of strings.
@@ -80,7 +81,7 @@ class Parser {
         const char c = peek();
         if (c == '"') {
           value.is_string = true;
-          if (!string(&value.text)) {
+          if (!string(&value.text, &value.utf8_bytes)) {
             return fail(error, "bad string value for \"" + key + "\"");
           }
         } else if (c >= '0' && c <= '9') {
@@ -237,13 +238,17 @@ class Parser {
     }
     return false;
   }
-  bool string(std::string *out) {
+  // `utf8_bytes` receives the decoded UTF-8 size, which `out` loses for non-ASCII escapes.
+  bool string(std::string *out, std::size_t *utf8_bytes = nullptr) {
     if (!expect('"')) {
       return false;
     }
+    std::size_t replaced = 0;    // decoded bytes beyond the one '?' kept per escape
+    std::size_t after_high = 0;  // position after an unpaired high surrogate escape
     while (p_ < s_.size()) {
       const unsigned char c = static_cast<unsigned char>(s_[p_++]);
       if (c == '"') {
+        if (utf8_bytes != nullptr) *utf8_bytes = out->size() + replaced;
         return true;
       }
       if (c < 0x20) {
@@ -279,6 +284,7 @@ class Parser {
           out->push_back('\t');
           break;
         case 'u': {
+          const std::size_t start = p_ - 2;
           if (p_ + 4 > s_.size()) {
             return false;
           }
@@ -295,6 +301,13 @@ class Parser {
             } else {
               return false;
             }
+          }
+          // A surrogate pair is one four-byte character: three bytes, then one.
+          if (code >= 0xdc00 && code < 0xe000 && after_high == start) {
+            after_high = 0;
+          } else {
+            replaced += code < 0x80 ? 0 : code < 0x800 ? 1 : 2;
+            after_high = code >= 0xd800 && code < 0xdc00 ? p_ : 0;
           }
           // Control messages are ASCII; anything else is kept as '?'.
           out->push_back(code < 0x80 ? static_cast<char>(code) : '?');
@@ -375,7 +388,7 @@ bool stage_from(const std::string &text, AckStage *out) {
 }  // namespace
 
 bool parse_control(const std::string &text, ControlMessage *out, std::string *error,
-                   ProtocolVersion, bool) {
+                   ProtocolVersion, bool, bool rigid3d) {
   std::vector<std::pair<std::string, Value>> fields;
   Parser parser(text);
   if (!parser.parse(&fields, error)) {
@@ -436,6 +449,15 @@ bool parse_control(const std::string &text, ControlMessage *out, std::string *er
   }
   const bool hello = message.type == ControlType::Hello;
   for (const auto &field : fields) {
+    if (hello && rigid3d && field.first == "rigid3d") {
+      const Value &value = field.second;
+      if (value.is_string || value.is_bool || value.is_null || value.is_object ||
+          value.number != 1 || fields.back().first != "rigid3d") {
+        return fail("rigid3d must be integer 1 and last");
+      }
+      message.rigid3d = true;
+      continue;
+    }
     if (hello && field.first == "loading_previews") {
       if (!field.second.preview_grant) return fail("loading_previews requires sizes");
       const bool before_flipbooks = fields.back().first == "client_flipbooks" &&
@@ -600,6 +622,18 @@ bool parse_control(const std::string &text, ControlMessage *out, std::string *er
         message.has_item_meta = true;
         message.item_meta = std::move(request);
       }
+      if (rigid3d && find("receiver")->utf8_bytes > 64) {
+        return fail("rigid3d receiver exceeds 64 bytes");
+      }
+      // This profile has exactly the required keys plus the final offer.
+      if (rigid3d && (!message.rigid3d || fields.size() != keys.size() + 1 ||
+                      message.receiver_kind != "native" || message.credit_stage != AckStage::Submitted ||
+                      message.credit_window != 1 || message.presentation_backing_w != 640 ||
+                      message.presentation_backing_h != 360 || message.presentation_css_w != 640 ||
+                      message.presentation_css_h != 360 || message.dpr_milli != 1000 ||
+                      message.texture_encodings != "decoded" || message.gpu_formats != "none")) {
+        return fail("incompatible rigid3d hello");
+      }
       // a hello for another version is invalid.
       if (message.protocol != kProtocolV24) {
         return fail("hello.protocol \"" + message.protocol + "\" is not " + kProtocolV24);
@@ -666,6 +700,9 @@ bool ServerTransport::send_text(std::uint32_t conn, std::string message) {
 }
 void ServerTransport::close(std::uint32_t conn, std::uint16_t code, std::string reason) {
   server_->close(conn, code, std::move(reason));
+}
+bool ServerTransport::host_closing(std::uint32_t conn) const {
+  return server_->host_closing(conn);
 }
 std::uint64_t ServerTransport::queued_bytes(std::uint32_t conn) const {
   return server_->stats(conn).queued_bytes;

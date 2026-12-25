@@ -158,7 +158,9 @@ extends Node
 ##                               close, after a session (a frozen page's socket: 1006 on resume)
 ##                               is recovered as RS_RECEIVER_RECONNECT's part 2 (dispose, a fresh
 ##                               session on the next connection) instead of live-disconnected, at
-##                               most LOSS_RECONNECTS_MAX times; live.loss_reconnects records each
+##                               most LOSS_RECONNECTS_MAX times; live.loss_reconnects records each.
+##                               A 3D stream that ends after losing an accepted picture, with no
+##                               later picture settled, fails live-disconnected
 ##   RS_RECEIVER_RESYNC          <step> (G1d): refuse the first transaction in that step's window
 ##                               unapplied, send `resync` for it, and ignore patches until a full
 ##                               transaction arrives
@@ -298,6 +300,14 @@ const DEFAULT_CONNECT_TIMEOUT_MS: int = 10000
 const CLOSE_WAIT_MS: int = 2000
 ## The most one frame callback adds to the connecting time.
 const CONNECT_STEP_MAX_MS: int = 1000
+const RIGID3D_SUBMIT_TIMEOUT_US: int = 5_000_000
+## A 3D session's quit timer waits no longer than the fetch timeout plus this.
+const RIGID3D_QUIT_MARGIN_US: int = 10_000_000
+## Opens the detail of a 3D failure after the quit timer.
+const RIGID3D_QUIT_CONTEXT: String = "the quit timer had ended the session; "
+const RIGID3D_REPLAY_FILLER_BYTES: int = 16_384
+const RIGID3D_REPLAY_MAX_FILLER_FRAMES: int = 512
+const RIGID3D_REPLAY_TIMEOUT_HIGH_WATER: int = 3 * 1024 * 1024
 ## RS_RECEIVER_RECONNECT_ON_LOSS: the most lost connections one run reconnects after.
 const LOSS_RECONNECTS_MAX: int = 3
 
@@ -513,9 +523,55 @@ var _w11: Dictionary = {}
 var _previous_unsupported_list: Array = []
 
 
+var _rigid3d: RsRigid3DView
+var _rigid3d_observer: RsRigid3DObserver
+var _rigid3d_picture: Dictionary = {}
+var _rigid3d_post_draw: Callable
+var _rigid3d_draw_suspended: bool = false
+var _rigid3d_disconnect_started: bool = false
+var _rigid3d_end_revoked: bool = false
+## Set when a 3D connection is first seen closing after its end record, with what was then
+## unfinished ("" when every accepted picture was settled).
+var _rigid3d_end_close_seen: bool = false
+var _rigid3d_end_unfinished: String = ""
+## A 3D session's quit timer: its due time, the first apply plus RS_RECEIVER_QUIT_AFTER_S (0 while
+## not due), and the end of the last completed fetch queue.
+var _rigid3d_quit_us: int = 0
+var _rigid3d_quit_fetch_us: int = 0
+## Set at the first sight of a 3D connection's loss, once per connection.
+var _rigid3d_loss_seen: bool = false
+## What a lost 3D connection left unsettled, until a later picture is settled.
+var _rigid3d_lost_unsettled: String = ""
+var _rigid3d_replay_close_hold_us: int = 0
+var _rigid3d_fault: String = ""
+var _rigid3d_fault_seq: int = 0
+var _rigid3d_submit_entry: Dictionary = {}
+var _rigid3d_submit_png: String = ""
+var _rigid3d_submit_generation: int = 0
+var _rigid3d_submit_deadline_us: int = 0
+var _rigid3d_submit_drained: bool = false
+var _rigid3d_replay_filler_frames: int = 0
+var _rigid3d_replay_filler_wire_bytes: int = 0
+var _rigid3d_replay_partial_wire_bytes: int = 0
+var _rigid3d_replay_deadline_held: bool = false
+var _rigid3d_replay_submit_waiting: bool = false
+var _rigid3d_replay_resume_path: String = ""
+
+
+func _init() -> void:
+	if OS.get_cmdline_user_args().has("--rigid3d"):
+		parameters_only = true
+		reject_resource_redirects = true
+		_rigid3d = RsRigid3DView.new()
+
+
 func _ready() -> void:
 	set_process(false)
 	var mode: String = RsConfig.get_env("RS_RECEIVER_MODE").strip_edges()
+	if _rigid3d != null and (mode != "live" or not parameters_only or not reject_resource_redirects):
+		_log("error: rigid3d requires live mode, parameters_only and reject_resource_redirects")
+		_quit(EXIT_USAGE)
+		return
 	if mode == "live" or (_client != null and not _client.descriptor.is_empty()):
 		_ready_live()
 		return
@@ -1114,6 +1170,14 @@ func _begin_session(accepted: Dictionary) -> bool:
 		var receiver_block: Dictionary = _report["receiver"]
 		receiver_block["credit_window"] = RsWire.as_int(publication["credit_window"])
 		_granted_window = RsWire.as_int(publication["credit_window"])
+	if _rigid3d != null:
+		var materials: Dictionary = meta["materials"]
+		if materials.get("shader_policy") != "params" or not _rigid3d_policies_active():
+			_fail(null, "rigid3d-policy", "the rigid3d session requires active parameters-only and redirect refusal")
+			return false
+		if not _rigid3d_observer.event("session", _rigid3d_session_key()):
+			_fail(null, "rigid3d-observer", "could not record session")
+			return false
 	var session_viewport: Dictionary = meta["viewport"]
 	var logical: Array = session_viewport["logical_size"]
 	var logical_size := Vector2(RsWire.as_int(logical[0]), RsWire.as_int(logical[1]))
@@ -1590,20 +1654,22 @@ func _ready_live() -> void:
 			_quit(EXIT_USAGE)
 			return
 	_url = _client.url if has_descriptor else RsConfig.get_env("RS_RECEIVER_URL").strip_edges()
-	# RS_RECEIVER_ALLOW_LAN=1 accepts ws://<IPv4>:<port>/..., the
-	# gate 8 lan leg's host address; the default stays loopback only.
-	var allow_lan: bool = RsConfig.get_env("RS_RECEIVER_ALLOW_LAN").strip_edges() == "1"
-	var lan_url: RegEx = RegEx.create_from_string("^ws://[0-9]{1,3}(\\.[0-9]{1,3}){3}:[0-9]+/")
 	var wt_url: String = RsConfig.get_env("RS_RECEIVER_WT_URL").strip_edges()
 	var wt_hashes: String = RsConfig.get_env("RS_RECEIVER_WT_CERT_SHA256").strip_edges()
-	var use_wt: bool = not has_descriptor and (wt_url != "" or wt_hashes != "")
+	var wt_set: bool = wt_url != "" or wt_hashes != ""
+	# rigid3d runs on the built-in WebSocket carrier alone, whatever RS_RECEIVER_URL says.
+	if _rigid3d != null and wt_set:
+		_log("error: rigid3d requires a standalone loopback WebSocket URL; unset RS_RECEIVER_WT_URL and RS_RECEIVER_WT_CERT_SHA256")
+		_quit(EXIT_USAGE)
+		return
+	var use_wt: bool = not has_descriptor and wt_set
 	if use_wt:
-		if not _check_web_transport_env(wt_url, allow_lan):
+		# RS_RECEIVER_ALLOW_LAN=1 accepts https://<IPv4>:<port>/..., as for ws://.
+		if not _check_web_transport_env(wt_url, RsConfig.get_env("RS_RECEIVER_ALLOW_LAN").strip_edges() == "1"):
 			_quit(EXIT_USAGE)
 			return
 		_url = wt_url
-	elif not has_descriptor and not (_url.begins_with("ws://127.0.0.1:") or _url.begins_with("ws://[::1]:") or (allow_lan and lan_url.search(_url) != null)):
-		_log("error: RS_RECEIVER_URL must be ws://127.0.0.1:<port>/... or ws://[::1]:<port>/... (loopback only, unless RS_RECEIVER_ALLOW_LAN=1 for ws://<IPv4>:<port>/; got %s)" % JSON.stringify(_url))
+	elif not _check_live_destination(_url, has_descriptor):
 		_quit(EXIT_USAGE)
 		return
 	_shot_dir = _out_path.get_base_dir().path_join("shots")
@@ -1689,6 +1755,9 @@ func _ready_live() -> void:
 		_quit(EXIT_USAGE)
 		return
 	var display_server: String = _init_report("live")
+	if _rigid3d != null and not _configure_rigid3d(stage, display_server):
+		_quit(EXIT_USAGE)
+		return
 	if not _open_cache():
 		return
 	if display_server == "headless" and stage == "submitted":
@@ -1790,6 +1859,98 @@ func _no_connection(state: WebSocketPeer.State) -> String:
 	if _client.web_transport() != null and _client.close_reason() != "":
 		detail += ": " + _client.close_reason()
 	return detail
+
+
+## Check the destination before startup configuration or reopening the transport.
+func _check_live_destination(url: String, has_descriptor: bool) -> bool:
+	var loopback: bool = not RsLiveClient.loopback_origin(url).is_empty()
+	if _rigid3d != null:
+		if has_descriptor or not loopback:
+			_log("error: rigid3d requires a standalone loopback RS_RECEIVER_URL (got %s)" % JSON.stringify(url))
+			return false
+		return true
+	# A WebTransport session's https URL was checked at startup (_check_web_transport_env).
+	if has_descriptor or loopback or (_client != null and _client.use_web_transport):
+		return true
+	# RS_RECEIVER_ALLOW_LAN=1 accepts ws://<IPv4>:<port>/..., including the
+	# host's LAN address. A loopback literal must pass the authority check above.
+	var allow_lan: bool = RsConfig.get_env("RS_RECEIVER_ALLOW_LAN").strip_edges() == "1"
+	var lan_url: RegEx = RegEx.create_from_string("^ws://[0-9]{1,3}(\\.[0-9]{1,3}){3}:[0-9]+/")
+	if allow_lan and not url.begins_with("ws://127.0.0.1:") and lan_url.search(url) != null:
+		return true
+	_log("error: RS_RECEIVER_URL must be ws://127.0.0.1:<port>/... or ws://[::1]:<port>/... (loopback only, unless RS_RECEIVER_ALLOW_LAN=1 for ws://<IPv4>:<port>/; got %s)" % JSON.stringify(url))
+	return false
+
+
+## The experimental grant is available only in the standalone, rendered loopback profile.
+func _configure_rigid3d(stage: String, display_server: String) -> bool:
+	if display_server == "headless" or stage != "submitted" \
+			or DisplayServer.window_get_size() != RsRigid3DView.SIZE or _movement_active or _echo_run > 0 \
+			or not _windows.is_empty() or _shot_final or _late_poll:
+		_log("error: rigid3d requires a standalone 640x360 rendered loopback with submitted credit")
+		return false
+	_credit_window = 1
+	_live_coding = ""
+	_texture_encodings = "decoded"
+	_gpu_format_mask.assign(GPU_FAMILIES)
+	var control: String = RsConfig.get_env("RS_RECEIVER_RIGID3D_REPLAY")
+	match control:
+		"", "normal", "end-with-picture":
+			pass
+		"reverse":
+			_rigid3d.reverse_order = true
+		"no-depth":
+			_rigid3d.disable_depth = true
+		"apply-failure", "draw-failure", "send-failure", "observer-failure", "disconnect-before-draw", "end-before-draw", "end-peer-close", "hello-failure":
+			_rigid3d_fault = control
+			_rigid3d_fault_seq = 2
+		"draw-resume":
+			_rigid3d_fault = control
+			_rigid3d_fault_seq = 2
+			_rigid3d_replay_resume_path = RsConfig.get_env("RS_RECEIVER_RIGID3D_OBSERVATIONS").path_join("resume-draw")
+		"received-backlog":
+			_rigid3d_fault = control
+			_rigid3d_fault_seq = 2
+		"idle-backlog":
+			_rigid3d_fault = control
+			_rigid3d_fault_seq = 1
+		"submit-drain", "submit-disconnect", "submit-timeout", "submit-quit", "submit-overrun", \
+		"submit-partial-timeout", "submit-cross-deadline", "submit-peer-close", "submit-peer-close-policy", "submit-partial-peer-close", \
+		"submit-end-same-poll", "submit-end-before-drain", "submit-end-disconnect", "submit-end-timeout", "submit-end-quit", "submit-end-peer-close":
+			_rigid3d_fault = control
+			_rigid3d_fault_seq = 2
+			if control in ["submit-overrun", "submit-partial-timeout", "submit-cross-deadline", "submit-peer-close", "submit-peer-close-policy", "submit-partial-peer-close", "submit-end-same-poll"]:
+				var directory: String = RsConfig.get_env("RS_RECEIVER_RIGID3D_OBSERVATIONS")
+				_rigid3d_replay_resume_path = directory.path_join("resume-submit-poll")
+			if control in ["submit-partial-timeout", "submit-partial-peer-close"]:
+				var target: String = RsConfig.get_env("RS_RECEIVER_RIGID3D_FILLER_WIRE_BYTES")
+				if not target.is_valid_int() or target.to_int() < 134 or target.to_int() > 8 * 1024 * 1024:
+					_log("error: partial submit replay needs a bounded filler wire size")
+					return false
+				_rigid3d_replay_partial_wire_bytes = target.to_int()
+		"ready-short-write-failure", "invalidate-short-write-failure", "png-short-write-failure":
+			pass
+		_:
+			_log("error: unknown rigid3d replay control %s" % control)
+			return false
+	var observer := RsRigid3DObserver.new()
+	var opened: Error = observer.open(RsConfig.get_env("RS_RECEIVER_RIGID3D_OBSERVATIONS"))
+	if opened != OK:
+		_log("error: cannot open rigid3d observation directory (%s)" % error_string(opened))
+		return false
+	_rigid3d_observer = observer
+	if control == "ready-short-write-failure":
+		observer.replay_short_write_event = "ready"
+		observer.replay_short_write_seq = 2
+	elif control == "invalidate-short-write-failure":
+		observer.replay_short_write_event = "invalidated"
+		observer.replay_short_write_seq = 1
+	elif control == "png-short-write-failure":
+		observer.replay_short_png_seq = 2
+	return observer.event("policies", {}, {
+		"parameters_only": parameters_only, "reject_resource_redirects": reject_resource_redirects,
+		"replay_control": control,
+	})
 
 
 ## Validates protocol, credit, coding and manifest configuration before opening the connection.
@@ -1927,24 +2088,98 @@ func _connect_timed_out(now_msec: int) -> bool:
 func _process_live() -> void:
 	if _finished:
 		return
-	_client.poll()
+	if _rigid3d_fault == "draw-resume" and _rigid3d_draw_suspended and FileAccess.file_exists(_rigid3d_replay_resume_path):
+		# Replay only: the peer lets the suspended draw happen.
+		_rigid3d_draw_suspended = false
+		RenderingServer.set_render_loop_enabled(true)
+	var observe_submit_race: bool = false
+	var buffered_before_poll: int = 0
+	if not _rigid3d_submit_entry.is_empty() and _client.state() == WebSocketPeer.STATE_OPEN:
+		if _rigid3d_replay_submit_waiting and _rigid3d_replay_resume_path != "":
+			# Replay only: let the peer inspect the kernel backlog before resuming.
+			if not FileAccess.file_exists(_rigid3d_replay_resume_path):
+				if _rigid3d_fault == "submit-partial-timeout":
+					var now_us: int = Time.get_ticks_usec()
+					if now_us >= _rigid3d_submit_deadline_us and not _rigid3d_replay_deadline_held:
+						_rigid3d_replay_deadline_held = true
+						if not _rigid3d_observer.event("submit_deadline_held", _rigid3d_picture, {"deadline_us": _rigid3d_submit_deadline_us}):
+							_fail(_last_seq_or_null(), "rigid3d-observer", "could not record held submit deadline")
+							return
+					if now_us < _rigid3d_submit_deadline_us + RIGID3D_SUBMIT_TIMEOUT_US:
+						return
+				elif Time.get_ticks_usec() < _rigid3d_submit_deadline_us:
+					return
+			observe_submit_race = true
+			buffered_before_poll = _client.outbound_buffered_amount()
+	var poll_entered_us: int = Time.get_ticks_usec() if not _rigid3d_submit_entry.is_empty() else 0
+	if not _rigid3d_submit_entry.is_empty() and _client.state() == WebSocketPeer.STATE_OPEN \
+			and _rigid3d_submit_expired(poll_entered_us):
+		return
+	if observe_submit_race and _rigid3d_fault == "submit-cross-deadline":
+		_replay_poll_across_submit_deadline()
+	elif _rigid3d_submit_entry.is_empty() or _client.state() == WebSocketPeer.STATE_OPEN:
+		_client.poll()
+	var poll_returned_us: int = Time.get_ticks_usec() if observe_submit_race else 0
 	var state: WebSocketPeer.State = _client.state()
+	if _rigid3d != null and _end_seen and state != WebSocketPeer.STATE_OPEN and not _rigid3d_end_close_seen:
+		# Read before the loss handling below clears it; CLOSED may come frames after CLOSING.
+		_rigid3d_end_close_seen = true
+		_rigid3d_end_unfinished = _rigid3d_unfinished()
+	if _rigid3d != null and _live_phase == "streaming" and state != WebSocketPeer.STATE_OPEN and not _rigid3d_loss_seen:
+		# Read before the loss handling below cancels and drops it.
+		_rigid3d_loss_seen = true
+		var lost: String = _rigid3d_unsettled()
+		if lost != "":
+			_rigid3d_lost_unsettled = lost
+	var lost_submit: bool = not _rigid3d_submit_entry.is_empty() and state != WebSocketPeer.STATE_OPEN
+	# Observe the send independently of the packets from this poll. Keep Rust
+	# credit held until all of those packets have passed validation.
+	if not _rigid3d_submit_entry.is_empty() and state == WebSocketPeer.STATE_OPEN \
+			and _client.outbound_buffered_amount() == 0:
+		if not _record_rigid3d_submit(Time.get_ticks_usec()):
+			_fail(_rigid3d_submit_entry["seq"], "rigid3d-observer", "could not record the successful submitted ACK send")
+			return
+	if observe_submit_race:
+		if not _rigid3d_observer.event("submit_race_poll", _rigid3d_picture, {
+			"open": state == WebSocketPeer.STATE_OPEN, "buffered_before": buffered_before_poll,
+			"buffered_after": _client.outbound_buffered_amount(),
+			"packets": _client.peer.get_available_packet_count(),
+			"entered_us": poll_entered_us, "returned_us": poll_returned_us,
+			"deadline_us": _rigid3d_submit_deadline_us,
+		}):
+			_fail(_last_seq_or_null(), "rigid3d-observer", "could not record replay submit race")
+			return
+	if not _rigid3d_submit_entry.is_empty() and state == WebSocketPeer.STATE_OPEN \
+			and not _rigid3d_submit_drained and _rigid3d_submit_expired(Time.get_ticks_usec()):
+		return
+	var lost_code: int = -1
+	var lost_reason: String = ""
+	if lost_submit:
+		lost_code = _client.close_code()
+		lost_reason = _client.close_reason()
+		if not _cancel_rigid3d_draw():
+			_fail(null, "rigid3d-observer", "could not record unresolved submitted ACK")
+			return
+		state = WebSocketPeer.STATE_CLOSED
 	if _reconnect_due and _live_phase == "streaming" and not _submit_pending:
 		_begin_reconnect()
 		return
 	match _live_phase:
 		"connecting":
 			if state == WebSocketPeer.STATE_OPEN:
+				if _rigid3d != null and not _send_rigid3d_hello():
+					return
 				_live_phase = "streaming"
 				if _reconnect_record.has("opened_us") and _reconnect_record["opened_us"] == null:
 					_reconnect_record["opened_us"] = Time.get_ticks_usec()
-				_applier.coding_open(_live_coding, _inbound_bytes)
-				_coding_on = true
-				if _client.descriptor.is_empty():
+				if _rigid3d == null:
+					_applier.coding_open(_live_coding, _inbound_bytes)
+					_coding_on = true
+				if _rigid3d == null and _client.descriptor.is_empty():
 					_client.send_text(_client.protocol_call("client_hello", JSON.stringify(_native_hello_facts())))
 				_log("connected to %s as connection %d (subprotocol %s); hello sent" % [_url, _conn_index, _client.selected_protocol()])
 			elif _connect_timed_out(Time.get_ticks_msec()):
-				_fail(null, "live-connect-failed", _no_connection(state))
+				_fail(null, "live-connect-failed", _after_quit_timer(_no_connection(state)))
 			elif state == WebSocketPeer.STATE_CLOSED:
 				if not _reconnecting:
 					_fail(null, "live-connect-failed", _no_connection(state))
@@ -1955,7 +2190,7 @@ func _process_live() -> void:
 				reconnect["connect_attempts"] = RsWire.as_int(reconnect["connect_attempts"]) + 1
 				var opened: Error = _reopen_live_client()
 				if opened != OK:
-					_fail(null, "live-connect-failed", _open_failure(opened))
+					_fail(null, "live-connect-failed", _after_quit_timer(_open_failure(opened)))
 			return
 		"reconnect-closing":
 			# Connection 1 closes (1000) before anything of connection 2 starts.
@@ -1969,25 +2204,40 @@ func _process_live() -> void:
 				_stream_report["close_code"] = 1000
 				_finish_live()
 			return
-	_drain_packets()
+	if _rigid3d != null and state != WebSocketPeer.STATE_OPEN:
+		if not _cancel_rigid3d_draw():
+			_fail(null, "rigid3d-observer", "could not record pending submit loss")
+			return
+		if state == WebSocketPeer.STATE_CLOSING:
+			# Invalidate on first observed loss, even while the close handshake is in flight.
+			if not _rigid3d_disconnect_started:
+				_rigid3d_disconnect_started = true
+				if not _rigid3d_picture.is_empty() and not _revoke_rigid3d("disconnect"):
+					_fail(null, "rigid3d-observer", "could not record disconnect")
+					return
+				_rigid3d.clear()
+				_applier.dispose()
+			return
+	if _rigid3d == null or state == WebSocketPeer.STATE_OPEN:
+		_drain_packets()
 	if _finished:
 		return
 	# An end record can still have a final apply in flight. Only abandon it if
 	# the disconnected host would otherwise leave us retrying indefinitely.
 	var retrying := not _pending_apply.is_empty() and _fetcher.retry_hash() != ""
-	if state != WebSocketPeer.STATE_OPEN and (not _end_seen or retrying):
+	if state != WebSocketPeer.STATE_OPEN and (not _end_seen or retrying or _rigid3d != null):
 		if state == WebSocketPeer.STATE_CLOSING:
 			return  # wait for the handshake to finish; the code is final then
 		if not _pending_apply.is_empty():
 			_fetcher.cancel()
 			_pending_apply = {}
-		var code: int = _client.close_code()
-		var reason: String = _client.close_reason()
+		var code: int = lost_code if lost_submit else _client.close_code()
+		var reason: String = lost_reason if lost_submit else _client.close_reason()
 		_stream_report["closed_by"] = "host"
 		_stream_report["close_code"] = code
 		# The host's error text and its close arrive together, so the close reason (which repeats
 		# the error's reason) is what a Godot client can rely on.
-		if _end_seen:
+		if _end_seen and _rigid3d == null:
 			_fail(_last_seq_or_null(), "live-disconnected", "the connection closed during a resource retry after the end record")
 		elif code == 1008 and reason == "unauthorized" and not _session_seen:
 			# G7l: the /7 host checks the hello's token after the upgrade; its refusal before any
@@ -1995,19 +2245,29 @@ func _process_live() -> void:
 			_fail(null, "live-connect-failed", "unauthorized: the host closed with %d before any session" % code)
 		elif code == 1002 or code == 1008 or code == 1009:
 			_fail(_last_seq_or_null(), "host-error", "%s: the host closed with %d" % [reason, code])
+		elif _end_seen:
+			# A 3D stream only (the 2D case was taken above). Nothing reconnects past the end record.
+			_end_rigid3d_stream(code, reason)
 		elif _reconnect_on_loss and _session_seen and _loss_reconnects.size() < LOSS_RECONNECTS_MAX:
+			# A due quit timer that a lost picture fails starts no further connection.
+			if _rigid3d != null and _maybe_finish_live(Time.get_ticks_usec()):
+				return
 			_begin_loss_reconnect(code, reason)
 		else:
 			_fail(_last_seq_or_null(), "live-disconnected", "the connection closed (code %d %s) without an end record" % [code, JSON.stringify(reason)])
 		return
+	# Godot can receive a picture and flush the ACK in the same poll. Validate
+	# everything the poll exposed while the Rust credit is still held.
+	if not _rigid3d_submit_entry.is_empty() and not _advance_rigid3d_submit():
+		return
 	# A transaction waiting for its HTTP fetches (G2c2) is applied once they are all in.
-	if not _pending_apply.is_empty():
+	if not _pending_apply.is_empty() and (_rigid3d == null or state == WebSocketPeer.STATE_OPEN):
 		_poll_fetches()
 		if _finished or not _pending_apply.is_empty():
 			return
 	# Apply the newest accepted transaction, at most one per _process, never while a submit is
 	# pending (the host waits for it under submitted credit anyway).
-	if not _waiting.is_empty() and not _submit_pending:
+	if not _waiting.is_empty() and not _submit_pending and (_rigid3d == null or state == WebSocketPeer.STATE_OPEN):
 		_apply_newest()
 		if _finished or not _pending_apply.is_empty():
 			return
@@ -2015,7 +2275,7 @@ func _process_live() -> void:
 		_begin_apply({"seq": _last_applied_seq, "fallback": true}, {}, _empty_resources())
 		if _finished or not _pending_apply.is_empty():
 			return
-	if _end_seen and _waiting.is_empty() and not _submit_pending:
+	if _end_seen and _waiting.is_empty() and not _submit_pending and (_rigid3d == null or state == WebSocketPeer.STATE_OPEN):
 		if _shot_final and not _final_shot_done:
 			# RS_RECEIVER_SHOT_FINAL: the last applied state, drawn once more, before the close.
 			_final_shot_done = true
@@ -2025,11 +2285,61 @@ func _process_live() -> void:
 		# The receiver closes: the host lingers for this close after sending the end record, because
 		# a WebSocketPeer loses any message that arrives in the same poll() as a close frame
 		# (wsl_peer.cpp: no packets once the state is not OPEN; a clean close clears in_buffer).
+		if _rigid3d != null:
+			if _rigid3d_fault == "end-peer-close":
+				# Replay only: the peer answers the drained ACK with its CLOSE, which must be seen
+				# before this receiver closes. Bounded: without it the leg ends inconclusive.
+				if _rigid3d_replay_close_hold_us == 0:
+					_rigid3d_replay_close_hold_us = Time.get_ticks_usec() + RIGID3D_SUBMIT_TIMEOUT_US
+				if Time.get_ticks_usec() < _rigid3d_replay_close_hold_us:
+					return
+			if not _revoke_rigid3d("end"):
+				_fail(null, "rigid3d-observer", "could not record stream end")
+				return
+			_rigid3d.clear()
+			_applier.dispose()
 		_live_phase = "draining"
 		_closing_by_receiver = true
 		_client.close(1000, "end seen")
 		_deadline_msec = Time.get_ticks_msec() + CLOSE_WAIT_MS
 		return
+
+
+## The first thing still unsettled for an accepted picture of a 3D stream, or "".
+func _rigid3d_unsettled() -> String:
+	if not _pending_apply.is_empty():
+		return "a picture still being fetched or retried"
+	if not _rigid3d_submit_entry.is_empty():
+		return "an acknowledgement not known to be sent"
+	if not _waiting.is_empty() or _submit_pending or _fallback_due:
+		return "a picture not drawn"
+	return ""
+
+
+## The same at the end record's close, where the last picture must also be invalidated as ended.
+func _rigid3d_unfinished() -> String:
+	var left: String = _rigid3d_unsettled()
+	if left == "" and not _rigid3d_end_revoked:
+		return "a picture not drawn"
+	return left
+
+
+## The host closed a 3D connection after its end record. The stream is finished only when every
+## accepted picture was settled at the first sight of the close and the close is a clean 1000.
+func _end_rigid3d_stream(code: int, reason: String) -> void:
+	if _rigid3d_end_unfinished == "" and code == 1000:
+		_finish_live()
+		return
+	var left: String = "not with a clean 1000" if _rigid3d_end_unfinished == "" else "leaving %s" % _rigid3d_end_unfinished
+	_fail(_last_seq_or_null(), "live-disconnected", "the connection closed (code %d %s) after the end record, %s" % [code, JSON.stringify(reason), left])
+
+
+## Replay-only wrapper: the call enters before the deadline and returns after it.
+func _replay_poll_across_submit_deadline() -> void:
+	_client.poll()
+	var remaining_us: int = _rigid3d_submit_deadline_us - Time.get_ticks_usec()
+	if remaining_us >= 0:
+		OS.delay_msec(ceili(float(remaining_us) / 1000.0) + 1)
 
 
 ## RS_RECEIVER_RECONNECT, part 1: after the reconnect step's shot and submitted ack, close
@@ -2039,9 +2349,17 @@ func _begin_reconnect() -> void:
 	_reconnect_due = false
 	_live_phase = "reconnect-closing"
 	_closing_by_receiver = true
-	_stream_report["closed_by"] = "receiver"
-	_stream_report["close_code"] = 1000
-	_client.close(1000, "reconnect")
+	if _rigid3d != null and not _rigid3d_submit_entry.is_empty():
+		if not _cancel_rigid3d_draw():
+			_fail(null, "rigid3d-observer", "could not record submit cancellation for reconnect")
+			return
+		if not _revoke_rigid3d("disconnect"):
+			_fail(null, "rigid3d-observer", "could not revoke readiness for reconnect")
+			return
+	if _client.state() == WebSocketPeer.STATE_OPEN or _rigid3d == null:
+		_stream_report["closed_by"] = "receiver"
+		_stream_report["close_code"] = 1000
+		_client.close(1000, "reconnect")
 	_deadline_msec = Time.get_ticks_msec() + CLOSE_WAIT_MS
 	_log("reconnect: closing connection %d after seq %d" % [_conn_index, _last_applied_seq])
 
@@ -2050,10 +2368,14 @@ func _begin_reconnect() -> void:
 ## without an end record and not by a host error (a frozen page's socket, 1006 on resume). The
 ## recovery is RS_RECEIVER_RECONNECT's part 2, unscheduled: dispose, then a fresh session whose
 ## first transaction is the host's newest state. The host treats the lost connection as gate 1d's
-## killed receiver. A submit still pending waits for its frame_post_draw first.
+## killed receiver. Ordinary streams wait for any pending frame_post_draw before reconnecting.
 func _begin_loss_reconnect(code: int, reason: String) -> void:
 	if _submit_pending:
-		return
+		if _rigid3d == null:
+			return
+		if not _cancel_rigid3d_draw():
+			_fail(null, "rigid3d-observer", "could not record pending submit loss")
+			return
 	var record: Dictionary = {
 		"connection": _conn_index,
 		"code": code,
@@ -2080,6 +2402,19 @@ func _begin_loss_reconnect(code: int, reason: String) -> void:
 ## made (dispose), and open connection 2 with a new received file and a new decoder stream; its
 ## first message is a fresh session.
 func _start_next_connection() -> void:
+	if _rigid3d != null:
+		if not _cancel_rigid3d_draw():
+			_fail(null, "rigid3d-observer", "could not record submit cancellation before reconnect")
+			return
+		if not _rigid3d_picture.is_empty() and not _revoke_rigid3d("disconnect"):
+			_fail(null, "rigid3d-observer", "could not record disconnect")
+			return
+		_rigid3d.clear()
+		_rigid3d_disconnect_started = false
+		_rigid3d_loss_seen = false
+		_rigid3d_end_revoked = false
+		_rigid3d_end_close_seen = false
+		_end_seen = false
 	if _received_file != null:
 		_received_file.flush()
 		_received_file.close()
@@ -2168,13 +2503,7 @@ func _drain_packets() -> void:
 	for packet: Dictionary in _client.take_packets():
 		var data: PackedByteArray = packet["data"]
 		if not packet["binary"]:
-			var parsed: Dictionary = _client.host_error(data.get_string_from_utf8())
-			var detail: String = "%s: %s" % [parsed["reason"], parsed["detail"]] if parsed["ok"] else "unexpected text message %s" % JSON.stringify(data.get_string_from_utf8())
-			if parsed["ok"] and parsed["reason"] == "unauthorized" and not _session_seen:
-				# G7l: as the close 1008 `unauthorized` below (a browser may deliver both).
-				_fail(null, "live-connect-failed", detail)
-				return
-			_fail(_last_seq_or_null(), "host-error", detail)
+			_handle_host_error_text(data)
 			return
 		if _coding_on:
 			# W11d: decoded before anything parses it.
@@ -2199,6 +2528,17 @@ func _drain_packets() -> void:
 		_receive_binary(data)
 		if _finished:
 			return
+
+
+func _handle_host_error_text(data: PackedByteArray) -> void:
+	var message: String = data.get_string_from_utf8()
+	var parsed: Dictionary = _client.host_error(message)
+	var detail: String = "%s: %s" % [parsed["reason"], parsed["detail"]] if parsed["ok"] else "unexpected text message %s" % JSON.stringify(message)
+	if parsed["ok"] and parsed["reason"] == "unauthorized" and not _session_seen:
+		# As for a close 1008 with reason `unauthorized` (a browser may deliver both).
+		_fail(null, "live-connect-failed", detail)
+		return
+	_fail(_last_seq_or_null(), "host-error", detail)
 
 
 ## Releases cached payloads the core no longer references after accept or apply.
@@ -2300,11 +2640,25 @@ func _receive_binary(message: PackedByteArray) -> void:
 			# missed `predict_check` (W13r: or a block's zero runs failed), so the core applied
 			# nothing; resync as W11t's coding does (reason `coding`), and the core holds every
 			# patch until the full transaction.
+			var failed_seq: int = RsWire.as_int(seq)
+			if not _rigid3d_submit_entry.is_empty():
+				_fail(seq, "rigid3d-credit-overrun", "prediction recovery while submitted credit is held")
+				return
+			if _rigid3d != null and not _revoke_rigid3d("prediction", {"failed_seq": failed_seq}):
+				_fail(seq, "rigid3d-observer", "could not revoke readiness for prediction recovery")
+				return
 			_predict_resyncs += 1
 			_coding_resyncs += 1
 			_transport_skip()
-			_send(RsLiveClient.resync(_stream_id, RsWire.as_int(seq), "coding"))
-			_log("predict: seq %d failed predict-check (%s); resync asked" % [RsWire.as_int(seq), errors[0]])
+			var sent: Error = _send(RsLiveClient.resync(_stream_id, failed_seq, "coding"))
+			if _rigid3d != null:
+				if sent != OK:
+					_fail(seq, "rigid3d-send", "coding resync: %s" % error_string(sent))
+					return
+				if not _rigid3d_observer.event("resync_sent", _rigid3d_session_key(), {"failed_seq": failed_seq, "reason": "coding"}):
+					_fail(seq, "rigid3d-observer", "could not record coding resync")
+					return
+			_log("predict: seq %d failed predict-check (%s); resync asked" % [failed_seq, errors[0]])
 			_data = PackedByteArray()
 			return
 		_fail_with_error(seq, errors[0])
@@ -2330,8 +2684,16 @@ func _receive_binary(message: PackedByteArray) -> void:
 			if _log_mode != "summary":
 				_transactions.append(entry)
 			var received_seq: int = entry["seq"]
-			_send(RsLiveClient.ack(_stream_id, received_seq, "received", now_us))
-			_acks_sent["received"] = RsWire.as_int(_acks_sent["received"]) + 1
+			if _rigid3d != null:
+				if not _accept_rigid3d_picture(entry, meta):
+					return
+				if _rigid3d_injects("received-backlog", received_seq) and not _queue_rigid3d_replay_backlog(received_seq):
+					return
+				if not _send_rigid3d_ack(received_seq, "received", now_us):
+					return
+			else:
+				_send(RsLiveClient.ack(_stream_id, received_seq, "received", now_us))
+				_acks_sent["received"] = RsWire.as_int(_acks_sent["received"]) + 1
 			# Only the resolved state after the newest accepted transaction can be applied; an older
 			# waiting one is superseded (never happens under credit: one in flight).
 			_waiting.append({"entry": entry, "meta": meta})
@@ -2339,6 +2701,20 @@ func _receive_binary(message: PackedByteArray) -> void:
 			_end_seen = true
 			_stream_report["end_seen"] = true
 			_report["end_seen"] = true
+			if _rigid3d != null:
+				var picture: Dictionary = _rigid3d_picture if not _rigid3d_picture.is_empty() else _rigid3d_session_key()
+				if not _rigid3d_observer.event("end_read", picture):
+					_fail(_last_seq_or_null(), "rigid3d-observer", "could not record stream end read")
+					return
+				# A picture still being applied, drawn or sent needs its key until the
+				# send outcome is known. Revoke existing readiness immediately.
+				if _rigid3d_picture.is_empty() or not _rigid3d_observer.current().is_empty():
+					if not _revoke_rigid3d("end"):
+						_fail(_last_seq_or_null(), "rigid3d-observer", "could not record stream end")
+						return
+				if _rigid3d_fault in ["end-before-draw", "end-peer-close"] and _rigid3d_draw_suspended:
+					_rigid3d_draw_suspended = false
+					RenderingServer.set_render_loop_enabled(true)
 			_log("end record after %d transactions" % _applier.transactions)
 		"item_meta":
 			# TAG1: this receiver never asks for item_meta (no hello key); a record is still
@@ -2506,6 +2882,8 @@ func _poll_fetches() -> void:
 		_fetcher.retain_needed(_http_misses())
 	var pending: Dictionary = _pending_apply
 	_pending_apply = {}
+	if _rigid3d_observer != null:
+		_rigid3d_quit_fetch_us = Time.get_ticks_usec()
 	var entry: Dictionary = pending["entry"]
 	var resources: Dictionary = pending["resources"]
 	var seq: int = entry["seq"]
@@ -2569,11 +2947,30 @@ func _poll_fetches() -> void:
 
 func _finish_apply(entry: Dictionary, meta: Dictionary, prefetched: Dictionary) -> void:
 	var seq_applied: int = entry["seq"]
+	var staged: Node3D
+	if _rigid3d != null:
+		if not _rigid3d_policies_active():
+			_fail(seq_applied, "rigid3d-policy", "receiver policies changed before apply")
+			return
+		var world: Dictionary = meta.get("rigid3d", {})
+		staged = _rigid3d.stage(world)
+		if staged == null:
+			_fail(seq_applied, "rigid3d-apply", "failed to stage accepted world")
+			return
 	var applied: Dictionary = _fetch_and_apply(_conn_index, seq_applied, prefetched)
 	if not applied["ok"]:
+		if staged != null:
+			staged.free()
 		return
 	if entry.has("fallback"):
 		return  # The state its transaction already acked.
+	if staged != null:
+		# No draw can intervene between the canvas apply and installing the staged world.
+		if _rigid3d_injects("apply-failure", seq_applied):
+			staged.free()
+			_fail(seq_applied, "rigid3d-apply", "injected failure after canvas apply")
+			return
+		_rigid3d.replace(self, staged)
 	var stats: Dictionary = applied["stats"]
 	var now_us: int = Time.get_ticks_usec()
 	entry["applied_us"] = now_us
@@ -2591,8 +2988,12 @@ func _finish_apply(entry: Dictionary, meta: Dictionary, prefetched: Dictionary) 
 		_log("seq %d applied with %s (credit window %d)" % [seq, str(_coalesced.map(func(f: Dictionary) -> int: return RsWire.as_int(f["seq"]))), _granted_window])
 	var folded_now: Array[Dictionary] = _coalesced
 	_coalesced = []
-	_send(RsLiveClient.ack(_stream_id, seq, "applied", now_us))
-	_acks_sent["applied"] = RsWire.as_int(_acks_sent["applied"]) + 1
+	if _rigid3d != null:
+		if not _send_rigid3d_ack(seq, "applied", now_us):
+			return
+	else:
+		_send(RsLiveClient.ack(_stream_id, seq, "applied", now_us))
+		_acks_sent["applied"] = RsWire.as_int(_acks_sent["applied"]) + 1
 	if _echo_run > 0:
 		_echo_applied(seq)
 	if _conn_index == 1 and not _marked_first_applied:
@@ -2605,6 +3006,17 @@ func _finish_apply(entry: Dictionary, meta: Dictionary, prefetched: Dictionary) 
 			window["shot"] = true
 			break
 	if step >= 0 and not _dump_state(seq):
+		return
+	if _rigid3d != null:
+		_submit_pending = true
+		_rigid3d_post_draw = _after_rigid3d_draw.bind(entry, _conn_index)
+		RenderingServer.frame_post_draw.connect(_rigid3d_post_draw, CONNECT_ONE_SHOT)
+		if _conn_index == 1 and (_rigid3d_injects("disconnect-before-draw", seq) or _rigid3d_injects("end-before-draw", seq) \
+				or _rigid3d_injects("end-peer-close", seq) or _rigid3d_injects("draw-resume", seq)):
+			RenderingServer.set_render_loop_enabled(false)
+			_rigid3d_draw_suspended = true
+			if not _rigid3d_observer.event("draw_paused", _rigid3d_picture):
+				_fail(seq, "rigid3d-observer", "could not record suspended draw")
 		return
 	if _credit_stage == "submitted" or step >= 0:
 		_coalesced_drawn = folded_now
@@ -2687,6 +3099,331 @@ func _after_post_draw(entry: Dictionary, step: int) -> void:
 		_reconnect_due = true
 
 
+func _rigid3d_policies_active() -> bool:
+	return parameters_only and reject_resource_redirects and _cache.parameters_only
+
+
+func _rigid3d_session_key() -> Dictionary:
+	return {"generation": _conn_index, "session_id": _report.get("session_id"), "stream_id": _stream_id}
+
+
+func _revoke_rigid3d(reason: String, extra: Dictionary = {}) -> bool:
+	if _end_seen:
+		if _rigid3d_end_revoked:
+			return true
+		_rigid3d_end_revoked = true
+		reason = "end"
+	var picture: Dictionary = _rigid3d_picture if not _rigid3d_picture.is_empty() else _rigid3d_session_key()
+	_rigid3d_picture = {}
+	return _rigid3d_observer.revoke(reason, picture, extra)
+
+
+## The local fixture driver must get current readiness before each gesture.
+func rigid3d_ready_picture() -> Dictionary:
+	if _rigid3d_observer == null or _finished or _client.state() != WebSocketPeer.STATE_OPEN \
+			or not _rigid3d_policies_active():
+		return {}
+	return _rigid3d_observer.current()
+
+
+func _accept_rigid3d_picture(entry: Dictionary, meta: Dictionary) -> bool:
+	var seq: int = entry["seq"]
+	if not _rigid3d_submit_entry.is_empty():
+		_fail(seq, "rigid3d-credit-overrun", "replacement while submitted credit is held")
+		return false
+	if not _rigid3d_picture.is_empty() and not _revoke_rigid3d("replacement", {"next_seq": seq}):
+		_fail(seq, "rigid3d-observer", "could not revoke the replaced picture")
+		return false
+	var world: Dictionary = meta["rigid3d"]
+	var camera_pose: Array = world["camera"]
+	var meshes: Array = world["meshes"]
+	var poses: Array[Dictionary] = []
+	for mesh: Dictionary in meshes:
+		var mesh_pose: Array = mesh["pose"]
+		poses.append({"color": mesh["color"], "pose": _rigid3d_pose_values(mesh_pose)})
+	_rigid3d_picture = _rigid3d_session_key()
+	_rigid3d_picture.merge({
+		"seq": seq, "frame": entry["frame"], "encoding": entry["encoding"],
+		"record_sha256": entry["record_sha256"], "viewport": [640, 360],
+		"camera": _rigid3d_pose_values(camera_pose), "meshes": poses,
+	})
+	if not _rigid3d_observer.event("accepted", _rigid3d_picture):
+		_fail(seq, "rigid3d-observer", "could not record accepted picture")
+		return false
+	return true
+
+
+static func _rigid3d_pose_values(columns: Array) -> Array:
+	var values: Array = []
+	for column: Vector3 in columns:
+		values.append([column.x, column.y, column.z])
+	return values
+
+
+func _rigid3d_injects(fault: String, seq: int) -> bool:
+	return _rigid3d_fault == fault and _rigid3d_fault_seq == seq
+
+
+func _send_rigid3d_ack(seq: int, stage: String, now_us: int) -> bool:
+	var sent: Error = _send(RsLiveClient.ack(_stream_id, seq, stage, now_us))
+	if sent != OK:
+		_fail(seq, "rigid3d-send", "%s ACK: %s" % [stage, error_string(sent)])
+		return false
+	return _record_rigid3d_ack(seq, stage, now_us)
+
+
+func _record_rigid3d_ack(seq: int, stage: String, now_us: int) -> bool:
+	if not _journal_rigid3d_ack(stage, now_us):
+		_fail(seq, "rigid3d-observer", "could not record the successful %s ACK send" % stage)
+		return false
+	return true
+
+
+func _journal_rigid3d_ack(stage: String, now_us: int) -> bool:
+	_acks_sent[stage] = RsWire.as_int(_acks_sent[stage]) + 1
+	return _rigid3d_observer.event("ack_sent", _rigid3d_picture, {"stage": stage, "sent_us": now_us})
+
+
+func _record_rigid3d_submit(now_us: int) -> bool:
+	_rigid3d_submit_drained = true
+	_rigid3d_submit_entry["submitted_us"] = now_us
+	_rigid3d_submit_entry["submitted_process_frame"] = Engine.get_process_frames()
+	return _journal_rigid3d_ack("submitted", now_us)
+
+
+## A queued submitted ACK counts as sent once an OPEN socket holds none of its bytes.
+func _rigid3d_submit_unsent() -> bool:
+	return not _rigid3d_submit_entry.is_empty() and not _rigid3d_submit_drained \
+			and not (_client.state() == WebSocketPeer.STATE_OPEN and _client.outbound_buffered_amount() == 0)
+
+
+## Settle the wire outcome before clearing the entry or invalidating the picture.
+## A non-OPEN state cannot tell us whether that poll finished sending the ACK.
+func _abort_rigid3d_submit() -> bool:
+	if _rigid3d_submit_entry.is_empty() or _rigid3d_submit_drained:
+		return true
+	if not _rigid3d_submit_unsent():
+		return _record_rigid3d_submit(Time.get_ticks_usec())
+	var state: WebSocketPeer.State = _client.state()
+	var buffered: int = _client.outbound_buffered_amount()
+	var recorded: bool
+	if state == WebSocketPeer.STATE_OPEN:
+		if _end_seen:
+			recorded = _rigid3d_observer.event("submit_unresolved", _rigid3d_picture, {"socket_state": state, "buffered": buffered})
+		else:
+			recorded = _rigid3d_observer.event("submit_aborted", _rigid3d_picture, {"buffered": buffered})
+		_stream_report["closed_by"] = "receiver"
+		_stream_report["close_code"] = null
+	else:
+		var code: int = _client.close_code()
+		var outcome: Dictionary = {"socket_state": state}
+		if _end_seen:
+			outcome["buffered"] = buffered
+		recorded = _rigid3d_observer.event("submit_unresolved", _rigid3d_picture, outcome)
+		_stream_report["closed_by"] = "host"
+		_stream_report["close_code"] = code
+	_client.abort()
+	return recorded
+
+
+func _cancel_rigid3d_draw() -> bool:
+	var recorded: bool = _abort_rigid3d_submit()
+	if not _rigid3d_post_draw.is_null() and RenderingServer.frame_post_draw.is_connected(_rigid3d_post_draw):
+		RenderingServer.frame_post_draw.disconnect(_rigid3d_post_draw)
+	_rigid3d_post_draw = Callable()
+	_clear_rigid3d_submit()
+	_submit_pending = false
+	if _rigid3d_draw_suspended:
+		_rigid3d_draw_suspended = false
+		RenderingServer.set_render_loop_enabled(true)
+	return recorded
+
+
+func _after_rigid3d_draw(entry: Dictionary, generation: int) -> void:
+	var seq: int = entry["seq"]
+	if _finished or not _submit_pending or generation != _conn_index \
+			or _rigid3d_picture.get("generation") != generation or _rigid3d_picture.get("seq") != seq:
+		return
+	_rigid3d_post_draw = Callable()
+	if _rigid3d_injects("draw-failure", seq):
+		_fail(seq, "rigid3d-draw", "injected readback failure")
+		return
+	var path: String = _rigid3d_observer.readback(get_viewport(), _rigid3d_picture)
+	if path == "":
+		_fail(seq, "rigid3d-draw", "post-draw readback failed")
+		return
+	if not _rigid3d_observer.event("draw", _rigid3d_picture, {"png": path}):
+		_fail(seq, "rigid3d-observer", "could not record post-draw readback")
+		return
+	if _rigid3d_injects("send-failure", seq):
+		# Flush the previous stage, then exercise the actual ACK send on a closing socket.
+		_client.poll()
+		_client.close(1000, "replay submit send failure")
+	if seq == _rigid3d_fault_seq and _rigid3d_fault.begins_with("submit-") \
+			and not _queue_rigid3d_replay_filler(seq):
+		return
+	var was_open: bool = _client.state() == WebSocketPeer.STATE_OPEN
+	var sent: Error = _send(RsLiveClient.ack(_stream_id, seq, "submitted", Time.get_ticks_usec()))
+	var now_us: int = Time.get_ticks_usec()
+	if sent == OK or (was_open and _client.state() != WebSocketPeer.STATE_OPEN):
+		# A send failure that closes the socket may have queued the ACK before
+		# the write error. Its outcome is unresolved.
+		_rigid3d_submit_entry = entry
+		_rigid3d_submit_png = path
+		_rigid3d_submit_generation = generation
+		_rigid3d_submit_deadline_us = now_us + RIGID3D_SUBMIT_TIMEOUT_US
+	if sent != OK or _client.state() != WebSocketPeer.STATE_OPEN:
+		_fail(seq, "rigid3d-send", "submitted ACK: %s" % error_string(sent if sent != OK else ERR_CONNECTION_ERROR))
+		return
+	var buffered: int = _client.outbound_buffered_amount()
+	if buffered == 0:
+		if not _record_rigid3d_submit(now_us):
+			_fail(seq, "rigid3d-observer", "could not record the successful submitted ACK send")
+			return
+		if _rigid3d_replay_filler_frames > 0 and _rigid3d_replay_partial_wire_bytes > 0:
+			_rigid3d_observer.event("submit_probe", _rigid3d_picture, {
+				"buffered": buffered, "filler_wire_bytes": _rigid3d_replay_filler_wire_bytes,
+			})
+		if _rigid3d_replay_filler_frames > 0:
+			_fail(seq, "rigid3d-replay-backpressure", "submitted ACK never queued behind replay filler")
+			return
+		_settle_rigid3d_submit(entry, path)
+		return
+	if _rigid3d_replay_filler_frames > 0 and _rigid3d_replay_partial_wire_bytes > 0:
+		# Hold before the next poll so the peer can measure the exact TCP prefix.
+		_note_rigid3d_replay_waiting(buffered)
+
+
+func _queue_rigid3d_replay_filler(seq: int) -> bool:
+	if _rigid3d_replay_partial_wire_bytes > 0:
+		return _queue_rigid3d_partial_filler(seq)
+	var filler: String = "R".repeat(RIGID3D_REPLAY_FILLER_BYTES)
+	var target_buffered: int = 1
+	if _rigid3d_fault in ["submit-timeout", "submit-quit", "submit-end-before-drain", "submit-end-disconnect",
+			"submit-end-timeout", "submit-end-quit", "submit-end-peer-close", "received-backlog", "idle-backlog"]:
+		# A partial frame alone can drain into the kernel on a later poll.
+		# Queue enough filler to outlast that progress, with room for the ACK.
+		target_buffered = RIGID3D_REPLAY_TIMEOUT_HIGH_WATER
+		_client.peer.outbound_buffer_size = target_buffered + 2 * RIGID3D_REPLAY_FILLER_BYTES
+	for index: int in range(RIGID3D_REPLAY_MAX_FILLER_FRAMES):
+		var sent: Error = _client.send_text(filler)
+		if sent != OK:
+			_fail(seq, "rigid3d-replay-backpressure", "replay filler send: %s" % error_string(sent))
+			return false
+		if _client.outbound_buffered_amount() >= target_buffered:
+			_rigid3d_replay_filler_frames = index + 1
+			return true
+	_fail(seq, "rigid3d-replay-backpressure", "replay filler did not reach %d buffered bytes" % target_buffered)
+	return false
+
+
+## Replay only: filler that later sends queue behind, with no submitted ACK of its own.
+func _queue_rigid3d_replay_backlog(seq: int) -> bool:
+	if not _queue_rigid3d_replay_filler(seq):
+		return false
+	var frames: int = _rigid3d_replay_filler_frames
+	_rigid3d_replay_filler_frames = 0
+	if not _rigid3d_observer.event("backlog", _rigid3d_picture, {
+		"buffered": _client.outbound_buffered_amount(), "filler_frames": frames,
+	}):
+		_fail(seq, "rigid3d-observer", "could not record the replay backlog")
+		return false
+	return true
+
+
+## All these masked replay payloads have an eight-byte WebSocket header.
+func _queue_rigid3d_partial_filler(seq: int) -> bool:
+	var remaining: int = _rigid3d_replay_partial_wire_bytes
+	var max_wire: int = RIGID3D_REPLAY_FILLER_BYTES + 8
+	while remaining > 0:
+		var wire_size: int = mini(remaining, max_wire)
+		if remaining > wire_size and remaining - wire_size < 134:
+			wire_size = remaining - 134
+		var sent: Error = _client.send_text("R".repeat(wire_size - 8))
+		if sent != OK:
+			_fail(seq, "rigid3d-replay-backpressure", "partial replay filler send: %s" % error_string(sent))
+			return false
+		_rigid3d_replay_filler_frames += 1
+		_rigid3d_replay_filler_wire_bytes += wire_size
+		remaining -= wire_size
+	return true
+
+
+func _note_rigid3d_replay_waiting(buffered: int) -> bool:
+	_rigid3d_replay_submit_waiting = true
+	if not _rigid3d_observer.event("submit_waiting", _rigid3d_picture, {
+		"buffered": buffered, "filler_frames": _rigid3d_replay_filler_frames,
+		"queued_us": _rigid3d_submit_deadline_us - RIGID3D_SUBMIT_TIMEOUT_US,
+		"filler_wire_bytes": _rigid3d_replay_filler_wire_bytes,
+	}):
+		_fail(_rigid3d_submit_entry["seq"], "rigid3d-observer", "could not record queued replay submit")
+		return false
+	return true
+
+
+func _rigid3d_submit_expired(now_us: int) -> bool:
+	if now_us < _rigid3d_submit_deadline_us:
+		return false
+	var quit_us: int = _rigid3d_quit_due(now_us)
+	if quit_us > 0 and _rigid3d_submit_deadline_us >= quit_us:
+		# The session was only waiting for this send before it could end.
+		_fail(_rigid3d_submit_entry["seq"], "rigid3d-send", "submitted ACK was not sent when the quit timer ended the session")
+	else:
+		_fail(_rigid3d_submit_entry["seq"], "rigid3d-send-timeout", "submitted ACK did not drain within 5000 ms")
+	return true
+
+
+func _advance_rigid3d_submit() -> bool:
+	var seq: int = _rigid3d_submit_entry["seq"]
+	if _rigid3d_submit_generation != _conn_index or _rigid3d_picture.get("seq") != seq \
+			or _rigid3d_picture.get("generation") != _rigid3d_submit_generation:
+		_fail(seq, "rigid3d-send", "submitted ACK no longer matches the pending picture")
+		return false
+	if not _rigid3d_submit_drained:
+		if _rigid3d_submit_expired(Time.get_ticks_usec()):
+			return false
+		var buffered: int = _client.outbound_buffered_amount()
+		if _rigid3d_replay_filler_frames > 0 and not _rigid3d_replay_submit_waiting:
+			if not _note_rigid3d_replay_waiting(buffered):
+				return false
+		return true
+	if _rigid3d_replay_filler_frames > 0 and not _rigid3d_replay_submit_waiting:
+		_fail(seq, "rigid3d-replay-backpressure", "submitted ACK drained before the peer released replay backpressure")
+		return false
+	return _settle_rigid3d_submit(_rigid3d_submit_entry, _rigid3d_submit_png)
+
+
+func _clear_rigid3d_submit() -> void:
+	_rigid3d_submit_entry = {}
+	_rigid3d_submit_png = ""
+	_rigid3d_submit_generation = 0
+	_rigid3d_submit_deadline_us = 0
+	_rigid3d_submit_drained = false
+	_rigid3d_replay_filler_frames = 0
+	_rigid3d_replay_filler_wire_bytes = 0
+	_rigid3d_replay_deadline_held = false
+	_rigid3d_replay_submit_waiting = false
+
+
+func _settle_rigid3d_submit(entry: Dictionary, path: String) -> bool:
+	var seq: int = entry["seq"]
+	# The send was recorded before any newly arrived packets were processed.
+	_applier.rigid3d_submitted()
+	_rigid3d_lost_unsettled = ""
+	if _end_seen:
+		if not _revoke_rigid3d("end"):
+			_fail(seq, "rigid3d-observer", "could not record stream end")
+			return false
+	elif _rigid3d_injects("observer-failure", seq) or not _rigid3d_observer.ready(_rigid3d_picture, path):
+		_fail(seq, "rigid3d-observer", "readiness unavailable after successful submitted ACK send")
+		return false
+	if _conn_index == 1:
+		_marked_first_submitted = true
+	_clear_rigid3d_submit()
+	_submit_pending = false
+	return not _rigid3d_injects("idle-backlog", seq) or _queue_rigid3d_replay_backlog(seq)
+
+
 ## RS_RECEIVER_SHOT_FINAL (G6c): `final.png`, the last applied transaction's state after the end
 ## record, so a realtime leg's final state is shot whatever host frame its freeze landed at.
 func _after_final_shot() -> void:
@@ -2748,12 +3485,8 @@ static func _url_origin(url: String) -> Dictionary:
 	var rest: String = url.trim_prefix("ws://")
 	var host: String = ""
 	var port_text: String = ""
-	if rest.begins_with("[::1]:"):
-		host = "::1"
-		port_text = rest.substr(6)
-	elif rest.begins_with("127.0.0.1:"):
-		host = "127.0.0.1"
-		port_text = rest.substr(10)
+	if rest.begins_with("[::1]:") or rest.begins_with("127.0.0.1:"):
+		return RsLiveClient.loopback_origin(url)
 	elif RsConfig.get_env("RS_RECEIVER_ALLOW_LAN").strip_edges() == "1":
 		# CAR2: ws://<IPv4>:<port>/... (the gate 8 lan leg).
 		var m: RegExMatch = RegEx.create_from_string("^([0-9]{1,3}(\\.[0-9]{1,3}){3}):(.*)$").search(rest)
@@ -2896,6 +3629,8 @@ func _accept_session(data: PackedByteArray, offset: int) -> Dictionary:
 		return {"kind": "error", "errors": PackedStringArray(["unsupported: movement requires a compatible receiver core"])}
 	if parameters_only and not _applier.enable_parameters_only():
 		return {"kind": "error", "errors": PackedStringArray(["unsupported: parametersOnly requires a compatible receiver core"])}
+	if _rigid3d != null and (not _rigid3d_policies_active() or not _applier.enable_rigid3d()):
+		return {"kind": "error", "errors": PackedStringArray(["rigid3d-policy: native core or receiver policies unavailable"])}
 	return _applier.accept_session(data, offset)
 
 
@@ -2906,7 +3641,7 @@ func _accept_record(data: PackedByteArray, offset: int) -> Dictionary:
 	return accepted
 
 
-func _send(message: Dictionary) -> void:
+func _send(message: Dictionary) -> Error:
 	var sent: Error
 	if message.get("type") == "ack":
 		sent = _client.send_ack(str(message["stream_id"]), RsWire.as_int(message["seq"]), str(message["stage"]), RsWire.as_int(message["t_us"]))
@@ -2914,6 +3649,7 @@ func _send(message: Dictionary) -> void:
 		sent = _client.send(message)
 	if sent != OK:
 		_log("warning: could not send %s (%s)" % [RsLiveClient.encode(message), error_string(sent)])
+	return sent
 
 
 ## Start the measured session window only after the first successful apply, excluding join
@@ -2928,15 +3664,95 @@ func _maybe_finish_live(now_us: int) -> bool:
 		return false
 	if now_us - _live_first_applied_us < _quit_after_s * 1000000:
 		return false
-	if _client != null:
-		_client.close(1000, "quit-after")
-	_stream_report["closed_by"] = "receiver"
-	_stream_report["close_code"] = 1000
+	if _rigid3d_observer != null:
+		if not _rigid3d_quit_settled(now_us):
+			return _finished
+		if not _cancel_rigid3d_draw() or not _revoke_rigid3d("quit-after"):
+			_fail(null, "rigid3d-observer", "could not record quit-after invalidation")
+			return true
+	if _rigid3d_observer != null and _live_phase == "draining":
+		# The close for the end record is already under way: report it as the end of draining does.
+		_stream_report["closed_by"] = "receiver"
+		_stream_report["close_code"] = 1000
+	elif _rigid3d == null or (_client != null and _client.state() == WebSocketPeer.STATE_OPEN):
+		if _client != null:
+			_client.close(1000, "quit-after")
+		_stream_report["closed_by"] = "receiver"
+		_stream_report["close_code"] = 1000
 	_finish_live()
 	return true
 
 
+## The 3D quit timer's due time once `now_us` has reached it, else 0. It is the first apply plus
+## RS_RECEIVER_QUIT_AFTER_S, so every limit counts from the timer however late a frame looks.
+func _rigid3d_quit_due(now_us: int) -> int:
+	if _rigid3d_quit_us == 0 and _quit_after_s > 0 and _live_first_applied_us >= 0:
+		var due_us: int = _live_first_applied_us + _quit_after_s * 1000000
+		if now_us >= due_us:
+			_rigid3d_quit_us = due_us
+	return _rigid3d_quit_us
+
+
+## A 3D session's connect failure after the quit timer says that the session was already ending.
+func _after_quit_timer(detail: String) -> String:
+	if _rigid3d_observer == null or _rigid3d_quit_due(Time.get_ticks_usec()) == 0:
+		return detail
+	return RIGID3D_QUIT_CONTEXT + detail
+
+
+## The quit timer's wait in a 3D session: true once every accepted picture is settled and its
+## acknowledgements are sent, so the session may end "ok". Until then the receiver runs on; this
+## fails it at the limit of what it waits for, never later than the fetch timeout plus 10 s after
+## the timer. A picture that a lost connection left unsettled fails the session unless a picture
+## already in flight on a later connection is settled.
+func _rigid3d_quit_settled(now_us: int) -> bool:
+	_rigid3d_quit_due(now_us)
+	var left: String = _rigid3d_unsettled()
+	var state: WebSocketPeer.State = _client.state()
+	var open: bool = state == WebSocketPeer.STATE_OPEN
+	var draining: bool = _live_phase == "draining"
+	var closing: bool = state == WebSocketPeer.STATE_CLOSING and not draining
+	if _rigid3d_lost_unsettled != "" and not closing and not (open and left != ""):
+		_fail_rigid3d_quit("live-disconnected", "a lost connection had left %s" % _rigid3d_lost_unsettled)
+		return false
+	if left == "" and open and _client.outbound_buffered_amount() > 0:
+		left = "outbound bytes still buffered"
+	if draining or (open and left == ""):
+		return true
+	var fetch_us: int = _fetch_timeout_ms * 1000
+	var limit_us: int = _rigid3d_quit_us + fetch_us + RIGID3D_QUIT_MARGIN_US
+	var reason: String = "live-connect-failed"
+	var detail: String = "no new connection was open"
+	if closing:
+		reason = "live-disconnected"
+		detail = "the connection had not finished closing"
+	elif open:
+		detail = "left %s" % left
+		if not _pending_apply.is_empty():
+			limit_us = mini(limit_us, _rigid3d_quit_us + fetch_us)
+			reason = "resource-unavailable"
+		elif not _rigid3d_submit_entry.is_empty():
+			# The ACK's own send deadline is enforced where the send is observed.
+			reason = "rigid3d-send"
+		else:
+			var from_us: int = maxi(_rigid3d_quit_us, _rigid3d_quit_fetch_us)
+			limit_us = mini(limit_us, from_us + RIGID3D_SUBMIT_TIMEOUT_US)
+			var undrawn: bool = not _waiting.is_empty() or _submit_pending or _fallback_due
+			reason = "rigid3d-draw" if undrawn else "rigid3d-send"
+	if now_us >= limit_us:
+		_fail_rigid3d_quit(reason, detail)
+	return false
+
+
+func _fail_rigid3d_quit(reason: String, detail: String) -> void:
+	_fail(_last_seq_or_null(), reason, RIGID3D_QUIT_CONTEXT + detail)
+
+
 func _finish_live() -> void:
+	if _rigid3d_observer != null and _rigid3d_lost_unsettled != "":
+		# No later picture of the stream replaced the one lost with its connection.
+		_fail(_last_seq_or_null(), "live-disconnected", "the stream ended after a lost connection had left %s" % _rigid3d_lost_unsettled)
+		return
 	var missed: Array[int] = []
 	for window: Dictionary in _windows:
 		if not window["shot"]:
@@ -2961,6 +3777,18 @@ func _fail_with_error(seq: Variant, error: String) -> void:
 
 
 func _fail(seq: Variant, reason: String, detail: String) -> void:
+	if _rigid3d_observer != null:
+		if not _cancel_rigid3d_draw():
+			_log("error: could not record submitted ACK outcome")
+		var event_reason: String = "disconnect" if reason == "live-disconnected" else reason
+		if not _revoke_rigid3d(event_reason, {"failed_seq": seq, "detail": detail}):
+			_log("error: could not record rigid3d invalidation")
+		if not _rigid3d_observer.append_failure.is_empty():
+			_report["rigid3d_observation_failure"] = _rigid3d_observer.append_failure
+			_report["rigid3d_observation_failure"]["readiness_cleared"] = _rigid3d_observer.current().is_empty()
+		_rigid3d.clear()
+		if _fetcher != null:
+			_fetcher.cancel()
 	_report["status"] = "replay-failure"
 	_report["failure"] = {"seq": seq, "reason": reason, "detail": detail}
 	if _live and _client != null and _client.state() == WebSocketPeer.STATE_OPEN:
@@ -3089,6 +3917,10 @@ func _staged_bytes(path: String) -> int:
 
 
 func _quit(code: int) -> void:
+	if _rigid3d_observer != null:
+		_cancel_rigid3d_draw()
+		if not _rigid3d_picture.is_empty():
+			_revoke_rigid3d("receiver-exit")
 	_finished = true
 	set_process(false)
 	if _received_file != null:
@@ -3096,6 +3928,9 @@ func _quit(code: int) -> void:
 		_received_file = null
 	if _client != null:
 		_client.close(1000, "receiver exit")
+	# Godot draws one more frame after quit(): the 3D world must leave it with the HUD.
+	if _rigid3d != null:
+		_rigid3d.clear()
 	_dispose_applier()
 	get_tree().quit(code)
 
@@ -3103,6 +3938,13 @@ func _quit(code: int) -> void:
 ## Hosted views can leave the tree without taking the standalone receiver's _quit path.
 ## Dispose while the viewport's borrowed canvas still exists, before its owner exits.
 func _exit_tree() -> void:
+	if _rigid3d != null:
+		_cancel_rigid3d_draw()
+		if not _rigid3d_picture.is_empty():
+			_revoke_rigid3d("tree-exit")
+		if _client != null:
+			_client.close(1000, "tree-exit")
+		_rigid3d.clear()
 	_dispose_applier()
 
 
@@ -3349,12 +4191,45 @@ func _hello_texture_encodings() -> String:
 	return _limited_encodings(",".join(encodings))
 
 
+func _send_rigid3d_hello() -> bool:
+	var facts: Dictionary = _native_hello_facts()
+	if _rigid3d_fault == "hello-failure":
+		facts["backing"] = [RsRigid3DView.SIZE.x + 1, RsRigid3DView.SIZE.y]
+	var hello: String = _client.protocol_call("client_hello", JSON.stringify(facts))
+	var parsed: Variant = JSON.parse_string(hello)
+	if not parsed is Dictionary:
+		_fail(null, "rigid3d-hello", "native encoder rejected the rigid3d offer")
+		return false
+	var offer: Dictionary = parsed
+	if offer.get("type") != "hello" \
+			or offer.get("protocol") != "render-stream/%d" % RsWire.VERSION or offer.get("rigid3d") != 1:
+		_fail(null, "rigid3d-hello", "native encoder rejected the rigid3d offer")
+		return false
+	# The poll that completes the upgrade can also receive frames. A binary
+	# record already waiting here cannot be a response to this offer.
+	var queued: Array[Dictionary] = _client.take_packets()
+	if not queued.is_empty():
+		var first: Dictionary = queued[0]
+		var binary: bool = first["binary"]
+		if binary:
+			_fail(null, "rigid3d-hello", "binary record queued before the rigid3d offer")
+		else:
+			var data: PackedByteArray = first["data"]
+			_handle_host_error_text(data)
+		return false
+	var sent: Error = _client.peer.send_text(hello)
+	if sent != OK:
+		_fail(null, "rigid3d-hello", "could not send native hello: %s" % error_string(sent))
+		return false
+	return true
+
+
 func _native_hello_facts() -> Dictionary:
 	var presentation: Vector2i = DisplayServer.window_get_size() if DisplayServer.get_name() != "headless" else Vector2i(640, 360)
 	if _client != null and _client.descriptor.has("presentation"):
 		var size: Array = _client.descriptor["presentation"]
 		presentation = Vector2i(RsWire.as_int(size[0]), RsWire.as_int(size[1]))
-	return {
+	var facts: Dictionary = {
 		"protocol": RsWire.VERSION, "creditWindow": _credit_window, "creditStage": _credit_stage,
 		"token": null if _token == "" else _token, "backing": [presentation.x, presentation.y],
 		"css": [presentation.x, presentation.y], "dprMilli": 1000,
@@ -3364,9 +4239,16 @@ func _native_hello_facts() -> Dictionary:
 		"itemMeta": {"fields": ["instance_id", "mouse_filter"] if _movement_active else ["mouse_filter"], "groups": [], "meta_keys": []},
 		"inputEcho": _client != null and _client.descriptor.get("inputEcho") == true,
 	}
+	if _rigid3d != null:
+		facts.erase("itemMeta")
+		facts.erase("inputEcho")
+		facts["rigid3d"] = 1
+	return facts
 
 
 func _reopen_live_client() -> Error:
+	if not _check_live_destination(_url, not _client.descriptor.is_empty()):
+		return ERR_INVALID_PARAMETER
 	var opened: Error = _client.open(_url, _inbound_bytes)
 	if opened == OK and not _client.descriptor.is_empty():
 		_client.queue_descriptor_hello(_native_hello_facts())

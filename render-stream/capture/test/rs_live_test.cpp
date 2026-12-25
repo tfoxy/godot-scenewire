@@ -6,7 +6,7 @@
 // and newest-state recovery, the ignore-credit and stale-coalesce sabotages (G1d), and the
 // control-message parser against the current protocol fixtures
 // (valid and invalid) plus extra malformed cases, and (G2b2) inline resource records per
-// connection. Driven through a fake transport: no socket, no engine. The tap directory is under
+// connection. Uses a fake transport and a loopback WebSocket, no engine. The tap directory is under
 // the build tree.
 
 #include "rs_texture_preview_producer.h"
@@ -6980,6 +6980,8 @@ void test_preview_duplicate_hashes() {
   }
 }
 
+#include "rs_live_rigid3d_tests.h"
+
 int main(int argc, char **argv) {
   grc::rs13::set_verify_meta(true);  // W13p: predict_meta() == the meta JSON
   // HC5: `--formation=thread` runs every hub here through the encode thread (each frame callback
@@ -6997,6 +6999,7 @@ int main(int argc, char **argv) {
   test_live_basis_async_reactivation();
   test_live_basis_scheduling();
   test_astc_live();
+  test_rigid3d();
   test_preview_demand();
   test_preview_animated_demand();
   test_preview_duplicate_glyph_demand();

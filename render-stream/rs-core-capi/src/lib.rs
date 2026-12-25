@@ -342,6 +342,18 @@ pub extern "C" fn rsc_enable_parameters_only(h: *mut RsCore) -> i32 {
     guard(h, 0, |c| i32::from(c.enable_parameters_only()))
 }
 
+/// Select the native rigid3d profile before accepting a session.
+#[no_mangle]
+pub extern "C" fn rsc_enable_rigid3d(h: *mut RsCore) -> i32 {
+    guard(h, 0, |c| i32::from(c.enable_rigid3d()))
+}
+
+/// Return the native rigid3d picture credit after a successful submitted send.
+#[no_mangle]
+pub extern "C" fn rsc_rigid3d_submitted(h: *mut RsCore) {
+    guard(h, (), |c| c.rigid3d_submitted());
+}
+
 /// Select the next session's digest policy (0 inline, 1 deferred, 2 never).
 /// Returns 1 on success, 0 for an invalid policy, leaving the selection unchanged.
 #[no_mangle]

@@ -155,6 +155,7 @@ class Carrier {
   virtual bool send_binary(std::uint32_t local, std::vector<std::uint8_t> message) = 0;
   virtual bool send_text(std::uint32_t local, std::string message) = 0;
   virtual void close(std::uint32_t local, std::uint16_t code, std::string reason) = 0;
+  virtual bool host_closing(std::uint32_t) const { return false; }
   virtual std::uint64_t queued_bytes(std::uint32_t local) const = 0;
   virtual std::uint64_t max_queued_bytes(std::uint32_t local) const = 0;
   virtual CarrierInfo info() const = 0;
@@ -170,6 +171,7 @@ class WsCarrier final : public Carrier {
   WsCarrier(ServerConfig config, ResourceSource *source, int stop_flush_ms);
   ~WsCarrier() override;
   std::string name() const override { return "ws"; }
+  bool host_closing(std::uint32_t local) const override { return server_.host_closing(local); }
   bool start(CarrierContext &ctx, std::string *error) override;
   void stop() override;
   std::vector<Event> take_events() override;
@@ -312,6 +314,7 @@ class CarrierSet final : public rs2::LiveTransport, public audio::MediaTransport
   bool send_binary(std::uint32_t conn, std::vector<std::uint8_t> message) override;
   bool send_text(std::uint32_t conn, std::string message) override;
   void close(std::uint32_t conn, std::uint16_t code, std::string reason) override;
+  bool host_closing(std::uint32_t conn) const override;
   std::uint64_t queued_bytes(std::uint32_t conn) const override;
   std::uint64_t max_queued_bytes(std::uint32_t conn) const override;
 

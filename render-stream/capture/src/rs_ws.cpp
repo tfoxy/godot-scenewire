@@ -16,6 +16,7 @@
 #include <cstring>
 #include <deque>
 #include <map>
+#include <set>
 #include <memory>
 #include <mutex>
 #include <thread>
@@ -814,6 +815,8 @@ struct Server::Impl {
   std::uint32_t next_id = 1;
   std::uint64_t http_write_order = 0;
   std::vector<Event> events;
+  std::set<std::uint32_t> host_closing;
+  std::vector<std::uint32_t> drained_closes;
   Server::TlsStats tls_stats;
 #ifdef RS_WS_TEST_OBSERVER
   Server::LingerObserverForTest *linger_observer = nullptr;
@@ -874,11 +877,19 @@ struct Server::Impl {
     return true;
   }
 
+  // Under mu, the first teardown owns the origin until the hub drains
+  // Closed. In particular a failed write of a peer CLOSE reply is still
+  // peer-first. Lingering sockets have already cleared opened.
+  void note_host_close(const Conn &c) {
+    if (c.opened && !c.shutdown_after_flush) host_closing.insert(c.id);
+  }
+
   // Starts a graceful close: best-effort close frame, then marks the
   // connection for teardown once the frame (and anything queued ahead of it)
   // has flushed. Idempotent.
-  void begin_close(Conn &c, std::uint16_t code, std::string reason) {
+  void begin_close(Conn &c, std::uint16_t code, std::string reason, bool peer_first = false) {
     if (c.phase == Conn::Phase::Closed || c.shutdown_after_flush) return;
+    if (!peer_first) note_host_close(c);
     std::vector<std::uint8_t> payload;
     payload.push_back(static_cast<std::uint8_t>((code >> 8) & 0xFF));
     payload.push_back(static_cast<std::uint8_t>(code & 0xFF));
@@ -904,8 +915,10 @@ struct Server::Impl {
 
   // Tears the socket down right now: no attempt to flush or send a frame.
   // Lingering sockets have already sent FIN and released their logical connection.
-  void finalize_now(Conn &c, std::uint16_t code, const std::string &reason) {
+  // `peer_gone`: the peer or the network ended the connection, so the host did not close first.
+  void finalize_now(Conn &c, std::uint16_t code, const std::string &reason, bool peer_gone = false) {
     if (c.phase == Conn::Phase::Closed) return;
+    if (!peer_gone) note_host_close(c);
     if (c.phase != Conn::Phase::Lingering) rs::socket_shutdown(c.fd, rs::ShutdownHow::Both);
     rs::socket_close(c.fd);
 #ifdef RS_WS_TEST_OBSERVER
@@ -985,6 +998,7 @@ struct Server::Impl {
   // plaintext never will, and the connection closes once the alert is flushed.
   void tls_fail(Conn &c) {
     if (c.tls_failed) return;
+    note_host_close(c);
     c.tls_failed = true;
     tls_stats.tls_failed++;
     c.send_q.clear();
@@ -1035,7 +1049,7 @@ struct Server::Impl {
           continue;
         }
         if (n < 0 && (rs::last_socket_error().kind == rs::SockErr::WouldBlock)) return;
-        finalize_now(c, 1006, "send error");
+        finalize_now(c, 1006, "send error", /*peer_gone=*/true);
         return;
       }
       c.tls_out.clear();
@@ -1100,7 +1114,7 @@ struct Server::Impl {
         continue;
       }
       if (n < 0 && (rs::last_socket_error().kind == rs::SockErr::WouldBlock)) return;
-      finalize_now(c, 1006, "send error");
+      finalize_now(c, 1006, "send error", /*peer_gone=*/true);
       return;
     }
   }
@@ -1657,7 +1671,7 @@ struct Server::Impl {
             code = static_cast<std::uint16_t>((static_cast<std::uint16_t>(payload[0]) << 8) | payload[1]);
             reason.assign(payload.begin() + 2, payload.end());
           }
-          begin_close(c, code, reason);
+          begin_close(c, code, reason, /*peer_first=*/true);
           return;
         }
         default:
@@ -1748,12 +1762,12 @@ struct Server::Impl {
     std::uint8_t buf[65536];
     const std::ptrdiff_t n = rs::socket_recv(c.fd, buf, sizeof(buf));
     if (n == 0) {
-      finalize_now(c, 1006, "peer closed");
+      finalize_now(c, 1006, "peer closed", /*peer_gone=*/true);
       return;
     }
     if (n < 0) {
       if (rs::last_socket_error().kind == rs::SockErr::WouldBlock) return;
-      finalize_now(c, 1006, "recv error");
+      finalize_now(c, 1006, "recv error", /*peer_gone=*/true);
       return;
     }
     if (config.tls != nullptr && !c.sniffed && !sniff(c, buf[0])) return;
@@ -1767,7 +1781,7 @@ struct Server::Impl {
         }
         if (c.phase != Conn::Phase::Closed && !c.shutdown_after_flush &&
             (c.tls->state() & TlsSession::PeerClosed) != 0) {
-          finalize_now(c, 1006, "peer closed");  // close_notify: as a TCP FIN without TLS
+          finalize_now(c, 1006, "peer closed", /*peer_gone=*/true);  // TLS close_notify
           return;
         }
       }
@@ -1918,7 +1932,7 @@ struct Server::Impl {
             }
           }
         } else if (fds[i].revents & (rs::kPollHup | rs::kPollErr | rs::kPollNval)) {
-          finalize_now(c, 1006, "connection reset");
+          finalize_now(c, 1006, "connection reset", /*peer_gone=*/true);
         } else {
           if (fds[i].revents & rs::kPollOut) try_flush(c);
           if (c.phase != Conn::Phase::Closed && (fds[i].revents & rs::kPollIn)) handle_readable(c);
@@ -2063,7 +2077,22 @@ std::vector<Event> Server::take_events() {
   std::lock_guard<std::mutex> lock(impl_->mu);
   std::vector<Event> out;
   std::swap(out, impl_->events);
+  // Text in this batch may predate the close. Keep the decision available
+  // while the hub dispatches it, even if the socket has already gone.
+  if (!impl_->host_closing.empty()) {
+    for (auto id : impl_->drained_closes) impl_->host_closing.erase(id);
+    impl_->drained_closes.clear();
+    for (const auto &event : out) {
+      if (event.kind == Event::Closed && impl_->host_closing.count(event.conn))
+        impl_->drained_closes.push_back(event.conn);
+    }
+  }
   return out;
+}
+
+bool Server::host_closing(std::uint32_t conn) const {
+  std::lock_guard<std::mutex> lock(impl_->mu);
+  return impl_->host_closing.count(conn) != 0;
 }
 
 bool Server::send_binary(std::uint32_t conn, std::vector<std::uint8_t> message) {

@@ -90,7 +90,7 @@ void Hub::flush_taps() {
   }
 }
 
-void Hub::close_files(Conn &c) {
+void Hub::close_files(Conn &c, bool keep_log) {
   if (c.tap != nullptr) {
     // HC5: only after a sync (no job of this connection outstanding), or at destruction.
     if (c.form != nullptr) {
@@ -99,7 +99,7 @@ void Hub::close_files(Conn &c) {
     std::fclose(c.tap);
     c.tap = nullptr;
   }
-  if (c.log != nullptr) {
+  if (!keep_log && c.log != nullptr) {
     std::fclose(c.log);
     c.log = nullptr;
   }
@@ -174,6 +174,10 @@ void Hub::release_closed(Conn &c) {
   c.window_payloads.clear();
   c.stale.reset();
   c.stale_held.reset();
+  if (c.rigid3d) {
+    c.form->last_tx.reset();
+    c.form->spare_out.reset();
+  }
 }
 
 void Hub::host_close(Conn &c, std::uint16_t code, const std::string &reason) {
@@ -198,7 +202,8 @@ void Hub::host_close(Conn &c, std::uint16_t code, const std::string &reason) {
                   .take());
 #endif
 #if SCENEWIRE_DEV_PATHS
-  close_files(c);
+  // Text already queued by the socket can still require a closing trace.
+  close_files(c, c.rigid3d);
 #endif
   if (observer_) observer_(ConnEvent{ConnEvent::Left, c.s.connection, c.s.version,
       "", "", code, reason.empty() ? "closed-" + std::to_string(code) : reason});
@@ -244,7 +249,7 @@ void Hub::on_event(const LiveEvent &event, std::uint64_t frame) {
   frame_ = frame;
   if (finished_ && event.kind == LiveEvent::Opened) {
     // A connection that arrives after finish is closed at once and not tracked. Text and Closed
-    // events still count during the linger: late acks feed timing (nothing is sent any more).
+    // events still count during the linger. Ordinary late acks still feed timing.
     transport_->close(event.conn, 1000, finish_reason_);
     return;
   }
@@ -262,6 +267,7 @@ void Hub::on_event(const LiveEvent &event, std::uint64_t frame) {
       c.s.stream_id = generate_id();
       c.opened_ns = event.t_ns;
       c.whole_bodies = !event.carrier.empty() && event.carrier != "ws";
+      c.websocket = event.carrier == "ws";
       c.version = ProtocolVersion::V24;
       c.s.version = kProtocolVersionNumber;
       c.s.origin = event.origin;
@@ -315,22 +321,23 @@ void Hub::on_event(const LiveEvent &event, std::uint64_t frame) {
     }
     case LiveEvent::Text: {
       Conn *c = find(event.conn);
-      if (c == nullptr || c->state == State::Closed) {
-        return;
-      }
+      if (c == nullptr || (c->state == State::Closed && !c->rigid3d)) return;
       handle_text(*c, event, frame);
       return;
     }
     case LiveEvent::Closed: {
       Conn *c = find(event.conn);
       if (c == nullptr || c->state == State::Closed) {
+#if SCENEWIRE_DEV_PATHS
+        if (c && c->rigid3d) close_files(*c);
+#endif
         return;  // already closed by the host (host_close logged it)
       }
       tweens_.leave(c->s.connection);
       c->state = State::Closed;
       release_closed(*c);
       c->s.close_code = event.code;
-      c->s.closed_by = "receiver";
+      c->s.closed_by = c->rigid3d && transport_->host_closing(c->id) ? "host" : "receiver";
       c->s.close_reason = event.reason;
 #if SCENEWIRE_DEV_PATHS
       log_line(*c, Line()
@@ -339,7 +346,7 @@ void Hub::on_event(const LiveEvent &event, std::uint64_t frame) {
                        .str("event", "close")
                        .num("code", event.code)
                        .str("reason", event.reason)
-                       .str("closed_by", "receiver")
+                       .str("closed_by", c->s.closed_by)
                        .take());
 #endif
 #if SCENEWIRE_DEV_PATHS
@@ -356,10 +363,16 @@ void Hub::handle_text(Conn &c, const LiveEvent &event, std::uint64_t frame) {
   ControlMessage message;
   std::string error;
   if (!parse_control(event.text, &message, &error, c.version,
-                     config_.item_meta_sabotage == "v2-at-13")) {
+                     config_.item_meta_sabotage == "v2-at-13", config_.rigid3d)) {
+    if (c.rigid3d && (finished_ || c.state == State::Closed || transport_->host_closing(c.id))) return;
     protocol_error(c, "bad control message: " + error, frame, event.t_ns);
     return;
   }
+  // The socket may have begun closing since it queued this message. Check
+  // at dispatch, before even validating the sequence against the window.
+  const bool closing = c.rigid3d &&
+      (finished_ || c.state == State::Closed || transport_->host_closing(c.id));
+  if (closing && message.type != ControlType::Ack && message.type != ControlType::Resync) return;
   switch (message.type) {
     case ControlType::Error:
       protocol_error(c, "a receiver sent an error message", frame, event.t_ns);
@@ -370,6 +383,10 @@ void Hub::handle_text(Conn &c, const LiveEvent &event, std::uint64_t frame) {
     case ControlType::Hello: {
       if (c.hello_received) {
         protocol_error(c, "second hello", frame, event.t_ns);
+        return;
+      }
+      if (message.rigid3d && !c.websocket) {
+        protocol_error(c, "rigid3d requires the built-in WebSocket carrier", frame, event.t_ns);
         return;
       }
       c.credit_stage = message.credit_stage;
@@ -494,6 +511,8 @@ void Hub::handle_text(Conn &c, const LiveEvent &event, std::uint64_t frame) {
       if (message.client_flipbooks) c.flipbook_grant_epoch = flipbooks_.grant(c.s.connection);
       if (c.loading_previews) { ++preview_viewers_; ++preview_demand_epoch_; update_preview_page_sizes(nullptr); }
       if (c.client_tweens) tweens_.grant(c.s.connection, c.version);
+      c.rigid3d = message.rigid3d;
+      c.hello_frame = frame;
       c.hello_received = true;
       c.credit = true;  // the hello is the credit for the session and seq 1
       return;
@@ -501,12 +520,12 @@ void Hub::handle_text(Conn &c, const LiveEvent &event, std::uint64_t frame) {
     case ControlType::Ack:
     case ControlType::Resync: {
       const bool is_ack = message.type == ControlType::Ack;
-      if (c.state != State::Streaming) {
+      if (!closing && c.state != State::Streaming) {
         protocol_error(c, std::string(is_ack ? "ack" : "resync") + " before the stream started",
                        frame, event.t_ns);
         return;
       }
-      if (message.seq >= c.next_seq) {
+      if (!closing && message.seq >= c.next_seq) {
         protocol_error(c,
                        std::string(is_ack ? "ack" : "resync") + " for seq " +
                            std::to_string(message.seq) + ", never formed (next seq " +
@@ -520,7 +539,9 @@ void Hub::handle_text(Conn &c, const LiveEvent &event, std::uint64_t frame) {
       std::vector<std::uint64_t> discarded;  // G7q: the later slots a resync freed
 #endif
       const auto sent = c.sent_at.find(message.seq);
-      if (message.stream_id != c.s.stream_id) {
+      if (closing) {
+        ignored = "closing";
+      } else if (message.stream_id != c.s.stream_id) {
         ignored = "stream-id";
       } else {
         const bool credit_message =
@@ -626,7 +647,7 @@ void Hub::handle_text(Conn &c, const LiveEvent &event, std::uint64_t frame) {
       Line line;
       line.num("frame", frame)
           .num("t_us", event.t_ns / 1000)
-          .str("event", is_ack ? "ack" : "resync")
+          .str("event", is_ack || closing ? "ack" : "resync")
           .num("seq", message.seq)
           .str("stream_id", message.stream_id);
       if (is_ack) {

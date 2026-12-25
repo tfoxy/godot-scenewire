@@ -532,6 +532,8 @@ pub struct Session {
     pub client_tweens: bool,
     /// The session granted input echo (render-stream.md "Input echo").
     pub input_echo: bool,
+    /// Explicit rigid3d version 1 grant.
+    pub rigid3d: bool,
     /// /21: opt-in advisory loading previews.
     pub loading_previews: Option<PreviewGrant>,
     pub client_flipbooks: bool,
@@ -955,8 +957,10 @@ pub struct TxMeta {
     pub blocks: Vec<BlockDesc>,
     /// /12: `blocks` lists the optional `pt_f32` (at [`PT_F32_BLOCK`]).
     pub has_pt_f32: bool,
-    /// /16: `blocks` ends with the optional `viewport_f32` (after `pt_f32` when present).
+    /// /16: the optional `viewport_f32` after `pt_f32` when present.
     pub has_viewport_f32: bool,
+    pub(crate) has_rigid3d: bool,
+    pub(crate) rigid3d: Option<Box<crate::rigid3d::World>>,
 }
 
 impl TxMeta {
@@ -994,6 +998,8 @@ impl TxMeta {
         self.blocks.clear();
         self.has_pt_f32 = false;
         self.has_viewport_f32 = false;
+        self.has_rigid3d = false;
+        self.rigid3d = None;
     }
 
     /// /12: `pt_f32`'s descriptor, when the transaction lists it.
@@ -1003,17 +1009,35 @@ impl TxMeta {
 
     /// /16: the index of `viewport_f32` in `blocks`, when the transaction lists it.
     pub fn viewport_f32_index(&self) -> Option<usize> {
-        self.has_viewport_f32.then(|| self.blocks.len() - 1)
+        self.has_viewport_f32.then(|| PT_F32_BLOCK + usize::from(self.has_pt_f32))
     }
 
     /// A transaction block's name by index (for messages).
     pub fn block_name(&self, i: usize) -> &'static str {
-        if self.viewport_f32_index() == Some(i) {
+        if self.has_rigid3d && i == self.blocks.len() - 1 {
+            "rigid3d"
+        } else if self.viewport_f32_index() == Some(i) {
             VIEWPORT_F32_NAME
         } else {
             TRANSACTION_BLOCK_NAMES.get(i).copied().unwrap_or("?")
         }
     }
+    fn decode_rigid3d(
+        &mut self,
+        record: &[u8],
+        offset: usize,
+        blocks: &[BlockRange],
+    ) -> Result<(), Error> {
+        if self.has_rigid3d {
+            let b = blocks.last().unwrap();
+            self.rigid3d = Some(Box::new(crate::rigid3d::decode(
+                &record[b.start..b.start + b.len],
+                offset,
+            )?));
+        }
+        Ok(())
+    }
+
     pub fn encoding(&self) -> Encoding {
         self.encoding.unwrap_or(Encoding::Full)
     }
@@ -1192,13 +1216,7 @@ pub fn decode_record_with(
         && frame.meta.starts_with(b"{\"type\":\"transaction\",")
         && fast::transaction(frame.meta, tx).is_some()
     {
-        let names = |i: usize| {
-            TRANSACTION_BLOCK_NAMES
-                .get(i)
-                .copied()
-                .unwrap_or("?")
-                .to_string()
-        };
+        let names = |i: usize| tx.block_name(i).to_string();
         bufs.descs.clear();
         bufs.descs.extend_from_slice(&tx.blocks);
         wire::read_blocks(
@@ -1210,6 +1228,7 @@ pub fn decode_record_with(
             true,
             &mut bufs.blocks,
         )?;
+        tx.decode_rigid3d(record, offset, &bufs.blocks)?;
         return Ok(Decoded::Transaction);
     }
     if !printable_ascii(frame.meta) {
@@ -1271,6 +1290,9 @@ pub fn decode_record_with(
     );
     bufs.descs = descs;
     r?;
+    if zero_runs {
+        tx.decode_rigid3d(record, offset, &bufs.blocks)?;
+    }
     let mut decoded = decoded;
     if let Decoded::LoadingPreview(p) = &mut decoded {
         let b = &bufs.blocks[0];

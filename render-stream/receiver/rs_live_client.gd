@@ -47,6 +47,38 @@ var _wt: RefCounted = null
 ## Its state as of the last open(), poll() or close(), as a WebSocketPeer's is of its last poll.
 var _wt_state: WebSocketPeer.State = WebSocketPeer.STATE_CLOSED
 
+## The standalone loopback authority and decimal port, or {} before any socket opens.
+static func loopback_origin(target_url: String) -> Dictionary:
+	if not target_url.begins_with("ws://"):
+		return {}
+	var authority: String = target_url.substr(5)
+	var slash: int = authority.find("/")
+	if slash >= 0:
+		authority = authority.substr(0, slash)
+	var host: String
+	var port_text: String
+	if authority.begins_with("127.0.0.1:"):
+		host = "127.0.0.1"
+		port_text = authority.substr(10)
+	elif authority.begins_with("[::1]:"):
+		host = "::1"
+		port_text = authority.substr(6)
+	else:
+		return {}
+	if port_text.is_empty():
+		return {}
+	var port: int = 0
+	for index: int in port_text.length():
+		var digit: int = port_text.unicode_at(index) - 48
+		if digit < 0 or digit > 9:
+			return {}
+		port = port * 10 + digit
+		if port > 65535:
+			return {}
+	if port == 0:
+		return {}
+	return {"host": host, "port": port}
+
 
 ## Opens the connection with the current subprotocol. The bearer token travels in the hello.
 func open(target_url: String, inbound_bytes: int) -> Error:
@@ -136,6 +168,12 @@ func _send(text: String) -> Error:
 	return peer.send_text(text)
 
 
+## Bytes a WebSocket still holds unsent. WebSocket only, which is all that rigid3d uses; a
+## WebTransport session answers 0.
+func outbound_buffered_amount() -> int:
+	return peer.get_current_outbound_buffered_amount() if peer != null else 0
+
+
 ## Every packet available now, in order: {binary: bool, data: PackedByteArray}.
 func take_packets() -> Array[Dictionary]:
 	var out: Array[Dictionary] = []
@@ -174,6 +212,14 @@ func close(code: int, reason: String) -> void:
 			_wt_state = _wt.call("state")
 	elif peer != null and peer.get_ready_state() == WebSocketPeer.STATE_OPEN:
 		peer.close(code, reason)
+
+
+## Drop the transport without letting WebSocket close flush an unfinished frame. WebSocket only,
+## which is all that rigid3d uses; a WebTransport session is left as it is.
+func abort() -> void:
+	end_input_echo()
+	if peer != null:
+		peer.close(-1)
 
 
 func end_input_echo() -> void:

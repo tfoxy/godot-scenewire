@@ -4,6 +4,7 @@
 #include "rs_capture_api.h"
 #include "rs_tweens.h"
 #include "rs_flipbooks.h"
+#include "rs_rigid3d.h"
 
 namespace grc::rs::capture {
 using Invoke = std::function<Value(const std::string &, const Value::Object &)>;
@@ -13,10 +14,13 @@ using TweenInvoke = std::function<void(const std::string &, const tweens::Value 
 using TweenEnabled = std::function<bool()>;
 using FlipbookBegin = std::function<void(const std::optional<flipbooks::Request> &)>;
 using FlipbookCancel = std::function<void(std::optional<std::int64_t>)>;
+// Defer reading the argument until the caller has checked thread and arm state.
+using ReadRigid3d = std::function<std::optional<rigid3d::View>()>;
+using SetRigid3d = int (*)(const ReadRigid3d &);
 bool gd_capture_register(Invoke invoke, bool singleton, std::string *why,
                          TweenInvoke tween_invoke = {}, TweenEnabled tween_enabled = {},
                          FlipbookBegin flipbook_begin = {}, FlipbookCancel flipbook_cancel = {},
-                         std::function<bool()> flipbook_enabled = {});
+                         std::function<bool()> flipbook_enabled = {}, SetRigid3d set_rigid3d = nullptr);
 void gd_capture_unregister();
 void gd_capture_emit(const Signal &signal);
 }

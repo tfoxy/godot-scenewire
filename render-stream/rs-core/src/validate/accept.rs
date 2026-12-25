@@ -551,6 +551,17 @@ impl Validator {
     /// `predict-check`, then every /12 rule on that record ([`Self::accept_transaction`]), then
     /// R(T). Nothing changes on an error.
     fn accept_transaction13(&mut self, record: &[u8], offset: usize) -> Result<Accepted, Error> {
+        if self.tx.has_rigid3d != self.session.rigid3d {
+            let detail = if self.session.rigid3d {
+                "granted transaction is missing its rigid3d block"
+            } else {
+                "rigid3d block without a grant"
+            };
+            return Err(Error::new("rigid3d-transaction", detail));
+        }
+        if self.session.rigid3d && self.tx.status != Some(TxStatus::Ok) {
+            return Err(Error::new("rigid3d-transaction", "rigid3d capture failed"));
+        }
         // TAG1: one branch for a stream without item_meta records.
         if self.item_meta_pending.is_some() || self.item_meta.grant.is_some() {
             self.item_meta_form(offset)?;
@@ -743,6 +754,9 @@ impl Validator {
             return Err(e);
         }
         self.commit();
+        if self.session.rigid3d {
+            self.rigid3d_world = self.tx.rigid3d.take();
+        }
         if let Some(registry) = registry {
             self.tween_registry = registry;
         }
