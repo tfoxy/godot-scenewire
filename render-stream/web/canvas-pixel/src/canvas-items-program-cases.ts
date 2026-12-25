@@ -28,6 +28,8 @@ export interface ProgramSpec {
   id: number;
   /** Godot shader code; `null`: a module that is not GLSL (the compile-failure case). */
   code: string | null;
+  /** Transpile as the `canvas2d` grant does: SPECULAR_SHININESS reads the canvas texture's map. */
+  canvasMaps?: boolean;
 }
 
 export interface BindingSpec {
@@ -202,6 +204,21 @@ void fragment() {
 	COLOR = texture(g_map, UV);
 }
 `);
+// A canvas texture's map and shading (`canvas2d`): the applier binds the map (white without one)
+// and the specular colour and shininess Godot packed, so the executor sees one more sampler and
+// uniform. Godot's fragment() reads `texture(specular, UV) * unpackUnorm4x8(packed)`.
+const SPECULAR_RGB = server(`shader_type canvas_item;
+
+void fragment() {
+	COLOR = vec4(SPECULAR_SHININESS.rgb, 1.0);
+}
+`);
+const SHININESS = server(`shader_type canvas_item;
+
+void fragment() {
+	COLOR = vec4(vec3(SPECULAR_SHININESS.a), 1.0);
+}
+`);
 const f32 = Math.fround;
 /** The RGB10_A2 target's value of `v` as its 8-bit readback. */
 export const level = (v: number): number =>
@@ -271,6 +288,122 @@ function quadrants(
       why: `${why} BR`,
     },
   ];
+}
+
+// ---- SPECULAR_SHININESS from a canvas texture (`canvas2d`) ------------------------------
+
+/** `_prepare_canvas_texture` keeps each component as `CLAMP(v * 255.0, 0, 255)` cut to an
+ * integer (rasterizer_canvas_gles3.cpp:2394-2397): 0.5 is 127 and 0.999 is 254. */
+const packed = (v: number): number => f32(Math.trunc(f32(v) * 255) / 255);
+
+const MAP_TEXELS: readonly Rgba[] = [
+  [255, 255, 255, 255],
+  [200, 100, 50, 128],
+  [10, 20, 30, 255],
+  [0, 255, 0, 64],
+];
+
+function specularMapCase(): ProgramCase {
+  const shading = [0.5, 0.2, 1, 0.999].map(packed);
+  const other = [1, 0.75, 0.25, 1].map(packed);
+  const flat: Rgba = [64, 128, 192, 255];
+  const bind = (
+    slot: number,
+    program: number,
+    map: number,
+    value: number[],
+  ): BindingSpec => ({
+    slot,
+    program,
+    uniforms: [{ name: "GSW_SPECULAR_SHININESS", float: value }],
+    samplers: [
+      { name: "GSW_SPECULAR_MAP", texture: map, sampler: NEAREST_CLAMP },
+    ],
+  });
+  const channel = (t: number, k: number): number =>
+    f32(f32(MAP_TEXELS[t][k] / 255) * shading[k]);
+  const rgb = (t: number): Rgba =>
+    px(channel(t, 0), channel(t, 1), channel(t, 2));
+  const shininess = (t: number): Rgba =>
+    px(channel(t, 3), channel(t, 3), channel(t, 3));
+  const block = (
+    x: number,
+    y: number,
+    rgba: Rgba,
+    why: string,
+    side = 8,
+  ): Expectation => ({ rect: [x, y, side, side], rgba, maxDelta: 0, why });
+  const corners = (
+    x: number,
+    y: number,
+    colour: (t: number) => Rgba,
+    why: string,
+  ): Expectation[] =>
+    [0, 1, 2, 3].map((t) =>
+      block(x + 8 * (t % 2), y + 8 * (t >> 1), colour(t), `${why}, texel ${t}`),
+    );
+  return {
+    name: "programSpecularMap",
+    items: scene(
+      "programSpecularMap",
+      [
+        at(4, 4, 16, 16, { program: 1, texture: 2 }),
+        at(24, 4, 16, 16, { program: 2, texture: 2 }),
+        // The same material with another canvas texture: its own map and shading.
+        at(44, 4, 16, 16, { program: 3, texture: 2 }),
+        // No map: the shading alone.
+        at(4, 24, 16, 16, { program: 4, texture: 2 }),
+        // No canvas texture: Godot's white map and white, 1.
+        at(24, 24, 16, 16, { program: 5 }),
+        // A region of the texture: the map is read at the draw's UVs.
+        at(44, 24, 16, 16, {
+          program: 1,
+          texture: 2,
+          uv: [0.5, 0, 1, 0.5],
+        }),
+      ],
+      [
+        QUADRANTS,
+        texture(3, 2, 2, MAP_TEXELS),
+        texture(4, 2, 2, [flat, flat, flat, flat]),
+      ],
+    ),
+    programs: [
+      { id: 1, code: SPECULAR_RGB, canvasMaps: true },
+      { id: 2, code: SHININESS, canvasMaps: true },
+    ],
+    bindings: [
+      bind(0, 1, 3, shading),
+      bind(1, 2, 3, shading),
+      bind(2, 1, 4, other),
+      bind(3, 1, 0, shading),
+      bind(4, 1, 0, [1, 1, 1, 1]),
+    ],
+    expect: [
+      ...corners(4, 4, rgb, "map x specular colour"),
+      ...corners(24, 4, shininess, "map alpha x shininess 254/255"),
+      block(
+        44,
+        4,
+        px(
+          f32(f32(flat[0] / 255) * other[0]),
+          f32(f32(flat[1] / 255) * other[1]),
+          f32(f32(flat[2] / 255) * other[2]),
+        ),
+        "the second map of the material",
+        16,
+      ),
+      block(
+        4,
+        24,
+        px(shading[0], shading[1], shading[2]),
+        "no map: 127/255, 51/255, 1",
+        16,
+      ),
+      block(24, 24, px(1, 1, 1), "no canvas texture: white, 1", 16),
+      block(44, 24, rgb(1), "region UVs: the map's top right texel", 16),
+    ],
+  };
 }
 
 // ---- the MSDF program (canvas.glsl:562-618) ------------------------------------------
@@ -896,6 +1029,7 @@ export function buildProgramCases(): ProgramCase[] {
         ),
       ],
     },
+    specularMapCase(),
     {
       name: "programGlobals",
       items: scene(

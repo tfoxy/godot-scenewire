@@ -144,7 +144,10 @@ async function run(
     harness.load(encodePdl1(spec.items, 0));
     const defineErrors: Record<number, string> = {};
     for (const p of spec.programs) {
-      const t = p.code === null ? null : transpileGodotItemShader(p.code);
+      const t =
+        p.code === null
+          ? null
+          : transpileGodotItemShader(p.code, { canvasMaps: p.canvasMaps });
       const glsl = t === null ? "this is not GLSL;" : t.glsl;
       try {
         if (mode !== "sync")
@@ -283,7 +286,9 @@ async function runDamage(
   try {
     const defineErrors: Record<number, string> = {};
     for (const p of spec.programs) {
-      const t = transpileGodotItemShader(p.code ?? "");
+      const t = transpileGodotItemShader(p.code ?? "", {
+        canvasMaps: p.canvasMaps,
+      });
       for (const h of [on.harness, off.harness]) {
         try {
           if (t.vertexGlsl) h.define_program_vertex(p.id, t.glsl, t.vertexGlsl);
