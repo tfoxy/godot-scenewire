@@ -489,6 +489,7 @@ pub fn browser_loading_preview_pixels(
                         diffuse: Some(7),
                         filter: Filter::Nearest,
                         repeat: Repeat::Disabled,
+                        maps: None,
                     }),
                     ..image
                 },

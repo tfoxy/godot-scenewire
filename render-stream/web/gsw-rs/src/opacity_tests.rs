@@ -304,6 +304,19 @@ pub fn protocol21_preview_request_requires_grant_and_retains_record() {
     assert_eq!(g.applier.as_ref().unwrap().loading_preview_region(&p.hash,p.region).unwrap().rgba, [1,2,3,4]);
 }
 
+/// This receiver takes neither the maps nor the globals of `canvas2d` (render-stream.md "Canvas
+/// 2D"), so it refuses a session that carries the grant.
+#[test]
+#[wasm_bindgen]
+pub fn canvas2d_session_is_refused() {
+    let data = include_bytes!("../../../protocol/golden-24/canvas2d/canvas2d-small.rs24");
+    let spans = wire::split_records(data, 24).unwrap();
+    let mut g = GswRs::new_without_canvas(r#"{"live_protocol":24}"#).unwrap();
+    g.rx = data[..spans[1].offset].to_vec();
+    assert_eq!(g.live_session(g.rx.len(), 24.0), -1);
+    assert!(g.error().starts_with("canvas2d-grant:"), "{}", g.error());
+}
+
 #[test]
 #[wasm_bindgen]
 pub fn protocol21_preview_grant_checks_run_before_gl() {

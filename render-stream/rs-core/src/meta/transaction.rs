@@ -164,6 +164,11 @@ pub(super) fn check_transaction(ck: &mut Ck, meta: Value, tx: &mut TxMeta) -> Re
     let has_pt = ck.has_key(meta, "particles");
     let has_rp = ck.has_key(meta, "removed_particles");
     let has_pe = ck.has_key(meta, "particle_emits");
+    // `canvas2d` (render-stream.md "Canvas 2D"), after `particle_emits` and before `shader_time`.
+    // The keys are read whatever the session says; the validator checks them against its grant.
+    let has_gl = ck.has_key(meta, "globals");
+    let has_rg = ck.has_key(meta, "removed_globals");
+    let has_root = ck.has_key(meta, "root_view");
     // /13's `predict_check`, on every transaction, right
     // before `blocks` (after `shader_time` when present).
     // render-stream.md "Non-root viewports": /16's optional `removed_viewports` and
@@ -182,6 +187,9 @@ pub(super) fn check_transaction(ck: &mut Ck, meta: Value, tx: &mut TxMeta) -> Re
         (has_pt, "particles"),
         (has_rp, "removed_particles"),
         (has_pe, "particle_emits"),
+        (has_gl, "globals"),
+        (has_rg, "removed_globals"),
+        (has_root, "root_view"),
         (has_time, "shader_time"),
         (has_rv, "removed_viewports"),
         (has_vp, "viewports"),
@@ -209,6 +217,9 @@ pub(super) fn check_transaction(ck: &mut Ck, meta: Value, tx: &mut TxMeta) -> Re
         + has_pt as usize
         + has_rp as usize
         + has_pe as usize
+        + has_gl as usize
+        + has_rg as usize
+        + has_root as usize
         + has_rv as usize
         + has_vp as usize
         + 1;
@@ -588,7 +599,10 @@ pub(super) fn check_transaction(ck: &mut Ck, meta: Value, tx: &mut TxMeta) -> Re
         return Err(ck.schema("\"textures\" is not an array"));
     };
     for &t in textures {
-        let t = check_texture(ck, t)?;
+        let (t, shading) = check_texture(ck, t)?;
+        if let Some(f) = shading {
+            tx.map_shading.push((tx.textures.len() as u32, f));
+        }
         tx.textures.push(t);
     }
     {
@@ -699,6 +713,66 @@ pub(super) fn check_transaction(ck: &mut Ck, meta: Value, tx: &mut TxMeta) -> Re
             };
             tx.particle_emits.push(e);
         }
+    }
+    if has_gl {
+        let at = keys.iter().position(|&k| k == "globals").unwrap();
+        let Some(globals) = ck.arr(f.at(at)) else {
+            return Err(ck.schema("\"globals\" is not an array"));
+        };
+        if globals.is_empty() {
+            return Err(ck.schema("\"globals\" is empty (an empty table is the absent key)"));
+        }
+        for &g in globals {
+            let g = check_global(ck, g)?;
+            if tx.globals.last().is_some_and(|last: &ParamMeta| {
+                js_cmp(last.name.as_bytes(), g.name.as_bytes()) != Ordering::Less
+            }) {
+                return Err(ck.schema("\"globals\" is not sorted strictly ascending by name"));
+            }
+            tx.globals.push(g);
+        }
+    }
+    if has_rg {
+        let at = keys.iter().position(|&k| k == "removed_globals").unwrap();
+        let Some(names) = ck.arr(f.at(at)) else {
+            return Err(ck.schema("\"removed_globals\" is not an array"));
+        };
+        if names.is_empty() {
+            return Err(ck.schema("\"removed_globals\" is empty (an empty list is the absent key)"));
+        }
+        for &n in names {
+            let Some(name) = ck.owned(n) else {
+                return Err(ck.schema("a removed_globals[] element is not a string"));
+            };
+            if tx.removed_globals.last().is_some_and(|last: &Box<str>| {
+                js_cmp(last.as_bytes(), name.as_bytes()) != Ordering::Less
+            }) {
+                return Err(ck.schema("\"removed_globals\" is not strictly ascending"));
+            }
+            tx.removed_globals.push(name);
+        }
+    }
+    if has_root {
+        let at = keys.iter().position(|&k| k == "root_view").unwrap();
+        let view = (|| {
+            let v = ck.fields(f.at(at), ROOT_VIEW_KEYS)?;
+            let canvas_cull_mask = u32::try_from(ck.int(v.at(0))?).ok()?;
+            let &[transforms, vertices] = ck.arr(v.at(1))? else {
+                return None;
+            };
+            Some(RootViewMeta {
+                canvas_cull_mask,
+                snap_2d: [ck.boolean(transforms)?, ck.boolean(vertices)?],
+                f: ck.uint(v.at(2))?,
+                clear_color: [0.0; 4],
+            })
+        })();
+        let Some(view) = view else {
+            return Err(ck.schema(
+                "\"root_view\" must be {canvas_cull_mask, snap_2d, f}: a u32, two booleans and an offset",
+            ));
+        };
+        tx.root_view = Some(view);
     }
     if has_time {
         let at = keys.iter().position(|&k| k == "shader_time").unwrap();

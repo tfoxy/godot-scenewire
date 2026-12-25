@@ -275,6 +275,9 @@ impl Validator {
                 },
             ));
         }
+        if self.session.canvas2d.is_some() {
+            self.check_canvas2d_refs()?;
+        }
         // mesh-ref
         let mut bad: Vec<Id> = Vec::new();
         for &(i, cmds_changed) in &d.items {
@@ -417,6 +420,63 @@ impl Validator {
         self.check_unsupported()
     }
 
+    /// render-stream.md "Canvas 2D": the textures that maps and `rid` globals name. A map is
+    /// re-checked when its canvas texture, the map, or a proxy map's target changed or went.
+    fn check_canvas2d_refs(&self) -> Result<(), Error> {
+        let (tx, st, ix) = (&self.tx, &self.state, &self.idx);
+        let w = std::format_args!("transaction seq {}", tx.seq);
+        let plain = |t: &Texture| {
+            t.status == EntryStatus::Ok
+                && matches!(
+                    t.kind,
+                    TextureKind::Image | TextureKind::Placeholder | TextureKind::Viewport
+                )
+        };
+        let may_be_map = |id: Id| {
+            st.textures.get(&id).is_some_and(|t| {
+                plain(t)
+                    || (t.kind == TextureKind::Proxy
+                        && t.status == EntryStatus::Ok
+                        && t.target.and_then(|tg| st.textures.get(&tg)).is_some_and(plain))
+            })
+        };
+        let mut check: Vec<Id> = Vec::new();
+        let changed = tx.textures.iter().map(|t| t.id);
+        for id in changed.chain(self.removed.textures.iter().copied()) {
+            check.push(id);
+            check.extend(users(&ix.map_users, id));
+            for proxy in users(&ix.proxy_users, id) {
+                check.extend(users(&ix.map_users, proxy));
+            }
+        }
+        sorted_dedup(&mut check);
+        for id in check {
+            let Some(maps) = st.textures.get(&id).and_then(|t| t.canvas.as_ref()?.maps) else {
+                continue;
+            };
+            for map in [maps.normal, maps.specular].into_iter().flatten() {
+                if !may_be_map(map) {
+                    return Err(Error::new(
+                        "texture-ref",
+                        format!("{w}: canvas texture {id}'s map names texture {map}, which cannot be a map"),
+                    ));
+                }
+            }
+        }
+        if !tx.globals.is_empty() || !self.removed.textures.is_empty() {
+            for g in &st.globals {
+                let ParamValue::Tex(t) = g.value else { continue };
+                if !st.textures.contains_key(&t) {
+                    return Err(Error::new(
+                        "texture-ref",
+                        format!("{w}: global \"{}\" names texture {t}, which has no entry", g.name),
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// The declared `unsupported[]` list against the maintained derived entries.
     #[allow(clippy::collapsible_match)]
     fn check_unsupported(&self) -> Result<(), Error> {
@@ -435,6 +495,11 @@ impl Validator {
         let mut d_pt = 0usize;
         let mut declared_stack = false;
         let mut declared_snap = false;
+        let mut declared_channel = false;
+        // Under `canvas2d` the snap flags are this transaction's, not the session's.
+        let snap_declared = tx
+            .root_view
+            .map_or(self.snap_declared, |v| v.snap_2d != [false; 2]);
         let actual_stack = ix.stack_ties > 0;
         // WB (/11): a patch's null `unsupported` resolves to the base's list, which must still
         // hold for the new state.
@@ -519,13 +584,27 @@ impl Validator {
                         {
                             return Err(mm(format!("snap-2d entry names op {op}, expected a viewport_set_snap_2d_*_to_pixel setter")));
                         }
-                        if !self.snap_declared {
-                            return Err(mm(
-                                "snap-2d entry present while the session declares no snap_2d flag"
-                                    .into(),
-                            ));
+                        if !snap_declared {
+                            return Err(mm("snap-2d entry present while no snap_2d flag is set".into()));
                         }
                         declared_snap = true;
+                    }
+                    "canvas-texture-channel" => {
+                        if self.session.canvas2d.is_none() {
+                            return Err(Error::new(
+                                "meta-schema",
+                                format!("{w}: a {reason} entry needs the canvas2d grant"),
+                            ));
+                        }
+                        if op != "canvas_texture_set_channel" {
+                            return Err(mm(format!(
+                                "canvas-texture-channel entry names op {op}, expected canvas_texture_set_channel"
+                            )));
+                        }
+                        if declared_channel {
+                            return Err(mm("canvas-texture-channel entry is repeated".into()));
+                        }
+                        declared_channel = true;
                     }
                     _ => {}
                 }
@@ -709,11 +788,8 @@ impl Validator {
                 "two attached canvases share (layer, sublayer), but no canvas-stacking-tie entry is declared".into(),
             ));
         }
-        if self.snap_declared && !declared_snap {
-            return Err(mm(
-                "the session declares a snap_2d flag, but this transaction has no snap-2d entry"
-                    .into(),
-            ));
+        if snap_declared && !declared_snap {
+            return Err(mm("a snap_2d flag is set, but this transaction has no snap-2d entry".into()));
         }
         Ok(())
     }

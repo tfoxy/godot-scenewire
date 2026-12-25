@@ -532,6 +532,8 @@ pub struct Session {
     pub client_tweens: bool,
     /// The session granted input echo (render-stream.md "Input echo").
     pub input_echo: bool,
+    /// The `canvas2d` grant (render-stream.md "Canvas 2D").
+    pub canvas2d: Option<Canvas2dGrant>,
     /// Explicit rigid3d version 1 grant.
     pub rigid3d: bool,
     /// /21: opt-in advisory loading previews.
@@ -697,6 +699,16 @@ pub struct ParamMeta {
     pub n: u64,
     pub tex: Option<Id>,
     pub f: u64,
+}
+
+/// A transaction's `root_view` as on the wire, plus its lifted colour.
+#[derive(Clone, Copy, Debug)]
+pub struct RootViewMeta {
+    pub canvas_cull_mask: u32,
+    pub snap_2d: [bool; 2],
+    pub f: u64,
+    /// Zero until the validator lifts it from `param_f64`.
+    pub clear_color: [f32; 4],
 }
 
 #[derive(Clone, Debug)]
@@ -920,6 +932,12 @@ pub struct TxMeta {
     /// /13: `predict_check`, the XXH64 of the
     /// reconstructed `mesh_f32` ‖ `mesh_u8` ‖ `mm_f32`.
     pub predict_check: Option<u64>,
+    /// `canvas2d`: `globals`, `removed_globals` and `root_view` (each absent without the grant).
+    pub globals: Vec<ParamMeta>,
+    pub removed_globals: Vec<Box<str>>,
+    pub root_view: Option<RootViewMeta>,
+    /// `canvas2d`: for each `textures` entry with maps, its index there and its `f`.
+    pub map_shading: Vec<(u32, u64)>,
     pub default_texture_filter: Option<Filter>,
     pub default_texture_repeat: Option<Repeat>,
     pub removed_canvases: Vec<i64>,
@@ -972,6 +990,10 @@ impl TxMeta {
         self.unknown_items = None;
         self.shader_time_f = None;
         self.predict_check = None;
+        self.globals.clear();
+        self.removed_globals.clear();
+        self.root_view = None;
+        self.map_shading.clear();
         self.removed_canvases.clear();
         self.removed_items.clear();
         self.removed_textures.clear();

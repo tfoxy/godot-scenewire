@@ -794,6 +794,17 @@ fn texture(w: &mut W, t: &Texture) {
             w.raw(",");
             w.key("repeat");
             w.str(c.repeat.as_str());
+            if let Some(m) = &c.maps {
+                w.raw(",");
+                w.key("normal");
+                w.opt_id(m.normal);
+                w.raw(",");
+                w.key("specular");
+                w.opt_id(m.specular);
+                w.raw(",");
+                w.key("specular_shininess");
+                w.floats(&m.specular_shininess);
+            }
             w.raw("}");
         }
         None => w.raw("null"),
@@ -1380,6 +1391,24 @@ fn write_state_as(out: &mut Vec<u8>, st: &ResolvedState, godot: bool) {
         w.raw(",");
         w.key("particles");
         list(w, st.particles.values(), particles);
+    }
+    // `canvas2d`: both keys, only under the grant.
+    if let Some(view) = &st.root_view {
+        w.raw(",");
+        w.key("globals");
+        params(w, &st.globals);
+        w.raw(",");
+        w.key("root_view");
+        w.raw("{");
+        w.key("canvas_cull_mask");
+        w.int(i64::from(view.canvas_cull_mask));
+        w.raw(",");
+        w.key("snap_2d");
+        list(w, view.snap_2d.iter(), |w, &on| w.raw(if on { "true" } else { "false" }));
+        w.raw(",");
+        w.key("clear_color");
+        w.floats(&view.clear_color);
+        w.raw("}");
     }
     // right after `particles`, only when non-empty.
     if !st.viewports.is_empty() {

@@ -94,6 +94,39 @@ pub(super) fn lift_param(p: &meta::ParamMeta, f64b: F64s) -> Param {
 }
 
 /// `liftCommand` for one item's commands, into `out`.
+/// render-stream.md "Canvas 2D": the clear colour and each map shading, lifted from `param_f64`
+/// into the transaction's own entries. Their offsets are already checked.
+pub(super) fn lift_canvas2d(tx: &mut TxMeta, f64b: F64s, offset: usize) -> Result<(), Error> {
+    let four = |f: u64, what: &str| -> Result<[f32; 4], Error> {
+        let mut out = [0.0; 4];
+        for (k, out) in out.iter_mut().enumerate() {
+            let wide = f64b.get(f as usize + k);
+            *out = wide as f32;
+            if !out.is_finite() || f64::from(*out) != wide {
+                return Err(Error::new(
+                    "meta-schema",
+                    format!("record at offset {offset}: {what} is not a finite binary32 value"),
+                ));
+            }
+        }
+        Ok(out)
+    };
+    for &(i, f) in &tx.map_shading {
+        let shading = four(f, "a map shading number")?;
+        if let Some(maps) = tx.textures[i as usize]
+            .canvas
+            .as_mut()
+            .and_then(|c| c.maps.as_mut())
+        {
+            maps.specular_shininess = shading;
+        }
+    }
+    if let Some(view) = tx.root_view.as_mut() {
+        view.clear_color = four(view.f, "the root clear colour")?;
+    }
+    Ok(())
+}
+
 pub(super) fn lift_commands(cmds: &[CmdMeta], fb: F32s, ib: I32s, out: &mut Commands) {
     out.list.clear();
     out.f32s.clear();

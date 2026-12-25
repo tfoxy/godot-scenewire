@@ -228,6 +228,11 @@ pub(super) fn check_session(ck: &mut Ck, meta: Value, blocks: &mut Vec<BlockDesc
         let i = keys.iter().position(|&k| k == "blocks").unwrap();
         keys.insert(i, "input_echo");
     }
+    let canvas2d = ck.has_key(meta, "canvas2d");
+    if canvas2d {
+        let i = keys.iter().position(|&k| k == "blocks").unwrap();
+        keys.insert(i, "canvas2d");
+    }
     let rigid3d = ck.has_key(meta, "rigid3d");
     if rigid3d {
         let i = keys.iter().position(|&k| k == "blocks").unwrap();
@@ -260,11 +265,32 @@ pub(super) fn check_session(ck: &mut Ck, meta: Value, blocks: &mut Vec<BlockDesc
         && (ck.int(at("rigid3d")) != Some(i64::from(crate::rigid3d::VERSION))
             || client_tweens
             || input_echo
+            || canvas2d
             || loading_previews
             || client_flipbooks)
     {
         return Err(ck.err("rigid3d-grant", "invalid or incompatible rigid3d grant"));
     }
+    let canvas2d = if canvas2d {
+        let grant = (|| {
+            let g = ck.fields(at("canvas2d"), CANVAS2D_KEYS)?;
+            if ck.int(g.at(0))? != 1 {
+                return None;
+            }
+            let mipmap_blend = enum_of(ck, g.at(1), MipmapBlend::ALL, MipmapBlend::as_str)?;
+            let anisotropy = ck.int(g.at(2)).filter(|n| [1, 2, 4, 8, 16].contains(n))? as u8;
+            let bias = ck.doc.as_num(g.at(3))?;
+            let mipmap_bias = bias as f32;
+            (mipmap_bias.is_finite() && f64::from(mipmap_bias) == bias).then_some(Canvas2dGrant {
+                mipmap_blend,
+                anisotropy,
+                mipmap_bias,
+            })
+        })();
+        Some(grant.ok_or_else(|| ck.schema("invalid canvas2d grant"))?)
+    } else {
+        None
+    };
     let loading_previews = if loading_previews {
         let f = ck.fields(at("loading_previews"), &["page", "region"])
             .ok_or_else(|| ck.schema("loading_previews requires page, region in order"))?;
@@ -665,6 +691,7 @@ pub(super) fn check_session(ck: &mut Ck, meta: Value, blocks: &mut Vec<BlockDesc
         unknown_item_skip: skip_declared,
         client_tweens,
         input_echo,
+        canvas2d,
         rigid3d,
         loading_previews,
         client_flipbooks,

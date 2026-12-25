@@ -1,6 +1,6 @@
 //! Resolved textures, canvas textures, and payload variants.
 
-use super::{AdoptedContent, EntryStatus, Filter, Hash, Id, Origin, Repeat};
+use super::{AdoptedContent, CanvasMaps, EntryStatus, Filter, Hash, Id, Origin, Repeat};
 
 // render-stream.md "Textures and variants": the encoding of a texture variant, in wire (sorted) order.
 wire_enum!(VariantEncoding { Block = "block", Uastc = "uastc", Etc1s = "etc1s", Astc = "astc", Astc4096 = "astc4096" });
@@ -92,6 +92,8 @@ pub struct CanvasTexture {
     pub diffuse: Option<Id>,
     pub filter: Filter,
     pub repeat: Repeat,
+    /// `Some` exactly under the `canvas2d` grant.
+    pub maps: Option<CanvasMaps>,
 }
 
 /// A texture-table entry, exactly as on the wire (render-stream.md "Textures and variants").

@@ -346,6 +346,33 @@ impl Validator {
                 }
             }
         }
+        if let Some(view) = tx.root_view {
+            let full = tx.is_full();
+            let changed = full || !tx.globals.is_empty() || !tx.removed_globals.is_empty();
+            undo.push(Undo::Canvas2d(st.root_view, changed.then(|| st.globals.clone())));
+            let by_name = |a: &str, b: &str| crate::json::js_cmp(a.as_bytes(), b.as_bytes());
+            if full {
+                st.globals.clear();
+            } else if !tx.removed_globals.is_empty() {
+                st.globals.retain(|g| {
+                    tx.removed_globals
+                        .binary_search_by(|name| by_name(name, &g.name))
+                        .is_err()
+                });
+            }
+            for g in &tx.globals {
+                let param = lift_param(g, F64s(bl[5]));
+                match st.globals.binary_search_by(|x| by_name(&x.name, &param.name)) {
+                    Ok(at) => st.globals[at] = param,
+                    Err(at) => st.globals.insert(at, param),
+                }
+            }
+            st.root_view = Some(RootView {
+                canvas_cull_mask: view.canvas_cull_mask,
+                snap_2d: view.snap_2d,
+                clear_color: view.clear_color,
+            });
+        }
         for t in &tx.textures {
             if st.textures.get(&t.id) == Some(t) {
                 self.was_new[2].push(false);
@@ -608,6 +635,12 @@ impl Validator {
                         st.items.insert(id, p);
                     }
                 }
+                Undo::Canvas2d(view, globals) => {
+                    st.root_view = view;
+                    if let Some(globals) = globals {
+                        st.globals = globals;
+                    }
+                }
                 Undo::Texture(id, prev) => {
                     match prev {
                         Some(p) => st.textures.insert(id, p),
@@ -704,6 +737,9 @@ impl Validator {
             if let Some(tg) = old.as_ref().and_then(|o| o.target) {
                 ix.proxy_users.remove(&(tg, id));
             }
+            for map in old.iter().flat_map(|o| o.maps).flatten() {
+                ix.map_users.remove(&(map, id));
+            }
             let old_status = old.as_ref().map(|o| o.status);
             let old_u = old.as_ref().is_some_and(|o| o.u);
             match st.textures.get(&id) {
@@ -716,12 +752,21 @@ impl Validator {
                     if let Some(tg) = target {
                         ix.proxy_users.insert((tg, id));
                     }
+                    let maps = t
+                        .canvas
+                        .as_ref()
+                        .and_then(|c| c.maps)
+                        .map_or([None; 2], |m| [m.normal, m.specular]);
+                    for map in maps.into_iter().flatten() {
+                        ix.map_users.insert((map, id));
+                    }
                     ix.tex.insert(
                         id,
                         TexIdx {
                             status: t.status,
                             diffuse,
                             target,
+                            maps,
                             u: old_u,
                         },
                     );

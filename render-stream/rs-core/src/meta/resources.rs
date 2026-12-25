@@ -64,6 +64,24 @@ pub(super) fn check_param(ck: &mut Ck, p: Value, wherein: &str) -> Result<ParamM
     })
 }
 
+/// A `canvas2d` global: a param whose type a global can be declared with, one element of it
+/// except for `mat2`'s packed array of four (render-stream.md "Canvas 2D").
+pub(super) fn check_global(ck: &mut Ck, p: Value) -> Result<ParamMeta, Error> {
+    use VariantType::*;
+    let g = check_param(ck, p, "globals[]")?;
+    let n = match g.ty {
+        PackedFloat32Array => 4,
+        Bool | Int | Float | Vector2 | Vector2i | Rect2 | Rect2i | Vector3 | Vector3i
+        | Transform2d | Vector4 | Vector4i | Basis | Transform3d | Projection | Color | Rid
+        | Nil => 1,
+        _ => return Err(ck.err("param-entry", "a global has a type no global can have")),
+    };
+    if g.n != n {
+        return Err(ck.err("param-entry", format!("a global's \"n\" is {}, not {n}", g.n)));
+    }
+    Ok(g)
+}
+
 /// The origin of a resource-table entry: "created" below /8, "created" or "adopted" from /8
 ///.
 fn table_origin(ck: &Ck, v: Value) -> Option<Origin> {
@@ -202,7 +220,9 @@ pub(super) fn check_variants(ck: &mut Ck, v: Value, what: &str) -> Result<Vec<Te
 }
 
 /// `checkTextureEntrySchema`.
-pub(super) fn check_texture(ck: &mut Ck, t: Value) -> Result<Texture, Error> {
+/// A `textures[]` entry, and the `f` of its map shading when it has the `canvas2d` shape.
+pub(super) fn check_texture(ck: &mut Ck, t: Value) -> Result<(Texture, Option<u64>), Error> {
+    let mut shading_f = None;
     let err = |ck: &Ck, d: &str| ck.schema(format!("a textures[] entry {d}"));
     // at /8 `adopted_content` follows `origin` and
     // `source_format` follows `format`, so the later keys shift by one, then two.
@@ -355,7 +375,14 @@ pub(super) fn check_texture(ck: &mut Ck, t: Value) -> Result<Texture, Error> {
     let canvas = if ck.null(f.at(14 + cs)) {
         None
     } else {
-        let Some(c) = ck.fields(f.at(14 + cs), CANVAS_TEXTURE_KEYS) else {
+        // The long shape is the `canvas2d` one; which shape the session takes is the validator's.
+        let long = ck.has_key(f.at(14 + cs), "normal");
+        let keys = if long {
+            CANVAS_TEXTURE_KEYS_MAPS
+        } else {
+            CANVAS_TEXTURE_KEYS
+        };
+        let Some(c) = ck.fields(f.at(14 + cs), keys) else {
             return Err(err(ck, "\"canvas\" has the wrong keys"));
         };
         let Some(diffuse) = ck.opt_id1(c.at(0)) else {
@@ -370,13 +397,29 @@ pub(super) fn check_texture(ck: &mut Ck, t: Value) -> Result<Texture, Error> {
         let Some(repeat) = repeat(ck, c.at(2)) else {
             return Err(err(ck, "\"canvas.repeat\" is invalid"));
         };
+        let maps = if long {
+            let (Some(normal), Some(specular), Some(fo)) =
+                (ck.opt_id1(c.at(3)), ck.opt_id1(c.at(4)), ck.uint(c.at(5)))
+            else {
+                return Err(err(ck, "\"canvas\" has an invalid \"normal\", \"specular\" or \"f\""));
+            };
+            shading_f = Some(fo);
+            Some(CanvasMaps {
+                normal,
+                specular,
+                specular_shininess: [0.0; 4],
+            })
+        } else {
+            None
+        };
         Some(CanvasTexture {
             diffuse,
             filter,
             repeat,
+            maps,
         })
     };
-    Ok(Texture {
+    let texture = Texture {
         id,
         origin,
         adopted_content,
@@ -397,7 +440,8 @@ pub(super) fn check_texture(ck: &mut Ck, t: Value) -> Result<Texture, Error> {
         viewport,
         target,
         canvas,
-    })
+    };
+    Ok((texture, shading_f))
 }
 
 /// `checkMeshEntrySchema` (with `checkMeshSurfaceSchema`).

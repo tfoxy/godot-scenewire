@@ -90,6 +90,34 @@ pub fn deep_equal(a: &J, b: &J) -> bool {
     }
 }
 
+/// Puts into `expected`, a parsed decoded companion, the block values of its `text` read with
+/// correct rounding. The decoder takes them from binary, while serde_json's default parser reads
+/// some decimals one bit off (7/30). Metadata is decimal text on both sides and stays as that
+/// parser reads it. None: `text` has no records with blocks.
+pub fn exact_blocks(expected: &mut J, text: &[u8]) -> Option<()> {
+    use serde_json::value::RawValue;
+    type Fields<'a> = BTreeMap<&'a str, &'a RawValue>;
+    let top: Fields = serde_json::from_slice(text).ok()?;
+    let records: Vec<Fields> = serde_json::from_str(top.get("records")?.get()).ok()?;
+    for (i, record) in records.iter().enumerate() {
+        let blocks: Vec<&RawValue> = serde_json::from_str(record.get("blocks")?.get()).ok()?;
+        for (j, block) in blocks.iter().enumerate() {
+            // A `u8` block is an object (its length and digest), not a list of numbers.
+            let text = block.get();
+            let Some(list) = text.strip_prefix('[').and_then(|t| t.strip_suffix(']')) else {
+                continue;
+            };
+            let values = expected["records"][i]["blocks"][j].as_array_mut()?;
+            for (value, number) in values.iter_mut().zip(list.split(',')) {
+                if value.is_f64() {
+                    *value = J::from(number.trim().parse::<f64>().ok()?);
+                }
+            }
+        }
+    }
+    Some(())
+}
+
 /// Resolves a whole recording through the validator: `{schema, transactions: [{seq, frame,
 /// state}]}` (the excepted fields stripped) and the resource list.
 pub fn resolve_recording(data: &[u8], version: u8, opts: GoldenOptions) -> Result<(J, J), Error> {
@@ -102,6 +130,7 @@ pub fn resolve_recording(data: &[u8], version: u8, opts: GoldenOptions) -> Resul
             early_prune: opts.early_prune,
             no_predict_reset: opts.no_predict_reset,
             item_meta: Default::default(),
+            canvas2d: true,
         },
     )
 }
@@ -252,6 +281,7 @@ impl Suite<'_> {
             early_prune: self.opts.early_prune,
             no_predict_reset: self.opts.no_predict_reset,
             item_meta: Default::default(),
+            canvas2d: true,
         }
     }
 
@@ -462,8 +492,12 @@ impl Suite<'_> {
     }
 
     fn indexed_json(&mut self, entry: &J) -> Option<J> {
-        let result = serde_json::from_slice(&self.indexed_bytes(entry)?);
-        match result {
+        let data = self.indexed_bytes(entry)?;
+        self.parsed(entry, &data)
+    }
+
+    fn parsed(&mut self, entry: &J, data: &[u8]) -> Option<J> {
+        match serde_json::from_slice(data) {
             Ok(value) => Some(value),
             Err(e) => {
                 self.ok(
@@ -518,7 +552,12 @@ impl Suite<'_> {
                 format!("{file} validates"),
                 result.err().map_or_else(String::new, |e| e.to_string()),
             );
-            let expected = self.indexed_json(&entry["decoded"]);
+            let text = self.indexed_bytes(&entry["decoded"]);
+            let expected = text.and_then(|text| {
+                let mut expected = self.parsed(&entry["decoded"], &text)?;
+                exact_blocks(&mut expected, &text);
+                Some(expected)
+            });
             match canon::decoded_recording(&data, 24) {
                 Ok(decoded) => {
                     if let Some(expected) = expected {

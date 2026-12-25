@@ -98,6 +98,10 @@ pub struct Options {
     /// `Unknown` (the default: a recording) accepts and validates `item_meta` records; `NotAsked`
     /// refuses them (`item-meta-unexpected`); `Asked` checks each grant against the request.
     pub item_meta: ItemMetaAsk,
+    /// Whether the consumer takes the `canvas2d` grant (render-stream.md "Canvas 2D"). `true`
+    /// (the default: recordings and tools) accepts and validates it; `false` refuses a session
+    /// that has it (`canvas2d-grant`).
+    pub canvas2d: bool,
 }
 
 impl Options {
@@ -109,6 +113,7 @@ impl Options {
             early_prune: false,
             no_predict_reset: false,
             item_meta: ItemMetaAsk::Unknown,
+            canvas2d: true,
         }
     }
 }
@@ -232,6 +237,8 @@ struct TexIdx {
     diffuse: Option<Id>,
     /// /16: a proxy entry's `target` (render-stream.md "Non-root viewports").
     target: Option<Id>,
+    /// `canvas2d`: a canvas texture's normal and specular maps.
+    maps: [Option<Id>; 2],
     /// The texture makes a tex-bearing command derive `unsupported-texture` (it is unsupported, or
     /// a canvas texture whose diffuse is).
     u: bool,
@@ -299,6 +306,8 @@ struct Index {
     diffuse_users: BTreeSet<(Id, Id)>,
     /// /16: (target, proxy) for every proxy entry with a non-null `target`.
     proxy_users: BTreeSet<(Id, Id)>,
+    /// `canvas2d`: (map, canvas texture) for every non-null map.
+    map_users: BTreeSet<(Id, Id)>,
     shader_users: BTreeSet<(Id, Id)>,
     mat_tex_users: BTreeSet<(Id, Id)>,
     shader_tex_users: BTreeSet<(Id, Id)>,
@@ -390,7 +399,10 @@ fn measure_motion(
                 st.particles.get(id),
                 users(&idx.pt_users, *id),
             ),
-            Undo::Texture(..) | Undo::Shader(..) | Undo::Material(..) => {
+            Undo::Texture(..)
+            | Undo::Shader(..)
+            | Undo::Material(..)
+            | Undo::Canvas2d(..) => {
                 m.changes |= Change::RESOURCE
             }
             Undo::Viewport(id, prev) => motion::viewport(m, prev.as_ref(), st.viewports.get(id)),
@@ -518,6 +530,8 @@ enum Undo {
     Particles(Id, Option<Particles>),
     /// /16.
     Viewport(Id, Option<ViewportSurface>),
+    /// `canvas2d`: the previous root view, and the previous globals when they changed.
+    Canvas2d(Option<RootView>, Option<Vec<Param>>),
 }
 
 /// A resource payload's decoded shape, for `resource-payload`.
@@ -731,6 +745,8 @@ pub struct Validator {
     opts: Options,
     /// W11c receiver sabotage `no-prune` ([`Validator::set_no_prune`]).
     no_prune: bool,
+    /// [`Validator::set_general_parser`].
+    general_parser: bool,
     /// PH2 sabotage `ph2-skip-body-digest` ([`Validator::set_skip_body_digests`]): a dynamic mesh
     /// body gets no digest, so a changed body resolves equal to the old one. It shows that the
     /// body digests are state identity, which [`DigestPolicy::Never`] must keep.
@@ -898,6 +914,7 @@ impl Validator {
         mut opts: Options,
     ) -> Result<Validator, Error> {
         opts.item_meta = ItemMetaAsk::NotAsked;
+        opts.canvas2d = false;
         Self::new_session(session_record, offset, opts, true)
     }
 
@@ -934,6 +951,12 @@ impl Validator {
                 ));
             }
         };
+        if session.canvas2d.is_some() && !opts.canvas2d {
+            return Err(Error::new(
+                "canvas2d-grant",
+                "this consumer does not take the canvas2d grant",
+            ));
+        }
         if session.rigid3d != rigid3d_offered {
             let detail = if rigid3d_offered {
                 "required rigid3d grant is missing"
@@ -1023,6 +1046,7 @@ impl Validator {
         Ok(Validator {
             opts,
             no_prune: false,
+            general_parser: false,
             skip_body_digests: false,
             skipping: false,
             skipped_tx: 0,
@@ -1364,6 +1388,13 @@ impl Validator {
             ));
         }
         Ok(())
+    }
+
+    /// Decodes every later record with the general parser, for tests that compare it with the
+    /// transaction fast path.
+    #[doc(hidden)]
+    pub fn set_general_parser(&mut self, on: bool) {
+        self.general_parser = on;
     }
 
     /// W11c receiver sabotage `no-prune` (the W11c row): this receiver keeps

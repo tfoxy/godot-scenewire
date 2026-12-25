@@ -67,6 +67,7 @@ pub fn core_bench(data: &[u8], digest_inline: bool) -> Result<Vec<f64>, JsValue>
         early_prune: false,
         no_predict_reset: false,
         item_meta: Default::default(),
+        canvas2d: false,
     };
     let mut v = Validator::new(spans[0].bytes(data), spans[0].offset, opts).map_err(err)?;
     let mut out = Vec::with_capacity(spans.len());

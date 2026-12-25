@@ -109,6 +109,7 @@ fn cached_diffuse_changes_match_fresh_after_rebind_remove_and_full() {
             diffuse: Some(5),
             filter: Filter::Default,
             repeat: Repeat::Default,
+            maps: None,
         });
         s.textures.insert(id, texture);
     }

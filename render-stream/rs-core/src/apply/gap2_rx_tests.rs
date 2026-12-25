@@ -33,6 +33,7 @@ fn adopted_canvas(id: Id, diffuse: Id) -> Texture {
             diffuse: Some(diffuse),
             filter: Filter::Default,
             repeat: Repeat::Default,
+            maps: None,
         }),
     }
 }

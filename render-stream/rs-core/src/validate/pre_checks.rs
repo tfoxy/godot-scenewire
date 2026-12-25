@@ -13,6 +13,33 @@ impl Validator {
                 "\"unknown_items\" must be present exactly when the session declares unknown_item_policy \"skip\"".into(),
             ));
         }
+        // render-stream.md "Canvas 2D": the keys and the `canvas` shape follow the grant.
+        let mismatch = if self.session.canvas2d.is_some() {
+            if tx.textures.iter().any(|t| t.reason == Some("canvas-texture-channel")) {
+                return Err(schema(
+                    "texture reason \"canvas-texture-channel\" is not used under the canvas2d grant"
+                        .into(),
+                ));
+            }
+            tx.root_view.is_none()
+                || tx
+                    .textures
+                    .iter()
+                    .any(|t| t.canvas.as_ref().is_some_and(|c| c.maps.is_none()))
+        } else {
+            tx.root_view.is_some()
+                || !tx.globals.is_empty()
+                || !tx.removed_globals.is_empty()
+                || !tx.map_shading.is_empty()
+        };
+        if mismatch {
+            return Err(Error::new(
+                "canvas2d-grant",
+                format!(
+                    "record at offset {offset}: a transaction key or a \"canvas\" shape does not match the session's canvas2d grant"
+                ),
+            ));
+        }
         // PM1 rule 8: an add_multimesh needs a session whose features.ops lists it.
         if !self.mm_op_declared && tx.cmds.iter().any(|c| c.op == Op::Multimesh) {
             return Err(schema(
@@ -226,6 +253,21 @@ impl Validator {
                     check(p, &|| format!("item {} instance", it.id))?;
                 }
             }
+            for p in &tx.globals {
+                check(p, &|| "global".into())?;
+            }
+        }
+        // render-stream.md "Canvas 2D": after the globals, the map shading of the listed canvas
+        // textures in table order, then the root clear colour.
+        let shading = tx.map_shading.iter().map(|&(_, f)| f);
+        for f in shading.chain(tx.root_view.map(|v| v.f)) {
+            if f != param_floats {
+                return Err(Error::new(
+                    "param-offset",
+                    format!("record at offset {offset}: canvas2d floats f={f}, expected {param_floats}"),
+                ));
+            }
+            param_floats = param_floats.saturating_add(4);
         }
         // P3-TM (render-stream.md "Transaction record"): the host's shader time is param_f64's last
         // float, after the materials' and the items' instance parameters.
@@ -752,6 +794,7 @@ impl Validator {
                 || !tx.removed_multimeshes.is_empty()
                 || !tx.removed_particles.is_empty()
                 || !tx.removed_viewports.is_empty()
+                || !tx.removed_globals.is_empty()
             {
                 return Err(e(
                     "patch-encoding",
@@ -863,6 +906,21 @@ impl Validator {
             &tx.removed_particles,
             &mut tx.particles.iter().map(|c| c.id),
         ))?;
+        for name in &tx.removed_globals {
+            let named = |other: &str| crate::json::js_cmp(other.as_bytes(), name.as_bytes());
+            if st.globals.binary_search_by(|g| named(&g.name)).is_err() {
+                return Err(e(
+                    "patch-removed",
+                    format!("removed global \"{name}\" is absent from the base"),
+                ));
+            }
+            if tx.globals.binary_search_by(|g| named(&g.name)).is_ok() {
+                return Err(e(
+                    "patch-removed",
+                    format!("global \"{name}\" is both removed and present"),
+                ));
+            }
+        }
         pr(absent("viewport", &tx.removed_viewports, &st.viewports))?;
         pr(both(
             "viewport",
