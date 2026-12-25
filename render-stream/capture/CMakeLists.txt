@@ -1135,6 +1135,13 @@ target_include_directories(rs_mesh_payload_test PRIVATE src)
 target_link_libraries(rs_mesh_payload_test PRIVATE grc_warnings)
 grc_add_test(NAME rs_mesh_payload COMMAND rs_mesh_payload_test)
 
+# The engine surface reader: logical arrays from format, counts and buffers.
+add_executable(rs_surface_reader_test
+  test/rs_surface_reader_test.cpp src/rs_surface_reader.cpp)
+target_include_directories(rs_surface_reader_test PRIVATE src)
+target_link_libraries(rs_surface_reader_test PRIVATE grc_warnings)
+grc_add_test(NAME rs_surface_reader COMMAND rs_surface_reader_test)
+
 # Gate 5.5 (G55a): the GRP1 shader payload encoder, the D11 token scan and the D7
 # CanvasItemMaterial template recognizer. Engine-free, as the GRM1
 # test is.
