@@ -559,6 +559,46 @@ fn descriptor_and_world_rejection_boundaries() {
     }
 }
 
+/// Rewrites the first mesh of a world block as the symmetric quad with these half sizes.
+fn with_half_sizes(record: &[u8], a: f32, b: f32) -> Vec<u8> {
+    edit(record, |_, blocks| {
+        let vertices = [[-a, b, 0.0], [a, b, 0.0], [a, -b, 0.0], [-a, -b, 0.0]];
+        let world = blocks.last_mut().unwrap();
+        // The camera takes 61 bytes, and the mesh's twelve pose values precede its vertices.
+        for (i, value) in vertices.iter().flatten().enumerate() {
+            let at = 61 + 4 * (12 + i);
+            world[at..at + 4].copy_from_slice(&value.to_le_bytes());
+        }
+    })
+}
+
+#[test]
+fn quad_half_sizes_stay_in_bounds() {
+    let r = records(REPLAY);
+    let below = f32::from_bits(0.125f32.to_bits() - 1);
+    let above = f32::from_bits(4f32.to_bits() + 1);
+    for (value, accepted) in [
+        (below, false),
+        (-0.5, false),
+        (above, false),
+        (0.125, true),
+        (4.0, true),
+    ] {
+        for (a, b) in [(value, 0.5), (0.5, value)] {
+            let quad = with_half_sizes(r[1], a, b);
+            let mut v = native(r[0]);
+            let got = v.accept(&quad, 0);
+            assert_eq!(got.is_ok(), accepted, "half sizes {a} and {b}");
+            if accepted {
+                let vertices = v.rigid3d_world().unwrap().meshes[0].vertices;
+                assert_eq!(vertices[1], [a, b, 0.0]);
+            } else {
+                assert_code(got, "rigid3d-world");
+            }
+        }
+    }
+}
+
 #[test]
 fn rejected_pictures_do_not_replace_world_or_hud() {
     let r = records(REPLAY);
