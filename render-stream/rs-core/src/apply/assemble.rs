@@ -184,11 +184,20 @@ impl Applier {
 
     // ------------------------------------------------------------------------------- assembly
 
-    pub(super) fn assemble(&mut self, state: &ResolvedState) {
+    pub(super) fn assemble(&mut self, state: &ResolvedState, payloads: &PayloadStore) {
         match self.loading_placeholder {
-            LoadingPlaceholder::White => self.assemble_with::<0>(state),
-            LoadingPlaceholder::None => self.assemble_with::<1>(state),
-            LoadingPlaceholder::Preview => self.assemble_with::<2>(state),
+            LoadingPlaceholder::White => {
+                self.sync_map_bindings::<0>(state, payloads);
+                self.assemble_with::<0>(state);
+            }
+            LoadingPlaceholder::None => {
+                self.sync_map_bindings::<1>(state, payloads);
+                self.assemble_with::<1>(state);
+            }
+            LoadingPlaceholder::Preview => {
+                self.sync_map_bindings::<2>(state, payloads);
+                self.assemble_with::<2>(state);
+            }
         }
     }
 
@@ -573,6 +582,11 @@ impl Applier {
                 }
                 continue;
             }
+            // A canvas texture's draw by a program that reads its maps has a slot of its own.
+            let map_base = (self.map_bindings > 0 && program != BUILTIN_PROGRAM)
+                .then(|| self.binding_keys[(program - 1) as usize])
+                .flatten();
+            let item_program = program;
             for ld in &rec.lowered.draws {
                 lowered_draws += 1;
                 let LDraw {
@@ -585,8 +599,24 @@ impl Applier {
                     msdf,
                     instanced,
                 } = *ld;
+                let program = map_base
+                    .and_then(|base| {
+                        let map = maps::map_sampling(state, tex, item_filter, item_repeat, force_repeat);
+                        let key = BindingKey { map: Some(map?), ..base };
+                        self.binding_slots.get(&key).map(|slot| slot + 1)
+                    })
+                    .unwrap_or(item_program);
+                if MODE != 0
+                    && program != item_program
+                    && self.binding_pending[(program - 1) as usize]
+                {
+                    skips += 1;
+                    continue;
+                }
                 let (texture, filter, repeat) = match tex {
-                    TexRef::White => (WHITE_TEXTURE, item_filter, item_repeat),
+                    TexRef::White | TexRef::CanvasWhite(_) => {
+                        (WHITE_TEXTURE, item_filter, item_repeat)
+                    }
                     TexRef::Wire(tid) | TexRef::Preview { wire: tid, .. } => {
                         let (canvas, drawable, gpu) = match memo {
                             Some((t, facts)) if t == tid => facts,

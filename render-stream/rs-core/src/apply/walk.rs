@@ -111,18 +111,13 @@ impl Applier {
         let mut gone: Vec<(u32, BindingKey)> = self
             .binding_slots
             .iter()
-            .filter(|(k, _)| !self.walk_keys.contains(k))
+            // The slots of canvas textures' maps are released by the assembly that follows.
+            .filter(|(k, _)| k.map.is_none() && !self.walk_keys.contains(k))
             .map(|(&key, &slot)| (slot, key))
             .collect();
         gone.sort_unstable_by_key(|(slot, _)| *slot);
-        for (_, key) in gone {
-            if let Some(slot) = self.binding_slots.remove(&key) {
-                self.binding_keys[slot as usize] = None;
-                self.list.set_binding(slot, Binding::default());
-                self.free_slots.push(slot);
-                // A released slot is logged too (program 0): its values no longer draw.
-                self.bindings_changed.push(slot);
-            }
+        for (slot, key) in gone {
+            self.release_binding(slot, key);
         }
     }
 

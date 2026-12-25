@@ -887,7 +887,7 @@ impl Applier {
             if self.loading_placeholder != LoadingPlaceholder::White {
                 self.refresh_bindings(state, delta, &resized, payloads);
             }
-            self.assemble(state);
+            self.assemble(state, payloads);
             prof::add(prof::ASSEMBLE, t);
             #[cfg(not(target_arch = "wasm32"))]
             {
@@ -899,7 +899,7 @@ impl Applier {
         if self.loading_placeholder == LoadingPlaceholder::White {
             self.refresh_bindings(state, delta, &resized, payloads);
         } else if !assembled && self.refresh_bindings(state, delta, &resized, payloads) {
-            self.assemble(state);
+            self.assemble(state, payloads);
             assembled = true;
             self.stats.reassembled = true;
         }

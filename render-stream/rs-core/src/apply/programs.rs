@@ -88,6 +88,8 @@ pub struct ProgramInfo {
     pub vertex: bool,
     /// P3-TM: the code reads `TIME`, which the executor sets from the list's shader time.
     pub time: bool,
+    /// fragment() reads SPECULAR_SHININESS from the draw's canvas texture (`canvas2d`).
+    pub maps: bool,
     /// The vertex stage may place a vertex somewhere other than where the builtin program places
     /// it (`item.xform · pos`): true unless [`vertex_keeps_positions`] proves otherwise from the
     /// code (by [`ProgramInfo::with_code`]; the transpiler's metadata does not carry it). Only
@@ -261,6 +263,7 @@ impl ProgramInfo {
             screen,
             vertex,
             time,
+            maps: doc.get(root, "specularShininess").and_then(|v| doc.as_bool(v)) == Some(true),
             vertex_moves: true,
             alpha: None,
         })

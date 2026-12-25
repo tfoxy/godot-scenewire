@@ -18,10 +18,19 @@ use gsw_canvas_draw_list::Vertex;
 pub enum TexRef {
     /// The white texel (an untextured op, or `tex: null`, Godot's default canvas texture).
     White,
+    /// The white texel for the canvas texture with this wire id ([`TexDraw::CanvasWhite`]).
+    CanvasWhite(Id),
     /// A wire texture-table id, resolved to a resident GPU texture at assembly.
     Wire(Id),
     /// A region preview selected while lowering, with UVs remapped to that region.
     Preview { wire: Id, gpu: Id },
+}
+
+impl TexRef {
+    /// Whether the draw samples the white texel.
+    pub fn is_white(self) -> bool {
+        matches!(self, TexRef::White | TexRef::CanvasWhite(_))
+    }
 }
 
 /// How a lowered command was identified as text.
@@ -318,6 +327,9 @@ pub enum TexDraw {
     /// Drawn with `RID()`, Godot's white default texture: a `freed` tombstone, or a canvas texture
     /// whose diffuse is unset, freed or not drawable.
     White,
+    /// A canvas texture drawn white whose specular map or shading is not the default: it draws as
+    /// [`TexDraw::White`] but is still a canvas texture's draw (`maps.rs`).
+    CanvasWhite,
     /// Not drawn: an id the table does not hold, or an `unsupported` entry (the wire types it).
     Skip,
 }
@@ -735,6 +747,7 @@ impl<'a> Builder<'a> {
                 let (w, h, mip) = match draw {
                     TexDraw::Sized(w, h, mip) => (w, h, mip),
                     TexDraw::White => return Some((TexRef::White, [1.0, 1.0])),
+                    TexDraw::CanvasWhite => return Some((TexRef::CanvasWhite(id), [1.0, 1.0])),
                     TexDraw::Skip => return None,
                 };
                 if mip {
@@ -824,7 +837,7 @@ fn region(b: &mut Builder<'_>, r: Region) {
     } else {
         TextKind::None
     };
-    if texref == TexRef::White {
+    if texref.is_white() {
         b.quad(dst, [0.0, 0.0, 1.0, 1.0], false, r.modulate);
     } else {
         let mut src = [s[0] * px[0], s[1] * px[1], s[2] * px[0], s[3] * px[1]];
@@ -1181,7 +1194,7 @@ fn lower_commands<'a>(
                 }
                 b.add_rect_bounds(r);
                 let d = b.begin(texref, *tile);
-                if texref == TexRef::White {
+                if texref.is_white() {
                     b.quad(r, [0.0, 0.0, 1.0, 1.0], false, *modulate);
                 } else {
                     let mut src = if let Some(frame) = frame {
@@ -1310,7 +1323,7 @@ fn lower_commands<'a>(
                 b.add_rect_bounds(*rect);
                 // TYPE_NINEPATCH: src normalized by texpixel_size and the mapping's pixel size
                 // 1/source.size when a source is given, else the whole texture (white: 1×1).
-                let (src, tps) = if texref == TexRef::White {
+                let (src, tps) = if texref.is_white() {
                     ([0.0, 0.0, 1.0, 1.0], [1.0, 1.0])
                 } else if *source != [0.0; 4] {
                     (

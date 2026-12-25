@@ -28,6 +28,7 @@ pub mod dynamic;
 mod flipbook;
 pub mod geom;
 pub mod lower;
+mod maps;
 mod loading_previews;
 pub mod material_residency;
 pub mod meshes;
@@ -178,12 +179,17 @@ pub struct ShaderRefusal {
 
 /// What one binding slot draws: the effective material, the canvas whose modulate it takes after
 /// the program, the item when the program has instance uniforms, and the code's hash.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+/// A program that reads a canvas texture's maps also has one slot per canvas texture and sampler
+/// it draws (`maps.rs`).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
 pub struct BindingKey {
     pub material: Id,
     pub canvas: Id,
     pub item: Option<Id>,
     pub hash: Hash,
+    /// The canvas texture and its sampler bits, for a draw of one by a program that reads its
+    /// maps; `None` for the item's own slot.
+    pub map: Option<(Id, u32)>,
 }
 
 /// Applier-level typed shortcuts beyond the lowering's (G7x "Scope").
@@ -922,6 +928,8 @@ pub struct Applier {
     free_slots: Vec<u32>,
     /// Keys the last walk attached (the rest are released after it).
     walk_keys: HashSet<BindingKey>,
+    /// The slots held for canvas textures' maps (`maps.rs`); the walk does not release them.
+    map_bindings: usize,
     /// This transaction's new shader refusals (the adapter drains them into `unsupported[]`).
     pub shader_refusals: Vec<ShaderRefusal>,
     refusals_reported: HashSet<(Id, Hash)>,
@@ -1190,6 +1198,7 @@ impl Applier {
             binding_keys: Vec::new(),
             free_slots: Vec::new(),
             walk_keys: HashSet::new(),
+            map_bindings: 0,
             shader_refusals: Vec::new(),
             refusals_reported: HashSet::new(),
             stale_params: HashMap::new(),

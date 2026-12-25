@@ -358,6 +358,7 @@ impl Applier {
                     canvas,
                     item: instanced.then_some(id),
                     hash,
+                    map: None,
                 })
             }
             _ => 0,

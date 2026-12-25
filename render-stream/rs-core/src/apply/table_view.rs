@@ -190,7 +190,7 @@ impl lower::Tables for TableView<'_> {
         };
         if t.kind == TextureKind::Canvas && t.status == EntryStatus::Ok {
             // A canvas texture draws its diffuse; RID() (unset, freed, not drawable) is white.
-            return match t
+            let drawn = match t
                 .canvas
                 .as_ref()
                 .and_then(|c| c.diffuse)
@@ -214,6 +214,12 @@ impl lower::Tables for TableView<'_> {
                     other => other,
                 },
                 _ => TexDraw::White,
+            };
+            // Its shading applies to a white diffuse too.
+            return if drawn == TexDraw::White && t.canvas.as_ref().is_some_and(maps::shades) {
+                TexDraw::CanvasWhite
+            } else {
+                drawn
             };
         }
         self.drawable(t)
@@ -374,7 +380,7 @@ pub(super) fn row_flags(lowered: &Lowered) -> u32 {
         && lowered
             .draws
             .iter()
-            .all(|d| d.tex == TexRef::White && d.msdf.is_none())
+            .all(|d| d.tex.is_white() && d.msdf.is_none())
     {
         ITEM_UNTEXTURED
     } else {

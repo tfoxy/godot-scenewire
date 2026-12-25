@@ -719,7 +719,7 @@ impl Applier {
             self.sync_frozen(state);
             self.attach.splice(..n, [first]);
             self.record_attach_positions();
-            self.assemble(state);
+            self.assemble(state, store);
             // Assembly compacts instance slots, including those a later bake will clone.
             self.write_instances(state, store);
             changed = true;

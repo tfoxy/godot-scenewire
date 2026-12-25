@@ -56,6 +56,7 @@ fn info(program: u32, uniforms: Vec<UniformDecl>, samplers: Vec<SamplerDecl>) ->
         screen: None,
         vertex: false,
         time: false,
+        maps: false,
         vertex_moves: true,
         alpha: None,
     }
