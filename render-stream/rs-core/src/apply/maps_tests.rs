@@ -656,3 +656,26 @@ fn a_viewport_surface_takes_and_follows_its_draws_maps() {
     assert_eq!(a.surfaces.as_ref().unwrap().passes().count(), 1);
     assert!(a.resident.contains_key(&MAP_B));
 }
+
+#[test]
+fn a_draw_waits_for_its_map_under_a_hidden_loading_placeholder() {
+    // MAP_A is deferred: C1 samples it and waits, C2 and Q draw.
+    let (s, mut store) = scene([CT_A, CT_B, DIFFUSE]);
+    let hash = Hash([MAP_A as u8; 32]);
+    let arrived = store.textures.remove(&hash).unwrap();
+    let mut a = applier();
+    a.loading_placeholder = LoadingPlaceholder::None;
+    a.set_program(MAP_CODE, ProgramEntry::Ready(info(7, true)));
+    a.set_program(PLAIN_CODE, ProgramEntry::Ready(info(8, false)));
+    a.defer(hash);
+    step(&mut a, &s, &scene_delta(&s), &store);
+    let others = vec![Some((MAP_B, ONE)), Some((WHITE_TEXTURE, ONE))];
+    assert_eq!(all_maps(&a.list), others);
+    a.list.consumed();
+    store.textures.insert(hash, arrived);
+    assert!(a.revisit(&s, &store));
+    assert_eq!(
+        all_maps(&a.list),
+        [vec![Some((MAP_A, PACKED))], others].concat()
+    );
+}
