@@ -6982,6 +6982,79 @@ void test_preview_duplicate_hashes() {
 
 #include "rs_live_rigid3d_tests.h"
 
+// canvas2d (render-stream.md "Hello"): the offer parses, a host without the switch tolerates it, and
+// a host with the switch refuses a viewer that does not make it, before the session.
+void test_canvas2d_hello() {
+  const std::string root = std::string(GRC_GOLDEN24_DIR) + "/canvas2d/control";
+  const auto valid = list_dir(root + "/valid");
+  const auto invalid = list_dir(root + "/invalid");
+  check(valid.size() == 2, "2 valid canvas2d control goldens");
+  check(invalid.size() == 3, "3 invalid canvas2d control goldens");
+  for (const auto &path : valid) {
+    ControlMessage message;
+    std::string error;
+    const bool ok = parse_control(read_file(path), &message, &error, ProtocolVersion::V24);
+    check(ok && message.canvas2d, "valid canvas2d control parses: " + path + " " + error);
+  }
+  for (const auto &path : invalid) {
+    ControlMessage message;
+    std::string error;
+    check(!parse_control(read_file(path), &message, &error, ProtocolVersion::V24) && !error.empty(),
+          "invalid canvas2d control refused: " + path);
+  }
+  {
+    ControlMessage message;
+    check(parse_control(hello24(), &message, nullptr) && !message.canvas2d,
+          "a hello without the key makes no canvas2d offer");
+    std::string rigid = rigid_vector("hello.txt");
+    const std::size_t at = rigid.find(R"("rigid3d":1)");
+    check(at != std::string::npos, "rigid3d hello vector");
+    if (at != std::string::npos) {
+      rigid.insert(at, R"("canvas2d":1,)");
+      check(!parse_control(rigid, &message, nullptr, ProtocolVersion::V24, false, true),
+            "an offer of canvas2d and rigid3d is incompatible");
+    }
+  }
+
+  const std::string offer = read_file(root + "/valid/hello-canvas2d.json");
+  for (const bool on : {false, true}) {
+    for (const bool offered : {false, true}) {
+      const std::string label = std::string("canvas2d host ") + (on ? "on" : "off") + ", viewer " +
+                                (offered ? "offers" : "does not offer") + ": ";
+      FakeTransport transport;
+      LiveConfig config;
+      config.canvas2d = on;
+      Session tmpl = make_template();
+      if (on) tmpl.canvas2d = grc::rs2::Canvas2dInfo{};
+      Hub hub(&transport, config, tmpl);
+      hub.on_event(opened_with(3, kSubprotocolV24), 0);
+      hub.on_event(text(3, offered ? offer : hello24()), 0);
+      frame_once(hub, 1);
+      frame_once(hub, 2);
+      const std::vector<Sent> binary = transport.of(Sent::Binary);
+      if (on && !offered) {
+        const std::vector<Sent> texts = transport.of(Sent::Text);
+        const std::vector<Sent> closes = transport.of(Sent::Close);
+        check(texts.size() == 1 && has(texts[0].text, "\"reason\":\"canvas2d-required\""),
+              label + "one error canvas2d-required");
+        check(closes.size() == 1 && closes[0].code == 1008 && closes[0].text == "canvas2d-required",
+              label + "close 1008");
+        check(binary.empty(), label + "no session and no resources");
+        check(!hub.has_viewer(), label + "never a viewer");
+      } else {
+        check(transport.of(Sent::Close).empty() && binary.size() == 2, label + "streams");
+        if (binary.size() == 2) {
+          check(has(meta_at(binary[0].bytes, 8),
+                    "\"canvas2d\":{\"version\":1,\"mipmap_blend\":\"linear\",\"anisotropy\":4,"
+                    "\"mipmap_bias\":0}") == on,
+                label + "the session carries the grant exactly when the switch is on");
+        }
+      }
+    }
+  }
+}
+
+
 int main(int argc, char **argv) {
   grc::rs13::set_verify_meta(true);  // W13p: predict_meta() == the meta JSON
   // HC5: `--formation=thread` runs every hub here through the encode thread (each frame callback
@@ -7037,6 +7110,7 @@ int main(int argc, char **argv) {
   test_hello_token();
   test_preflight_attribution();
   test_control_parser();
+  test_canvas2d_hello();
   test_hello_window_range();
   test_carrier_view_subprotocol();
   test_v24_subprotocol_and_hello();

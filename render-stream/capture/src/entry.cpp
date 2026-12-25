@@ -367,6 +367,8 @@ void initialize(void * /*userdata*/, GDExtensionInitializationLevel level) {
   g_state.mode = mode.empty() ? std::string("validate") : mode;
   const std::string rigid3d = env_string("GRC_RIGID3D");
   g_rearm.rigid3d = rigid3d == "1";
+  const std::string canvas2d = env_string("GRC_CANVAS2D");
+  g_rearm.canvas2d = canvas2d == "1";
   const std::string frames = env_string("GRC_DISARM_AFTER_FRAMES");
   g_state.disarm_after_frames = frames.empty() ? -1 : std::strtoll(frames.c_str(), nullptr, 10);
   const std::string arm_frames = env_string("GRC_ARM_DEFER_FRAMES");  // LATE-SPINE
@@ -492,9 +494,18 @@ void initialize(void * /*userdata*/, GDExtensionInitializationLevel level) {
     }
   }
 #endif
+  if (!canvas2d.empty() && !g_rearm.canvas2d) {
+    g_rearm.canvas2d_config_error = "invalid GRC_CANVAS2D (expected 1)";
+  } else if (g_rearm.canvas2d && g_rearm.rigid3d) {
+    g_rearm.canvas2d_config_error = "GRC_CANVAS2D cannot be combined with GRC_RIGID3D";
+  }
   if (!check_stream_version()) return;
   if (g_rearm.rigid3d_config_error) {
     refuse(g_rearm.rigid3d_config_error);
+    return;
+  }
+  if (g_rearm.canvas2d_config_error) {
+    refuse(g_rearm.canvas2d_config_error);
     return;
   }
   if (g_rearm.rigid3d && g_state.mode == "arm") {

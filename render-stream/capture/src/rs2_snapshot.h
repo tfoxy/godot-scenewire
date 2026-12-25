@@ -259,6 +259,23 @@ struct ViewportInfo {
   Snap2DInfo snap_2d;
 };
 
+// render-stream.md "Canvas 2D": the session's `canvas2d` grant, version 1: how the host's renderer
+// samples canvas textures whose filter uses mipmaps.
+struct Canvas2dInfo {
+  bool mipmap_blend_nearest = false;  // `mipmap_blend` "nearest", else "linear"
+  std::uint32_t anisotropy = 4;       // 1, 2, 4, 8 or 16
+  float mipmap_bias = 0.0f;           // finite
+};
+
+// render-stream.md "Canvas 2D": the root viewport state a `canvas2d` transaction carries, always
+// complete. The clear colour is finite.
+struct RootView {
+  std::uint32_t canvas_cull_mask = 0xFFFFFFFFu;
+  bool snap_2d_transforms = false;
+  bool snap_2d_vertices = false;
+  Color4 clear_color = {0.0f, 0.0f, 0.0f, 1.0f};
+};
+
 // render-stream.md "Session record": a new session key, right after `features`.
 struct PublicationInfo {
   PublicationMode mode = PublicationMode::EveryFrame;
@@ -345,6 +362,8 @@ struct Session {
   ProtocolVersion version = ProtocolVersion::V24;
   bool client_tweens = false;  // Live hello grant only; ordinary file sinks leave it off.
   bool input_echo = false;  // Live hello grant only.
+  // Set by the host's switch, for live connections and file sinks alike.
+  std::optional<Canvas2dInfo> canvas2d;
   bool rigid3d = false;  // Live hello grant only.
   std::optional<PreviewGrant> loading_previews;  // /21 live hello grant only.
   bool client_flipbooks = false;  // Live hello grant only.
@@ -499,6 +518,7 @@ struct Snapshot {
   // P3-TM (render-stream.md "Transaction record"): the host's shader time at this frame, set exactly
   // when the session carries it and the state holds an `ok` shader whose `uses` names `time`.
   std::optional<double> shader_time;
+  std::optional<RootView> root_view;  // set exactly under the canvas2d grant
   Filter default_texture_filter = Filter::Nearest;    // new at /2: never Default on the wire
   Repeat default_texture_repeat = Repeat::Disabled;   // new at /2: never Default on the wire
   // shared, immutable entries; a copy shares every chunk.
@@ -549,6 +569,7 @@ struct Transaction {
   std::vector<UnsupportedRef> unsupported;
   UnknownItems unknown_items;  // complete, never patched
   std::optional<double> shader_time;  // P3-TM: /10 on; complete, never patched
+  std::optional<RootView> root_view;  // canvas2d only; complete, never patched
   // true in a /11 patch whose `unsupported` equals
   // the base's, which then encodes as null. `unsupported` still holds the (equal) list.
   bool unsupported_as_base = false;

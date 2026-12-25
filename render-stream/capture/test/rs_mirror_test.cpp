@@ -17,6 +17,8 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <limits>
+#include <optional>
 #include <memory>
 #include <random>
 #include <string>
@@ -144,6 +146,93 @@ bool has_skeleton_entry(const Snapshot &s, uint32_t id) {
       return true;
   }
   return false;
+}
+
+// canvas2d (render-stream.md "Canvas 2D"): the root view, from the root query and the three
+// setters, the clear colour, and the snap-2d entry that follows the view.
+void test_canvas2d_root_view() {
+  using grc::rs2::RootView;
+  using grc::rs2::Transaction;
+  using grc::rs2::make_patch;
+  const Color4 clear = {0.25f, 0.5f, 0.75f, 1.0f};
+  const auto same = [](const std::optional<RootView> &v, uint32_t mask, bool transforms,
+                       bool vertices, const Color4 &color) {
+    return v && v->canvas_cull_mask == mask && v->snap_2d_transforms == transforms &&
+           v->snap_2d_vertices == vertices && v->clear_color == color;
+  };
+  const auto snap_op = [](const Snapshot &s) {
+    std::string op;
+    for (const auto &entry : s.unsupported) {
+      if (entry.reason == UnsupportedReason::Snap2d) op += entry.op;
+    }
+    return op;
+  };
+  const auto only_root = [](const Transaction &t) {
+    return t.items.empty() && t.canvases.empty() && t.textures.empty() && t.meshes.empty() &&
+           t.shaders.empty() && t.materials.empty() && t.removed_items.empty() &&
+           t.removed_canvases.empty() && t.removed_textures.empty();
+  };
+
+  Mirror m;
+  m.set_canvas2d(true);
+  // Seen before arming: the records survive the arm's reset. Another viewport's do not count.
+  m.note_viewport_snap_vertices(kRootViewport, true);
+  m.note_viewport_cull_mask(kRootViewport + 1, 1);
+  bind_root(&m);
+  m.set_root_view_start(3, false, false);
+  check(m.set_root_clear_color(clear), "a finite clear colour");
+  const Snapshot a = m.snapshot(1, 1).state;
+  check(same(a.root_view, 3, false, true, clear),
+        "the root query's values, but a setter call on the root that came earlier wins");
+  check(snap_op(a) == "viewport_set_snap_2d_vertices_to_pixel", "snap-2d follows the root view");
+
+  const std::uint64_t epoch = m.epoch();
+  m.note_viewport_snap_vertices(kRootViewport, true);
+  m.note_viewport_cull_mask(kRootViewport + 1, 9);
+  check(m.set_root_clear_color(clear) && m.epoch() == epoch, "no change moves no epoch");
+  const Snapshot b = m.snapshot(2, 2).state;
+  const Transaction still = make_patch(a, b);
+  check(only_root(still) && still.unsupported_as_base && same(still.root_view, 3, false, true, clear),
+        "no change: a patch with the complete root view and nothing else");
+
+  // Each value alone, as a patch against the snapshot before it.
+  Snapshot base = b;
+  const auto patched = [&](const std::string &label, uint32_t mask, bool transforms, bool vertices,
+                           const Color4 &color, const std::string &op) {
+    const Snapshot next = m.snapshot(base.seq + 1, base.frame + 1).state;
+    const Transaction t = make_patch(base, next);
+    check(only_root(t) && same(t.root_view, mask, transforms, vertices, color), label + " alone");
+    check(snap_op(next) == op && t.unsupported_as_base == (snap_op(base) == op),
+          label + ": the unsupported list fits the flags");
+    base = next;
+  };
+  std::uint64_t before = m.epoch();
+  m.note_viewport_snap_vertices(kRootViewport, false);
+  check(m.epoch() != before, "a changed root flag moves the epoch");
+  patched("snap vertices off", 3, false, false, clear, "");
+  m.note_viewport_snap_transforms(kRootViewport, true);
+  patched("snap transforms on", 3, true, false, clear,
+          "viewport_set_snap_2d_transforms_to_pixel");
+  m.note_viewport_cull_mask(kRootViewport, 5);
+  patched("cull mask", 5, true, false, clear, "viewport_set_snap_2d_transforms_to_pixel");
+  before = m.epoch();
+  const Color4 other = {0.0f, 0.5f, 0.75f, 1.0f};
+  check(m.set_root_clear_color(other) && m.epoch() != before, "a new clear colour moves the epoch");
+  patched("clear colour", 5, true, false, other, "viewport_set_snap_2d_transforms_to_pixel");
+
+  const float nan = std::numeric_limits<float>::quiet_NaN();
+  const float inf = std::numeric_limits<float>::infinity();
+  check(!m.set_root_clear_color({nan, 0.5f, -inf, 1.0f}), "not finite is reported");
+  check(same(m.snapshot(20, 20).state.root_view, 5, true, false, {0.0f, 0.5f, 0.0f, 1.0f}),
+        "a component that is not finite is carried as 0");
+
+  // Without the switch there is no root view, and the session's flags decide.
+  Mirror off;
+  off.note_viewport_snap_vertices(kRootViewport, true);
+  bind_root(&off);
+  off.set_snap_2d(false, false);
+  const Snapshot plain = off.snapshot(1, 1).state;
+  check(!plain.root_view && snap_op(plain).empty(), "no root view without canvas2d");
 }
 
 void test_fresh_session() {
@@ -6587,6 +6676,7 @@ int main() {
   test_animated_mesh_changes_no_map();
   test_backbuffer_state();
   test_fresh_session();
+  test_canvas2d_root_view();
   test_ids_and_recycled_rid();
   test_append_on_same_parent();
   test_flipbook_idle_redraw();

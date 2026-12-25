@@ -475,6 +475,23 @@ void lean_texture_replace(void *self, RID texture, RID by_texture) {
   original<FnSetMaterial>(kTextureReplace)(self, texture, by_texture);
 }
 
+// canvas2d: the root view's setters cannot be read back from the server, so the lean table records
+// them too.
+void lean_viewport_set_canvas_cull_mask(void *self, RID viewport, uint32_t mask) {
+  original<FnRidU32>(kViewportSetCanvasCullMask)(self, viewport, mask);
+  mirror().note_viewport_cull_mask(viewport.id, mask);
+}
+
+void lean_viewport_set_snap_2d_transforms_to_pixel(void *self, RID viewport, bool enabled) {
+  original<FnRidBool>(kViewportSetSnap2dTransformsToPixel)(self, viewport, enabled);
+  mirror().note_viewport_snap_transforms(viewport.id, enabled);
+}
+
+void lean_viewport_set_snap_2d_vertices_to_pixel(void *self, RID viewport, bool enabled) {
+  original<FnRidBool>(kViewportSetSnap2dVerticesToPixel)(self, viewport, enabled);
+  mirror().note_viewport_snap_vertices(viewport.id, enabled);
+}
+
 template <HookId Id, auto Hook> struct LeanThunk;
 template <HookId Id, typename R, typename... Args, R (*Hook)(Args...)>
 struct LeanThunk<Id, Hook> {
@@ -492,6 +509,12 @@ namespace hooks_impl {
 
 void *lean_hook(HookId id) {
   switch (id) {
+  case kViewportSetCanvasCullMask:
+    return g_canvas2d ? as_ptr(&LeanThunk<kViewportSetCanvasCullMask, &lean_viewport_set_canvas_cull_mask>::call) : nullptr;
+  case kViewportSetSnap2dTransformsToPixel:
+    return g_canvas2d ? as_ptr(&LeanThunk<kViewportSetSnap2dTransformsToPixel, &lean_viewport_set_snap_2d_transforms_to_pixel>::call) : nullptr;
+  case kViewportSetSnap2dVerticesToPixel:
+    return g_canvas2d ? as_ptr(&LeanThunk<kViewportSetSnap2dVerticesToPixel, &lean_viewport_set_snap_2d_vertices_to_pixel>::call) : nullptr;
   case kTextureSetSizeOverride: return as_ptr(&LeanThunk<kTextureSetSizeOverride, &lean_texture_set_size_override>::call);
   case kTextureReplace: return as_ptr(&LeanThunk<kTextureReplace, &lean_texture_replace>::call);
   case kTextureProxyCreate: return as_ptr(&LeanThunk<kTextureProxyCreate, &lean_texture_proxy_create>::call);

@@ -1383,6 +1383,15 @@ std::vector<std::uint8_t> encode_session(const Session &session) {
   if (session.input_echo) {
     m += ",\"input_echo\":true";
   }
+  if (session.canvas2d) {
+    m += ",\"canvas2d\":{\"version\":1,\"mipmap_blend\":";
+    append_json_string(m, session.canvas2d->mipmap_blend_nearest ? "nearest" : "linear");
+    m += ",\"anisotropy\":";
+    append_json_int(m, session.canvas2d->anisotropy);
+    m += ",\"mipmap_bias\":";
+    append_json_float(m, session.canvas2d->mipmap_bias);
+    m += "}";
+  }
   if (session.rigid3d) m += ",\"rigid3d\":1";
   if (session.loading_previews) {
     m += ",\"loading_previews\":" + session.loading_previews->json;
@@ -1704,8 +1713,23 @@ static std::vector<std::uint8_t> encode_transaction_impl(
   append_multimesh_tables(m, transaction, mm_f32);
   std::vector<float> pt_f32;
   append_particle_tables(m, transaction, pt_f32);
-  // P3-TM (render-stream.md "Transaction record"): the host's shader time, last in param_f64, right
-  // after the materials; absent (no key) from a transaction whose state reads no TIME.
+  // render-stream.md "Canvas 2D": root_view is before shader_time, and its clear colour is after
+  // every other param_f64 value except the time.
+  if (transaction.root_view.has_value()) {
+    const RootView &root = *transaction.root_view;
+    m += ",\"root_view\":{\"canvas_cull_mask\":";
+    append_json_int(m, root.canvas_cull_mask);
+    m += ",\"snap_2d\":[";
+    append_json_bool(m, root.snap_2d_transforms);
+    m += ",";
+    append_json_bool(m, root.snap_2d_vertices);
+    m += "],\"f\":";
+    append_json_int(m, static_cast<std::int64_t>(param_f64.size()));
+    m += "}";
+    param_f64.insert(param_f64.end(), root.clear_color.begin(), root.clear_color.end());
+  }
+  // P3-TM (render-stream.md "Transaction record"): the host's shader time, last in param_f64;
+  // absent (no key) from a transaction whose state reads no TIME.
   if (transaction.shader_time.has_value()) {
     m += ",\"shader_time\":{\"f\":";
     append_json_int(m, static_cast<std::int64_t>(param_f64.size()));

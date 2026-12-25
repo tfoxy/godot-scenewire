@@ -28,6 +28,7 @@
 #include "rs_audio_cue.h"
 #include "calib.h"
 #include "calib_live.h"
+#include "abi.h"
 #include "hooks.h"
 #include "iface.h"
 #include "report.h"
@@ -99,6 +100,21 @@ void perf_arm() {
 }  // namespace
 
 namespace entry_impl {
+
+void note_root_clear_color(const rs2::Color4 &color) {
+  if (!rs::mirror_instance().set_root_clear_color(color) && !g_stream.root_nonfinite_logged) {
+    g_stream.root_nonfinite_logged = true;
+    log_line("canvas2d: the clear colour has a component that is not finite; sending 0 for it");
+  }
+}
+
+void read_root_clear_color() {
+  if (g_stream.clear_color_getter == nullptr) return;
+  using Getter = Color (*)(void *);
+  const Color color =
+      reinterpret_cast<Getter>(g_stream.clear_color_getter)(g_state.facts.singleton);
+  note_root_clear_color({color.r, color.g, color.b, color.a});
+}
 
 void rebase_mirror_viewport(const rs::RootInfo &root) {
   rs::mirror_instance().set_snap_2d(root.snap_2d_transforms, root.snap_2d_vertices);
@@ -412,6 +428,7 @@ void stream_publish(uint64_t frame) {
   }
   // P3-TM: this iteration's shader time (a mirror change only while a TIME reader exists).
   rs::mirror_instance().set_shader_time(rs::shader_clock().total);
+  read_root_clear_color();  // canvas2d; off, one branch
   hints_frame(frame);  // off, one branch
   uint64_t epoch = rs::mirror_epoch();
   // With a live server the served set holds the current state's payloads, pinned

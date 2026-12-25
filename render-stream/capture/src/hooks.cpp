@@ -246,6 +246,20 @@ void hooks_set_viewports(bool enabled, bool no_adjacency) {
 
 bool hooks_viewports_planned() { return g_viewports_hooked; }
 
+void hooks_set_canvas2d(bool enabled) {
+  g_canvas2d = enabled;
+  rs::mirror_instance().set_canvas2d(enabled);
+}
+
+bool hooks_canvas2d_planned() {
+  if (!g_canvas2d) return false;
+  for (const HookId id : {kViewportSetCanvasCullMask, kViewportSetSnap2dTransformsToPixel,
+                          kViewportSetSnap2dVerticesToPixel}) {
+    if (g_skipped[id] || g_omitted[id]) return false;
+  }
+  return true;
+}
+
 void hooks_set_viewports_live() {
   g_viewports_live.store(g_viewports_hooked, std::memory_order_relaxed);
 }
@@ -740,9 +754,11 @@ bool hooks_plan(const Calibration &calib, HookPlan *plan) {
     const bool required = spec.id < kRequiredHookCount;
     g_omitted[spec.id] = false;
     g_skipped[spec.id] = false;
-    if (is_viewport_hook(spec.id) && !g_viewports_enabled) {
+    if (is_viewport_hook(spec.id) && !g_viewports_enabled &&
+        !(g_canvas2d && rs::root_view_hook(spec.name))) {
       // VS2 (viewport-surfaces-design.md D3, D6): planned by capability at every version;
-      // GRC_VIEWPORTS=off leaves the family neither planned nor omitted.
+      // GRC_VIEWPORTS=off leaves the family neither planned nor omitted. canvas2d keeps the
+      // root view's setters.
       g_skipped[spec.id] = true;
       --g_hooks_total;
       continue;
@@ -763,7 +779,7 @@ bool hooks_plan(const Calibration &calib, HookPlan *plan) {
     replacement.hook = hook_for_engine(spec);
     replacement.original_out = &g_original[spec.id];
     // LS1 (rs_standby.h): also installed in the standby table.
-    replacement.standby = rs::standby_hook(spec.name);
+    replacement.standby = rs::standby_hook(spec.name, g_canvas2d);
     replacement.lean_hook = lean_hook(spec.id);
     plan->replacements.push_back(replacement);
     plan->planned.push_back(spec.name);

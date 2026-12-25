@@ -532,6 +532,7 @@ Transaction make_full(const Snapshot &cur, const TxMeta &meta) {
   t.unsupported = cur.unsupported;
   t.unknown_items = cur.unknown_items;
   t.shader_time = cur.shader_time;  // P3-TM: complete, never patched
+  t.root_view = cur.root_view;      // canvas2d: complete, never patched
   t.default_texture_filter = cur.default_texture_filter;
   t.default_texture_repeat = cur.default_texture_repeat;
   t.canvases = cur.canvases.vector();
@@ -691,6 +692,7 @@ static Transaction make_patch_impl(const Snapshot &base, const Snapshot &cur, co
   t.unsupported = cur.unsupported;
   t.unknown_items = cur.unknown_items;
   t.shader_time = cur.shader_time;  // P3-TM: complete, never patched
+  t.root_view = cur.root_view;      // canvas2d: complete, never patched
   t.default_texture_filter = cur.default_texture_filter;
   t.default_texture_repeat = cur.default_texture_repeat;
 
@@ -840,6 +842,7 @@ Snapshot resolve(const Snapshot &base, const Transaction &txn) {
   out.unsupported = txn.unsupported;
   out.unknown_items = txn.unknown_items;
   out.shader_time = txn.shader_time;
+  out.root_view = txn.root_view;
   out.default_texture_filter = txn.default_texture_filter;
   out.default_texture_repeat = txn.default_texture_repeat;
 

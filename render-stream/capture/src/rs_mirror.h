@@ -876,6 +876,23 @@ class Mirror {
   void set_global_canvas_reference(const rs2::Xform &xform);
   void set_snap_2d(bool transforms, bool vertices);
 
+  // Canvas 2D (render-stream.md "Canvas 2D"). The host's switch, set once before arming; it
+  // survives reset(). While on, every snapshot carries the root view, and the root view's snap
+  // flags, not set_snap_2d's, decide the snap-2d entry.
+  void set_canvas2d(bool on);
+  // The root query's values at arm. A recorded root setter call wins over them.
+  void set_root_view_start(std::uint32_t cull_mask, bool snap_transforms, bool snap_vertices);
+  // The root view the next snapshot carries.
+  rs2::RootView root_view();
+  // The clear colour, read before each snapshot. A component that is not finite has no meaning to
+  // the engine and is carried as 0; returns false when there was one.
+  bool set_root_clear_color(rs2::Color4 color);
+  // The root view's three setters, recorded per viewport whether or not the mirror streams, so
+  // that the last call on the root wins over the root query. The records survive reset().
+  void note_viewport_cull_mask(std::uint64_t viewport, std::uint32_t mask);
+  void note_viewport_snap_transforms(std::uint64_t viewport, bool on);
+  void note_viewport_snap_vertices(std::uint64_t viewport, bool on);
+
   // canvas_item_set_default_texture_filter / _repeat: the item's own fields
   // (RenderingServer enums; an out-of-range value is ignored, as the server's
   // ERR_FAIL_INDEX does). They change the item entry, not content_version.
@@ -1934,6 +1951,17 @@ class Mirror {
   rs2::Xform global_current_ = rs2::kIdentityXform;
   bool snap_transforms_ = false;
   bool snap_vertices_ = false;
+  struct RootCalls {
+    std::optional<std::uint32_t> cull_mask;
+    std::optional<bool> snap_transforms;
+    std::optional<bool> snap_vertices;
+  };
+  rs2::RootView root_view_locked() const;
+  template <typename Value>
+  void note_root_call(std::uint64_t viewport, std::optional<Value> RootCalls::*field, Value value);
+  bool canvas2d_ = false;
+  std::map<std::uint64_t, RootCalls> root_calls_;  // by viewport RID; survives reset()
+  rs2::RootView root_start_;                       // the root query and the clear colour
   bool canvas_texture_headless_ = false;
   // D11 (G5d): a canvas_texture_create returned RID() this session (sticky until reset()). On a
   // headless host it makes RID() on the /4 geometry ops ambiguous. A create with a non-null RID

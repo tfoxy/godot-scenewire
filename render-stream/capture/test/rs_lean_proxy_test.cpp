@@ -212,6 +212,58 @@ void test_late_version_plans() {
            (label + " keeps its lean descriptor plan").c_str());
   }
 }
+
+void cull_original(void *, Rid, std::uint32_t) {}
+void snap_original(void *, Rid, bool) {}
+
+// canvas2d: GRC_VIEWPORTS=off keeps the root view's three setters, and each of the armed, standby
+// and lean tables records the call, also while disarmed.
+void test_canvas2d_root_hooks() {
+  using namespace grc;
+  Calibration calib;
+  calib.slots = {{"viewport_set_canvas_cull_mask", 1},
+                 {"viewport_set_snap_2d_transforms_to_pixel", 2},
+                 {"viewport_set_snap_2d_vertices_to_pixel", 3},
+                 {"viewport_set_size", 4}};
+  hooks_set_viewports(false, false);
+  HookPlan off;
+  hooks_plan(calib, &off);
+  expect(off.replacements.empty() && !hooks_canvas2d_planned(),
+         "viewports off without canvas2d plans no viewport hook");
+
+  hooks_set_canvas2d(true);
+  HookPlan plan;
+  hooks_plan(calib, &plan);
+  expect(hooks_canvas2d_planned(), "canvas2d plans the root view's setters");
+  expect(plan.replacements.size() == 3, "and no other viewport hook");
+  rs::Mirror &mirror = rs::mirror_instance();
+  mirror.reset();
+  mirror.set_root(7, 8, rs2::kIdentityXform);
+  for (const auto &slot : plan.replacements) {
+    expect(slot.hook && slot.standby && slot.lean_hook, "a root setter is in all three tables");
+    if (!slot.hook || !slot.lean_hook) continue;
+    // The armed thunk, with the attachment closed, takes the lean path; so does the lean table.
+    for (void *thunk : {slot.hook, slot.lean_hook}) {
+      mirror.reset();
+      mirror.set_root(7, 8, rs2::kIdentityXform);
+      if (slot.index == 1) {
+        *slot.original_out = reinterpret_cast<void *>(&cull_original);
+        const std::uint32_t mask = thunk == slot.hook ? 5 : 6;
+        reinterpret_cast<void (*)(void *, Rid, std::uint32_t)>(thunk)(nullptr, {7}, mask);
+        expect(mirror.root_view().canvas_cull_mask == mask, "the root's cull mask is recorded");
+      } else {
+        *slot.original_out = reinterpret_cast<void *>(&snap_original);
+        const bool on = thunk == slot.hook;
+        reinterpret_cast<void (*)(void *, Rid, bool)>(thunk)(nullptr, {7}, on);
+        const rs2::RootView view = mirror.root_view();
+        expect((slot.index == 2 ? view.snap_2d_transforms : view.snap_2d_vertices) == on,
+               "the root's snap flag is recorded");
+      }
+    }
+  }
+  hooks_set_canvas2d(false);
+  hooks_set_viewports(true, false);
+}
 }  // namespace
 
 int main() {
@@ -225,6 +277,7 @@ int main() {
   test_shader_text_replaced_mid_hook();
   registry_configure(false, RegistryFault::None);
   test_late_version_plans();
+  test_canvas2d_root_hooks();
 #ifdef _WIN32
   _putenv_s("GRC_STREAM_VERSION", "24");
 #else

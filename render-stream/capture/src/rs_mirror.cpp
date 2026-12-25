@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstdio>
 #include <iterator>
 #include <map>
@@ -89,6 +90,7 @@ void Mirror::reset() {
   global_current_ = kIdentityXform;
   snap_transforms_ = false;
   snap_vertices_ = false;
+  root_start_ = rs2::RootView();
   canvas_texture_headless_ = false;
   canvas_texture_created_ = false;
   unknown_policy_ = UnknownItemPolicy::Strict;
@@ -984,6 +986,80 @@ void Mirror::set_snap_2d(bool transforms, bool vertices) {
   ++epoch_;
   snap_transforms_ = transforms;
   snap_vertices_ = vertices;
+}
+
+void Mirror::set_canvas2d(bool on) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  ++epoch_;
+  canvas2d_ = on;
+}
+
+void Mirror::set_root_view_start(std::uint32_t cull_mask, bool snap_transforms,
+                                 bool snap_vertices) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  ++epoch_;
+  root_start_.canvas_cull_mask = cull_mask;
+  root_start_.snap_2d_transforms = snap_transforms;
+  root_start_.snap_2d_vertices = snap_vertices;
+}
+
+bool Mirror::set_root_clear_color(rs2::Color4 color) {
+  bool finite = true;
+  for (float &component : color) {
+    if (!std::isfinite(component)) {
+      component = 0.0f;
+      finite = false;
+    }
+  }
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (std::memcmp(color.data(), root_start_.clear_color.data(), sizeof(float) * color.size()) != 0) {
+    ++epoch_;
+    root_start_.clear_color = color;
+  }
+  return finite;
+}
+
+rs2::RootView Mirror::root_view() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return root_view_locked();
+}
+
+rs2::RootView Mirror::root_view_locked() const {
+  rs2::RootView view = root_start_;
+  const auto found = root_calls_.find(root_viewport_rid_);
+  if (root_viewport_rid_ != 0 && found != root_calls_.end()) {
+    const RootCalls &calls = found->second;
+    view.canvas_cull_mask = calls.cull_mask.value_or(view.canvas_cull_mask);
+    view.snap_2d_transforms = calls.snap_transforms.value_or(view.snap_2d_transforms);
+    view.snap_2d_vertices = calls.snap_vertices.value_or(view.snap_2d_vertices);
+  }
+  return view;
+}
+
+template <typename Value>
+void Mirror::note_root_call(std::uint64_t viewport, std::optional<Value> RootCalls::*field,
+                            Value value) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  std::optional<Value> &recorded = root_calls_[viewport].*field;
+  if (recorded == value) {
+    return;
+  }
+  recorded = value;
+  if (viewport == root_viewport_rid_) {
+    ++epoch_;
+  }
+}
+
+void Mirror::note_viewport_cull_mask(std::uint64_t viewport, std::uint32_t mask) {
+  note_root_call(viewport, &RootCalls::cull_mask, mask);
+}
+
+void Mirror::note_viewport_snap_transforms(std::uint64_t viewport, bool on) {
+  note_root_call(viewport, &RootCalls::snap_transforms, on);
+}
+
+void Mirror::note_viewport_snap_vertices(std::uint64_t viewport, bool on) {
+  note_root_call(viewport, &RootCalls::snap_vertices, on);
 }
 
 void Mirror::viewport_set_canvas_transform(std::uint64_t viewport, std::uint64_t canvas,

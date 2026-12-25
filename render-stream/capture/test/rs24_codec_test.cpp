@@ -5,6 +5,7 @@
 #include <array>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <iterator>
@@ -2225,9 +2226,99 @@ void test_emit_windows() {
         "perturb-seed adds 1 to the first entry's seed only");
 }
 
+
+// The doubles of a plain record's block `index` (param_f64 is block 5).
+std::vector<double> f64_block(const Bytes &record, std::size_t index) {
+  std::size_t at = 8 + u32(record.data() + 4) + 4;
+  for (std::size_t i = 0; i < index; ++i) at += 4 + u32(record.data() + at);
+  std::vector<double> out(u32(record.data() + at) / sizeof(double));
+  if (!out.empty()) std::memcpy(out.data(), record.data() + at + 4, out.size() * sizeof(double));
+  return out;
+}
+
+// canvas2d (render-stream.md "Canvas 2D"): the session grant, root_view's place and the param_f64
+// order. GRC_CANVAS2D_RECORDING=<path> also writes a canvas2d recording without canvas textures,
+// for `rs-core-check validate`.
+void test_canvas2d() {
+  Session session = draw_session(Encoding::Patch, std::string(32, 'a'), std::string(32, 'b'),
+                                 Delivery::OutOfBand);
+  const std::string without = metadata(encode_session(session));
+  check(without.find("canvas2d") == std::string::npos, "no grant without the switch");
+  session.input_echo = true;
+  session.canvas2d = Canvas2dInfo{true, 8, -0.5f};
+  check(metadata(encode_session(session))
+                .find(R"("input_echo":true,"canvas2d":{"version":1,"mipmap_blend":"nearest",)"
+                      R"("anisotropy":8,"mipmap_bias":-0.5})") != std::string::npos,
+        "the grant follows input_echo with its ordered keys");
+
+  // Material parameters, instance parameters, the clear colour, then the shader time.
+  Snapshot state = golden::draw_state(15);
+  const Bytes plain = encode_transaction(make_full(state));
+  state.root_view = RootView{19, false, true, {0.25f, 0.5f, 0.75f, 1.0f}};
+  const Bytes rooted = encode_transaction(make_full(state));
+  const std::vector<double> before = f64_block(plain, 5);
+  const std::vector<double> after = f64_block(rooted, 5);
+  const bool shaped = state.shader_time && before.size() > 1 && after.size() == before.size() + 4 &&
+                      metadata(plain).find(R"("instance_params":[{"name":"glow")") != std::string::npos;
+  check(shaped, "a state with instance parameters and shader time gains four numbers");
+  if (shaped) {
+    const std::size_t root_at = before.size() - 1;
+    std::vector<double> expected(before.begin(), before.end() - 1);
+    expected.insert(expected.end(), {0.25, 0.5, 0.75, 1.0, *state.shader_time});
+    check(after == expected, "the clear colour is just before the shader time");
+    check(metadata(rooted).find(R"("root_view":{"canvas_cull_mask":19,"snap_2d":[false,true],"f":)" +
+                                std::to_string(root_at) + R"(},"shader_time":{"f":)" +
+                                std::to_string(root_at + 4) + "}") != std::string::npos,
+          "root_view precedes shader_time and points at its own four numbers");
+  }
+
+  const char *path = std::getenv("GRC_CANVAS2D_RECORDING");
+  if (path == nullptr) return;
+  session.input_echo = false;
+  std::vector<Snapshot> states(4, mini_state());
+  for (std::size_t i = 0; i < states.size(); ++i) {
+    states[i].seq = states[i].frame = i + 1;
+    states[i].root_view = RootView{};
+  }
+  states[1].root_view->canvas_cull_mask = 3;
+  states[2].root_view = states[1].root_view;
+  states[2].root_view->snap_2d_transforms = true;
+  states[2].unsupported = {{"viewport_set_snap_2d_transforms_to_pixel", false, 0,
+                            UnsupportedReason::Snap2d}};
+  states[3].root_view = states[1].root_view;
+  states[3].root_view->clear_color = {0.25f, 0.5f, 0.75f, 1.0f};
+  std::vector<Bytes> records{magic(ProtocolVersion::V24), encode_session(session)};
+  End end;
+  end.transactions = states.size();
+  end.reason = EndReason::Shutdown;
+  rs13::Predictor writer;
+  for (std::size_t i = 0; i < states.size(); ++i) {
+    const Transaction tx = i == 0 ? make_full(states[i]) : make_patch(states[i - 1], states[i]);
+    Bytes wire;
+    check(writer.encode(tx, encode_transaction(tx), &wire) == rs13::Status::Ok, "canvas2d predict");
+    records.push_back(std::move(wire));
+  }
+  end.stats.full_transactions = 1;
+  end.stats.patch_transactions = states.size() - 1;
+  for (const Bytes &record : records) {
+    end.stats.bytes_total += record.size();
+    if (&record != &records.front()) {
+      end.stats.max_record_bytes = std::max<std::uint64_t>(end.stats.max_record_bytes, record.size());
+    }
+  }
+  records.push_back(encode_end(end));
+  std::ofstream out(path, std::ios::binary);
+  for (const Bytes &record : records) {
+    out.write(reinterpret_cast<const char *>(record.data()),
+              static_cast<std::streamsize>(record.size()));
+  }
+  check(out.good(), "the canvas2d recording is written");
+}
+
 }  // namespace
 
 int main() {
+  test_canvas2d();
   test_draw_and_scene();
   test_hand_built_draw_patches();
   test_uastc_opacity();

@@ -405,6 +405,9 @@ Captured Mirror::snapshot(std::uint64_t seq, std::uint64_t frame) {
   out.failures = failures_;
   out.default_texture_filter = default_filter_;
   out.default_texture_repeat = default_repeat_;
+  if (canvas2d_) {
+    out.root_view = root_view_locked();
+  }
 
   // the resource tables are published state too.
   // A snapshot after reset() or after a setting the entries depend on rebuilds them; a change of
@@ -594,12 +597,15 @@ Captured Mirror::snapshot(std::uint64_t seq, std::uint64_t frame) {
     ref.reason = UnsupportedReason::DegenerateHostSize;
     out.unsupported.push_back(std::move(ref));
   }
-  // The session header fixes snap-2d for the stream. List it right after degenerate-host-size.
-  // Name the transforms setter when that flag is set, otherwise the vertices setter.
-  if (snap_transforms_ || snap_vertices_) {
+  // The session header fixes snap-2d for the stream; under canvas2d the root view's flags do.
+  // List it right after degenerate-host-size. Name the transforms setter when that flag is set,
+  // otherwise the vertices setter.
+  const bool snap_transforms = canvas2d_ ? out.root_view->snap_2d_transforms : snap_transforms_;
+  const bool snap_vertices = canvas2d_ ? out.root_view->snap_2d_vertices : snap_vertices_;
+  if (snap_transforms || snap_vertices) {
     UnsupportedRef ref;
-    ref.op = snap_transforms_ ? "viewport_set_snap_2d_transforms_to_pixel"
-                              : "viewport_set_snap_2d_vertices_to_pixel";
+    ref.op = snap_transforms ? "viewport_set_snap_2d_transforms_to_pixel"
+                             : "viewport_set_snap_2d_vertices_to_pixel";
     ref.has_item = false;
     ref.reason = UnsupportedReason::Snap2d;
     out.unsupported.push_back(std::move(ref));

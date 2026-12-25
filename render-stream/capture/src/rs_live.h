@@ -218,6 +218,7 @@ struct ControlMessage {
   // asks for. Absent: not asked (the hello is byte for byte a no-extension client's).
   bool client_tweens = false;
   bool input_echo = false;
+  bool canvas2d = false;
   bool rigid3d = false;
   std::optional<PreviewGrant> loading_previews;
   bool client_flipbooks = false;
@@ -351,6 +352,8 @@ struct LiveConfig {
   Formation formation = default_formation();
   bool formation_wait = default_formation_wait();
   bool rigid3d = false;
+  // The host's canvas2d switch: a viewer that does not offer it is refused.
+  bool canvas2d = false;
   // HC5 sabotage `reorder` (GRC_HC_SABOTAGE=reorder, a test knob, never on the wire): from this
   // frame on, a job sends its transaction before its resource records (0: off).
   std::uint64_t reorder_frame = 0;

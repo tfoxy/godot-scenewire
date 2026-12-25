@@ -274,6 +274,18 @@ void fill_capture_session_viewport(rs2::Session &session, const rs::RootInfo &ro
              " aspect=" + std::to_string(root.content_scale_aspect) +
              " stretch=" + std::to_string(root.content_scale_stretch) + ")");
   }
+  if (g_rearm.canvas2d) {
+    // canvas2d: the session states the root view as the first transaction will, a recorded setter
+    // call on the root included.
+    rs::Mirror &mirror = rs::mirror_instance();
+    mirror.set_root_view_start(root.canvas_cull_mask, root.snap_2d_transforms,
+                               root.snap_2d_vertices);
+    note_root_clear_color(root.clear_color);
+    const rs2::RootView view = mirror.root_view();
+    session.viewport.canvas_cull_mask = view.canvas_cull_mask;
+    session.viewport.snap_2d = {view.snap_2d_transforms, view.snap_2d_vertices};
+    session.clear_color = view.clear_color;
+  }
 }
 
 std::string api_arm_failure() {
@@ -574,6 +586,7 @@ bool attempt(const char *phase) {
   }
   hooks_set_viewports(g_viewports.policy.on,
                       g_viewports.policy.sabotage == rs::ViewportSabotage::NoAdjacency);
+  hooks_set_canvas2d(g_rearm.canvas2d);
   const bool plan_ok = hooks_plan(g_state.calib, &plan);
   {
     hooks_set_viewports_live();
@@ -868,7 +881,7 @@ bool attempt(const char *phase) {
     // GRC_STANDBY_FAULT edits only the standby table's membership.
     for (size_t i = 0; i < g_state.plan.replacements.size(); ++i) {
       g_state.plan.replacements[i].standby =
-          rs::standby_hook_under(g_state.plan.planned[i], g_state.standby_fault);
+          rs::standby_hook_under(g_state.plan.planned[i], g_state.standby_fault, g_rearm.canvas2d);
     }
     std::string arm_error;
     const bool built = g_state.shadow.built() ||
@@ -1615,9 +1628,10 @@ cap::Value api_invoke(const std::string &method, const cap::Value::Object &optio
   if (method == "state") result = api_state();
   else if (method == "detach") result = g_api->detach(options, attachment_detach);
   else if ((method == "attach" || method == "arm") && std::this_thread::get_id() == g_api_main &&
-           g_rearm.rigid3d_config_error) {
+           (g_rearm.rigid3d_config_error || g_rearm.canvas2d_config_error)) {
     // Guard even an otherwise idempotent attach before it can rebuild standby.
-    result = g_api->refuse(2, g_rearm.rigid3d_config_error);
+    result = g_api->refuse(2, g_rearm.rigid3d_config_error ? g_rearm.rigid3d_config_error
+                                                           : g_rearm.canvas2d_config_error);
   } else if (method == "attach") result = g_api->attach(options, attachment_attach);
   else if (method == "arm") result = g_api->arm(options, api_validate);
   else if (method == "set_presentation") {
