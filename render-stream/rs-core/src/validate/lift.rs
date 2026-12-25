@@ -93,7 +93,6 @@ pub(super) fn lift_param(p: &meta::ParamMeta, f64b: F64s) -> Param {
     }
 }
 
-/// `liftCommand` for one item's commands, into `out`.
 /// render-stream.md "Canvas 2D": the clear colour and each map shading, lifted from `param_f64`
 /// into the transaction's own entries. Their offsets are already checked.
 pub(super) fn lift_canvas2d(tx: &mut TxMeta, f64b: F64s, offset: usize) -> Result<(), Error> {
@@ -127,6 +126,7 @@ pub(super) fn lift_canvas2d(tx: &mut TxMeta, f64b: F64s, offset: usize) -> Resul
     Ok(())
 }
 
+/// `liftCommand` for one item's commands, into `out`.
 pub(super) fn lift_commands(cmds: &[CmdMeta], fb: F32s, ib: I32s, out: &mut Commands) {
     out.list.clear();
     out.f32s.clear();

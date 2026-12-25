@@ -219,8 +219,8 @@ pub(super) fn check_variants(ck: &mut Ck, v: Value, what: &str) -> Result<Vec<Te
     Ok(variants)
 }
 
-/// `checkTextureEntrySchema`.
-/// A `textures[]` entry, and the `f` of its map shading when it has the `canvas2d` shape.
+/// `checkTextureEntrySchema`: a `textures[]` entry, and the `f` of its map shading when it has the
+/// `canvas2d` shape.
 pub(super) fn check_texture(ck: &mut Ck, t: Value) -> Result<(Texture, Option<u64>), Error> {
     let mut shading_f = None;
     let err = |ck: &Ck, d: &str| ck.schema(format!("a textures[] entry {d}"));

@@ -1,6 +1,7 @@
 //! In-place transaction application, rollback and index maintenance.
 
 use super::*;
+use std::slice::from_ref;
 
 impl Validator {
     // --------------------------------------------------------------------------------- apply
@@ -348,30 +349,61 @@ impl Validator {
         }
         if let Some(view) = tx.root_view {
             let full = tx.is_full();
-            let changed = full || !tx.globals.is_empty() || !tx.removed_globals.is_empty();
-            undo.push(Undo::Canvas2d(st.root_view, changed.then(|| st.globals.clone())));
-            let by_name = |a: &str, b: &str| crate::json::js_cmp(a.as_bytes(), b.as_bytes());
-            if full {
-                st.globals.clear();
-            } else if !tx.removed_globals.is_empty() {
-                st.globals.retain(|g| {
-                    tx.removed_globals
-                        .binary_search_by(|name| by_name(name, &g.name))
-                        .is_err()
-                });
-            }
-            for g in &tx.globals {
-                let param = lift_param(g, F64s(bl[5]));
-                match st.globals.binary_search_by(|x| by_name(&x.name, &param.name)) {
-                    Ok(at) => st.globals[at] = param,
-                    Err(at) => st.globals.insert(at, param),
-                }
-            }
-            st.root_view = Some(RootView {
+            let view = RootView {
                 canvas_cull_mask: view.canvas_cull_mask,
                 snap_2d: view.snap_2d,
                 clear_color: view.clear_color,
-            });
+            };
+            let by_name = |a: &str, b: &str| crate::json::js_cmp(a.as_bytes(), b.as_bytes());
+            let sent: Vec<Param> = tx
+                .globals
+                .iter()
+                .map(|g| lift_param(g, F64s(bl[5])))
+                .collect();
+            // Every transaction has a `root_view`, so only a changed value is applied and logged:
+            // the log entry is a resource change (`measure_motion`).
+            let globals_changed = if full {
+                !params_identical(&sent, &st.globals)
+            } else {
+                !tx.removed_globals.is_empty()
+                    || sent.iter().any(|p| {
+                        match st.globals.binary_search_by(|x| by_name(&x.name, &p.name)) {
+                            Ok(at) => !params_identical(from_ref(p), from_ref(&st.globals[at])),
+                            Err(_) => true,
+                        }
+                    })
+            };
+            if globals_changed
+                || !st
+                    .root_view
+                    .is_some_and(|old| root_views_identical(&old, &view))
+            {
+                undo.push(Undo::Canvas2d(
+                    st.root_view,
+                    globals_changed.then(|| st.globals.clone()),
+                ));
+                st.root_view = Some(view);
+            }
+            if globals_changed {
+                if full {
+                    st.globals.clear();
+                } else if !tx.removed_globals.is_empty() {
+                    st.globals.retain(|g| {
+                        tx.removed_globals
+                            .binary_search_by(|name| by_name(name, &g.name))
+                            .is_err()
+                    });
+                }
+                for param in sent {
+                    match st
+                        .globals
+                        .binary_search_by(|x| by_name(&x.name, &param.name))
+                    {
+                        Ok(at) => st.globals[at] = param,
+                        Err(at) => st.globals.insert(at, param),
+                    }
+                }
+            }
         }
         for t in &tx.textures {
             if st.textures.get(&t.id) == Some(t) {

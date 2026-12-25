@@ -419,8 +419,8 @@ fn ints(c: &mut Cur, out: &mut Vec<i64>) -> O<()> {
     })
 }
 
-fn texture(c: &mut Cur) -> O<(Texture, Option<u64>)> {
-    let mut shading_f = None;
+// A /24 entry, a `canvas2d` canvas texture's maps included, is the general parser's.
+fn texture(c: &mut Cur) -> O<Texture> {
     c.lit(b"{\"id\":")?;
     let id = c.id1()?;
     c.lit(b",\"origin\":\"created\",\"kind\":")?;
@@ -461,31 +461,16 @@ fn texture(c: &mut Cur) -> O<(Texture, Option<u64>)> {
         let filter = filter(c)?;
         c.lit(b",\"repeat\":")?;
         let repeat = repeat(c)?;
-        let maps = if c.eat(b'}') {
-            None
-        } else {
-            c.lit(b",\"normal\":")?;
-            let normal = c.opt_id1()?;
-            c.lit(b",\"specular\":")?;
-            let specular = c.opt_id1()?;
-            c.lit(b",\"f\":")?;
-            shading_f = Some(c.uint()?);
-            c.lit(b"}")?;
-            Some(CanvasMaps {
-                normal,
-                specular,
-                specular_shininess: [0.0; 4],
-            })
-        };
+        c.lit(b"}")?;
         Some(CanvasTexture {
             diffuse,
             filter,
             repeat,
-            maps,
+            maps: None,
         })
     };
     c.lit(b"}")?;
-    let texture = Texture {
+    Some(Texture {
         id,
         origin: Origin::Created,
         adopted_content: None,
@@ -506,8 +491,7 @@ fn texture(c: &mut Cur) -> O<(Texture, Option<u64>)> {
         viewport: None,
         target: None,
         canvas,
-    };
-    Some((texture, shading_f))
+    })
 }
 
 /// W11c: from /8 a created mesh carries `"adopted_content":null` (an adopted one is the general
@@ -1114,13 +1098,9 @@ pub(super) fn transaction(meta: &[u8], tx: &mut TxMeta) -> O<()> {
     })?;
 
     c.lit(b",\"textures\":")?;
-    let (textures, map_shading) = (&mut tx.textures, &mut tx.map_shading);
+    let textures = &mut tx.textures;
     c.list(|c| {
-        let (t, shading) = texture(c)?;
-        if let Some(f) = shading {
-            map_shading.push((textures.len() as u32, f));
-        }
-        textures.push(t);
+        textures.push(texture(c)?);
         Some(())
     })?;
     {
