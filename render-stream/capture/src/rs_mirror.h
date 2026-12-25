@@ -887,6 +887,7 @@ class Mirror {
   // survives reset(). While on, every snapshot carries the root view, and the root view's snap
   // flags, not set_snap_2d's, decide the snap-2d entry.
   void set_canvas2d(bool on);
+  bool canvas2d() const;  // adoption reads a canvas texture's shading only under it
   // The root query's values at arm. A recorded root setter call wins over them.
   void set_root_view_start(std::uint32_t cull_mask, bool snap_transforms, bool snap_vertices);
   // The root view the next snapshot carries.

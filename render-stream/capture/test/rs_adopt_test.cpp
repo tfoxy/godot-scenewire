@@ -59,6 +59,7 @@ bool g_gl_readback = false;
 bool g_stage_test_adopt = false;
 grc::rs::CanvasTextureResolver *g_canvas_resolver = nullptr;
 grc::rs::CanvasTextureReader *g_canvas_reader = nullptr;
+int g_canvas_resolve_calls = 0;  // adoption's asks of the renderer-storage path
 bool g_warm_fixture_in_flight = false;
 std::uint64_t g_stage_test_ns = 0;
 std::uint64_t stage_test_clock() { return g_stage_test_ns; }
@@ -434,6 +435,7 @@ namespace grc {
 namespace rs {
 bool adopt_test_readback_requires_2d() { return g_gl_readback; }
 bool adopt_test_canvas_texture_resolve(std::uint64_t rid, CanvasTextureChannels *out) {
+  ++g_canvas_resolve_calls;
   if (!g_canvas_resolver) return canvas_texture_resolve(rid, out);
   g_stage_test_ns += 1000000;
   return g_canvas_resolver->resolve(*g_canvas_reader, rid, out);
@@ -4072,6 +4074,135 @@ void test_staged_canvas_texture_rereads() {
   fake::install();
 }
 
+// canvas2d (render-stream.md "Canvas texture maps"): adoption hands on the specular colour and
+// shininess from the registry or from the cached resource's getters. The renderer-storage path holds
+// neither, and a getter that cannot be bound leaves them unread: both refuse, as before. Without the
+// switch no new getter is bound or called.
+void test_canvas2d_adopted_shading() {
+  using namespace grc::rs;
+  constexpr uint64_t kSet = 0x9101, kUnset = 0x9102, kDiffuse = 0x9110;
+  constexpr uint64_t kRead = 0x9201, kUnbound = 0x9202, kPlain = 0x9203;
+  fake::install();
+  adopt_process_reset();
+  g_canvas_resolve_calls = 0;
+  fake::World &w = fake::world();
+  // A String here is a pointer to interned text, so the census can build and read paths.
+  grc::g_iface.string_new_with_utf8_chars = [](void *out, const char *text) {
+    const auto *value = &fake::intern(text);
+    std::memcpy(out, &value, sizeof(value));
+  };
+  grc::g_iface.string_to_utf8_chars = [](const void *value, char *out, GDExtensionInt n) -> GDExtensionInt {
+    const std::string *text = nullptr;
+    std::memcpy(&text, value, sizeof(text));
+    if (!text) return 0;
+    if (out) std::memcpy(out, text->data(), std::min<std::size_t>(n, text->size()));
+    return text->size();
+  };
+  std::vector<uint64_t> reads;
+  fake_rendering_server(&reads);
+  w.singletons["ResourceLoader"] = &w.make({"Object", "ResourceLoader"});
+  auto &diffuse = w.make({"Object", "Resource", "Texture2D"}, kDiffuse);
+  std::map<std::string, fake::Object *> files = {
+      {"res://read.tres", &w.make({"Object", "Resource", "CanvasTexture"}, kRead)},
+      {"res://unbound.tres", &w.make({"Object", "Resource", "CanvasTexture"}, kUnbound)},
+      {"res://plain.tres", &w.make({"Object", "Resource", "CanvasTexture"}, kPlain)}};
+  const auto path_arg = [](FakeArgs args) {
+    const std::string *path = nullptr;
+    std::memcpy(&path, args[0], sizeof(path));
+    return *path;
+  };
+  w.overrides["ResourceLoader.list_directory"] = [&](fake::Object *, FakeArgs, void *out) {
+    std::vector<std::uint64_t> packed{1, files.size()};
+    for (const auto &file : files)
+      packed.push_back(reinterpret_cast<std::uint64_t>(&fake::intern(file.first.c_str() + 6)));
+    w.cow_storage.push_back(std::move(packed));
+    const void *data = w.cow_storage.back().data() + 2;
+    std::memcpy(static_cast<unsigned char *>(out) + 8, &data, sizeof(data));
+  };
+  w.overrides["ResourceLoader.has_cached"] = [](fake::Object *, FakeArgs, void *out) {
+    *static_cast<std::uint8_t *>(out) = 1;
+  };
+  w.overrides["ResourceLoader.get_cached_ref"] = [&](fake::Object *, FakeArgs args, void *out) {
+    const auto found = files.find(path_arg(args));
+    fake::put_object(out, found != files.end() ? found->second : nullptr);
+  };
+  w.overrides["CanvasTexture.get_diffuse_texture"] = [&](fake::Object *, FakeArgs, void *out) {
+    fake::put_object(out, &diffuse);
+  };
+  w.overrides["CanvasTexture.get_specular_color"] = [](fake::Object *, FakeArgs, void *out) {
+    const float color[4] = {0.75f, 0.5f, 0.25f, 1.0f};
+    std::memcpy(out, color, sizeof(color));
+  };
+  w.overrides["CanvasTexture.get_specular_shininess"] = [](fake::Object *, FakeArgs, void *out) {
+    *static_cast<double *>(out) = 0.5;
+  };
+  registry_configure(true, RegistryFault::None);
+  mirror_enable(false);
+  for (uint64_t ctex : {kSet, kUnset}) {
+    registry_note_create(ctex, RegistryKind::CanvasTexture);
+    registry_note_canvas_channel(ctex, 0, kDiffuse);
+  }
+  registry_note_canvas_shading(kSet, {0.5f, 0.25f, 0.125f, 1.0f}, 0.25f);
+  stream_begin();
+  Mirror &m = mirror_instance();
+  m.set_canvas2d(true);
+  m.texture_2d_create(kDiffuse, rgba_copy(kHashA), some_bytes(), 1);
+  check(adopt_census_step(UINT64_MAX, stage_test_clock), "canvas2d shading: census built");
+  const auto shading_of = [](uint64_t rid, const std::array<float, 4> &color, float shininess) {
+    for (const auto &call : g_ctex_hook_calls) {
+      if (call.rid == rid) {
+        return call.shading.color == color && call.shading.shininess == shininess;
+      }
+    }
+    return false;
+  };
+
+  materialize(kSet, RefKind::Texture);
+  materialize(kUnset, RefKind::Texture);
+  check(shading_of(kSet, {0.5f, 0.25f, 0.125f, 1.0f}, 0.25f),
+        "canvas2d shading: the registry's recorded colour and shininess");
+  check(shading_of(kUnset, {1.0f, 1.0f, 1.0f, 1.0f}, 1.0f),
+        "canvas2d shading: Godot's defaults where the create was seen and no setter");
+
+  materialize(kRead, RefKind::Texture);
+  check(shading_of(kRead, {0.75f, 0.5f, 0.25f, 1.0f}, 0.5f),
+        "canvas2d shading: a cached resource's getters");
+  check(g_canvas_resolve_calls == 0, "canvas2d shading: the storage path is not asked");
+
+  const auto bind = grc::g_iface.classdb_get_method_bind;
+  grc::g_iface.classdb_get_method_bind = [](GDExtensionConstStringNamePtr cls,
+                                            GDExtensionConstStringNamePtr method,
+                                            GDExtensionInt hash) -> GDExtensionMethodBindPtr {
+    if (fake::name_of(method) == "get_specular_shininess") return nullptr;
+    return fake::detail::method_bind(cls, method, hash);
+  };
+  const size_t hooks_before = g_ctex_hook_calls.size();
+  const auto refused_before = adopt_resource_stats().refused_no_image;
+  materialize(kUnbound, RefKind::Texture);
+  check(g_ctex_hook_calls.size() == hooks_before &&
+            adopt_resource_stats().refused_no_image == refused_before + 1,
+        "canvas2d shading: unread shading refuses, as a canvas texture with no image");
+  check(g_canvas_resolve_calls == 0, "canvas2d shading: a refused resource does not fall back");
+  grc::g_iface.classdb_get_method_bind = bind;
+
+  m.set_canvas2d(false);
+  w.calls.clear();
+  materialize(kPlain, RefKind::Texture);
+  check(g_ctex_hook_calls.size() == hooks_before + 1 &&
+            w.count("CanvasTexture.get_specular_color") == 0 &&
+            w.count("CanvasTexture.get_specular_shininess") == 0,
+        "canvas2d shading: no new getter without the switch");
+  materialize(0x9301, RefKind::Texture);  // no resource either: the storage path, as before
+  // Both: the stub hook refuses kPlain's resource entry, so it falls through to the storage path too.
+  check(g_canvas_resolve_calls == 2, "canvas2d shading: the storage path without the switch");
+
+  check(w.null_bind_calls == 0, "canvas2d shading: no call through a null bind");
+  stream_end();
+  registry_configure(false, RegistryFault::None);
+  adopt_process_reset();
+  fake::install();
+}
+
 // A warm parameter reference is synchronous inside arm; a cold one only queues. Neither
 // belongs to the enclosing material/shader phase, and lazy work must leave arm counters alone.
 void test_material_arm_phases(bool in_flight) {
@@ -4358,6 +4489,7 @@ int main() {
   test_material_arm_phases(true);
   test_staged_texture_budget();
   test_staged_canvas_texture_rereads();
+  test_canvas2d_adopted_shading();
   test_staged_recovery_evidence();
   test_staged_texture_replace_source();
   std::printf("rs_adopt_test: %d checks, %d failures\n", g_checks, g_failures);

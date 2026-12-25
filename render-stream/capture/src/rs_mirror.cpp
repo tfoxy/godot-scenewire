@@ -1001,6 +1001,11 @@ void Mirror::set_canvas2d(bool on) {
   canvas2d_ = on;
 }
 
+bool Mirror::canvas2d() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return canvas2d_;
+}
+
 void Mirror::set_root_view_start(std::uint32_t cull_mask, bool snap_transforms,
                                  bool snap_vertices) {
   std::lock_guard<std::mutex> lock(mutex_);
