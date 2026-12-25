@@ -304,17 +304,91 @@ pub fn protocol21_preview_request_requires_grant_and_retains_record() {
     assert_eq!(g.applier.as_ref().unwrap().loading_preview_region(&p.hash,p.region).unwrap().rgba, [1,2,3,4]);
 }
 
-/// This receiver takes neither the maps nor the globals of `canvas2d` (render-stream.md "Canvas
-/// 2D"), so it refuses a session that carries the grant.
+/// A live session holds the `canvas2d` grant only when the hello offered it; a recording accepts
+/// it by its session record.
 #[test]
 #[wasm_bindgen]
-pub fn canvas2d_session_is_refused() {
+pub fn canvas2d_grant_needs_the_offer_on_a_live_session() {
     let data = include_bytes!("../../../protocol/golden-24/canvas2d/canvas2d-small.rs24");
     let spans = wire::split_records(data, 24).unwrap();
+    let session = &data[..spans[1].offset];
     let mut g = GswRs::new_without_canvas(r#"{"live_protocol":24}"#).unwrap();
-    g.rx = data[..spans[1].offset].to_vec();
+    g.rx = session.to_vec();
     assert_eq!(g.live_session(g.rx.len(), 24.0), -1);
     assert!(g.error().starts_with("canvas2d-grant:"), "{}", g.error());
+    g.data = session.to_vec();
+    g.spans = vec![spans[0]];
+    g.set_canvas2d_offer(true);
+    assert!(g.session_validator().unwrap().session().canvas2d.is_some());
+    g.set_canvas2d_offer(false);
+    assert!(g.session_validator().is_err_and(|e| e.starts_with("canvas2d-grant:")));
+    g.live = false;
+    assert!(g.session_validator().unwrap().session().canvas2d.is_some());
+}
+
+/// Every golden of the grant passes the browser core: the session, each record, and an apply of
+/// each transaction, which takes its root view.
+#[test]
+#[wasm_bindgen]
+pub fn canvas2d_goldens_pass_the_browser_core() {
+    let goldens: [&[u8]; 5] = [
+        include_bytes!("../../../protocol/golden-24/canvas2d/canvas2d.rs24"),
+        include_bytes!("../../../protocol/golden-24/canvas2d/canvas2d-inline.rs24"),
+        include_bytes!("../../../protocol/golden-24/canvas2d/canvas2d-input-echo.rs24"),
+        include_bytes!("../../../protocol/golden-24/canvas2d/canvas2d-limits.rs24"),
+        include_bytes!("../../../protocol/golden-24/canvas2d/canvas2d-small.rs24"),
+    ];
+    for (n, data) in goldens.iter().enumerate() {
+        let spans = wire::split_records(data, 24).unwrap();
+        let mut g = GswRs::new_without_canvas(r#"{"live_protocol":24}"#).unwrap();
+        g.live = true;
+        g.set_canvas2d_offer(true);
+        g.data = data[..spans[1].offset].to_vec();
+        g.spans = vec![spans[0]];
+        g.validator = Some(g.session_validator().unwrap());
+        g.applier = Some(Applier::new(Viewport {
+            width: 640, height: 360, clear: [0.; 4], global_xform: geom::IDENTITY,
+            cull_mask: u32::MAX, format: Format::Rgba8,
+        }));
+        let mut drawn = 0;
+        for span in &spans[1..] {
+            g.rx = span.bytes(data).to_vec();
+            let code = g.live_accept(g.rx.len());
+            assert!(code >= 0, "golden {n}: {}", g.error());
+            if code != ACCEPT_TRANSACTION && code != ACCEPT_NEEDS_PAYLOADS {
+                continue;
+            }
+            let v = g.validator.as_ref().unwrap();
+            let a = g.applier.as_mut().unwrap();
+            a.apply(v.state(), v.delta(), &g.payloads);
+            a.list.consumed();
+            g.transaction_pending = false;
+            let view = v.state().root_view.expect("every granted transaction has one");
+            assert_eq!(a.viewport().cull_mask, view.canvas_cull_mask, "golden {n}");
+            assert_eq!(a.list.target.clear, view.clear_color, "golden {n}");
+            drawn += a.assembled_draws().len();
+        }
+        assert!(drawn > 0, "golden {n} draws");
+    }
+}
+
+#[test]
+#[wasm_bindgen]
+pub fn a_grant_change_drops_links_in_progress() {
+    let mut g = GswRs::new_without_canvas(r#"{"live_protocol":24}"#).unwrap();
+    let info = ProgramInfo::from_meta_json(
+        1,
+        r#"{"blend":"mix","lightMode":"normal","uniforms":[],"samplers":[]}"#,
+    )
+    .unwrap();
+    for (before, after) in [(false, true), (true, false)] {
+        g.translate_for(before);
+        g.linking = vec![(1, Hash([1; 32]), info.clone())];
+        g.translate_for(before);
+        assert_eq!(g.linking.len(), 1, "the same grant keeps them");
+        g.translate_for(after);
+        assert!(g.linking.is_empty(), "{before} to {after}");
+    }
 }
 
 #[test]

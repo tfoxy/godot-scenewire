@@ -50,6 +50,7 @@ function harness(
     );
     override_raise_supported?: () => boolean;
     readonly set_async_programs = vi.fn();
+    readonly set_canvas2d_offer = vi.fn();
     readonly set_damage_redraw = vi.fn();
     set_damage_limits:
       | ((regionsMax?: number, areaMax?: number, callsMax?: number) => void)
@@ -448,6 +449,20 @@ describe("WasmStreamCore executor preparation", () => {
       error: () => "canvas-items program link failed: GL log",
     });
     expect(() => core.prepareStep()).toThrow("GL log");
+    core.dispose();
+  });
+});
+
+describe("WasmStreamCore canvas2d", () => {
+  it("states each connection's offer to the instance", () => {
+    const { core, instances } = harness();
+    core.beginConnection(24, true);
+    core.beginConnection(24);
+    expect(instances[0].set_canvas2d_offer.mock.calls).toEqual([
+      [true],
+      [false],
+    ]);
+    expect(libRs).toContain("pub fn set_canvas2d_offer(");
     core.dispose();
   });
 });

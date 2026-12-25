@@ -15,7 +15,7 @@ import {
 } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import type { WebSocketRoute } from "@playwright/test";
+import type { Page, WebSocketRoute } from "@playwright/test";
 import { build } from "esbuild";
 import { GPU_EXTENSIONS } from "../../packages/render-stream-client/src/hello";
 import type { ClientCheckPage } from "../web/client-check/page";
@@ -43,6 +43,26 @@ declare global {
 
 const resourcePath = "/resources/";
 const repo = resolve(import.meta.dirname, "../..");
+/** `--canvas2d` replays a golden that carries its own payloads and draws: it needs no capture. */
+const canvas2dGolden = join(
+  repo,
+  "render-stream/protocol/golden-24/canvas2d/canvas2d-inline.rs24",
+);
+
+/** The distinct colours of a screenshot: one means nothing was drawn. */
+async function colours(page: Page, png: Buffer): Promise<number> {
+  return page.evaluate(async (data) => {
+    const image = await createImageBitmap(
+      await (await fetch(`data:image/png;base64,${data}`)).blob(),
+    );
+    const context = new OffscreenCanvas(image.width, image.height).getContext(
+      "2d",
+    ) as OffscreenCanvasRenderingContext2D;
+    context.drawImage(image, 0, 0);
+    const pixels = context.getImageData(0, 0, image.width, image.height).data;
+    return new Set(new Uint32Array(pixels.buffer)).size;
+  }, png.toString("base64"));
+}
 
 // Change only the session's transport metadata. Transaction bytes and resource
 // bodies are the capture's own. This fixture's records use plain live framing.
@@ -50,7 +70,12 @@ function websocketSession(raw: Buffer): Buffer {
   const metaEnd = 8 + raw.readUInt32LE(4);
   const session = JSON.parse(raw.subarray(8, metaEnd).toString());
   Object.assign(session.stream, { transport: "websocket", connection: 1 });
-  Object.assign(session.resources, { fetch: "http", http_path: resourcePath });
+  // Inline payloads travel in the records: their fetch stays `none`.
+  if (session.resources.delivery !== "inline")
+    Object.assign(session.resources, {
+      fetch: "http",
+      http_path: resourcePath,
+    });
   const meta = Buffer.from(JSON.stringify(session));
   const prefix = Buffer.alloc(8);
   prefix.writeUInt32LE(4 + meta.length + raw.length - metaEnd);
@@ -69,11 +94,12 @@ async function main(): Promise<void> {
       "canvas-group": { type: "boolean" },
       "float-textures": { type: "boolean" },
       viewports: { type: "boolean" },
+      canvas2d: { type: "boolean" },
       mask: { type: "string", default: "s3tc,bptc,rgtc" },
     },
   });
   assert.ok(values.source, "client-replay-check: --source is required");
-  const { particles, screen, multimesh, viewports } = values;
+  const { particles, screen, multimesh, viewports, canvas2d } = values;
   const canvasGroup = values["canvas-group"];
   const floatTextures = values["float-textures"];
   const fixtures = (
@@ -109,6 +135,7 @@ async function main(): Promise<void> {
         capture: "born/capture",
         protocol: 24,
       },
+      { enabled: canvas2d, name: "canvas2d", capture: "", protocol: 24 },
     ] as const
   ).filter(({ enabled }) => enabled);
   assert.ok(fixtures.length <= 1, "choose at most one replay fixture");
@@ -193,6 +220,7 @@ export default function () {
   if (viewports)
     for (const leg of ["born-rendered", "late", "late-rendered"])
       captures.push(join(fixture, leg, "capture"));
+  if (canvas2d) captures.length = 0;
   for (const dir of captures) {
     const store = join(dir, "store", "sha256");
     for (const file of await readdir(store)) {
@@ -247,26 +275,28 @@ export default function () {
         sabotage: string,
         recordingCapture?: string,
       ];
-      const legs: readonly Leg[] = canvasGroup
-        ? [
-            ["client", false, ""],
-            ["client-patch", false, ""],
-            ["client-late", false, "", "late/capture"],
-            ["sabotage-drop-canvas-group", false, "drop-canvas-group"],
-            ["sabotage-full-backbuffer-copy", false, "full-backbuffer-copy"],
-          ]
-        : floatTextures
+      const legs: readonly Leg[] = canvas2d
+        ? [["client", false, ""]]
+        : canvasGroup
           ? [
               ["client", false, ""],
               ["client-patch", false, ""],
-              ["client-plain", false, "", "client-plain-capture"],
+              ["client-late", false, "", "late/capture"],
+              ["sabotage-drop-canvas-group", false, "drop-canvas-group"],
+              ["sabotage-full-backbuffer-copy", false, "full-backbuffer-copy"],
             ]
-          : viewports
-            ? captures.map((dir) => {
-                const leg = basename(dirname(dir));
-                return [leg, false, "", `${leg}/capture`] as const;
-              })
-            : defaultLegs;
+          : floatTextures
+            ? [
+                ["client", false, ""],
+                ["client-patch", false, ""],
+                ["client-plain", false, "", "client-plain-capture"],
+              ]
+            : viewports
+              ? captures.map((dir) => {
+                  const leg = basename(dirname(dir));
+                  return [leg, false, "", `${leg}/capture`] as const;
+                })
+              : defaultLegs;
       for (const [leg, masked, sabotage, recordingCapture] of legs) {
         const dir = join(out, leg);
         await mkdir(join(dir, "shots"), { recursive: true });
@@ -379,10 +409,12 @@ export default function () {
               url,
               origin,
               protocol,
+              canvas2d,
             }: {
               url: string;
               origin: string;
               protocol: 24;
+              canvas2d: boolean;
             }) => {
               (window as unknown as { __rsc: ClientCheckPage }).__rsc.mount({
                 endpoint: {
@@ -391,6 +423,7 @@ export default function () {
                   protocol,
                   token: null,
                   presentation: [640, 360],
+                  ...(canvas2d ? { canvas2d: 1 as const } : {}),
                 },
                 core: {
                   glueUrl: "/core/delivery-evidence.js",
@@ -400,7 +433,7 @@ export default function () {
                 resourceHoldMs: 5000,
               });
             },
-            { url, origin, protocol },
+            { url, origin, protocol, canvas2d: canvas2d === true },
           );
           await connected;
           assert.ok(socket && hello, "client did not send hello");
@@ -412,28 +445,39 @@ export default function () {
               : capture;
           const sink =
             leg === "client-patch" || damaged ? "recording-patch" : "recording";
-          const path = join(captureDir, `${sink}.rs${screen ? 2 : protocol}`);
+          const path = canvas2d
+            ? canvas2dGolden
+            : join(captureDir, `${sink}.rs${screen ? 2 : protocol}`);
           const recording = await readFile(path);
           const { records } = decodeRecording(recording, protocol);
-          const steps = parseStepLog(
-            await readFile(join(captureDir, "steps.jsonl"), "utf8"),
-          );
-          const transactions = summarizeRecording(path, recording).transactions;
-          const shots = joinSettleSeqs(steps, transactions);
-          assert.ok(shots.ok, shots.problems.join("; "));
-          const frames = new Map(
-            shots.entries.map(({ seq, step }) => [seq, `step-${step}`]),
-          );
-          if (multimesh) {
-            for (const { step, settle_frame } of shots.entries) {
-              const previous = transactions.find(
-                ({ meta }) => meta.frame === settle_frame - 1,
-              );
-              assert.ok(
-                previous,
-                `step ${step}: no transaction before frame ${settle_frame}`,
-              );
-              frames.set(previous.meta.seq, `step-${step}-prev`);
+          const frames = new Map<number, string>();
+          if (canvas2d) {
+            for (const { meta } of records)
+              if (meta.type === "transaction" && meta.seq !== null)
+                frames.set(meta.seq, `seq-${meta.seq}`);
+          } else {
+            const steps = parseStepLog(
+              await readFile(join(captureDir, "steps.jsonl"), "utf8"),
+            );
+            const transactions = summarizeRecording(
+              path,
+              recording,
+            ).transactions;
+            const shots = joinSettleSeqs(steps, transactions);
+            assert.ok(shots.ok, shots.problems.join("; "));
+            for (const { seq, step } of shots.entries)
+              frames.set(seq, `step-${step}`);
+            if (multimesh) {
+              for (const { step, settle_frame } of shots.entries) {
+                const previous = transactions.find(
+                  ({ meta }) => meta.frame === settle_frame - 1,
+                );
+                assert.ok(
+                  previous,
+                  `step ${step}: no transaction before frame ${settle_frame}`,
+                );
+                frames.set(previous.meta.seq, `step-${step}-prev`);
+              }
             }
           }
           const session = records[0];
@@ -465,6 +509,19 @@ export default function () {
               await page.locator("canvas").screenshot({
                 path: join(dir, "shots", `${frames.get(meta.seq)}.png`),
               });
+          }
+          if (canvas2d) {
+            const statuses = await page.evaluate(
+              () =>
+                (window as unknown as { __rsc: ClientCheckPage }).__rsc
+                  .statuses,
+            );
+            assert.ok(
+              !statuses.some((x) => x.kind === "failed"),
+              JSON.stringify(statuses),
+            );
+            const shot = await page.locator("canvas").screenshot();
+            assert.ok((await colours(page, shot)) > 1, "nothing was drawn");
           }
           const evidence = await page.evaluate(() =>
             JSON.parse(window.__deliveryCore.applied_json_parts()),

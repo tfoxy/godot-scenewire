@@ -889,6 +889,10 @@ pub struct GswRs {
     async_programs: bool,
     /// The programs begun and not settled: executor id, code hash, metadata.
     linking: Vec<(u32, Hash, ProgramInfo)>,
+    /// Whether `linking` was translated for a session with the `canvas2d` grant.
+    linking_canvas2d: bool,
+    /// The next live session may hold the `canvas2d` grant: the hello offered it.
+    canvas2d_offered: bool,
     /// `shader-param-parity` evidence: every binding's values whenever they changed.
     param_log: Vec<ParamLogEntry>,
     /// G7l live mode: the wasm-owned receive buffer one WebSocket message is copied into (Q14c
@@ -1240,6 +1244,8 @@ impl GswRs {
             next_program: 1,
             async_programs: false,
             linking: Vec::new(),
+            linking_canvas2d: false,
+            canvas2d_offered: false,
             param_log: Vec::new(),
             rx: Vec::new(),
             rx_offset: 0,
@@ -1487,6 +1493,13 @@ impl GswRs {
     /// definition, so a replay draws every program from its first apply.
     pub fn set_async_programs(&mut self, on: bool) {
         self.async_programs = on;
+    }
+
+    /// Whether the next live session may hold the `canvas2d` grant, that is, whether its hello
+    /// offers it. A granted session that was not offered is refused (`canvas2d-grant`). A
+    /// recording (no live session) accepts the grant by its session record.
+    pub fn set_canvas2d_offer(&mut self, offered: bool) {
+        self.canvas2d_offered = offered;
     }
 
     /// Opt-in draw batching bits; unimplemented bits have no effect.

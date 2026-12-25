@@ -122,8 +122,7 @@ impl GswRs {
             verify_payload_hashes: !self.opts.skip_payload_hash,
             early_prune: false,
             no_predict_reset: self.opts.no_predict_reset,
-            // This consumer has neither the maps nor the globals of `canvas2d`.
-            canvas2d: false,
+            canvas2d: !self.live || self.canvas2d_offered,
             item_meta: if self.movement.is_some() {
                 use render_stream_core::item_meta::{ItemMetaAsk, ItemMetaRequest, V2_FIELDS};
                 ItemMetaAsk::Asked(ItemMetaRequest {
@@ -143,8 +142,17 @@ impl GswRs {
         Ok(v)
     }
 
+    /// A program's translation depends on the `canvas2d` grant (canvas texture maps): a link
+    /// begun for a session with the other one is dropped, and the new session asks again.
+    pub(crate) fn translate_for(&mut self, canvas2d: bool) {
+        if std::mem::replace(&mut self.linking_canvas2d, canvas2d) != canvas2d {
+            self.linking.clear();
+        }
+    }
+
     fn start_inner(&mut self) -> Result<(), String> {
         let v = self.session_validator()?;
+        self.translate_for(v.session().canvas2d.is_some());
         let s = v.session();
         if self.opts.client_tweens && !s.client_tweens {
             return Err("meta-schema: missing client_tweens grant".into());
