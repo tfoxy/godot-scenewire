@@ -483,6 +483,11 @@ bool attempt(const char *phase) {
     return true;
   }
   select_engine_profile(*profile);
+  if (const std::string why = rigid3d_refusal(*profile, g_rearm.rigid3d); !why.empty()) {
+    g_state.checks.push_back({"engine_profile", false, why});
+    refuse(why);
+    return true;
+  }
   if (!(derived && g_state.fingerprint_async) && singleton_object("RenderingServer") == nullptr) {
     // Startup-loaded extensions reach SCENE initialisation before the engine
     // singletons are registered. Not a failure yet: retry from the startup and
@@ -1245,6 +1250,13 @@ namespace {
 
 // Validate only the per-arm values here. The existing stream parsers still own policy.
 bool api_validate(const rs::Settings &settings, std::string *detail) {
+  // Api::arm has already validated the only permitted values for these options.
+  if (g_rearm.rigid3d && (!settings.contains("GRC_SHADER_POLICY") ||
+                         !settings.contains("GRC_CAPTURE_FRAMES") ||
+                         !g_rearm.stream_out.empty() || !g_rearm.patch_out.empty())) {
+    *detail = "rigid3d requires GRC_SHADER_POLICY=parametersOnly, GRC_CAPTURE_FRAMES=1 and no file sink";
+    return false;
+  }
   for (const auto &[key, value] : settings) {
     bool ok = true;
     if (key == "GRC_ROOT_SIZE") {
@@ -1548,6 +1560,36 @@ bool api_request_presentation(const cap::PresentationOptions &options, std::stri
 
 namespace entry_impl {
 
+int api_set_rigid3d_view(const cap::ReadRigid3d &read) {
+  if (std::this_thread::get_id() != g_api_main) return g_api->refuse(2, "not-main-thread");
+  if (!g_state.armed || g_api->phase() != cap::State::Armed || g_api->disarm_pending() ||
+      !g_live.hub || g_stream.status != "open") return g_api->refuse(3, "rigid3d-not-armed");
+  auto &registration = g_stream.rigid3d;
+  if (registration.sampling) return g_api->refuse(44, "capture-sample-read-only");
+
+  const auto view = read();
+  const uint64_t generation = registration.generation + (registration.world ? 0 : 1);
+  auto world = view ? rs::rigid3d::World::make(*view, generation) : nullptr;
+  ++registration.version;
+  if (!world) {
+    // Finish prior jobs before returning. No held picture can cross this boundary,
+    // even if a new valid registration arrives in the same callback.
+    g_live.hub->set_rigid3d_generation(0);
+    registration.world.reset();
+    g_stream.holdback.clear();
+#if SCENEWIRE_DEV_PATHS
+    registration.delayed.reset();
+#endif
+    return g_api->refuse(31, "rigid3d-invalid-view");
+  }
+  if (!registration.world) {
+    registration.generation = generation;
+    g_live.hub->set_rigid3d_generation(generation);
+  }
+  registration.world = std::move(world);
+  return 0;
+}
+
 cap::Value api_invoke(const std::string &method, const cap::Value::Object &options) {
   if (method == "set_static_texture") {
     if (std::this_thread::get_id() != g_api_main) return 2;
@@ -1572,7 +1614,11 @@ cap::Value api_invoke(const std::string &method, const cap::Value::Object &optio
   cap::Value result;
   if (method == "state") result = api_state();
   else if (method == "detach") result = g_api->detach(options, attachment_detach);
-  else if (method == "attach") result = g_api->attach(options, attachment_attach);
+  else if ((method == "attach" || method == "arm") && std::this_thread::get_id() == g_api_main &&
+           g_rearm.rigid3d_config_error) {
+    // Guard even an otherwise idempotent attach before it can rebuild standby.
+    result = g_api->refuse(2, g_rearm.rigid3d_config_error);
+  } else if (method == "attach") result = g_api->attach(options, attachment_attach);
   else if (method == "arm") result = g_api->arm(options, api_validate);
   else if (method == "set_presentation") {
     const bool main = std::this_thread::get_id() == g_api_main;

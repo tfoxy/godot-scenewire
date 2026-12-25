@@ -345,6 +345,7 @@ struct Session {
   ProtocolVersion version = ProtocolVersion::V24;
   bool client_tweens = false;  // Live hello grant only; ordinary file sinks leave it off.
   bool input_echo = false;  // Live hello grant only.
+  bool rigid3d = false;  // Live hello grant only.
   std::optional<PreviewGrant> loading_previews;  // /21 live hello grant only.
   bool client_flipbooks = false;  // Live hello grant only.
   std::string session_id;

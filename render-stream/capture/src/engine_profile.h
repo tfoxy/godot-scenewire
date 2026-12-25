@@ -9,6 +9,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <string>
 #include <string_view>
 
 #include "engine_472_slots.h"
@@ -102,6 +103,8 @@ struct EngineProfile {
   bool every_slot_required = false;
   // Why the live CanvasTexture storage lookup is refused. Empty: it is allowed.
   std::string_view canvas_storage_refusal = {};
+  // Whether rigid3d (GRC_RIGID3D=1) was tested on this engine; elsewhere it is refused.
+  bool rigid3d = false;
 
   constexpr bool accepts_version(std::string_view version) const {
     return version == exact_version ||
@@ -119,6 +122,12 @@ struct EngineProfile {
     return false;
   }
 };
+
+// Why a capture that asks for rigid3d, or not, is refused on `profile`. Empty: it is not.
+inline std::string rigid3d_refusal(const EngineProfile &profile, bool requested) {
+  if (!requested || profile.rigid3d) return {};
+  return "rigid3d is not supported on engine " + std::string(profile.id);
+}
 
 // --- Godot 4.5.1 (official, and the MegaDot fork of it) ---------------------------------
 
@@ -213,6 +222,7 @@ inline constexpr EngineProfile kGodot451{
     .compressed_format_count = std::size(kGodot451CompressedFormats),
     .decode_params_id = "engine-decompress/4.5.1",
     .canvas_texture = &kGodot451CanvasTextureCode,
+    .rigid3d = true,
 };
 
 // --- Godot 4.7.2, official build only ----------------------------------------------------

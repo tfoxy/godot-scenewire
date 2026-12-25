@@ -159,8 +159,10 @@ struct PendingTexture {
 };
 
 namespace flipbooks { struct Frame; }
+namespace rigid3d { class World; }
 
 struct Captured {
+  std::shared_ptr<const rigid3d::World> rigid3d;
   std::shared_ptr<const tweens::Frame> tweens;  // Main-thread poses and Godot frame time.
   std::optional<std::uint64_t> flipbook_time_us;
   std::uint64_t flipbook_grant_epoch = 0;

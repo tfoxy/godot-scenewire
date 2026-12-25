@@ -709,6 +709,26 @@ func _check_web_transport_descriptor() -> void:
 		_fail("a reconnect did not stay on WebTransport: " + client.last_error)
 	view.free()
 
+	# A standalone session (RS_RECEIVER_WT_URL) has no descriptor: its reopen must not hold the
+	# https URL to RS_RECEIVER_URL's ws:// rules.
+	var standalone := RsLiveClient.new()
+	standalone.use_web_transport = true
+	standalone.certificate_sha256 = hash
+	_checked += 1
+	var standalone_url: String = endpoint["url"]
+	if standalone.open(standalone_url, client.inbound_buffer_bytes) != OK:
+		_fail("opening WebTransport without a descriptor: " + standalone.last_error)
+		return
+	var standalone_view := InputView.new()
+	standalone_view.set("_client", standalone)
+	standalone_view.set("_url", standalone.url)
+	standalone_view.set("_inbound_bytes", standalone.inbound_buffer_bytes)
+	_checked += 1
+	if standalone_view._reopen_live_client() != OK or standalone.web_transport() == null \
+			or standalone.peer != null or standalone.state() != WebSocketPeer.STATE_CONNECTING:
+		_fail("a standalone WebTransport session did not reopen: " + standalone.last_error)
+	standalone_view.free()
+
 	for refused: Dictionary in [{}, {"url": "https://127.0.0.1:1/render-stream"}]:
 		var lacking: Dictionary = descriptor.duplicate()
 		if refused.is_empty():

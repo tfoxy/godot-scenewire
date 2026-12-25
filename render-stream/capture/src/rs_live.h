@@ -40,7 +40,7 @@
 //                pending are kept, so the log and the summary carry the oldest pending target's
 //                age (G1d). When credit returns, the next transaction is formed from the
 //                newest state at that callback.
-//   closed       after a close from either side; nothing more is sent or logged.
+//   closed       after a close from either side. A rigid3d host logs queued late acks as ignored.
 // A transaction larger than min(hello.inbound_buffer_bytes, max_message_bytes) is the error
 // `message-too-large` and close 1009. A malformed or out-of-order control message is the error
 // `protocol` and close 1002 (the close reason repeats the error's reason, since a Godot client may
@@ -218,6 +218,7 @@ struct ControlMessage {
   // asks for. Absent: not asked (the hello is byte for byte a no-extension client's).
   bool client_tweens = false;
   bool input_echo = false;
+  bool rigid3d = false;
   std::optional<PreviewGrant> loading_previews;
   bool client_flipbooks = false;
   bool has_item_meta = false;
@@ -240,7 +241,8 @@ struct ControlMessage {
 // non-negative and at most 2^53 - 1. The hello may include item metadata and feature offers.
 // Return false with an error detail if a message does not match its schema.
 bool parse_control(const std::string &text, ControlMessage *out, std::string *error,
-                   ProtocolVersion version = ProtocolVersion::V24, bool v2_at_13 = false);
+                   ProtocolVersion version = ProtocolVersion::V24, bool v2_at_13 = false,
+                   bool rigid3d = false);
 
 // {"type":"error","reason":<reason>,"detail":<detail>}, compact, keys in that order.
 std::string encode_error(const std::string &reason, const std::string &detail);
@@ -251,6 +253,7 @@ std::string encode_error(const std::string &reason, const std::string &detail);
 class LiveTransport {
  public:
   virtual ~LiveTransport() = default;
+  virtual bool host_closing(std::uint32_t) const { return false; }
   virtual bool send_binary(std::uint32_t conn, std::vector<std::uint8_t> message) = 0;
   virtual bool send_text(std::uint32_t conn, std::string message) = 0;
   virtual void close(std::uint32_t conn, std::uint16_t code, std::string reason) = 0;
@@ -265,6 +268,7 @@ class LiveTransport {
 class ServerTransport : public LiveTransport {
  public:
   explicit ServerTransport(live::Server *server) : server_(server) {}
+  bool host_closing(std::uint32_t conn) const override;
   bool send_binary(std::uint32_t conn, std::vector<std::uint8_t> message) override;
   bool send_text(std::uint32_t conn, std::string message) override;
   void close(std::uint32_t conn, std::uint16_t code, std::string reason) override;
@@ -346,6 +350,7 @@ struct LiveConfig {
   // its own jobs and complete them before it returns, so a test reads the transport at once.
   Formation formation = default_formation();
   bool formation_wait = default_formation_wait();
+  bool rigid3d = false;
   // HC5 sabotage `reorder` (GRC_HC_SABOTAGE=reorder, a test knob, never on the wire): from this
   // frame on, a job sends its transaction before its resource records (0: off).
   std::uint64_t reorder_frame = 0;
@@ -449,7 +454,7 @@ struct ConnectionSummary {
   std::uint64_t max_message_sent = 0;  // the largest binary message formed (magic + session incl.)
   std::uint64_t resyncs = 0;
   std::uint64_t acks[3] = {0, 0, 0};  // received, applied, submitted
-  std::uint64_t acks_ignored = 0;     // stale seq or foreign stream_id
+  std::uint64_t acks_ignored = 0;     // stale seq, foreign stream_id or closing rigid3d peer
   std::uint64_t credits = 0;          // credit returns (acks at the credit stage + resyncs)
   std::uint64_t bytes_sent = 0;       // binary message bytes handed to the transport
   std::uint64_t resource_records = 0;  // G2b2: inline resource records sent (payloads carried)
@@ -595,6 +600,9 @@ class Hub {
   // lines and errors), in submission order. Every entry point that reads or writes connection
   // state calls it first; entry.cpp also calls it at the top of each frame callback.
   void sync();
+
+  // Zero invalidates the view. Complete outstanding sends before retiring a generation.
+  void set_rigid3d_generation(std::uint64_t generation);
 
   // Hold frame publication and new sessions until the root has finished relayout.
   void begin_presentation_change();
@@ -791,6 +799,7 @@ class Hub {
 
  private:
   friend struct PreviewDemandTestAccess;
+  friend struct Rigid3dTestAccess;
   enum class State : std::uint8_t { AwaitHello, Streaming, Closed };
   struct Conn;
   void collect_base_captures(std::vector<const rs::Captured *> &out) const;
@@ -829,6 +838,7 @@ class Hub {
   // `stale_from` (stale-coalesce) is the frame the snapshot was taken at, 0 otherwise.
   // `capture_ns` (G6r Q3c "Staleness") is the frame callback's time the snapshot was captured at
   // -- `now_ns` for a fresh send, or the earlier time it was set aside for a stale-coalesce send.
+  bool eligible_world(const Conn &c, const rs::Captured &snapshot) const;
   void send_transaction(Conn &c, const std::shared_ptr<const rs::Captured> &snapshot,
                         std::uint64_t frame, std::uint64_t now_ns, std::uint64_t epoch,
                         std::uint64_t snapshot_ns, bool first, std::uint64_t capture_ns,
@@ -842,7 +852,7 @@ class Hub {
 #if SCENEWIRE_DEV_PATHS
   inline void log_line(Conn &c, const std::string &line);
 #endif
-  void close_files(Conn &c);
+  void close_files(Conn &c, bool keep_log = false);
 
   // Returns true when `now_ns` is at or past a connection's next due tick (G6r); always true
   // with no explicit period or /18 draw cap, or before its schedule has
@@ -887,6 +897,7 @@ class Hub {
   LiveConfig config_;
   std::function<void(const ConnEvent &)> observer_;
   Session template_;
+  std::uint64_t rigid3d_generation_ = 0;
 #if SCENEWIRE_DEV_PATHS
   Histogram diff_hist_;
   Histogram encode_hist_;

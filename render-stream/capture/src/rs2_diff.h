@@ -43,6 +43,7 @@ struct TxMeta {
   bool perturb_instance = false;
   // PM5 sabotage perturb-seed, /12 only.
   bool perturb_seed = false;
+  bool rigid3d = false;
   std::optional<std::uint64_t> t_us;
 };
 Transaction make_full(const Snapshot &cur, const TxMeta &meta);

@@ -17,7 +17,7 @@ use render_stream_core::apply::retention::Retention;
 use render_stream_core::canon;
 use render_stream_core::meta::{self, DecodeBufs, TxMeta};
 use render_stream_core::payload::{self, PayloadKind};
-use render_stream_core::state::{Hash, ResolvedState};
+use render_stream_core::state::{Hash, ResolvedState, TxStatus};
 use render_stream_core::validate::{Accepted, DigestPolicy, Options, Validator};
 use render_stream_core::wire::{self, Error};
 use std::collections::HashMap;
@@ -66,6 +66,8 @@ fn peek_transaction(record: &[u8]) -> Option<(i64, bool)> {
 #[derive(Default)]
 pub struct Core {
     validator: Option<Validator>,
+    rigid3d_enabled: bool,
+    rigid3d_pending: bool,
     /// GUI filters are client-owned; native picking has no drawn-order fallback.
     hit_filters: HashMap<u32, u8>,
     pick_snapshot: PickSnapshotCache,
@@ -177,6 +179,54 @@ fn err_text(e: &Error) -> String {
     format!("{}: {}", e.code, e.detail)
 }
 
+fn write_rigid3d(v: &mut Vt, world: &render_stream_core::rigid3d::World) {
+    use render_stream_core::rigid3d::{Color, Pose};
+
+    // Godot's Basis constructor takes columns. Keep the decoded values and transpose once here.
+    fn pose(v: &mut Vt, pose: &Pose) {
+        v.array(4);
+        for column in 0..3 {
+            let [x, y, z] = pose.basis.map(|row| f64::from(row[column]));
+            v.math_f(gd::VECTOR3, &[x, y, z]);
+        }
+        let [x, y, z] = pose.origin.map(f64::from);
+        v.math_f(gd::VECTOR3, &[x, y, z]);
+    }
+
+    v.dict(5);
+    v.key("camera");
+    pose(v, &world.camera);
+    v.key("fov");
+    v.float(f64::from(world.fov_degrees));
+    v.key("near");
+    v.float(f64::from(world.near));
+    v.key("far");
+    v.float(f64::from(world.far));
+    v.key("meshes");
+    v.array(world.meshes.len());
+    for mesh in &world.meshes {
+        v.dict(4);
+        v.key("pose");
+        pose(v, &mesh.pose);
+        v.key("vertices");
+        v.array(mesh.vertices.len());
+        for vertex in mesh.vertices {
+            let [x, y, z] = vertex.map(f64::from);
+            v.math_f(gd::VECTOR3, &[x, y, z]);
+        }
+        v.key("indices");
+        v.array(mesh.indices.len());
+        for index in mesh.indices {
+            v.int(i64::from(index));
+        }
+        v.key("color");
+        v.int(match mesh.color {
+            Color::Red => 1,
+            Color::Blue => 2,
+        });
+    }
+}
+
 impl Core {
     pub fn new() -> Core {
         Core {
@@ -197,6 +247,20 @@ impl Core {
         self.library.clear();
         self.planner.parameters_only = true;
         true
+    }
+
+    /// Rigid3d uses the locked-down native profile and may only be enabled before negotiation.
+    pub fn enable_rigid3d(&mut self) -> bool {
+        if !self.planner.parameters_only || self.validator.is_some() || self.movement.is_some() {
+            return false;
+        }
+        self.rigid3d_enabled = true;
+        true
+    }
+
+    /// Called by the native receiver only after its submitted ACK send succeeds.
+    pub fn rigid3d_submitted(&mut self) {
+        self.rigid3d_pending = false;
     }
 
     /// Select the next session's digest policy: 0 inline, 1 deferred, 2 never.
@@ -334,6 +398,7 @@ impl Core {
     /// `{record: {offset, byte_length, sha256, meta_json, blocks}, errors, kind}`.
     pub fn session(&mut self, data: &[u8], offset: usize, version: u8) -> i32 {
         self.validator = None;
+        self.rigid3d_pending = false;
         if let Some(movement) = &mut self.movement {
             movement.invalidate();
         }
@@ -386,7 +451,12 @@ impl Core {
                 Default::default()
             },
         };
-        let mut validator = match Validator::new(record, offset, opts) {
+        let session = if self.rigid3d_enabled {
+            Validator::new_rigid3d(record, offset, opts)
+        } else {
+            Validator::new(record, offset, opts)
+        };
+        let mut validator = match session {
             Ok(v) => v,
             Err(e) => {
                 self.write_failure(record, offset, &e);
@@ -496,9 +566,50 @@ impl Core {
                 return KIND_ERROR;
             }
         };
+        let mut rigid3d_recovery_tx = None;
+        if self.rigid3d_enabled {
+            if data.len() - offset != record.len() {
+                let error = Error::new("live-framing", "expected exactly one record per message");
+                self.write_failure(record, offset, &error);
+                return KIND_ERROR;
+            }
+            if self.rigid3d_pending || self.predict_await_full {
+                // Decode before replacing a picture or holding a patch. This enforces credit
+                // and validates worlds even for patches that will be skipped during recovery.
+                let mut tx = TxMeta::default();
+                let result = meta::decode_record(
+                    record, offset, wire::LATEST, &mut DecodeBufs::default(), &mut tx,
+                );
+                let error = match result {
+                    Ok(meta::Decoded::Transaction) if self.rigid3d_pending => Some(Error::new(
+                        "rigid3d-credit-overrun", "transaction arrived before submitted credit returned",
+                    )),
+                    Ok(meta::Decoded::Transaction)
+                        if tx.block_name(tx.blocks.len() - 1) != "rigid3d" || tx.status != Some(TxStatus::Ok) =>
+                    {
+                        Some(Error::new("rigid3d-transaction", "recovery transaction requires a complete world and successful capture"))
+                    }
+                    Ok(meta::Decoded::Transaction) => {
+                        rigid3d_recovery_tx = Some((tx.seq, tx.is_full()));
+                        None
+                    }
+                    Err(error) => Some(error),
+                    _ => None,
+                };
+                if let Some(error) = error {
+                    self.write_failure(record, offset, &error);
+                    return KIND_ERROR;
+                }
+            }
+        }
         // W13d: while a `predict-check` failure awaits its full transaction, patches are held.
         if self.predict_await_full {
-            match peek_transaction(record) {
+            let transaction = if self.rigid3d_enabled {
+                rigid3d_recovery_tx
+            } else {
+                peek_transaction(record)
+            };
+            match transaction {
                 Some((seq, false)) => {
                     self.predict_dropped += 1;
                     // TAG1: an item_meta record before this patch described it.
@@ -562,6 +673,9 @@ impl Core {
                 self.write_failure(record, offset, &e);
                 return KIND_ERROR;
             }
+        }
+        if self.rigid3d_enabled && matches!(accepted, Accepted::Transaction) {
+            self.rigid3d_pending = true;
         }
         let validator = self.validator.as_ref().unwrap();
         match accepted {
@@ -689,7 +803,8 @@ impl Core {
                 kind = KIND_TRANSACTION;
                 self.planner.touched.merge(validator.delta());
                 let st = validator.state();
-                v.dict(7);
+                let world = validator.rigid3d_world();
+                v.dict(7 + usize::from(world.is_some()));
                 v.key("type");
                 v.str("transaction");
                 v.key("seq");
@@ -719,6 +834,10 @@ impl Core {
                     v.opt_int(u.item.map(|i| i as i64));
                     v.key("reason");
                     v.str(u.reason);
+                }
+                if let Some(world) = world {
+                    v.key("rigid3d");
+                    write_rigid3d(v, world);
                 }
             }
         }

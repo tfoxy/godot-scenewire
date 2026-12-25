@@ -113,6 +113,7 @@ host's `GRC_LIVE_MAX_MESSAGE_BYTES` setting, which defaults to 16 MiB.
 | `item_meta` | An object with exactly `fields`, `groups` and `meta_keys`, each an array of strings. Host policy `GRC_ITEM_META` grants individual field names and the whole requested `groups` or `meta_keys` list when its `groups` or `meta` permission is enabled. An empty grant suppresses metadata records. |
 | `client_tweens` | `true`. The host grants it by echoing `true` in the session. |
 | `input_echo` | `true`. The host grants it by echoing `true` in the session. Place it before any preview or flip-book request. |
+| `rigid3d` | Experimental native-only offer. The value is the integer `1`. Place it immediately before the preview and flip-book suffix, or last when that suffix is absent. The host echoes `1` in the session. |
 | `loading_previews` | Use the exact spelling `{"page":<n>,"region":<n>}` with no whitespace or leading zeros. Page is 16, 32 or 64. Region is 0, 16 or 32, with 0 disabling region previews. The host echoes the object bytes verbatim as the session grant. Place this last, or immediately before `client_flipbooks`. |
 | `client_flipbooks` | `true`. The host grants it by echoing `true` in the session. This key must be last. |
 
@@ -123,6 +124,19 @@ flip-books requires its grant to match the request before accepting transactions
 and `meta_keys` up to eight. Each name is 1–64 printable ASCII bytes. The request's
 object keys may appear in any order. At least one list must be nonempty. The
 grant preserves the order of the permitted entries in each request list.
+
+The rigid3d version 1 profile requires `receiver_kind:"native"`,
+`credit_stage:"submitted"`, `credit_window:1`, backing and CSS sizes of
+640 × 360, `dpr_milli:1000`, `texture_encodings:"decoded"` and
+`gpu_formats:"none"`. Omit every other optional offer, including `live_coding`
+and `item_meta`. Use the normal connection credentials. Each endpoint must
+explicitly enable rigid3d. A duplicate field, wrong type or version,
+incompatible offer, missing echo or unsolicited grant is a terminal
+negotiation error. The host capture runs rigid3d on Godot 4.5.1 alone: on
+another engine it refuses to arm, because rigid3d was not tested there. Mono
+and custom builds of 4.5.1 count as 4.5.1 and were not tested with rigid3d. The
+receiver runs it on the built-in WebSocket carrier alone, and refuses a
+WebTransport setting with it.
 
 ### Control and credit
 
@@ -274,7 +288,7 @@ The ordered keys are:
 ```text
 type, protocol, session_id, stream, engine, capture, viewport, resources,
 materials, features, publication, sabotage, [unknown_item_policy], adoption,
-viewports, [client_tweens], [input_echo], [loading_previews], [client_flipbooks], blocks
+viewports, [client_tweens], [input_echo], [rigid3d], [loading_previews], [client_flipbooks], blocks
 ```
 
 Square brackets around a key denote an omission permitted by its rule. `type` is
@@ -296,6 +310,7 @@ or live connection.
 | `adoption` | Null or `{"mode":"arm","frame":<positive integer>}`. An adopted object was already present when capture attached. |
 | `viewports` | `"on"`, `"off"` or `"unavailable"`. Only `on` permits non-root viewport state and its texture kinds. |
 | `client_tweens`, `input_echo`, `loading_previews`, `client_flipbooks` | Optional live grants as defined in [Hello](#hello). An ordinary file sink omits them. A live tap preserves them. |
+| `rigid3d` | Exact integer echo of the offer. Requires a live session with `publication.credit_window:1` and a plain 640 × 360 window: `viewport.logical_size`, `viewport.presentation_size` and `viewport.host_window_size` are `[640,360]`, `viewport.stretch.mode` is `"disabled"` (any aspect and scale mode), `content_scale_factor` is 1, `host_visible_rect` is `[0,0,640,360]`, and `root_canvas_xform` and `host_final_xform` are identity. The host does not grant any other window, and a receiver refuses it with `rigid3d-grant`. Omit the other optional grants. |
 
 Diagnostic kinds are `freeze-frame`, `omit-update`, `perturb-transform`,
 `omit-op`, `patch-drop-item`, `drop-message`, `ignore-credit`, `stale-coalesce`,
@@ -366,7 +381,10 @@ The session has five `f32` blocks in order:
 | `host_final_xform` | 6 | Host final transform, including stretch and global canvas transform |
 | `content_scale_factor` | 1 | Root window content scale factor |
 
-Transforms throughout the stream use six floats in order `x.x, x.y, y.x, y.y,
+With a rigid3d grant, `clear_color` must be opaque black with RGBA values
+`[0, 0, 0, 1]`.
+
+2D transforms use six floats in order `x.x, x.y, y.x, y.y,
 origin.x, origin.y`. Rectangles are `x, y, width, height`, and colors are RGBA.
 
 ## Transaction record
@@ -465,10 +483,58 @@ are both unsupported.
 | `mm_f32` | `f32` | Multimesh bounds and instance buffers, packed with prediction |
 | `pt_f32` | `f32` | Particle state and emission data, when nonempty |
 | `viewport_f32` | `f32` | Viewport transforms, exactly when the transaction lists viewports |
+| `rigid3d` | `u8` | Complete world, present exactly when the session grants rigid3d |
 
 The first nine descriptors always appear, including when empty. Offsets
 into a block count elements of its type from zero. Offsets enumerate
 the running position in table order, without gaps or unused tails.
+
+### Rigid3D world
+
+Under the rigid3d grant every full and patch transaction carries exactly one
+`rigid3d` descriptor and its raw block, both last. The block uses the existing
+framing. The existing prediction blocks and `predict_check` are unchanged.
+The world is complete each time, including when only the camera changes.
+It has no resource references or cross-frame mesh identity. The ordinary 2D
+tables carry the matching canvas picture.
+
+The decoded world budget is 4096 bytes. Version 1 uses exactly `61 + 103N`
+bytes for `N` meshes, so the descriptor count must be 61, 164 or 267.
+Check the descriptor before allocating from it. All floats are finite
+little-endian IEEE 754 binary32, without padding. Read fields in this order.
+
+| Part | Layout |
+| --- | --- |
+| Camera | Global pose, followed by vertical FOV in degrees, near, far, then a single `u8` mesh count `N` in 0–2 |
+| Each mesh, in registration order | Global pose, four local XYZ vertices, six `u8` triangle indices, then one `u8` color (1 red, 2 blue) |
+
+A pose is nine basis entries in row-major order, then XYZ origin. The camera
+looks down its local −Z axis with +Y up. Each origin component is in
+[−32, 32]. Each pair of basis rows has dot product within 0.0001 of the
+corresponding entry of the identity matrix. The determinant is within
+0.0001 of +1. The perspective camera is centered and uses KEEP_HEIGHT,
+with FOV 90, near binary32 0.1 and far 20. The backing size is 640 × 360
+with a black world clear.
+
+The four vertices in order are (−a,+b,0), (+a,+b,0), (+a,−b,0),
+(−a,−b,0), where a and b are each in [0.125, 4]. The indices are exactly
+`0,1,2,0,2,3`, clockwise as seen from +Z. The color is flat and opaque.
+No trailing bytes are allowed.
+
+Apply the usual sequence, full/patch and resync rules. A capture failure,
+missing, repeated, malformed, stale or ungranted world fails before accepting
+the picture. Present the world and canvas together. On such an error, close
+the experiment connection, clear its state and stop sending input. A
+reconnection requires a fresh grant and initial full picture.
+
+Once the host starts closing a rigid3d connection, for any reason, it must
+ignore every acknowledgement it handles afterwards on that connection, including
+any already received and queued. Such an acknowledgement returns no credit,
+completes no picture and permits no input. The receiver may finish an
+acknowledgement it had started writing before it observes the CLOSE, so its
+arrival does not show that the picture is still valid. A receiver that leaves
+the open state with a `submitted` acknowledgement pending treats that send as
+unresolved, revokes the picture and never reports it ready.
 
 ### Canvases and items
 

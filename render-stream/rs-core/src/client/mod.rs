@@ -133,6 +133,32 @@ impl HelloParams {
         if f["inputEcho"] == true {
             out["input_echo"] = true.into();
         }
+        if let Some(version) = f.get("rigid3d") {
+            use crate::rigid3d::{SIZE, VERSION};
+            if json_integer(version, u64::from(VERSION)) != Some(u64::from(VERSION)) {
+                return Err("render-stream client: rigid3d must be 1".into());
+            }
+            if out["receiver_kind"] != "native"
+                || out["credit_stage"] != "submitted"
+                || window != 1
+                || out["presentation_backing_w"] != SIZE[0]
+                || out["presentation_backing_h"] != SIZE[1]
+                || out["presentation_css_w"] != SIZE[0]
+                || out["presentation_css_h"] != SIZE[1]
+                || out["dpr_milli"] != 1000
+                || encodings != "decoded"
+                || gpu != "none"
+                || !coding.is_empty()
+                || out.get("item_meta").is_some()
+                || out.get("client_tweens").is_some()
+                || out.get("input_echo").is_some()
+                || f.get("loadingPreviews").is_some()
+                || f["clientFlipbooks"] == true
+            {
+                return Err("render-stream client: incompatible rigid3d hello profile".into());
+            }
+            out["rigid3d"] = VERSION.into();
+        }
         if let Some(request) = f.get("loadingPreviews") {
             let keys: Vec<_> = request.as_object().map(|m| m.keys().map(String::as_str).collect()).unwrap_or_default();
             if keys != ["page", "region"]

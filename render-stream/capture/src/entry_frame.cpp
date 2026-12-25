@@ -413,7 +413,7 @@ void stream_publish(uint64_t frame) {
   // P3-TM: this iteration's shader time (a mirror change only while a TIME reader exists).
   rs::mirror_instance().set_shader_time(rs::shader_clock().total);
   hints_frame(frame);  // off, one branch
-  const uint64_t epoch = rs::mirror_epoch();
+  uint64_t epoch = rs::mirror_epoch();
   // With a live server the served set holds the current state's payloads, pinned
   // before a transaction naming them goes out. only while somebody
   // reads the stream. A listener with no connection that has sent a hello takes no snapshot of
@@ -459,6 +459,20 @@ void stream_publish(uint64_t frame) {
   }
   const uint64_t t0 = monotonic_ns();
   rs::Captured snapshot = rs::mirror_snapshot(0, frame);
+  if (g_rearm.rigid3d) {
+    snapshot.rigid3d = g_stream.rigid3d.world;
+    // Both counters advance monotonically within an arm. Camera-only updates
+    // must mark the same pending target as changes to the canvas.
+    epoch += g_stream.rigid3d.version;
+    if (!snapshot.rigid3d || !snapshot.state.failures.empty()) {
+      // This is a completed attempt. Do not sample or publish a partial picture.
+      g_live.hub->on_frame(frame, monotonic_ns(), nullptr, epoch, 0);
+      cap::gd_capture_emit({"capture_refused", {cap::Value::Object{
+          {"session_id", g_api_arm.session_id}, {"frame", std::int64_t(frame)},
+          {"reason", snapshot.rigid3d ? "capture-failure" : "rigid3d-invalid-view"}}}});
+      return;
+    }
+  }
   // Only rewrite the outgoing item table. All resources, payloads and names
   // still belong to the normal snapshot and follow its publication hold-back.
   g_stream.static_textures.project(g_stream.shader_policy, snapshot.state,
@@ -468,8 +482,10 @@ void stream_publish(uint64_t frame) {
   // can delay its publication. A consumer must only read here.
   if (g_api_arm.capture_frames && (live_wants || serving) &&
       g_api->phase() == cap::State::Armed) {
+    if (g_rearm.rigid3d) g_stream.rigid3d.sampling = true;
     cap::gd_capture_emit({"capture_sample", {cap::Value::Object{
         {"session_id", g_api_arm.session_id}, {"frame", std::int64_t(frame)}}}});
+    if (g_rearm.rigid3d) g_stream.rigid3d.sampling = false;
   }
   if (g_live.hub && g_live.hub->tweens().on()) {
     snapshot.tweens = std::make_shared<const rs::tweens::Frame>(
@@ -541,6 +557,27 @@ void stream_publish(uint64_t frame) {
     publish_epoch = ready.epoch;
     snapshot_ns = ready.snapshot_ns;
   }
+#if SCENEWIRE_DEV_PATHS
+  if (g_rearm.rigid3d_delay_frames && live_wants) {
+    // Hold the first ready picture intact. Later samples still run and the
+    // latest state remains in the mirror and registration for the next slot.
+    auto &view = g_stream.rigid3d;
+    if (!view.delayed) {
+      view.delay_start = frame;
+      view.delayed = std::make_unique<rs::HeldSnapshot>(
+          rs::HeldSnapshot{std::move(snapshot), publish_frame, publish_epoch, snapshot_ns});
+    }
+    if (frame - view.delay_start < g_rearm.rigid3d_delay_frames) {
+      g_live.hub->on_frame(frame, monotonic_ns(), nullptr, epoch, 0);
+      return;
+    }
+    snapshot = std::move(view.delayed->snapshot);
+    publish_frame = view.delayed->frame;
+    publish_epoch = view.delayed->epoch;
+    snapshot_ns = view.delayed->snapshot_ns;
+    view.delayed.reset();
+  }
+#endif
   if (g_live.hub && g_live.hub->has_flipbook_viewer()) {
     snapshot.flipbook_view = g_live.hub->flipbooks().project(snapshot);
   }
