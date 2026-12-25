@@ -450,7 +450,7 @@ export default function () {
             : join(captureDir, `${sink}.rs${screen ? 2 : protocol}`);
           const recording = await readFile(path);
           const { records } = decodeRecording(recording, protocol);
-          const frames = new Map<number, string>();
+          const frames = new Map<number | null, string>();
           if (canvas2d) {
             for (const { meta } of records)
               if (meta.type === "transaction" && meta.seq !== null)
