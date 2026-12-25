@@ -781,7 +781,7 @@ fn loading_none_assembly_requires_refreshed_pending_sampler_slots() {
     a.set_overrides(&[], &[]).unwrap();
     // Model a future redraw caller that walks but forgets to refresh its new binding.
     a.walk(&s);
-    a.assemble(&s);
+    a.assemble(&s, &store);
 }
 
 /// Two single-instance multimeshes: item 2's (material 40, sampling image 5) at x = 10 and item 3's

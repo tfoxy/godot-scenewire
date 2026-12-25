@@ -603,7 +603,18 @@ impl Applier {
                     .and_then(|base| {
                         let map = maps::map_sampling(state, tex, item_filter, item_repeat, force_repeat);
                         let key = BindingKey { map: Some(map?), ..base };
-                        self.binding_slots.get(&key).map(|slot| slot + 1)
+                        let slot = self.binding_slots.get(&key);
+                        // A miss would draw with the item's slot: the maps silently missing.
+                        // Fields, not `&self` methods: `push` holds others of them.
+                        debug_assert!(
+                            slot.is_some()
+                                || !matches!(
+                                    self.programs.get(&key.hash),
+                                    Some(ProgramEntry::Ready(info)) if info.maps
+                                ),
+                            "a canvas texture's draw without its map slot"
+                        );
+                        slot.map(|slot| slot + 1)
                     })
                     .unwrap_or(item_program);
                 if MODE != 0

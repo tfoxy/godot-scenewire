@@ -6,7 +6,8 @@
 //!   texture (`_all_texture_ids`), or (P3-CT) the `diffuse` of an `ok` canvas texture one of those
 //!   names: a canvas texture draws its diffuse, which no command need name itself. Under
 //!   `canvas2d`, the textures of the `rid` globals are named too while a named material's shader
-//!   reads globals (the wire says that it does, not which);
+//!   reads globals (the wire says that it does, not which). The specular maps of the named canvas
+//!   textures are named while a named material's shader may read them ([`Names::update_maps`]);
 //! - it stays resident until it leaves the table or becomes a `freed` tombstone, never because
 //!   nothing names it any more;
 //! - an `ok` image is created, `update`d in place when its format, size and mipmaps are unchanged
@@ -18,7 +19,8 @@
 //! costs nothing here.
 
 use crate::state::{
-    EntryStatus, Hash, Id, ParamValue, ResolvedState, ShaderSource, ShaderUse, TextureKind, TxDelta,
+    EntryStatus, Hash, Id, ParamValue, ResolvedState, ShaderMode, ShaderSource, ShaderUse,
+    TextureKind, TxDelta,
 };
 use std::collections::BTreeSet;
 
@@ -94,6 +96,8 @@ pub struct Names {
     from_materials: BTreeSet<Id>,
     /// `canvas2d`: textures the globals table names (see the module note).
     from_globals: BTreeSet<Id>,
+    /// `canvas2d`: the specular maps [`Names::update_maps`] named.
+    from_maps: BTreeSet<Id>,
     /// PH2: each material `from_materials` was last built from, with what it named then
     /// ([`material_textures`]), so a transaction that only upserts materials re-builds it only
     /// when one of them names other textures.
@@ -172,7 +176,9 @@ impl Names {
     }
 
     pub fn is_named(&self, id: Id) -> bool {
-        self.is_named_directly(id) || self.from_canvas.contains(&id)
+        self.is_named_directly(id)
+            || self.from_canvas.contains(&id)
+            || self.from_maps.contains(&id)
     }
 
     fn is_named_directly(&self, id: Id) -> bool {
@@ -432,6 +438,39 @@ impl Names {
         }
     }
 
+    /// Name the specular maps (and a proxy map's target) of the named canvas textures while
+    /// `may_read` holds of the code of a named material's canvas_item shader. Without the grant
+    /// no canvas texture has maps. Call after [`Names::update`], before [`candidates`].
+    pub fn update_maps(&mut self, state: &ResolvedState, may_read: impl Fn(&Hash) -> bool) {
+        let mut set: BTreeSet<Id> = self
+            .canvas_named
+            .iter()
+            .filter_map(|id| state.textures.get(id)?.canvas.as_ref()?.maps?.specular)
+            .collect();
+        let read = |sid: &Id| {
+            state.shaders.get(sid).is_some_and(|s| {
+                s.mode == Some(ShaderMode::CanvasItem)
+                    && s.builtin.as_ref().is_none_or(|b| b.particles_animation)
+                    && s.hash.as_ref().is_some_and(&may_read)
+            })
+        };
+        if !set.is_empty() && !self.shaders(state).iter().any(read) {
+            set.clear();
+        }
+        let targets: Vec<Id> = set
+            .iter()
+            .filter_map(|id| state.textures.get(id))
+            .filter(|t| t.kind == TextureKind::Proxy && t.status == EntryStatus::Ok)
+            .filter_map(|t| t.target)
+            .collect();
+        set.extend(targets);
+        if set != self.from_maps {
+            self.changed
+                .extend(set.symmetric_difference(&self.from_maps).copied());
+            self.from_maps = set;
+        }
+    }
+
     /// The ids whose named-ness may have changed, ascending, and forget them.
     pub fn take_changed(&mut self) -> BTreeSet<Id> {
         std::mem::take(&mut self.changed)
@@ -448,6 +487,7 @@ impl Names {
         out.extend(self.from_materials.iter().copied());
         out.extend(self.from_globals.iter().copied());
         out.extend(self.from_canvas.iter().copied());
+        out.extend(self.from_maps.iter().copied());
         out
     }
 
