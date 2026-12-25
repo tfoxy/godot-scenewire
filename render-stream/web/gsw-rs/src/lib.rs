@@ -1018,6 +1018,7 @@ struct ParamLogEntry {
 pub fn typed_reason(shortcut: &str) -> Option<&'static str> {
     Some(match shortcut {
         "slice-shader-builtin" => "gsw-shader-builtin",
+        "shader-global-unavailable" => "gsw-shader-global",
         "slice-aa-feather-omitted" => "gsw-aa-feather",
         "slice-ninepatch-tile-as-stretch" => "gsw-nine-patch-tile",
         "slice-mesh-primitive-skipped" => "gsw-mesh-primitive",
@@ -1029,6 +1030,18 @@ pub fn typed_reason(shortcut: &str) -> Option<&'static str> {
         "viewport-order" => "viewport-order",
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod typed_reason_tests {
+    #[test]
+    fn a_missing_global_is_typed_as_the_refusal_its_program_carries() {
+        use render_stream_core::apply::{globals::SHADER_GLOBAL, ApplyShortcut};
+        assert_eq!(
+            super::typed_reason(ApplyShortcut::ShaderGlobal.as_str()),
+            Some(SHADER_GLOBAL)
+        );
+    }
 }
 
 /// One applied transaction's applied.json facts (the TypeScript shell adds the fetch fields).
