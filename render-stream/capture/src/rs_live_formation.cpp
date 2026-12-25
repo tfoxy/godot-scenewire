@@ -67,6 +67,7 @@ std::uint32_t get_u32le(const std::vector<std::uint8_t> &b, std::size_t at) {
 // caller then forms and encodes the transaction itself, so the bytes are never wrong).
 bool restamp(const std::vector<std::uint8_t> &src, const TxMeta &src_meta, const TxMeta &meta,
              bool full, std::vector<std::uint8_t> *out) {
+  if (src_meta.rigid3d != meta.rigid3d) return false;
   const std::string old_prefix = tx_prefix(src_meta, full);
   if (src.size() < 8 + old_prefix.size() ||
       std::memcmp(src.data() + 8, old_prefix.data(), old_prefix.size()) != 0) {
@@ -257,7 +258,10 @@ void Hub::send_transaction(Conn &c, const std::shared_ptr<const rs::Captured> &t
   // Credit and pacing follow the delivery callback. A delayed picture and
   // its associated records must instead identify the original snapshot.
   // A resync still needs a strictly newer frame, even for a full send.
-  if (config_.capture_selected && c.base && snapshot.state.frame <= c.base->state.frame) return;
+  // A coalescing test may substitute a held target after the callback's gate.
+  if (c.rigid3d && !eligible_world(c, snapshot)) return;
+  if ((config_.capture_selected || c.rigid3d) && c.base &&
+      snapshot.state.frame <= c.base->state.frame) return;
   Job &job = batch_job(c);
   job.frame = frame;
   job.now_ns = now_ns;
@@ -284,7 +288,8 @@ void Hub::send_transaction(Conn &c, const std::shared_ptr<const rs::Captured> &t
   TxMeta &meta = job.meta;
   meta.version = ProtocolVersion::V24;
   meta.seq = c.next_seq;
-  meta.frame = config_.capture_selected ? snapshot.state.frame : frame;
+  meta.rigid3d = c.rigid3d;
+  meta.frame = (config_.capture_selected || c.rigid3d) ? snapshot.state.frame : frame;
   if (c.client_tweens && snapshot.tweens) {
     meta.t_us = snapshot.tweens->t_us;
     job.tweens = tweens_.take(c.s.connection, *snapshot.tweens);
@@ -402,7 +407,7 @@ std::shared_ptr<const std::vector<std::uint8_t>> Hub::form_predicted(
   if (!stale) {
     for (const auto &p : memo_->predicted) {
       if (p->full == full && p->base == job.tx_base && p->target == job.target &&
-          p->meta.frame == meta.frame &&
+          p->meta.frame == meta.frame && p->meta.rigid3d == meta.rigid3d &&
           p->meta.t_us == meta.t_us &&
           p->meta.perturb_instance == meta.perturb_instance &&
           p->meta.perturb_seed == meta.perturb_seed &&
@@ -1403,7 +1408,7 @@ void Hub::run_job(Job &job) {
   SharedTx *shared = nullptr;
   for (const auto &tx : memo_->txs) {
     if (tx->full == full && tx->base == job.tx_base && tx->target == job.target &&
-        tx->meta.frame == meta.frame &&
+        tx->meta.frame == meta.frame && tx->meta.rigid3d == meta.rigid3d &&
         tx->meta.t_us == meta.t_us &&
         tx->meta.perturb_instance == meta.perturb_instance &&
         tx->meta.perturb_seed == meta.perturb_seed) {
@@ -1428,9 +1433,11 @@ void Hub::run_job(Job &job) {
         ? TransactionForEncoding{make_full(snapshot.state, meta), {}}
         : make_patch_for_encoding(job.tx_base->state, snapshot.state, meta);
     t1 = monotonic_ns();
-    encoded = std::make_shared<const std::vector<std::uint8_t>>(encode_transaction(formed));
+    encoded = std::make_shared<const std::vector<std::uint8_t>>(
+        encode_transaction(formed, meta.rigid3d ? snapshot.rigid3d.get() : nullptr));
     std::shared_ptr<rs13::PredictMeta> typed = reuse_or_make(&f.spare_meta);  // W13f
     rs13::predict_meta(formed.transaction, typed.get());
+    if (meta.rigid3d) typed->blocks.push_back(rs13::BlockName::Other);
     f.spare_meta = typed;
     predict = std::move(typed);
     if (shared == nullptr) {
@@ -1647,6 +1654,9 @@ void Hub::complete(Job &job) {
     sent.num("seq", job.meta.seq)
         .str("encoding", job.full ? "full" : "patch")
         .num("bytes", job.tx_bytes);
+    if (job.meta.rigid3d) {
+      sent.num("sample_frame", job.meta.frame).num("delivery_frame", job.frame);
+    }
     if (job.drop) {
       sent.boolean("dropped", true);
     }

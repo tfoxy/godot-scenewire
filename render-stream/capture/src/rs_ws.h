@@ -503,6 +503,8 @@ class Server {
   // never an Opened or Closed event either. A request refused for its Origin
   // (G7n, 403) produces one OriginRejected event and nothing else.
   std::vector<Event> take_events();
+  // Includes ids removed from the socket table through the drain that returns Closed.
+  bool host_closing(std::uint32_t conn) const;
 
   // Queues one complete message for conn. Returns false, enqueuing nothing,
   // if conn is not open or the enqueue would push that connection's queued

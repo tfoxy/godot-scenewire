@@ -204,9 +204,22 @@ struct State {
   uint64_t pump_skipped = 0;
 };
 
+// Main-thread registration. Only the immutable world is shared with formation.
+struct Rigid3dRegistration {
+  std::shared_ptr<const rs::rigid3d::World> world;
+  uint64_t generation = 0;
+  uint64_t version = 0;
+  bool sampling = false;
+#if SCENEWIRE_DEV_PATHS
+  std::unique_ptr<rs::HeldSnapshot> delayed;
+  uint64_t delay_start = 0;
+#endif
+};
+
 // The render-stream/24 file publication. `status` is result.json
 // `stream.status`: off | open | closed | refused | open-failed.
 struct Stream {
+  Rigid3dRegistration rigid3d;
   uint64_t arm_t0_ns = 0;
   uint64_t adopt_frame_budget_us = 4000;
   std::string path;        // GRC_STREAM_OUT (full sink); empty when unset
@@ -433,6 +446,11 @@ struct HintState {
 // k >= 2 writes its evidence under GRC_EVIDENCE_DIR/arm-<k>/ and its recordings (and resource
 // store) as <path>.arm-<k>, so a re-arm never overwrites what an earlier arm wrote.
 struct Rearm {
+  bool rigid3d = false;
+  const char *rigid3d_config_error = nullptr;  // Per load, survives detach and standby rebuilds.
+#if SCENEWIRE_DEV_PATHS
+  uint64_t rigid3d_delay_frames = 0;
+#endif
   std::string evidence_root;
   std::string stream_out;
   std::string patch_out;
@@ -686,6 +704,7 @@ bool inflight_ready(bool blocking);
 bool attachment_detach();
 
 cap::Value api_invoke(const std::string &method, const cap::Value::Object &options);
+int api_set_rigid3d_view(const cap::ReadRigid3d &read);
 
 void on_startup();
 

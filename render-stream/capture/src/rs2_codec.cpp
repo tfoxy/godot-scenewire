@@ -1,4 +1,5 @@
 #include "rs2_codec.h"
+#include "rs_rigid3d.h"
 
 #include "rs2_diff.h"
 
@@ -1382,6 +1383,7 @@ std::vector<std::uint8_t> encode_session(const Session &session) {
   if (session.input_echo) {
     m += ",\"input_echo\":true";
   }
+  if (session.rigid3d) m += ",\"rigid3d\":1";
   if (session.loading_previews) {
     m += ",\"loading_previews\":" + session.loading_previews->json;
   }
@@ -1407,7 +1409,8 @@ std::vector<std::uint8_t> encode_session(const Session &session) {
 }
 
 static std::vector<std::uint8_t> encode_transaction_impl(
-    const Transaction &transaction, const std::vector<BorrowedItemEntry> *borrowed_items) {
+    const Transaction &transaction, const std::vector<BorrowedItemEntry> *borrowed_items,
+    const rs::rigid3d::World *world) {
   const std::size_t item_count = borrowed_items != nullptr ? borrowed_items->size()
                                                           : transaction.items.size();
   std::string m;
@@ -1728,7 +1731,7 @@ static std::vector<std::uint8_t> encode_transaction_impl(
   }
 
   m += ",";
-  std::array<BlockDescriptor, 11> descriptor{{
+  std::array<BlockDescriptor, 12> descriptor{{
       {"item_f32", "f32", item_f32.size()},
       {"canvas_f32", "f32", canvas_f32.size()},
       {"cmd_f32", "f32", cmd_f32.size()},
@@ -1739,7 +1742,7 @@ static std::vector<std::uint8_t> encode_transaction_impl(
       {"mesh_u8", "u8", mesh_u8.size()},
       {"mm_f32", "f32", mm_f32.size()},
   }};
-  std::array<BlockPayload, 11> blocks{
+  std::array<BlockPayload, 12> blocks{
       f32_payload(item_f32), f32_payload(canvas_f32), f32_payload(cmd_f32),
       i32_payload(cmd_i32), f32_payload(mesh_f32), f64_payload(param_f64),
       f32_payload(backbuffer_f32), u8_payload(mesh_u8), f32_payload(mm_f32),
@@ -1754,19 +1757,26 @@ static std::vector<std::uint8_t> encode_transaction_impl(
     descriptor[count] = {"viewport_f32", "f32", viewport_f32.size()};
     blocks[count++] = f32_payload(viewport_f32);
   }
+  if (world != nullptr) {
+    descriptor[count] = {"rigid3d", "u8", world->bytes().size()};
+    blocks[count++] = u8_payload(world->bytes());
+  }
   append_blocks_descriptor(m, std::span(descriptor).first(count));
   m += "}";
 
   return assemble_record(m, std::span(blocks).first(count));
 }
 
-std::vector<std::uint8_t> encode_transaction(const Transaction &transaction) {
-  return encode_transaction_impl(transaction, nullptr);
+std::vector<std::uint8_t> encode_transaction(const Transaction &transaction,
+                                             const rs::rigid3d::World *world) {
+  return encode_transaction_impl(transaction, nullptr, world);
 }
 
-std::vector<std::uint8_t> encode_transaction(const TransactionForEncoding &formed) {
+std::vector<std::uint8_t> encode_transaction(const TransactionForEncoding &formed,
+                                             const rs::rigid3d::World *world) {
   return encode_transaction_impl(formed.transaction,
-                                 formed.borrowed_items.empty() ? nullptr : &formed.borrowed_items);
+                                 formed.borrowed_items.empty() ? nullptr : &formed.borrowed_items,
+                                 world);
 }
 
 std::vector<std::uint8_t> encode_end(const End &end) {

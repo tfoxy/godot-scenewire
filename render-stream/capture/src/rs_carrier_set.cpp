@@ -1011,6 +1011,11 @@ void CarrierSet::close(std::uint32_t conn, std::uint16_t code, std::string reaso
   if (slot != nullptr) slot->carrier->close(carrier_local(conn), code, std::move(reason));
 }
 
+bool CarrierSet::host_closing(std::uint32_t conn) const {
+  const Slot *slot = route(conn);
+  return slot != nullptr && slot->carrier->host_closing(carrier_local(conn));
+}
+
 std::uint64_t CarrierSet::queued_bytes(std::uint32_t conn) const {
   const Slot *slot = route(conn);
   return slot != nullptr ? slot->carrier->queued_bytes(carrier_local(conn)) : 0;

@@ -32,6 +32,14 @@ class IdentitySource(unittest.TestCase):
         self.assertLess(attempt.index('return false;\n        } catch'),
                         attempt.index("check_live_engine("))
 
+    def test_rigid3d_engine_is_refused_before_a_layout_is_read_or_a_hook_installed(self):
+        attempt = ARM.split("bool attempt(const char *phase) {", 1)[1]
+        selected = attempt.index("select_engine_profile(*profile);")
+        refusal = attempt.index("rigid3d_refusal(*profile, g_rearm.rigid3d)")
+        self.assertLess(selected, refusal)
+        block = attempt[refusal:attempt.index("check_live_engine(")]
+        self.assertIn("refuse(why);\n    return true;", block)
+
     def test_live_checks_run_only_behind_the_barrier_and_probe_last(self):
         # attempt() reaches them through check_live_engine alone.
         for name in ("check_slot_mask(", "check_behaviour("):

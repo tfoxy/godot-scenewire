@@ -1,0 +1,476 @@
+use render_stream_core::{
+    client::HelloParams,
+    meta::{self, DecodeBufs, Decoded, TxMeta},
+    rigid3d::Color,
+    state::Command,
+    validate::{Accepted, Options, Validator},
+    wire,
+};
+use serde_json::{json, Value};
+
+const REPLAY: &[u8] = include_bytes!("../test/rigid3d/replay.rs24");
+const RECONNECT: &[u8] = include_bytes!("../test/rigid3d/reconnect.rs24");
+const YAW: &[u8] = include_bytes!("../test/rigid3d/yaw.rs24");
+const HELLO: &str = include_str!("../test/rigid3d/hello.txt");
+
+fn records(data: &[u8]) -> Vec<&[u8]> {
+    wire::split_records(data, wire::LATEST)
+        .unwrap()
+        .iter()
+        .map(|span| span.bytes(data))
+        .collect()
+}
+
+fn opts() -> Options {
+    Options::new(wire::LATEST)
+}
+
+fn native(session: &[u8]) -> Validator {
+    Validator::new_rigid3d(session, 0, opts()).unwrap()
+}
+
+fn accept(v: &mut Validator, record: &[u8]) {
+    assert!(matches!(
+        v.accept(record, 0).unwrap(),
+        Accepted::Transaction
+    ));
+}
+
+fn framed(meta: &[u8], blocks: &[Vec<u8>]) -> Vec<u8> {
+    let mut record = vec![0; 4];
+    record.extend((meta.len() as u32).to_le_bytes());
+    record.extend(meta);
+    record.extend((blocks.len() as u32).to_le_bytes());
+    for block in blocks {
+        record.extend((block.len() as u32).to_le_bytes());
+        record.extend(block);
+    }
+    let size = (record.len() - 4) as u32;
+    record[..4].copy_from_slice(&size.to_le_bytes());
+    record
+}
+
+fn edit(record: &[u8], change: impl FnOnce(&mut Value, &mut Vec<Vec<u8>>)) -> Vec<u8> {
+    let meta_end = 8 + wire::le_u32(record, 4) as usize;
+    let mut meta: Value = serde_json::from_slice(&record[8..meta_end]).unwrap();
+    let mut at = meta_end + 4;
+    let mut blocks: Vec<_> = (0..wire::le_u32(record, meta_end))
+        .map(|_| {
+            let size = wire::le_u32(record, at) as usize;
+            at += 4 + size;
+            record[at - size..at].to_vec()
+        })
+        .collect();
+    assert_eq!(at, record.len());
+    change(&mut meta, &mut blocks);
+    framed(meta.to_string().as_bytes(), &blocks)
+}
+
+fn without_grant(session: &[u8]) -> Vec<u8> {
+    edit(session, |meta, _| {
+        meta.as_object_mut().unwrap().shift_remove("rigid3d");
+    })
+}
+
+fn without_world(record: &[u8]) -> Vec<u8> {
+    edit(record, |meta, blocks| {
+        meta["blocks"].as_array_mut().unwrap().pop().unwrap();
+        blocks.pop().unwrap();
+    })
+}
+
+fn assert_code<T>(got: Result<T, wire::Error>, expected: &str) {
+    let error = got.err().expect("expected rejection");
+    assert_eq!(error.code, expected, "{error}");
+}
+
+fn hello_facts() -> Value {
+    json!({
+        "protocol": 24, "receiver": "godot-receiver", "receiverKind": "native",
+        "creditStage": "submitted", "creditWindow": 1, "inboundBufferBytes": 16777216,
+        "token": null, "manifestSha256": null, "backing": [640, 360], "css": [640, 360],
+        "dprMilli": 1000, "textureEncodings": "decoded", "gpuFormats": "none",
+        "liveCoding": "", "rigid3d": 1,
+    })
+}
+
+#[test]
+fn hello_exact_bytes_and_incompatible_offers() {
+    let facts = hello_facts();
+    assert_eq!(
+        HelloParams {
+            facts: facts.clone()
+        }
+        .encode()
+        .unwrap()
+        .as_bytes(),
+        HELLO.trim_end().as_bytes()
+    );
+    for (key, value) in [
+        ("rigid3d", json!(true)),
+        ("rigid3d", json!("1")),
+        ("rigid3d", json!(2)),
+        ("receiverKind", json!("gsw-canvas")),
+        ("creditStage", json!("applied")),
+        ("creditWindow", json!(2)),
+        ("itemMeta", json!({"fields":["mouse_filter"]})),
+        ("inputEcho", json!(true)),
+        ("clientTweens", json!(true)),
+        ("clientFlipbooks", json!(true)),
+        ("loadingPreviews", json!({"page":16,"region":0})),
+        ("liveCoding", json!("zstd")),
+        ("gpuFormats", json!("s3tc")),
+        ("textureEncodings", json!("block,decoded")),
+        ("backing", json!([800, 600])),
+        ("css", json!([800, 600])),
+        ("dprMilli", json!(2000)),
+    ] {
+        let mut facts = facts.clone();
+        facts[key] = value;
+        assert!(HelloParams { facts }.encode().is_err(), "{key}");
+    }
+    let mut facts = facts;
+    facts["token"] = json!("1".repeat(64));
+    facts["manifestSha256"] = json!("2".repeat(64));
+    let hello: Value = serde_json::from_str(
+        &HelloParams {
+            facts: facts.clone(),
+        }
+        .encode()
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(hello["token"], facts["token"]);
+    assert_eq!(hello["manifest_sha256"], facts["manifestSha256"]);
+}
+
+#[test]
+fn grant_requires_explicit_native_constructor() {
+    let session = records(REPLAY)[0];
+    assert_code(Validator::new(session, 0, opts()), "rigid3d-grant");
+    assert!(native(session).session().rigid3d);
+    let ordinary = without_grant(session);
+    assert!(
+        !Validator::new(&ordinary, 0, opts())
+            .unwrap()
+            .session()
+            .rigid3d
+    );
+    assert_code(
+        Validator::new_rigid3d(&ordinary, 0, opts()),
+        "rigid3d-grant",
+    );
+
+    let meta = wire::frame(session, 0).unwrap().meta;
+    let duplicate = std::str::from_utf8(meta)
+        .unwrap()
+        .replace(r#""rigid3d":1"#, r#""rigid3d":1,"rigid3d":1"#);
+    let decoded = edit(session, |_, _| {});
+    let duplicate = {
+        let end = 8 + meta.len();
+        let mut bytes = session[..4].to_vec();
+        bytes.extend((duplicate.len() as u32).to_le_bytes());
+        bytes.extend(duplicate.as_bytes());
+        bytes.extend(&decoded[end..]);
+        let len = (bytes.len() - 4) as u32;
+        bytes[..4].copy_from_slice(&len.to_le_bytes());
+        bytes
+    };
+    assert!(Validator::new_rigid3d(&duplicate, 0, opts()).is_err());
+
+    for (key, value) in [
+        ("rigid3d", json!(true)),
+        ("rigid3d", json!("1")),
+        ("rigid3d", json!(2)),
+        ("client_tweens", json!(true)),
+        ("input_echo", json!(true)),
+        ("loading_previews", json!({"page":16,"region":0})),
+        ("client_flipbooks", json!(true)),
+    ] {
+        let bad = edit(session, |meta, _| {
+            let fields = meta.as_object_mut().unwrap();
+            let blocks = fields.shift_remove("blocks").unwrap();
+            if matches!(key, "input_echo" | "client_tweens") {
+                let version = fields.shift_remove("rigid3d").unwrap();
+                fields.insert(key.into(), value);
+                fields.insert("rigid3d".into(), version);
+            } else {
+                fields.insert(key.into(), value);
+            }
+            fields.insert("blocks".into(), blocks);
+        });
+        assert_code(Validator::new_rigid3d(&bad, 0, opts()), "rigid3d-grant");
+    }
+    for bad in [
+        edit(session, |m, _| m["publication"]["credit_window"] = json!(2)),
+        edit(session, |m, _| m["stream"]["transport"] = json!("file")),
+        edit(session, |m, _| m["stream"]["connection"] = Value::Null),
+    ] {
+        assert_code(Validator::new_rigid3d(&bad, 0, opts()), "rigid3d-grant");
+    }
+}
+
+#[test]
+fn grant_requires_fixed_presentation_size() {
+    let session = records(REPLAY)[0];
+    assert_eq!(
+        native(session).session().viewport.presentation_size,
+        Some([640, 360])
+    );
+
+    let resized = edit(session, |meta, blocks| {
+        let viewport = &mut meta["viewport"];
+        viewport["logical_size"] = json!([800, 600]);
+        viewport["presentation_size"] = json!([800, 600]);
+        viewport["host_window_size"] = json!([800, 600]);
+        let visible_rect = meta["blocks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .position(|descriptor| descriptor["name"] == "host_visible_rect")
+            .unwrap();
+        blocks[visible_rect] = [0.0_f32, 0.0, 800.0, 600.0]
+            .into_iter()
+            .flat_map(f32::to_le_bytes)
+            .collect();
+    });
+    assert_code(Validator::new_rigid3d(&resized, 0, opts()), "rigid3d-grant");
+
+    let ordinary = without_grant(&resized);
+    let ordinary = Validator::new(&ordinary, 0, opts()).unwrap();
+    assert_eq!(
+        ordinary.session().viewport.presentation_size,
+        Some([800, 600])
+    );
+}
+
+#[test]
+fn grant_requires_opaque_black_clear_color() {
+    let session = records(REPLAY)[0];
+    assert_eq!(native(session).session().clear_color, [0.0, 0.0, 0.0, 1.0]);
+
+    let with_red = |red: f32| {
+        edit(session, |meta, blocks| {
+            let clear_color = meta["blocks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .position(|descriptor| descriptor["name"] == "clear_color")
+                .unwrap();
+            blocks[clear_color][..4].copy_from_slice(&red.to_le_bytes());
+        })
+    };
+    let colored = with_red(1.0);
+    let nonfinite = with_red(f32::NAN);
+    for changed in [&colored, &nonfinite] {
+        assert_code(Validator::new_rigid3d(changed, 0, opts()), "rigid3d-grant");
+    }
+
+    let ordinary = Validator::new(&without_grant(&colored), 0, opts()).unwrap();
+    assert_eq!(ordinary.session().clear_color, [1.0, 0.0, 0.0, 1.0]);
+}
+
+#[test]
+fn negotiated_constructor_rejects_valid_unsolicited_item_meta() {
+    let [session, full, ..] = records(REPLAY)[..] else {
+        panic!("missing replay records")
+    };
+    let item_meta = framed(
+        br#"{"type":"item_meta","form":"full","grant":{"fields":["mouse_filter"],"groups":[],"meta_keys":[]},"strings_from":0,"strings":[],"items":[[1,2]],"blocks":[]}"#,
+        &[],
+    );
+
+    let mut ordinary = Validator::new(&without_grant(session), 0, opts()).unwrap();
+    assert!(matches!(
+        ordinary.accept(&item_meta, 0).unwrap(),
+        Accepted::ItemMeta
+    ));
+    accept(&mut ordinary, &without_world(full));
+    assert_eq!(ordinary.item_meta().rows.len(), 1);
+
+    let mut negotiated = native(session);
+    assert_code(negotiated.accept(&item_meta, 0), "item-meta-unexpected");
+    assert!(negotiated.item_meta_pending().is_none());
+    assert!(negotiated.rigid3d_world().is_none());
+    assert_eq!(negotiated.state().seq, 0);
+    accept(&mut negotiated, full);
+}
+
+#[test]
+fn full_camera_patch_removal_yaw_and_reconnect() {
+    let r = records(REPLAY);
+    let mut v = native(r[0]);
+    assert!(v.rigid3d_world().is_none());
+    let green = [0.0, 1.0, 0.0, 1.0];
+    let yellow = [1.0, 1.0, 0.0, 1.0];
+    let white = [1.0; 4];
+    for (i, (&record, (camera_x, colors, hud))) in r[1..]
+        .iter()
+        .zip([
+            (0.0, &[Color::Red, Color::Blue][..], green),
+            (0.0, &[Color::Red, Color::Blue][..], yellow),
+            (0.5, &[Color::Red, Color::Blue][..], yellow),
+            (0.5, &[Color::Blue][..], white),
+        ])
+        .enumerate()
+    {
+        accept(&mut v, record);
+        assert_eq!(v.state().seq, i as i64 + 1);
+        let world = v.rigid3d_world().unwrap();
+        assert_eq!(world.camera.origin, [camera_x, 0.0, 0.0]);
+        assert_eq!(
+            world.meshes.iter().map(|m| m.color).collect::<Vec<_>>(),
+            colors
+        );
+        let [Command::Rect { rect, color, .. }] = v.state().items[&1].commands.list.as_slice()
+        else {
+            panic!("expected one HUD rectangle");
+        };
+        assert_eq!(*rect, [308.0, 148.0, 24.0, 12.0]);
+        assert_eq!(*color, hud);
+    }
+
+    let reconnect = records(RECONNECT);
+    let mut fresh = native(reconnect[0]);
+    assert_ne!(
+        fresh.session().stream.stream_id,
+        v.session().stream.stream_id
+    );
+    assert!(fresh.rigid3d_world().is_none());
+    accept(&mut fresh, reconnect[1]);
+    assert_eq!(fresh.state().seq, 1);
+    assert_eq!(fresh.rigid3d_world(), v.rigid3d_world());
+
+    let yaw = records(YAW);
+    let mut v = native(yaw[0]);
+    accept(&mut v, yaw[1]);
+    let camera = &v.rigid3d_world().unwrap().camera;
+    assert_eq!(camera.origin, [0.0; 3]);
+    assert!((camera.basis[0][2] - 0.17364818).abs() < 1e-7);
+    assert!((camera.basis[2][0] + 0.17364818).abs() < 1e-7);
+}
+
+fn assert_decode(record: &[u8], code: Option<&str>) {
+    for fast in [false, true] {
+        let mut bufs = DecodeBufs::default();
+        let mut tx = TxMeta::default();
+        let decoded = meta::decode_record_with(record, 0, wire::LATEST, &mut bufs, &mut tx, fast);
+        match code {
+            Some(code) => assert_code(decoded, code),
+            None => assert!(matches!(decoded.unwrap(), Decoded::Transaction)),
+        }
+    }
+}
+
+#[test]
+fn descriptor_and_world_rejection_boundaries() {
+    let full = records(REPLAY)[1];
+    assert_decode(full, None);
+    let with_viewports = edit(full, |meta, blocks| {
+        let descriptors = meta["blocks"].as_array_mut().unwrap();
+        let at = descriptors.len() - 1;
+        descriptors.insert(at, json!({"name":"viewport_f32","type":"f32","count":0}));
+        blocks.insert(at, Vec::new());
+    });
+    assert_decode(&with_viewports, None);
+
+    let empty = edit(full, |meta, blocks| {
+        meta["blocks"][9]["count"] = json!(61);
+        let world = blocks.last_mut().unwrap();
+        world.truncate(61);
+        world[60] = 0;
+    });
+    assert_decode(&empty, None);
+    let mut v = native(records(REPLAY)[0]);
+    accept(&mut v, &empty);
+    assert!(v.rigid3d_world().unwrap().meshes.is_empty());
+
+    for count in [0, 62, 266, 268, 4097, 9007199254740991u64] {
+        let bad = edit(full, |meta, _| meta["blocks"][9]["count"] = json!(count));
+        assert_decode(&bad, Some("rigid3d-count"));
+    }
+    let bad_type = edit(full, |meta, _| meta["blocks"][9]["type"] = json!("f32"));
+    assert_decode(&bad_type, Some("meta-schema"));
+    let duplicate = edit(full, |meta, blocks| {
+        let descriptors = meta["blocks"].as_array_mut().unwrap();
+        descriptors.push(descriptors.last().unwrap().clone());
+        blocks.push(blocks.last().unwrap().clone());
+    });
+    assert_decode(&duplicate, Some("meta-schema"));
+    let misplaced = edit(full, |meta, blocks| {
+        meta["blocks"].as_array_mut().unwrap().swap(8, 9);
+        blocks.swap(8, 9);
+    });
+    assert_decode(&misplaced, Some("meta-schema"));
+    let trailing = edit(full, |_, blocks| blocks.last_mut().unwrap().push(0));
+    assert_decode(&trailing, Some("block-length"));
+
+    for (at, value) in [
+        (0, f32::NAN),
+        (36, f32::INFINITY),
+        (36, 32.01),
+        (0, -1.0),
+        (4, 0.001),
+        (0, 1.001),
+        (48, 89.0),
+        (52, 0.11),
+        (56, 21.0),
+        (61, f32::NAN),
+        (61 + 36, -32.01),
+        (61 + 48, -0.1),
+        (61 + 56, 0.5),
+    ] {
+        let invalid = edit(full, |_, blocks| {
+            blocks.last_mut().unwrap()[at..at + 4].copy_from_slice(&value.to_le_bytes());
+        });
+        assert_decode(&invalid, Some("rigid3d-world"));
+    }
+
+    for (at, value) in [
+        (60, 1),
+        (60, 3),
+        (60, 255),
+        (61 + 96, 4),
+        (61 + 97, 2),
+        (61 + 102, 0),
+    ] {
+        let invalid = edit(full, |_, blocks| blocks.last_mut().unwrap()[at] = value);
+        assert_decode(&invalid, Some("rigid3d-world"));
+    }
+}
+
+#[test]
+fn rejected_pictures_do_not_replace_world_or_hud() {
+    let r = records(REPLAY);
+    let mut ordinary = Validator::new(&without_grant(r[0]), 0, opts()).unwrap();
+    assert_code(ordinary.accept(r[1], 0), "rigid3d-transaction");
+    let mut v = native(r[0]);
+    assert_code(v.accept(&without_world(r[1]), 0), "rigid3d-transaction");
+    accept(&mut v, r[1]);
+    let world = v.rigid3d_world().unwrap().clone();
+    let state = v.state().clone();
+    let stale_frame = edit(r[2], |meta, _| meta["frame"] = json!(10));
+    let failed_capture = edit(r[2], |meta, _| {
+        meta["status"] = json!("capture-failure");
+        meta["failures"] = json!([{"reason":"root-query-failed","detail":"fixture"}]);
+    });
+    let bad_prediction = edit(r[2], |meta, _| {
+        meta["predict_check"] = json!("0000000000000000")
+    });
+    let invalid_canvas = edit(r[2], |meta, _| meta["items"][0]["parent"]["id"] = json!(2));
+    let invalid_world = edit(r[2], |_, blocks| blocks.last_mut().unwrap()[60] = 3);
+    for (bad, code) in [
+        (r[1], "seq-gap"),
+        (stale_frame.as_slice(), "frame-order"),
+        (failed_capture.as_slice(), "rigid3d-transaction"),
+        (bad_prediction.as_slice(), "predict-check"),
+        (invalid_canvas.as_slice(), "dangling-parent"),
+        (invalid_world.as_slice(), "rigid3d-world"),
+    ] {
+        assert_code(v.accept(bad, 0), code);
+        assert_eq!(v.rigid3d_world(), Some(&world));
+        assert_eq!(v.state(), &state);
+    }
+    accept(&mut v, r[2]);
+    assert_eq!(v.rigid3d_world().unwrap().meshes[0].pose.origin[0], 0.75);
+}

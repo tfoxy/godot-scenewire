@@ -1732,6 +1732,7 @@ void stream_start() {
       tmpl.resources = rs2::resources_info(g_stream.policy, rs2::Fetch::Http);
       tmpl.resources.auth = live_auth;  // G2e: "bearer" exactly when GRC_LIVE_AUTH=token.
       tmpl.resources.mesh_dynamic = g_stream.mesh_dynamic;  // W11b: encoded at /11 only
+      live_config.rigid3d = g_rearm.rigid3d;
       if (g_api_arm.capture_frames) {
         live_config.capture_selected = [](const rs2::Session &selected, std::uint64_t frame,
                                           std::uint64_t seq) {
@@ -1759,6 +1760,9 @@ void stream_start() {
           g_api->client_connected(e.connection, {{"carrier", e.carrier},
               {"version", std::int64_t(e.version)}, {"origin", e.origin}});
         } else {
+#if SCENEWIRE_DEV_PATHS
+          if (g_rearm.rigid3d) g_stream.rigid3d.delayed.reset();
+#endif
           g_api->client_left(e.connection, e.reason);
         }
       });

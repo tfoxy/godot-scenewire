@@ -742,6 +742,7 @@ pub struct Validator {
     /// record's count includes.
     skipped_tx: i64,
     session: Session,
+    rigid3d_world: Option<Box<crate::rigid3d::World>>,
     preview: Option<meta::LoadingPreview>,
     preview_name_removals: u64,
     snap_declared: bool,
@@ -886,6 +887,26 @@ impl Validator {
     /// `createRecordingValidator`'s session step: decodes the session record and checks
     /// `missing-session`, `root-canvas` and (/6) `viewport-entry`'s host-size rule.
     pub fn new(session_record: &[u8], offset: usize, opts: Options) -> Result<Validator, Error> {
+        Self::new_session(session_record, offset, opts, false)
+    }
+
+    /// Build a native validator after explicitly offering rigid3d version 1 in hello.
+    /// A matching grant is required and item metadata was not offered.
+    pub fn new_rigid3d(
+        session_record: &[u8],
+        offset: usize,
+        mut opts: Options,
+    ) -> Result<Validator, Error> {
+        opts.item_meta = ItemMetaAsk::NotAsked;
+        Self::new_session(session_record, offset, opts, true)
+    }
+
+    fn new_session(
+        session_record: &[u8],
+        offset: usize,
+        opts: Options,
+        rigid3d_offered: bool,
+    ) -> Result<Validator, Error> {
         let mut bufs = DecodeBufs::default();
         let mut tx = TxMeta::default();
         let decoded =
@@ -913,6 +934,20 @@ impl Validator {
                 ));
             }
         };
+        if session.rigid3d != rigid3d_offered {
+            let detail = if rigid3d_offered {
+                "required rigid3d grant is missing"
+            } else {
+                "unsolicited rigid3d grant"
+            };
+            return Err(Error::new("rigid3d-grant", detail));
+        }
+        if session.rigid3d && session.clear_color != [0.0, 0.0, 0.0, 1.0] {
+            return Err(Error::new(
+                "rigid3d-grant",
+                "rigid3d requires opaque black session clear_color",
+            ));
+        }
         if session.viewport.root_canvas != 1 {
             return Err(Error::new(
                 "root-canvas",
@@ -972,6 +1007,7 @@ impl Validator {
             skipping: false,
             skipped_tx: 0,
             session,
+            rigid3d_world: None,
             preview: None,
             preview_name_removals: 0,
             snap_declared,
@@ -1130,6 +1166,11 @@ impl Validator {
     pub fn state(&self) -> &ResolvedState {
         &self.state
     }
+    /// World of the last accepted picture. A new session starts without a picture.
+    pub fn rigid3d_world(&self) -> Option<&crate::rigid3d::World> {
+        self.rigid3d_world.as_deref()
+    }
+
     /// What the last accepted transaction changed.
     /// I1: a counter that moves whenever an accepted transaction changed an item or a canvas
     /// (an entry added, removed or replaced by a different one). A transaction that re-sends

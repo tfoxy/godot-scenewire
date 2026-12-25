@@ -26,12 +26,29 @@
 #include "rs2_diff.h"
 #include "rs_publish.h"
 #include "rs_records.h"
+#include "rs_rigid3d.h"
 #include "rs_ws.h"
 #include "rs_payload_rest.h"
 #include "rs_live_internal.h"
 
 namespace grc {
 namespace rs2 {
+
+void Hub::set_rigid3d_generation(std::uint64_t generation) {
+  sync();
+  rigid3d_generation_ = generation;
+  for (auto &entry : conns_) {
+    Conn &c = *entry.second;
+    if (!c.rigid3d) continue;
+    c.stale.reset();
+    c.stale_held.reset();
+  }
+}
+
+bool Hub::eligible_world(const Conn &c, const rs::Captured &snapshot) const {
+  return snapshot.rigid3d && snapshot.rigid3d->generation == rigid3d_generation_ &&
+         snapshot.state.frame >= c.hello_frame && snapshot.state.failures.empty();
+}
 
 void Hub::begin_presentation_change() {
   sync();
@@ -162,6 +179,18 @@ void Hub::on_frame_shared(std::uint64_t frame, std::uint64_t now_ns,
         c.echo->ready_sent = true;
       }
     }
+    if (c.rigid3d) {
+      if (transport_->host_closing(c.id)) continue;
+      if (c.state == State::AwaitHello &&
+          (template_.viewport.presentation_size != std::array<std::int32_t, 2>{640, 360} ||
+           template_.clear_color != Color4{0, 0, 0, 1})) {
+        protocol_error(c, "rigid3d requires 640x360 and opaque black clear", frame, now_ns);
+        continue;
+      }
+      // A null snapshot still participates in credit and coalescing. A
+      // held value must belong to this registration and this connection.
+      if (!rigid3d_generation_ || (snapshot && !eligible_world(c, *snapshot))) continue;
+    }
     // A held snapshot may predate this viewer's grant. Wait for its original capture
     // timestamp before sending either a granted session or any associated transaction.
     if (snapshot != nullptr &&
@@ -198,6 +227,7 @@ void Hub::on_frame_shared(std::uint64_t frame, std::uint64_t now_ns,
         c.session = template_;
         c.session.client_tweens = c.client_tweens;
         c.session.input_echo = c.input_echo;
+        c.session.rigid3d = c.rigid3d;
         c.session.loading_previews = c.loading_previews;
         c.session.client_flipbooks = c.flipbook_grant_epoch != 0;
         c.session.version = c.version;
@@ -276,11 +306,11 @@ void Hub::on_frame_shared(std::uint64_t frame, std::uint64_t now_ns,
     } else if (c.state == State::Streaming) {
       ++c.s.frames_offered;
       const bool ignore_credit =
-          config_.ignore_credit_frame != 0 && frame >= config_.ignore_credit_frame;
+          !c.rigid3d && config_.ignore_credit_frame != 0 && frame >= config_.ignore_credit_frame;
       const bool rate_limited = config_.publish_period_ns != 0;
       // window-overrun: past w_eff, still rate-limited (unlike ignore-credit).
       const bool overrun =
-          config_.window_overrun_frame != 0 && frame >= config_.window_overrun_frame;
+          !c.rigid3d && config_.window_overrun_frame != 0 && frame >= config_.window_overrun_frame;
       // G6r Q3c: ignore-credit's whole point is a send at every callback, credit or not, so it
       // bypasses pacing too, not only credit. With no explicit period,
       // tick_due() is always true and the rate counters below stay 0.

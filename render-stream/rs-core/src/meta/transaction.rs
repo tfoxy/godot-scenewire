@@ -751,7 +751,12 @@ pub(super) fn check_transaction(ck: &mut Ck, meta: Value, tx: &mut TxMeta) -> Re
         tx.predict_check = Some(v);
     }
     let mut n = PT_F32_BLOCK;
-    let listed = ck.arr(f.at(pos("blocks"))).map_or(0, |a| a.len());
+    let blocks = f.at(pos("blocks"));
+    let entries = ck.arr(blocks).unwrap_or_default();
+    tx.has_rigid3d = entries.len() > n
+        && entries.last().and_then(|&entry| ck.doc.get(entry, "name"))
+            .and_then(|v| ck.string(v)) == Some(b"rigid3d");
+    let listed = entries.len() - usize::from(tx.has_rigid3d);
     if listed > n {
         // after every /15 block (after `pt_f32` when
         // present); one extra block is `pt_f32` only when it is so named.
@@ -762,12 +767,9 @@ pub(super) fn check_transaction(ck: &mut Ck, meta: Value, tx: &mut TxMeta) -> Re
         let pt = listed == n + 2 || first_extra == Some(b"pt_f32".as_slice());
         tx.has_pt_f32 = pt;
         tx.has_viewport_f32 = listed == n + 2 || !pt;
-    } else if listed == n + 1 {
-        // /12: the optional tenth block `pt_f32` (its presence and count are `pt-offset`'s).
-        tx.has_pt_f32 = true;
     }
-    let mut names: [&str; 11] = [""; 11];
-    let mut types_buf: [BlockType; 11] = [BlockType::F32; 11];
+    let mut names = [""; 12];
+    let mut types_buf = [BlockType::F32; 12];
     names[..n].copy_from_slice(&TRANSACTION_BLOCK_NAMES[..n]);
     types_buf[..n].copy_from_slice(&TRANSACTION_BLOCK_TYPES[..n]);
     if tx.has_pt_f32 {
@@ -780,11 +782,14 @@ pub(super) fn check_transaction(ck: &mut Ck, meta: Value, tx: &mut TxMeta) -> Re
         types_buf[n] = BlockType::F32;
         n += 1;
     }
-    let types = Some(&types_buf[..n]);
-    let r = ck.blocks(f.at(pos("blocks")), &names[..n], types, &mut tx.blocks);
-    if r.is_err() {
-        tx.has_pt_f32 = false;
-        tx.has_viewport_f32 = false;
+    if tx.has_rigid3d {
+        names[n] = "rigid3d";
+        types_buf[n] = BlockType::U8;
+        n += 1;
     }
-    r
+    ck.blocks(blocks, &names[..n], Some(&types_buf[..n]), &mut tx.blocks)?;
+    if tx.has_rigid3d && !crate::rigid3d::valid_count(tx.blocks[n - 1].count) {
+        return Err(ck.err("rigid3d-count", "invalid rigid3d descriptor count"));
+    }
+    Ok(())
 }

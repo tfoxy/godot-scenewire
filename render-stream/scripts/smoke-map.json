@@ -234,6 +234,16 @@
       "exclusive": true
     },
     {
+      "why": "Rigid 3D registration, fixtures and live checks exercise capture, protocol and receiver together",
+      "paths": [
+        "render-stream/fixtures/rigid3d-adapter/**",
+        "render-stream/fixtures/rigid3d/**",
+        "render-stream/scripts/*rigid3d*",
+        "render-stream/scripts/lib/*rigid3d*"
+      ],
+      "reach": ["*"]
+    },
+    {
       "why": "The macOS runtime shares the Windows launcher and gate -1 fixture",
       "paths": [
         "render-stream/scripts/lib/w1-driver.py",

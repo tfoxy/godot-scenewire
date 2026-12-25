@@ -83,6 +83,7 @@ class Api {
   void presentation_changed(std::string root_size, std::string session_id);
   Value::Object state(std::uint64_t frame = 0, Value::Object registry = {}) const;
   std::string last_refusal() const;
+  int refuse(int code, const char *reason);
   bool called() const { return called_.load(std::memory_order_relaxed); }
   bool can_arm() const {
     return !shutting_down_ && attachment_ == Attachment::Attached && state_ == State::Standby;
@@ -118,7 +119,6 @@ class Api {
   std::vector<Signal> take_signals();
 
  private:
-  int refuse(int code, const char *reason);
   const std::thread::id main_;
   mutable std::mutex mu_;
   std::string last_refusal_;

@@ -1213,8 +1213,18 @@ pub(super) fn transaction(meta: &[u8], tx: &mut TxMeta) -> O<()> {
         });
         tx.has_pt_f32 = true;
     }
-    // /16: the viewport keys and `viewport_f32` are the general path's (the literals above stop
-    // at them).
+    // Viewport descriptors use the canonical parser. rigid3d is always last.
+    if c.lit(b",{\"name\":\"rigid3d\",\"type\":\"u8\",\"count\":")
+        .is_some()
+    {
+        let count = c.uint()?;
+        if !crate::rigid3d::valid_count(count) {
+            return None;
+        }
+        c.lit(b"}")?;
+        tx.blocks.push(BlockDesc { ty: BlockType::U8, count });
+        tx.has_rigid3d = true;
+    }
     c.lit(b"]}")?;
     (c.p == meta.len()).then_some(())
 }

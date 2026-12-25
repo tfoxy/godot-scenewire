@@ -79,6 +79,24 @@ int main() {
   check(std::strcmp(kGodot472.decode_params_id, kGodot451.decode_params_id) != 0,
         "each engine has its own decode params id");
 
+  // rigid3d is refused on every engine it was not tested on, naming both. The 4.5.1 profile's
+  // other builds are not restricted, and a 2D capture is refused nowhere.
+  for (const char *identity :
+       {"Godot Engine v4.5.1.stable.official", "Godot Engine v4.5.1.stable.mono.official",
+        "MegaDot v4.5.1.m.12.mono.custom_build"}) {
+    check(rigid3d_refusal(*engine_profile_for_version(identity), true).empty(), identity);
+  }
+  check(rigid3d_refusal(kGodot472, true) == "rigid3d is not supported on engine 4.7.2",
+        "rigid3d on 4.7.2");
+  const EngineProfile *fork = engine_profile_for_identity(
+      kGodot472Fork.exact_version, kGodot472Fork.build_id, "linux-x86_64");
+  check(fork == &kGodot472Fork &&
+            rigid3d_refusal(*fork, true) == "rigid3d is not supported on engine 4.7.2-e8990dcbf06a",
+        "rigid3d on the fork of 4.7.2");
+  for (const EngineProfile *profile : kEngineProfiles) {
+    check(rigid3d_refusal(*profile, false).empty(), "2D is refused by no engine profile");
+  }
+
   // The explicit list is the old range.
   for (std::int64_t format = -1; format < 64; ++format) {
     check(rs::release_tier(format) == (format > 16 && format < 39), "4.5.1 release tier");

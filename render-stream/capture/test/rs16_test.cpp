@@ -18,6 +18,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <initializer_list>
 #include <memory>
 #include <string>
 #include <vector>
@@ -25,6 +26,7 @@
 #include "rs13_predict.h"
 #include "rs2_codec.h"
 #include "rs2_diff.h"
+#include "rs_rigid3d.h"
 
 namespace {
 
@@ -433,6 +435,70 @@ void test_full_and_patch(const char *out_path) {
           "the tenth block carries the two particle floats");
     check(pt.blocks.size() == 11 && pf.blocks.size() == 10 && pt.blocks[10] == pf.blocks[9],
           "the eleventh block carries the same viewport bytes as the viewport-only full");
+
+    // All three optional blocks: particles, viewports, then the rigid 3D world last.
+    namespace rigid = grc::rs::rigid3d;
+    rigid::View view;
+    view.camera = {1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0};
+    view.fov = 90;
+    view.near_clip = 0.1f;
+    view.far_clip = 20;
+    view.count = 1;
+    rigid::Mesh &mesh = view.meshes[0];
+    mesh.pose = {1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -2};
+    mesh.vertices = {-0.5f, 0.5f, 0, 0.5f, 0.5f, 0, 0.5f, -0.5f, 0, -0.5f, -0.5f, 0};
+    mesh.indices = {0, 1, 2, 0, 2, 3};
+    mesh.color = 2;
+    const auto world = rigid::World::make(view, 1);
+    check(world != nullptr, "the world is valid");
+    // The protocol's layout, written out: IEEE-754 words, little-endian, then the index and colour bytes.
+    std::vector<std::uint8_t> want;
+    const auto words = [&want](std::initializer_list<std::uint32_t> list) {
+      for (const std::uint32_t w : list) {
+        for (unsigned shift = 0; shift < 32; shift += 8) {
+          want.push_back(static_cast<std::uint8_t>(w >> shift));
+        }
+      }
+    };
+    constexpr std::uint32_t one = 0x3F800000, half = 0x3F000000, minus_half = 0xBF000000;
+    words({one, 0, 0, 0, one, 0, 0, 0, one, 0, 0, 0});           // camera pose
+    words({0x42B40000, 0x3DCCCCCD, 0x41A00000});                 // fov 90, near 0.1, far 20
+    want.push_back(1);                                           // mesh count
+    words({one, 0, 0, 0, one, 0, 0, 0, one, 0, 0, 0xC0000000});  // mesh pose, z -2
+    words({minus_half, half, 0, half, half, 0, half, minus_half, 0, minus_half, minus_half, 0});
+    want.insert(want.end(), {0, 1, 2, 0, 2, 3, 2});              // indices, then colour
+    check(want.size() == 164, "a one-mesh world is 164 bytes");
+
+    const Transaction tx = make_full(s);
+    const std::vector<std::uint8_t> record = encode_transaction(tx, world.get());
+    const Parsed w = parse(record);
+    const char *const names[12] = {"item_f32", "canvas_f32", "cmd_f32", "cmd_i32", "mesh_f32",
+                                   "param_f64", "backbuffer_f32", "mesh_u8", "mm_f32", "pt_f32",
+                                   "viewport_f32", "rigid3d"};
+    const char *const types[12] = {"f32", "f32", "f32", "i32", "f32", "f64",
+                                   "f32", "u8", "f32", "f32", "f32", "u8"};
+    const std::size_t widths[12] = {4, 4, 4, 4, 4, 8, 4, 1, 4, 4, 4, 1};
+    check(w.blocks.size() == 12, "particles, viewports and a world make twelve blocks");
+    if (w.blocks.size() == 12 && pt.blocks.size() == 11) {
+      std::string descriptors = "\"blocks\":[";
+      for (std::size_t i = 0; i < 12; ++i) {
+        check(w.blocks[i].size() % widths[i] == 0, std::string(names[i]) + ": whole elements");
+        descriptors += std::string(i == 0 ? "" : ",") + "{\"name\":\"" + names[i] +
+                       "\",\"type\":\"" +
+                       types[i] + "\",\"count\":" + std::to_string(w.blocks[i].size() / widths[i]) + "}";
+        if (i < 11) {
+          check(w.blocks[i] == pt.blocks[i], std::string(names[i]) + ": unchanged by the world");
+        }
+      }
+      descriptors += "]}";
+      check(w.meta.size() >= descriptors.size() &&
+                w.meta.compare(w.meta.size() - descriptors.size(), descriptors.size(), descriptors) == 0,
+            "twelve descriptors in block order, each with its block's length: " + w.meta);
+      check(w.blocks[9].size() == 2 * 4 && w.blocks[10].size() == 36 * 4, "particle and viewport lengths");
+      check(w.blocks[11] == want, "the last block is the world as the protocol lays it out");
+    }
+    const TransactionForEncoding formed{tx, {}};
+    check(encode_transaction(formed, world.get()) == record, "the formed entry writes the same record");
   }
 
   if (out_path != nullptr) {

@@ -228,6 +228,11 @@ pub(super) fn check_session(ck: &mut Ck, meta: Value, blocks: &mut Vec<BlockDesc
         let i = keys.iter().position(|&k| k == "blocks").unwrap();
         keys.insert(i, "input_echo");
     }
+    let rigid3d = ck.has_key(meta, "rigid3d");
+    if rigid3d {
+        let i = keys.iter().position(|&k| k == "blocks").unwrap();
+        keys.insert(i, "rigid3d");
+    }
     let loading_previews = ck.has_key(meta, "loading_previews");
     if loading_previews {
         let i = keys.iter().position(|&k| k == "blocks").unwrap();
@@ -250,6 +255,15 @@ pub(super) fn check_session(ck: &mut Ck, meta: Value, blocks: &mut Vec<BlockDesc
     }
     if input_echo && ck.boolean(at("input_echo")) != Some(true) {
         return Err(ck.schema("input_echo must be true"));
+    }
+    if rigid3d
+        && (ck.int(at("rigid3d")) != Some(i64::from(crate::rigid3d::VERSION))
+            || client_tweens
+            || input_echo
+            || loading_previews
+            || client_flipbooks)
+    {
+        return Err(ck.err("rigid3d-grant", "invalid or incompatible rigid3d grant"));
     }
     let loading_previews = if loading_previews {
         let f = ck.fields(at("loading_previews"), &["page", "region"])
@@ -517,6 +531,20 @@ pub(super) fn check_session(ck: &mut Ck, meta: Value, blocks: &mut Vec<BlockDesc
         Some(p)
     };
 
+    if rigid3d
+        && (stream.transport != "websocket"
+            || stream.connection.is_none()
+            || publication.as_ref().and_then(|p| p.credit_window) != Some(1))
+    {
+        return Err(ck.err("rigid3d-grant", "rigid3d requires a live stream with credit window 1"));
+    }
+    if rigid3d && presentation_size != crate::rigid3d::SIZE {
+        return Err(ck.err(
+            "rigid3d-grant",
+            "rigid3d requires viewport.presentation_size of 640 × 360",
+        ));
+    }
+
     let sab_v = at("sabotage");
     let mut sabotage = None;
     if !ck.null(sab_v) {
@@ -622,6 +650,7 @@ pub(super) fn check_session(ck: &mut Ck, meta: Value, blocks: &mut Vec<BlockDesc
         unknown_item_skip: skip_declared,
         client_tweens,
         input_echo,
+        rigid3d,
         loading_previews,
         client_flipbooks,
         viewports,

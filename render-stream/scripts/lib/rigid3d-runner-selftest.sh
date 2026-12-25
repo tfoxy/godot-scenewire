@@ -1,0 +1,347 @@
+#!/usr/bin/env bash
+# Exercise the real leg against synthetic display and launch functions.
+set -euo pipefail
+source "$(dirname -- "${BASH_SOURCE[0]}")/../run-rigid3d.sh"
+mode="$1"
+out="$2"
+mkdir -p "$out/staging/.local"
+ln -s "$root/render-stream" "$out/staging/render-stream"
+cd -- "$root"
+root="$out/staging"
+legs=(pose)
+if [[ "$mode" == commands ]]; then legs=("$3"); fi
+# A real obstacle for one cleanup step, only in a leg's first attempt.
+fault="${RIGID3D_TEST_FAULT:-}"
+RIGID3D_MIN_FREE_GB=0
+release=/bin/true
+editor=/bin/true
+release_hash=test editor_hash=test capture_hash=test receiver_hash=test source_hash=test source_tree=test
+pose=0,0,0,0,0,0
+extension="$script_dir/run-rigid3d.sh"
+receiver_library="$extension"
+wait_python=/usr/bin/python3
+wait_helper="$script_dir/lib/rigid3d-wait.py"
+process_test="$script_dir/lib/rigid3d-process-selftest.py"
+relay_script="$process_test"
+driver_script="$script_dir/lib/rigid3d-driver.ts"
+tsx=(python3 -B "$process_test" --stub-driver)
+export RIGID3D_TEST_OUT="$out"
+if [[ "$mode" == commands ]]; then exec 9>&1; fi
+window="${RIGID3D_TEST_WINDOW:-}"
+# Hold one of the runner's waits open and announce it on fd 9, so a signal arrives inside it.
+hold="${RIGID3D_TEST_HOLD:-}"
+if [[ -n "$hold" ]]; then
+	cat >"$out/wait-python" <<'SH'
+#!/usr/bin/env bash
+case "$RIGID3D_TEST_HOLD" in
+	exit) if [[ "$2" == - && "$4" == 60 ]]; then echo "holding exit" >&9; fi ;;
+	row|stopped) if [[ "$*" == *'"event":"closed"'* ]]; then echo "holding $RIGID3D_TEST_HOLD" >&9; fi ;;
+	value) if [[ "$*" == *--object* ]]; then echo "holding value" >&9; fi ;;
+	end) if [[ "$*" == *--end-after-ready* ]]; then echo "holding end" >&9; fi ;;
+esac
+exec /usr/bin/python3 "$@"
+SH
+	cat >"$out/held-command" <<'SH'
+#!/usr/bin/env bash
+echo "$$" >>"$RIGID3D_TEST_OUT/children"
+echo "holding $RIGID3D_TEST_HOLD" >&9
+exec sleep 60
+SH
+	chmod +x "$out/wait-python" "$out/held-command"
+	wait_python="$out/wait-python"
+	if [[ "$hold" == import ]]; then editor="$out/held-command"; fi
+fi
+# A helper of cleanup's waits, which are the ones of 5 s, that fails without a deadline: "absent"
+# does not start, "error" raises, "killed" dies, and "after-exit" dies only in the wait after
+# KILL of the child that TERM did not end, once that child has ended. Each failure lists its PID.
+# "unwritable" is no failure of the helper: its stderr takes no byte in the wait after KILL of the
+# child the shell cannot end. That wait lists its PID too.
+helper="${RIGID3D_TEST_HELPER:-}"
+if [[ -n "$helper" ]]; then
+	cat >"$out/failing-helper" <<'SH'
+#!/usr/bin/env bash
+lose() { echo "$1" >>"$RIGID3D_TEST_OUT/lost-helpers"; }
+if [[ "$2" == - && "$4" == 5 ]]; then
+	case "$RIGID3D_TEST_HELPER" in
+		absent) lose "$3"; exit 127 ;;
+		error) lose "$3"; exit 1 ;;
+		killed) lose "$3"; kill -KILL "$$" ;;
+		after-exit)
+			read -r survivor _ <"$RIGID3D_TEST_OUT/survivor"
+			if [[ "$3" == "$survivor" ]]; then
+				if [[ -e "$RIGID3D_TEST_OUT/first-wait" ]]; then
+					while [[ -e "/proc/$3" ]] && ! grep -q ') Z ' "/proc/$3/stat"; do sleep 0.05; done
+					lose "$3"
+					kill -KILL "$$"
+				fi
+				touch "$RIGID3D_TEST_OUT/first-wait"
+			fi ;;
+		unwritable)
+			read -r survivor _ <"$RIGID3D_TEST_OUT/survivor"
+			if [[ "$3" == "$survivor" && "$5" == 75 ]]; then
+				lose "$3"
+				exec /usr/bin/python3 "$@" 2>/dev/full
+			fi ;;
+	esac
+fi
+exec /usr/bin/python3 "$@"
+SH
+	chmod +x "$out/failing-helper"
+	wait_python="$out/failing-helper"
+fi
+pause_window() {
+	echo "window $window $BASHPID" >&9
+	read -r -t 2 -u 8 || true
+}
+quiet_acquire() { touch "$out/quiet-held"; }
+# A release that fails keeps its hold.
+quiet_release() {
+	if [[ "$fault" == release ]]; then return 1; fi
+	rm -f -- "$out/quiet-held"
+}
+# Only the credential search fails, after naming the credential file it was given.
+if [[ "$fault" == search ]]; then
+	grep() {
+		if [[ "$1" == -aFlrZ ]]; then
+			echo "${3##*/}" >>"$out/searched"
+			return 2
+		fi
+		command grep "$@"
+	}
+fi
+# The removal of the host's display marker fails in the first attempt only.
+if [[ -n "${RIGID3D_TEST_STUCK_MARKER:-}" ]]; then
+	rm() {
+		if [[ "${*: -1}" == "$dir/host-display/started" && ! -e "$out/attempts" ]]; then return 1; fi
+		command rm "$@"
+	}
+fi
+gs_strip_env_args() { GS_STRIP_ARGS=(); }
+# A process that only the test ends, named with its start ticks for the test to find.
+survivor_pid=""
+record_survivor() {
+	survivor_pid="$1"
+	echo "$1 $(gs_proc_start_ticks "$1")" >>"$out/survivor"
+}
+gs_start() {
+	mkdir -p "$3"
+	touch "$3/started"
+	local side="${3##*/}"
+	if [[ "$fault" == "survivor-${side%-display}" || "$fault" == "late-${side%-display}" ]]; then
+		# As the real gs_start launches it: a job of this shell in its own session.
+		setsid bash -c 'exec -a gamescope sleep 120' </dev/null >/dev/null 2>&1 9>&- &
+		record_survivor "$!"
+		echo "$survivor_pid" >"$3/gamescope.pid"
+		gs_proc_start_ticks "$survivor_pid" >"$3/gamescope.start-ticks"
+	fi
+	GS_DISPLAY=test GS_PID=0 GS_SID=0
+}
+# The real teardown and identity check against a job of the leg's shell. A shell kill that does
+# nothing for it stands in for a process SIGKILL cannot end. A late or stubborn one still ends
+# from the KILL of stop_child, which for a compositor is after gs_teardown has given up. A
+# lingering child takes only the TERM, from which it counts down to its own end.
+if [[ "$fault" == survivor-* || "$fault" == late-* || "$fault" == stubborn-* ]]; then
+	eval "$(source "$script_dir/lib/gamescope.sh" && declare -f gs_die gs_is_ours gs_proc_cmdline gs_proc_start_ticks)"
+	eval "real_$(source "$script_dir/lib/gamescope.sh" && declare -f gs_teardown)"
+	GS_PROC_PATTERN=gamescope
+	kill() {
+		if [[ -n "$survivor_pid" && "${*: -1}" == "$survivor_pid" ]] &&
+			! [[ "$fault" != survivor-* && "$1" == -KILL && "${FUNCNAME[1]}" == stop_child ]] &&
+			! [[ "${RIGID3D_TEST_CHILD:-}" == lingering && "$1" == -TERM ]]; then
+			return 0
+		fi
+		builtin kill "$@"
+	}
+fi
+# A compositor that survives teardown: the real gs_teardown with every PID taken as its own,
+# given a synthetic child of the test to signal.
+if [[ "$fault" == teardown-* ]]; then
+	eval "$(source "$script_dir/lib/gamescope.sh" && declare -f gs_die)"
+	eval "real_$(source "$script_dir/lib/gamescope.sh" && declare -f gs_teardown)"
+	gs_is_ours() { true; }
+fi
+gs_teardown() {
+	local side="${1##*/}"
+	if [[ "$fault" == "teardown-${side%-display}" ]]; then
+		echo "$RIGID3D_TEST_SURVIVOR_PID" >"$1/gamescope.pid"
+		real_gs_teardown "$1"
+		return
+	fi
+	if [[ "$fault" == "survivor-${side%-display}" || "$fault" == "late-${side%-display}" ]]; then
+		real_gs_teardown "$1"
+		return
+	fi
+	if [[ "$1" == "$dir/receiver-display" && ( "$mode" == teardown || "$mode" == double ) ]]; then
+		echo "first teardown $BASHPID"
+		sleep 0.4
+	fi
+	rm -- "$1/started"; touch "$1/cleaned"
+}
+gs_launch_godot() {
+	if [[ "$3" == "$secret/host" ]]; then
+		if [[ "$mode" == commands ]]; then
+			python3 -B "$process_test" --stub-wait "$secret/control/finish" &
+		else
+			sleep 60 </dev/null >/dev/null 2>&1 &
+		fi
+		GS_LAST_GODOT_PID=$!
+		if [[ "$mode" == substitution ]]; then
+			echo '{"status":"listening"}' >"$secret/evidence/live.json"
+		elif [[ "$hold" != value ]]; then
+			echo '{"status":"listening","port":1}' >"$secret/evidence/live.json"
+		fi
+		printf 'test-credential\n' >"$secret/evidence/live-token"
+		printf 'test-input-credential\n' >"$secret/evidence/live-track-input-token"
+		if [[ -n "$fault" && ! -e "$out/attempts" ]]; then
+			case "$fault" in
+				private)
+					mkdir "$secret/locked"
+					touch "$secret/locked/file"
+					chmod 500 "$secret/locked"
+					;;
+				record) mkdir "$dir/leg.json" ;;
+				manifest) mkdir "$dir/manifest.sha256" ;;
+				scrub|search) cp "$secret/evidence/live-token" "$dir/host/leaked.log" ;;
+			esac
+		fi
+		if [[ "$mode" == commands ]]; then
+			{
+				printf '%s\n' '{"event":"closed","ok":true}' '{"event":"closed","ok":true}' '{"event":"closed","ok":true}' '{"event":"drained","ok":true}' '{"event":"selected","version":4,"seq":4}'
+				printf '{"event":"state","cause":"invalidate-%s"}\n' "${leg#invalid-}"
+				for _ in {1..30}; do echo '{"event":"refused"}'; done
+				printf '%s\n' '{"event":"state","cause":"restore"}' '{"event":"refused"}' '{"event":"state","cause":"register"}' '{"event":"sample"}'
+			} >"$dir/host/host.jsonl"
+			if [[ "$hold" == row || "$hold" == stopped ]]; then : >"$dir/host/host.jsonl"; fi
+		fi
+	elif [[ "$mode" == direct ]]; then
+		false &
+		GS_LAST_GODOT_PID=$!
+	elif [[ "$mode" == commands ]]; then
+		local observation="${4%/godot.log}"
+		{
+			echo '{"event":"policies"}'
+			for seq in {1..10}; do printf '{"event":"ready","seq":%d,"generation":2}\n' "$seq"; done
+			if [[ "$hold" == end ]]; then echo '{"event":"policies"}'; fi
+		} >"$observation/observations.jsonl"
+		local stub="$leg/$hold"
+		# Only the first attempt's receiver lingers: it ends 12 s after cleanup begins to stop it,
+		# which is 2 s after the deadline of the wait after KILL.
+		if [[ "${RIGID3D_TEST_CHILD:-}" == lingering && ! -e "$out/attempts" ]]; then stub=lingering; fi
+		case "$stub" in
+			lingering)
+				python3 -B -c 'import pathlib, signal, sys, time
+signal.signal(signal.SIGTERM, lambda *_: (time.sleep(12), sys.exit(0)))
+pathlib.Path(sys.argv[1]).touch()
+signal.pause()' "$out/lingering-ready" </dev/null >/dev/null 2>&1 9>&- & ;;
+			unarmed-peer/exit) sleep 60 </dev/null >/dev/null 2>&1 & ;;
+			fault-submit/*|fault-draw/*|fault-malformed/*|fault-disconnect/*|late-ack-*|unarmed-peer/*) (exit 3) & ;;
+			*) sleep 60 </dev/null >/dev/null 2>&1 & ;;
+		esac
+		GS_LAST_GODOT_PID=$!
+		if [[ "$stub" == lingering ]]; then
+			# A TERM before the handler is installed would end it at once.
+			local ready_limit=$((SECONDS + 5))
+			until [[ -e "$out/lingering-ready" ]]; do
+				((SECONDS < ready_limit)) || exit 1
+				sleep 0.05
+			done
+			record_survivor "$GS_LAST_GODOT_PID"
+		fi
+		# The receiver-stop waiter can be interrupted while its receiver is stopped.
+		if [[ "$hold" == stopped ]]; then kill -STOP "$GS_LAST_GODOT_PID"; fi
+	else
+		if [[ "${RIGID3D_TEST_CHILD:-}" == threaded ]]; then
+			# The main thread leaves by the exit system call of one thread while another
+			# sleeps: /proc shows Z, but the process has not ended.
+			python3 -B -c 'import ctypes, platform, threading, time
+threading.Thread(target=time.sleep, args=(120,)).start()
+ctypes.CDLL(None).syscall({"x86_64": 60, "aarch64": 93}[platform.machine()], 0)' \
+				</dev/null >/dev/null 2>&1 9>&- &
+			GS_LAST_GODOT_PID=$!
+			local state_limit=$((SECONDS + 5))
+			until grep -q ') Z ' "/proc/$GS_LAST_GODOT_PID/stat"; do
+				((SECONDS < state_limit)) || exit 1
+				sleep 0.05
+			done
+		else
+			sleep 60 </dev/null >/dev/null 2>&1 &
+			GS_LAST_GODOT_PID=$!
+		fi
+		if [[ "$fault" == *-child ]]; then record_survivor "$GS_LAST_GODOT_PID"; fi
+		echo '{"event":"policies"}' >"$dir/receiver/observations.jsonl"
+	fi
+	if [[ "$mode" == commands ]]; then
+		local name=host
+		case "$4" in
+			*/receiver/godot.log) name=receiver ;;
+			*/receiver-2/godot.log) name=receiver2 ;;
+		esac
+		printf '%s\0' "$2" --path "$3" --rendering-driver opengl3 --display-driver x11 "${@:5}" >"$out/actual-$name"
+	fi
+	echo "$GS_LAST_GODOT_PID" >>"$out/children"
+	if [[ "$mode" == commands && "$window" == "$name" ]]; then pause_window; fi
+	if [[ "$window" == parent && "$name" == host ]]; then
+		echo ready >&7
+		read -r -t 2 -u 8 || true
+	fi
+}
+gs_verify_display_ownership() {
+	if [[ "$5" == "$dir/receiver/display-ownership.json" ]]; then
+		if [[ "$mode" == nested || "$mode" == teardown ]]; then
+			fail_nested() { false; }
+			fail_nested
+		elif [[ "$mode" == earlier ]]; then
+			return 3
+		elif [[ "$mode" == term || "$mode" == double ]]; then
+			echo 'ready for TERM'
+			wait "$receiver_pid"
+		fi
+	fi
+}
+if [[ -n "$window" ]]; then
+	mkfifo "$out/pause" "$out/parent-ready"
+	exec 8<>"$out/pause" 7<>"$out/parent-ready"
+	parent_pid=$BASHPID
+	window_reached=false
+	window_debug() {
+		if "$window_reached"; then return; fi
+		if [[ "$BASHPID" == "$parent_pid" ]]; then
+			if [[ "$window" == parent && "$1" == 'leg_pid=$!' ]]; then
+				window_reached=true
+				read -r -t 2 -u 7
+				pause_window
+			fi
+			return
+		fi
+		local reached=false
+		case "$window" in
+			offset)
+				if [[ "$1" == 'mkdir -- "$dir"' ]]; then
+					window_reached=true
+					: >"$out/traps-installed"
+				fi ;;
+			exit) [[ "$2" == cleanup ]] && reached=true ;;
+			empty-secret) [[ -n "${dir:-}" && -d "$dir" && -z "${secret:-}" ]] && reached=true ;;
+			private) [[ -n "${secret:-}" && -d "$secret" && ! -d "$secret/evidence" ]] && reached=true ;;
+			relay) [[ "$1" == 'relay_pid="$RIGID3D_RELAY_PID"' ]] && reached=true ;;
+			driver|driver2) [[ "$1" == 'printf -v "${name}_pid" '\''%s'\'' "$!"' && "${name:-}" == "$window" ]] && reached=true ;;
+		esac
+		if "$reached"; then
+			window_reached=true
+			if [[ "$window" == relay || "$window" == driver* ]]; then echo "$!" >>"$out/children"; fi
+			pause_window
+		fi
+	}
+	set -T
+	trap 'window_debug "$BASH_COMMAND" "${FUNCNAME[0]:-}"' DEBUG
+fi
+# The judge runs in the parent shell, after legs that here only create their directory.
+if [[ "$hold" == judge ]]; then
+	prepare_run() { :; }
+	run_leg() { mkdir -- "$out/$1"; }
+	tsx=("$out/held-command")
+	checks_script=unused
+	main
+fi
+run_rigid3d_legs
+exit "$result"

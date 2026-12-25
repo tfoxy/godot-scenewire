@@ -2050,6 +2050,8 @@ enum Method : int {
   M_SUBPROTOCOL,
   M_MOVEMENT,
   M_INPUT_ECHO,
+  M_ENABLE_RIGID3D,
+  M_RIGID3D_SUBMITTED,
   M_COUNT,
 };
 
@@ -2112,6 +2114,8 @@ constexpr MethodSpec METHODS[M_COUNT] = {
     {"subprotocol", 1}, // UTF-8 JSON/text -> String
     {"movement", 1}, // local presentation query or redraw
     {"input_echo", 1}, // UTF-8 JSON operation -> String (rs-core input_echo::call)
+    {"enable_rigid3d", 0},
+    {"rigid3d_submitted", 0},
 };
 
 void method_call(void *userdata, GDExtensionClassInstancePtr instance, const GDExtensionConstVariantPtr *args,
@@ -2353,6 +2357,12 @@ void method_call(void *userdata, GDExtensionClassInstancePtr instance, const GDE
       ret_bool(ret, rsc_set_policy(inst->core, &policy, sizeof policy) == 1);
       return;
     }
+    case M_ENABLE_RIGID3D:
+      ret_bool(ret, rsc_enable_rigid3d(inst->core) == 1);
+      return;
+    case M_RIGID3D_SUBMITTED:
+      rsc_rigid3d_submitted(inst->core);
+      return;
     case M_SET_DIGEST_POLICY:
       ret_bool(ret, rsc_set_digest_policy(inst->core, static_cast<int32_t>(arg_int(args[0]))) == 1);
       return;

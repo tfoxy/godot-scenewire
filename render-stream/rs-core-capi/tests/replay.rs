@@ -1469,3 +1469,34 @@ fn summary_uploads_count_rows_without_changing_draw_ops_or_totals() {
     }
     assert!(mesh_rows > 0 && texture_rows > 0);
 }
+
+
+#[test]
+fn rigid3d_native_credit_precedes_acceptance() {
+    let data = include_bytes!("../../rs-core/test/rigid3d/replay.rs24");
+    let records = wire::split_records(data, 24).unwrap();
+    let session = &data[..records[1].offset];
+    let first = &data[records[1].offset..records[2].offset];
+    let second = &data[records[2].offset..records[3].offset];
+
+    let mut ordinary = Core::new();
+    assert!(!ordinary.enable_rigid3d());
+    assert_eq!(ordinary.session(session, 8, 24), KIND_ERROR);
+
+    let mut native = Core::new();
+    assert!(native.enable_parameters_only());
+    assert!(native.enable_rigid3d());
+    assert_eq!(native.session(session, 8, 24), KIND_SESSION);
+    assert_eq!(native.accept(first, 0), KIND_TRANSACTION);
+    native.state_json();
+    let first_state = native.text.clone();
+
+    assert_eq!(native.accept(second, 0), KIND_ERROR);
+    native.state_json();
+    assert_eq!(native.text, first_state);
+
+    native.rigid3d_submitted();
+    assert_eq!(native.accept(second, 0), KIND_TRANSACTION);
+    native.state_json();
+    assert_ne!(native.text, first_state);
+}

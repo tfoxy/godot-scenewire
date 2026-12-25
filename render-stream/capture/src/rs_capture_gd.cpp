@@ -16,6 +16,7 @@ constexpr auto kFloat = GDEXTENSION_VARIANT_TYPE_FLOAT;
 constexpr auto kObject = GDEXTENSION_VARIANT_TYPE_OBJECT;
 constexpr auto kRect2 = GDEXTENSION_VARIANT_TYPE_RECT2;
 constexpr auto kCallable = GDEXTENSION_VARIANT_TYPE_CALLABLE;
+constexpr auto kTransform3D = GDEXTENSION_VARIANT_TYPE_TRANSFORM3D;
 // Engine and Object method hashes from Godot 4.5.1's extension API dump.
 constexpr std::int64_t kRegisterSingleton = 965313290LL;
 constexpr std::int64_t kUnregisterSingleton = 3304788590LL;
@@ -48,6 +49,7 @@ TweenEnabled g_tween_enabled;
 FlipbookBegin g_flipbook_begin;
 FlipbookCancel g_flipbook_cancel;
 std::function<bool()> g_flipbook_enabled;
+SetRigid3d g_set_rigid3d = nullptr;
 bool g_registered = false;
 GDExtensionObjectPtr g_object = nullptr;
 struct Var {
@@ -57,10 +59,14 @@ struct Var {
   Var(const Var &) = delete;
   Var &operator=(const Var &) = delete;
 };
-std::string read_string(GDExtensionConstVariantPtr v) {
+std::string read_string(GDExtensionConstVariantPtr v, GDExtensionInt limit = -1) {
   void *s = nullptr;
   f.to[kString](&s, const_cast<void *>(v));
   const auto n = g_iface.string_to_utf8_chars(&s, nullptr, 0);
+  if (limit >= 0 && n > limit) {
+    f.destroy[kString](&s);
+    return {};
+  }
   std::string out(static_cast<std::size_t>(n), '\0');
   if (n) g_iface.string_to_utf8_chars(&s, out.data(), n);
   f.destroy[kString](&s);
@@ -260,6 +266,95 @@ void invoke_flipbook(bool cancel, GDExtensionConstVariantPtr value) {
     g_flipbook_begin(read_flipbook(value));
   }
 }
+// Iteration over a Dictionary yields keys. For arrays (including packed arrays)
+// it yields elements. Reject excess entries before reading their values.
+template<class Visit>
+bool read_bounded(GDExtensionConstVariantPtr value, std::size_t min_count,
+                  std::size_t max_count, Visit visit) {
+  Var it;
+  GDExtensionBool valid = false;
+  std::size_t count = 0;
+  for (bool more = f.iter_init(value, &it.v, &valid); more && valid;
+       more = f.iter_next(value, &it.v, &valid)) {
+    if (count == max_count) return false;
+    Var item;
+    f.iter_get(value, &it.v, &item.v, &valid);
+    if (!valid || !visit(count++, item.v)) return false;
+  }
+  return valid && count >= min_count;
+}
+
+template<class Visit>
+bool read_fields(GDExtensionConstVariantPtr value, std::size_t count, Visit visit) {
+  if (!value || f.type(value) != kDictionary) return false;
+  return read_bounded(value, count, count, [&](std::size_t, Variant &key) {
+    if (f.type(&key) != kString) return false;
+    const auto name = read_string(&key, 9);  // longest key is "transform"
+    if (name.empty()) return false;
+    Var arg;
+    GDExtensionBool valid = false;
+    f.get(value, &key, &arg.v, &valid);
+    return valid && visit(name, arg.v, f.type(&arg.v));
+  });
+}
+
+bool read_rigid3d_mesh(Variant &value, rigid3d::Mesh &mesh) {
+  return read_fields(&value, 4, [&](const std::string &name, Variant &arg, GDExtensionVariantType type) {
+    if (name == "transform" && type == kTransform3D) {
+      f.to[type](mesh.pose.data(), &arg);
+    } else if (name == "vertices" && type == GDEXTENSION_VARIANT_TYPE_PACKED_VECTOR3_ARRAY) {
+      return read_bounded(&arg, 4, 4, [&](std::size_t i, Variant &vertex) {
+        if (f.type(&vertex) != GDEXTENSION_VARIANT_TYPE_VECTOR3) return false;
+        f.to[GDEXTENSION_VARIANT_TYPE_VECTOR3](mesh.vertices.data() + 3 * i, &vertex);
+        return true;
+      });
+    } else if (name == "indices" && type == GDEXTENSION_VARIANT_TYPE_PACKED_INT32_ARRAY) {
+      return read_bounded(&arg, 6, 6, [&](std::size_t i, Variant &index) {
+        if (f.type(&index) != kInt) return false;
+        std::int64_t n = 0;
+        f.to[kInt](&n, &index);
+        if (n < 0 || n >= 4) return false;
+        mesh.indices[i] = static_cast<std::uint8_t>(n);
+        return true;
+      });
+    } else if (name == "color" && type == GDEXTENSION_VARIANT_TYPE_COLOR) {
+      grc::Color color{};
+      f.to[type](&color, &arg);
+      if (color.a != 1 || color.g != 0) return false;
+      if (color.r == 1 && color.b == 0) mesh.color = 1;
+      else if (color.r == 0 && color.b == 1) mesh.color = 2;
+      else return false;
+    } else return false;
+    return true;
+  });
+}
+
+std::optional<rigid3d::View> read_rigid3d(GDExtensionConstVariantPtr value) {
+  rigid3d::View view;
+  const bool ok = read_fields(value, 5, [&](const std::string &name, Variant &arg, GDExtensionVariantType type) {
+    if (name == "camera" && type == kTransform3D) {
+      // The single-precision Godot ABI stores three basis rows then origin.
+      f.to[type](view.camera.data(), &arg);
+    } else if (name == "meshes" && type == kArray) {
+      return read_bounded(&arg, 0, view.meshes.size(), [&](std::size_t i, Variant &mesh) {
+        view.count = i + 1;
+        return read_rigid3d_mesh(mesh, view.meshes[i]);
+      });
+    } else if (type == kFloat) {
+      double n = 0;
+      f.to[kFloat](&n, &arg);
+      if (!(n > 0 && n <= 90)) return false;
+      if (name == "fov") view.fov = static_cast<float>(n);
+      else if (name == "near") view.near_clip = static_cast<float>(n);
+      else if (name == "far") view.far_clip = static_cast<float>(n);
+      else return false;
+    } else return false;
+    return true;
+  });
+  if (!ok) return {};
+  return view;
+}
+
 struct Method {
   const char *name;
   bool state;
@@ -267,15 +362,22 @@ struct Method {
   bool cancel = false;
   bool flipbook = false;
   bool report = false;  // a required Dictionary argument and no return value
+  bool rigid3d = false;
 };
 Method methods[] = {{"arm", false}, {"disarm", false}, {"detach", false}, {"attach", false}, {"state", true},
                     {"set_presentation", false}, {"prepare_texture", false}, {"set_static_texture", false}, {"tween_begin",false,true}, {"tween_cancel",false,true,true},
                     {"flipbook_begin",false,false,false,true}, {"flipbook_cancel",false,false,true,true},
-                    {"mark_input_applied",false,false,false,false,true}};
+                    {"mark_input_applied",false,false,false,false,true},
+                    {"set_rigid3d_view",false,false,false,false,false,true}};
 void call(void *data, GDExtensionClassInstancePtr,
           const GDExtensionConstVariantPtr *args, GDExtensionInt argc,
           GDExtensionVariantPtr ret, GDExtensionCallError *error) {
   auto &m = *static_cast<Method *>(data);
+  if (m.rigid3d) {
+    error->error = GDEXTENSION_CALL_OK;
+    write(g_set_rigid3d([&] { return read_rigid3d(argc == 1 ? args[0] : nullptr); }), ret);
+    return;
+  }
   if (m.report) {
     if (argc != 1) {
       error->error = argc < 1 ? GDEXTENSION_CALL_ERROR_TOO_FEW_ARGUMENTS
@@ -321,6 +423,14 @@ void call(void *data, GDExtensionClassInstancePtr,
 void ptrcall(void *data, GDExtensionClassInstancePtr,
              const GDExtensionConstTypePtr *args, GDExtensionTypePtr ret) {
   auto &m = *static_cast<Method *>(data);
+  if (m.rigid3d) {
+    *static_cast<std::int64_t *>(ret) = g_set_rigid3d([&] {
+      Var value;
+      f.from[kDictionary](&value.v, const_cast<void *>(args[0]));
+      return read_rigid3d(&value.v);
+    });
+    return;
+  }
   if (m.report) {
     Var arg;
     f.from[kDictionary](&arg.v, const_cast<void *>(args[0]));
@@ -384,7 +494,7 @@ void emit_deferred(void *, const GDExtensionConstVariantPtr *args, GDExtensionIn
 bool gd_capture_register(Invoke invoke, bool singleton, std::string *why,
                          TweenInvoke tween_invoke, TweenEnabled tween_enabled,
                          FlipbookBegin flipbook_begin, FlipbookCancel flipbook_cancel,
-                         std::function<bool()> flipbook_enabled) {
+                         std::function<bool()> flipbook_enabled, SetRigid3d set_rigid3d) {
   if (g_registered) return true;
   if (!g_iface.get_proc_address || !g_iface.library ||
       !g_iface.variant_destroy || !g_iface.get_variant_from_type_constructor ||
@@ -420,6 +530,10 @@ bool gd_capture_register(Invoke invoke, bool singleton, std::string *why,
     f.to[t] = g_iface.get_variant_to_type_constructor(t);
     if (!f.from[t] || !f.to[t]) { *why = "capture-class-unavailable: constructor"; return false; }
   }
+  if (set_rigid3d) {
+    f.to[kTransform3D] = g_iface.get_variant_to_type_constructor(kTransform3D);
+    if (!f.to[kTransform3D]) { *why = "capture-class-unavailable: Transform3D"; return false; }
+  }
   for (auto t : {kString, kDictionary}) {
     f.destroy[t] = g_iface.variant_get_ptr_destructor(t);
     if (!f.destroy[t]) { *why = "capture-class-unavailable: destructor"; return false; }
@@ -443,11 +557,13 @@ bool gd_capture_register(Invoke invoke, bool singleton, std::string *why,
   g_flipbook_begin = std::move(flipbook_begin);
   g_flipbook_cancel = std::move(flipbook_cancel);
   g_flipbook_enabled = std::move(flipbook_enabled);
+  g_set_rigid3d = set_rigid3d;
   StringName cls(kClass), parent("Object");
   GDExtensionClassCreationInfo4 ci{};
   ci.is_exposed = true; ci.create_instance_func = create; ci.free_instance_func = free_instance;
   f.register_class(g_iface.library, cls.ptr(), parent.ptr(), &ci);
   for (auto &m : methods) {
+    if (m.rigid3d && !g_set_rigid3d) continue;
     StringName name(m.name); Prop result(m.state ? kDictionary : kInt, ""), arg(m.cancel ? kInt : kDictionary, m.cancel ? (m.flipbook ? "flipbook_id" : "tween_id") : m.report ? "info" : "options");
     GDExtensionClassMethodInfo mi{};
     mi.name = const_cast<void *>(name.ptr()); mi.method_userdata = &m;
@@ -459,13 +575,15 @@ bool gd_capture_register(Invoke invoke, bool singleton, std::string *why,
     GDExtensionVariantPtr defaults[] = {&default_arg.v};
     if (!m.state) {
       mi.argument_count = 1; mi.arguments_info = &arg.info; mi.arguments_metadata = &meta;
-      mi.default_argument_count = m.tween || m.flipbook || m.report ? 0 : 1; mi.default_arguments = defaults;
+      mi.default_argument_count = m.tween || m.flipbook || m.report || m.rigid3d ? 0 : 1;
+      mi.default_arguments = defaults;
     }
     f.register_method(g_iface.library, cls.ptr(), &mi);
   }
   for (const char *signal : {"armed", "disarmed", "arm_failed", "stream_ended", "client_connected", "client_left",
                              "texture_prepare_done", "presentation_changed",
-                             "capture_sample", "capture_selected"}) {
+                             "capture_sample", "capture_selected", "capture_refused"}) {
+    if (!g_set_rigid3d && std::strcmp(signal, "capture_refused") == 0) continue;
     StringName name(signal);
     bool client = std::strncmp(signal, "client_", 7) == 0;
     bool reason = std::strcmp(signal, "arm_failed") == 0 || std::strcmp(signal, "stream_ended") == 0;
@@ -522,5 +640,6 @@ void gd_capture_unregister() {
   f.unregister_class(g_iface.library, cls.ptr()); g_registered = false; g_invoke = {};
   g_tween_invoke = {}; g_tween_enabled = {};
   g_flipbook_begin = {}; g_flipbook_cancel = {}; g_flipbook_enabled = {};
+  g_set_rigid3d = nullptr;
 }
 }  // namespace grc::rs::capture

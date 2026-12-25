@@ -32,6 +32,7 @@ pub mod motion;
 pub mod payload;
 pub mod predict;
 pub mod prof;
+pub mod rigid3d;
 pub mod tweens;
 pub mod validate;
 pub mod wire;
