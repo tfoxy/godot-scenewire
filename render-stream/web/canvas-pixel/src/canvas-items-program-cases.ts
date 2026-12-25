@@ -167,6 +167,41 @@ void fragment() {
 }
 `);
 
+// Global shader parameters (`canvas2d`): the applier puts the table's value in the binding, so the
+// executor sees ordinary uniforms of the declared types, unsigned, boolean-vector and matrix
+// ones included.
+const GLOBAL_UINT = server(`shader_type canvas_item;
+
+global uniform uint g_count;
+
+void fragment() {
+	COLOR = vec4(float(g_count) / 4000000000.0, 0.2, 0.4, 1.0);
+}
+`);
+const GLOBAL_BVEC = server(`shader_type canvas_item;
+
+global uniform bvec3 g_bits;
+
+void fragment() {
+	COLOR = vec4(g_bits.x ? 0.8 : 0.0, g_bits.y ? 0.6 : 0.2, g_bits.z ? 0.4 : 0.0, 1.0);
+}
+`);
+const GLOBAL_MAT3 = server(`shader_type canvas_item;
+
+global uniform mat3 g_basis;
+
+void fragment() {
+	COLOR = vec4(g_basis * vec3(0.0, 1.0, 0.0), 1.0);
+}
+`);
+const GLOBAL_SAMPLER = server(`shader_type canvas_item;
+
+global uniform sampler2D g_map : filter_nearest;
+
+void fragment() {
+	COLOR = texture(g_map, UV);
+}
+`);
 const f32 = Math.fround;
 /** The RGB10_A2 target's value of `v` as its 8-bit readback. */
 export const level = (v: number): number =>
@@ -859,6 +894,75 @@ export function buildProgramCases(): ProgramCase[] {
           [0.75, 0.25, 0.375, 1],
           "pal × (0.75,0.25,0.375,1)",
         ),
+      ],
+    },
+    {
+      name: "programGlobals",
+      items: scene(
+        "programGlobals",
+        [
+          at(4, 4, 12, 12, { program: 1 }),
+          at(20, 4, 12, 12, { program: 2 }),
+          at(36, 4, 12, 12, { program: 3 }),
+          at(4, 24, 16, 16, { program: 4 }),
+        ],
+        [QUADRANTS],
+      ),
+      programs: [
+        { id: 1, code: GLOBAL_UINT },
+        { id: 2, code: GLOBAL_BVEC },
+        { id: 3, code: GLOBAL_MAT3 },
+        { id: 4, code: GLOBAL_SAMPLER },
+      ],
+      bindings: [
+        // 3000000000 as the same 32 bits in a signed int, as the applier sends a `uint`.
+        {
+          slot: 0,
+          program: 1,
+          uniforms: [{ name: "g_count", int: [-1294967296] }],
+        },
+        {
+          slot: 1,
+          program: 2,
+          uniforms: [{ name: "g_bits", int: [1, 0, 1] }],
+        },
+        // Column-major, every component different: a transposed upload reads another column.
+        {
+          slot: 2,
+          program: 3,
+          uniforms: [
+            {
+              name: "g_basis",
+              float: [0.2, 0.4, 0.6, 0.1, 0.3, 0.55, 0.7, 0.9, 1],
+            },
+          ],
+        },
+        {
+          slot: 3,
+          program: 4,
+          samplers: [{ name: "g_map", texture: 2, sampler: NEAREST_CLAMP }],
+        },
+      ],
+      expect: [
+        {
+          rect: [4, 4, 12, 12],
+          rgba: px(0.75, 0.2, 0.4),
+          maxDelta: 0,
+          why: "global uint above 2^31: 3000000000 / 4000000000",
+        },
+        {
+          rect: [20, 4, 12, 12],
+          rgba: px(0.8, 0.2, 0.4),
+          maxDelta: 0,
+          why: "global bvec3 (true, false, true)",
+        },
+        {
+          rect: [36, 4, 12, 12],
+          rgba: px(f32(0.1), f32(0.3), f32(0.55)),
+          maxDelta: 0,
+          why: "global mat3: its second column",
+        },
+        ...quadrants(4, 24, [1, 1, 1, 1], "global sampler"),
       ],
     },
     {
