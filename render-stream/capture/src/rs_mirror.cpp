@@ -93,6 +93,9 @@ void Mirror::reset() {
   root_start_ = rs2::RootView();
   canvas_texture_headless_ = false;
   canvas_texture_created_ = false;
+  mapped_canvases_.clear();
+  map_rids_.clear();
+  shading_nonfinite_logged_ = false;
   unknown_policy_ = UnknownItemPolicy::Strict;
   max_items_ = kMaxLiveItems;
   max_commands_ = kMaxCommandsPerItem;
@@ -637,6 +640,7 @@ void Mirror::free_rid_locked(std::uint64_t rid, std::uint64_t frame) {
   if (!root_calls_.empty()) {
     root_calls_.erase(rid);  // canvas2d: a freed viewport's setter records
   }
+  forget_map_rid(rid);
   if (Item *item = find_item(rid)) {
     ++epoch_;
     // renderer_canvas_cull.cpp:2585-2600: leave the parent, orphan the children.

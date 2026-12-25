@@ -232,7 +232,8 @@ void append_json_adopted_content(std::string &out, AdoptedContent v) {
   out += "null";
 }
 
-void append_canvas_texture(std::string &out, const TextureEntry &t) {
+// `param_f64` takes the shading of a canvas2d entry, in the table order of the listed textures.
+void append_canvas_texture(std::string &out, const TextureEntry &t, std::vector<double> &param_f64) {
   out += ",\"canvas\":";
   if (!t.has_canvas) {
     out += "null";
@@ -248,6 +249,21 @@ void append_canvas_texture(std::string &out, const TextureEntry &t) {
   append_json_string(out, to_wire(t.canvas.filter));
   out += ",\"repeat\":";
   append_json_string(out, to_wire(t.canvas.repeat));
+  if (t.canvas.has_maps) {
+    const auto map = [&](const char *key, std::uint32_t id) {
+      out += key;
+      if (id != 0) {
+        append_json_int(out, id);
+      } else {
+        out += "null";
+      }
+    };
+    map(",\"normal\":", t.canvas.normal);
+    map(",\"specular\":", t.canvas.specular);
+    out += ",\"f\":";
+    append_json_int(out, static_cast<std::int64_t>(param_f64.size()));
+    param_f64.insert(param_f64.end(), t.canvas.shading.begin(), t.canvas.shading.end());
+  }
   out += "}";
 }
 
@@ -354,7 +370,7 @@ void append_texture_variants(std::string &out, const std::vector<TextureVariant>
   out += "]";
 }
 
-void append_texture_entry(std::string &out, const TextureEntry &t) {
+void append_texture_entry(std::string &out, const TextureEntry &t, std::vector<double> &param_f64) {
   out += "{\"id\":";
   append_json_int(out, t.id);
   out += ",\"origin\":";
@@ -416,7 +432,7 @@ void append_texture_entry(std::string &out, const TextureEntry &t) {
       out += "null";
     }
   }
-  append_canvas_texture(out, t);
+  append_canvas_texture(out, t, param_f64);
   out += "}";
 }
 
@@ -1668,7 +1684,7 @@ static std::vector<std::uint8_t> encode_transaction_impl(
     if (i != 0) {
       m += ",";
     }
-    append_texture_entry(m, transaction.textures[i]);
+    append_texture_entry(m, transaction.textures[i], param_f64);
   }
   m += "]";
 

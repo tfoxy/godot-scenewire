@@ -2251,21 +2251,44 @@ void test_canvas2d() {
                       R"("anisotropy":8,"mipmap_bias":-0.5})") != std::string::npos,
         "the grant follows input_echo with its ordered keys");
 
-  // Material parameters, instance parameters, the clear colour, then the shader time.
+  // Material parameters, instance parameters, map shading, the clear colour, then the shader time.
+  const auto canvas_texture = [](std::uint32_t id, std::uint32_t normal, std::uint32_t specular,
+                                 const std::array<float, 4> &shading, std::uint64_t version) {
+    TextureEntry t;
+    t.id = id;
+    t.kind = TextureKind::Canvas;
+    t.version = version;
+    t.has_canvas = true;
+    t.canvas.has_maps = true;
+    t.canvas.normal = normal;
+    t.canvas.specular = specular;
+    t.canvas.shading = shading;
+    return t;
+  };
   Snapshot state = golden::draw_state(15);
   const Bytes plain = encode_transaction(make_full(state));
+  {
+    std::vector<TextureEntry> textures(state.textures.begin(), state.textures.end());
+    textures.push_back(canvas_texture(1000, 1, 0, {0.5f, 0.125f, 0.0f, 8.0f}, 1));
+    state.textures = SharedTable<TextureEntry>(textures);
+  }
   state.root_view = RootView{19, false, true, {0.25f, 0.5f, 0.75f, 1.0f}};
   const Bytes rooted = encode_transaction(make_full(state));
   const std::vector<double> before = f64_block(plain, 5);
   const std::vector<double> after = f64_block(rooted, 5);
-  const bool shaped = state.shader_time && before.size() > 1 && after.size() == before.size() + 4 &&
+  const bool shaped = state.shader_time && before.size() > 1 && after.size() == before.size() + 8 &&
                       metadata(plain).find(R"("instance_params":[{"name":"glow")") != std::string::npos;
-  check(shaped, "a state with instance parameters and shader time gains four numbers");
+  check(shaped, "a state with instance parameters and shader time gains eight numbers");
   if (shaped) {
-    const std::size_t root_at = before.size() - 1;
+    const std::size_t shading_at = before.size() - 1;
+    const std::size_t root_at = shading_at + 4;
     std::vector<double> expected(before.begin(), before.end() - 1);
-    expected.insert(expected.end(), {0.25, 0.5, 0.75, 1.0, *state.shader_time});
-    check(after == expected, "the clear colour is just before the shader time");
+    expected.insert(expected.end(), {0.5, 0.125, 0.0, 8.0, 0.25, 0.5, 0.75, 1.0, *state.shader_time});
+    check(after == expected, "map shading, then the clear colour, then the shader time");
+    check(metadata(rooted).find(R"("canvas":{"diffuse":null,"filter":"default","repeat":"default",)"
+                                R"("normal":1,"specular":null,"f":)" + std::to_string(shading_at) + "}") !=
+              std::string::npos,
+          "the canvas object carries its maps and points at its own four numbers");
     check(metadata(rooted).find(R"("root_view":{"canvas_cull_mask":19,"snap_2d":[false,true],"f":)" +
                                 std::to_string(root_at) + R"(},"shader_time":{"f":)" +
                                 std::to_string(root_at + 4) + "}") != std::string::npos,
@@ -2275,7 +2298,7 @@ void test_canvas2d() {
   const char *path = std::getenv("GRC_CANVAS2D_RECORDING");
   if (path == nullptr) return;
   session.input_echo = false;
-  std::vector<Snapshot> states(4, mini_state());
+  std::vector<Snapshot> states(5, mini_state());
   for (std::size_t i = 0; i < states.size(); ++i) {
     states[i].seq = states[i].frame = i + 1;
     states[i].root_view = RootView{};
@@ -2287,6 +2310,21 @@ void test_canvas2d() {
                             UnsupportedReason::Snap2d}};
   states[3].root_view = states[1].root_view;
   states[3].root_view->clear_color = {0.25f, 0.5f, 0.75f, 1.0f};
+  states[4].root_view = states[3].root_view;
+  // Two images and a canvas texture whose normal map, shading and specular map change in turn; the
+  // last state has a map that cannot be delivered.
+  const std::array<float, 4> white = {1.0f, 1.0f, 1.0f, 1.0f};
+  const std::array<float, 4> shaded = {0.5f, 0.25f, 0.0f, 0.125f};
+  const TextureEntry entries[] = {canvas_texture(3, 0, 0, white, 1), canvas_texture(3, 1, 0, white, 2),
+                                  canvas_texture(3, 1, 0, shaded, 3), canvas_texture(3, 1, 2, shaded, 4),
+                                  canvas_texture(3, 0, 2, shaded, 5)};
+  for (std::size_t i = 0; i < states.size(); ++i) {
+    states[i].textures = SharedTable<TextureEntry>(std::vector<TextureEntry>{
+        image(1, std::string(64, 'a'), "RGBA8", 2, 2, false, 33),
+        image(2, std::string(64, 'b'), "RGBA8", 2, 2, false, 33), entries[i]});
+  }
+  states[4].unsupported = {{"canvas_texture_set_channel", false, 0,
+                            UnsupportedReason::CanvasTextureChannel}};
   std::vector<Bytes> records{magic(ProtocolVersion::V24), encode_session(session)};
   End end;
   end.transactions = states.size();

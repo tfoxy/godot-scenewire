@@ -249,7 +249,7 @@ void Mirror::res_publish_resources(
       shown.status = TextureStatus::Unsupported;
       shown.has_reason = true;
       shown.reason = TextureReason::DeliveryPending;
-      entry = wire_entry(shown);
+      entry = wire_entry(shown, canvas2d_);
       if (texture.pending_version != texture.version) {
         ++pending_published_;  // textures, not snapshots
       }
@@ -259,7 +259,7 @@ void Mirror::res_publish_resources(
           texture.job == nullptr) {
         texture.published_ok = true;
       }
-      entry = wire_entry(texture);
+      entry = wire_entry(texture, canvas2d_);
       if (texture.kind == TextureKind::Image && texture.status == TextureStatus::Ok &&
           texture.bytes != nullptr) {
         share.payloads.emplace_back(texture.copy.hash, texture.bytes);
@@ -469,6 +469,8 @@ Captured Mirror::snapshot(std::uint64_t seq, std::uint64_t frame) {
       tex_tombstones_.erase(id);
     }
   }
+  // canvas2d: a map is resolved against what this snapshot carries, pending textures included.
+  const bool maps_missing = canvas2d_ && resolve_canvas_maps(&tex_visit);
   // The inputs other items' derived entries read (publish_items step 3): a texture's own
   // unsupported-or-pending bit and its diffuse link, and a mesh's unsupported status, compared for
   // what moved (and for the textures the previous snapshot erased).
@@ -608,6 +610,13 @@ Captured Mirror::snapshot(std::uint64_t seq, std::uint64_t frame) {
                              : "viewport_set_snap_2d_vertices_to_pixel";
     ref.has_item = false;
     ref.reason = UnsupportedReason::Snap2d;
+    out.unsupported.push_back(std::move(ref));
+  }
+  if (maps_missing) {
+    UnsupportedRef ref;
+    ref.op = "canvas_texture_set_channel";
+    ref.has_item = false;
+    ref.reason = UnsupportedReason::CanvasTextureChannel;
     out.unsupported.push_back(std::move(ref));
   }
   out.unsupported.insert(out.unsupported.end(), session_unsupported_.begin(),
@@ -985,10 +994,7 @@ RecoverInfo Mirror::resolve_recover_locked(std::uint64_t rid, RecoverBy path) {
       count_refs(*canvas, true);  // an unknown diffuse named nothing
       canvas->diffuse_unknown = false;
       canvas->pending_diffuse_rid = 0;
-      const bool unsupported = canvas->normal_set || canvas->specular_set;
-      canvas->status = unsupported ? TextureStatus::Unsupported : TextureStatus::Ok;
-      canvas->has_reason = unsupported;
-      canvas->reason = unsupported ? TextureReason::CanvasTextureChannel : TextureReason::UnknownTexture;
+      settle_canvas_status(canvas);
       ++canvas->version;
       note_proxy_use(out.published_id, 0);
       continue;

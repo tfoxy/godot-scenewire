@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstdio>
 #include <iterator>
 #include <map>
@@ -217,7 +218,7 @@ void Mirror::canvas_texture_create(std::uint64_t rid, std::uint64_t frame) {
 // as canvas_texture_create + set_channel + set_filter + set_repeat would have declared it.
 void Mirror::canvas_texture_adopt(std::uint64_t rid, std::uint64_t diffuse, std::uint64_t normal,
                                   std::uint64_t specular, std::int32_t filter, std::int32_t repeat,
-                                  std::uint64_t frame) {
+                                  std::uint64_t frame, const CanvasShading &shading) {
   (void)frame;
   std::lock_guard<std::mutex> lock(mutex_);
   if (rid == 0 || texture_by_rid_.count(rid) != 0) {
@@ -242,20 +243,25 @@ void Mirror::canvas_texture_adopt(std::uint64_t rid, std::uint64_t diffuse, std:
   }
   texture.normal_set = normal != 0;
   texture.specular_set = specular != 0;
+  if (canvas2d_) {
+    texture.normal_rid = normal;
+    texture.specular_rid = specular;
+    texture.maps_set = true;  // version 1 is this entry's: resolving its maps does not move it
+    texture.shading = wire_shading(shading);
+  }
   if (filter >= 0 && filter <= static_cast<std::int32_t>(Filter::LinearMipmapsAnisotropic)) {
     texture.filter = static_cast<Filter>(filter);
   }
   if (repeat >= 0 && repeat <= static_cast<std::int32_t>(Repeat::Mirror)) {
     texture.repeat = static_cast<Repeat>(repeat);
   }
-  const bool unsupported = texture.normal_set || texture.specular_set || texture.diffuse_unknown;
-  texture.status = unsupported ? TextureStatus::Unsupported : TextureStatus::Ok;
-  texture.has_reason = unsupported;
-  texture.reason = (texture.normal_set || texture.specular_set)
-                       ? TextureReason::CanvasTextureChannel
-                       : TextureReason::UnknownTexture;
+  settle_canvas_status(&texture);
   texture_by_rid_[rid] = texture.id;
   count_refs(texture, true);
+  if (canvas2d_) {
+    note_canvas_map(texture, texture.normal_rid);
+    note_canvas_map(texture, texture.specular_rid);
+  }
   textures_.emplace(texture.id, std::move(texture));
   if (!recover_index_.empty() || !staged_recover_index_.empty())
     resolve_recover_locked(rid, RecoverBy::Adopt);
@@ -299,27 +305,170 @@ void Mirror::canvas_texture_set_channel(std::uint64_t rid, std::int32_t channel,
       changed = true;
       if (new_has_diffuse) note_proxy_use(new_diffuse_id, 0);  // VS2: a proxy's consumer
     }
-  } else {  // CANVAS_TEXTURE_CHANNEL_NORMAL / _SPECULAR: only non-null-ness is wire-visible
+  } else if (!canvas2d_) {  // CANVAS_TEXTURE_CHANNEL_NORMAL / _SPECULAR: only non-null-ness is wire-visible
     const bool non_null = texture_rid != 0;
     bool &flag = channel == 1 ? canvas->normal_set : canvas->specular_set;
     if (flag != non_null) {
       flag = non_null;
       changed = true;
     }
+  } else {  // canvas2d: the map itself, resolved by the next snapshot
+    std::uint64_t &map = channel == 1 ? canvas->normal_rid : canvas->specular_rid;
+    (channel == 1 ? canvas->normal_set : canvas->specular_set) = texture_rid != 0;
+    if (map != texture_rid) {
+      map = texture_rid;
+      canvas->maps_set = true;
+      changed = true;
+      note_canvas_map(*canvas, texture_rid);
+    }
   }
   if (!changed) {
     return;
   }
   canvas->version += 1;
-  // render-stream.md "Textures and variants" reasons: a non-null normal/specular channel makes the entry
-  // unsupported (canvas-texture-channel); clearing both back to null makes it ok again. An
-  // unresolvable diffuse RID is unknown-texture, unless a channel reason already applies.
-  const bool unsupported = canvas->normal_set || canvas->specular_set || canvas->diffuse_unknown;
+  settle_canvas_status(canvas);
+}
+
+// render-stream.md "Textures and variants" reasons: without canvas2d a non-null normal/specular
+// channel makes the entry unsupported (canvas-texture-channel); clearing both back to null makes it
+// ok again. An unresolvable diffuse RID is unknown-texture, unless a channel reason already applies.
+void Mirror::settle_canvas_status(Texture *canvas) const {
+  const bool channel = !canvas2d_ && (canvas->normal_set || canvas->specular_set);
+  const bool unsupported = channel || canvas->diffuse_unknown;
   canvas->status = unsupported ? TextureStatus::Unsupported : TextureStatus::Ok;
   canvas->has_reason = unsupported;
-  canvas->reason = (canvas->normal_set || canvas->specular_set)
-                       ? TextureReason::CanvasTextureChannel
-                       : TextureReason::UnknownTexture;
+  canvas->reason = channel ? TextureReason::CanvasTextureChannel : TextureReason::UnknownTexture;
+}
+
+// --- canvas2d: maps and shading (render-stream.md "Canvas texture maps") ---------------------
+
+std::array<float, 4> Mirror::wire_shading(const CanvasShading &shading) {
+  std::array<float, 4> out = {shading.color[0], shading.color[1], shading.color[2],
+                              shading.shininess};
+  for (float &value : out) {
+    if (!std::isfinite(value)) {
+      value = 0.0f;
+      if (!shading_nonfinite_logged_) {
+        shading_nonfinite_logged_ = true;
+        log_line("canvas2d: a canvas texture's specular colour or shininess is not finite; sending 0 for it");
+      }
+    }
+  }
+  return out;
+}
+
+void Mirror::canvas_texture_set_shading(std::uint64_t rid, const rs2::Color4 &color,
+                                        float shininess, std::uint64_t frame) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!canvas2d_ || dropped("canvas_texture_set_shading_parameters", frame)) {
+    return;
+  }
+  Texture *canvas = find_texture(rid);
+  if (canvas == nullptr || canvas->kind != TextureKind::Canvas) {
+    return;
+  }
+  const std::array<float, 4> value = wire_shading({color, shininess});
+  if (std::memcmp(value.data(), canvas->shading.data(), sizeof(float) * value.size()) == 0) {
+    return;
+  }
+  canvas->shading = value;
+  canvas->version += 1;
+}
+
+void Mirror::note_canvas_map(const Texture &canvas, std::uint64_t rid) {
+  mapped_canvases_.insert(canvas.id);  // also for a cleared map: the next snapshot resolves it
+  if (rid == 0) {
+    return;
+  }
+  map_rids_.insert(rid);
+  const auto found = texture_by_rid_.find(rid);
+  if (found != texture_by_rid_.end()) {
+    note_proxy_use(found->second, 0);  // VS2: a proxy's consumer
+  }
+}
+
+std::uint32_t Mirror::map_texture_id(std::uint64_t rid) const {
+  const auto found = rid != 0 ? texture_by_rid_.find(rid) : texture_by_rid_.end();
+  if (found == texture_by_rid_.end()) {
+    return 0;
+  }
+  const auto ready = [this](const Texture *t) {
+    return t != nullptr && t->status == TextureStatus::Ok && pending_ids_.count(t->id) == 0;
+  };
+  const Texture *texture = textures_.find(found->second);
+  if (!ready(texture)) {
+    return 0;
+  }
+  if (texture->kind == TextureKind::Proxy) {
+    texture = texture->has_target ? textures_.find(texture->target_id) : nullptr;
+    if (!ready(texture)) {
+      return 0;
+    }
+  }
+  const bool kind = texture->kind == TextureKind::Image || texture->kind == TextureKind::Placeholder ||
+                    texture->kind == TextureKind::Viewport;
+  return kind ? found->second : 0;
+}
+
+void Mirror::forget_map_rid(std::uint64_t rid) {
+  if (rid == 0 || map_rids_.erase(rid) == 0) {
+    return;
+  }
+  ++epoch_;
+  ResMap<Texture>::Map &textures = textures_.unmarked();  // resolve_canvas_maps marks what moves
+  for (std::uint32_t id : mapped_canvases_) {
+    const auto it = textures.find(id);
+    if (it == textures.end()) {
+      continue;
+    }
+    Texture &canvas = it->second;
+    if (canvas.normal_rid == rid) {
+      canvas.normal_rid = 0;
+      canvas.normal_set = false;
+    }
+    if (canvas.specular_rid == rid) {
+      canvas.specular_rid = 0;
+      canvas.specular_set = false;
+    }
+  }
+}
+
+bool Mirror::resolve_canvas_maps(std::vector<std::uint32_t> *visit) {
+  bool missing = false;
+  ResMap<Texture>::Map &textures = textures_.unmarked();
+  for (auto it = mapped_canvases_.begin(); it != mapped_canvases_.end();) {
+    const std::uint32_t id = *it;
+    const auto found = textures.find(id);
+    if (found == textures.end() || found->second.kind != TextureKind::Canvas ||
+        found->second.status == TextureStatus::Freed) {
+      it = mapped_canvases_.erase(it);
+      continue;
+    }
+    Texture &canvas = found->second;
+    const std::uint32_t normal = map_texture_id(canvas.normal_rid);
+    const std::uint32_t specular = map_texture_id(canvas.specular_rid);
+    missing = missing || (canvas.normal_rid != 0 && normal == 0) ||
+              (canvas.specular_rid != 0 && specular == 0);
+    if (normal != canvas.normal_id || specular != canvas.specular_id) {
+      canvas.normal_id = normal;
+      canvas.specular_id = specular;
+      if (!canvas.maps_set) {
+        canvas.version += 1;  // the map's own state moved: a texture landed, changed or was freed
+      }
+      const auto at = std::lower_bound(visit->begin(), visit->end(), id);
+      if (at == visit->end() || *at != id) {
+        visit->insert(at, id);
+      }
+      ++epoch_;
+    }
+    canvas.maps_set = false;
+    if (canvas.normal_rid == 0 && canvas.specular_rid == 0) {
+      it = mapped_canvases_.erase(it);
+    } else {
+      ++it;
+    }
+  }
+  return missing;
 }
 
 void Mirror::canvas_texture_set_filter(std::uint64_t rid, std::int32_t filter,

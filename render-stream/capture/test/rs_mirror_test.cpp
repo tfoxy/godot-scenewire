@@ -37,6 +37,7 @@
 #include "rs_sha256.h"
 #include "rs_shader_payload.h"
 #include "rs_texture_release.h"
+#include "rs_texture_worker.h"
 #include "rs_texture_payload.h"
 
 namespace {
@@ -1714,6 +1715,187 @@ void drawing_item(Mirror *m, uint64_t item_rid, uint64_t tex_rid, uint64_t frame
   m->set_parent(item_rid, kRootCanvas, frame);
   m->set_draw_index(item_rid, static_cast<int32_t>(item_rid), frame);
   m->add_texture_rect(item_rid, kRect, tex_rid, false, kRed, false, frame);
+}
+
+// canvas2d (render-stream.md "Canvas texture maps"): maps by RID, resolved by each snapshot, and the
+// shading numbers. Ids: placeholders 200 -> 1 and 201 -> 2, canvas textures 300 -> 3 and 301 -> 4.
+void test_canvas2d_maps() {
+  using grc::rs2::TextureEntry;
+  using grc::rs2::TextureStatus;
+  using grc::rs2::Transaction;
+  using grc::rs2::make_patch;
+  const std::array<float, 4> white = {1.0f, 1.0f, 1.0f, 1.0f};
+  const auto missing = [](const Snapshot &s) {
+    int count = 0;
+    for (const auto &entry : s.unsupported) {
+      if (entry.reason == UnsupportedReason::CanvasTextureChannel) {
+        check(!entry.has_item && entry.op == "canvas_texture_set_channel",
+              "the missing-map entry is session-level and names the channel setter");
+        ++count;
+      }
+    }
+    return count;
+  };
+
+  Mirror m;
+  m.set_canvas2d(true);
+  bind_root(&m);
+  m.texture_2d_placeholder_create(200, 1);
+  m.texture_2d_placeholder_create(201, 1);
+  m.canvas_texture_create(300, 1);
+  m.canvas_texture_create(301, 1);
+  m.canvas_texture_set_channel(300, 0, 200, 1);
+  drawing_item(&m, 100, 300, 1);
+  Snapshot base = m.snapshot(1, 1).state;
+  const TextureEntry *t = texture(base, 3);
+  check(t != nullptr && t->canvas.has_maps && t->canvas.normal == 0 && t->canvas.specular == 0 &&
+            t->canvas.shading == white && missing(base) == 0,
+        "a new canvas texture carries no map and Godot's default shading");
+
+  // One change at a time: a patch of that canvas texture alone, one version on.
+  const auto step = [&](const std::string &label, uint32_t normal, uint32_t specular,
+                        const std::array<float, 4> &shading, int entries) {
+    const Snapshot next = m.snapshot(base.seq + 1, base.frame + 1).state;
+    const Transaction patch = make_patch(base, next);
+    const TextureEntry *was = texture(base, 3);
+    const TextureEntry *now = texture(next, 3);
+    check(was && now && patch.textures.size() == 1 && patch.textures[0].id == 3 &&
+              patch.items.empty() && now->version == was->version + 1,
+          label + ": a patch of the canvas texture alone, version + 1");
+    check(now && now->status == TextureStatus::Ok && !now->has_reason &&
+              now->canvas.normal == normal && now->canvas.specular == specular &&
+              now->canvas.shading == shading,
+          label + ": the entry");
+    check(missing(next) == entries, label + ": the session entries");
+    base = next;
+  };
+  m.canvas_texture_set_shading(300, {1.0f, 1.0f, 1.0f, 1.0f}, 0.25f, 2);
+  step("shininess only", 0, 0, {1.0f, 1.0f, 1.0f, 0.25f}, 0);
+  m.canvas_texture_set_shading(300, {0.5f, 0.25f, 0.0f, 0.125f}, 0.25f, 3);
+  step("colour only", 0, 0, {0.5f, 0.25f, 0.0f, 0.25f}, 0);
+  const std::array<float, 4> shaded = {0.5f, 0.25f, 0.0f, 0.25f};
+  m.canvas_texture_set_channel(300, 1, 200, 4);
+  step("normal map only", 1, 0, shaded, 0);
+  m.canvas_texture_set_channel(300, 2, 201, 5);
+  step("specular map only", 1, 2, shaded, 0);
+  m.canvas_texture_set_channel(300, 1, 201, 6);
+  step("another normal map", 2, 2, shaded, 0);
+
+  // Calls that change nothing, the alpha included: no patch entry.
+  m.canvas_texture_set_shading(300, {0.5f, 0.25f, 0.0f, 0.75f}, 0.25f, 7);
+  m.canvas_texture_set_channel(300, 1, 201, 7);
+  Snapshot still = m.snapshot(base.seq + 1, base.frame + 1).state;
+  check(make_patch(base, still).textures.empty(), "a call that changes no number moves nothing");
+  base = still;
+
+  const float nan = std::numeric_limits<float>::quiet_NaN();
+  const float inf = std::numeric_limits<float>::infinity();
+  m.canvas_texture_set_shading(300, {nan, 0.25f, -inf, 1.0f}, inf, 8);
+  step("not finite", 2, 2, {0.0f, 0.25f, 0.0f, 0.0f}, 0);
+
+  // A freed map falls back to the engine's default: null, and nothing is missing. Its texture
+  // entry leaves the table with it, so the patch also removes it.
+  m.free_rid(201, 9);
+  {
+    const Snapshot next = m.snapshot(base.seq + 1, base.frame + 1).state;
+    const Transaction patch = make_patch(base, next);
+    const TextureEntry *now = texture(next, 3);
+    check(now && now->canvas.normal == 0 && now->canvas.specular == 0 &&
+              now->version == texture(base, 3)->version + 1 && missing(next) == 0 &&
+              texture(next, 2) == nullptr && patch.removed_textures == std::vector<uint32_t>{2},
+          "a freed map is null without a session entry");
+    base = next;
+  }
+
+  // A RID that names no texture is a map that cannot be delivered; two of them give one entry.
+  m.canvas_texture_set_channel(300, 1, 999, 10);
+  m.canvas_texture_set_channel(301, 2, 998, 10);
+  {
+    const Snapshot next = m.snapshot(base.seq + 1, base.frame + 1).state;
+    check(texture(next, 3)->canvas.normal == 0 && texture(next, 3)->status == TextureStatus::Ok &&
+              missing(next) == 1,
+          "unknown maps are null, the entries stay ok and one session entry says so");
+    base = next;
+  }
+  // A canvas texture is not a map kind.
+  m.canvas_texture_set_channel(300, 1, 301, 11);
+  m.canvas_texture_set_channel(301, 2, 0, 11);
+  {
+    const Snapshot next = m.snapshot(base.seq + 1, base.frame + 1).state;
+    check(texture(next, 3)->canvas.normal == 0 && missing(next) == 1,
+          "a map that is a canvas texture cannot be delivered");
+    base = next;
+  }
+  m.free_rid(301, 12);
+  {
+    const Snapshot next = m.snapshot(base.seq + 1, base.frame + 1).state;
+    check(texture(next, 3)->canvas.normal == 0 && missing(next) == 0,
+          "freeing it leaves nothing missing");
+    base = next;
+  }
+
+  // texture_replace frees its source: a map that named it falls back to the default.
+  m.texture_2d_placeholder_create(210, 13);  // id 5
+  m.texture_2d_placeholder_create(211, 13);  // id 6
+  m.canvas_texture_set_channel(300, 1, 211, 13);
+  base = m.snapshot(base.seq + 1, base.frame + 1).state;
+  check(texture(base, 3)->canvas.normal == 6, "the map is delivered");
+  m.texture_replace(210, 211, 14);
+  {
+    const Snapshot next = m.snapshot(base.seq + 1, base.frame + 1).state;
+    check(texture(next, 3)->canvas.normal == 0 && missing(next) == 0,
+          "the source of a texture_replace is freed");
+  }
+
+  // Adoption: maps and shading from the caller, version 1 also once its maps resolve.
+  Mirror adopted;
+  adopted.set_canvas2d(true);
+  bind_root(&adopted);
+  adopted.texture_2d_placeholder_create(200, 1);
+  adopted.canvas_texture_adopt(300, 200, 200, 0, 0, 0, 1, {{0.5f, 0.5f, 0.5f, 1.0f}, 2.0f});
+  const Snapshot a = adopted.snapshot(1, 1).state;
+  const TextureEntry *entry = texture(a, 2);
+  check(entry && entry->status == TextureStatus::Ok && entry->version == 1 &&
+            entry->canvas.normal == 1 && entry->canvas.specular == 0 &&
+            entry->canvas.shading == std::array<float, 4>{0.5f, 0.5f, 0.5f, 2.0f},
+        "an adopted canvas texture carries its maps and shading at version 1");
+
+  // A map still being copied is null with the session entry; it lands one version later.
+  Mirror pending;
+  pending.set_canvas2d(true);
+  bind_root(&pending);
+  pending.set_publish_pending(true);
+  grc::rs::PayloadPtr bytes;
+  const auto copy = rgba8_copy(4, 4, fill(4, 4, 9), &bytes);
+  auto job = std::make_shared<grc::rs::TextureJob>(copy);
+  pending.texture_2d_create(200, copy, nullptr, 1, job);
+  pending.canvas_texture_create(300, 1);
+  pending.canvas_texture_set_channel(300, 1, 200, 1);
+  const Snapshot waiting = pending.snapshot(1, 1).state;
+  check(texture(waiting, 1)->status == TextureStatus::Unsupported &&
+            texture(waiting, 2)->canvas.normal == 0 && missing(waiting) == 1,
+        "a pending map is null and reported");
+  job->finish(copy, bytes);
+  const Snapshot landed = pending.snapshot(2, 2).state;
+  check(texture(landed, 2)->canvas.normal == 1 && missing(landed) == 0 &&
+            texture(landed, 2)->version == texture(waiting, 2)->version + 1,
+        "the landed map arrives one version on");
+
+  // Without the switch the entry is the short one and the channel rules are unchanged.
+  Mirror off;
+  bind_root(&off);
+  off.texture_2d_placeholder_create(200, 1);
+  off.canvas_texture_create(300, 1);
+  off.canvas_texture_set_channel(300, 0, 200, 1);
+  const uint64_t epoch = off.epoch();
+  off.canvas_texture_set_shading(300, {0.5f, 0.5f, 0.5f, 1.0f}, 0.25f, 1);
+  check(off.epoch() == epoch, "shading is not recorded without canvas2d");
+  off.canvas_texture_set_channel(300, 1, 200, 1);
+  const Snapshot plain = off.snapshot(1, 1).state;
+  check(!texture(plain, 2)->canvas.has_maps && texture(plain, 2)->status == TextureStatus::Unsupported &&
+            texture(plain, 2)->reason == grc::rs2::TextureReason::CanvasTextureChannel &&
+            missing(plain) == 0,
+        "without canvas2d a normal map still makes the entry unsupported");
 }
 
 // the resource tables, the payload map and the name index are
@@ -6693,6 +6875,7 @@ int main() {
   test_backbuffer_state();
   test_fresh_session();
   test_canvas2d_root_view();
+  test_canvas2d_maps();
   test_ids_and_recycled_rid();
   test_append_on_same_parent();
   test_flipbook_idle_redraw();

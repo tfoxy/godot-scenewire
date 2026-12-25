@@ -747,7 +747,7 @@ void Mirror::service_pending() {
   }
 }
 
-TextureEntry Mirror::wire_entry(const Texture &texture) {
+TextureEntry Mirror::wire_entry(const Texture &texture, bool canvas2d) {
   TextureEntry out;
   out.id = texture.id;
   out.kind = texture.kind;
@@ -764,6 +764,12 @@ TextureEntry Mirror::wire_entry(const Texture &texture) {
       out.canvas.diffuse = texture.diffuse_id;
       out.canvas.filter = texture.filter;
       out.canvas.repeat = texture.repeat;
+      if (canvas2d) {
+        out.canvas.has_maps = true;
+        out.canvas.normal = texture.normal_id;
+        out.canvas.specular = texture.specular_id;
+        out.canvas.shading = texture.shading;
+      }
       if (texture.status == TextureStatus::Unsupported) {
         out.has_reason = texture.has_reason;
         out.reason = texture.reason;
@@ -1744,6 +1750,7 @@ bool Mirror::texture_replace_recover(std::uint64_t t_rid, std::uint64_t b_rid,
   const std::uint32_t t_id = t.id;
   // t names nothing: the copied content brings no diffuse, and a proxy was refused above.
   textures_.emplace(t.id, std::move(t));
+  forget_map_rid(b_rid);  // the engine frees `b`; a map naming it falls back to the default
   for (auto &entry : textures_.unmarked()) {  // VS2: b's proxies now alias t (texture_storage.cpp)
     Texture &proxy = entry.second;
     if (proxy.kind == TextureKind::Proxy && proxy.status == TextureStatus::Ok &&
@@ -1824,6 +1831,7 @@ void Mirror::texture_replace(std::uint64_t t_rid, std::uint64_t b_rid, std::uint
   if (b != nullptr) {
     // The storage frees the by-texture itself (texture_storage.cpp:1434): its id leaves the
     // table (or stays as a tombstone while a command still names it).
+    forget_map_rid(b_rid);
     retire_texture(b->id);
   }
 }

@@ -204,6 +204,13 @@ struct ShaderCodeInput {
 
 namespace flipbooks { struct Target; struct Image; }
 
+// A CanvasTexture's shading parameters, as canvas_texture_set_shading_parameters takes them; the
+// defaults are Godot's (canvas2d carries them, render-stream.md "Canvas texture maps").
+struct CanvasShading {
+  rs2::Color4 color = {1.0f, 1.0f, 1.0f, 1.0f};
+  float shininess = 1.0f;
+};
+
 class Mirror {
  public:
   Mirror();
@@ -1098,7 +1105,7 @@ class Mirror {
   // canvas-texture-channel reason).
   void canvas_texture_adopt(std::uint64_t rid, std::uint64_t diffuse, std::uint64_t normal,
                             std::uint64_t specular, std::int32_t filter, std::int32_t repeat,
-                            std::uint64_t frame);
+                            std::uint64_t frame, const CanvasShading &shading = {});
   // canvas_texture_set_channel: channel 0 (DIFFUSE) sets/clears `diffuse` to the
   // wire id of a known RID, null for RID(), or an unresolvable non-null RID
   // (reason unknown-texture, D10). Channel 1 (NORMAL) or 2 (SPECULAR) only ever
@@ -1108,6 +1115,15 @@ class Mirror {
   // version + 1 only when something actually changed.
   void canvas_texture_set_channel(std::uint64_t canvas_texture, std::int32_t channel,
                                   std::uint64_t texture, std::uint64_t frame);
+  // canvas_texture_set_shading_parameters, carried under canvas2d only: the specular red, green,
+  // blue and the shininess (Godot puts the shininess where the colour's alpha was). A number that
+  // is not finite is carried as 0 and logged once. version + 1 only on an actual change.
+  //
+  // Under canvas2d the normal and specular channels are kept by RID, and each snapshot resolves
+  // them to texture ids: null while the RID names nothing that can be delivered, with the
+  // session-level `canvas-texture-channel` entry, and null without it once the RID is freed.
+  void canvas_texture_set_shading(std::uint64_t canvas_texture, const rs2::Color4 &color,
+                                  float shininess, std::uint64_t frame);
   // canvas_texture_set_texture_filter / _repeat: the canvas texture's own
   // filter/repeat (RenderingServer enums; out of range is ignored). version + 1
   // only on an actual change.
@@ -1398,6 +1414,15 @@ class Mirror {
     bool specular_set = false;  // a non-null specular channel is set
     rs2::Filter filter = rs2::Filter::Default;
     rs2::Repeat repeat = rs2::Repeat::Default;
+    // canvas2d: the normal and specular channels by RID (0 once freed), the ids the last snapshot
+    // resolved them to (0: null) and the shading. `maps_set`: a channel call has moved the version
+    // since the last resolution, which therefore does not move it again.
+    std::uint64_t normal_rid = 0;
+    std::uint64_t specular_rid = 0;
+    std::uint32_t normal_id = 0;
+    std::uint32_t specular_id = 0;
+    std::array<float, 4> shading = {1.0f, 1.0f, 1.0f, 1.0f};
+    bool maps_set = false;
     // render-stream.md "Textures and variants": texture_set_size_override's logical size (0 x 0: none).
     // Kept across texture_2d_update; texture_replace takes the source's (GLES3 copies the struct).
     std::uint16_t override_w = 0;
@@ -1643,7 +1668,21 @@ class Mirror {
   // Takes `id` out of the table: a `freed` tombstone while a command names it,
   // gone otherwise.
   inline void retire_texture(std::uint32_t id);
-  static rs2::TextureEntry wire_entry(const Texture &texture);
+  // `canvas2d` adds a canvas texture's maps and shading; no other kind reads it.
+  static rs2::TextureEntry wire_entry(const Texture &texture, bool canvas2d = false);
+  // A canvas texture's status and reason: the diffuse alone under canvas2d, else the channels too.
+  void settle_canvas_status(Texture *canvas) const;
+  // The four numbers canvas2d carries for `shading`; mutex_ held (logs the first one not finite).
+  std::array<float, 4> wire_shading(const CanvasShading &shading);
+  // canvas2d: records that `canvas` names `rid` as a map.
+  void note_canvas_map(const Texture &canvas, std::uint64_t rid);
+  // canvas2d: the id a map that names `rid` carries, 0 when there is none to carry.
+  std::uint32_t map_texture_id(std::uint64_t rid) const;
+  // canvas2d: `rid` was freed; the maps naming it fall back to the engine's default.
+  void forget_map_rid(std::uint64_t rid);
+  // canvas2d, in snapshot() once pending_ids_ is settled: resolves every map, adding the canvas
+  // textures that moved to `visit`. True when a live one has a map that cannot be delivered.
+  bool resolve_canvas_maps(std::vector<std::uint32_t> *visit);
   // VS2 (mutex_ held). The live entry `vp` names for a new tap, or null: the root (ignored) or an
   // unknown RID (the unknown-RID rule, counted).
   ViewportRec *viewport_for(std::uint64_t vp, const char *op, std::uint64_t frame);
@@ -1966,6 +2005,11 @@ class Mirror {
   std::map<std::uint64_t, RootCalls> root_calls_;  // by viewport RID; survives reset()
   rs2::RootView root_start_;                       // the root query and the clear colour
   bool canvas_texture_headless_ = false;
+  // canvas2d: the canvas textures with a map, and every RID named as one (a superset, so that a
+  // free of anything else costs one lookup).
+  std::set<std::uint32_t> mapped_canvases_;
+  std::unordered_set<std::uint64_t> map_rids_;
+  bool shading_nonfinite_logged_ = false;
   // D11 (G5d): a canvas_texture_create returned RID() this session (sticky until reset()). On a
   // headless host it makes RID() on the /4 geometry ops ambiguous. A create with a non-null RID
   // (a rendered host, or the opt-in headless shim's private RID) does not set it.

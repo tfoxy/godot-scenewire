@@ -448,6 +448,9 @@ enum class UnsupportedReason : std::uint8_t {
   Viewport3d,      // viewport_attach_camera: a viewport renders 3D content
   ViewportHdr2d,   // viewport_set_use_hdr_2d
   ViewportMsaa2d,  // viewport_set_msaa_2d
+  // canvas2d, session-level (render-stream.md "Canvas texture maps"): a live canvas texture has a
+  // normal or specular map that cannot be delivered.
+  CanvasTextureChannel,
 };
 inline const char *to_wire(UnsupportedReason v) {
   switch (v) {
@@ -472,6 +475,7 @@ inline const char *to_wire(UnsupportedReason v) {
   case UnsupportedReason::CanvasFollowViewport: return "canvas-follow-viewport";
   case UnsupportedReason::GlobalCanvasTransform: return "global-canvas-transform";
   case UnsupportedReason::Snap2d: return "snap-2d";
+  case UnsupportedReason::CanvasTextureChannel: return "canvas-texture-channel";
   case UnsupportedReason::UnknownMultimesh: return "unknown-multimesh";
   case UnsupportedReason::UnsupportedMultimesh: return "unsupported-multimesh";
   case UnsupportedReason::UnknownParticles: return "unknown-particles";
