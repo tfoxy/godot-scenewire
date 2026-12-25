@@ -54,7 +54,7 @@ fn resolve(data: &[u8], general: bool) -> Result<Vec<Value>, Error> {
 #[test]
 fn valid_recordings_resolve_to_their_companions_on_both_paths() {
     let valid = entries("valid");
-    assert_eq!(valid.len(), 4);
+    assert_eq!(valid.len(), 5);
     for entry in valid {
         let file = entry["file"].as_str().unwrap();
         let data = read(&entry["file"]);
@@ -79,7 +79,7 @@ fn valid_recordings_resolve_to_their_companions_on_both_paths() {
 #[test]
 fn invalid_recordings_report_their_code_on_both_paths() {
     let invalid = entries("invalid");
-    assert!(invalid.len() >= 62);
+    assert!(invalid.len() >= 76);
     let mut wrong = Vec::new();
     for entry in invalid {
         let data = read(&entry["file"]);
@@ -96,6 +96,28 @@ fn invalid_recordings_report_their_code_on_both_paths() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The same map and shading changes are legal once the version is raised.
+#[test]
+fn an_equal_version_change_is_accepted_at_a_raised_version() {
+    for name in ["map-large-id", "shading-negative-zero"] {
+        let file = format!("canvas2d/invalid/{name}-equal-version.rs24");
+        let mut data = std::fs::read(dir().join(file)).unwrap();
+        let records = wire::split_records(&data, 24).unwrap();
+        // The patch is the third record, and its one texture entry is at version 1.
+        let patch = &records[2];
+        let key = br#""version":1"#;
+        let at = data[patch.offset..]
+            .windows(key.len())
+            .position(|w| w == key)
+            .unwrap();
+        data[patch.offset + at + key.len() - 1] = b'2';
+        for general in [false, true] {
+            let transactions = resolve(&data, general).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!(transactions.len(), 2, "{name}");
+        }
+    }
 }
 
 #[test]

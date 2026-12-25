@@ -65,8 +65,10 @@ def state(draw, textures, *, globals_=None, unsupported=(), viewports=None, snap
 
 
 def step(states, change):
+    """`change` may set "relist", the texture IDs the patch lists although they are unchanged."""
     cur = copy.deepcopy(states[-1])
     cur["draw"]["particle_emits"] = []  # an emit list is per frame
+    cur.pop("relist", None)
     change(cur)
     states.append(cur)
 
@@ -109,7 +111,8 @@ def transaction(seq, base, cur):
 
     textures = []
     for tid in sorted(cur["textures"]):
-        if base is not None and old["textures"].get(tid) == cur["textures"][tid]:
+        if (base is not None and tid not in cur.get("relist", ())
+                and old["textures"].get(tid) == cur["textures"][tid]):
             continue
         entry = copy.deepcopy(cur["textures"][tid])
         if entry["canvas"] is not None and "shading" in entry["canvas"]:
@@ -392,6 +395,25 @@ def small_states():
     return states
 
 
+# Above 2^24, so that it and the next ID are one float32.
+LARGE_ID = 16777216
+
+
+def limit_states():
+    """Map IDs that float32 cannot tell apart, up to the largest ID. The last patch lists the
+    canvas texture again, unchanged, at another offset."""
+    states = small_states()[:1]
+    states[0]["textures"].update(numbered(
+        {tid: _bare("placeholder") for tid in (LARGE_ID, LARGE_ID + 1, ALL_BITS)}))
+    states[0]["textures"][6]["canvas"].update(
+        normal=LARGE_ID, specular=ALL_BITS, shading=[0.0, 0.5, 0.5, 4.0])
+    states[0]["globals"]["g_tex"] = value("rid", tex=ALL_BITS)
+    step(states, edit_texture(6, normal=LARGE_ID + 1))
+    step(states, lambda s: (s["globals"].update(g_float=value("float", [2.0])),
+                            s.update(relist={6})))
+    return states
+
+
 # ----------------------------------------------------------------------------- invalid vectors
 
 SMALL = 0x40
@@ -443,6 +465,28 @@ def _model_errors(suite):
     add("map-equal-version", "texture-version", maps(normal=1), at=2)
     add("shininess-equal-version", "texture-version", maps(shading=[0.5, 0.5, 0.5, 8.0]), at=2)
 
+    def limit(name, change):
+        states = limit_states()[:1]
+        step(states, change)
+        data, _ = recording(states, session(SMALL))
+        suite.invalid(name, data, "texture-version")
+
+    limit("map-large-id-equal-version",
+          lambda s: s["textures"][6]["canvas"].update(normal=LARGE_ID + 1))
+    limit("shading-negative-zero-equal-version", lambda s: (
+        s["textures"][6]["canvas"].update(shading=[-0.0, 0.5, 0.5, 4.0]), s.update(relist={6})))
+
+    over = ALL_BITS + 1
+    listed = texture(over, _bare("placeholder"))
+    add("map-id-over-u32", "meta-schema", maps(normal=over))
+    add("map-id-over-u32-listed", "meta-schema", both(listed, maps(normal=over)))
+    add("global-id-over-u32", "param-entry", global_("g_tex", value("rid", tex=over)))
+    add("global-id-over-u32-listed", "meta-schema",
+        both(listed, global_("g_tex", value("rid", tex=over))))
+    add("map-id-u32-max-missing", "texture-ref", maps(specular=ALL_BITS))
+    add("global-id-u32-max-missing", "texture-ref",
+        global_("g_tex", value("rid", tex=ALL_BITS)))
+
     add("global-type", "param-entry", global_("g_float", value("plane", [0, 1, 0, 0])))
     add("global-type-array", "param-entry",
         global_("g_mat2", value("packed_int32_array", [1, 0, 0, 1], n=4)))
@@ -489,6 +533,31 @@ def _meta_errors(suite):
 
     def insert(key, entry, at="root_view"):
         return lambda m, _: replace(m, before(m, at, {key: entry}))
+
+    states = small_states()
+    states[1]["textures"][1] = dict(states[1]["textures"][1], version=2)
+    listing, _ = recording(states, session(SMALL))
+    add("patch-texture-entry-incomplete", "meta-schema",
+        lambda m, _: [m["textures"][0].pop(k)
+                      for k in ("adopted_content", "source_format", "variants")],
+        data=listing, index=2)
+
+    # A global's type is checked after the older keys and before the keys that follow it.
+    def plane(*faults):
+        def change(m, blocks):
+            m["globals"][0].update(type="plane")
+            for fault in faults:
+                fault(m)
+
+        return change
+
+    add("global-type-before-status", "meta-schema", plane(lambda m: m.update(status="x")))
+    add("global-type-before-texture-version", "meta-schema",
+        plane(lambda m: m["textures"][0].update(version=0)))
+    add("global-type-before-base-seq", "meta-schema", plane(lambda m: m.update(base_seq=0)),
+        index=2)
+    add("global-type-before-shader-time", "param-entry", plane(
+        lambda m: replace(m, before(m, "predict_check", {"shader_time": {"f": -1}}))))
 
     add("root-view-missing", "canvas2d-grant", lambda m, _: m.pop("root_view"))
     add("canvas-short-shape", "canvas2d-grant",
@@ -570,6 +639,9 @@ def _plain_errors(suite):
         lambda m, _: m["textures"][1]["canvas"].update(normal=None, specular=None, f=0))
     add("channel-entry-without-grant", "meta-schema",
         lambda m, _: m.update(unsupported=[dict(CHANNEL)]))
+    add("channel-entry-before-texture-ref", "meta-schema", lambda m, _: (
+        m.update(unsupported=[dict(CHANNEL)]),
+        m["textures"][1]["canvas"].update(diffuse=99)))
 
 
 def _session_errors(suite):
@@ -629,6 +701,7 @@ def canvas2d_cases(suite):
         grant=dict(version=1, mipmap_blend="nearest", anisotropy=16, mipmap_bias=0),
     ))
     add("canvas2d-small", small_states(), session(SMALL))
+    add("canvas2d-limits", limit_states(), session(4))
     _model_errors(suite)
     _meta_errors(suite)
     _plain_errors(suite)

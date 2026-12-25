@@ -144,6 +144,24 @@ async function runGolden24(): Promise<void> {
     );
   }
 
+  // The same map and shading changes are legal once the version is raised.
+  const equalVersion =
+    /^canvas2d\/invalid\/(map-large-id|shading-negative-zero)-equal-version/;
+  const raised = index.invalid.filter(({ file }) => equalVersion.test(file));
+  ok(raised.length === 2, "both canvas2d equal-version vectors are indexed");
+  for (const { file } of raised) {
+    const bytes = Buffer.from(await readFile(join(dir, file)));
+    // The patch is the third record, and its one texture entry is at version 1.
+    const patch = splitRecords(bytes).records[2];
+    const at = bytes.indexOf('"version":1', patch.offset);
+    bytes.write('"version":2', at);
+    const errors = validateRecording(bytes, 24);
+    ok(
+      at > patch.offset && errors.length === 0,
+      `/24 ${file} at a raised version validates (${errors.join(", ")})`,
+    );
+  }
+
   const payloadDecoders = {
     gom1: decodeOpacityPayload,
     grm: decodeMeshPayload,

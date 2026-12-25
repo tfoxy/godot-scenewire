@@ -1132,6 +1132,23 @@
         "f6627c820b3e0bce58471b2441627478709cf7d6f4886776d91f01ced28d48f3",
         "2caeb3ac168881aa04708631b7cc1427c452c1a0393d096451a9eef6841bc740"
       ]
+    },
+    {
+      "file": "canvas2d/canvas2d-limits.rs24",
+      "sha256": "3e643788b3de0f4324a3a4ad6313bd3635ec8866f4b888ece8d1f12b44207ae0",
+      "decoded": {
+        "file": "canvas2d/canvas2d-limits.decoded.json",
+        "sha256": "b22b4db2e21e7db6d418b6976058f1c4ae48e9f5b436e8c51ab30ed2d42c23f4"
+      },
+      "resolved": {
+        "file": "canvas2d/canvas2d-limits.resolved.json",
+        "sha256": "7d66b105c2c50c0b7de4c559a30cdd162dbcbcd7067ee30f16a19de239bdcbaf"
+      },
+      "store": [
+        "e65a0caf1a46175e39e501f3000016c9b56958648fda140874f93c9fcbd03fa9",
+        "f6627c820b3e0bce58471b2441627478709cf7d6f4886776d91f01ced28d48f3",
+        "2caeb3ac168881aa04708631b7cc1427c452c1a0393d096451a9eef6841bc740"
+      ]
     }
   ],
   "invalid": [
@@ -3584,6 +3601,54 @@
       "error": "texture-version"
     },
     {
+      "file": "canvas2d/invalid/map-large-id-equal-version.rs24",
+      "sha256": "b5b83eb8e64e7cad94a85cbd48d21b81e3bf157e97be32763b3078e73a2d508d",
+      "version": 24,
+      "error": "texture-version"
+    },
+    {
+      "file": "canvas2d/invalid/shading-negative-zero-equal-version.rs24",
+      "sha256": "b02b2065ad83bd1f46ab2be96de7856b63d583be0edf098b934bb9f3bc0b377c",
+      "version": 24,
+      "error": "texture-version"
+    },
+    {
+      "file": "canvas2d/invalid/map-id-over-u32.rs24",
+      "sha256": "62a2125fc9429fb314f993f1e168e4ad8a0999b5d903109159261b25900051e4",
+      "version": 24,
+      "error": "meta-schema"
+    },
+    {
+      "file": "canvas2d/invalid/map-id-over-u32-listed.rs24",
+      "sha256": "4f078ebb49aee345b79c329be46872bb7e3e9b6e6fd88c71fe4183d5869c02e5",
+      "version": 24,
+      "error": "meta-schema"
+    },
+    {
+      "file": "canvas2d/invalid/global-id-over-u32.rs24",
+      "sha256": "86edac2f107baa712dd8b444014c9a6f3405bf6b7ab5cd86f1454c8b5dd85da8",
+      "version": 24,
+      "error": "param-entry"
+    },
+    {
+      "file": "canvas2d/invalid/global-id-over-u32-listed.rs24",
+      "sha256": "7c355da2223623bb7df5a6c70416e7bd3890bf1c16b9ef4cb81f33722e5fd856",
+      "version": 24,
+      "error": "meta-schema"
+    },
+    {
+      "file": "canvas2d/invalid/map-id-u32-max-missing.rs24",
+      "sha256": "1ea4f12c2c4f3c65309785deacc976e5f0f8906d2c9fab9e65175913e8c3b5ce",
+      "version": 24,
+      "error": "texture-ref"
+    },
+    {
+      "file": "canvas2d/invalid/global-id-u32-max-missing.rs24",
+      "sha256": "c46efd79749330a1287749a9fd6ff44291c9a848168e74c3cd7c3fa102465e22",
+      "version": 24,
+      "error": "texture-ref"
+    },
+    {
       "file": "canvas2d/invalid/global-type.rs24",
       "sha256": "24ed86b833412d5811d353164c0af13ed9651d0065167adfea42e86dca18bf01",
       "version": 24,
@@ -3654,6 +3719,36 @@
       "sha256": "690754a0dc110f161f8a047f9a1188bdab90d75dd162526c435662e653b10a6a",
       "version": 24,
       "error": "unsupported-mismatch"
+    },
+    {
+      "file": "canvas2d/invalid/patch-texture-entry-incomplete.rs24",
+      "sha256": "870a0a75b65c40f084402d556d1f2879286a292b68f9b549b9f5f0f1ac2f0cf2",
+      "version": 24,
+      "error": "meta-schema"
+    },
+    {
+      "file": "canvas2d/invalid/global-type-before-status.rs24",
+      "sha256": "a11d32f7db8835133b3e7e4fcb8bf213c848f2330b30f5e0d74a1aaccc26d277",
+      "version": 24,
+      "error": "meta-schema"
+    },
+    {
+      "file": "canvas2d/invalid/global-type-before-texture-version.rs24",
+      "sha256": "0c9579725684a1de0b4c7926ad1eee9b01468f492e77d5c90ff6d5961e2953a5",
+      "version": 24,
+      "error": "meta-schema"
+    },
+    {
+      "file": "canvas2d/invalid/global-type-before-base-seq.rs24",
+      "sha256": "e1f9b640dd180938ffdcf650cbaeefc99eb0133a74902c7381854b954469be47",
+      "version": 24,
+      "error": "meta-schema"
+    },
+    {
+      "file": "canvas2d/invalid/global-type-before-shader-time.rs24",
+      "sha256": "d94aa80fad614a5b1348b9959a70795489edc000904cf029acc0e551579d0aff",
+      "version": 24,
+      "error": "param-entry"
     },
     {
       "file": "canvas2d/invalid/root-view-missing.rs24",
@@ -3808,6 +3903,12 @@
     {
       "file": "canvas2d/invalid/channel-entry-without-grant.rs24",
       "sha256": "cd8c933174f9a0b09d265e7fd851f3a6e4cf9f0ea57705541c180366b4632748",
+      "version": 24,
+      "error": "meta-schema"
+    },
+    {
+      "file": "canvas2d/invalid/channel-entry-before-texture-ref.rs24",
+      "sha256": "f2c16c5a1acce5946ee9de727a0a5fb5bcbb4869520661ce968f9501a7ba94a3",
       "version": 24,
       "error": "meta-schema"
     },

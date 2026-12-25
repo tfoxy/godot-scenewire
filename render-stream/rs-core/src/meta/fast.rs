@@ -1229,6 +1229,12 @@ pub(super) fn transaction(meta: &[u8], tx: &mut TxMeta) -> O<()> {
             clear_color: [0.0; 4],
         });
     }
+    // A /24 texture entry is the general parser's, and this stream's entries must be complete.
+    let canvas2d =
+        tx.root_view.is_some() || !tx.globals.is_empty() || !tx.removed_globals.is_empty();
+    if canvas2d && !tx.textures.is_empty() {
+        return None;
+    }
     // P3-TM: /10's optional `shader_time` (render-stream.md "Transaction record").
     if c.lit(b",\"shader_time\":{\"f\":").is_some() {
         tx.shader_time_f = Some(c.int_ge(0)? as u64);

@@ -3051,7 +3051,8 @@ function checkTextureEntrySchema(t: unknown, offset: number): string[] {
       return err('"canvas.filter" is invalid');
     if (!isOneOf(canvas.repeat, REPEATS))
       return err('"canvas.repeat" is invalid');
-    const isMap = (v: unknown) => v === null || (isInt(v) && v >= 1);
+    const isMap = (v: unknown) =>
+      v === null || (isInt(v) && v >= 1 && v <= 0xffffffff);
     if (
       long &&
       !(
@@ -3160,7 +3161,11 @@ function checkParamEntrySchema(
 function checkGlobalEntrySchema(g: unknown, offset: number): string[] {
   const problem = checkParamEntrySchema(g, offset, "global");
   if (problem.length > 0) return problem;
-  const { type, n } = g as TransactionParam;
+  const { type, n, tex } = g as TransactionParam;
+  if (tex !== null && tex > 0xffffffff)
+    return [
+      `param-entry: record at offset ${offset}: a global's "tex" is above the u32 range`,
+    ];
   const want = type === "packed_float32_array" ? 4 : 1;
   if (!GLOBAL_TYPES.has(type) || n !== want)
     return [
@@ -3421,6 +3426,60 @@ function checkParticlesEntrySchema(p: unknown): string | null {
   return null;
 }
 
+/** render-stream.md "Canvas 2D": `globals`, `removed_globals` and `root_view`, each as far as
+ * the record alone shows. */
+function checkCanvas2dKeys(
+  meta: Record<string, unknown>,
+  offset: number,
+): string[] {
+  const err = (detail: string) => [
+    `meta-schema: record at offset ${offset}: ${detail}`,
+  ];
+  if ("globals" in meta) {
+    const globals = meta.globals;
+    if (!Array.isArray(globals)) return err('"globals" is not an array');
+    if (globals.length === 0)
+      return err('"globals" is empty (an empty table is the absent key)');
+    let last: string | null = null;
+    for (const g of globals) {
+      const problem = checkGlobalEntrySchema(g, offset);
+      if (problem.length > 0) return problem;
+      const name = (g as TransactionParam).name;
+      if (last !== null && last >= name)
+        return err('"globals" is not sorted strictly ascending by name');
+      last = name;
+    }
+  }
+  if ("removed_globals" in meta) {
+    const names = meta.removed_globals;
+    if (!isStringArray(names) || names.length === 0)
+      return err(
+        '"removed_globals" must be a non-empty array of strings when present',
+      );
+    if (names.some((name, i) => i > 0 && names[i - 1] >= name))
+      return err('"removed_globals" is not strictly ascending');
+  }
+  if ("root_view" in meta) {
+    const v = meta.root_view;
+    if (
+      !isPlainObject(v) ||
+      !hasExactKeys(v, ROOT_VIEW_KEYS) ||
+      !isInt(v.canvas_cull_mask) ||
+      v.canvas_cull_mask < 0 ||
+      v.canvas_cull_mask > 0xffffffff ||
+      !Array.isArray(v.snap_2d) ||
+      v.snap_2d.length !== 2 ||
+      !v.snap_2d.every((x) => typeof x === "boolean") ||
+      !isInt(v.f) ||
+      v.f < 0
+    )
+      return err(
+        '"root_view" must be {canvas_cull_mask, snap_2d, f}: a u32, two booleans and an offset',
+      );
+  }
+  return [];
+}
+
 function checkTransactionSchema(
   meta: Record<string, unknown>,
   offset: number,
@@ -3504,26 +3563,51 @@ function checkTransactionSchema(
     (!Number.isSafeInteger(meta.t_us) || (meta.t_us as number) < 0)
   )
     return err('"t_us" must be a nonnegative exact integer');
-  if (!isLowerHex(meta.predict_check, 16))
-    return err('"predict_check" is not 16 lowercase hex digits');
-  if (hasRemovedViewports) {
-    if (
-      !isIntArray(meta.removed_viewports) ||
-      meta.removed_viewports.length === 0
-    )
-      return err(
-        '"removed_viewports" must be a non-empty array of integers when present',
-      );
-  }
-  if (hasViewports) {
-    // The key set and order are meta-schema; every value is viewport-entry (the validator's).
-    if (!Array.isArray(meta.viewports) || meta.viewports.length === 0)
-      return err(
-        '"viewports" must be a non-empty array when present (an empty table is the absent key)',
-      );
-    for (const v of meta.viewports)
-      if (!isPlainObject(v) || !hasExactKeys(v, VIEWPORT_ENTRY_KEYS))
-        return err("a viewports[] entry has the wrong keys or order");
+  // `canvas2d`: the three keys are checked after the materials, and the keys that follow them
+  // on the wire after those, so that a global's param-entry fault is reported where rs-core
+  // reports it. Without them the order is the older one.
+  const canvas2dKeys =
+    "globals" in meta || "removed_globals" in meta || "root_view" in meta;
+  const checkViewportKeys = (): string[] => {
+    if (!isLowerHex(meta.predict_check, 16))
+      return err('"predict_check" is not 16 lowercase hex digits');
+    if (hasRemovedViewports) {
+      if (
+        !isIntArray(meta.removed_viewports) ||
+        meta.removed_viewports.length === 0
+      )
+        return err(
+          '"removed_viewports" must be a non-empty array of integers when present',
+        );
+    }
+    if (hasViewports) {
+      // The key set and order are meta-schema; every value is viewport-entry (the validator's).
+      if (!Array.isArray(meta.viewports) || meta.viewports.length === 0)
+        return err(
+          '"viewports" must be a non-empty array when present (an empty table is the absent key)',
+        );
+      for (const v of meta.viewports)
+        if (!isPlainObject(v) || !hasExactKeys(v, VIEWPORT_ENTRY_KEYS))
+          return err("a viewports[] entry has the wrong keys or order");
+    }
+    return [];
+  };
+  const checkShaderTime = (): string[] => {
+    if (hasShaderTime) {
+      const t = meta.shader_time;
+      if (
+        !isPlainObject(t) ||
+        !hasExactKeys(t, ["f"]) ||
+        !isInt(t.f) ||
+        (t.f as number) < 0
+      )
+        return err('"shader_time" must be {f}, an integer >= 0');
+    }
+    return [];
+  };
+  if (!canvas2dKeys) {
+    const problem = checkViewportKeys();
+    if (problem.length > 0) return problem;
   }
   if (hasParticles) {
     if (!Array.isArray(meta.particles) || meta.particles.length === 0)
@@ -3606,57 +3690,9 @@ function checkTransactionSchema(
         '"removed_multimeshes" must be a non-empty array of integers when present',
       );
   }
-  if ("globals" in meta) {
-    const globals = meta.globals;
-    if (!Array.isArray(globals)) return err('"globals" is not an array');
-    if (globals.length === 0)
-      return err('"globals" is empty (an empty table is the absent key)');
-    let last: string | null = null;
-    for (const g of globals) {
-      const problem = checkGlobalEntrySchema(g, offset);
-      if (problem.length > 0) return problem;
-      const name = (g as TransactionParam).name;
-      if (last !== null && last >= name)
-        return err('"globals" is not sorted strictly ascending by name');
-      last = name;
-    }
-  }
-  if ("removed_globals" in meta) {
-    const names = meta.removed_globals;
-    if (!isStringArray(names) || names.length === 0)
-      return err(
-        '"removed_globals" must be a non-empty array of strings when present',
-      );
-    if (names.some((name, i) => i > 0 && names[i - 1] >= name))
-      return err('"removed_globals" is not strictly ascending');
-  }
-  if ("root_view" in meta) {
-    const v = meta.root_view;
-    if (
-      !isPlainObject(v) ||
-      !hasExactKeys(v, ROOT_VIEW_KEYS) ||
-      !isInt(v.canvas_cull_mask) ||
-      v.canvas_cull_mask < 0 ||
-      v.canvas_cull_mask > 0xffffffff ||
-      !Array.isArray(v.snap_2d) ||
-      v.snap_2d.length !== 2 ||
-      !v.snap_2d.every((x) => typeof x === "boolean") ||
-      !isInt(v.f) ||
-      v.f < 0
-    )
-      return err(
-        '"root_view" must be {canvas_cull_mask, snap_2d, f}: a u32, two booleans and an offset',
-      );
-  }
-  if (hasShaderTime) {
-    const t = meta.shader_time;
-    if (
-      !isPlainObject(t) ||
-      !hasExactKeys(t, ["f"]) ||
-      !isInt(t.f) ||
-      (t.f as number) < 0
-    )
-      return err('"shader_time" must be {f}, an integer >= 0');
+  if (!canvas2dKeys) {
+    const problem = checkShaderTime();
+    if (problem.length > 0) return problem;
   }
   if (hasUnknownItems) {
     const u = meta.unknown_items;
@@ -4065,6 +4101,14 @@ function checkTransactionSchema(
 
   if (!Array.isArray(meta.textures)) return err('"textures" is not an array');
   for (const t of meta.textures) {
+    // `canvas2d`: a map or a global names a u32, so an entry's ID is bounded like it.
+    if (
+      isPlainObject(t) &&
+      (canvas2dKeys || (isPlainObject(t.canvas) && "normal" in t.canvas)) &&
+      isInt(t.id) &&
+      t.id > 0xffffffff
+    )
+      return err('a textures[] entry "id" is above the u32 range');
     const texErr = checkTextureEntrySchema(t, offset);
     if (texErr.length > 0) return texErr;
   }
@@ -4084,6 +4128,16 @@ function checkTransactionSchema(
   for (const m of meta.materials) {
     const materialErr = checkMaterialEntrySchema(m, offset);
     if (materialErr.length > 0) return materialErr;
+  }
+  if (canvas2dKeys) {
+    for (const check of [
+      () => checkCanvas2dKeys(meta, offset),
+      checkShaderTime,
+      checkViewportKeys,
+    ]) {
+      const problem = check();
+      if (problem.length > 0) return problem;
+    }
   }
 
   const blocksError = checkBlocksField(meta.blocks, offset);
@@ -8200,6 +8254,24 @@ function variantsOnlyGrew(
   );
 }
 
+/** `canvas2d`: whether two resolved canvas textures differ in a map ID or in a bit of their
+ * shading numbers, which statesEqual's float32 comparison can miss. */
+function canvasMapsChanged(
+  previous: TransactionTexture,
+  current: TransactionTexture,
+): boolean {
+  const a = previous.canvas;
+  const b = current.canvas;
+  const was = a?.specular_shininess;
+  const is = b?.specular_shininess;
+  if (was === undefined || is === undefined) return false;
+  return (
+    a!.normal !== b!.normal ||
+    a!.specular !== b!.specular ||
+    was.some((value, i) => !Object.is(value, is[i]))
+  );
+}
+
 // Texture version: "within one stream,
 // an id's version never decreases; at an equal version the entry is identical except for a
 // change to status: 'freed' and the nulls that implies".
@@ -8210,6 +8282,7 @@ function textureVersionRegressed(
   if (previous === undefined) return false;
   if (current.version < previous.version) return true;
   if (current.version > previous.version) return false;
+  if (canvasMapsChanged(previous, current)) return true;
   if (statesEqual(previous, current)) return false;
   // at an equal version `variants` may grow --
   // every earlier variant stays identical and more may appear -- and nothing else changes.
@@ -9044,11 +9117,6 @@ function checkResolvedInvariants(
         }
         declaredSnap2d = true;
       } else if (entry.reason === "canvas-texture-channel") {
-        if (!canvas2d) {
-          return [
-            `meta-schema: ${where}: a ${entry.reason} entry needs the canvas2d grant`,
-          ];
-        }
         if (entry.op !== "canvas_texture_set_channel") {
           return [
             `unsupported-mismatch: ${where}: canvas-texture-channel entry names op ${entry.op}, expected canvas_texture_set_channel`,
@@ -10872,6 +10940,16 @@ export function createRecordingValidator(
       ) {
         return [
           `meta-schema: record at offset ${offset}: texture reason "canvas-texture-channel" is not used under the canvas2d grant`,
+        ];
+      }
+      if (
+        !canvas2d &&
+        (meta.unsupported ?? []).some(
+          (u) => u.reason === "canvas-texture-channel",
+        )
+      ) {
+        return [
+          `meta-schema: record at offset ${offset}: a canvas-texture-channel entry needs the canvas2d grant`,
         ];
       }
       const grantMismatch = canvas2d

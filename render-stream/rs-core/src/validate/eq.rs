@@ -80,7 +80,7 @@ fn texture_core_equal(a: &Texture, b: &Texture) -> bool {
             (Some(x), Some(y)) => {
                 x.filter == y.filter
                     && x.repeat == y.repeat
-                    && maps_equal(&x.maps, &y.maps)
+                    && x.maps == y.maps
                     && match (x.diffuse, y.diffuse) {
                         (None, None) => true,
                         (Some(p), Some(q)) => ieq(p as i64, q as i64),
@@ -89,18 +89,6 @@ fn texture_core_equal(a: &Texture, b: &Texture) -> bool {
             }
             _ => false,
         }
-}
-
-fn maps_equal(a: &Option<CanvasMaps>, b: &Option<CanvasMaps>) -> bool {
-    match (a, b) {
-        (None, None) => true,
-        (Some(x), Some(y)) => {
-            opt_id_eq(x.normal, y.normal)
-                && opt_id_eq(x.specular, y.specular)
-                && feq(&x.specular_shininess, &y.specular_shininess)
-        }
-        _ => false,
-    }
 }
 
 pub(super) fn mesh_states_equal(a: &Mesh, b: &Mesh) -> bool {

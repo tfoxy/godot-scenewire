@@ -590,12 +590,6 @@ impl Validator {
                         declared_snap = true;
                     }
                     "canvas-texture-channel" => {
-                        if self.session.canvas2d.is_none() {
-                            return Err(Error::new(
-                                "meta-schema",
-                                format!("{w}: a {reason} entry needs the canvas2d grant"),
-                            ));
-                        }
                         if op != "canvas_texture_set_channel" {
                             return Err(mm(format!(
                                 "canvas-texture-channel entry names op {op}, expected canvas_texture_set_channel"

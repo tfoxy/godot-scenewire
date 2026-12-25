@@ -27,6 +27,11 @@ impl Validator {
                     .iter()
                     .any(|t| t.canvas.as_ref().is_some_and(|c| c.maps.is_none()))
         } else {
+            if tx.unsupported.iter().any(|u| u.reason == "canvas-texture-channel") {
+                return Err(schema(
+                    "a canvas-texture-channel entry needs the canvas2d grant".into(),
+                ));
+            }
             tx.root_view.is_some()
                 || !tx.globals.is_empty()
                 || !tx.removed_globals.is_empty()

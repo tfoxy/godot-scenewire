@@ -24,10 +24,21 @@ pub struct RootView {
 }
 
 /// The maps of a canvas texture under the grant. `None` is the engine's default.
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct CanvasMaps {
     pub normal: Option<Id>,
     pub specular: Option<Id>,
     /// Specular red, green, blue and shininess. The decoder lifts them from `param_f64`.
     pub specular_shininess: [f32; 4],
+}
+
+/// Equality is of what the wire carried: exact map IDs, and the shading numbers bit for bit, so
+/// -0 differs from +0.
+impl PartialEq for CanvasMaps {
+    fn eq(&self, other: &Self) -> bool {
+        self.normal == other.normal
+            && self.specular == other.specular
+            && self.specular_shininess.map(f32::to_bits)
+                == other.specular_shininess.map(f32::to_bits)
+    }
 }
