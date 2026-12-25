@@ -1220,3 +1220,40 @@ fn movement_bounds_follow_applied_commands_even_under_a_hidden_root() {
     movement.invalidate();
     assert_eq!(movement.bounds(&ids), json!([]));
 }
+
+#[test]
+fn movement_culls_with_the_root_views_mask() {
+    let mut scene = state(vec![control(1, in_canvas(CANVAS), 0, at(10., 20.), [80., 50.], true)]);
+    scene.items.get_mut(&1).unwrap().visibility_layer = 2;
+    let mut meta = ItemMetaTable {
+        grant: Some(ItemMetaGrant {
+            fields: vec!["instance_id".into(), "mouse_filter".into()],
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    meta.rows.insert(
+        1,
+        ItemMetaRow::Node(Box::new([
+            ItemMetaCol::Str("1".into()),
+            ItemMetaCol::Uint(0),
+        ])),
+    );
+    let bounds = |scene: &ResolvedState, mask: u32| {
+        let mut m = movement::Movement::default();
+        m.observe_scene(scene, &meta, geom::IDENTITY, [640., 360.], mask);
+        m.applied();
+        m.capture_native_bounds(scene, std::iter::empty(), |_| true);
+        m.bounds(&serde_json::json!(["1"]))
+    };
+    let shown = bounds(&scene, u32::MAX);
+    let hidden = bounds(&scene, 1);
+    assert_ne!(shown, hidden);
+    scene.root_view = Some(RootView {
+        canvas_cull_mask: 1,
+        snap_2d: [false; 2],
+        clear_color: [0.; 4],
+    });
+    // The session's mask no longer counts.
+    assert_eq!(bounds(&scene, u32::MAX), hidden);
+}

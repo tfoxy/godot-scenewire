@@ -39,6 +39,7 @@ impl Applier {
         // G7q: every transaction prepared since the last apply, merged (one: the caller's).
         let merged = self.merged.take();
         let delta = merged.as_ref().unwrap_or(delta);
+        self.sync_root_view(state);
         self.sync_globals(state);
         if static_active {
             self.absorb_deferred(state, payloads);

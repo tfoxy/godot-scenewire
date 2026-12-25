@@ -842,6 +842,9 @@ pub struct Applier {
     /// G7o4: `list.merged_draw_count()` as of the last `assemble`.
     expected_calls: Option<u32>,
     viewport: Viewport,
+    /// `canvas2d`: the cull mask and clear colour of the applied state's root view. They replace
+    /// those of every viewport [`Applier::set_viewport`] is given.
+    root_view: Option<(u32, [f32; 4])>,
     items: IdMap<ItemRec>,
     free_rows: Vec<u32>,
     /// Resident textures, native semantics (`residency`); the GPU holds the `ok` images.
@@ -1155,6 +1158,7 @@ impl Applier {
             policy: RenderPolicy::default(),
             expected_calls: None,
             viewport,
+            root_view: None,
             items: IdMap::default(),
             free_rows: Vec::new(),
             resident: IdMap::default(),
@@ -1365,7 +1369,12 @@ impl Applier {
     /// The next apply (or reapply) walks again and the executor receives a full frame. Prepared
     /// transactions keep ownership of their provisions and apply; non-root surfaces keep their
     /// own viewport sizes and retained targets.
-    pub fn set_viewport(&mut self, viewport: Viewport) {
+    pub fn set_viewport(&mut self, mut viewport: Viewport) {
+        // A resize states the session's mask and clear colour; the stream's root view wins.
+        if let Some((cull_mask, clear)) = self.root_view {
+            viewport.cull_mask = cull_mask;
+            viewport.clear = clear;
+        }
         self.cover_unswap();
         if !self.static_cache.is_empty()
             && (self.viewport.width != viewport.width
@@ -1388,6 +1397,22 @@ impl Applier {
         // Cover/group/tile memos and executor damage all consume this full invalidation.
         self.list.dirty.all = true;
         self.list.dirty.draws = true;
+    }
+
+    /// `canvas2d`: take the root view of the state being applied. A surface has its own mask
+    /// and inherits the root's clear colour (surfaces.rs), so only the root applier takes it.
+    pub(super) fn sync_root_view(&mut self, state: &ResolvedState) {
+        if self.surface.is_some() {
+            return;
+        }
+        self.root_view = state
+            .root_view
+            .map(|v| (v.canvas_cull_mask, v.clear_color));
+        if let Some((cull_mask, clear)) = self.root_view {
+            if (cull_mask, clear) != (self.viewport.cull_mask, self.viewport.clear) {
+                self.set_viewport(self.viewport);
+            }
+        }
     }
 
     /// The last walk's paint order (diagnostics and the `ordering-model` test): each attached
@@ -1746,6 +1771,8 @@ mod accept_names_tests;
 mod globals_tests;
 #[cfg(test)]
 mod maps_tests;
+#[cfg(test)]
+mod root_view_tests;
 
 #[cfg(test)]
 mod material_tween_tests;
