@@ -1370,6 +1370,10 @@ fn finish_item(
                 continue;
             };
             if active.utype == glow::SAMPLER_2D {
+                // A canvas texture's specular map (`GSW_SPECULAR_MAP`; the `gsw_` skip above is
+                // case-sensitive) takes a unit here as the program's own samplers do, so the unit
+                // cache restores 12..14 after it for slot batching and 15 for the screen pass.
+                // One sampler too many refuses the program.
                 if sampler_units.len() >= MAX_PROGRAM_SAMPLERS || active.size != 1 {
                     gl.use_program(None);
                     gl.delete_program(program);
