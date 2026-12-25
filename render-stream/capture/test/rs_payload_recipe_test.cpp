@@ -14,10 +14,30 @@
 #include "rs_resource_store.h"
 #include "rs_texture_source_fixture.h"
 #include "rs_ws.h"
+#ifdef __linux__
+#include <pthread.h>
+#endif
 #ifndef _WIN32
 #include <arpa/inet.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#endif
+
+#ifdef __linux__
+// The link sends every unlock here (CMakeLists.txt), so a test can act in the gap after one of them.
+namespace {
+thread_local void (*after_unlock)() = nullptr;  // called once
+}
+extern "C" int __real_pthread_mutex_unlock(pthread_mutex_t *mutex);
+extern "C" int __wrap_pthread_mutex_unlock(pthread_mutex_t *mutex);
+extern "C" int __wrap_pthread_mutex_unlock(pthread_mutex_t *mutex) {
+  const int result = __real_pthread_mutex_unlock(mutex);
+  if (void (*const act)() = after_unlock) {
+    after_unlock = nullptr;
+    act();
+  }
+  return result;
+}
 #endif
 
 namespace live = grc::live;
@@ -163,6 +183,23 @@ void temporary_failures() {
   set_recipe_submit({});
   run_queue();
   EXPECT(waiting->state() == BodyStream::State::Failed && materialize(late.body) == nullptr && decodes == 0);
+}
+
+// A queued job dropped just as a worker comes for the body: the worker makes it, for nothing has failed.
+void dropped_under_a_worker() {
+#if defined(__linux__) && defined(__GLIBCXX__)  // libc++ may unlock inside its shared library
+  for (const bool asked : {false, true}) {
+    lazy();
+    Texture t(asked ? 92 : 96, 64);
+    const auto job = materialize(t.body, asked);
+    decodes = 0;
+    after_unlock = &drop_queue;
+    const PayloadPtr made = materialized(t.body);
+    EXPECT(after_unlock == nullptr && run_queue() == 0);  // it was dropped
+    EXPECT(made != nullptr && made == settled(t.body) && decodes == 1);
+    EXPECT(job->state() == BodyStream::State::Done);
+  }
+#endif
 }
 
 // One live body per decoded hash, whoever comes first.
@@ -668,6 +705,7 @@ int main() {
   eligibility();
   same_payload();
   temporary_failures();
+  dropped_under_a_worker();
   one_body();
   serving();
   older_payload();

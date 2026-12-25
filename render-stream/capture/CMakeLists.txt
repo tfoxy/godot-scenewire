@@ -1483,6 +1483,9 @@ add_executable(rs_payload_recipe_test test/rs_payload_recipe_test.cpp src/rs_res
   src/rs_audio_assets.cpp src/rs_audio_slab.cpp src/rs_audio_wire.cpp)
 target_include_directories(rs_payload_recipe_test PRIVATE src)
 target_link_libraries(rs_payload_recipe_test PRIVATE grc_warnings grc_codecs grc_platform Threads::Threads ${CMAKE_DL_LIBS})
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  target_link_options(rs_payload_recipe_test PRIVATE "LINKER:--wrap=pthread_mutex_unlock")
+endif()
 grc_add_test(NAME rs_payload_recipe COMMAND rs_payload_recipe_test)
 add_executable(rs_recipe_stream_test test/rs_recipe_stream_test.cpp
   src/rs2_codec.cpp src/rs2_diff.cpp src/rs_canvas_texture_shim.cpp src/rs_histogram.cpp ${GRC_LIVE_SOURCES}

@@ -137,8 +137,19 @@ bool end_job(PayloadRecipe *recipe, PayloadPtr made, const std::shared_ptr<BodyS
   return true;
 }
 
-// Runs the job unless another thread has it, or drops it when `droppable` and nobody needs the body now.
-void run_job(const PayloadPtr &body, bool droppable = false) {
+// Makes the payload from `block` and ends the job, which the caller has set Running.
+void run_claimed(const PayloadPtr &body, const PayloadPtr &block) {
+  PayloadRecipe *recipe = body->recipe.get();
+  const auto t0 = std::chrono::steady_clock::now();
+  PayloadPtr made = make_payload(*recipe, block, body->identity_bytes);
+  g_stats.ns.fetch_add(static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+      std::chrono::steady_clock::now() - t0).count()), std::memory_order_relaxed);
+  (made != nullptr ? g_stats.made : g_stats.failed).fetch_add(1, std::memory_order_relaxed);
+  end_job(recipe, std::move(made));
+}
+
+// Runs a queued job unless another thread has it, or drops it when nobody needs the body now.
+void run_queued(const PayloadPtr &body) {
   PayloadRecipe *recipe = body->recipe.get();
   PayloadPtr block;
   std::shared_ptr<BodyStream> dropped;
@@ -146,7 +157,7 @@ void run_job(const PayloadPtr &body, bool droppable = false) {
     std::lock_guard<std::mutex> lock(recipe->mutex);
     if (recipe->state != PayloadRecipe::State::Pending) return;
     // A viewer states its need before it looks for the job, so under this lock one of the two sees it.
-    if (droppable && !recipe->asked && !recipe_needed(body)) {
+    if (!recipe->asked && !recipe_needed(body)) {
       // Ended here, so whoever asks from now on starts a job of their own.
       recipe->state = PayloadRecipe::State::Idle;
       dropped = std::move(recipe->job);
@@ -161,12 +172,7 @@ void run_job(const PayloadPtr &body, bool droppable = false) {
     dropped->finish(false);
     return;
   }
-  const auto t0 = std::chrono::steady_clock::now();
-  PayloadPtr made = make_payload(*recipe, block, body->identity_bytes);
-  g_stats.ns.fetch_add(static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
-      std::chrono::steady_clock::now() - t0).count()), std::memory_order_relaxed);
-  (made != nullptr ? g_stats.made : g_stats.failed).fetch_add(1, std::memory_order_relaxed);
-  end_job(recipe, std::move(made));
+  run_claimed(body, block);
 }
 
 RecipeSubmit submitter() {
@@ -186,7 +192,7 @@ struct Task {
   }
   void run() {
     if (!submitter()) return;
-    run_job(body, true);
+    run_queued(body);
     body.reset();
   }
   PayloadPtr body;
@@ -311,15 +317,19 @@ std::shared_ptr<BodyStream> materialize(const PayloadPtr &body, bool asked) {
 PayloadPtr materialized(const PayloadPtr &body) {
   if (body == nullptr || body->recipe == nullptr) return body;
   PayloadRecipe &recipe = *body->recipe;
+  PayloadPtr block;
+  bool claimed = false;
   {
     std::lock_guard<std::mutex> lock(recipe.mutex);
-    if (recipe.state == PayloadRecipe::State::Idle) {
-      recipe.state = PayloadRecipe::State::Pending;
-      recipe.job = std::make_shared<BodyStream>();
+    if (recipe.state == PayloadRecipe::State::Idle) recipe.job = std::make_shared<BodyStream>();
+    if (recipe.state == PayloadRecipe::State::Idle || recipe.state == PayloadRecipe::State::Pending) {
+      // Claimed under this lock: a queued task dropped from here on no longer ends the job.
+      recipe.state = PayloadRecipe::State::Running;
+      block = recipe.block;
+      claimed = true;
     }
-    if (recipe.state == PayloadRecipe::State::Pending) recipe.asked = true;  // this thread waits for it
   }
-  run_job(body);  // unless a worker has it
+  if (claimed) run_claimed(body, block);
   std::unique_lock<std::mutex> lock(recipe.mutex);
   recipe.ended.wait(lock, [&recipe] {
     return recipe.state == PayloadRecipe::State::Idle || recipe.state == PayloadRecipe::State::Made;
