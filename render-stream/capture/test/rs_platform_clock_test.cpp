@@ -50,10 +50,12 @@ int main() {
   if (readable) {
     do {
       if (!thread_cpu_100ns(&now)) break;
-      if (now - start >= 50000) { spun = true; break; }
+      // GetThreadTimes advances by whole scheduler ticks (15.6 ms), so its first step can come right
+      // after the start. Several ticks make sure that well over 1 ms has really passed.
+      if (now - start >= 500000) { spun = true; break; }
     } while (std::chrono::steady_clock::now() < deadline);
   }
-  check(spun, "five ms independent CPU spin", now - start);
+  check(spun, "fifty ms independent CPU spin", now - start);
   const auto delta = thread.ns_since(mark);
   check(delta >= 1000000, "unarmed CPU delta", delta);
   check(thread.elapsed_us() == -1, "mark does not arm", thread.elapsed_us());
