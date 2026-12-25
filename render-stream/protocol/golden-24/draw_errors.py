@@ -80,6 +80,20 @@ def cases(suite, states):
     reasons_error("unsupported-reasons-repeated", lambda e: [e[0], e[1], e[2], e[2], e[3]])
     reasons_error("unsupported-reasons-missing", lambda e: [e[0], e[2], e[3]])
 
+    # An unknown material stays unknown while the item uses its parent's: both reasons apply.
+    inherited = deepcopy(next(s for s in states if draw.UNKNOWN_MATERIAL_ITEM16 in s["unsupported"]))
+    inherited["canvases"][1]["items"].remove(16)
+    inherited["items"][15].update(children=[16], material=5)  # material 5 is unsupported
+    inherited["items"][16].update(parent=("item", 15), use_parent_material=True)
+    at = inherited["unsupported"].index(draw.UNKNOWN_MATERIAL_ITEM16)
+    inherited["unsupported"][at:at + 1] = [
+        draw.UNSUPPORTED_MATERIAL_ITEM15, draw.UNKNOWN_MATERIAL_ITEM16,
+        draw.UNKNOWN_MATERIAL_ITEM16 | dict(reason="unsupported-material"),
+    ]
+    raw, decoded = assemble(records([inherited, inherited], fulls={1}))
+    suite.valid("unsupported-material-reasons", raw, decoded,
+                ("unsupported-material-reasons", draw_oracle([inherited, inherited])))
+
     image = small_image_state()
     add("texture-entry", records([image]), lambda m, _: m["textures"][0].update(width=0))
     add("texture-ref", records([image]), lambda m, _: m["items"][0]["commands"][0].update(tex=99))

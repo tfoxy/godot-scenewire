@@ -377,22 +377,22 @@ void Mirror::own_entries(const Item &item, std::map<std::uint32_t, bool> *memo,
       }
     }
   }
-  // G55d (render-stream.md "Unsupported operations"): at most one canvas_item_set_material
-  // entry per item -- an unknown material RID, else an unsupported effective material (D9) --
-  // and one canvas_item_set_instance_shader_parameter param-type entry.
+  // G55d (render-stream.md "Unsupported operations"): under canvas_item_set_material an unknown
+  // material RID and an unsupported effective material (D9) are separate reasons. An item with an
+  // unknown material has both while it uses a parent's unsupported one: decoders require the
+  // second from the resolved state. One canvas_item_set_instance_shader_parameter param-type entry.
   if (item.unknown_material) {
     add("canvas_item_set_material", UnsupportedReason::UnknownMaterial);
-  } else {
-    const std::uint32_t effective = effective_material(item);
-    if (effective != 0) {
-      // P3-CAP: once per material per snapshot (nothing it reads changes under the lock).
-      auto verdict = memo->find(effective);
-      if (verdict == memo->end()) {
-        verdict = memo->emplace(effective, material_unsupported(effective)).first;
-      }
-      if (verdict->second) {
-        add("canvas_item_set_material", UnsupportedReason::UnsupportedMaterial);
-      }
+  }
+  const std::uint32_t effective = effective_material(item);
+  if (effective != 0) {
+    // P3-CAP: once per material per snapshot (nothing it reads changes under the lock).
+    auto verdict = memo->find(effective);
+    if (verdict == memo->end()) {
+      verdict = memo->emplace(effective, material_unsupported(effective)).first;
+    }
+    if (verdict->second) {
+      add("canvas_item_set_material", UnsupportedReason::UnsupportedMaterial);
     }
   }
   if (!item.instance_param_unsupported.empty()) {
@@ -719,8 +719,7 @@ void Mirror::publish_items(const std::set<std::uint32_t> &withheld, ItemsPublish
     for (std::uint32_t id : derived) {
       const Item *item = live(id);
       bool cyclic = false;
-      const std::uint32_t effective =
-          item != nullptr && !item->unknown_material ? effective_material(*item, &cyclic) : 0;
+      const std::uint32_t effective = item != nullptr ? effective_material(*item, &cyclic) : 0;
       auto found = pub_.find(id);
       if (found == pub_.end()) {
         if (effective == 0 && !cyclic) {

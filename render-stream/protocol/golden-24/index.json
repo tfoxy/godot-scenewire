@@ -205,6 +205,28 @@
       ]
     },
     {
+      "file": "unsupported-material-reasons.rs24",
+      "sha256": "d14076bd79a41a0e9c0d8848a5ccd7dd61e1d604e6d851375771a2c4094135d3",
+      "decoded": {
+        "file": "unsupported-material-reasons.decoded.json",
+        "sha256": "b1dfc40c3b950cdcfbd3c11cb4a0bf96f46f515dd1a17ee609cd6b7637749b5c"
+      },
+      "resolved": {
+        "file": "unsupported-material-reasons.resolved.json",
+        "sha256": "1d2fccd7fb98ec91ca7482f5e73b379dd8e0b0df739808db41f12a157acd98aa"
+      },
+      "store": [
+        "2caeb3ac168881aa04708631b7cc1427c452c1a0393d096451a9eef6841bc740",
+        "e65a0caf1a46175e39e501f3000016c9b56958648fda140874f93c9fcbd03fa9",
+        "f6627c820b3e0bce58471b2441627478709cf7d6f4886776d91f01ced28d48f3",
+        "6d5f7f065ce133348fc1ebbd94ff4ab2dd51dd36fc5a2b8209a073126dcc2437",
+        "1c68b94d68817069d53580212d0fcceac80eec854e5d1bd6399b9b7160e98bbc",
+        "a8a44694faba8c68274a255d14ebf9a300a51baaa4c15e338ad10df6a58bcd17",
+        "586e44786613868036df5a0a72e1c2a512397d6300502e87d927be6ff7329dbe",
+        "f50e1b48065c02d118f568210a9bb22b6923f89b2810db7d041ffc9da440394c"
+      ]
+    },
+    {
       "file": "scene-full.rs24",
       "sha256": "3ee3f4cc269110c3c434c68c19f882fe1b5a59c64afb19cc13413ab759ae5eee",
       "decoded": {

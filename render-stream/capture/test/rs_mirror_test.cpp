@@ -627,6 +627,38 @@ void test_unsupported_and_material() {
         "only item 1's add_polygon is left after clear + null material");
 }
 
+// An item whose own material is unknown still follows use_parent_material, so a decoder requires
+// `unsupported-material` beside `unknown-material` when the parent's material is unsupported.
+void test_unknown_material_with_parent_material() {
+  Mirror m;
+  bind_root(&m);
+  m.canvas_item_create(100, 1);  // 1: the parent
+  m.canvas_item_create(101, 1);  // 2: the child
+  m.set_parent(101, 100, 1);
+  m.material_create(0x500, 1);
+  m.set_material(100, 0x500, 1);
+  m.set_material(101, 0x77, 1);  // never created: unknown
+  m.set_use_parent_material(101, true, 1);
+  const auto entries = [](const Snapshot &s) {
+    std::vector<Entry> out;
+    for (const Entry &e : item_entries(s)) {
+      if (e.item == 2) out.push_back(e);
+    }
+    return out;
+  };
+  const Entry unknown{2, "canvas_item_set_material", UnsupportedReason::UnknownMaterial};
+  const Entry unsupported{2, "canvas_item_set_material", UnsupportedReason::UnsupportedMaterial};
+  check(entries(m.snapshot(1, 1).state) == std::vector<Entry>{unknown},
+        "a supported parent material leaves only unknown-material");
+  // The later snapshots are incremental: only the parent's material moves.
+  m.material_set_shader(0x500, 0x999, 2);  // unknown shader: the material turns unsupported
+  check(entries(m.snapshot(2, 2).state) == (std::vector<Entry>{unknown, unsupported}),
+        "an unsupported parent material adds unsupported-material, after unknown-material");
+  m.material_set_shader(0x500, 0, 3);
+  check(entries(m.snapshot(3, 3).state) == std::vector<Entry>{unknown},
+        "a supported parent material removes it again");
+}
+
 void test_viewport_hooks() {
   Mirror m;
   bind_root(&m);
@@ -6540,6 +6572,7 @@ int main() {
   test_content_versions();
   test_setters();
   test_unsupported_and_material();
+  test_unknown_material_with_parent_material();
   test_viewport_hooks();
   test_unknown_rid();
   test_root_query_failure();
