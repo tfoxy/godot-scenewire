@@ -321,6 +321,8 @@ fn a_global_re_renders_the_surface_that_reads_it_and_no_other() {
         ids
     };
     assert_eq!(rendered(&a), vec![5, 6]);
+    // The first apply leaves a full refresh pending, in the surfaces' appliers as in the root's.
+    step(&mut a, &s, &TxDelta::default(), &store);
     let d = set_globals(&mut s, vec![float("g_level", 0.75)]);
     step(&mut a, &s, &d, &store);
     assert_eq!(rendered(&a), vec![5]);
@@ -382,6 +384,7 @@ fn two_transactions_before_one_apply_keep_the_first_ones_global() {
     let mut s = scene();
     let store = PayloadStore::default();
     let mut a = drawn(&s, &store, [reader(), other()]);
+    step(&mut a, &s, &TxDelta::default(), &store);
     a.list.consumed();
     let first = set_globals(&mut s, vec![float("g_level", 0.75)]);
     a.prepare(&s, &first);
