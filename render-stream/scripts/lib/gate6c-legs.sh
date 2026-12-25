@@ -67,6 +67,10 @@ G6C_G7R_LEGS+=(sabotage-constrained-window-overrun)
 # does not show it reliably. The rate is slow enough for that, and the link delivers the host's last
 # byte late enough that the leg quits at 110 s: at a slower rate the backlog outlives the quit
 # (live-disconnected, a replay-failure class instead of delivery-violation).
+# The overrun starts at 8 s, not at G6C_SABOTAGE_FRAME: from 15 s to step 11's freeze the backlog
+# reached only about 9 MB, which the socket buffers (up to 4 MB sending, 6 MB receiving) sometimes
+# held whole.
+G6C_OVERRUN_FRAME=480
 G6C_OVERRUN_RATE_BYTES_PER_S=250000
 G6C_OVERRUN_QUIT_S=110
 G6C_RECV60=60
@@ -669,11 +673,11 @@ run_g6c() {
 			echo "run-gate6: sabotage-constrained-window-overrun needs GATE7_CREDIT_WINDOW=2 (run-gate7.sh --credit-window 2)" >&2
 			exit 2
 		fi
-		# G7q: as the ignore-credit sabotage above (same frame and inline payloads), but the host
+		# G7q: as the ignore-credit sabotage above (same inline payloads), but the host
 		# overruns its credit window 2 (a listener sabotage: the wire declares none); LF2: through a
 		# 250 KB/s link with a 110 s quit (G6C_OVERRUN_RATE_BYTES_PER_S, G6C_OVERRUN_QUIT_S).
-		echo "run-gate6: g6c: sabotage-constrained-window-overrun (window-overrun @$G6C_SABOTAGE_FRAME, window 2, quit at ${G6C_OVERRUN_QUIT_S} s, inline payloads, through the proxy at ${G6C_OVERRUN_RATE_BYTES_PER_S} B/s)"
-		G6C_HOST_ENV=(GRC_PUBLISH_FPS=60 GRC_SABOTAGE=window-overrun GRC_SABOTAGE_FRAME="$G6C_SABOTAGE_FRAME"
+		echo "run-gate6: g6c: sabotage-constrained-window-overrun (window-overrun @$G6C_OVERRUN_FRAME, window 2, quit at ${G6C_OVERRUN_QUIT_S} s, inline payloads, through the proxy at ${G6C_OVERRUN_RATE_BYTES_PER_S} B/s)"
+		G6C_HOST_ENV=(GRC_PUBLISH_FPS=60 GRC_SABOTAGE=window-overrun GRC_SABOTAGE_FRAME="$G6C_OVERRUN_FRAME"
 			GRC_HOOK_LOG=on RS_FIXTURE_QUIT_TIME="$G6C_OVERRUN_QUIT_S"
 			GRC_RESOURCE_INLINE_MAX_BYTES="$G6C_INLINE_MAX_BYTES" GRC_RESOURCE_MAX_PAYLOAD_BYTES="$G6C_INLINE_MAX_BYTES")
 		G6C_PROXY=1
