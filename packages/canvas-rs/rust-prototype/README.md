@@ -301,6 +301,22 @@ out elsewhere. The suite compares both executors in headless Chromium on the
 real GPU. It requires byte-identical shots and canvases, and checks that each
 sabotage fails exactly its predicted cases.
 
+The `world3d` feature, off by default, lets the executor draw a 3D world behind
+the root's 2D (`canvas_items::world3d`): unlit meshes, flat or cutout, seen by
+one perspective camera. Create meshes and textures with `create_world_mesh` and
+`create_world_texture`, then pass the world to `execute_frame_world`. The world
+is drawn into its own colour and depth buffers and copied over the root target
+after its clear and before its first 2D draw.
+
+`free_world_mesh` and `free_world_texture` free them. To replace one, free it and
+create the new one: a handle is never given out again. The executor keeps no copy
+of the bytes, so after a restored context create them again; the old handles are
+then unknown. A world that names an unknown handle, or that comes while damage
+redraw is on, is refused before the frame changes anything.
+
+`GSW_CANVAS_ITEMS_WORLD3D=1` adds the feature to the test module, and
+`render-stream/scripts/run-canvas-pixel.sh` then runs the world cases too.
+
 ## Browser build
 
 `cargo` and a matching `wasm-bindgen` CLI (0.2.129) are required. Run

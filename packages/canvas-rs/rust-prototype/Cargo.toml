@@ -40,6 +40,9 @@ canvas-items = ["dep:gsw-canvas-draw-list"]
 # Test-only wasm-bindgen exports over `canvas-items` (`CanvasItemsTestHarness`, PDL1 in, shots out).
 # Never enable it in a module that ships: a dependency's wasm-bindgen exports land in the final module.
 canvas-items-test = ["canvas-items"]
+# A 3D world drawn behind the root's 2D by the `canvas-items` executor
+# (`canvas_items::world3d`). Off by default, so a 2D module carries none of it.
+world3d = ["canvas-items"]
 
 [profile.release]
 opt-level = "s"

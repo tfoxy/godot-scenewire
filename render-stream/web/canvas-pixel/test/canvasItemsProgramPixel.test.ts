@@ -29,7 +29,11 @@
 // leave the target byte-identical to a full redraw of the same frame; told nothing about the
 // program, the same frames plan full redraws (their vertex stage's damage is the whole target).
 //
-// Artifacts (never committed): `artifacts/canvas-items-pixel/program-<case>[-godot|-async|-loss].png`.
+// With GSW_CANVAS_ITEMS_WORLD3D=1 the module is built with `world3d` and the world pass's cases of
+// `../src/canvas-items-world-cases` run too; without it they are skipped.
+//
+// Artifacts (never committed): `artifacts/canvas-items-pixel/program-<case>[-godot|-async|-loss].png`
+// and `world-<case>.png`.
 
 import { execFileSync } from "node:child_process";
 import { mkdir, readFile } from "node:fs/promises";
@@ -48,6 +52,13 @@ import type {
   ProgramDamageResult,
   ProgramMode,
 } from "../src/canvas-items-program-entry";
+import {
+  HEIGHT,
+  model,
+  WIDTH,
+  CASES as WORLD_CASES,
+} from "../src/canvas-items-world-cases";
+import type { Shot, WorldResult } from "../src/canvas-items-world-entry";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(here, "..", "..", "..", "..");
@@ -62,15 +73,16 @@ const BUILD = join(
   "build-canvas-items-test.sh",
 );
 const ENABLED = process.env.GSW_CANVAS_ITEMS_PIXEL === "1";
+const WORLD3D = process.env.GSW_CANVAS_ITEMS_WORLD3D === "1";
 const CASES = buildProgramCases();
 const DAMAGE_CASES = buildProgramDamageCases();
 
 let browser: Browser;
 let page: Page;
 
-async function bundle(): Promise<string> {
+async function bundle(entry: string): Promise<string> {
   const result = await esbuild.build({
-    entryPoints: [join(here, "..", "src", "canvas-items-program-entry.ts")],
+    entryPoints: [join(here, "..", "src", entry)],
     bundle: true,
     format: "esm",
     platform: "browser",
@@ -94,7 +106,7 @@ describe.skipIf(!ENABLED)(
       const glue = await readFile(join(WASM, "canvas_items.js"));
       const wasm = await readFile(join(WASM, "canvas_items_bg.wasm"));
       await mkdir(ARTIFACTS, { recursive: true });
-      const code = await bundle();
+      const code = await bundle("canvas-items-program-entry.ts");
       const env = { ...process.env };
       delete env.DISPLAY;
       delete env.WAYLAND_DISPLAY;
@@ -140,6 +152,11 @@ describe.skipIf(!ENABLED)(
         undefined,
         { timeout: 15000 },
       );
+      if (WORLD3D)
+        await page.addScriptTag({
+          content: await bundle("canvas-items-world-entry.ts"),
+          type: "module",
+        });
     }, 600000);
 
     afterAll(async () => {
@@ -326,5 +343,94 @@ describe.skipIf(!ENABLED)(
         moved.map(() => [1, 6]),
       );
     }, 120000);
+
+    describe.skipIf(!WORLD3D)("world3d pass", () => {
+      let ran = 0;
+      afterAll(() => expect(ran, "world cases that ran").toBeGreaterThan(0));
+
+      it.each(WORLD_CASES)("$name", async (spec) => {
+        ran++;
+        const result: WorldResult = await page.evaluate(
+          (value) => window.__gswCanvasItemsWorld.run(value),
+          spec,
+        );
+        expect(result.renderer).toMatch(/ANGLE/);
+        expect(result.renderer).not.toMatch(/swiftshader|llvmpipe/i);
+        expect(result.glError, "gl.getError()").toBe(0);
+        const shots = [...result.shots];
+        let last = result.shots[0];
+        let drawn = last;
+        for (const [step, op] of spec.ops.entries()) {
+          if (op === "lose") {
+            // The frame drawn between the loss and its event.
+            expect(shots.shift()?.error).toContain("WebGL2 context lost");
+            // A restored context has no target yet.
+            last = { target: [], canvas: [] };
+          }
+          if (op === "lose" || !("square" in op)) continue;
+          const shot = shots.shift() ?? expect.fail(`no shot, op ${step}`);
+          if (op.refused !== undefined) {
+            expect(String(shot.error), `op ${step}`).toContain(op.refused);
+            expect(same(shot, last), `op ${step}: changed`).toBe(true);
+            continue;
+          }
+          expect(shot.error, `op ${step}`).toBeUndefined();
+          if (op.full)
+            expect(shot.stats).toMatchObject({
+              damageMode: 1,
+              damageReason: 105,
+            });
+          if (op.depth)
+            for (const key of ["depthTiles", "depthTested"])
+              expect(shot.stats?.[key], key).toBeGreaterThan(0);
+          if (op.sameAs !== undefined)
+            expect(same(shot, result.shots[op.sameAs])).toBe(true);
+          if (!op.list)
+            for (const pixels of [shot.target, shot.canvas])
+              compare(pixels, (x, y) => model(op, x, y), `op ${step}`);
+          last = shot;
+          if (op.world) drawn = shot;
+        }
+        await sharp(Buffer.from(drawn.canvas), {
+          raw: { ...result.size, channels: 4 },
+        })
+          .png()
+          .toFile(join(ARTIFACTS, `world-${spec.name}.png`));
+      }, 120000);
+
+      const same = (a: Shot, b: Shot) =>
+        Buffer.from(a.target).equals(Buffer.from(b.target)) &&
+        Buffer.from(a.canvas).equals(Buffer.from(b.canvas));
+
+      // Every pixel whose neighbours the model colours alike, so no edge is judged.
+      function compare(
+        pixels: number[],
+        want: (x: number, y: number) => readonly number[],
+        at: string,
+      ): void {
+        const colors = new Map<string, number>();
+        let worst = 0;
+        for (let y = 0; y < HEIGHT; y++)
+          for (let x = 0; x < WIDTH; x++) {
+            const color = want(x + 0.5, y + 0.5);
+            const edge = [-1, 0, 1].some((dy) =>
+              [-1, 0, 1].some(
+                (dx) => `${want(x + 0.5 + dx, y + 0.5 + dy)}` !== `${color}`,
+              ),
+            );
+            if (edge) continue;
+            colors.set(`${color}`, (colors.get(`${color}`) ?? 0) + 1);
+            [...color, 255].forEach((value, c) => {
+              const d = Math.abs(pixels[(y * WIDTH + x) * 4 + c] - value);
+              worst = Math.max(worst, d);
+            });
+          }
+        expect(worst, `${at}: largest channel difference`).toBeLessThanOrEqual(
+          1,
+        );
+        // Each colour of the model has an area that was judged.
+        for (const count of colors.values()) expect(count).toBeGreaterThan(50);
+      }
+    });
   },
 );

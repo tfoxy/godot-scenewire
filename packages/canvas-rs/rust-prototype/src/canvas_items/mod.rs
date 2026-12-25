@@ -57,6 +57,9 @@ pub mod test_harness;
 
 pub mod surface_copies;
 
+#[cfg(feature = "world3d")]
+pub mod world3d;
+
 /// Runtime draw batching flags; other bits are reserved and have no effect. Texture slots are on
 /// by default: they are exact (each slot texture is sampled at level 0 through the same sampler
 /// objects and shader arithmetic as the single-texture program), and they cut draw calls.

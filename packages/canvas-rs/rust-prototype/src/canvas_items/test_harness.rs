@@ -8,6 +8,10 @@ use super::{
 use gsw_canvas_draw_list::{DrawList, TextureOp, pdl1};
 use wasm_bindgen::prelude::*;
 
+#[cfg(feature = "world3d")]
+#[path = "test_harness_world3d.rs"]
+mod world3d;
+
 fn js(error: impl std::fmt::Display) -> JsValue {
     JsValue::from_str(&error.to_string())
 }

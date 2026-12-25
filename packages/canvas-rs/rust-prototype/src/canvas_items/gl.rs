@@ -43,6 +43,9 @@ use gsw_canvas_draw_list::{damage::{DamageFacts, FullTrigger, Plan, PlanOptions,
 #[path = "slots.rs"]
 mod slots;
 use slots::{SlotPrograms, SlotPlan, SLOT_UNITS};
+#[cfg(feature = "world3d")]
+#[path = "world3d_gl.rs"]
+mod world3d_gl;
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::hash::BuildHasherDefault;
@@ -1886,6 +1889,8 @@ pub struct CanvasItemsExecutor {
     links_restored: Vec<(u32, Result<(), String>)>,
     /// The source of every list's binding versions ([`ListObjects::binding_versions`]).
     version_counter: u64,
+    #[cfg(feature = "world3d")]
+    world: world3d_gl::WorldState,
 }
 
 /// The stage context's attributes (`present.ts`'s `CONTEXT_ATTRIBUTES`).
@@ -1960,6 +1965,8 @@ impl CanvasItemsExecutor {
             poll_epoch: 0,
             links_restored: Vec::new(),
             version_counter: 0,
+            #[cfg(feature = "world3d")]
+            world: world3d_gl::WorldState::default(),
         })
     }
 
@@ -2311,6 +2318,8 @@ impl CanvasItemsExecutor {
             self.fence = None;
             self.objects = None;
             self.item_shaders.forget_context();
+            #[cfg(feature = "world3d")]
+            self.world.forget();
             self.cache = Cache::default();
             self.gl = Gl::new(glow::Context::from_webgl2_context(self.context.clone()));
             self.max_side = unsafe { self.gl.raw.get_parameter_i32(glow::MAX_TEXTURE_SIZE) } as u32;
@@ -2476,6 +2485,8 @@ impl CanvasItemsExecutor {
             }
             result => result?,
         }
+        #[cfg(feature = "world3d")]
+        self.world.check()?;
         self.gl.calls.set(0);
         self.gl.use_programs.set(0);
         self.frames += 1;
@@ -2504,6 +2515,8 @@ impl CanvasItemsExecutor {
             self.activate(ROOT_SURFACE)?;
         }
         self.ensure_target(&root.target, true)?;
+        #[cfg(feature = "world3d")]
+        self.world.prepare(&self.gl, &mut self.cache, &root.target)?;
         let mut partial = None;
         if self.options.damage {
             let reason = if !surfaces.is_empty() { 100 }
@@ -3635,6 +3648,11 @@ impl CanvasItemsExecutor {
                 unsafe { gl.c().clear(mask) };
             }
         }
+        #[cfg(feature = "world3d")]
+        if clear && objects.active == ROOT_SURFACE {
+            let nearest_clamp = objects.samplers[0];
+            self.world.draw(gl, cache, objects.white, nearest_clamp, target_fb, godot, stats);
+        }
         // The depth tiles, before any draw (see DepthTile): depth only, at their levels.
         let mut depth_live = has_depth;
         let mut tested = false;
@@ -4323,6 +4341,8 @@ impl Drop for CanvasItemsExecutor {
         }
         let gl = &self.gl.raw;
         self.preparation.delete(gl);
+        #[cfg(feature = "world3d")]
+        self.world.delete(gl);
         unsafe {
             if let Some((fence, _)) = self.fence.take() {
                 gl.delete_sync(fence);
