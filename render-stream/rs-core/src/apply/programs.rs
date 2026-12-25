@@ -1040,7 +1040,8 @@ fn swizzle(s: &str) -> Option<u8> {
 ///   every other argument a product of such finite factors (the colour is premultiplied by it).
 ///
 /// and the body holds no `return` (which could skip that statement), the code no preprocessor
-/// line, the uniform is `uniform`/`instance uniform` (not `global`, not an array), and neither it
+/// line, the uniform is `uniform`/`instance uniform`/`global uniform` (not an array; the binding
+/// holds a global's value as it holds a material's), and neither it
 /// nor `COLOR` is declared anew in the body (every use outside the last statement follows an
 /// operator or an opening parenthesis). A scalar factor of 0 makes the product 0 whatever its
 /// other (finite) factors are, matrices included, and the store is the statement's last effect,
@@ -1064,14 +1065,13 @@ pub fn alpha_uniform(code: &str) -> Option<AlphaRef> {
             Tok::Word("uniform") => {
                 let qualifier = i.checked_sub(1).map(|k| t[k]);
                 let instance = qualifier == Some(Tok::Word("instance"));
-                let global = qualifier == Some(Tok::Word("global"));
                 let mut k = i + 1;
                 while matches!(t.get(k), Some(Tok::Word("lowp" | "mediump" | "highp"))) {
                     k += 1;
                 }
                 if let (Some(Tok::Word(ty)), Some(Tok::Word(name))) = (t.get(k), t.get(k + 1)) {
                     let array = t.get(k + 2) == Some(&Tok::Punct("["));
-                    if let (Some(n), false, false) = (float_components(ty), array, global) {
+                    if let (Some(n), false) = (float_components(ty), array) {
                         // A default: `= <number>;` at the end of the declaration.
                         let end = t[k..]
                             .iter()
@@ -1639,7 +1639,6 @@ mod tests {
         no("float a = 1.0, threshold = 1.0;\nCOLOR.a = threshold;");
         // Arrays, global uniforms, matrices, non-float swizzles, a whole vec4 times a matrix.
         no("COLOR.a = arr[0];");
-        no("COLOR.a = g;");
         no("COLOR = m * tint;");
         no("COLOR.a = tint.xy;");
         no("COLOR = vec4(1.0) * vec4(threshold);");
