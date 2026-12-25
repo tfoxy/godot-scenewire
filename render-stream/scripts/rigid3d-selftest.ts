@@ -1,16 +1,18 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { appendFileSync } from "node:fs";
+import fs, { appendFileSync, readFileSync } from "node:fs";
 import {
   copyFile,
   mkdir,
   mkdtemp,
+  readFile,
   rename,
   rm,
   symlink,
   writeFile,
 } from "node:fs/promises";
-import { join } from "node:path";
+import { syncBuiltinESMExports } from "node:module";
+import { dirname, join } from "node:path";
 import sharp from "../../packages/browser-harness/src/sharp";
 import {
   type CameraArgument,
@@ -7488,6 +7490,247 @@ async function terminalSubmitCases(pictures: Pictures) {
   }
 }
 
+// FileJournal keeps what it has parsed. These hold each read against a parse of
+// all the complete lines the file has at that moment.
+async function journalReaderCases(pictures: Pictures) {
+  const whole = (bytes: Buffer) =>
+    parseJsonl<ReceiverRecord>(bytes.subarray(0, bytes.lastIndexOf(10) + 1));
+  const lines = (...values: object[]) =>
+    values.map((value) => `${JSON.stringify(value)}\n`).join("");
+  let folders = 0;
+  async function reader(
+    label: string,
+    test: (journal: FileJournal, file: string) => Promise<void>,
+  ) {
+    const name = `journal reader: ${label}`;
+    if (!selected(name)) return;
+    await focusedCheck(name, async () => {
+      const folder = join(pictures.directory, `journal-reader-${folders++}`);
+      await mkdir(folder);
+      const journal = new FileJournal(folder);
+      try {
+        await test(journal, join(folder, "observations.jsonl"));
+      } finally {
+        journal.close();
+        await rm(folder, { recursive: true });
+      }
+      console.log(`pass ${name}`);
+    });
+  }
+
+  // Multi-byte characters, an empty line, a blank one and an unfinished one.
+  const content = Buffer.from(
+    `${lines({ event: "é", note: "€ 𝄞" })}\n${lines({ event: "draw" })}  \n${lines({ event: "ünï" }, { event: "ready" })}{"event":"ta`,
+  );
+  async function grow(
+    journal: FileJournal,
+    file: string,
+    bytes: Buffer,
+    size: () => number,
+  ) {
+    assert.deepEqual(journal.read(), [], "missing file");
+    await writeFile(file, "");
+    assert.deepEqual(journal.read(), [], "empty file");
+    for (let start = 0; start < bytes.length; ) {
+      const end = Math.min(bytes.length, start + size());
+      appendFileSync(file, bytes.subarray(start, end));
+      assert.deepEqual(
+        journal.read(),
+        whole(bytes.subarray(0, end)),
+        `after byte ${end}`,
+      );
+      start = end;
+    }
+  }
+  // A piece of one byte cuts at every place: inside a character, before and
+  // after each newline, and into pieces that have none.
+  await reader("pieces of one byte", (journal, file) =>
+    grow(journal, file, content, () => 1),
+  );
+  await reader("pieces of uneven size", (journal, file) => {
+    let state = 1;
+    const size = () => {
+      state = (state * 48_271) % 2_147_483_647;
+      return 1 + (state % 90);
+    };
+    // Each copy finishes the line the one before it left open.
+    const copy = Buffer.concat([content, Buffer.from('il"}\n')]);
+    return grow(journal, file, Buffer.concat(Array(20).fill(copy)), size);
+  });
+  await reader("short reads", async (journal, file) => {
+    const real = fs.readSync;
+    let calls = 0;
+    fs.readSync = ((
+      fd: number,
+      buffer: NodeJS.ArrayBufferView,
+      offset: number,
+      length: number,
+      position: number,
+    ) => {
+      calls++;
+      return real(fd, buffer, offset, Math.min(length, 7), position);
+    }) as typeof fs.readSync;
+    syncBuiltinESMExports();
+    try {
+      await writeFile(file, content);
+      assert.deepEqual(journal.read(), whole(content));
+      assert.ok(calls > content.length / 7, `${calls} reads`);
+    } finally {
+      fs.readSync = real;
+      syncBuiltinESMExports();
+    }
+  });
+
+  await reader("an array handed out stays", async (journal, file) => {
+    await writeFile(file, lines({ event: "session" }));
+    const first = journal.read();
+    const kept = structuredClone(first);
+    const second = journal.read();
+    appendFileSync(file, lines({ event: "ready" }));
+    assert.equal(journal.read().length, 2);
+    assert.deepEqual(first, kept);
+    assert.deepEqual(second, kept);
+    assert.notEqual(first, second);
+  });
+
+  // Each new content differs from the first line on, so nothing kept fits it.
+  const rows = (event: string, count: number) =>
+    Buffer.from(lines(...Array(count).fill({ event })));
+  async function changed(
+    journal: FileJournal,
+    file: string,
+    change: () => Promise<void>,
+  ) {
+    await writeFile(file, rows("old", 3));
+    assert.equal(journal.read().length, 3);
+    await change();
+    const expected = whole(await readFile(file));
+    assert.deepEqual(journal.read(), expected);
+  }
+  await reader("a shorter file", (journal, file) =>
+    changed(journal, file, () => writeFile(file, rows("new", 1))),
+  );
+  await reader("a longer file renamed over it", (journal, file) =>
+    changed(journal, file, async () => {
+      await writeFile(`${file}.next`, rows("new", 5));
+      await rename(`${file}.next`, file);
+    }),
+  );
+  await reader("a deleted file", (journal, file) =>
+    changed(journal, file, async () => {
+      await rm(file);
+      assert.deepEqual(journal.read(), []);
+      await writeFile(file, rows("new", 5));
+    }),
+  );
+  await reader("a file deleted and written again", (journal, file) =>
+    changed(journal, file, async () => {
+      await rm(file);
+      // The new file may get the old inode. Its birth time is a clock tick's,
+      // so let one pass.
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      await writeFile(file, rows("new", 5));
+    }),
+  );
+
+  await reader("a malformed line", async (journal, file) => {
+    const good = lines({ event: "session" }, { event: "accepted" });
+    await writeFile(file, good);
+    assert.equal(journal.read().length, 2);
+    const bad = `${good}${lines({ event: "draw" })}{"event":"bad",}\n${lines({ event: "ready" })}`;
+    await writeFile(file, bad);
+    let message = "";
+    assert.throws(
+      () => whole(Buffer.from(bad)),
+      (error: Error) => {
+        message = error.message;
+        return true;
+      },
+    );
+    for (const read of ["first", "second"])
+      assert.throws(
+        () => journal.read(),
+        { name: "SyntaxError", message },
+        read,
+      );
+    // Mended in place at the same length: a row taken from the throwing piece
+    // would now show twice, and a passed offset would lose one.
+    const mended = bad.replace('"bad",}', '"bad" }');
+    await writeFile(file, mended);
+    assert.deepEqual(journal.read(), whole(Buffer.from(mended)));
+  });
+
+  const favorable = await pictures.image(expectedWorld(0));
+  await reader("a long journal is read once", async (journal, file) => {
+    const old = 32_000;
+    const picture = (seq: number) => ({
+      run: "run",
+      generation: 1,
+      stream_id: "stream",
+      session_id: "session",
+      seq,
+      frame: seq,
+    });
+    const detail = "x".repeat(400);
+    await writeFile(
+      file,
+      lines(
+        ...Array.from({ length: old }, (_, i) => ({
+          event: "draw",
+          ...picture(i + 1),
+          ordinal: i + 1,
+          detail,
+        })),
+      ),
+    );
+    assert.ok((await readFile(file)).length > 15_000_000);
+    assert.equal(journal.read().length, old);
+
+    const png = `draw-1-${old + 1}.png`;
+    await copyFile(favorable, join(dirname(file), png));
+    const added = ["draw", "ack_sent", "ready"].map((event, i) => ({
+      event,
+      ...picture(old + 1),
+      ordinal: old + 1 + i,
+      png,
+    }));
+    appendFileSync(file, lines(...added));
+
+    // What the process has read through any call, as the kernel counts it.
+    const readSoFar = () =>
+      Number(
+        /^rchar: (\d+)$/m.exec(readFileSync("/proc/self/io", "utf8"))?.[1],
+      );
+    const parse = JSON.parse;
+    let parsed = 0;
+    let result: Awaited<ReturnType<FileJournal["picture"]>>;
+    const before = readSoFar();
+    JSON.parse = (...args: Parameters<typeof parse>) => {
+      parsed++;
+      return parse(...args);
+    };
+    try {
+      // The reads of one checked picture.
+      const rows = journal.read();
+      result = await journal.picture(
+        rows.at(-1) as ReceiverRecord,
+        new Map(),
+        0,
+      );
+      assert.equal(journal.read().length, old + added.length);
+    } finally {
+      JSON.parse = parse;
+    }
+    const bytes = readSoFar() - before;
+    console.log(
+      `journal reader: ${parsed} lines parsed, ${bytes} bytes read after ${old} old lines`,
+    );
+    assert.equal(result?.pass, true);
+    assert.equal(parsed, added.length);
+    assert.ok(bytes < 1_000_000, `${bytes} bytes read`);
+  });
+}
+
 async function fileJournalCases(pictures: Pictures) {
   const favorable = await pictures.image(expectedWorld(0));
   const unfavorable = await pictures.image(expectedWorld(1));
@@ -8016,6 +8259,7 @@ try {
   await staleReadyCases(pictures, 100);
   await terminalSubmitCases(pictures);
   await fileJournalCases(pictures);
+  await journalReaderCases(pictures);
   if (focusedFailures.length)
     throw new Error(
       `${focusedFailures.length} controls failed: ${focusedFailures.join("; ")}`,

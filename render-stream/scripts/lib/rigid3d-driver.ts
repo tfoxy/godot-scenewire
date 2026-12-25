@@ -2,9 +2,13 @@
 import { createHash } from "node:crypto";
 import {
   appendFileSync,
+  closeSync,
   existsSync,
+  fstatSync,
   lstatSync,
+  openSync,
   readFileSync,
+  readSync,
   watch,
 } from "node:fs";
 import { dirname, resolve } from "node:path";
@@ -350,6 +354,11 @@ export class FileJournal implements Journal {
   private wake?: () => void;
   private watchers: ReturnType<typeof watch>[];
   private file: string;
+  // The complete lines parsed so far, the offset after the last of them, and
+  // the file they came from.
+  private rows: ReceiverRecord[] = [];
+  private offset = 0;
+  private origin?: string;
   constructor(
     readonly directory: string,
     readonly resumeFile?: string,
@@ -369,11 +378,54 @@ export class FileJournal implements Journal {
   revision() {
     return this.version;
   }
+  // The journal is long and checked for every picture, so only what follows the
+  // last complete line is read and parsed again.
   read(): ReceiverRecord[] {
-    if (!existsSync(this.file)) return [];
-    const bytes = readFileSync(this.file);
-    const last = bytes.lastIndexOf(10);
-    return parseJsonl<ReceiverRecord>(bytes.subarray(0, last + 1));
+    let fd: number;
+    try {
+      fd = openSync(this.file, "r");
+    } catch (error) {
+      const { code } = error as NodeJS.ErrnoException;
+      if (code !== "ENOENT" && code !== "ENOTDIR") throw error;
+      this.forget();
+      return [];
+    }
+    try {
+      const stat = fstatSync(fd, { bigint: true });
+      const origin = `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`;
+      const size = Number(stat.size);
+      if (origin !== this.origin || size < this.offset) this.forget();
+      this.origin = origin;
+      const piece = Buffer.alloc(size - this.offset);
+      let filled = 0;
+      while (filled < piece.length) {
+        const count = readSync(
+          fd,
+          piece,
+          filled,
+          piece.length - filled,
+          this.offset + filled,
+        );
+        if (count === 0) break;
+        filled += count;
+      }
+      const end = piece.subarray(0, filled).lastIndexOf(10) + 1;
+      // A line that does not parse throws here, before anything is kept.
+      const added = parseJsonl<ReceiverRecord>(piece.subarray(0, end));
+      for (const row of added) {
+        row.end_offset = this.offset + (row.end_offset as number);
+        this.rows.push(row);
+      }
+      this.offset += end;
+      return this.rows.slice();
+    } finally {
+      closeSync(fd);
+    }
+  }
+  private forget() {
+    this.rows = [];
+    this.offset = 0;
+    this.origin = undefined;
   }
   resumed() {
     return !!this.resumeFile && existsSync(this.resumeFile);
