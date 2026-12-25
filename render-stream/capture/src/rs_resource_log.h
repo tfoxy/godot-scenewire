@@ -155,6 +155,7 @@
 #ifndef GRC_RS_RESOURCE_LOG_H
 #define GRC_RS_RESOURCE_LOG_H
 
+#include "rs2_snapshot_wire.h"
 #include "rs_dev_paths.h"
 #include <atomic>
 #include <cstdint>
@@ -434,6 +435,12 @@ class ResourceLog {
                                  std::int32_t filter, bool omitted = false);
   void canvas_texture_set_repeat(const TapContext &ctx, std::uint64_t canvas_texture,
                                  std::int32_t repeat, bool omitted = false);
+  // canvas2d (render-stream.md "Canvas texture maps"), in step with Mirror::set_canvas2d: a
+  // non-null normal/specular channel is no refusal, the shading parameters version the entry, and
+  // a freed map leaves its channel. Off (the default) none of that happens.
+  void set_canvas2d(bool on);
+  void canvas_texture_set_shading(const TapContext &ctx, std::uint64_t canvas_texture,
+                                  const rs2::Color4 &color, float shininess, bool omitted = false);
 #if SCENEWIRE_DEV_PATHS
   void canvas_item_set_default_texture_filter(const TapContext &ctx, std::uint64_t item,
                                               std::int32_t filter);
@@ -645,6 +652,8 @@ class ResourceLog {
     std::int32_t filter = 0;  // kind canvas
     std::int32_t repeat = 0;
     std::map<std::int32_t, std::uint64_t> channels;
+    // kind canvas, canvas2d: specular red, green, blue and shininess (Godot's defaults).
+    std::array<float, 4> shading = {1.0f, 1.0f, 1.0f, 1.0f};
     std::uint64_t target_id = 0;  // VS2, kind proxy: the texture id an `ok` proxy reads through
     bool route_tried = false;     // VS2, kind proxy: the node route tried this pointing
   };
@@ -747,6 +756,7 @@ class ResourceLog {
   std::atomic<bool> active_{false};
   std::uint64_t t0_ns_ = 0;
   std::uint64_t root_viewport_ = 0;
+  bool canvas2d_ = false;  // under mutex_
   std::uint64_t next_id_ = 1;
   std::map<std::uint64_t, Entry> by_rid_;
   // VS2: viewport RID -> its `viewport` texture (id, version); render-target RID -> viewport RID.

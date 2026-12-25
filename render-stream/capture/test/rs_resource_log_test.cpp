@@ -5,6 +5,7 @@
 // exact line shape, and a fresh session restarting ids.
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
 #include <map>
 #include <string>
 #include <vector>
@@ -160,6 +161,100 @@ void viewport_ids_match_mirror() {
 }
 
 }  // namespace
+
+// canvas2d (render-stream.md "Canvas texture maps"): maps and shading version the log's canvas
+// texture as they do the mirror's, and a normal or specular channel is no refusal.
+void canvas2d_ids_match_mirror() {
+  using grc::rs::Mirror;
+  using grc::rs::ResourceLog;
+  using grc::rs::TapContext;
+  Mirror m;
+  m.set_canvas2d(true);
+  m.reset();
+  m.set_root(0x1000, 0x2000, {1, 0, 0, 1, 0, 0});
+  ResourceLog log;
+  log.set_canvas2d(true);
+  log.start(1000000, 0x1000);
+  const TapContext ctx{3, 2000000, true};
+  const float nan = std::numeric_limits<float>::quiet_NaN();
+
+  std::uint64_t seq = 0;
+  const auto mirror_version = [&] {
+    ++seq;
+    const auto snapshot = m.snapshot(seq, seq).state;
+    for (const auto &entry : snapshot.textures) {
+      if (entry.id == 3) return static_cast<long long>(entry.version);
+    }
+    return -1LL;
+  };
+  // One call on both sides: the log's line, then the two versions.
+  const auto expect_line = [&](long long log_version, long long version) {
+    const auto lines = split_lines(log.take_lines());
+    EXPECT(lines.size() == 1);
+    if (lines.size() != 1) return;
+    EXPECT(num_field(lines[0], "id") == 3);
+    EXPECT(num_field(lines[0], "version") == log_version);
+    EXPECT(str_field(lines[0], "status") == "ok");
+    EXPECT(!has(lines[0], "canvas-texture-channel"));
+    EXPECT(mirror_version() == version);
+  };
+  const auto channel = [&](std::int32_t c, std::uint64_t rid) {
+    m.canvas_texture_set_channel(0x300, c, rid, 1);
+    log.canvas_texture_set_channel(ctx, 0x300, c, rid);
+  };
+  const auto shading = [&](const grc::rs2::Color4 &color, float shininess) {
+    m.canvas_texture_set_shading(0x300, color, shininess, 1);
+    log.canvas_texture_set_shading(ctx, 0x300, color, shininess);
+  };
+
+  m.texture_2d_placeholder_create(0x200, 1);
+  log.texture_2d_placeholder_create(ctx, 0x200);
+  m.texture_2d_placeholder_create(0x201, 1);
+  log.texture_2d_placeholder_create(ctx, 0x201);
+  m.canvas_texture_create(0x300, 1);
+  log.canvas_texture_create(ctx, 0x300);
+  log.take_lines();
+
+  channel(0, 0x200);
+  expect_line(2, 2);
+  channel(1, 0x201);
+  expect_line(3, 3);
+  channel(2, 0x200);
+  expect_line(4, 4);
+  shading({1.0f, 1.0f, 1.0f, 1.0f}, 1.0f);  // Godot's defaults: no change
+  expect_line(4, 4);
+  shading({0.5f, 0.25f, 0.0f, 1.0f}, 1.0f);
+  expect_line(5, 5);
+  shading({0.5f, 0.25f, 0.0f, 0.125f}, 1.0f);  // the colour's alpha is unused
+  expect_line(5, 5);
+  shading({0.5f, 0.25f, 0.0f, 1.0f}, 0.25f);
+  expect_line(6, 6);
+  shading({nan, 0.25f, 0.0f, 1.0f}, 0.25f);  // carried as 0
+  expect_line(7, 7);
+  shading({nan, 0.25f, 0.0f, 1.0f}, 0.25f);
+  expect_line(7, 7);
+
+  // A freed map: only the mirror moves, at the snapshot that resolves it to nothing.
+  m.free_rid(0x201, 2);
+  log.free_rid(ctx, 0x201);
+  log.take_lines();
+  EXPECT(mirror_version() == 8);
+  channel(1, 0);  // already empty on both sides
+  expect_line(7, 8);
+  channel(1, 0x200);
+  expect_line(8, 9);
+
+  // Without the switch: no shading line, and a normal map refuses the texture as before.
+  ResourceLog plain;
+  plain.start(1000000, 0x1000);
+  plain.canvas_texture_create(ctx, 0x300);
+  plain.take_lines();
+  plain.canvas_texture_set_shading(ctx, 0x300, {0.5f, 0.5f, 0.5f, 1.0f}, 0.5f);
+  EXPECT(plain.take_lines().empty());
+  plain.canvas_texture_set_channel(ctx, 0x300, 1, 0x201);
+  const auto lines = split_lines(plain.take_lines());
+  EXPECT(lines.size() == 1 && has(lines[0], "\"reason\":\"canvas-texture-channel\""));
+}
 
 int main() {
   using grc::rs::PayloadCopy;
@@ -764,6 +859,7 @@ int main() {
   }
 
   viewport_ids_match_mirror();
+  canvas2d_ids_match_mirror();
 
   if (g_failures != 0) {
     std::fprintf(stderr, "rs_resource_log_test: %d failure(s)\n", g_failures);

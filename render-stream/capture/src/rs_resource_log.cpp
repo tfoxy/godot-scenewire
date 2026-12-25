@@ -2,6 +2,7 @@
 
 #include "rs_texture_worker.h"
 
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <string_view>
@@ -804,6 +805,7 @@ void ResourceLog::texture_replace(const TapContext &ctx, std::uint64_t texture,
       t->filter = b->filter;
       t->repeat = b->repeat;
       t->channels = b->channels;
+      t->shading = b->shading;
       line.payload = &t->payload;
       replaced_job = t->job;
     } else {
@@ -853,6 +855,17 @@ void ResourceLog::free_rid(const TapContext &ctx, std::uint64_t rid, bool omitte
     line.status = "freed";
     emit(line);
     by_rid_.erase(rid);
+    if (canvas2d_) {
+      // A freed map leaves its channel, so a later set_channel versions the canvas texture as the
+      // mirror's does. No version moves here: the mirror moves one only when a snapshot resolves
+      // the map to another id, which the log cannot see.
+      for (auto &other : by_rid_) {
+        for (const std::int32_t channel : {1, 2}) {
+          const auto found = other.second.channels.find(channel);
+          if (found != other.second.channels.end() && found->second == rid) found->second = 0;
+        }
+      }
+    }
     return;
   }
   // VS2: a viewport whose `viewport` texture the log holds (kept under the viewport RID).
@@ -1136,12 +1149,12 @@ void ResourceLog::canvas_texture_set_channel(const TapContext &ctx, std::uint64_
     }
     // A non-null normal (1) or specular (2) channel makes the entry unsupported
     // (canvas-texture-channel); clearing both back to null makes it ok again
-    // (mirrored from Mirror::canvas_texture_set_channel).
+    // (mirrored from Mirror::canvas_texture_set_channel). canvas2d carries the maps instead.
     const auto channel_set = [&](std::int32_t c) {
       const auto found = ct->channels.find(c);
       return found != ct->channels.end() && found->second != 0;
     };
-    if (channel_set(1) || channel_set(2)) {
+    if (!canvas2d_ && (channel_set(1) || channel_set(2))) {
       ct->status = "unsupported";
       ct->reason = "canvas-texture-channel";
     } else {
@@ -1153,6 +1166,54 @@ void ResourceLog::canvas_texture_set_channel(const TapContext &ctx, std::uint64_
     line.kind = ct->kind;
     line.status = ct->status;
     line.reason = ct->reason;
+  }
+  emit(line);
+}
+
+void ResourceLog::set_canvas2d(bool on) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  canvas2d_ = on;
+}
+
+void ResourceLog::canvas_texture_set_shading(const TapContext &ctx, std::uint64_t canvas_texture,
+                                             const rs2::Color4 &color, float shininess,
+                                             bool omitted) {
+#if !SCENEWIRE_DEV_PATHS
+  if (canvas_texture == 0) {
+    return;  // as canvas_texture_set_channel
+  }
+#endif
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!active_ || !canvas2d_) {
+    return;
+  }
+  Line line = base_line(ctx, "canvas_texture_set_shading_parameters");
+  line.rid = canvas_texture;
+  if (canvas_texture == 0 && !omitted) {
+    null_canvas_texture(&line);
+    return;
+  }
+  if (Entry *ct = find(canvas_texture)) {
+    if (!omitted) {
+      // As Mirror::wire_shading: the colour's alpha is unused, a non-finite number is 0.
+      std::array<float, 4> value = {color[0], color[1], color[2], shininess};
+      for (float &number : value) {
+        if (!std::isfinite(number)) number = 0.0f;
+      }
+      if (std::memcmp(value.data(), ct->shading.data(), sizeof(float) * value.size()) != 0) {
+        ct->shading = value;
+        ct->version += 1;
+      }
+    }
+    line.id = ct->id;
+    line.version = ct->version;
+    line.kind = ct->kind;
+    line.status = ct->status;
+    line.reason = ct->reason;
+  }
+  if (omitted) {
+    line.sabotage = true;
+    line.omitted = true;
   }
   emit(line);
 }

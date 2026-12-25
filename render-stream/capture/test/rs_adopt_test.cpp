@@ -403,6 +403,7 @@ namespace {
 struct CanvasTextureHookCall {
   uint64_t rid = 0, diffuse = 0, normal = 0, specular = 0;
   int32_t filter = 0, repeat = 0;
+  grc::rs::CanvasShading shading;
 };
 std::vector<CanvasTextureHookCall> g_ctex_hook_calls;
 std::vector<uint64_t> g_multimesh_hook_calls;
@@ -569,10 +570,11 @@ bool hooks_adopt_multimesh(uint64_t rid, rs::Mirror::MultimeshAdopt a) {
   return false;
 }
 bool hooks_adopt_canvas_texture(uint64_t rid, uint64_t diffuse, uint64_t normal, uint64_t specular,
-                                int32_t filter, int32_t repeat) {
-  g_ctex_hook_calls.push_back({rid, diffuse, normal, specular, filter, repeat});
+                                int32_t filter, int32_t repeat, const rs::CanvasShading &shading) {
+  g_ctex_hook_calls.push_back({rid, diffuse, normal, specular, filter, repeat, shading});
   if (g_canvas_resolver) {
-    rs::mirror_instance().canvas_texture_adopt(rid, diffuse, normal, specular, filter, repeat, 1);
+    rs::mirror_instance().canvas_texture_adopt(rid, diffuse, normal, specular, filter, repeat, 1,
+                                               shading);
     return true;
   }
   return false;
