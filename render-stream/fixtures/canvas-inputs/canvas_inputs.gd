@@ -1,10 +1,12 @@
 extends Node2D
-## Canvas inputs fixture: what a canvas draws from resources the capture first sees late.
+## Canvas inputs fixture: what a canvas draws from resources the capture does not see in the usual
+## way (README.md).
 ##
 ## `_ready` creates two texture placeholders and their source textures before the capture loads.
 ## At fixture frame LOAD_FRAME `_process` loads the extension (GRC_EXTENSION), which arms with
 ## GRC_ADOPT=arm, and replaces both placeholders in the same call, before the first adoption drain:
-## one after a material names it, one before. One more texture is created after them.
+## one after a material names it, one before. One more texture is created after them, and one quad is
+## drawn twice: from a mesh in 2D format and from one in 3D format.
 
 const LOAD_FRAME: int = 6
 const QUIT_FRAME_DEFAULT: int = 40
@@ -22,7 +24,7 @@ var _placeholder_replaced: RID
 var _source_named: RID
 var _source_replaced: RID
 var _owned: Array[RID] = []
-var _items: int = 0
+var _items: Array[RID] = []
 
 
 func _ready() -> void:
@@ -40,10 +42,18 @@ func _process(_delta: float) -> void:
 	if _frame == LOAD_FRAME:
 		_load_extension()
 		_replace_and_draw()
+	# The items go a frame before what they name: a receiver that drops a material an item still
+	# names prints an engine error.
+	if _frame == _quit_frame - 1:
+		_free_all(_items)
 	if _frame == _quit_frame:
-		for index: int in range(_owned.size() - 1, -1, -1):
-			RenderingServer.free_rid(_owned[index])
+		_free_all(_owned)
 		get_tree().quit()
+
+
+func _free_all(rids: Array[RID]) -> void:
+	for index: int in range(rids.size() - 1, -1, -1):
+		RenderingServer.free_rid(rids[index])
 
 
 func _load_extension() -> void:
@@ -74,7 +84,16 @@ func _replace_and_draw() -> void:
 	var item: RID = _item()
 	RenderingServer.canvas_item_add_texture_rect(item, Rect2(336, 16, 128, 128), later)
 
+	var mesh_flat: RID = _quad(false)
+	var mesh_deep: RID = _quad(true)
+	_draw_mesh(mesh_flat, Vector2(16, 176))
+	_draw_mesh(mesh_deep, Vector2(176, 176))
+
 	_log_step({
+		"mesh_flat": str(mesh_flat.get_id()),
+		"mesh_deep": str(mesh_deep.get_id()),
+		# The engine's own format of the 3D surface, so the check cannot pass on a 2D one.
+		"mesh_deep_format": str(RenderingServer.mesh_get_surface(mesh_deep, 0)["format"]),
 		"placeholder_named": str(_placeholder_named.get_id()),
 		"placeholder_replaced": str(_placeholder_replaced.get_id()),
 		"material_named": str(material_named.get_id()),
@@ -101,10 +120,10 @@ func _material(shader: RID) -> RID:
 
 
 func _item() -> RID:
-	var item: RID = _own(RenderingServer.canvas_item_create())
+	var item: RID = RenderingServer.canvas_item_create()
 	RenderingServer.canvas_item_set_parent(item, get_canvas_item())
-	RenderingServer.canvas_item_set_draw_index(item, _items)
-	_items += 1
+	RenderingServer.canvas_item_set_draw_index(item, _items.size())
+	_items.append(item)
 	return item
 
 
@@ -112,6 +131,45 @@ func _draw_with(material: RID, rect: Rect2) -> void:
 	var item: RID = _item()
 	RenderingServer.canvas_item_set_material(item, material)
 	RenderingServer.canvas_item_add_rect(item, rect, Color.WHITE)
+
+
+## One quad, from 2D vertices or from 3D vertices with the channels no canvas shader reads. The first
+## vertex is the minimum corner: Godot pads the bounds of 2D vertices from the first one.
+func _quad(deep: bool) -> RID:
+	var corners: PackedVector2Array = PackedVector2Array(
+		[Vector2(0, 0), Vector2(128, 0), Vector2(128, 128), Vector2(0, 128)]
+	)
+	var arrays: Array = []
+	arrays.resize(RenderingServer.ARRAY_MAX)
+	arrays[RenderingServer.ARRAY_VERTEX] = corners
+	arrays[RenderingServer.ARRAY_COLOR] = PackedColorArray(
+		[Color.RED, Color.GREEN, Color.BLUE, Color.WHITE]
+	)
+	arrays[RenderingServer.ARRAY_TEX_UV] = PackedVector2Array(
+		[Vector2(0, 0), Vector2(1, 0), Vector2(1, 1), Vector2(0, 1)]
+	)
+	arrays[RenderingServer.ARRAY_INDEX] = PackedInt32Array([0, 1, 2, 0, 2, 3])
+	if deep:
+		var vertices: PackedVector3Array = PackedVector3Array()
+		var normals: PackedVector3Array = PackedVector3Array()
+		var tangents: PackedFloat32Array = PackedFloat32Array()
+		var uv2: PackedVector2Array = PackedVector2Array()
+		for index: int in range(corners.size()):
+			vertices.append(Vector3(corners[index].x, corners[index].y, index * 3))
+			normals.append(Vector3(0, 0, 1))
+			tangents.append_array(PackedFloat32Array([1, 0, 0, 1]))
+			uv2.append(Vector2(index, 1) / 4.0)
+		arrays[RenderingServer.ARRAY_VERTEX] = vertices
+		arrays[RenderingServer.ARRAY_NORMAL] = normals
+		arrays[RenderingServer.ARRAY_TANGENT] = tangents
+		arrays[RenderingServer.ARRAY_TEX_UV2] = uv2
+	var mesh: RID = _own(RenderingServer.mesh_create())
+	RenderingServer.mesh_add_surface_from_arrays(mesh, RenderingServer.PRIMITIVE_TRIANGLES, arrays)
+	return mesh
+
+
+func _draw_mesh(mesh: RID, at: Vector2) -> void:
+	RenderingServer.canvas_item_add_mesh(_item(), mesh, Transform2D(0.0, at))
 
 
 func _log_step(entry: Dictionary) -> void:

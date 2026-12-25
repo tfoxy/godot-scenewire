@@ -1078,6 +1078,10 @@ struct MeshSurfaceBuffer {
   AABB aabb{};
   Vector4 uv_scale{};
   std::vector<uint8_t> vertex_data, attribute_data, skin_data, index_data;
+  // A converted surface (rs_mesh_payload.h): the engine's own format, from which region updates
+  // take the engine's strides and buffer sizes; `format`, `aabb` and the buffers are the converted
+  // surface's. 0 otherwise.
+  uint64_t source_format = 0;
   // HC3: where vertex_data starts in the surface's GRM1 payload (magic, meta length, meta and the
   // 40-byte geometry block before it), so a region update names its bytes in the mirror's copy.
   size_t payload_data_offset = 0;

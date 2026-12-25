@@ -42,8 +42,11 @@ function verdict(id: string, problems: string[], ok: string): Verdict {
   };
 }
 
-/** The RIDs the fixture logged when it replaced its placeholders. */
+/** What the fixture logged: its RIDs, and the engine's format of its 3D surface. */
 type Step = Record<
+  | "mesh_flat"
+  | "mesh_deep"
+  | "mesh_deep_format"
   | "placeholder_named"
   | "placeholder_replaced"
   | "material_named"
@@ -58,6 +61,15 @@ async function step(dir: string): Promise<Step | undefined> {
   } catch {
     return undefined;
   }
+}
+
+/** The last state with everything the fixture draws. It frees its items one frame before its quit
+ * frame and what they name at it; the hook log has a line only for the latter. */
+function drawnState(capture: CaptureEvidence) {
+  const freed = capture.hook.lines.find((l) => l.op === "free")?.frame;
+  return capture.full.recording?.transactions
+    .filter((t) => freed === undefined || t.frame < freed - 1)
+    .pop()?.state;
 }
 
 /** The store holds each payload the recording names, once, under its own SHA-256. The shared
@@ -86,7 +98,14 @@ async function checkStore(capture: CaptureEvidence): Promise<Verdict> {
   let named = 0;
   for (const run of [capture.full, capture.patch]) {
     for (const t of run.recording?.transactions ?? []) {
-      for (const entry of [...t.state.textures, ...(t.state.shaders ?? [])]) {
+      const surfaces = (t.state.meshes ?? []).flatMap((m) =>
+        m.surfaces.map((s) => ({ status: m.status, hash: s.hash })),
+      );
+      for (const entry of [
+        ...t.state.textures,
+        ...(t.state.shaders ?? []),
+        ...surfaces,
+      ]) {
         if (entry.status !== "ok" || entry.hash === null) continue;
         ++named;
         if (!held.has(entry.hash))
@@ -104,11 +123,7 @@ function checkReplacedTextures(
   rids: Step | undefined,
 ): Verdict {
   const id = "replaced-textures";
-  // The fixture frees all it owns at its quit frame: judge the last state before that.
-  const freed = capture.hook.lines.find((l) => l.op === "free")?.frame;
-  const state = capture.full.recording?.transactions.findLast(
-    (t) => freed === undefined || t.frame < freed,
-  )?.state;
+  const state = drawnState(capture);
   if (!rids || !state)
     return verdict(id, ["no step log or no resolved recording"], "");
   const problems: string[] = [];
@@ -159,6 +174,43 @@ function checkReplacedTextures(
   );
 }
 
+// servers/rendering_server.h, ArrayFormat and ArrayFlags.
+const NORMAL_TANGENT_UV2 = (1n << 1n) | (1n << 2n) | (1n << 5n);
+const USE_2D_VERTICES = 1n << 25n;
+
+/** A 3D-format mesh and the same mesh built in 2D (README.md). */
+function checkConvertedMesh(
+  capture: CaptureEvidence,
+  rids: Step | undefined,
+): Verdict {
+  const id = "converted-mesh";
+  const state = drawnState(capture);
+  if (!rids || !state)
+    return verdict(id, ["no step log or no resolved recording"], "");
+  const problems: string[] = [];
+  const source = BigInt(rids.mesh_deep_format);
+  if ((source & (NORMAL_TANGENT_UV2 | USE_2D_VERTICES)) !== NORMAL_TANGENT_UV2)
+    problems.push(`the 3D surface's engine format is ${source}`);
+  const hashes = (["mesh_flat", "mesh_deep"] as const).map((name) => {
+    const meshId = capture.hook.lines.find(
+      (l) => l.op === "mesh_create" && l.rid === rids[name],
+    )?.id;
+    const mesh = state.meshes?.find((m) => m.id === meshId);
+    if (mesh?.status !== "ok" || mesh.surfaces.length !== 1)
+      problems.push(`${name}: ${JSON.stringify(mesh)}`);
+    if (
+      !state.items.some((item) =>
+        item.commands.some((c) => c.op === "add_mesh" && c.mesh === meshId),
+      )
+    )
+      problems.push(`${name}: no item draws it`);
+    return mesh?.surfaces[0]?.hash;
+  });
+  if (hashes[0] !== hashes[1])
+    problems.push(`2D payload ${hashes[0]}, 3D payload ${hashes[1]}`);
+  return verdict(id, problems, `both meshes are payload ${hashes[0]}`);
+}
+
 async function main(): Promise<void> {
   const outArg = argument("--out");
   if (!outArg) throw new Error("check-canvas-inputs: --out is required");
@@ -202,6 +254,7 @@ async function main(): Promise<void> {
     verdict("rs-core-check", rejected, "both sinks accepted"),
     await checkStore(capture),
     checkReplacedTextures(capture, await step(dir)),
+    checkConvertedMesh(capture, await step(dir)),
   ];
   const passed = checks.filter((c) => c.passed).length;
   const ok = passed === checks.length;

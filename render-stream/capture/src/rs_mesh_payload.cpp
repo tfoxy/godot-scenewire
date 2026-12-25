@@ -9,6 +9,10 @@ constexpr const char *kPrimitiveNames[kMeshPrimitiveCount] = {
     "points", "lines", "line_strip", "triangles", "triangle_strip",
 };
 
+// What a conversion leaves out besides z.
+constexpr std::uint64_t kDropped = kArrayFormatNormal | kArrayFormatTangent | kArrayFormatTexUv2 |
+                                   kArrayFormatCustom2 | kArrayFormatCustom3;
+
 void put_u32le(std::vector<std::uint8_t> *out, std::uint32_t value) {
   for (int i = 0; i < 4; ++i) {
     out->push_back(static_cast<std::uint8_t>(value >> (8 * i)));
@@ -42,27 +46,145 @@ SurfaceClassification classify_surface(const SurfaceFacts &facts) {
     result.reason = "mesh-format";
     return result;
   }
-  if ((facts.format & kArrayFlagUse2dVertices) == 0) {
-    // Not a 2D surface: 3D-vertex meshes in 2D are out of scope (D16).
+  if ((facts.format & (kArrayFlagCompressAttributes | kArrayFormatCustom0 |
+                       kArrayFormatCustom1)) != 0) {
+    // Compressed attributes are never float32/RGBA8-unorm as D7 requires; a canvas shader can
+    // read CUSTOM0 and CUSTOM1, which a payload does not hold.
     result.reason = "mesh-format";
     return result;
   }
-  if ((facts.format & kArrayFlagCompressAttributes) != 0) {
-    // Compressed attributes are never float32/RGBA8-unorm as D7 requires.
-    result.reason = "mesh-format";
+  const bool flat = (facts.format & kArrayFlagUse2dVertices) != 0;
+  if (flat && (facts.format & kDropped) == 0) {
+    result.ok = true;
     return result;
   }
-  constexpr std::uint64_t kDisallowed = kArrayFormatNormal | kArrayFormatTangent |
-                                        kArrayFormatTexUv2 | kArrayFormatCustom0 |
-                                        kArrayFormatCustom1 | kArrayFormatCustom2 |
-                                        kArrayFormatCustom3;
-  if ((facts.format & kDisallowed) != 0) {
-    // D7 only models VERTEX, COLOR, TEX_UV, BONES+WEIGHTS and INDEX.
+  // Decoders expect skin bytes only of a surface with both BONES and WEIGHTS.
+  const bool bones = (facts.format & kArrayFormatBones) != 0;
+  const bool weights = (facts.format & kArrayFormatWeights) != 0;
+  SurfaceLayout layout;
+  if (!surface_layout(facts.format, &layout) || bones != weights || (!flat && bones)) {
     result.reason = "mesh-format";
     return result;
   }
   result.ok = true;
+  result.convert = true;
   return result;
+}
+
+std::uint64_t converted_format(std::uint64_t format) {
+  constexpr std::uint64_t kDroppedCustomFormats =
+      (std::uint64_t{0x7} << (kArrayCustomFormatBase + 2 * kArrayCustomFormatBits)) |
+      (std::uint64_t{0x7} << (kArrayCustomFormatBase + 3 * kArrayCustomFormatBits));
+  return (format & ~(kDropped | kDroppedCustomFormats)) | kArrayFlagUse2dVertices;
+}
+
+AABB converted_aabb(AABB aabb) {
+  aabb.position.z = 0.0f;
+  aabb.size.z = 0.0f;
+  return aabb;
+}
+
+std::size_t converted_attribute_stride(std::uint64_t format) {
+  return ((format & kArrayFormatColor) != 0 ? 4u : 0u) +
+         ((format & kArrayFormatTexUv) != 0 ? 8u : 0u);
+}
+
+void convert_arrays(const SurfaceArrays &arrays, std::vector<std::uint8_t> *vertex,
+                    std::vector<std::uint8_t> *attribute) {
+  const std::size_t vertices = arrays.vertex_count;
+  vertex->resize(vertices * kConvertedPositionStride);
+  const SurfaceArray &positions = arrays.positions;
+  for (std::size_t i = 0; i < vertices; ++i) {
+    // x and y lead a position of either kind.
+    __builtin_memcpy(vertex->data() + i * kConvertedPositionStride,
+                     positions.data + i * positions.stride, kConvertedPositionStride);
+  }
+  const SurfaceArray &colors = arrays.colors;
+  const SurfaceArray &uvs = arrays.uvs;
+  const std::size_t color_bytes = colors.count != 0 ? colors.size : 0;
+  const std::size_t stride = color_bytes + (uvs.count != 0 ? uvs.size : 0);
+  attribute->resize(vertices * stride);
+  for (std::size_t i = 0; i < vertices && stride != 0; ++i) {
+    std::uint8_t *const element = attribute->data() + i * stride;
+    if (colors.count != 0) {
+      __builtin_memcpy(element, colors.data + i * colors.stride, colors.size);
+    }
+    if (uvs.count != 0) {
+      __builtin_memcpy(element + color_bytes, uvs.data + i * uvs.stride, uvs.size);
+    }
+  }
+}
+
+bool convert_region(std::uint64_t source_format, std::uint32_t vertex_count,
+                    SurfaceBufferKind kind, std::size_t offset, const std::uint8_t *data,
+                    std::size_t size, std::vector<std::uint8_t> *vertex,
+                    std::vector<std::uint8_t> *attribute, std::vector<std::uint8_t> *skin,
+                    ConvertedRange *out) {
+  SurfaceLayout layout;
+  if (!surface_layout(source_format, &layout)) {
+    return false;
+  }
+  const std::size_t end = offset + size;
+  *out = ConvertedRange{};
+  switch (kind) {
+    case SurfaceBufferKind::kVertex: {
+      const std::size_t stride = layout.position_stride;
+      const std::size_t positions = vertex_count * stride;  // the normal block follows
+      const std::size_t begin = offset < positions ? offset : positions;
+      const std::size_t stop = end < positions ? end : positions;
+      if (begin % stride != 0 || stop % stride != 0) {
+        return false;
+      }
+      const std::size_t normal = layout.normal_stride;
+      if (end > positions &&
+          (normal == 0 || (offset > positions && (offset - positions) % normal != 0) ||
+           (end - positions) % normal != 0)) {
+        return false;
+      }
+      for (std::size_t at = begin; at < stop; at += stride) {
+        __builtin_memcpy(vertex->data() + at / stride * kConvertedPositionStride,
+                         data + (at - offset), kConvertedPositionStride);
+      }
+      out->offset = begin / stride * kConvertedPositionStride;
+      out->size = (stop - begin) / stride * kConvertedPositionStride;
+      return true;
+    }
+    case SurfaceBufferKind::kAttribute: {
+      const std::size_t stride = layout.attribute_stride;
+      if (stride == 0 || offset % stride != 0 || size % stride != 0) {
+        return false;
+      }
+      const bool colored = (source_format & kArrayFormatColor) != 0;
+      const bool textured = (source_format & kArrayFormatTexUv) != 0;
+      const std::size_t kept = converted_attribute_stride(source_format);
+      for (std::size_t at = offset; at < end; at += stride) {
+        std::uint8_t *const element = attribute->data() + at / stride * kept;
+        const std::uint8_t *const from = data + (at - offset);
+        if (colored) {
+          __builtin_memcpy(element, from, 4);
+        }
+        if (textured) {
+          __builtin_memcpy(element + (colored ? 4 : 0), from + layout.uv_offset, 8);
+        }
+      }
+      out->offset = offset / stride * kept;
+      out->size = size / stride * kept;
+      return true;
+    }
+    case SurfaceBufferKind::kSkin: {
+      const std::size_t stride = layout.skin_stride;
+      if (stride == 0 || offset % stride != 0 || size % stride != 0) {
+        return false;
+      }
+      __builtin_memcpy(skin->data() + offset, data, size);
+      out->offset = offset;
+      out->size = size;
+      return true;
+    }
+    case SurfaceBufferKind::kIndex:
+      return false;
+  }
+  return false;
 }
 
 std::string payload_meta(std::int32_t primitive, std::uint64_t format, std::uint32_t vertex_count,

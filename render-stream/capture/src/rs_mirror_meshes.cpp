@@ -533,7 +533,17 @@ void Mirror::mesh_surface_update_region(std::uint64_t rid, const char *op, std::
   if (write != nullptr && surface >= 0 &&
       static_cast<std::size_t>(surface) < mesh->surfaces.size()) {
     // HC3: the region lands in the mirror's copy of the payload; no re-encode, no hash here.
-    if (apply_region(&mesh->surfaces[static_cast<std::size_t>(surface)], *write, frame)) {
+    MeshSurf &target = mesh->surfaces[static_cast<std::size_t>(surface)];
+    if (write->refuse) {
+      MeshSurf refused;
+      refused.primitive = target.primitive;
+      refused.format = target.format;
+      refused.vertex_count = target.vertex_count;
+      refused.index_count = target.index_count;
+      refused.reason = rs2::MeshReason::MeshFormat;
+      target = std::move(refused);
+      mesh_changed(mesh, frame);
+    } else if (apply_region(&target, *write, frame)) {
       mesh_changed(mesh, frame);
     }
   }

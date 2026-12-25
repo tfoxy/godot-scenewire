@@ -413,7 +413,7 @@ grc_add_test(NAME abi_decode COMMAND abi_decode_test)
 # sabotage, the texture table (ids, versions, tombstones, replace, derived unsupported entries)
 # and the clip reset of canvas_item_clear (diffed against the previous snapshot).
 add_executable(rs_mirror_test test/rs_mirror_test.cpp src/rs_flipbooks.cpp src/rs_static_textures.cpp ${GRC_MIRROR_SOURCES} src/rs_texture_delivery.cpp src/rs_shader_payload.cpp
-  src/rs_texture_payload.cpp src/rs_mesh_payload.cpp src/rs_sha256.cpp src/rs2_diff.cpp src/rs2_codec.cpp)
+  src/rs_texture_payload.cpp src/rs_mesh_payload.cpp src/rs_surface_reader.cpp src/rs_sha256.cpp src/rs2_diff.cpp src/rs2_codec.cpp)
 target_include_directories(rs_mirror_test PRIVATE src)
 target_link_libraries(rs_mirror_test PRIVATE grc_warnings grc_codecs Threads::Threads)
 grc_add_test(NAME rs_mirror COMMAND rs_mirror_test)
@@ -425,7 +425,7 @@ set_tests_properties(rs_mirror_shadow PROPERTIES ENVIRONMENT "RS_MIRROR_TEST_SHA
 # again with the shadow oracle on.
 add_executable(rs_mirror_viewport_test test/rs_mirror_viewport_test.cpp ${GRC_MIRROR_SOURCES}
   src/rs_texture_delivery.cpp src/rs_shader_payload.cpp src/rs_texture_payload.cpp
-  src/rs_mesh_payload.cpp src/rs_sha256.cpp src/rs2_diff.cpp src/rs2_codec.cpp src/rs13_predict.cpp)
+  src/rs_mesh_payload.cpp src/rs_surface_reader.cpp src/rs_sha256.cpp src/rs2_diff.cpp src/rs2_codec.cpp src/rs13_predict.cpp)
 target_include_directories(rs_mirror_viewport_test PRIVATE src)
 target_link_libraries(rs_mirror_viewport_test PRIVATE grc_warnings grc_codecs Threads::Threads)
 grc_add_test(NAME rs_mirror_viewport COMMAND rs_mirror_viewport_test)
@@ -449,7 +449,7 @@ add_executable(rs_publish_test
   src/rs_shader_payload.cpp
   src/rs_resource_store.cpp
   src/rs_texture_payload.cpp
-  src/rs_mesh_payload.cpp
+  src/rs_mesh_payload.cpp src/rs_surface_reader.cpp
   src/rs_sha256.cpp
   src/report.cpp
 )
@@ -665,7 +665,7 @@ add_executable(rs_live_test
 target_sources(rs_live_test PRIVATE src/rs_carrier_set.cpp
   src/rs_texture_preview_producer.cpp src/rs_texture_worker.cpp
   src/rs_texture_cache.cpp src/rs_texture_delivery.cpp src/rs_texture_payload.cpp src/rs_sha256.cpp
-  ${GRC_MIRROR_SOURCES} src/rs_resource_log.cpp src/rs_shader_payload.cpp src/rs_mesh_payload.cpp)
+  ${GRC_MIRROR_SOURCES} src/rs_resource_log.cpp src/rs_shader_payload.cpp src/rs_mesh_payload.cpp src/rs_surface_reader.cpp)
 target_include_directories(rs_live_test PRIVATE src test)
 target_link_libraries(rs_live_test PRIVATE grc_warnings grc_codecs grc_platform Threads::Threads)
 target_compile_definitions(rs_live_test PRIVATE
@@ -850,7 +850,7 @@ grc_add_test(NAME rs_gate8_policy COMMAND rs_gate8_policy_test)
 function(grc_item_meta_test target dev_paths)
   add_executable(${target} test/rs_item_meta_test.cpp test/rs_item_meta_host_test.cpp
     src/rs_item_meta.cpp src/rs_item_meta_host.cpp ${GRC_MIRROR_SOURCES} src/rs_texture_delivery.cpp
-    src/rs_shader_payload.cpp src/rs_texture_payload.cpp src/rs_mesh_payload.cpp src/rs_sha256.cpp
+    src/rs_shader_payload.cpp src/rs_texture_payload.cpp src/rs_mesh_payload.cpp src/rs_surface_reader.cpp src/rs_sha256.cpp
     src/rs2_diff.cpp src/rs2_codec.cpp)
   target_compile_definitions(${target} PRIVATE SCENEWIRE_DEV_PATHS=${dev_paths})
   target_include_directories(${target} PRIVATE src)
@@ -881,7 +881,7 @@ add_executable(rs_texture_worker_test
   test/rs_texture_worker_test.cpp src/rs_texture_worker.cpp ${GRC_MIRROR_SOURCES} src/rs_texture_delivery.cpp
   src/rs_texture_basis.cpp src/rs_basis_encode.cpp src/rs_astc_encode.cpp src/rs_astc_reduce.cpp src/rs_texture_cache.cpp
   src/rs_resource_log.cpp src/rs_shader_payload.cpp src/rs_texture_payload.cpp
-  src/rs_mesh_payload.cpp src/rs_sha256.cpp src/rs2_codec.cpp src/rs2_diff.cpp)
+  src/rs_mesh_payload.cpp src/rs_surface_reader.cpp src/rs_sha256.cpp src/rs2_codec.cpp src/rs2_diff.cpp)
 target_include_directories(rs_texture_worker_test PRIVATE src)
 target_link_libraries(rs_texture_worker_test PRIVATE grc_warnings grc_codecs grc_basisu grc_astcenc grc_platform Threads::Threads)
 grc_add_test(NAME rs_texture_worker COMMAND rs_texture_worker_test)
@@ -926,7 +926,7 @@ endif()
 # refinement to current, the hook log's adopt lines, GRC_ADOPT_FAULT parsing.
 add_executable(rs_adopt_test test/rs_adopt_test.cpp ${GRC_ADOPT_SOURCES} src/rs_reload.cpp src/rs_warm.cpp src/iface.cpp
   src/rs_canvas_texture_derive.cpp src/rs_canvas_texture_resolver.cpp src/rs_canvas_texture_resolver_gd.cpp
-  ${GRC_MIRROR_SOURCES} src/rs_texture_delivery.cpp src/rs_shader_payload.cpp src/rs_texture_payload.cpp src/rs_mesh_payload.cpp
+  ${GRC_MIRROR_SOURCES} src/rs_texture_delivery.cpp src/rs_shader_payload.cpp src/rs_texture_payload.cpp src/rs_mesh_payload.cpp src/rs_surface_reader.cpp
   src/rs_sha256.cpp src/rs2_diff.cpp src/rs_resource_log.cpp src/rs_texture_worker.cpp
   src/rs2_codec.cpp src/rs_variant.cpp src/rs_registry.cpp src/rs_evict.cpp
   src/rs_texture_release.cpp src/rs_refusal.cpp src/rs_hold.cpp src/report.cpp)
@@ -1107,7 +1107,7 @@ grc_add_test(NAME rs_texture_preview_producer COMMAND rs_texture_preview_produce
 # VS2: also a real mirror, so the viewport taps' ids are checked against the mirror's.
 add_executable(rs_resource_log_test
   test/rs_resource_log_test.cpp src/rs_resource_log.cpp src/rs_texture_payload.cpp
-  src/rs_mesh_payload.cpp src/rs_sha256.cpp ${GRC_MIRROR_SOURCES} src/rs_texture_delivery.cpp
+  src/rs_mesh_payload.cpp src/rs_surface_reader.cpp src/rs_sha256.cpp ${GRC_MIRROR_SOURCES} src/rs_texture_delivery.cpp
   src/rs_shader_payload.cpp src/rs2_diff.cpp src/rs2_codec.cpp src/rs13_predict.cpp)
 target_include_directories(rs_resource_log_test PRIVATE src)
 target_link_libraries(rs_resource_log_test PRIVATE grc_warnings grc_codecs Threads::Threads)
@@ -1130,7 +1130,7 @@ endif()
 
 # Gate 5: the GRM1 mesh payload encoder and its format classification.
 add_executable(rs_mesh_payload_test
-  test/rs_mesh_payload_test.cpp src/rs_mesh_payload.cpp src/rs_sha256.cpp)
+  test/rs_mesh_payload_test.cpp src/rs_mesh_payload.cpp src/rs_surface_reader.cpp src/rs_sha256.cpp)
 target_include_directories(rs_mesh_payload_test PRIVATE src)
 target_link_libraries(rs_mesh_payload_test PRIVATE grc_warnings)
 grc_add_test(NAME rs_mesh_payload COMMAND rs_mesh_payload_test)
@@ -1317,20 +1317,20 @@ grc_add_test(NAME rs_tweens COMMAND rs_tweens_test)
 
 target_sources(rs_tweens_test PRIVATE test/rs_material_tweens_test.cpp test/rs_tweens_host_test.cpp src/rs_tweens_host.cpp
   ${GRC_MIRROR_SOURCES} src/rs_texture_delivery.cpp src/rs_shader_payload.cpp
-  src/rs_texture_payload.cpp src/rs_mesh_payload.cpp src/rs_sha256.cpp src/rs2_diff.cpp)
+  src/rs_texture_payload.cpp src/rs_mesh_payload.cpp src/rs_surface_reader.cpp src/rs_sha256.cpp src/rs2_diff.cpp)
 target_link_libraries(rs_tweens_test PRIVATE Threads::Threads)
 
 # seat-hooks: capture hook, publication and engine lookup cost, with their equivalence tests.
 add_executable(rs_engine_lookup_test test/rs_engine_lookup_test.cpp src/iface.cpp src/rs_tweens_host.cpp src/rs_tweens.cpp
   src/rs2_codec.cpp ${GRC_MIRROR_SOURCES} src/rs_texture_delivery.cpp src/rs_shader_payload.cpp
-  src/rs_texture_payload.cpp src/rs_mesh_payload.cpp src/rs_sha256.cpp src/rs2_diff.cpp)
+  src/rs_texture_payload.cpp src/rs_mesh_payload.cpp src/rs_surface_reader.cpp src/rs_sha256.cpp src/rs2_diff.cpp)
 target_include_directories(rs_engine_lookup_test PRIVATE src vendor)
 target_link_libraries(rs_engine_lookup_test PRIVATE grc_warnings grc_codecs Threads::Threads)
 grc_add_test(NAME rs_engine_lookup COMMAND rs_engine_lookup_test)
 if(NOT GRC_WINDOWS)
 # Counts live heap bytes through glibc's malloc_usable_size.
 add_executable(rs_mirror_reuse_test test/rs_mirror_reuse_test.cpp src/rs2_codec.cpp ${GRC_MIRROR_SOURCES} src/rs_texture_delivery.cpp
-  src/rs_shader_payload.cpp src/rs_texture_payload.cpp src/rs_mesh_payload.cpp src/rs_sha256.cpp src/rs2_diff.cpp)
+  src/rs_shader_payload.cpp src/rs_texture_payload.cpp src/rs_mesh_payload.cpp src/rs_surface_reader.cpp src/rs_sha256.cpp src/rs2_diff.cpp)
 target_include_directories(rs_mirror_reuse_test PRIVATE src vendor)
 target_link_libraries(rs_mirror_reuse_test PRIVATE grc_warnings grc_codecs Threads::Threads)
 grc_add_test(NAME rs_mirror_reuse COMMAND rs_mirror_reuse_test)
@@ -1499,7 +1499,7 @@ add_executable(rs_recipe_stream_test test/rs_recipe_stream_test.cpp
   src/rs_flipbooks.cpp src/rs_tweens.cpp src/rs_hints.cpp src/rs_item_meta.cpp src/rs_publish.cpp src/rs13_predict.cpp
   src/rs_resource_store.cpp src/report.cpp src/rs_sha1.cpp src/rs_ws.cpp src/rs_texture_worker.cpp
   src/rs_texture_delivery.cpp ${GRC_MIRROR_SOURCES} src/rs_resource_log.cpp src/rs_shader_payload.cpp
-  src/rs_mesh_payload.cpp)
+  src/rs_mesh_payload.cpp src/rs_surface_reader.cpp)
 target_include_directories(rs_recipe_stream_test PRIVATE src test)
 target_link_libraries(rs_recipe_stream_test PRIVATE grc_warnings grc_codecs grc_platform Threads::Threads)
 grc_add_test(NAME rs_recipe_stream COMMAND rs_recipe_stream_test)

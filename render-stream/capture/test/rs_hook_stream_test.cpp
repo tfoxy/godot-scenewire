@@ -16,6 +16,7 @@
 #include <cstring>
 #include <deque>
 #include <memory>
+#include <new>
 #include <optional>
 #include <random>
 #include <string>
@@ -40,6 +41,22 @@
 #include "rs_texture_delivery.h"
 #include "rs_texture_payload.h"
 #include "vtable.h"
+
+// Counts allocations of a surface buffer's size or more while g_large_bytes is set.
+static std::atomic<std::size_t> g_large_bytes{0};
+static std::atomic<int> g_large_allocations{0};
+
+[[gnu::noinline]] void *operator new(std::size_t size) {
+  const std::size_t large = g_large_bytes.load(std::memory_order_relaxed);
+  if (large != 0 && size >= large) g_large_allocations.fetch_add(1, std::memory_order_relaxed);
+  if (void *p = std::malloc(size != 0 ? size : 1)) return p;
+  throw std::bad_alloc();
+}
+[[gnu::noinline]] void *operator new[](std::size_t size) { return ::operator new(size); }
+[[gnu::noinline]] void operator delete(void *p) noexcept { std::free(p); }
+[[gnu::noinline]] void operator delete[](void *p) noexcept { std::free(p); }
+[[gnu::noinline]] void operator delete(void *p, std::size_t) noexcept { std::free(p); }
+[[gnu::noinline]] void operator delete[](void *p, std::size_t) noexcept { std::free(p); }
 
 namespace {
 using namespace grc;
@@ -945,6 +962,205 @@ int test_replace_first(Server &s) {
   return g_replace_failures;
 }
 
+
+// --- meshes a canvas draws a converted surface of (rs_mesh_payload.h) ---------------------
+
+struct MeshData {
+  std::vector<std::uint8_t> vertex, attribute, index;
+};
+
+// `vertices` vertices as the engine lays them out: 3D with normal, tangent, colour, UV and UV2, or
+// the 2D surface of the same mesh, with colour and UV alone. An index over the first three.
+MeshData mesh_data(std::uint32_t vertices, bool flat) {
+  MeshData d;
+  const auto put = [](std::vector<std::uint8_t> *out, std::uint8_t value, std::size_t n) {
+    out->insert(out->end(), n, value);
+  };
+  for (std::uint32_t v = 0; v < vertices; ++v) {
+    const float xyz[3] = {static_cast<float>(v), static_cast<float>(2 * v), flat ? 0.0f : 5.0f};
+    const auto *bytes = reinterpret_cast<const std::uint8_t *>(xyz);
+    d.vertex.insert(d.vertex.end(), bytes, bytes + (flat ? 8 : 12));
+  }
+  if (!flat) put(&d.vertex, 0x5A, std::size_t{vertices} * 8);
+  for (std::uint32_t v = 0; v < vertices; ++v) {
+    put(&d.attribute, static_cast<std::uint8_t>(v), 4);
+    put(&d.attribute, static_cast<std::uint8_t>(v + 1), 8);
+    if (!flat) put(&d.attribute, 0x33, 8);
+  }
+  d.index = {0, 0, 1, 0, 2, 0};
+  return d;
+}
+
+constexpr std::uint64_t kFlatFormat =
+    (1u << 0) | (1u << 3) | (1u << 4) | (1u << 12) | (1ull << 25) | (1ull << 35);
+constexpr std::uint64_t kDeepFormat = (1u << 0) | (1u << 1) | (1u << 2) | (1u << 3) | (1u << 4) |
+                                      (1u << 5) | (1u << 12) | (1ull << 35);
+
+RID add_mesh(Server &s, const MeshData &d, std::uint32_t vertices, std::uint64_t format,
+             int *large_allocations = nullptr, Bytes *skin = nullptr) {
+  Bytes vertex(d.vertex.size()), attribute(d.attribute.size()), index(d.index.size());
+  std::memcpy(vertex.data(), d.vertex.data(), d.vertex.size());
+  std::memcpy(attribute.data(), d.attribute.data(), d.attribute.size());
+  std::memcpy(index.data(), d.index.data(), d.index.size());
+  SurfaceDataPrefix sd{};
+  sd.primitive = 3;
+  sd.format = format;
+  sd.vertex_data = vertex.vector();
+  sd.attribute_data = attribute.vector();
+  sd.index_data = index.vector();
+  if (skin != nullptr) sd.skin_data = skin->vector();
+  sd.vertex_count = vertices;
+  sd.index_count = 3;
+  sd.aabb = {{0, 0, (format & (1ull << 25)) != 0 ? 0.0f : 5.0f},
+             {static_cast<float>(vertices), static_cast<float>(2 * vertices),
+              (format & (1ull << 25)) != 0 ? 0.0f : 0.5f}};
+  const RID mesh = s.create<kMeshCreateSlot>();
+  g_large_allocations = 0;
+  g_large_bytes = large_allocations != nullptr ? std::size_t{vertices} * 8 : 0;
+  s.call<kMeshSurface>(mesh, static_cast<const SurfaceDataPrefix *>(&sd));
+  g_large_bytes = 0;
+  if (large_allocations != nullptr) *large_allocations = g_large_allocations;
+  return mesh;
+}
+
+void start_mesh_stream() {
+  start_stream();
+  rs::mirror_instance().set_dynamic_hash_readers(true, true);
+  rs::resource_log().release();
+  rs::resource_log().start(0, 1, true);
+}
+
+template <Slot S>
+void update(Server &s, RID mesh, int offset, const std::uint8_t *data, std::size_t size) {
+  Bytes bytes(size);
+  std::memcpy(bytes.data(), data, size);
+  const Vector<std::uint8_t> vector = bytes.vector();
+  s.call<S>(mesh, 0, offset, &vector);
+}
+
+// A canvas shader's skin data is one buffer of bones and weights, and a decoder expects it only of
+// a surface with both.
+int test_lone_skin_bit(Server &s) {
+  const int before = g_replace_failures;
+  constexpr std::uint32_t kVertices = 3;
+  constexpr std::uint64_t kUv2 = 1u << 5, kBones = 1u << 10, kWeights = 1u << 11;
+  start_mesh_stream();
+  MeshData d = mesh_data(kVertices, true);
+  d.attribute.assign(std::size_t{kVertices} * 20, 0x11);  // colour, UV and UV2
+  for (const std::uint64_t bits : {kBones, kWeights, kBones | kWeights}) {
+    Bytes skin(std::size_t{kVertices} * (bits == (kBones | kWeights) ? 16 : 8));
+    add_mesh(s, d, kVertices, kFlatFormat | kUv2 | bits, nullptr, &skin);
+  }
+  const rs2::Snapshot snapshot = rs::mirror_instance().snapshot(1, 1).state;
+  expect(snapshot.meshes.size() == 3, "three meshes");
+  if (snapshot.meshes.size() == 3) {
+    for (std::size_t i = 0; i < 2; ++i) {
+      const auto &mesh = snapshot.meshes[i];
+      expect(mesh.status == rs2::MeshStatus::Unsupported && mesh.has_reason &&
+                 mesh.reason == rs2::MeshReason::MeshFormat && mesh.surfaces.empty(),
+             std::string(i == 0 ? "bones" : "weights") + " alone: refused as mesh-format");
+    }
+    expect(snapshot.meshes[2].status == rs2::MeshStatus::Ok &&
+               snapshot.meshes[2].surfaces.size() == 1,
+           "bones and weights together: ok");
+  }
+  rs::resource_log().take_lines();
+  rs::adopt_resources_end();
+  return g_replace_failures - before;
+}
+
+int test_converted_meshes(Server &s) {
+  const int before = g_replace_failures;
+  constexpr std::uint32_t kVertices = 4096;  // odd counts are rs_mesh_payload_test's
+  const MeshData flat = mesh_data(kVertices, true), deep = mesh_data(kVertices, false);
+  start_mesh_stream();
+  int flat_copies = 0, deep_copies = 0;
+  const RID flat_mesh = add_mesh(s, flat, kVertices, kFlatFormat, &flat_copies);
+  const RID deep_mesh = add_mesh(s, deep, kVertices, kDeepFormat, &deep_copies);
+  // The kept vertex and attribute buffers, the encoded payload and the payload's shared bytes,
+  // whichever way the surface came.
+  expect(flat_copies == 4, "a surface accepted today allocates its data " +
+                               std::to_string(flat_copies) + " times");
+  expect(deep_copies == flat_copies,
+         "a converted surface allocates its data " + std::to_string(deep_copies) + " times");
+
+  auto &m = rs::mirror_instance();
+  const auto entries = [&m] {
+    const rs2::Snapshot snapshot = m.snapshot(1, 1).state;
+    std::vector<rs2::MeshEntry> out;
+    for (const auto &entry : snapshot.meshes) out.push_back(entry);
+    return out;
+  };
+  const auto same = [&](const std::string &label) {
+    const auto meshes = entries();
+    const bool ok = meshes.size() == 2 && meshes[0].status == rs2::MeshStatus::Ok &&
+                    meshes[1].status == rs2::MeshStatus::Ok && meshes[0].surfaces.size() == 1 &&
+                    meshes[1].surfaces.size() == 1;
+    expect(ok, label + ": both meshes are ok");
+    if (!ok) return std::string();
+    const auto &a = meshes[0].surfaces[0];
+    const auto &b = meshes[1].surfaces[0];
+    expect(a.hash == b.hash && a.payload_bytes == b.payload_bytes && a.format == b.format,
+           label + ": the converted surface is the 2D surface's payload");
+    return a.hash;
+  };
+  const std::string created = same("created");
+  const std::vector<std::uint8_t> raw = rs::encode_payload(
+      3, kFlatFormat, kVertices, 3,
+      {{0, 0, 0}, {static_cast<float>(kVertices), static_cast<float>(2 * kVertices), 0}}, {},
+      flat.vertex.data(), flat.vertex.size(), flat.attribute.data(), flat.attribute.size(), nullptr,
+      0, flat.index.data(), flat.index.size());
+  const auto first = entries();
+  expect(!first.empty() && first[0].surfaces.size() == 1 &&
+             first[0].surfaces[0].hash == sha256_hex(raw.data(), raw.size()),
+         "a surface accepted today holds the engine's own bytes");
+
+  // Whole vertices: two positions, then the whole vertex buffer (positions and normals), then two
+  // attribute elements.
+  const float moved_xy[4] = {100, 101, 102, 103};
+  const float moved_xyz[6] = {100, 101, 9, 102, 103, 9};
+  update<kMeshVertex>(s, flat_mesh, 8, reinterpret_cast<const std::uint8_t *>(moved_xy), 16);
+  update<kMeshVertex>(s, deep_mesh, 12, reinterpret_cast<const std::uint8_t *>(moved_xyz), 24);
+  const std::string moved_hash = same("two positions");
+  expect(moved_hash != created, "two positions: the payload changed");
+  update<kMeshVertex>(s, flat_mesh, 0, flat.vertex.data(), flat.vertex.size());
+  update<kMeshVertex>(s, deep_mesh, 0, deep.vertex.data(), deep.vertex.size());
+  expect(same("the whole vertex buffer") == created, "the whole vertex buffer: restored");
+  const MeshData other = mesh_data(3, true), other_deep = mesh_data(3, false);
+  update<kMeshAttribute>(s, flat_mesh, 2 * 12, other.attribute.data(), 24);
+  update<kMeshAttribute>(s, deep_mesh, 2 * 20, other_deep.attribute.data(), 40);
+  expect(same("two attribute elements") != created, "two attribute elements: the payload changed");
+
+  // Part of a vertex: the surface accepted today takes it; the converted one is refused from then
+  // on, in the mirror and the hook log alike.
+  const std::uint8_t four[4] = {1, 2, 3, 4};
+  const auto before_partial = entries();
+  update<kMeshVertex>(s, flat_mesh, 4, four, 4);
+  update<kMeshVertex>(s, deep_mesh, 4, four, 4);
+  const auto refused = entries();
+  if (refused.size() == 2 && before_partial.size() == 2) {
+    expect(refused[0].status == rs2::MeshStatus::Ok &&
+               refused[0].surfaces[0].hash != before_partial[0].surfaces[0].hash,
+           "a partial write of an accepted surface lands");
+    expect(refused[1].status == rs2::MeshStatus::Unsupported && refused[1].has_reason &&
+               refused[1].reason == rs2::MeshReason::MeshFormat &&
+               refused[1].surfaces.empty() &&
+               refused[1].version == before_partial[1].version + 1,
+           "a partial write of a converted surface refuses it");
+  }
+  update<kMeshVertex>(s, deep_mesh, 0, deep.vertex.data(), deep.vertex.size());
+  const auto after = entries();
+  expect(after.size() == 2 && after[1].status == rs2::MeshStatus::Unsupported &&
+             after[1].version == refused[1].version + 1,
+         "a refused surface stays refused");
+  const std::string lines = rs::resource_log().take_lines();
+  expect(after.size() == 2 && logged(lines, deep_mesh.id) == std::to_string(after[1].id) + " " +
+                                  std::to_string(after[1].version) + " mesh unsupported",
+         "the hook log agrees: " + logged(lines, deep_mesh.id));
+  rs::adopt_resources_end();
+  return g_replace_failures - before;
+}
+
 }  // namespace
 
 int main(int argc, char **argv) {
@@ -966,6 +1182,8 @@ int main(int argc, char **argv) {
     std::printf("rs_hook_stream_test threads: %d failures\n", failures);
   } else {
     if (mode.empty()) failures += test_replace_first(server);
+    if (mode.empty()) failures += test_converted_meshes(server);
+    if (mode.empty()) failures += test_lone_skin_bit(server);
     const std::uint32_t seeds = argc > 2 ? static_cast<std::uint32_t>(std::atoi(argv[2])) : 12;
     std::string all;
     for (std::uint32_t seed = 1; seed <= seeds; ++seed) {

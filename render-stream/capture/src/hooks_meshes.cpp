@@ -123,6 +123,7 @@ rs::MeshSurfaceCopy copy_mesh_surface(const SurfaceView &sd, MeshSurfaceBuffer *
   buffer->index_count = sd.index_count;
   buffer->aabb = sd.aabb;
   buffer->uv_scale = sd.uv_scale;
+  buffer->source_format = 0;
   buffer->vertex_data.clear();
   buffer->attribute_data.clear();
   buffer->skin_data.clear();
@@ -134,12 +135,33 @@ rs::MeshSurfaceCopy copy_mesh_surface(const SurfaceView &sd, MeshSurfaceBuffer *
     return copy;
   }
 
+  // What the payload holds: the engine's surface, or its conversion (rs_mesh_payload.h).
+  rs::SurfaceArrays arrays;
+  uint64_t format = sd.format;
+  AABB aabb = sd.aabb;
+  size_t vertex_bytes = sd.vertex_bytes;
+  size_t attribute_bytes = sd.attribute_bytes;
+  if (classification.convert) {
+    if (!rs::read_surface(sd.format, sd.vertex_count, sd.index_count,
+                          {sd.vertex, sd.vertex_bytes}, {sd.attribute, sd.attribute_bytes},
+                          {sd.skin, sd.skin_bytes}, {sd.index, sd.index_bytes}, &arrays)) {
+      copy.status = "unsupported";
+      copy.reason = "mesh-format";
+      return copy;
+    }
+    format = rs::converted_format(sd.format);
+    aabb = rs::converted_aabb(sd.aabb);
+    vertex_bytes = static_cast<size_t>(sd.vertex_count) * rs::kConvertedPositionStride;
+    attribute_bytes =
+        static_cast<size_t>(sd.vertex_count) * rs::converted_attribute_stride(sd.format);
+  }
+
   const std::string meta = rs::payload_meta(
-      sd.primitive, sd.format, sd.vertex_count, sd.index_count,
-      static_cast<int64_t>(sd.vertex_bytes), static_cast<int64_t>(sd.attribute_bytes),
-      static_cast<int64_t>(sd.skin_bytes), static_cast<int64_t>(sd.index_bytes));
-  const uint64_t data_bytes = static_cast<uint64_t>(sd.vertex_bytes) +
-                              static_cast<uint64_t>(sd.attribute_bytes) +
+      sd.primitive, format, sd.vertex_count, sd.index_count, static_cast<int64_t>(vertex_bytes),
+      static_cast<int64_t>(attribute_bytes), static_cast<int64_t>(sd.skin_bytes),
+      static_cast<int64_t>(sd.index_bytes));
+  const uint64_t data_bytes = static_cast<uint64_t>(vertex_bytes) +
+                              static_cast<uint64_t>(attribute_bytes) +
                               static_cast<uint64_t>(sd.skin_bytes) +
                               static_cast<uint64_t>(sd.index_bytes);
   if (rs::mesh_payload_size(meta, data_bytes) > g_resource_policy.max_payload_bytes) {
@@ -150,12 +172,19 @@ rs::MeshSurfaceCopy copy_mesh_surface(const SurfaceView &sd, MeshSurfaceBuffer *
   buffer->payload_data_offset = static_cast<size_t>(rs::mesh_payload_size(meta, 0));
 
   const uint64_t t0 = now_ns();
-  assign_bytes(&buffer->vertex_data, sd.vertex, sd.vertex_bytes);
-  assign_bytes(&buffer->attribute_data, sd.attribute, sd.attribute_bytes);
+  if (classification.convert) {
+    copy.format = buffer->format = format;
+    buffer->aabb = aabb;
+    buffer->source_format = sd.format;
+    rs::convert_arrays(arrays, &buffer->vertex_data, &buffer->attribute_data);
+  } else {
+    assign_bytes(&buffer->vertex_data, sd.vertex, sd.vertex_bytes);
+    assign_bytes(&buffer->attribute_data, sd.attribute, sd.attribute_bytes);
+  }
   assign_bytes(&buffer->skin_data, sd.skin, sd.skin_bytes);
   assign_bytes(&buffer->index_data, sd.index, sd.index_bytes);
   auto payload = std::make_shared<rs::PayloadBytes>(rs::encode_payload(
-      sd.primitive, sd.format, sd.vertex_count, sd.index_count, sd.aabb, sd.uv_scale,
+      sd.primitive, format, sd.vertex_count, sd.index_count, aabb, sd.uv_scale,
       buffer->vertex_data.data(), buffer->vertex_data.size(), buffer->attribute_data.data(),
       buffer->attribute_data.size(), buffer->skin_data.data(), buffer->skin_data.size(),
       buffer->index_data.data(), buffer->index_data.size()));
@@ -289,8 +318,9 @@ PodEntry<RegionKey> region(RID mesh, int surface, int offset, const Vector<uint8
 // GLES3 would (gles3m:536-594): out of range or empty is "rejected" and changes nothing; an
 // unknown mesh or surface index is "unknown"; a surface already `unsupported` (D7) only bumps the
 // version. The omit-op sabotage leaves the retained bytes stale, as
-// for a texture.
-enum class MeshBuffer { kVertex, kAttribute, kSkin, kIndex };
+// for a texture. A converted surface (rs_mesh_payload.h) takes whole vertices, converted; any other
+// update refuses it.
+using MeshBuffer = rs::SurfaceBufferKind;
 
 const char *mesh_buffer_name(MeshBuffer which) {
   switch (which) {
@@ -334,6 +364,39 @@ std::vector<uint8_t> *mesh_buffer_field(MeshSurfaceBuffer *buffer, MeshBuffer wh
   return nullptr;
 }
 
+// The size of the engine's buffer of a surface whose kept buffer of that kind has `kept` bytes.
+uint64_t engine_buffer_bytes(const MeshSurfaceBuffer &buffer, MeshBuffer which, size_t kept) {
+  rs::SurfaceLayout layout;
+  if (buffer.source_format == 0 || !rs::surface_layout(buffer.source_format, &layout)) {
+    return kept;
+  }
+  if (which == MeshBuffer::kVertex) {
+    return static_cast<uint64_t>(buffer.vertex_count) *
+           (layout.position_stride + layout.normal_stride);
+  }
+  if (which == MeshBuffer::kAttribute) {
+    return static_cast<uint64_t>(buffer.vertex_count) * layout.attribute_stride;
+  }
+  return kept;  // skin and index go in as they are
+}
+
+// Drops a surface's bytes and returns the refused surface's description, for the hook log.
+rs::MeshSurfaceCopy refuse_mesh_surface(MeshSurfaceBuffer *buffer) {
+  buffer->ok = false;
+  buffer->source_format = 0;
+  buffer->vertex_data = {};
+  buffer->attribute_data = {};
+  buffer->skin_data = {};
+  buffer->index_data = {};
+  rs::MeshSurfaceCopy copy;
+  copy.reason = "mesh-format";
+  copy.primitive = buffer->primitive;
+  copy.format = buffer->format;
+  copy.vertex_count = buffer->vertex_count;
+  copy.index_count = buffer->index_count;
+  return copy;
+}
+
 void handle_mesh_region_update(MeshBuffer which, RID mesh, int32_t surface, int32_t offset,
                                const Vector<uint8_t> *data) {
   if (!log_active()) {
@@ -350,6 +413,7 @@ void handle_mesh_region_update(MeshBuffer which, RID mesh, int32_t surface, int3
   const MeshSurfaceBuffer *written = nullptr;
   rs::MeshRegionWrite write;
   const rs::MeshRegionWrite *new_write = nullptr;
+  bool refused = false;
   auto it = g_mesh_buffers.find(mesh.id);
   if (it != g_mesh_buffers.end() && surface >= 0 &&
       static_cast<size_t>(surface) < it->second.size()) {
@@ -358,37 +422,56 @@ void handle_mesh_region_update(MeshBuffer which, RID mesh, int32_t surface, int3
       outcome = "applied";  // Q3b: an already-unsupported surface only bumps the version.
     } else {
       std::vector<uint8_t> *field = mesh_buffer_field(&buffer, which);
+      // The engine's buffer is the one written: of a converted surface, larger than the one kept.
+      const uint64_t engine_bytes = engine_buffer_bytes(buffer, which, field->size());
       const bool in_bounds = data != nullptr && bytes > 0 && offset >= 0 &&
                              static_cast<uint64_t>(offset) + static_cast<uint64_t>(bytes) <=
-                                 field->size();
+                                 engine_bytes;
       if (!in_bounds) {
         outcome = "rejected";
       } else {
         outcome = "applied";
         if (!omit) {
-          std::memcpy(field->data() + offset, data->ptr(), static_cast<size_t>(bytes));
-          // the mirror writes the same bytes into its own copy of
-          // the payload; only the hook log's line needs the re-encoded surface's hash.
-          size_t base = buffer.payload_data_offset;
-          if (which != MeshBuffer::kVertex) {
-            base += buffer.vertex_data.size();
+          // The bytes of the kept buffer this update changed.
+          rs::ConvertedRange range{static_cast<size_t>(offset), static_cast<size_t>(bytes)};
+          if (buffer.source_format == 0) {
+            std::memcpy(field->data() + range.offset, data->ptr(), range.size);
+          } else {
+            refused = !rs::convert_region(
+                buffer.source_format, buffer.vertex_count, which, static_cast<size_t>(offset),
+                data->ptr(), static_cast<size_t>(bytes), &buffer.vertex_data,
+                &buffer.attribute_data, &buffer.skin_data, &range);
           }
-          if (which == MeshBuffer::kSkin || which == MeshBuffer::kIndex) {
-            base += buffer.attribute_data.size();
+          if (refused) {
+            logged = refuse_mesh_surface(&buffer);
+            write.refuse = true;
+            new_write = &write;
+          } else {
+            // the mirror writes the same bytes into its own copy of
+            // the payload; only the hook log's line needs the re-encoded surface's hash.
+            size_t base = buffer.payload_data_offset;
+            if (which != MeshBuffer::kVertex) {
+              base += buffer.vertex_data.size();
+            }
+            if (which == MeshBuffer::kSkin || which == MeshBuffer::kIndex) {
+              base += buffer.attribute_data.size();
+            }
+            if (which == MeshBuffer::kIndex) {
+              base += buffer.skin_data.size();
+            }
+            if (range.size != 0) {
+              write.offset = base + range.offset;
+              write.data = field->data() + range.offset;
+              write.size = range.size;
+              new_write = &write;
+            }
+            if (resources().wants_lines()) {
+              rs::PayloadPtr encoded;
+              logged = rehash_mesh_surface(buffer, &encoded);
+              g_mesh_region_rehashes.fetch_add(1, std::memory_order_relaxed);
+            }
+            written = &buffer;
           }
-          if (which == MeshBuffer::kIndex) {
-            base += buffer.skin_data.size();
-          }
-          write.offset = base + static_cast<size_t>(offset);
-          write.data = data->ptr();
-          write.size = static_cast<size_t>(bytes);
-          new_write = &write;
-          if (resources().wants_lines()) {
-            rs::PayloadPtr encoded;
-            logged = rehash_mesh_surface(buffer, &encoded);
-            g_mesh_region_rehashes.fetch_add(1, std::memory_order_relaxed);
-          }
-          written = &buffer;
         }
       }
     }
@@ -399,7 +482,7 @@ void handle_mesh_region_update(MeshBuffer which, RID mesh, int32_t surface, int3
                                         std::strcmp(outcome, "applied") == 0, new_write,
                                         current_frame());
   }
-  if (!resources().wants_lines()) {
+  if (!resources().wants_lines() && !refused) {
     if (!omit && std::strcmp(outcome, "applied") == 0) {
       if (written != nullptr) {
         resources().mesh_surface_rewritten(mesh.id, surface, written->primitive, written->format,

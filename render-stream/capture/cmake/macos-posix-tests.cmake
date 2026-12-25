@@ -18,7 +18,7 @@ target_link_libraries(rs_texture_cache_test PRIVATE grc_codecs grc_platform)
 grc_macos_test(rs_publish test/rs_publish_test.cpp src/rs2_codec.cpp src/rs2_diff.cpp
   src/rs_publish.cpp src/rs_item_meta.cpp src/rs13_predict.cpp ${GRC_MIRROR_SOURCES}
   src/rs_texture_delivery.cpp src/rs_shader_payload.cpp src/rs_resource_store.cpp
-  src/rs_texture_payload.cpp src/rs_mesh_payload.cpp src/rs_sha256.cpp src/report.cpp)
+  src/rs_texture_payload.cpp src/rs_mesh_payload.cpp src/rs_surface_reader.cpp src/rs_sha256.cpp src/report.cpp)
 target_link_libraries(rs_publish_test PRIVATE grc_codecs grc_platform)
 target_compile_definitions(rs_publish_test PRIVATE
   GRC_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}/rs_publish_test_tmp")

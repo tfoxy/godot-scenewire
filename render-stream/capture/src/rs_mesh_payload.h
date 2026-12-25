@@ -12,11 +12,26 @@
 // as for GRT1: rs_sha256.h). `<primitive>` is one of "points", "lines", "line_strip", "triangles",
 // "triangle_strip" (RS::PrimitiveType, servers/rendering_server.h:357-364).
 //
-// D7's format policy decides `ok` vs `unsupported` from the primitive and format bits alone (never
-// from the buffer bytes): 2D positions (`ARRAY_FLAG_USE_2D_VERTICES`), optional `COLOR`, `TEX_UV`,
-// `INDEX`, `BONES`+`WEIGHTS`; never `ARRAY_FLAG_COMPRESS_ATTRIBUTES`, `NORMAL`, `TANGENT`, `TEX_UV2`
-// or a custom channel; never blend-shape data. Engine-free: every bit here is reproduced from
-// servers/rendering_server.h, never read from a live engine.
+// A payload holds what a canvas shader can read of a surface: 2D positions, colour, UV, bones and
+// weights, and the index. Both renderers' canvas.glsl declare no other vertex input but CUSTOM0 and
+// CUSTOM1 (servers/rendering/renderer_rd/shaders/canvas.glsl: vertex_attrib, color_attrib,
+// uv_attrib, custom0_attrib, custom1_attrib, bone_attrib, weight_attrib;
+// drivers/gles3/shaders/canvas.glsl: the same without the bones).
+//
+// D7's format policy decides `ok` vs `unsupported` from the primitive and format bits (never from
+// the buffer bytes):
+//
+// - 2D positions (`ARRAY_FLAG_USE_2D_VERTICES`) with optional `COLOR`, `TEX_UV`, `INDEX` and
+//   `BONES`+`WEIGHTS` go in as the engine holds them.
+// - 3D positions, `NORMAL`, `TANGENT`, `TEX_UV2`, `CUSTOM2` and `CUSTOM3` are converted: the z
+//   component and those channels are left out, and the payload is that of an ordinary 2D surface
+//   (converted_format). Only the current format version (rs_surface_reader.h).
+// - `CUSTOM0` or `CUSTOM1` (a canvas shader can read them), `ARRAY_FLAG_COMPRESS_ATTRIBUTES`,
+//   skin data on 3D positions, one of `BONES` and `WEIGHTS` alone on a surface to convert, and
+//   blend-shape data are refused.
+//
+// Engine-free: every bit here is reproduced from servers/rendering_server.h, never read from a live
+// engine.
 #ifndef GRC_RS_MESH_PAYLOAD_H
 #define GRC_RS_MESH_PAYLOAD_H
 
@@ -26,6 +41,7 @@
 #include <vector>
 
 #include "abi.h"
+#include "rs_surface_reader.h"
 
 namespace grc {
 namespace rs {
@@ -74,6 +90,7 @@ struct SurfaceFacts {
 
 struct SurfaceClassification {
   bool ok = false;
+  bool convert = false;  // ok, and the payload holds the converted surface
   std::string reason;  // "" when ok; "mesh-format" | "mesh-blend-shapes"
 };
 
@@ -81,6 +98,41 @@ struct SurfaceClassification {
 // depends on GRC_RESOURCE_MAX_PAYLOAD_BYTES, a capture-wide policy: see copy_mesh_surface in
 // hooks.cpp, which calls this first and only then checks the encoded size).
 SurfaceClassification classify_surface(const SurfaceFacts &facts);
+
+// The format bits of a converted surface: `format` without NORMAL, TANGENT, TEX_UV2, CUSTOM2,
+// CUSTOM3 and the last two's custom-format fields, with ARRAY_FLAG_USE_2D_VERTICES set.
+std::uint64_t converted_format(std::uint64_t format);
+
+// The engine's bounds without depth.
+AABB converted_aabb(AABB aabb);
+
+// The converted vertex and attribute strides (2 x f32; colour and UV).
+constexpr std::size_t kConvertedPositionStride = 8;
+std::size_t converted_attribute_stride(std::uint64_t format);
+
+// Writes the converted vertex and attribute buffers of `arrays` (read_surface of the engine's
+// buffers). Skin and index go in as they are.
+void convert_arrays(const SurfaceArrays &arrays, std::vector<std::uint8_t> *vertex,
+                    std::vector<std::uint8_t> *attribute);
+
+enum class SurfaceBufferKind { kVertex, kAttribute, kSkin, kIndex };
+
+// The bytes of a converted buffer (that of the same kind) a region write changed; size 0 when it
+// wrote only what the conversion leaves out.
+struct ConvertedRange {
+  std::size_t offset = 0;
+  std::size_t size = 0;
+};
+
+// Applies a region write of an engine buffer to the converted buffers. `source_format` is the
+// engine's format; the write is within the engine's buffer. Only whole vertex elements are
+// converted (in the vertex buffer: whole positions and whole normal/tangent elements). False, with
+// nothing written, for anything else: a partial element, or a write of the index buffer.
+bool convert_region(std::uint64_t source_format, std::uint32_t vertex_count,
+                    SurfaceBufferKind kind, std::size_t offset, const std::uint8_t *data,
+                    std::size_t size, std::vector<std::uint8_t> *vertex,
+                    std::vector<std::uint8_t> *attribute, std::vector<std::uint8_t> *skin,
+                    ConvertedRange *out);
 
 // The canonical meta JSON for the shape.
 std::string payload_meta(std::int32_t primitive, std::uint64_t format, std::uint32_t vertex_count,

@@ -188,6 +188,9 @@ struct MeshRegionWrite {
   std::size_t offset = 0;
   const std::uint8_t *data = nullptr;
   std::size_t size = 0;
+  // Instead of a write: the surface is refused (mesh-format) from this update on, an update of a
+  // converted surface that cannot be converted.
+  bool refuse = false;
 };
 
 // What a shader-code hook hands the mirror: the hook log's

@@ -113,7 +113,7 @@ set(GRC_CAPTURE_SOURCES
   src/rs_texture_delivery.cpp
   src/rs_publish.cpp
   src/rs13_predict.cpp
-  src/rs_mesh_payload.cpp
+  src/rs_mesh_payload.cpp src/rs_surface_reader.cpp
   src/rs_resource_log.cpp
   src/rs_resource_store.cpp
   src/rs_root_query.cpp

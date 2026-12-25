@@ -11,6 +11,9 @@ recording and the hook log. Nothing is rendered.
   names it and one before. Both are published as adopted `image` textures with the source's size,
   both materials are `ok`, and the hook log gives every texture the ID the stream does, including
   one created afterwards.
+- **A 3D-format mesh a canvas draws.** One quad is built twice, from 2D vertices and from 3D vertices
+  with depth, normals, tangents and UV2. Both meshes are `ok`, both are drawn, and their surfaces are
+  the same payload.
 
 ## Running
 
