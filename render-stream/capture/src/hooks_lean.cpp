@@ -53,10 +53,21 @@ using FnCanvasTextureShading = void (*)(void *, RID, const Color *, float);
 
 void hook_canvas_texture_set_shading_parameters(void *self, RID rid, const Color *color,
                                                   float shininess) {
+  OffmainGuard inflight;
   bump(kCanvasTextureSetShadingParameters);
   original<FnCanvasTextureShading>(kCanvasTextureSetShadingParameters)(self, rid, color, shininess);
   if (rs::registry_on() && color)
     rs::registry_note_canvas_shading(rid.id, {color->r, color->g, color->b, color->a}, shininess);
+  if (!g_canvas2d || color == nullptr || !(streaming() || log_active())) {
+    return;  // only canvas2d carries the shading
+  }
+  const rs2::Color4 specular = {color->r, color->g, color->b, color->a};
+  std::lock_guard<std::mutex> order(g_texture_order);
+  const bool omit = omitted("canvas_texture_set_shading_parameters");
+  if (streaming() && !omit) {
+    mirror().canvas_texture_set_shading(rid.id, specular, shininess, current_frame());
+  }
+  resources().canvas_texture_set_shading(tap_context(), rid.id, specular, shininess, omit);
 }
 
 void hook_material_set_next_pass(void *self, RID rid, RID next) {
@@ -150,6 +161,14 @@ void lean_canvas_texture_set_channel(void *self, RID canvas_texture, int32_t cha
   original<FnCanvasTextureSetChannel>(kCanvasTextureSetChannel)(self, canvas_texture, channel,
                                                                 texture);
   if (rs::registry_on()) rs::registry_note_canvas_channel(canvas_texture.id, channel, texture.id);
+}
+
+void lean_canvas_texture_set_shading_parameters(void *self, RID rid, const Color *color,
+                                                float shininess) {
+  bump(kCanvasTextureSetShadingParameters);
+  original<FnCanvasTextureShading>(kCanvasTextureSetShadingParameters)(self, rid, color, shininess);
+  if (rs::registry_on() && color)
+    rs::registry_note_canvas_shading(rid.id, {color->r, color->g, color->b, color->a}, shininess);
 }
 
 void lean_canvas_texture_set_texture_filter(void *self, RID canvas_texture, int32_t filter) {
@@ -528,7 +547,7 @@ void *lean_hook(HookId id) {
   case kMaterialSetShader: return as_ptr(&LeanThunk<kMaterialSetShader, &lean_material_set_shader>::call);
   case kMaterialSetNextPass: return as_ptr(&LeanThunk<kMaterialSetNextPass, &hook_material_set_next_pass>::call);
   case kMaterialSetRenderPriority: return as_ptr(&LeanThunk<kMaterialSetRenderPriority, &hook_material_set_render_priority>::call);
-  case kCanvasTextureSetShadingParameters: return as_ptr(&LeanThunk<kCanvasTextureSetShadingParameters, &hook_canvas_texture_set_shading_parameters>::call);
+  case kCanvasTextureSetShadingParameters: return as_ptr(&LeanThunk<kCanvasTextureSetShadingParameters, &lean_canvas_texture_set_shading_parameters>::call);
   case kShaderSetDefaultTextureParameter: return as_ptr(&LeanThunk<kShaderSetDefaultTextureParameter, &lean_shader_set_default_texture_parameter>::call);
   case kFree: return as_ptr(&LeanThunk<kFree, &lean_free>::call);
   case kCanvasTextureSetChannel: return as_ptr(&LeanThunk<kCanvasTextureSetChannel, &lean_canvas_texture_set_channel>::call);

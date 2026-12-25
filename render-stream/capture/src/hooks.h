@@ -250,9 +250,9 @@ bool hooks_adopt_multimesh(uint64_t rid, rs::Mirror::MultimeshAdopt adopt);
 
 // PM9 (late-arm canvas texture adoption; rs_adopt.h adopt_canvas_texture_ref): registers an
 // adopted canvas texture (Mirror::canvas_texture_adopt) with its hook-log line, as
-// canvas_texture_create + set_channel would have.
+// canvas_texture_create + set_channel would have. `shading` matters under canvas2d only.
 bool hooks_adopt_canvas_texture(uint64_t rid, uint64_t diffuse, uint64_t normal, uint64_t specular,
-                                int32_t filter, int32_t repeat);
+                                int32_t filter, int32_t repeat, const rs::CanvasShading &shading = {});
 
 // Serialised counters and captured values.
 std::string hooks_counters_json(uint64_t frames_total, uint64_t frames_armed);

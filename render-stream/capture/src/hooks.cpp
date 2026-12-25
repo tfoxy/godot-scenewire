@@ -249,6 +249,7 @@ bool hooks_viewports_planned() { return g_viewports_hooked; }
 void hooks_set_canvas2d(bool enabled) {
   g_canvas2d = enabled;
   rs::mirror_instance().set_canvas2d(enabled);
+  rs::resource_log().set_canvas2d(enabled);
 }
 
 bool hooks_canvas2d_planned() {
@@ -509,7 +510,7 @@ bool hooks_adopt_multimesh(uint64_t rid, rs::Mirror::MultimeshAdopt adopt) {
 }
 
 bool hooks_adopt_canvas_texture(uint64_t rid, uint64_t diffuse, uint64_t normal, uint64_t specular,
-                                int32_t filter, int32_t repeat) {
+                                int32_t filter, int32_t repeat, const rs::CanvasShading &shading) {
   OffmainGuard inflight;
   if (inflight.standby()) return false;
   if (rid == 0 || !streaming() || !log_active()) {
@@ -519,7 +520,8 @@ bool hooks_adopt_canvas_texture(uint64_t rid, uint64_t diffuse, uint64_t normal,
   if (mirror().knows_texture(rid)) {
     return false;
   }
-  mirror().canvas_texture_adopt(rid, diffuse, normal, specular, filter, repeat, current_frame());
+  mirror().canvas_texture_adopt(rid, diffuse, normal, specular, filter, repeat, current_frame(),
+                                shading);
   resources().canvas_texture_create(tap_context(), rid, false);
   resources().canvas_texture_set_channel(tap_context(), rid, 0, diffuse, false);
   if (normal != 0) resources().canvas_texture_set_channel(tap_context(), rid, 1, normal, false);
@@ -528,6 +530,10 @@ bool hooks_adopt_canvas_texture(uint64_t rid, uint64_t diffuse, uint64_t normal,
   // resource log now, for a non-default value (a fresh CanvasTexture is DEFAULT for both).
   if (filter != 0) resources().canvas_texture_set_filter(tap_context(), rid, filter, false);
   if (repeat != 0) resources().canvas_texture_set_repeat(tap_context(), rid, repeat, false);
+  if (g_canvas2d) {
+    resources().canvas_texture_set_shading(tap_context(), rid, shading.color, shading.shininess,
+                                           false);
+  }
   return true;
 }
 
