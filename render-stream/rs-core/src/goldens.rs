@@ -2,6 +2,7 @@
 
 use crate::canon;
 use crate::item_meta::{ItemMetaAsk, ItemMetaDump, ItemMetaRequest};
+use crate::json::Doc;
 use crate::payload;
 use crate::validate::{validate_recording, Accepted, DigestPolicy, Options, Validator};
 use crate::wire::{self, Error};
@@ -95,22 +96,19 @@ pub fn deep_equal(a: &J, b: &J) -> bool {
 /// some decimals one bit off (7/30). Metadata is decimal text on both sides and stays as that
 /// parser reads it. None: `text` has no records with blocks.
 pub fn exact_blocks(expected: &mut J, text: &[u8]) -> Option<()> {
-    use serde_json::value::RawValue;
-    type Fields<'a> = BTreeMap<&'a str, &'a RawValue>;
-    let top: Fields = serde_json::from_slice(text).ok()?;
-    let records: Vec<Fields> = serde_json::from_str(top.get("records")?.get()).ok()?;
-    for (i, record) in records.iter().enumerate() {
-        let blocks: Vec<&RawValue> = serde_json::from_str(record.get("blocks")?.get()).ok()?;
-        for (j, block) in blocks.iter().enumerate() {
+    let doc = Doc::parse(text).ok()?;
+    let records = doc.arr(doc.get(doc.root(), "records")?)?;
+    for (i, &record) in records.iter().enumerate() {
+        let blocks = doc.arr(doc.get(record, "blocks")?)?;
+        for (j, &block) in blocks.iter().enumerate() {
             // A `u8` block is an object (its length and digest), not a list of numbers.
-            let text = block.get();
-            let Some(list) = text.strip_prefix('[').and_then(|t| t.strip_suffix(']')) else {
+            let Some(numbers) = doc.arr(block) else {
                 continue;
             };
             let values = expected["records"][i]["blocks"][j].as_array_mut()?;
-            for (value, number) in values.iter_mut().zip(list.split(',')) {
+            for (value, &number) in values.iter_mut().zip(numbers) {
                 if value.is_f64() {
-                    *value = J::from(number.trim().parse::<f64>().ok()?);
+                    *value = J::from(doc.as_num(number)?);
                 }
             }
         }
