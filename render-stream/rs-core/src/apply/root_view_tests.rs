@@ -59,12 +59,13 @@ fn root_view_tx(a: &mut Applier, s: &mut ResolvedState, view: Option<RootView>) 
 }
 
 /// A resize as the browser core makes it: its viewport still has the session's mask and clear.
+/// The scene's subtree is at y 200 to 235, so the new size still shows it.
 fn resize(a: &mut Applier, s: &ResolvedState) {
     consume(a);
     let start = *applier().viewport();
     a.set_viewport(Viewport {
         width: 320,
-        height: 180,
+        height: 300,
         ..start
     });
     assert!(a.reapply(s, &PayloadStore::default()));

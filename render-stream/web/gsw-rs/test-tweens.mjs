@@ -82,6 +82,9 @@ const names = [
   "sc2_cached_prefix_two_frames",
   "sc2_copy_is_batch_boundary",
   "sc2_invalidation_triggers_and_release",
+  "canvas2d_grant_needs_the_offer_on_a_live_session",
+  "canvas2d_goldens_pass_the_browser_core",
+  "a_grant_change_drops_links_in_progress",
 ];
 assert.deepEqual(
   Object.keys(tests)

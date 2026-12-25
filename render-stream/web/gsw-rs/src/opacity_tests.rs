@@ -368,7 +368,8 @@ pub fn canvas2d_goldens_pass_the_browser_core() {
             assert_eq!(a.list.target.clear, view.clear_color, "golden {n}");
             drawn += a.assembled_draws().len();
         }
-        assert!(drawn > 0, "golden {n} draws");
+        // Only the first two have drawing commands.
+        assert_eq!(drawn > 0, n < 2, "golden {n}: {drawn} draws");
     }
 }
 
