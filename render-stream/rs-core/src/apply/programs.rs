@@ -1637,7 +1637,7 @@ mod tests {
         // A shadowing local.
         no("float threshold = 1.0;\nCOLOR.a = threshold;");
         no("float a = 1.0, threshold = 1.0;\nCOLOR.a = threshold;");
-        // Arrays, global uniforms, matrices, non-float swizzles, a whole vec4 times a matrix.
+        // Arrays, matrices, non-float swizzles, a whole vec4 times a matrix.
         no("COLOR.a = arr[0];");
         no("COLOR = m * tint;");
         no("COLOR.a = tint.xy;");

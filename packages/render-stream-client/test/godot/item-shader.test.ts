@@ -974,4 +974,24 @@ describe("shared parser additions", () => {
     expect(t.samplers).toEqual([{ name: "pal", repeat: false }]);
     expect(t.fragmentGlsl).toContain("uniform sampler2D pal;");
   });
+
+  it("refuses a global whose name it would rename", () => {
+    for (const decl of [
+      "global uniform float input;",
+      "global uniform highp vec2 input;",
+      "global uniform sampler2D input : filter_nearest;",
+    ]) {
+      expect(() =>
+        transpileGodotItemShader(
+          `shader_type canvas_item;\n${decl}\nvoid fragment() {}`,
+        ),
+      ).toThrow(/global uniform "input"/);
+    }
+    // A material's `input` is renamed as before, and so is a global that only holds the word.
+    expect(
+      transpileGodotItemShader(
+        "shader_type canvas_item;\nuniform float input;\nglobal uniform float input_scale;\nvoid fragment() { COLOR.a = input * input_scale; }",
+      ).uniforms.map((u) => u.name),
+    ).toEqual(["inputValue", "input_scale"]);
+  });
 });

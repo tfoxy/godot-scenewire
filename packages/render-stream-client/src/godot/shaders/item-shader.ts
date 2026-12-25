@@ -276,6 +276,9 @@ const COMPONENTS: Record<ItemUniformType, number> = {
 
 /** Types refused for a material or instance uniform, admitted for a global. */
 const GLOBAL_ONLY = /^(bvec[234]|uint|uvec[234]|mat[234])$/;
+/** A `global uniform` named by the word `sanitizeReservedIdentifiers` renames. */
+const RENAMED_GLOBAL =
+  /\bglobal\s+uniform\s+(?:(?:lowp|mediump|highp)\s+)?\w+\s+input\b/;
 /** The unsigned and boolean-vector types, which only a global brings into the code. */
 const UNSIGNED_OR_BVEC = /^(uint|uvec[234]|bvec[234])$/;
 
@@ -608,9 +611,15 @@ export function transpileGodotItemShader(
   code: string,
   options: { texturePixelSizeUniform?: boolean } = {},
 ): TranspiledItemShader {
-  const cleaned = sanitizeReservedIdentifiers(
-    stripComments(stripIncludeMarkers(code)),
-  );
+  const stripped = stripComments(stripIncludeMarkers(code));
+  // A global is looked up by name in the stream's table, which may hold the renamed spelling
+  // as a different parameter, so a renamed global has no value.
+  if (RENAMED_GLOBAL.test(stripped)) {
+    throw new UnsupportedShaderError(
+      'global uniform "input": the name is a GLSL reserved word',
+    );
+  }
+  const cleaned = sanitizeReservedIdentifiers(stripped);
   if (/^\s*#/m.test(cleaned)) {
     throw new UnsupportedShaderError(
       "preprocessor directives are not supported (pass the preprocessed code)",
