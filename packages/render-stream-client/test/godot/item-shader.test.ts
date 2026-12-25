@@ -297,10 +297,6 @@ describe("transpileGodotItemShader (item-space module)", () => {
         /texture_sdf/,
       ],
       [
-        "shader_type canvas_item;\nglobal uniform vec4 g_tint;\nvoid fragment() { COLOR = vec4(g_tint.rgb, 1.0); }",
-        /global uniform/,
-      ],
-      [
         "shader_type spatial;\nvoid fragment() { ALBEDO = vec3(1.0, 0.0, 0.0); }",
         /shader_type/,
       ],
@@ -863,6 +859,102 @@ describe("transpileGodotItemShader lighting outputs", () => {
         UnsupportedShaderError,
       );
       expect(() => transpileGodotItemShader(src), src).toThrow(why);
+    }
+  });
+});
+
+describe("global uniforms", () => {
+  // Every declared type of the canvas2d stream's `globals` table, and an expression that reads it.
+  const TYPES: [string, number, boolean, string][] = [
+    ["bool", 1, true, "float(g)"],
+    ["bvec2", 2, true, "float(g.y)"],
+    ["bvec3", 3, true, "float(g.z)"],
+    ["bvec4", 4, true, "float(g.w)"],
+    ["int", 1, true, "float(g * 2)"],
+    ["ivec2", 2, true, "float(g.y)"],
+    ["ivec3", 3, true, "float(g.z)"],
+    ["ivec4", 4, true, "float(g.w)"],
+    ["uint", 1, true, "float(g)"],
+    ["uvec2", 2, true, "float(g.y)"],
+    ["uvec3", 3, true, "float(g.z)"],
+    ["uvec4", 4, true, "float(g.w)"],
+    ["float", 1, false, "g"],
+    ["vec2", 2, false, "g.y"],
+    ["vec3", 3, false, "g.z"],
+    ["vec4", 4, false, "g.w"],
+    ["mat2", 4, false, "g[1].y"],
+    ["mat3", 9, false, "g[2].x"],
+    ["mat4", 16, false, "g[3].x"],
+  ];
+
+  it.each(
+    TYPES,
+  )("declares a global %s and marks it", (type, components, integer, read) => {
+    const t = transpileGodotItemShader(
+      `shader_type canvas_item;\nglobal uniform ${type} g;\nvoid fragment() { COLOR.r = ${read}; }`,
+    );
+    expect(t.glsl).toContain(`uniform ${type} g;`);
+    expect(t.uniforms).toEqual([
+      {
+        name: "g",
+        type,
+        instance: false,
+        global: true,
+        components,
+        integer,
+        unset: new Array<number>(components).fill(0),
+      },
+    ]);
+  });
+
+  it("keeps a global's unsigned and boolean-vector types usable in the code", () => {
+    const t = transpileGodotItemShader(`shader_type canvas_item;
+global uniform uint mode;
+global uniform bvec2 on;
+void fragment() {
+  uint m = mode;
+  bvec2 b = on;
+  COLOR.r = float(m) * 0.5 + float(b.x);
+}`);
+    expect(t.glsl).toContain("uint m = mode;");
+    expect(t.glsl).toContain("bvec2 b = on;");
+    expect(t.glsl).toContain("float(m) * 0.5");
+  });
+
+  it("marks a global sampler and keeps its hints, in both stages", () => {
+    const t = transpileGodotItemShader(`shader_type canvas_item;
+global uniform sampler2D noise : filter_nearest, repeat_enable, hint_default_black;
+uniform sampler2D own;
+void vertex() { VERTEX += texture(noise, UV).rg; }
+void fragment() { COLOR = texture(noise, UV) + texture(own, UV); }`);
+    expect(t.samplers).toEqual([
+      {
+        name: "noise",
+        filter: "nearest",
+        repeat: true,
+        default: "black",
+        global: true,
+      },
+      { name: "own", filter: null, repeat: null, default: "white" },
+    ]);
+    expect(t.glsl).toContain("uniform sampler2D noise;");
+    expect(t.vertexGlsl).toContain("uniform sampler2D noise;");
+  });
+
+  it("leaves material and instance uniforms of the global-only types refused", () => {
+    for (const [decl, why] of [
+      ["uniform mat4 m;", /matrix uniforms/],
+      ["uniform bvec2 m;", /type bvec2/],
+      ["instance uniform mat2 m;", /matrix uniforms/],
+      ["uniform uint m;", /unsupported uniform type "uint"/],
+      ["global uniform float m[2];", /arrays are not supported/],
+      ["instance uniform sampler2D m;", /instance sampler/],
+    ] as const) {
+      expect(() =>
+        transpileGodotItemShader(
+          `shader_type canvas_item;\n${decl}\nvoid fragment() {}`,
+        ),
+      ).toThrow(why);
     }
   });
 });

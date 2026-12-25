@@ -12,6 +12,7 @@
 #[path = "alpha_range.rs"]
 pub(super) mod alpha_range;
 
+pub use super::globals::GlobalType;
 use crate::state::{BlendMode, LightMode, Param, ParamValue, VariantType};
 use gsw_canvas_draw_list::cover::AlphaUniform;
 use gsw_canvas_draw_list::{
@@ -43,6 +44,8 @@ pub struct UniformDecl {
     pub instance: bool,
     /// The value nothing set: the declared default, else Godot's unset value, flattened.
     pub unset: Vec<f64>,
+    /// `global uniform`: the declared type; the value is the globals table's.
+    pub global: Option<GlobalType>,
 }
 
 impl UniformDecl {
@@ -62,6 +65,8 @@ pub struct SamplerDecl {
     /// P3-TM: the draw-list default-texture id GLES3 binds when the material sets no texture
     /// (`default`: white, black, transparent, normal, anisotropy; material_storage.cpp:928-953).
     pub default: u32,
+    /// `global uniform`: the texture is the globals table's.
+    pub global: bool,
 }
 
 /// A transpiled shader: the executor program id and what its code declares.
@@ -162,16 +167,26 @@ impl ProgramInfo {
         let mut uniforms = Vec::new();
         for u in list("uniforms")? {
             let ty = str_of(u, "type")?;
-            let kind = match ty.as_str() {
-                "bool" => UniformKind::Bool,
-                "int" | "ivec2" | "ivec3" | "ivec4" => UniformKind::Int,
-                "float" | "vec2" | "vec3" | "vec4" => UniformKind::Float,
-                other => return Err(format!("program meta: uniform type {other:?}")),
+            let global = doc.get(u, "global").and_then(|v| doc.as_bool(v)) == Some(true);
+            // Only a global may be unsigned, a boolean vector or a matrix.
+            let global = global
+                .then(|| {
+                    GlobalType::parse(&ty)
+                        .ok_or_else(|| format!("program meta: global uniform type {ty:?}"))
+                })
+                .transpose()?;
+            let kind = match (global, ty.as_str()) {
+                (Some(g), _) => g.kind(),
+                (None, "bool") => UniformKind::Bool,
+                (None, "int" | "ivec2" | "ivec3" | "ivec4") => UniformKind::Int,
+                (None, "float" | "vec2" | "vec3" | "vec4") => UniformKind::Float,
+                (None, other) => return Err(format!("program meta: uniform type {other:?}")),
             };
+            let max = global.map_or(4, GlobalType::components);
             let components = doc
                 .get(u, "components")
                 .and_then(|v| doc.as_num(v))
-                .filter(|n| (1.0..=4.0).contains(n))
+                .filter(|n| (1.0..=f64::from(max)).contains(n))
                 .ok_or("program meta: components")? as u32;
             let array = doc
                 .get(u, "arrayLength")
@@ -194,6 +209,7 @@ impl ProgramInfo {
                     .and_then(|v| doc.as_bool(v))
                     .unwrap_or(false),
                 unset,
+                global,
             });
         }
         let mut samplers = Vec::new();
@@ -213,6 +229,7 @@ impl ProgramInfo {
                 linear: filter.map(|f| f == "linear"),
                 repeat: doc.get(s, "repeat").and_then(|v| doc.as_bool(v)),
                 default,
+                global: doc.get(s, "global").and_then(|v| doc.as_bool(v)) == Some(true),
             });
         }
         // P3-ST: `screenTexture` is null or {names, mipmaps}; an older transpiler omits it.
@@ -843,6 +860,7 @@ pub fn synthetic_uniforms(code: &str) -> Vec<UniformDecl> {
                     array: None,
                     instance,
                     unset,
+                    global: None,
                 });
             }
             _ => {}
@@ -1455,6 +1473,7 @@ mod tests {
             array,
             instance: false,
             unset: unset.to_vec(),
+            global: None,
         }
     }
 

@@ -516,7 +516,12 @@ pub(super) fn resolve_material(
                 screen: reads_screen.then(|| info.screen.unwrap_or(false)),
                 skip: false,
             },
-            Some((_, ProgramEntry::Refused { .. })) => refused(reads_screen),
+            Some((_, ProgramEntry::Refused { reason, .. })) => {
+                if *reason == super::globals::SHADER_GLOBAL {
+                    note = Some(ApplyShortcut::ShaderGlobal);
+                }
+                refused(reads_screen)
+            }
             None => {
                 note = Some(ApplyShortcut::ShaderBuiltin);
                 refused(reads_screen)

@@ -4,7 +4,9 @@
 //! - a texture becomes resident only once something *names* it: a command of any item (visible or
 //!   not), an item's instance parameter, a named material's `rid` parameter or its shader's default
 //!   texture (`_all_texture_ids`), or (P3-CT) the `diffuse` of an `ok` canvas texture one of those
-//!   names: a canvas texture draws its diffuse, which no command need name itself;
+//!   names: a canvas texture draws its diffuse, which no command need name itself. Under
+//!   `canvas2d`, the textures of the `rid` globals are named too while a named material's shader
+//!   reads globals (the wire says that it does, not which);
 //! - it stays resident until it leaves the table or becomes a `freed` tombstone, never because
 //!   nothing names it any more;
 //! - an `ok` image is created, `update`d in place when its format, size and mipmaps are unchanged
@@ -15,7 +17,9 @@
 //! incrementally (per item, from the transaction's delta), so a transaction that names nothing new
 //! costs nothing here.
 
-use crate::state::{EntryStatus, Hash, Id, ResolvedState, ShaderSource, TextureKind, TxDelta};
+use crate::state::{
+    EntryStatus, Hash, Id, ParamValue, ResolvedState, ShaderSource, ShaderUse, TextureKind, TxDelta,
+};
 use std::collections::BTreeSet;
 
 /// The engine's placeholder texture (drivers/gles3/storage/texture_storage.cpp
@@ -88,6 +92,8 @@ pub struct Names {
     material_refs: super::IdMap<u32>,
     /// Textures the named materials' parameters and their shaders' default textures name.
     from_materials: BTreeSet<Id>,
+    /// `canvas2d`: textures the globals table names (see the module note).
+    from_globals: BTreeSet<Id>,
     /// PH2: each material `from_materials` was last built from, with what it named then
     /// ([`material_textures`]), so a transaction that only upserts materials re-builds it only
     /// when one of them names other textures.
@@ -170,7 +176,9 @@ impl Names {
     }
 
     fn is_named_directly(&self, id: Id) -> bool {
-        self.refs.get(&id).is_some_and(|n| *n > 0) || self.from_materials.contains(&id)
+        self.refs.get(&id).is_some_and(|n| *n > 0)
+            || self.from_materials.contains(&id)
+            || self.from_globals.contains(&id)
     }
 
     /// P3-CT: bring the canvas-texture closure in line: the named `ok` canvas textures among
@@ -348,9 +356,11 @@ impl Names {
             }
             self.from_materials = set;
         }
+        self.update_globals(state);
         let check: BTreeSet<Id> = if all {
             self.refs
                 .keys()
+                .chain(self.from_globals.iter())
                 .chain(self.from_materials.iter())
                 .copied()
                 .collect()
@@ -386,6 +396,42 @@ impl Names {
         self.prepared_key = Some(key);
     }
 
+    /// Name the `rid` globals' textures while a named material's shader reads globals. Without
+    /// the grant the table is empty.
+    fn update_globals(&mut self, state: &ResolvedState) {
+        let mut set: BTreeSet<Id> = state
+            .globals
+            .iter()
+            .filter_map(|p| match p.value {
+                ParamValue::Tex(t) => Some(t),
+                _ => None,
+            })
+            .collect();
+        let read = |mid: &Id| {
+            state
+                .materials
+                .get(mid)
+                .filter(|m| m.status == EntryStatus::Ok)
+                .and_then(|m| state.shaders.get(&m.shader?))
+                .is_some_and(|s| {
+                    s.status == EntryStatus::Ok && s.uses.contains(&ShaderUse::GlobalUniform)
+                })
+        };
+        if !set.is_empty()
+            && !self
+                .material_refs
+                .iter()
+                .any(|(mid, n)| *n > 0 && read(mid))
+        {
+            set.clear();
+        }
+        if set != self.from_globals {
+            self.changed
+                .extend(set.symmetric_difference(&self.from_globals).copied());
+            self.from_globals = set;
+        }
+    }
+
     /// The ids whose named-ness may have changed, ascending, and forget them.
     pub fn take_changed(&mut self) -> BTreeSet<Id> {
         std::mem::take(&mut self.changed)
@@ -400,6 +446,7 @@ impl Names {
             .map(|(id, _)| *id)
             .collect();
         out.extend(self.from_materials.iter().copied());
+        out.extend(self.from_globals.iter().copied());
         out.extend(self.from_canvas.iter().copied());
         out
     }

@@ -27,6 +27,8 @@
 // The subset is deliberately the one a renderer can execute EXACTLY: COLOR, UV, TEXTURE,
 // TEXTURE_PIXEL_SIZE, AT_LIGHT_PASS, PI/TAU/E, user uniforms (bool, int, float, vec/ivec 2-4, and
 // arrays of them), sampler2D uniforms with color/filter/repeat/default hints, `instance uniform`s,
+// `global uniform`s of every type the canvas2d stream carries (those above, bvec, uint/uvec, the
+// matrices and sampler2D), flagged `global` for the renderer to supply from its globals table,
 // helper functions and constants, `render_mode` blend_*/unshaded/light_only, the screen: SCREEN_UV,
 // SCREEN_PIXEL_SIZE and `hint_screen_texture` samplers (see `screenTexture` below), and a
 // `vertex()` with varyings (a matrix varying only as a smooth, non-array `mat2`; see `vertexGlsl`
@@ -127,8 +129,22 @@ export type ItemShaderBlend =
   | "disabled";
 export type ItemShaderLightMode = "normal" | "unshaded" | "light_only";
 
+/** The GLSL types only a `global uniform` takes here. */
+export type ItemGlobalOnlyType =
+  | "bvec2"
+  | "bvec3"
+  | "bvec4"
+  | "uint"
+  | "uvec2"
+  | "uvec3"
+  | "uvec4"
+  | "mat2"
+  | "mat3"
+  | "mat4";
+
 /** The GLSL types a uniform value can take, by component storage. */
 export type ItemUniformType =
+  | ItemGlobalOnlyType
   | "bool"
   | "int"
   | "ivec2"
@@ -146,9 +162,13 @@ export interface ItemShaderUniform {
   arrayLength?: number;
   /** `instance uniform`: the value comes from the item, not from the material. */
   instance: boolean;
-  /** Components per element, 1 to 4. */
+  /** `global uniform`: the value comes from the stream's globals table, not from the material. A
+   *  renderer without one for this name, of a type that fits, must not draw with the module.
+   *  Absent otherwise. */
+  global?: true;
+  /** Components per element: 1 to 4, or a matrix's 4, 9 or 16. */
   components: number;
-  /** Whether the GL values are integers (bool, int, ivec) rather than floats. */
+  /** Whether the GL values are integers (bool, int, ivec, bvec, uint, uvec) rather than floats. */
   integer: boolean;
   /** The value when nothing sets the parameter, flattened (components × max(1, arrayLength)):
    *  the declared default, else Godot's unset value ((0,0,0,1) for a `source_color` vec4, zero
@@ -170,6 +190,9 @@ export interface ItemShaderSampler {
    *  `hint_anisotropy` (1,0.5,1,1), anything else white. Each is a 4x4 single-colour texture
    *  (texture_storage.cpp:66-155), so any filter or wrap samples its one colour. */
   default: ItemSamplerDefault;
+  /** `global uniform`: the texture comes from the stream's globals table (see
+   *  `ItemShaderUniform.global`). Absent otherwise. */
+  global?: true;
 }
 
 export type ItemSamplerDefault =
@@ -239,7 +262,22 @@ const COMPONENTS: Record<ItemUniformType, number> = {
   vec2: 2,
   vec3: 3,
   vec4: 4,
+  bvec2: 2,
+  bvec3: 3,
+  bvec4: 4,
+  uint: 1,
+  uvec2: 2,
+  uvec3: 3,
+  uvec4: 4,
+  mat2: 4,
+  mat3: 9,
+  mat4: 16,
 };
+
+/** Types refused for a material or instance uniform, admitted for a global. */
+const GLOBAL_ONLY = /^(bvec[234]|uint|uvec[234]|mat[234])$/;
+/** The unsigned and boolean-vector types, which only a global brings into the code. */
+const UNSIGNED_OR_BVEC = /^(uint|uvec[234]|bvec[234])$/;
 
 /** Fragment built-ins outside the item-space subset (each would need state no item draw has). The
  *  vertex-only built-ins are here too: Godot refuses them in `fragment()` and helpers alike. */
@@ -630,7 +668,16 @@ export function transpileGodotItemShader(
       throw new UnsupportedShaderError(`unsupported built-in "${builtin}"`);
     }
   }
-  if (/\b(uint|uvec[234]|bvec[234])\b/.test(`${logic}\n${vertexLogic}`)) {
+  // A global of such a type needs the type in the code that reads it.
+  const unsignedGlobal = parsed.uniforms.some(
+    (u) =>
+      parsed.declarations.get(u.name)?.qualifier === "global" &&
+      UNSIGNED_OR_BVEC.test(u.type),
+  );
+  if (
+    !unsignedGlobal &&
+    /\b(uint|uvec[234]|bvec[234])\b/.test(`${logic}\n${vertexLogic}`)
+  ) {
     throw new UnsupportedShaderError(
       "unsigned and boolean-vector types are not supported",
     );
@@ -656,19 +703,15 @@ export function transpileGodotItemShader(
   const uniforms: ItemShaderUniform[] = [];
   for (const u of parsed.uniforms) {
     const d = declOf(u.name);
-    if (d.qualifier === "global") {
-      throw new UnsupportedShaderError(
-        `global uniform "${u.name}" is not supported`,
-      );
-    }
-    if (/^mat/.test(u.type)) {
+    const global = d.qualifier === "global";
+    if (!global && /^mat/.test(u.type)) {
       // A matrix parameter arrives as a Transform2D/Basis/Projection whose std140 layout this
       // subset does not port (material_storage.cpp:263-349).
       throw new UnsupportedShaderError(
         `uniform "${u.name}": matrix uniforms are not supported`,
       );
     }
-    if (!(u.type in COMPONENTS)) {
+    if (!(u.type in COMPONENTS) || (!global && GLOBAL_ONLY.test(u.type))) {
       throw new UnsupportedShaderError(
         `uniform "${u.name}": type ${u.type} is not supported`,
       );
@@ -681,13 +724,19 @@ export function transpileGodotItemShader(
         );
       }
     }
+    if (global && u.arrayLength !== undefined) {
+      throw new UnsupportedShaderError(
+        `global uniform "${u.name}": arrays are not supported`,
+      );
+    }
     if (d.defaultText !== null && u.arrayLength !== undefined) {
       throw new UnsupportedShaderError(
         `uniform "${u.name}": array defaults are not supported`,
       );
     }
+    // A global has no default of its own: its value is always the table's.
     const def =
-      d.defaultText === null
+      global || d.defaultText === null
         ? null
         : expandDefault(d.defaultText, type, u.name);
     uniforms.push({
@@ -695,15 +744,16 @@ export function transpileGodotItemShader(
       type,
       ...(u.arrayLength !== undefined ? { arrayLength: u.arrayLength } : {}),
       instance: d.qualifier === "instance",
+      ...(global ? { global } : {}),
       components: COMPONENTS[type],
-      integer: type === "bool" || type === "int" || type.startsWith("ivec"),
+      integer: /^(bool|int|uint|[biu]vec[234])$/.test(type),
       unset: unsetValue(type, u.arrayLength, d.hints, def),
     });
   }
   const samplers: ItemShaderSampler[] = [];
   for (const s of parsed.samplers) {
     const d = declOf(s.name);
-    if (d.qualifier !== null) {
+    if (d.qualifier === "instance") {
       throw new UnsupportedShaderError(
         `${d.qualifier} sampler "${s.name}" is not supported`,
       );
@@ -733,6 +783,7 @@ export function transpileGodotItemShader(
           ? false
           : null,
       default: samplerDefault(d.hints),
+      ...(d.qualifier === "global" ? { global: true as const } : {}),
     });
   }
 
@@ -778,7 +829,7 @@ export function transpileGodotItemShader(
   // operands int (`phase % 6`, `5 - p`); every other bare integer literal is a float in Godot.
   const intNames = new Set(parsed.intIdentifiers);
   for (const m of withoutLight.matchAll(
-    /\b(?:const\s+)?(?:ivec[234]|int)\s+([A-Za-z_][A-Za-z0-9_]*)/g,
+    /\b(?:const\s+)?(?:ivec[234]|uvec[234]|u?int)\s+([A-Za-z_][A-Za-z0-9_]*)/g,
   )) {
     intNames.add(m[1]);
   }

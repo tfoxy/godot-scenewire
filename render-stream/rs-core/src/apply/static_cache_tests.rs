@@ -1165,6 +1165,7 @@ fn restore_limit_uses_baked_program_after_slot_reuse() {
         array: None,
         instance: false,
         unset: vec![0.],
+        global: None,
     });
     a.set_program(CODE, ProgramEntry::Ready(info.clone()));
     a.max_texture_side = 8192;

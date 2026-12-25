@@ -26,6 +26,9 @@ pub(super) struct BakedRoot {
     pub attached: bool,
     target: Target,
     resources: Vec<ResourceWatch>,
+    /// The member materials' programs that declare globals: one reading a changed global
+    /// re-bakes.
+    global_programs: Vec<Hash>,
     first: Attach,
     last: (AttachZ, u32),
     entries: u32,
@@ -148,7 +151,11 @@ impl Applier {
                 Some(InvalidationReason::Structure)
             } else if bake.target != self.list.target {
                 Some(InvalidationReason::Target)
-            } else if bake
+            } else if bake.global_programs.iter().any(|h| {
+                self.global_programs
+                    .get(h)
+                    .is_some_and(|p| p.reads_global(&self.changed_globals))
+            }) || bake
                 .resources
                 .iter()
                 .any(|watch| watch.changed(self, state, store))
@@ -326,6 +333,37 @@ impl Applier {
         }
         for id in meshes {
             out.push(ResourceWatch::mesh(state, store, id));
+        }
+        out
+    }
+
+    /// The programs with globals that `members`' effective materials name, drawn or refused.
+    fn static_global_programs(
+        &self,
+        members: &IntegerIdSet,
+        state: &ResolvedState,
+    ) -> Vec<Hash> {
+        let mut out = Vec::new();
+        if self.global_programs.is_empty() {
+            return out;
+        }
+        for &id in members {
+            let mut owner = state.items.get(&id);
+            while let Some(it) = owner.filter(|it| it.use_parent_material) {
+                owner = it
+                    .parent
+                    .filter(|p| p.kind == crate::state::ParentKind::Item)
+                    .and_then(|p| state.items.get(&p.id));
+            }
+            let hash = owner
+                .and_then(|it| state.materials.get(&it.material?))
+                .and_then(|m| state.shaders.get(&m.shader?))
+                .and_then(|s| s.hash);
+            if let Some(hash) = hash.filter(|h| self.global_programs.contains_key(h)) {
+                if !out.contains(&hash) {
+                    out.push(hash);
+                }
+            }
         }
         out
     }
@@ -528,6 +566,7 @@ impl Applier {
                     && self.static_render.op_before[*source].is_some_and(|before| before < draws)
             });
             let resources = self.static_resources(&members, state, store);
+            let global_programs = self.static_global_programs(&members, state);
             let payloads_pending = resources.iter().any(|r| r.pending(self));
             let inputs = BakeInputs {
                 target_size: [self.list.target.width, self.list.target.height],
@@ -654,6 +693,7 @@ impl Applier {
                     attached: true,
                     target: self.list.target,
                     resources,
+                    global_programs,
                     members,
                     first,
                     last: last_key,

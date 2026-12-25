@@ -41,6 +41,7 @@ pub mod particles;
 pub mod payloads;
 pub mod pick_snapshot;
 pub mod programs;
+pub mod globals;
 pub mod residency;
 mod restore;
 pub mod retention;
@@ -204,6 +205,9 @@ pub enum ApplyShortcut {
     /// A material whose program is still linking ([`Applier::mark_linking`]): what it draws is
     /// not drawn until the link settles.
     ShaderLinking,
+    /// A material whose shader reads a global the table does not supply ([`globals`]): drawn as
+    /// other unsupported materials are.
+    ShaderGlobal,
     /// render-stream/16 (viewport-surfaces-design.md Q5a): a clear `never` / `next_frame`
     /// surface drawn once per received frame, not per host frame: approximate.
     ViewportAccumulation,
@@ -226,6 +230,7 @@ impl ApplyShortcut {
             ApplyShortcut::TextureNotResident => "texture-not-resident-skipped",
             ApplyShortcut::ShaderUnavailable => "shader-unavailable-skipped",
             ApplyShortcut::ShaderLinking => "shader-linking-skipped",
+            ApplyShortcut::ShaderGlobal => "shader-global-unavailable",
             ApplyShortcut::ViewportAccumulation => "viewport-accumulation",
             ApplyShortcut::ViewportFeedback => "viewport-feedback",
             ApplyShortcut::ViewportTooLarge => "viewport-too-large",
@@ -891,6 +896,13 @@ pub struct Applier {
     programs_dirty: bool,
     /// MRA: a program was registered or replaced since the last binding refresh.
     programs_changed: bool,
+    /// The globals table of the last applied transaction ([`globals`]).
+    globals: Vec<Param>,
+    /// The names the current apply saw change in it.
+    changed_globals: Vec<Box<str>>,
+    /// The registered programs that declare globals, as registered; `programs` holds what each
+    /// draws by under the table.
+    global_programs: HashMap<Hash, ProgramInfo, payloads::HashBuild>,
     /// MRA: per binding slot, the key its values were last computed for, and the texture ids
     /// they read (sampler parameters, shader defaults, a canvas texture's diffuse): a slot is
     /// refreshed only when one of its inputs changed ([`Applier::refresh_bindings`]).
@@ -1165,6 +1177,9 @@ impl Applier {
             programs: HashMap::default(),
             programs_dirty: false,
             programs_changed: false,
+            globals: Vec::new(),
+            changed_globals: Vec::new(),
+            global_programs: HashMap::default(),
             binding_inputs: Vec::new(),
             binding_pending: Vec::new(),
             #[cfg(test)]
@@ -1254,6 +1269,7 @@ impl Applier {
     /// [`Applier::revisit`]); ends a [`Applier::mark_linking`].
     pub fn set_program(&mut self, hash: Hash, entry: ProgramEntry) {
         let linked = self.linking.remove(&hash);
+        let entry = self.entry_under_globals(hash, entry);
         if linked || self.programs.get(&hash) != Some(&entry) {
             self.programs.insert(hash, entry);
             self.programs_dirty = true;

@@ -145,6 +145,8 @@ const UNSUPPORTED_BUILTINS = [
 const GLSL_SAMPLER_TYPES = new Set(["sampler2D"]);
 const SCALAR_OR_VECTOR =
   /^(float|int|bool|vec2|vec3|vec4|mat2|mat3|mat4|ivec2|ivec3|ivec4|bvec2|bvec3|bvec4)$/;
+/** Admitted for a `global uniform` only. */
+const UNSIGNED = /^(uint|uvec[234])$/;
 
 /** The parsing front-end's output: Godot text in, emitter-neutral pieces out. Shared
  *  by the GLSL emitter below and by any sibling emitter (the WGSL one) — parsing a
@@ -603,7 +605,8 @@ function parseUniforms(src: string): {
       samplers.push({ name, repeat: /\brepeat_enable\b/.test(rest) });
       continue;
     }
-    if (!SCALAR_OR_VECTOR.test(type)) {
+    const unsignedGlobal = match[1] === "global" && UNSIGNED.test(type);
+    if (!SCALAR_OR_VECTOR.test(type) && !unsignedGlobal) {
       throw new UnsupportedShaderError(`unsupported uniform type "${type}"`);
     }
     uniforms.push({

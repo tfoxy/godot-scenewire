@@ -1,11 +1,22 @@
 //! Binding slots, shader refusals and binding refresh.
 use super::*;
 
+/// The wire texture `sampler` samples: a global sampler's from the globals table (the material
+/// and the shader's defaults do not reach it), any other's from the material's parameter, else
+/// the shader's default texture.
 pub(super) fn sampler_texture(
     params: &ParamIndex<'_>,
+    globals: &[Param],
     shader: Option<&crate::state::Shader>,
-    name: &str,
+    sampler: &programs::SamplerDecl,
 ) -> Option<Id> {
+    let name = &*sampler.name;
+    if sampler.global {
+        return match programs::param(globals, name).map(|p| &p.value) {
+            Some(crate::state::ParamValue::Tex(id)) => Some(*id),
+            _ => None,
+        };
+    }
     match params.get(name).map(|p| &p.value) {
         Some(crate::state::ParamValue::Tex(id)) => Some(*id),
         _ => shader.and_then(|s| {
@@ -158,6 +169,12 @@ impl Applier {
                                 has(&delta.items_upserted, i) || has(&delta.items_removed, i)
                             })
                             || texs.iter().any(|t| has(&textures, *t))
+                            || (!self.changed_globals.is_empty()
+                                && matches!(
+                                    self.programs.get(&key.hash),
+                                    Some(ProgramEntry::Ready(info))
+                                        if info.reads_global(&self.changed_globals)
+                                ))
                     }
                 };
             if !stale {
@@ -239,6 +256,12 @@ impl Applier {
             .uniforms
             .iter()
             .map(|d| {
+                if let Some(global) = d.global {
+                    return Uniform {
+                        name: d.name.clone(),
+                        value: global.value(programs::param(&self.globals, &d.name)),
+                    };
+                }
                 let host = if d.instance {
                     programs::param(instance, &d.name)
                 } else {
@@ -264,7 +287,7 @@ impl Applier {
             .samplers
             .iter()
             .map(|s| {
-                let wire = sampler_texture(&by_name, shader, &s.name);
+                let wire = sampler_texture(&by_name, &self.globals, shader, s);
                 // P3-TM: an unset sampler takes GLES3's default for its hint
                 // (material_storage.cpp:928-953). A canvas texture samples its diffuse; a set
                 // texture that is not resident draws white, as GLES3 draws a texture it cannot
