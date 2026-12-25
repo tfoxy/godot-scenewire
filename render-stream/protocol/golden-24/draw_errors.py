@@ -52,6 +52,34 @@ def cases(suite, states):
     suite.invalid("unknown-item-missing", rewrite(raw, 2, lambda m, _: m.pop("unknown_items")),
                   "meta-schema")
 
+    # One op of an item can fail for several reasons: an entry each, in reason order.
+    several = deepcopy(next(s for s in states if draw.UNSUPPORTED_MESH_ITEM9 in s["unsupported"]))
+    bad_tex = next(c["tex"] for c in several["items"][5]["commands"] if c.get("tex") is not None
+                   and several["textures"][c["tex"]]["status"] == "unsupported")
+    op = "canvas_item_add_mesh"
+    mesh_command = next(c for c in several["items"][9]["commands"] if c["op"] == "add_mesh"
+                        and several["meshes"][c["mesh"]]["status"] == "unsupported")
+    several["items"][9]["commands"] = [
+        mesh_command | dict(tex=bad_tex),
+        draw.unsupported_cmd(op, "unknown-texture"), draw.unsupported_cmd(op, "unknown-mesh"),
+    ]
+    reasons = ["unknown-mesh", "unknown-texture", "unsupported-mesh", "unsupported-texture"]
+    at = several["unsupported"].index(draw.UNSUPPORTED_MESH_ITEM9)
+    several["unsupported"][at:at + 1] = [dict(op=op, item=9, reason=reason) for reason in reasons]
+    raw, decoded = assemble(records([several, several], fulls={1}))
+    suite.valid("unsupported-reasons", raw, decoded,
+                ("unsupported-reasons", draw_oracle([several, several])))
+
+    def reasons_error(name, change):
+        def mutate(meta, _):
+            first = next(i for i, entry in enumerate(meta["unsupported"]) if entry["item"] == 9)
+            meta["unsupported"][first:first + 4] = change(meta["unsupported"][first:first + 4])
+        suite.invalid(name, rewrite(raw, 1, mutate), "unsupported-mismatch")
+
+    reasons_error("unsupported-reasons-order", lambda e: [e[0], e[1], e[3], e[2]])
+    reasons_error("unsupported-reasons-repeated", lambda e: [e[0], e[1], e[2], e[2], e[3]])
+    reasons_error("unsupported-reasons-missing", lambda e: [e[0], e[2], e[3]])
+
     image = small_image_state()
     add("texture-entry", records([image]), lambda m, _: m["textures"][0].update(width=0))
     add("texture-ref", records([image]), lambda m, _: m["items"][0]["commands"][0].update(tex=99))

@@ -258,7 +258,7 @@ struct ItemIdx {
     tex_ids: Vec<Id>,
     /// Distinct mesh ids of the item's add_mesh commands, sorted.
     meshes: Vec<Id>,
-    /// Distinct unsupported command names: (first command index, derived reason).
+    /// Distinct unsupported command (name, reason) pairs: (first command index, derived reason).
     ops: Vec<(u32, &'static str)>,
     /// Derived `unsupported-texture` methods, sorted.
     tex_unsup: Vec<u8>,

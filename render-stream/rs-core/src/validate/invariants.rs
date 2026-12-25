@@ -427,6 +427,7 @@ impl Validator {
         let mm = |d: String| Error::new("unsupported-mismatch", format!("{w}: {d}"));
         let mut last_item: i64 = -1;
         let mut last_op: &[u8] = b"";
+        let mut last_reason = "";
         let mut item_level = false;
         let (mut d_ops, mut d_ties, mut d_tex, mut d_mesh, mut d_mat) =
             (0usize, 0usize, 0usize, 0usize, 0usize);
@@ -540,16 +541,20 @@ impl Validator {
                     format!("{w}: unsupported entry names item {item}, which does not exist"),
                 ));
             };
-            if item < last_item
-                || (item == last_item
-                    && crate::json::js_cmp(op.as_bytes(), last_op) != std::cmp::Ordering::Greater)
-            {
+            // One item can fail one op for several reasons: an add_mesh whose mesh and texture
+            // are both unsupported has an entry for each.
+            let order = item
+                .cmp(&last_item)
+                .then_with(|| crate::json::js_cmp(op.as_bytes(), last_op))
+                .then_with(|| reason.cmp(last_reason));
+            if order != std::cmp::Ordering::Greater {
                 return Err(mm(format!(
-                    "unsupported entry ({item}, {op}) is out of order or repeated"
+                    "unsupported entry ({item}, {op}, {reason}) is out of order or repeated"
                 )));
             }
             last_item = item;
             last_op = op.as_bytes();
+            last_reason = reason;
             let x = &ix.item[&id];
             match reason {
                 "unsupported-op"
@@ -560,14 +565,12 @@ impl Validator {
                 | "unknown-multimesh"
                 | "unknown-particles" => {
                     let cmds = &st.items[&id].commands.list;
-                    let actual = x
-                        .ops
-                        .iter()
-                        .find_map(|&(k, reason)| match &cmds[k as usize] {
-                            Command::Unsupported { name, .. } if &**name == op => Some(reason),
-                            _ => None,
-                        });
-                    if actual != Some(reason) {
+                    let matches = x.ops.iter().any(|&(k, actual)| {
+                        actual == reason
+                            && matches!(&cmds[k as usize],
+                                Command::Unsupported { name, .. } if &**name == op)
+                    });
+                    if !matches {
                         return Err(mm(format!(
                             "{} entry ({item}, {op}) has no matching command",
                             reason

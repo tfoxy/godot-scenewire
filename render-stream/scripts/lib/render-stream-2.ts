@@ -8517,7 +8517,7 @@ function checkResolvedInvariants(
   for (const item of items) groupTies(item.children);
 
   // Expected derived unsupported[] entries: unsupported-op / unknown-texture / unknown-mesh /
-  // skinned-geometry (one per distinct (item, op) pair with a matching command-level
+  // skinned-geometry (one per distinct (item, op, reason) with a matching command-level
   // `unsupported` entry), unsupported-texture (one per distinct (item, op) pair whose
   // tex-bearing command names an unsupported texture entry) and unsupported-mesh (one per
   // distinct (item, "canvas_item_add_mesh") pair whose add_mesh names an unsupported mesh).
@@ -8544,7 +8544,7 @@ function checkResolvedInvariants(
       return textureById.get(t.target);
     return t;
   };
-  const actualUnsupportedOps = new Map<string, UnsupportedReason>();
+  const actualUnsupportedOps = new Set<string>(); // item:op:reason
   const actualUnsupportedTexture = new Set<string>();
   const actualUnsupportedMesh = new Set<string>();
   // PM1 rule 7: unsupported-multimesh, one per (item, "canvas_item_add_multimesh") pair whose
@@ -8616,22 +8616,18 @@ function checkResolvedInvariants(
     }
   }
   for (const item of items) {
-    const seenOps = new Set<string>();
     for (const command of item.commands) {
       if (command.op === "unsupported" && command.name !== undefined) {
-        if (!seenOps.has(command.name)) {
-          seenOps.add(command.name);
-          const reason: UnsupportedReason =
-            command.reason === "unknown-texture" ||
-            command.reason === "canvas-texture-headless" ||
-            command.reason === "unknown-mesh" ||
-            command.reason === "skinned-geometry" ||
-            command.reason === "unknown-multimesh" ||
-            command.reason === "unknown-particles"
-              ? command.reason
-              : "unsupported-op";
-          actualUnsupportedOps.set(`${item.id}:${command.name}`, reason);
-        }
+        const reason: UnsupportedReason =
+          command.reason === "unknown-texture" ||
+          command.reason === "canvas-texture-headless" ||
+          command.reason === "unknown-mesh" ||
+          command.reason === "skinned-geometry" ||
+          command.reason === "unknown-multimesh" ||
+          command.reason === "unknown-particles"
+            ? command.reason
+            : "unsupported-op";
+        actualUnsupportedOps.add(`${item.id}:${command.name}:${reason}`);
       }
       if (
         TEX_BEARING_OPS.has(command.op) &&
@@ -8685,6 +8681,7 @@ function checkResolvedInvariants(
 
   let lastItem = -1;
   let lastOp = "";
+  let lastReason = "";
   let itemLevelStarted = false;
   const declaredUnsupportedOps = new Set<string>();
   const declaredTieItems = new Set<number>();
@@ -8799,14 +8796,17 @@ function checkResolvedInvariants(
     }
     if (
       entry.item < lastItem ||
-      (entry.item === lastItem && entry.op <= lastOp)
+      (entry.item === lastItem &&
+        (entry.op < lastOp ||
+          (entry.op === lastOp && entry.reason <= lastReason)))
     ) {
       return [
-        `unsupported-mismatch: ${where}: unsupported entry (${entry.item}, ${entry.op}) is out of order or repeated`,
+        `unsupported-mismatch: ${where}: unsupported entry (${entry.item}, ${entry.op}, ${entry.reason}) is out of order or repeated`,
       ];
     }
     lastItem = entry.item;
     lastOp = entry.op;
+    lastReason = entry.reason;
     if (
       entry.reason === "unsupported-op" ||
       entry.reason === "unknown-texture" ||
@@ -8816,14 +8816,13 @@ function checkResolvedInvariants(
       entry.reason === "unknown-multimesh" ||
       entry.reason === "unknown-particles"
     ) {
-      const pair = `${entry.item}:${entry.op}`;
-      const expected = actualUnsupportedOps.get(pair);
-      if (expected === undefined || expected !== entry.reason) {
+      const key = `${entry.item}:${entry.op}:${entry.reason}`;
+      if (!actualUnsupportedOps.has(key)) {
         return [
           `unsupported-mismatch: ${where}: ${entry.reason} entry (${entry.item}, ${entry.op}) has no matching command`,
         ];
       }
-      declaredUnsupportedOps.add(pair);
+      declaredUnsupportedOps.add(key);
     } else if (entry.reason === "draw-index-tie") {
       if (entry.op !== "canvas_item_set_draw_index") {
         return [
@@ -8926,10 +8925,10 @@ function checkResolvedInvariants(
       }
     }
   }
-  for (const [pair, reason] of actualUnsupportedOps) {
-    if (!declaredUnsupportedOps.has(pair)) {
+  for (const key of actualUnsupportedOps) {
+    if (!declaredUnsupportedOps.has(key)) {
       return [
-        `unsupported-mismatch: ${where}: ${reason} command (${pair.replace(":", ", ")}) has no matching unsupported[] entry`,
+        `unsupported-mismatch: ${where}: unsupported command (${key.replaceAll(":", ", ")}) has no matching unsupported[] entry`,
       ];
     }
   }

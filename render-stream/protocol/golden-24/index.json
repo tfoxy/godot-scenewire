@@ -186,6 +186,25 @@
       "store": []
     },
     {
+      "file": "unsupported-reasons.rs24",
+      "sha256": "3518684df9a8d5fd5a41054b2f21ccc3d8e337a69420c70324c4727d366ffc51",
+      "decoded": {
+        "file": "unsupported-reasons.decoded.json",
+        "sha256": "29501dfef23eb5b3cf172fe1cf330c8fa5b74b6f7ec950ba355fa66962e7678b"
+      },
+      "resolved": {
+        "file": "unsupported-reasons.resolved.json",
+        "sha256": "9497fa21f2221edf89afaa6f454886df734e22110b8582be653b384285b00a7f"
+      },
+      "store": [
+        "2caeb3ac168881aa04708631b7cc1427c452c1a0393d096451a9eef6841bc740",
+        "e65a0caf1a46175e39e501f3000016c9b56958648fda140874f93c9fcbd03fa9",
+        "f6627c820b3e0bce58471b2441627478709cf7d6f4886776d91f01ced28d48f3",
+        "6d5f7f065ce133348fc1ebbd94ff4ab2dd51dd36fc5a2b8209a073126dcc2437",
+        "1c68b94d68817069d53580212d0fcceac80eec854e5d1bd6399b9b7160e98bbc"
+      ]
+    },
+    {
       "file": "scene-full.rs24",
       "sha256": "3ee3f4cc269110c3c434c68c19f882fe1b5a59c64afb19cc13413ab759ae5eee",
       "decoded": {
@@ -1311,6 +1330,24 @@
       "sha256": "15d59b0152f51bd3975b3d6aff0f45b47057f6c2af1aaa3dfa80a9c3f83eeb40",
       "version": 24,
       "error": "meta-schema"
+    },
+    {
+      "file": "invalid/unsupported-reasons-order.rs24",
+      "sha256": "043baf6683928f96a79bbe6a68166f30816e8b8d9f005e194b2761a1a8f56035",
+      "version": 24,
+      "error": "unsupported-mismatch"
+    },
+    {
+      "file": "invalid/unsupported-reasons-repeated.rs24",
+      "sha256": "edd131b7ee9dfbd1c445fe4ab5ef68abb1bdceee21901b51ad082de305c57b72",
+      "version": 24,
+      "error": "unsupported-mismatch"
+    },
+    {
+      "file": "invalid/unsupported-reasons-missing.rs24",
+      "sha256": "1ddf235e443722d0a0bef461cac51fd3ec7ec29831a015c4966da19efd1d139b",
+      "version": 24,
+      "error": "unsupported-mismatch"
     },
     {
       "file": "invalid/texture-entry.rs24",

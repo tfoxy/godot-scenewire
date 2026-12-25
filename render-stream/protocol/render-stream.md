@@ -445,6 +445,11 @@ Item-level reasons are `unsupported-op`, `unsupported-state`,
 RenderingServer method applicable to the condition. A decoder checks that
 derived entries agree with the resolved state.
 
+Session-level entries come first. Item-level entries are strictly ascending
+by item ID, then `op`, then `reason`. An operation that fails for several
+reasons has one entry for each, such as an `add_mesh` whose mesh and texture
+are both unsupported.
+
 ### Transaction blocks
 
 | Block, in order | Type | Contents |

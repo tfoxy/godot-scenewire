@@ -1027,7 +1027,7 @@ impl Validator {
                     }
                     if let Command::Unsupported { name, reason } = c {
                         let commands = &it.commands.list;
-                        if !e.ops.iter().any(|&(j, _)| matches!(&commands[j as usize], Command::Unsupported { name: n, .. } if n == name)) {
+                        if !e.ops.iter().any(|&(j, r)| r == reason.as_str() && matches!(&commands[j as usize], Command::Unsupported { name: n, .. } if n == name)) {
                             e.ops.push((k as u32, reason.as_str()));
                         }
                     }
