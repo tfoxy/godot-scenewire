@@ -12,7 +12,7 @@ if [[ $# -lt 2 || "$binary" != /* || ! -x "$binary" || "$out" != "$root"/artifac
 	exit 2
 fi
 shift 2
-legs=(normal reverse no-depth yaw reset item-meta overrun malformed apply-failure draw-failure png-short-write-failure
+legs=(normal reverse no-depth yaw reset quit-after item-meta overrun malformed apply-failure draw-failure png-short-write-failure
 	send-failure observer-failure disconnect prediction-recovery recovery-malformed
 	disconnect-before-draw ready-short-write-failure invalidate-short-write-failure hello-failure early-grant
 	submit-drain submit-disconnect submit-timeout submit-overrun submit-partial-timeout submit-cross-deadline
@@ -122,8 +122,14 @@ run_leg() {
 	if [[ "$leg" == reset || "$leg" == disconnect-before-draw || "$leg" == submit-peer-close-policy ]]; then
 		GS_GODOT_ENV+=("RS_RECEIVER_RECONNECT_ON_LOSS=1")
 	fi
+	local observer=()
+	if [[ "$leg" == quit-after ]]; then
+		# A normal ending with a picture up; quit_frames.gd saves the frames around the quit request.
+		GS_GODOT_ENV+=("RS_RECEIVER_QUIT_AFTER_S=3")
+		observer=(--script res://tests/rigid3d/quit_frames.gd)
+	fi
 	gs_launch_godot "$GS_DISPLAY" "$binary" "$root/render-stream/receiver" "$dir/godot.log" \
-		--audio-driver Dummy --resolution 640x360 --max-fps 60 -- --rigid3d
+		--audio-driver Dummy --resolution 640x360 --max-fps 60 "${observer[@]}" -- --rigid3d
 	godot_pid="$GS_LAST_GODOT_PID"
 	read -r -t 60 -u "${RIGID3D_PEER[0]}" connected
 	[[ "$connected" == connected ]]
@@ -150,7 +156,7 @@ run_leg() {
 		return 1
 	fi
 	case "$leg" in
-		normal|reverse|no-depth|yaw|reset|prediction-recovery|disconnect-before-draw|submit-drain|submit-cross-deadline|submit-end-same-poll|submit-end-before-drain|end-before-draw|end-with-picture) [[ "$receiver_status" == 0 ]] ;;
+		normal|reverse|no-depth|yaw|reset|quit-after|prediction-recovery|disconnect-before-draw|submit-drain|submit-cross-deadline|submit-end-same-poll|submit-end-before-drain|end-before-draw|end-with-picture) [[ "$receiver_status" == 0 ]] ;;
 		*) [[ "$receiver_status" == 3 ]] ;;
 	esac
 	python3 -B "$script_dir/replay-rigid3d-peer.py" check "$leg" "$dir"

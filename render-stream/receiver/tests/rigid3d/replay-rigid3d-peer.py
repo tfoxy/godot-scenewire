@@ -65,7 +65,9 @@ FAILURES = {
 }
 RECOVERY = ("prediction-recovery", "recovery-malformed")
 RECONNECT = ("reset", "disconnect-before-draw")
-LEGS = ("normal", "reverse", "no-depth", "yaw", *RECONNECT, RECOVERY[0], *DRAIN_SUCCESS, *END_SUCCESS, *FAILURES)
+# Ends by RS_RECEIVER_QUIT_AFTER_S with a picture up; quit_frames.gd saves the frames around it.
+QUIT = "quit-after"
+LEGS = ("normal", "reverse", "no-depth", "yaw", *RECONNECT, RECOVERY[0], *DRAIN_SUCCESS, *END_SUCCESS, QUIT, *FAILURES)
 
 
 def require(condition, message):
@@ -547,11 +549,15 @@ def play(peer, leg, directory=None, receiver_pid=None):
         peer.finish([(1, "received")])
         return
 
-    completed = pictures if leg in ("normal", "reverse", "reset", "yaw") else pictures[:1]
+    completed = pictures if leg in ("normal", "reverse", "reset", "yaw", QUIT) else pictures[:1]
     for seq, record in enumerate(completed, 1):
         peer.picture(record, seq)
     clean = [(seq, stage) for seq in range(1, len(completed) + 1) for stage in STAGES]
 
+    if leg == QUIT:
+        # No end record: the receiver ends by itself.
+        peer.finish(clean)
+        return
     if leg in BACKPRESSURE:
         play_backpressure(peer, leg, session, pictures, clean, directory, receiver_pid)
         return
@@ -687,6 +693,79 @@ def check_png(png, label):
             after_idat = bool(idat)
         offset = end + 4
     raise RuntimeError(f"{label}: missing PNG IEND")
+
+
+def paeth(left, up, corner):
+    estimate = left + up - corner
+    distances = (abs(estimate - left), abs(estimate - up), abs(estimate - corner))
+    return (left, up, corner)[distances.index(min(distances))]
+
+
+def png_pixels(png, label):
+    """Rows of RGB tuples of an RGB or RGBA picture that passes version 1's PNG check."""
+    check_png(png, label)
+    color = png[25]
+    require(color in (2, 6), f"{label}: not an RGB or RGBA picture")
+    channels = 3 if color == 2 else 4
+    idat = bytearray()
+    offset = 8
+    while offset < len(png):
+        size, kind = struct.unpack_from(">I4s", png, offset)
+        if kind == b"IDAT":
+            idat.extend(png[offset + 8:offset + 8 + size])
+        offset += 12 + size
+    data = zlib.decompress(bytes(idat))
+    width, height = 640, 360
+    stride = width * channels
+    previous = bytearray(stride)
+    rows = []
+    for y in range(height):
+        start = y * (stride + 1)
+        kind, line = data[start], bytearray(data[start + 1:start + 1 + stride])
+        if kind == 1:
+            for i in range(channels, stride):
+                line[i] = (line[i] + line[i - channels]) & 255
+        elif kind == 2:
+            line = bytearray((a + b) & 255 for a, b in zip(line, previous))
+        elif kind == 3:
+            for i in range(stride):
+                left = line[i - channels] if i >= channels else 0
+                line[i] = (line[i] + (left + previous[i]) // 2) & 255
+        elif kind == 4:
+            for i in range(stride):
+                left = line[i - channels] if i >= channels else 0
+                corner = previous[i - channels] if i >= channels else 0
+                line[i] = (line[i] + paeth(left, previous[i], corner)) & 255
+        previous = line
+        rows.append(list(zip(line[0::channels], line[1::channels], line[2::channels])))
+    return rows
+
+
+def check_quit_frames(directory, complete):
+    """The pictures quit_frames.gd saved. The last one drawn before the quit request must equal
+    the picture `complete`, and every one drawn after it must be one color: no 3D and no HUD.
+    Returns the pixels before the request."""
+    after = sorted(directory.glob("quit-after-*.png"))
+    require(after, "no frame drawn after the quit request was observed")
+    before = directory / "quit-before.png"
+    require(before.is_file(), "no frame drawn before the quit request was observed")
+    pixels = png_pixels(before.read_bytes(), before)
+    require(pixels == png_pixels(complete.read_bytes(), complete),
+            f"the last picture before the quit request is not {complete.name}")
+    for path in after:
+        colors = {color for row in png_pixels(path.read_bytes(), path) for color in row}
+        require(len(colors) == 1, f"{path.name}: drawn after the quit request, yet not empty: {len(colors)} colors")
+    return pixels
+
+
+def check_quit_complete(pixels):
+    """Picture 4 of replay.rs24: the white HUD over the blue square, which the moved camera shows
+    from x 208 to 387 and y 90 to 270."""
+    for name, (left, top, right, bottom), wanted in (("HUD", (310, 150, 330, 158), (255, 255, 255)),
+                                                     ("world", (220, 100, 290, 260), (0, 0, 255))):
+        wrong = sum(max(abs(a - b) for a, b in zip(pixels[y][x], wanted)) > 8
+                    for y in range(top, bottom) for x in range(left, right))
+        require(not wrong, f"the picture before the quit request lacks its {name}: {wrong} pixels differ")
 
 
 def check_ack_histories(leg, rows, peer_rows, report):
@@ -1067,6 +1146,7 @@ def check(leg, directory):
     expected = {
         "normal": [(1, n) for n in range(1, 5)],
         "reverse": [(1, n) for n in range(1, 5)],
+        QUIT: [(1, n) for n in range(1, 5)],
         "reset": [(1, n) for n in range(1, 5)] + [(2, 1)],
         "disconnect-before-draw": [(1, 1), (2, 1)],
         "prediction-recovery": [(1, 1), (1, 4)],
@@ -1101,6 +1181,8 @@ def check(leg, directory):
     terminal = "disconnect" if failure == "live-disconnected" else failure or "end"
     if leg in END_CONTROLS:
         terminal = "end"
+    if leg == QUIT:
+        terminal = QUIT
     if leg in ("ready-short-write-failure", "invalidate-short-write-failure"):
         publishing = leg == "ready-short-write-failure"
         expected_event = ("ready", 2) if publishing else ("invalidated", 1)
@@ -1151,6 +1233,8 @@ def check(leg, directory):
             recovered, = (row for row in rows if row["event"] == "ready" and row["seq"] == 4)
             require(requested["ordinal"] < recovered["ordinal"] and recovered["encoding"] == "full",
                     "readiness returned before a recovery full drew and submitted")
+    if leg == QUIT:
+        check_quit_complete(check_quit_frames(directory, directory / "draw-1-4.png"))
     print(f"{leg}: {len(readiness)} ready pictures, terminal invalidation {terminal}")
 
 

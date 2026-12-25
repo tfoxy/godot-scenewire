@@ -3734,6 +3734,9 @@ func _quit(code: int) -> void:
 		_received_file = null
 	if _client != null:
 		_client.close(1000, "receiver exit")
+	# Godot draws one more frame after quit(): the 3D world must leave it with the HUD.
+	if _rigid3d != null:
+		_rigid3d.clear()
 	_dispose_applier()
 	get_tree().quit(code)
 
