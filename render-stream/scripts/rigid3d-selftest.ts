@@ -13,6 +13,7 @@ import {
 } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { dirname, join } from "node:path";
+import { promisify } from "node:util";
 import sharp from "../../packages/browser-harness/src/sharp";
 import {
   type CameraArgument,
@@ -48,8 +49,13 @@ import {
 } from "./lib/rigid3d-driver";
 
 const focus = process.argv[2];
-const selected = (label: string) =>
-  !focus || label === focus || label.startsWith(`${focus}: `);
+// A focus that selects no case must not look like a passing run.
+let matched = false;
+const selected = (label: string) => {
+  const chosen = !focus || label === focus || label.startsWith(`${focus}: `);
+  matched ||= chosen;
+  return chosen;
+};
 const focusedFailures: string[] = [];
 async function focusedCheck(label: string, test: () => void | Promise<void>) {
   try {
@@ -2226,6 +2232,129 @@ async function run(directory: string): Promise<Pictures> {
         reason,
       );
   }
+  // The sabotaged leg passes only if each coordinate check ran and failed.
+  for (const name of [
+    "outbound-coordinates",
+    "ingress-coordinates",
+    "pick-coordinates",
+  ]) {
+    const report = await checkLeg(
+      "center-stuck",
+      required(baseline.get("center-stuck")),
+      scores,
+    );
+    assert.equal(
+      report.checks.find((c) => c.name === name)?.verdict,
+      "fail",
+      `center-stuck: ${name} must run and fail`,
+    );
+  }
+  for (const side of ["ingress", "pick"] as const)
+    await control(
+      `coordinates: wrong ${side} position`,
+      "live",
+      `${side}-coordinates`,
+      (t) => {
+        required(
+          t.host.find(
+            (r) => r.event === side && (side === "ingress" || r.pressed),
+          ),
+        ).position = [322, 180];
+      },
+      "fail",
+      new RegExp(`${side} observation 1 at 322,180, expected 320,180`),
+    );
+  await control(
+    "transitions: presented step goes back",
+    "live",
+    "transitions",
+    (t) => {
+      const first = required(t.receiver.find((r) => r.event === "draw"));
+      t.receiver.push(structuredClone(first));
+    },
+    "fail",
+    /unlisted or regressed presented state 0 after 3/,
+  );
+  const stepTwo = await pictures.image(expectedWorld(2));
+  await control(
+    "transitions: missing presented step",
+    "live",
+    "transitions",
+    (t) => {
+      const kept = t.receiver.filter((r) => r.png !== stepTwo);
+      assert(kept.length < t.receiver.length);
+      t.receiver.splice(0, t.receiver.length, ...kept);
+    },
+    "unknown",
+    /missing presented state 2/,
+  );
+  function insertHostBeforeDrain(t: Transcript, extra: Partial<HostRecord>) {
+    const at = t.host.findIndex((r) => r.event === "drained");
+    assert(at >= 0);
+    t.host.splice(at, 0, {
+      ...t.host[at],
+      event: "",
+      ...extra,
+    });
+    t.host.forEach((r, i) => {
+      r.ordinal = i + 1;
+    });
+  }
+  for (const [name, row] of [
+    ["ingress", { event: "ingress", kind: "move", position: [320, 180] }],
+    [
+      "pick",
+      {
+        event: "pick",
+        recipient: "front",
+        button: 1,
+        pressed: true,
+        position: [320, 180],
+      },
+    ],
+  ] as const)
+    await control(
+      `no-send-effects: unexpected host ${name}`,
+      "no-send",
+      "no-send-effects",
+      (t) => insertHostBeforeDrain(t, row as Partial<HostRecord>),
+      "fail",
+      /unexpected gesture or host input effect/,
+    );
+  await control(
+    "no-send-effects: no drained barrier",
+    "no-send",
+    "no-send-effects",
+    (t) => {
+      const at = t.host.findIndex((r) => r.event === "drained");
+      assert(at >= 0);
+      t.host.splice(at, 1);
+    },
+    "unknown",
+    /missing closure barrier/,
+  );
+  const considered = (t: Transcript) =>
+    required(t.driver.find((r) => r.event === "consider"));
+  await control(
+    "no-send-effects: first picture considered with other bytes",
+    "no-send",
+    "no-send-effects",
+    (t) => {
+      considered(t).png_sha256 = "0".repeat(64);
+    },
+    "fail",
+    /no-send verdict does not match the first picture/,
+  );
+  await control(
+    "no-send-effects: first picture not passed",
+    "no-send",
+    "no-send-effects",
+    (t) => {
+      considered(t).verdict = "fail";
+    },
+    "unknown",
+    /missing no-send first picture verdict/,
+  );
   for (const leg of ["late-ack-close", "late-ack-end"] as const) {
     for (const boundary of [
       "submit_waiting",
@@ -8612,6 +8741,22 @@ async function driverCases(pictures: Pictures, timeoutMs: number) {
   console.log(`${cases} driver gate cases passed`);
 }
 
+/** A child of this self-test, so that a focused run never starts another. */
+async function unknownFocusCase() {
+  const name = "no-such-case";
+  await assert.rejects(
+    promisify(execFile)(
+      process.execPath,
+      [...process.execArgv, import.meta.filename, name],
+      { encoding: "utf8", timeout: 300_000 },
+    ),
+    (error: { code?: number; stderr?: string }) =>
+      error.code === 1 &&
+      error.stderr?.includes(`no case matches focus ${name}`) === true,
+  );
+  console.log("pass an unknown focus name ends nonzero");
+}
+
 // No Godot is needed. Keep the synthetic PNGs only for this run.
 const scratch = join(import.meta.dirname, "../../.local");
 await mkdir(scratch, { recursive: true });
@@ -8622,11 +8767,13 @@ try {
   await terminalSubmitCases(pictures);
   await fileJournalCases(pictures);
   await journalReaderCases(pictures);
+  if (focus && !matched) throw new Error(`no case matches focus ${focus}`);
   if (focusedFailures.length)
     throw new Error(
       `${focusedFailures.length} controls failed: ${focusedFailures.join("; ")}`,
     );
   if (!focus) {
+    await unknownFocusCase();
     await driverCases(pictures, 100);
     const suites = [
       { command: "python3", script: "rigid3d-relay-selftest.py", cases: [] },

@@ -5621,7 +5621,10 @@ export async function checkLeg(
         ? "fail"
         : checks.some((c) => c.verdict === "unknown")
           ? "unknown"
-          : checks.every(
+          : [...sabotage].every((name) =>
+                checks.some((c) => c.name === name),
+              ) &&
+              checks.every(
                 (c) => c.verdict === (sabotage.has(c.name) ? "fail" : "pass"),
               )
             ? "pass"
