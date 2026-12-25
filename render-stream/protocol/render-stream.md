@@ -133,7 +133,8 @@ and `item_meta`. Use the normal connection credentials. Each endpoint must
 explicitly enable rigid3d. A duplicate field, wrong type or version,
 incompatible offer, missing echo or unsolicited grant is a terminal
 negotiation error. The host capture runs rigid3d on Godot 4.5.1 alone: on
-another engine it refuses to arm, because rigid3d was not tested there. The
+another engine it refuses to arm, because rigid3d was not tested there. Mono
+and custom builds of 4.5.1 count as 4.5.1 and were not tested with rigid3d. The
 receiver runs it on the built-in WebSocket carrier alone, and refuses a
 WebTransport setting with it.
 
@@ -309,7 +310,7 @@ or live connection.
 | `adoption` | Null or `{"mode":"arm","frame":<positive integer>}`. An adopted object was already present when capture attached. |
 | `viewports` | `"on"`, `"off"` or `"unavailable"`. Only `on` permits non-root viewport state and its texture kinds. |
 | `client_tweens`, `input_echo`, `loading_previews`, `client_flipbooks` | Optional live grants as defined in [Hello](#hello). An ordinary file sink omits them. A live tap preserves them. |
-| `rigid3d` | Exact integer echo of the offer. Requires a live session with `publication.credit_window:1` and `viewport.presentation_size` equal to `[640,360]`. Omit the other optional grants. |
+| `rigid3d` | Exact integer echo of the offer. Requires a live session with `publication.credit_window:1` and a plain 640 × 360 window: `viewport.logical_size`, `viewport.presentation_size` and `viewport.host_window_size` are `[640,360]`, `viewport.stretch.mode` is `"disabled"` (any aspect and scale mode), `content_scale_factor` is 1, `host_visible_rect` is `[0,0,640,360]`, and `root_canvas_xform` and `host_final_xform` are identity. The host does not grant any other window, and a receiver refuses it with `rigid3d-grant`. Omit the other optional grants. |
 
 Diagnostic kinds are `freeze-frame`, `omit-update`, `perturb-transform`,
 `omit-op`, `patch-drop-item`, `drop-message`, `ignore-credit`, `stale-coalesce`,

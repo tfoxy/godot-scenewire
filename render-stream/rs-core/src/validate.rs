@@ -948,6 +948,26 @@ impl Validator {
                 "rigid3d requires opaque black session clear_color",
             ));
         }
+        if session.rigid3d {
+            // Exact comparisons, so a NaN is refused.
+            let identity = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+            for (requirement, met) in [
+                ("content_scale_factor 1", session.content_scale_factor == 1.0),
+                (
+                    "host_visible_rect [0, 0, 640, 360]",
+                    session.host_visible_rect == [0.0, 0.0, 640.0, 360.0],
+                ),
+                ("root_canvas_xform identity", session.root_canvas_xform == identity),
+                ("host_final_xform identity", session.host_final_xform == identity),
+            ] {
+                if !met {
+                    return Err(Error::new(
+                        "rigid3d-grant",
+                        format!("rigid3d requires session {requirement}"),
+                    ));
+                }
+            }
+        }
         if session.viewport.root_canvas != 1 {
             return Err(Error::new(
                 "root-canvas",

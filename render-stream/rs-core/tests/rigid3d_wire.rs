@@ -270,6 +270,126 @@ fn grant_requires_opaque_black_clear_color() {
     assert_eq!(ordinary.session().clear_color, [1.0, 0.0, 0.0, 1.0]);
 }
 
+fn with_viewport(session: &[u8], field: &str, value: Value) -> Vec<u8> {
+    edit(session, |meta, _| meta["viewport"][field] = value)
+}
+
+fn with_block(session: &[u8], name: &str, values: &[f32]) -> Vec<u8> {
+    edit(session, |meta, blocks| {
+        let at = meta["blocks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .position(|descriptor| descriptor["name"] == name)
+            .unwrap();
+        blocks[at] = values.iter().flat_map(|v| v.to_le_bytes()).collect();
+    })
+}
+
+/// Each case is a changed session and what a validator without the grant answers for it:
+/// accepted (`None`) or a refusal code. Under the grant, every case is refused by `field`.
+fn assert_window_refused(field: &str, cases: &[(Vec<u8>, Option<&str>)]) {
+    for (i, (changed, ordinary)) in cases.iter().enumerate() {
+        let got = Validator::new(&without_grant(changed), 0, opts());
+        assert_eq!(got.err().map(|e| e.code), *ordinary, "{field} case {i}");
+    }
+    for (i, (changed, _)) in cases.iter().enumerate() {
+        let error = Validator::new_rigid3d(changed, 0, opts())
+            .err()
+            .unwrap_or_else(|| panic!("{field} case {i} accepted"));
+        assert_eq!(error.code, "rigid3d-grant", "{field} case {i}: {error}");
+        assert!(error.detail.contains(field), "{field} case {i}: {error}");
+    }
+}
+
+#[test]
+fn grant_names_a_changed_presentation_size() {
+    let session = records(REPLAY)[0];
+    let changed = with_viewport(session, "presentation_size", json!([641, 360]));
+    assert_window_refused("presentation_size", &[(changed, Some("viewport-entry"))]);
+}
+
+#[test]
+fn grant_requires_fixed_logical_size() {
+    let session = records(REPLAY)[0];
+    let changed = with_viewport(session, "logical_size", json!([800, 600]));
+    assert_window_refused("logical_size", &[(changed, Some("viewport-entry"))]);
+}
+
+#[test]
+fn grant_requires_fixed_host_window_size() {
+    let session = records(REPLAY)[0];
+    let changed = with_viewport(session, "host_window_size", json!([800, 600]));
+    assert_window_refused("host_window_size", &[(changed, Some("viewport-entry"))]);
+}
+
+#[test]
+fn grant_requires_disabled_stretch() {
+    let session = records(REPLAY)[0];
+    let cases = ["canvas_items", "viewport"].map(|mode| {
+        let changed = edit(session, |meta, _| {
+            meta["viewport"]["stretch"]["mode"] = json!(mode);
+        });
+        (changed, None)
+    });
+    assert_window_refused("stretch", &cases);
+}
+
+#[test]
+fn grant_requires_unit_content_scale() {
+    let session = records(REPLAY)[0];
+    let cases = [2.0, f32::NAN]
+        .map(|scale| (with_block(session, "content_scale_factor", &[scale]), None));
+    assert_window_refused("content_scale_factor", &cases);
+}
+
+#[test]
+fn grant_requires_the_full_visible_rect() {
+    let session = records(REPLAY)[0];
+    let cases = [
+        ([1.0, 0.0, 640.0, 360.0], None),
+        ([0.0, 1.0, 640.0, 360.0], None),
+        ([f32::NAN, 0.0, 640.0, 360.0], None),
+        ([0.0, 0.0, 641.0, 360.0], Some("viewport-entry")),
+    ]
+    .map(|(rect, ordinary)| (with_block(session, "host_visible_rect", &rect), ordinary));
+    assert_window_refused("host_visible_rect", &cases);
+}
+
+fn assert_identity_required(name: &str) {
+    let session = records(REPLAY)[0];
+    let cases = [
+        [1.0, 0.0, 0.0, 1.0, 1.0, 0.0],
+        [2.0, 0.0, 0.0, 2.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0, 1.0, 0.0, f32::NAN],
+    ]
+    .map(|xform| (with_block(session, name, &xform), None));
+    assert_window_refused(name, &cases);
+}
+
+#[test]
+fn grant_requires_identity_root_canvas_transform() {
+    assert_identity_required("root_canvas_xform");
+}
+
+#[test]
+fn grant_requires_identity_host_final_transform() {
+    assert_identity_required("host_final_xform");
+}
+
+#[test]
+fn grant_accepts_the_session_a_real_host_sends() {
+    let session = records(REPLAY)[0];
+    let real = edit(session, |meta, _| {
+        meta["viewport"]["stretch"]["aspect"] = json!("keep");
+        meta["viewport"]["root_size_policy"] = json!("presentation");
+    });
+    let validator = native(&real);
+    let viewport = &validator.session().viewport;
+    assert_eq!(viewport.stretch.aspect, "keep");
+    assert_eq!(viewport.root_size_policy, "presentation");
+}
+
 #[test]
 fn negotiated_constructor_rejects_valid_unsolicited_item_meta() {
     let [session, full, ..] = records(REPLAY)[..] else {

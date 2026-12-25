@@ -405,6 +405,27 @@ pub(super) fn check_session(ck: &mut Ck, meta: Value, blocks: &mut Vec<BlockDesc
     let Some(stretch) = stretch else {
         return Err(ck.schema("\"viewport.stretch\" has the wrong keys or an invalid field"));
     };
+    // Before the general size rule, which would answer a rigid3d size with `viewport-entry`.
+    if rigid3d {
+        for (name, value) in [
+            ("presentation_size", presentation_size),
+            ("logical_size", logical_size),
+            ("host_window_size", host_window_size),
+        ] {
+            if value != crate::rigid3d::SIZE {
+                return Err(ck.err(
+                    "rigid3d-grant",
+                    format!("rigid3d requires viewport.{name} of 640 × 360"),
+                ));
+            }
+        }
+        if stretch.mode != "disabled" {
+            return Err(ck.err(
+                "rigid3d-grant",
+                "rigid3d requires viewport.stretch.mode \"disabled\"",
+            ));
+        }
+    }
     if root_size_policy != "presentation" {
         if presentation_size != logical_size {
             return Err(ck.err(
@@ -537,12 +558,6 @@ pub(super) fn check_session(ck: &mut Ck, meta: Value, blocks: &mut Vec<BlockDesc
             || publication.as_ref().and_then(|p| p.credit_window) != Some(1))
     {
         return Err(ck.err("rigid3d-grant", "rigid3d requires a live stream with credit window 1"));
-    }
-    if rigid3d && presentation_size != crate::rigid3d::SIZE {
-        return Err(ck.err(
-            "rigid3d-grant",
-            "rigid3d requires viewport.presentation_size of 640 × 360",
-        ));
     }
 
     let sab_v = at("sabotage");

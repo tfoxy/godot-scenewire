@@ -165,6 +165,19 @@ void test_rigid_negotiation(const std::string &hello) {
   bad = rigid_session();
   bad.viewport.presentation_size[0] = 641;
   reject(hello, rigid_config(), bad, "ws");
+  void (*const window_changes[])(Session &) = {
+      [](Session &s) { s.viewport.logical_size[0] = 641; },
+      [](Session &s) { s.viewport.host_window_size[1] = 361; },
+      [](Session &s) { s.viewport.stretch.mode = StretchMode::CanvasItems; },
+      [](Session &s) { s.content_scale_factor = 2; },
+      [](Session &s) { s.host_visible_rect[0] = 1; },
+      [](Session &s) { s.root_canvas_xform[4] = 1; },
+      [](Session &s) { s.host_final_xform[5] = std::numeric_limits<float>::quiet_NaN(); }};
+  for (const auto change : window_changes) {
+    bad = rigid_session();
+    change(bad);
+    reject(hello, rigid_config(), bad, "ws");
+  }
   const std::pair<std::string, std::string> changes[] = {
       {R"(,"rigid3d":1)", ""}, {R"("rigid3d":1)", R"("rigid3d":1,"rigid3d":1)"},
       {R"("rigid3d":1)", R"("rigid3d":true)"}, {R"("rigid3d":1)", R"("rigid3d":"1")"},

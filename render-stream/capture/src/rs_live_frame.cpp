@@ -127,6 +127,18 @@ void Hub::log_frame(Conn &c, std::uint64_t frame, std::uint64_t now_ns, bool cre
 }
 #endif
 
+namespace {
+// render-stream.md "Session record": what a rigid3d session requires of the host's window.
+bool rigid3d_window(const Session &s) {
+  const std::array<std::int32_t, 2> size{640, 360};
+  const ViewportInfo &v = s.viewport;
+  return v.logical_size == size && v.presentation_size == size && v.host_window_size == size &&
+         v.stretch.mode == StretchMode::Disabled && s.content_scale_factor == 1.0f &&
+         s.host_visible_rect == Rect4{0, 0, 640, 360} && s.root_canvas_xform == kIdentityXform &&
+         s.host_final_xform == kIdentityXform && s.clear_color == Color4{0, 0, 0, 1};
+}
+}  // namespace
+
 void Hub::on_frame(std::uint64_t frame, std::uint64_t now_ns, const rs::Captured *snapshot,
                    std::uint64_t epoch, std::uint64_t snapshot_ns) {
   on_frame_shared(frame, now_ns,
@@ -181,10 +193,9 @@ void Hub::on_frame_shared(std::uint64_t frame, std::uint64_t now_ns,
     }
     if (c.rigid3d) {
       if (transport_->host_closing(c.id)) continue;
-      if (c.state == State::AwaitHello &&
-          (template_.viewport.presentation_size != std::array<std::int32_t, 2>{640, 360} ||
-           template_.clear_color != Color4{0, 0, 0, 1})) {
-        protocol_error(c, "rigid3d requires 640x360 and opaque black clear", frame, now_ns);
+      if (c.state == State::AwaitHello && !rigid3d_window(template_)) {
+        protocol_error(c, "rigid3d requires a plain 640x360 window and opaque black clear", frame,
+                       now_ns);
         continue;
       }
       // A null snapshot still participates in credit and coalescing. A
