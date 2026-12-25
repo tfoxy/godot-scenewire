@@ -1,5 +1,5 @@
-//! The `canvas2d` grant (render-stream.md "Canvas 2D") against golden-24/canvas2d, through the
-//! transaction fast path and the general parser.
+//! The `canvas2d` grant (render-stream.md "Canvas 2D") against the golden-24/canvas2d recordings,
+//! through the transaction fast path and the general parser.
 
 use render_stream_core::canon;
 use render_stream_core::goldens::{deep_equal, exact_blocks};
@@ -10,13 +10,15 @@ use serde_json::{json, Value};
 use std::path::PathBuf;
 
 fn dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../protocol/golden-24/canvas2d")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../protocol/golden-24")
 }
 
 fn entries(group: &str) -> Vec<Value> {
     let index: Value =
         serde_json::from_slice(&std::fs::read(dir().join("index.json")).unwrap()).unwrap();
-    index[group].as_array().unwrap().clone()
+    let of_this_grant = |e: &&Value| e["file"].as_str().unwrap().starts_with("canvas2d/");
+    let all = index[group].as_array().unwrap();
+    all.iter().filter(of_this_grant).cloned().collect()
 }
 
 fn read(file: &Value) -> Vec<u8> {
@@ -144,7 +146,7 @@ fn edited(record: &[u8], edit: impl FnOnce(&mut Value), values: &[(f64, f64)]) -
 /// third patch, as it is or edited.
 #[test]
 fn the_root_view_and_globals_are_a_resource_change_only_when_a_value_differs() {
-    let data = std::fs::read(dir().join("canvas2d-small.rs24")).unwrap();
+    let data = std::fs::read(dir().join("canvas2d/canvas2d-small.rs24")).unwrap();
     let records = wire::split_records(&data, 24).unwrap();
     type Edit = fn(&mut Value);
     let keep: Edit = |_| {};

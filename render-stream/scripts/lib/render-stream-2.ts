@@ -112,6 +112,8 @@ export type UnsupportedReason =
   | "canvas-repeat"
   | "canvas-follow-viewport"
   | "global-canvas-transform"
+  /** `canvas2d`: one session-level entry. Also a texture reason without the grant. */
+  | "canvas-texture-channel"
   | "snap-2d"
   // new at /11 (PM1, 7)
   | "unknown-multimesh"
@@ -476,6 +478,8 @@ export interface MaterialsMeta {
 }
 
 export interface SessionMeta {
+  input_echo?: true;
+  canvas2d?: Canvas2dGrant;
   type: "session";
   protocol: string;
   session_id: string;
@@ -792,10 +796,38 @@ export interface TransactionCanvas {
   items: number[];
 }
 
+/** render-stream.md "Canvas 2D": the session's `canvas2d` grant. */
+export interface Canvas2dGrant {
+  version: 1;
+  mipmap_blend: "nearest" | "linear";
+  anisotropy: 1 | 2 | 4 | 8 | 16;
+  mipmap_bias: number;
+}
+
+/** A transaction's `root_view` on the wire: `f` is the clear colour's offset in param_f64. */
+export interface TransactionRootView {
+  canvas_cull_mask: number;
+  snap_2d: [boolean, boolean];
+  f: number;
+}
+
+export interface ResolvedRootView {
+  canvas_cull_mask: number;
+  snap_2d: [boolean, boolean];
+  clear_color: number[];
+}
+
 export interface CanvasTextureMeta {
   diffuse: number | null;
   filter: Filter;
   repeat: Repeat;
+  /** `canvas2d` only: the maps, null for the engine's default. */
+  normal?: number | null;
+  specular?: number | null;
+  /** `canvas2d`, on the wire only: the offset of the shading numbers in param_f64. */
+  f?: number;
+  /** `canvas2d`, resolved only: specular red, green, blue and shininess. */
+  specular_shininess?: number[];
 }
 
 export interface TransactionTexture {
@@ -1021,6 +1053,12 @@ export interface TransactionMeta {
   }>;
   /** Present exactly when the session declares `unknown_item_policy: "skip"`. */
   unknown_items?: UnknownItemsMeta;
+  /** `canvas2d`: the known global shader parameters, only when non-empty. */
+  globals?: TransactionParam[];
+  /** `canvas2d`: a patch's removed global names, only when non-empty. */
+  removed_globals?: string[];
+  /** `canvas2d`: on every transaction of a granted stream, and never without the grant. */
+  root_view?: TransactionRootView;
   /** Present when an ok shader uses time. The host's shader time is the last param_f64 float. */
   shader_time?: { f: number };
   /** new at /11 (PM1, 1): present only when non-empty,
@@ -1637,6 +1675,37 @@ const DELIVERY_MODE_ENCODINGS: Record<string, readonly string[]> = {
   astc: ["block", "astc", "astc4096"],
 };
 const CANVAS_TEXTURE_KEYS = ["diffuse", "filter", "repeat"];
+// render-stream.md "Canvas 2D".
+const CANVAS_TEXTURE_KEYS_MAPS = [
+  ...CANVAS_TEXTURE_KEYS,
+  "normal",
+  "specular",
+  "f",
+];
+const CANVAS2D_KEYS = ["version", "mipmap_blend", "anisotropy", "mipmap_bias"];
+const ROOT_VIEW_KEYS = ["canvas_cull_mask", "snap_2d", "f"];
+/** The types a global can be declared with; `packed_float32_array` is mat2's, with `n` 4. */
+const GLOBAL_TYPES: ReadonlySet<string> = new Set([
+  "nil",
+  "bool",
+  "int",
+  "float",
+  "vector2",
+  "vector2i",
+  "rect2",
+  "rect2i",
+  "vector3",
+  "vector3i",
+  "transform2d",
+  "vector4",
+  "vector4i",
+  "basis",
+  "transform3d",
+  "projection",
+  "color",
+  "rid",
+  "packed_float32_array",
+]);
 const BASE_MESH_KEYS = [
   "id",
   "origin",
@@ -1978,6 +2047,7 @@ const SESSION_UNSUPPORTED_REASONS = [
   "canvas-follow-viewport",
   "global-canvas-transform",
   "snap-2d",
+  "canvas-texture-channel",
   "viewport-3d",
   "viewport-hdr-2d",
   "viewport-msaa-2d",
@@ -2233,6 +2303,11 @@ function isInt(value: unknown): value is number {
   return typeof value === "number" && Number.isInteger(value);
 }
 
+/** A finite number that is exactly a binary32 value. */
+function isBinary32(value: unknown): value is number {
+  return Number.isFinite(value) && Math.fround(value as number) === value;
+}
+
 function isStringArray(value: unknown): value is string[] {
   return Array.isArray(value) && value.every((v) => typeof v === "string");
 }
@@ -2472,9 +2547,16 @@ function checkSessionSchema(
     expectedKeys = keysWith(expectedKeys, "viewports", "client_tweens");
   const hasPreviews = "loading_previews" in meta;
   const hasFlipbooks = "client_flipbooks" in meta;
+  const hasInputEcho = "input_echo" in meta;
+  const hasCanvas2d = "canvas2d" in meta;
+  // This decoder has no rigid3d profile: the key is named only to report the two grants together.
+  const bothGrants = hasCanvas2d && "rigid3d" in meta;
   expectedKeys.splice(
     expectedKeys.length - 1,
     0,
+    ...(hasInputEcho ? ["input_echo"] : []),
+    ...(hasCanvas2d ? ["canvas2d"] : []),
+    ...(bothGrants ? ["rigid3d"] : []),
     ...(hasPreviews ? ["loading_previews"] : []),
     ...(hasFlipbooks ? ["client_flipbooks"] : []),
   );
@@ -2482,6 +2564,24 @@ function checkSessionSchema(
     return err("session has the wrong top-level keys or order");
   if (hasClientTweens && meta.client_tweens !== true)
     return err('"client_tweens" must be true when present');
+  if (hasInputEcho && meta.input_echo !== true)
+    return err('"input_echo" must be true when present');
+  if (bothGrants)
+    return [
+      `rigid3d-grant: record at offset ${offset}: invalid or incompatible rigid3d grant`,
+    ];
+  if (hasCanvas2d) {
+    const grant = meta.canvas2d;
+    if (
+      !isPlainObject(grant) ||
+      !hasExactKeys(grant, CANVAS2D_KEYS) ||
+      grant.version !== 1 ||
+      !isOneOf(grant.mipmap_blend, ["nearest", "linear"] as const) ||
+      ![1, 2, 4, 8, 16].some((n) => n === grant.anisotropy) ||
+      !isBinary32(grant.mipmap_bias)
+    )
+      return err("invalid canvas2d grant");
+  }
   if (hasPreviews) {
     const grant = meta.loading_previews;
     if (
@@ -2928,7 +3028,15 @@ function checkTextureEntrySchema(t: unknown, offset: number): string[] {
   }
   const canvas = t.canvas;
   if (canvas !== null) {
-    if (!isPlainObject(canvas) || !hasExactKeys(canvas, CANVAS_TEXTURE_KEYS)) {
+    // The long shape is the `canvas2d` one; which shape the session takes is the validator's.
+    const long = isPlainObject(canvas) && "normal" in canvas;
+    if (
+      !isPlainObject(canvas) ||
+      !hasExactKeys(
+        canvas,
+        long ? CANVAS_TEXTURE_KEYS_MAPS : CANVAS_TEXTURE_KEYS,
+      )
+    ) {
       return err('"canvas" has the wrong keys');
     }
     if (
@@ -2943,6 +3051,18 @@ function checkTextureEntrySchema(t: unknown, offset: number): string[] {
       return err('"canvas.filter" is invalid');
     if (!isOneOf(canvas.repeat, REPEATS))
       return err('"canvas.repeat" is invalid');
+    const isMap = (v: unknown) => v === null || (isInt(v) && v >= 1);
+    if (
+      long &&
+      !(
+        isMap(canvas.normal) &&
+        isMap(canvas.specular) &&
+        isInt(canvas.f) &&
+        canvas.f >= 0
+      )
+    ) {
+      return err('"canvas" has an invalid "normal", "specular" or "f"');
+    }
   }
   return [];
 }
@@ -3032,6 +3152,20 @@ function checkParamEntrySchema(
     return err('"tex" must be non-null exactly for type "rid"');
   }
   if (!isInt(p.f) || p.f < 0) return err('"f" is not a non-negative integer');
+  return [];
+}
+
+/** render-stream.md "Canvas 2D": a param whose type a global can be declared with, one element
+ * of it except for mat2's packed array of four. */
+function checkGlobalEntrySchema(g: unknown, offset: number): string[] {
+  const problem = checkParamEntrySchema(g, offset, "global");
+  if (problem.length > 0) return problem;
+  const { type, n } = g as TransactionParam;
+  const want = type === "packed_float32_array" ? 4 : 1;
+  if (!GLOBAL_TYPES.has(type) || n !== want)
+    return [
+      `param-entry: record at offset ${offset}: a global has a type no global can have, or "n" is not ${want}`,
+    ];
   return [];
 }
 
@@ -3325,6 +3459,11 @@ function checkTransactionSchema(
       : hasMultimeshes
         ? "multimeshes"
         : "materials";
+    // `canvas2d`: after particle_emits and before shader_time. The keys are read whatever the
+    // session says; the validator checks them against its grant.
+    for (const key of ["root_view", "removed_globals", "globals"]) {
+      if (key in meta) expectedKeys = keysWith(expectedKeys, anchor, key);
+    }
     if (hasParticleEmits)
       expectedKeys = keysWith(expectedKeys, anchor, "particle_emits");
     if (hasRemovedParticles)
@@ -3465,6 +3604,48 @@ function checkTransactionSchema(
     )
       return err(
         '"removed_multimeshes" must be a non-empty array of integers when present',
+      );
+  }
+  if ("globals" in meta) {
+    const globals = meta.globals;
+    if (!Array.isArray(globals)) return err('"globals" is not an array');
+    if (globals.length === 0)
+      return err('"globals" is empty (an empty table is the absent key)');
+    let last: string | null = null;
+    for (const g of globals) {
+      const problem = checkGlobalEntrySchema(g, offset);
+      if (problem.length > 0) return problem;
+      const name = (g as TransactionParam).name;
+      if (last !== null && last >= name)
+        return err('"globals" is not sorted strictly ascending by name');
+      last = name;
+    }
+  }
+  if ("removed_globals" in meta) {
+    const names = meta.removed_globals;
+    if (!isStringArray(names) || names.length === 0)
+      return err(
+        '"removed_globals" must be a non-empty array of strings when present',
+      );
+    if (names.some((name, i) => i > 0 && names[i - 1] >= name))
+      return err('"removed_globals" is not strictly ascending');
+  }
+  if ("root_view" in meta) {
+    const v = meta.root_view;
+    if (
+      !isPlainObject(v) ||
+      !hasExactKeys(v, ROOT_VIEW_KEYS) ||
+      !isInt(v.canvas_cull_mask) ||
+      v.canvas_cull_mask < 0 ||
+      v.canvas_cull_mask > 0xffffffff ||
+      !Array.isArray(v.snap_2d) ||
+      v.snap_2d.length !== 2 ||
+      !v.snap_2d.every((x) => typeof x === "boolean") ||
+      !isInt(v.f) ||
+      v.f < 0
+    )
+      return err(
+        '"root_view" must be {canvas_cull_mask, snap_2d, f}: a u32, two booleans and an offset',
       );
   }
   if (hasShaderTime) {
@@ -6833,6 +7014,9 @@ export interface ResolvedState {
   viewports: Map<number, ResolvedViewport>;
   default_texture_filter: Filter;
   default_texture_repeat: Repeat;
+  /** `canvas2d` only, both together: the known globals, ascending by name, and the root view. */
+  globals?: ResolvedParam[];
+  root_view?: ResolvedRootView;
 }
 
 export function emptyResolvedState(): ResolvedState {
@@ -6873,6 +7057,20 @@ function liftParam(p: TransactionParam, paramF64: number[]): ResolvedParam {
     value = components === 1 ? flat[0] : flat;
   }
   return { name: p.name, type: p.type, value };
+}
+
+/** `canvas2d`: a canvas texture's `f` becomes its shading numbers, so the resolved entry holds
+ * content only. Any other entry is returned as it is. */
+function liftTexture(
+  t: TransactionTexture,
+  paramF64: number[],
+): ResolvedTexture {
+  if (t.canvas?.f === undefined) return t;
+  const { f, ...canvas } = t.canvas;
+  return {
+    ...t,
+    canvas: { ...canvas, specular_shininess: paramF64.slice(f, f + 4) },
+  };
 }
 
 function liftShader(s: TransactionShader): ResolvedShader {
@@ -7694,7 +7892,7 @@ export function applyTransaction(
     items.set(raw.id, lifted);
   }
   for (const t of meta.textures) {
-    textures.set(t.id, t);
+    textures.set(t.id, liftTexture(t, paramF64 ?? []));
   }
   for (const m of meta.meshes ?? []) {
     meshes.set(m.id, liftMesh(m, meshF32 ?? [], meshU8, base.meshes.get(m.id)));
@@ -7728,6 +7926,28 @@ export function applyTransaction(
     const vpF32 = vp >= 0 ? ((blocks[vp] ?? []) as number[]) : [];
     for (const v of meta.viewports) viewports.set(v.id, liftViewport(v, vpF32));
   }
+  // `canvas2d`: `root_view` is complete, `globals` is a table keyed by name.
+  let canvas2d: Pick<ResolvedState, "globals" | "root_view"> = {};
+  if (meta.root_view !== undefined) {
+    const globals = new Map(
+      (meta.encoding === "full" ? [] : (base.globals ?? [])).map((g) => [
+        g.name,
+        g,
+      ]),
+    );
+    for (const name of meta.removed_globals ?? []) globals.delete(name);
+    for (const g of meta.globals ?? [])
+      globals.set(g.name, liftParam(g, paramF64 ?? []));
+    const { canvas_cull_mask, snap_2d, f } = meta.root_view;
+    canvas2d = {
+      globals: [...globals.values()].sort((a, b) => (a.name < b.name ? -1 : 1)),
+      root_view: {
+        canvas_cull_mask,
+        snap_2d,
+        clear_color: (paramF64 ?? []).slice(f, f + 4),
+      },
+    };
+  }
   return {
     canvases,
     items,
@@ -7740,6 +7960,7 @@ export function applyTransaction(
     viewports,
     default_texture_filter: meta.default_texture_filter,
     default_texture_repeat: meta.default_texture_repeat,
+    ...canvas2d,
   };
 }
 
@@ -8286,6 +8507,8 @@ function checkResolvedInvariants(
   snapDeclared = false,
   /** the session's "viewports" (null below /16). */
   viewportsMode: ViewportsMode | null = null,
+  /** the session granted `canvas2d`. */
+  canvas2d = false,
 ): string[] {
   const where = `record at offset ${offset}, transaction seq ${meta.seq}`;
   const canvases = sortedResolvedCanvases(state);
@@ -8472,6 +8695,40 @@ function checkResolvedInvariants(
           `texture-ref: ${where}: canvas texture ${t.id}'s diffuse names texture ${diffuse.id}, whose kind is "${diffuse.kind}" (must be image or placeholder${", viewport or proxy"})`,
         ];
       }
+    }
+  }
+
+  // render-stream.md "Canvas 2D": the textures that maps and `rid` globals name.
+  if (canvas2d) {
+    const plain = (t: ResolvedTexture | undefined) =>
+      t !== undefined &&
+      t.status === "ok" &&
+      (t.kind === "image" || t.kind === "placeholder" || t.kind === "viewport");
+    const mayBeMap = (id: number) => {
+      const t = textureById.get(id);
+      return (
+        plain(t) ||
+        (t?.kind === "proxy" &&
+          t.status === "ok" &&
+          typeof t.target === "number" &&
+          plain(textureById.get(t.target)))
+      );
+    };
+    for (const t of textures) {
+      for (const map of [t.canvas?.normal, t.canvas?.specular]) {
+        if (typeof map === "number" && !mayBeMap(map))
+          return [
+            `texture-ref: ${where}: canvas texture ${t.id}'s map names texture ${map}, which cannot be a map`,
+          ];
+      }
+    }
+    for (const g of state.globals ?? []) {
+      if (g.type !== "rid") continue;
+      const tex = (g.value as { tex: number }).tex;
+      if (!textureById.has(tex))
+        return [
+          `texture-ref: ${where}: global "${g.name}" names texture ${tex}, which has no entry`,
+        ];
     }
   }
 
@@ -8692,6 +8949,7 @@ function checkResolvedInvariants(
   const declaredUnsupportedMaterial = new Set<string>();
   let declaredStackingTie = false;
   let declaredSnap2d = false;
+  let declaredChannel = false;
   for (const entry of meta.unsupported) {
     if (entry.item === null) {
       if (itemLevelStarted) {
@@ -8781,10 +9039,27 @@ function checkResolvedInvariants(
         }
         if (!snapDeclared) {
           return [
-            `unsupported-mismatch: ${where}: snap-2d entry present while the session declares no snap_2d flag`,
+            `unsupported-mismatch: ${where}: snap-2d entry present while no snap_2d flag is set`,
           ];
         }
         declaredSnap2d = true;
+      } else if (entry.reason === "canvas-texture-channel") {
+        if (!canvas2d) {
+          return [
+            `meta-schema: ${where}: a ${entry.reason} entry needs the canvas2d grant`,
+          ];
+        }
+        if (entry.op !== "canvas_texture_set_channel") {
+          return [
+            `unsupported-mismatch: ${where}: canvas-texture-channel entry names op ${entry.op}, expected canvas_texture_set_channel`,
+          ];
+        }
+        if (declaredChannel) {
+          return [
+            `unsupported-mismatch: ${where}: canvas-texture-channel entry is repeated`,
+          ];
+        }
+        declaredChannel = true;
       }
       continue;
     }
@@ -8981,7 +9256,7 @@ function checkResolvedInvariants(
   }
   if (snapDeclared && !declaredSnap2d) {
     return [
-      `unsupported-mismatch: ${where}: the session declares a snap_2d flag, but this transaction has no snap-2d entry`,
+      `unsupported-mismatch: ${where}: a snap_2d flag is set, but this transaction has no snap-2d entry`,
     ];
   }
 
@@ -10589,6 +10864,30 @@ export function createRecordingValidator(
           `meta-schema: record at offset ${offset}: "unknown_items" must be present exactly when the session declares unknown_item_policy "skip"`,
         ];
       }
+      // render-stream.md "Canvas 2D": the keys and the `canvas` shape follow the grant.
+      const canvas2d = sessionMeta.canvas2d !== undefined;
+      if (
+        canvas2d &&
+        meta.textures.some((t) => t.reason === "canvas-texture-channel")
+      ) {
+        return [
+          `meta-schema: record at offset ${offset}: texture reason "canvas-texture-channel" is not used under the canvas2d grant`,
+        ];
+      }
+      const grantMismatch = canvas2d
+        ? meta.root_view === undefined ||
+          meta.textures.some(
+            (t) => t.canvas !== null && t.canvas.f === undefined,
+          )
+        : meta.root_view !== undefined ||
+          meta.globals !== undefined ||
+          meta.removed_globals !== undefined ||
+          meta.textures.some((t) => t.canvas?.f !== undefined);
+      if (grantMismatch) {
+        return [
+          `canvas2d-grant: record at offset ${offset}: a transaction key or a "canvas" shape does not match the session's canvas2d grant`,
+        ];
+      }
       const idOrderErrors = [
         ...checkIdOrdering("canvases", meta.canvases, offset),
         ...checkIdOrdering("items", meta.items, offset),
@@ -10821,6 +11120,25 @@ export function createRecordingValidator(
           if (err !== null) return err;
         }
       }
+      for (const g of meta.globals ?? []) {
+        const err = checkParam(g, "global");
+        if (err !== null) return err;
+      }
+      // render-stream.md "Canvas 2D": after the globals, the map shading of the listed canvas
+      // textures in table order, then the root clear colour.
+      const canvas2dFloats: Array<[number, string]> = [];
+      for (const t of meta.textures)
+        if (t.canvas?.f !== undefined)
+          canvas2dFloats.push([t.canvas.f, "a map shading number"]);
+      if (meta.root_view !== undefined)
+        canvas2dFloats.push([meta.root_view.f, "the root clear colour"]);
+      for (const [f] of canvas2dFloats) {
+        if (f !== runningParamOffset)
+          return [
+            `param-offset: record at offset ${offset}: canvas2d floats f=${f}, expected ${runningParamOffset}`,
+          ];
+        runningParamOffset += 4;
+      }
       // P3-TM: the host's shader time is the last float.
       if (meta.shader_time !== undefined) {
         if (meta.shader_time.f !== runningParamOffset)
@@ -10914,6 +11232,12 @@ export function createRecordingValidator(
           `block-count: record at offset ${offset}: decoded block lengths disagree with items/canvases/commands/meshes/materials counts`,
         ];
       }
+      for (const [f, what] of canvas2dFloats) {
+        if (!paramF64.slice(f, f + 4).every(isBinary32))
+          return [
+            `meta-schema: record at offset ${offset}: ${what} is not a finite binary32 value`,
+          ];
+      }
       const resolveT0 = timer ? timer.now() : 0;
       const nextState = applyTransaction(
         state,
@@ -10940,8 +11264,10 @@ export function createRecordingValidator(
           : meta,
         nextState,
         offset,
-        snapDeclared,
+        // Under `canvas2d` the snap flags are this transaction's, not the session's.
+        meta.root_view?.snap_2d.some(Boolean) ?? snapDeclared,
         sessionMeta.viewports ?? null,
+        canvas2d,
       );
       if (resolvedErrors.length > 0) return resolvedErrors;
       if (meta.encoding === "patch") {
@@ -10993,7 +11319,8 @@ export function createRecordingValidator(
       // texture-version / mesh-version, across the whole stream so far.
       for (const t of meta.textures) {
         const previous = lastSeenTexture.get(t.id);
-        if (textureVersionRegressed(previous, t)) {
+        // The RESOLVED entry: a canvas texture's "f" is an offset, its shading is content.
+        if (textureVersionRegressed(previous, nextState.textures.get(t.id)!)) {
           return [
             `texture-version: record at offset ${offset}: texture ${t.id}'s version/content is inconsistent with its earlier entry`,
           ];
@@ -11345,7 +11672,8 @@ export function createRecordingValidator(
       imPending = null;
       // Wire entries and nextState stage the histories until all scene/tween checks succeed.
       // Each table's ids were checked for duplicates before its version checks.
-      for (const t of meta.textures) lastSeenTexture.set(t.id, t);
+      for (const t of meta.textures)
+        lastSeenTexture.set(t.id, nextState.textures.get(t.id)!);
       for (const m of meta.meshes ?? []) {
         const resolved = nextState.meshes.get(m.id);
         if (resolved !== undefined) lastSeenMesh.set(m.id, resolved);
@@ -11536,7 +11864,8 @@ function checkPatchRules(
       (meta.removed_materials?.length ?? 0) > 0 ||
       (meta.removed_multimeshes?.length ?? 0) > 0 ||
       (meta.removed_particles?.length ?? 0) > 0 ||
-      (meta.removed_viewports?.length ?? 0) > 0
+      (meta.removed_viewports?.length ?? 0) > 0 ||
+      (meta.removed_globals?.length ?? 0) > 0
     ) {
       return [
         `patch-encoding: record at offset ${offset}: a full transaction carries a non-null base_seq or a non-empty removed list`,
@@ -11727,6 +12056,21 @@ function checkPatchRules(
       ];
     }
   }
+  // render-stream.md "Canvas 2D": removed_globals are names of the base, never also in globals.
+  const baseGlobals = new Set((baseState.globals ?? []).map((g) => g.name));
+  const sentGlobals = new Set((meta.globals ?? []).map((g) => g.name));
+  for (const name of meta.removed_globals ?? []) {
+    if (!baseGlobals.has(name)) {
+      return [
+        `patch-removed: record at offset ${offset}: removed global "${name}" is absent from the base`,
+      ];
+    }
+    if (sentGlobals.has(name)) {
+      return [
+        `patch-removed: record at offset ${offset}: global "${name}" is both removed and present`,
+      ];
+    }
+  }
   // removed_viewports are ids of the base table, never also in
   // viewports.
   const removedViewportSet = new Set<number>();
@@ -11806,6 +12150,9 @@ export interface ResolvedTransaction {
     /** new at /12 (PM5, "Resolved form"): present only when the particles table is non-empty,
      * right after "multimeshes". */
     particles?: ResolvedParticles[];
+    /** `canvas2d` only, both together, right after "particles". */
+    globals?: ResolvedParam[];
+    root_view?: ResolvedRootView;
     /** new at /16: present only when the viewport table is
      * non-empty, right after "particles". */
     viewports?: ResolvedViewport[];
@@ -11932,6 +12279,9 @@ export function resolveRecording(
         ...(state.particles.size > 0
           ? { particles: sortedResolvedParticles(state) }
           : {}),
+        ...(state.root_view === undefined
+          ? {}
+          : { globals: state.globals ?? [], root_view: state.root_view }),
         ...(state.viewports.size > 0
           ? { viewports: sortedResolvedViewports(state) }
           : {}),

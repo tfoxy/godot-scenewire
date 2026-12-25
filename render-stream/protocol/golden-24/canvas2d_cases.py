@@ -607,14 +607,10 @@ def _control(suite):
         "hello-canvas2d-boolean": hello(canvas2d=True),
         "hello-canvas2d-after-preview": hello(loading_previews=preview, canvas2d=1),
     }
-    suite.index["control"] = {
-        group: [
+    # No index lists these: the shared hello suite is also the capture's, which lacks the key.
+    for group, entries in (("valid", valid), ("invalid", invalid)):
+        for name, data in entries.items():
             suite.output(f"control/{group}/{name}.json", as_json(data))
-            | dict(parser="hello", accepted=group == "valid")
-            for name, data in entries.items()
-        ]
-        for group, entries in (("valid", valid), ("invalid", invalid))
-    }
 
 
 def canvas2d_cases(suite):

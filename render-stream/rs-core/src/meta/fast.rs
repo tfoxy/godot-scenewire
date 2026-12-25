@@ -1393,18 +1393,16 @@ mod tests {
             hits += equivalent(&data, 24);
         }
         assert!(hits > 50, "{hits}");
-        // `canvas2d`, its invalid recordings included: the same transaction or the same code.
-        let dir = dir.join("canvas2d");
-        let index: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(dir.join("index.json")).unwrap()).unwrap();
-        let mut hits = 0;
-        for group in ["valid", "invalid"] {
-            for entry in index[group].as_array().unwrap() {
-                let data = std::fs::read(dir.join(entry["file"].as_str().unwrap())).unwrap();
-                hits += equivalent(&data, 24);
+        // The `canvas2d` invalid recordings too: the same transaction or the same code.
+        let (mut recordings, mut hits) = (0, 0);
+        for entry in index["invalid"].as_array().unwrap() {
+            let file = entry["file"].as_str().unwrap();
+            if file.starts_with("canvas2d/") {
+                recordings += 1;
+                hits += equivalent(&std::fs::read(dir.join(file)).unwrap(), 24);
             }
         }
-        assert!(hits > 100, "{hits}");
+        assert!(recordings >= 62 && hits > 100, "{recordings} recordings, {hits} hits");
         let inputs = base.join("../../artifacts/render-stream/gate7/g7x/inputs");
         for p in [
             "pace/capture/recording-patch.rs2",
