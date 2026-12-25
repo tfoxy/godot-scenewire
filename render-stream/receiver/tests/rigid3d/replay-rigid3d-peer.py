@@ -26,7 +26,11 @@ PEER_CLOSE_CODES = {"submit-peer-close": 1000, "submit-partial-peer-close": 1000
                     "submit-peer-close-policy": 1008}
 PEER_CLOSE = tuple(PEER_CLOSE_CODES)
 END_DRAIN = ("submit-end-same-poll", "submit-end-before-drain")
-END_LOSS = ("submit-end-disconnect", "submit-end-timeout", "submit-end-peer-close")
+# RS_RECEIVER_QUIT_AFTER_S ends the session while the submitted ACK is still queued.
+QUIT_UNSENT = ("submit-quit", "submit-end-quit")
+QUIT_AFTER_US = 3_000_000
+QUIT_UNSENT_DETAIL = "submitted ACK was not sent when the quit timer ended the session"
+END_LOSS = ("submit-end-disconnect", "submit-end-timeout", "submit-end-quit", "submit-end-peer-close")
 # The receiver sees the peer's CLOSE before it closes itself.
 END_PEER_DRAW = ("end-before-draw", "end-peer-close")
 END_DRAW = (*END_PEER_DRAW, "end-with-picture")
@@ -44,10 +48,10 @@ FETCH_PATH = "/replay-resources/sha256/"
 FETCH_HASH = hashlib.sha256(b"never delivered").hexdigest()
 END_SUCCESS = (*END_DRAIN, *END_DRAW)
 END_CONTROLS = (*END_SUCCESS, *END_LOSS)
-BACKPRESSURE = ("submit-drain", "submit-disconnect", "submit-timeout", "submit-overrun",
+BACKPRESSURE = ("submit-drain", "submit-disconnect", "submit-timeout", "submit-quit", "submit-overrun",
                 "submit-cross-deadline", "submit-partial-timeout", *PEER_CLOSE, *END_DRAIN, *END_LOSS)
 DRAIN_SUCCESS = ("submit-drain", "submit-cross-deadline")
-MIN_BUFFERED = dict.fromkeys(("submit-timeout", "submit-end-timeout"), 2 * 1024 * 1024)
+MIN_BUFFERED = dict.fromkeys(("submit-timeout", "submit-end-timeout", *QUIT_UNSENT), 2 * 1024 * 1024)
 BACKPRESSURE_CLOSE_CODES = {**PEER_CLOSE_CODES, "submit-end-peer-close": END_CLOSES["submit-end-peer-close"][0]}
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 PNG_END = bytes.fromhex("0000000049454e44ae426082")
@@ -72,6 +76,7 @@ FAILURES = {
     "submit-timeout": "rigid3d-send-timeout",
     "submit-end-disconnect": "live-disconnected",
     "submit-end-timeout": "rigid3d-send-timeout",
+    **dict.fromkeys(QUIT_UNSENT, "rigid3d-send"),
     "submit-end-peer-close": "live-disconnected",
     END_FETCH: "live-disconnected",
     "submit-overrun": "rigid3d-credit-overrun",
@@ -588,9 +593,9 @@ def play_backpressure(peer, leg, session, pictures, clean, directory, receiver_p
             peer.note("disconnect")
             peer.sock.shutdown(socket.SHUT_RDWR)
             return
-        if leg == "submit-end-timeout":
+        if leg in ("submit-end-timeout", "submit-end-quit"):
             revoked = wait_for_observation(directory, "invalidated", 2)
-            peer.note("submit_timeout", observer_ordinal=revoked["ordinal"])
+            peer.note("submit_quit" if leg in QUIT_UNSENT else "submit_timeout", observer_ordinal=revoked["ordinal"])
             wait_for_receiver_exit(receiver_pid)
             peer.finish(expected)
             return
@@ -602,10 +607,12 @@ def play_backpressure(peer, leg, session, pictures, clean, directory, receiver_p
         peer.note("disconnect")
         peer.sock.shutdown(socket.SHUT_RDWR)
         return
-    if leg == "submit-timeout":
+    if leg in ("submit-timeout", "submit-quit"):
         expired = wait_for_observation(directory, "invalidated", 2)
-        require(expired["reason"] == "rigid3d-send-timeout", "queued submit failed before its timeout")
-        peer.note("submit_timeout", observer_ordinal=expired["ordinal"])
+        # The check, not the peer, judges how a quit revoked the picture.
+        require(leg in QUIT_UNSENT or expired["reason"] == "rigid3d-send-timeout",
+                "queued submit failed before its timeout")
+        peer.note("submit_quit" if leg in QUIT_UNSENT else "submit_timeout", observer_ordinal=expired["ordinal"])
         # No reads emptied the TCP backlog before the receiver revoked. Wait
         # for its socket to close before inspecting the remaining ACK prefix.
         wait_for_receiver_exit(receiver_pid)
@@ -735,7 +742,7 @@ def play_unsolicited_grant(sock, log, leg):
 def serve(leg, directory):
     with socket.socket() as listener, (directory / "peer.jsonl").open("x") as log:
         if leg in BACKPRESSURE:
-            receive_bytes = 4096 if leg in ("submit-timeout", "submit-end-timeout") else 16_384
+            receive_bytes = 4096 if leg in ("submit-timeout", "submit-end-timeout", *QUIT_UNSENT) else 16_384
             listener.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, receive_bytes)
         listener.bind(("127.0.0.1", 0))
         listener.listen(1)
@@ -914,7 +921,8 @@ def check_ack_histories(leg, rows, peer_rows, report):
         if leg not in END_SUCCESS and generation in unresolved and observed == sent + [unresolved[generation]]:
             continue
         destroys_connection = generation == 1 and (
-            leg in RECONNECT or leg in ("disconnect", "submit-disconnect", "submit-timeout", *PARTIAL, *PEER_CLOSE, *END_LOSS))
+            leg in RECONNECT or leg in ("disconnect", "submit-disconnect", "submit-timeout", "submit-quit", *PARTIAL,
+                                        *PEER_CLOSE, *END_LOSS))
         require(destroys_connection and sent[:len(observed)] == observed,
                 f"ACK histories differ on connection {generation}: journal {sent}, peer {observed}")
 
@@ -945,21 +953,21 @@ def check_backpressure(leg, rows, peer_rows, terminal, report):
     require(len(outcomes) == 1, f"queued submit needs exactly one journal outcome: {outcomes}")
     outcome = outcomes[0]
     expected_outcome = ("ack_sent" if completed else
-                        "submit_aborted" if leg in ("submit-timeout", "submit-partial-timeout") else
+                        "submit_aborted" if leg in ("submit-timeout", "submit-quit", "submit-partial-timeout") else
                         "submit_unresolved")
     require(outcome["event"] == expected_outcome and waiting["ordinal"] < outcome["ordinal"] < terminal["ordinal"],
             f"wrong queued-submit outcome: {outcome}")
     if expected_outcome == "submit_aborted":
         require(outcome["buffered"] > 0, "aborted submit was not observed with queued bytes")
     elif expected_outcome == "submit_unresolved":
-        if leg == "submit-end-timeout":
+        if leg in ("submit-end-timeout", "submit-end-quit"):
             require(outcome["socket_state"] == 1 and outcome["buffered"] > 0,
-                    "end timeout must observe queued bytes while OPEN")
+                    "end timeout or quit must observe queued bytes while OPEN")
         else:
             require(outcome["socket_state"] != 1, "unresolved submit was recorded while OPEN")
             if leg == "submit-end-disconnect":
                 require("buffered" in outcome, "missing buffered amount at end disconnect")
-    if expected_outcome == "submit_aborted" or leg == "submit-end-timeout":
+    if expected_outcome == "submit_aborted" or leg in ("submit-end-timeout", "submit-end-quit"):
         stream = report["streams"][0]
         require(stream["closed_by"] == "receiver" and stream["close_code"] is None,
                 "receiver-initiated abort must have no close code")
@@ -990,6 +998,22 @@ def check_backpressure(leg, rows, peer_rows, terminal, report):
         if leg in ("submit-timeout", "submit-end-timeout"):
             expired, = (row for row in peer_rows if row["event"] == "submit_timeout")
             require(expired["observer_ordinal"] == terminal["ordinal"], "timeout was not observed by peer")
+    elif leg in QUIT_UNSENT:
+        failure = report["failure"]
+        require(report["status"] == "replay-failure" and failure["reason"] == FAILURES[leg]
+                and failure["detail"] == QUIT_UNSENT_DETAIL,
+                f"quit with a queued submit did not fail for the unsent ACK: {report['status']} {failure}")
+        require(terminal["seq"] == terminal["failed_seq"] == failure["seq"] == 2,
+                "quit failed for the wrong picture")
+        revoked = [row for row in rows if row["event"] == "invalidated" and row.get("seq") == 2]
+        require(revoked == [terminal], f"wanted one invalidation of the unsent picture: {revoked}")
+        first, = (row for row in report["transactions"] if row["seq"] == 1)
+        require(outcome["observer_us"] - waiting["queued_us"] < SUBMIT_TIMEOUT_US,
+                "queued submit reached its send deadline before the quit")
+        require(outcome["observer_us"] - first["applied_us"] >= QUIT_AFTER_US,
+                "queued submit was given up before the quit timer")
+        ended, = (row for row in peer_rows if row["event"] == "submit_quit")
+        require(ended["observer_ordinal"] == terminal["ordinal"], "quit was not observed by peer")
     elif leg in ("submit-disconnect", "submit-end-disconnect"):
         loss, = (row for row in peer_rows if row["event"] == "disconnect")
         require(terminal["seq"] == 2 and peer_rows.index(armed) < peer_rows.index(loss),
@@ -1158,7 +1182,8 @@ def check_end_control(leg, rows, peer_rows):
                 and peer_rows.index(armed) < peer_rows.index(sent) < peer_rows.index(observed),
                 "inconclusive: the peer did not observe end_read while the ACK was queued")
         following = {"submit-end-before-drain": "ack", "submit-end-disconnect": "disconnect",
-                     "submit-end-timeout": "submit_timeout", "submit-end-peer-close": "sent_close"}[leg]
+                     "submit-end-timeout": "submit_timeout", "submit-end-quit": "submit_quit",
+                     "submit-end-peer-close": "sent_close"}[leg]
         peer_action = one([row for row in peer_rows if row["event"] == following and (following != "ack"
                            or row["message"]["seq"] == 2 and row["message"]["stage"] == "submitted")], following)
         require(peer_rows.index(observed) < peer_rows.index(peer_action),
@@ -1320,7 +1345,7 @@ def check(leg, directory):
         "ready-short-write-failure": {(1, 2): ["accepted", "received", "applied", "draw", "submitted"]},
         "disconnect-before-draw": {(1, 2): ["accepted", "received", "applied", "draw_paused"]},
         "submit-overrun": {(1, 2): ["accepted", "received", "applied", "draw", "submitted"]},
-        **dict.fromkeys(("submit-timeout", "submit-partial-timeout"),
+        **dict.fromkeys(("submit-timeout", "submit-quit", "submit-partial-timeout"),
                         {(1, 2): ["accepted", "received", "applied", "draw", "submit_aborted"]}),
         **dict.fromkeys(("submit-disconnect", *PEER_CLOSE),
                         {(1, 2): ["accepted", "received", "applied", "draw", "submit_unresolved"]}),
@@ -1749,6 +1774,53 @@ def self_test():
     rejected(lambda: check_end_close(END_FETCH, [fetched[1], fetched[2], fetched[0], fetched[3]],
                                      close_report(END_FETCH)), "fetch outstanding")
     print("PASS: end-close checker rejects a second connection, the wrong closer, code or text, and a wrong order")
+
+    for leg in QUIT_UNSENT:
+        applied_us = queued_us - 100
+        quit_us = applied_us + QUIT_AFTER_US
+        waited = dict(queued, buffered=MIN_BUFFERED[leg])
+        if leg == "submit-quit":
+            settled = event("submit_aborted", second, buffered=100, observer_us=quit_us)
+            ended = [waited, settled]
+            reason = "rigid3d-send"
+        else:
+            settled = dict(unresolved, observer_us=quit_us)
+            ended = [waited, end_read, settled]
+            reason = "end"
+        history = ordered([*prefix, applied, drawn, *ended, dict(revoked, reason=reason, failed_seq=2)])
+        quit_peer = [*observed, *peer_second[:2],
+                     dict(event="submit_backpressure", observer_ordinal=history[len(prefix) + 2]["ordinal"],
+                          filler_frames=400),
+                     *([dict(event="sent", label="end"),
+                        dict(event="end_read", observer_ordinal=history[-3]["ordinal"])] if reason == "end" else []),
+                     dict(event="submit_quit", observer_ordinal=history[-1]["ordinal"])]
+        quit_report = dict(status="replay-failure",
+                           failure=dict(seq=2, reason="rigid3d-send", detail=QUIT_UNSENT_DETAIL),
+                           streams=[dict(end_seen=reason == "end", closed_by="receiver", close_code=None)],
+                           live=dict(acks_sent=dict(received=2, applied=2, submitted=1)),
+                           transactions=[dict(seq=1, applied_us=applied_us), dict(seq=2, applied_us=applied_us + 50)])
+
+        def judge(rows, report):
+            check_ack_histories(leg, rows, quit_peer, report)
+            check_backpressure(leg, rows, quit_peer, rows[-1], report)
+
+        judge(history, quit_report)
+        if reason == "end":
+            check_end_control(leg, history, quit_peer)
+            check_end_history(history, quit_report)
+        rejected(lambda: judge([*history[:-1], dict(history[-1], reason="quit-after")],
+                               dict(quit_report, status="ok", failure=None)), "did not fail for the unsent ACK")
+        rejected(lambda: judge(history, dict(quit_report, failure=dict(quit_report["failure"], detail="other"))),
+                 "did not fail for the unsent ACK")
+        rejected(lambda: judge(ordered([*history[:-1], history[-1], history[-1]]), quit_report),
+                 "wanted one invalidation")
+        for observer_us, message in (
+            (queued_us + SUBMIT_TIMEOUT_US, "reached its send deadline"),
+            (quit_us - 1, "before the quit timer"),
+        ):
+            moved = [dict(row, observer_us=observer_us) if row["event"] == settled["event"] else row for row in history]
+            rejected(lambda: judge(moved, quit_report), message)
+    print("PASS: quit checker requires a failure after the quit timer and before the send deadline")
 
     closing = ordered([*prefix, applied, drawn, queued, end_read, dict(unresolved, socket_state=2), revoked])
     closing_peer = [*observed, *peer_second[:2],

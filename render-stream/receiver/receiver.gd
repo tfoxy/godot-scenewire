@@ -1890,9 +1890,9 @@ func _configure_rigid3d(stage: String, display_server: String) -> bool:
 		"apply-failure", "draw-failure", "send-failure", "observer-failure", "disconnect-before-draw", "end-before-draw", "end-peer-close", "hello-failure":
 			_rigid3d_fault = control
 			_rigid3d_fault_seq = 2
-		"submit-drain", "submit-disconnect", "submit-timeout", "submit-overrun", \
+		"submit-drain", "submit-disconnect", "submit-timeout", "submit-quit", "submit-overrun", \
 		"submit-partial-timeout", "submit-cross-deadline", "submit-peer-close", "submit-peer-close-policy", "submit-partial-peer-close", \
-		"submit-end-same-poll", "submit-end-before-drain", "submit-end-disconnect", "submit-end-timeout", "submit-end-peer-close":
+		"submit-end-same-poll", "submit-end-before-drain", "submit-end-disconnect", "submit-end-timeout", "submit-end-quit", "submit-end-peer-close":
 			_rigid3d_fault = control
 			_rigid3d_fault_seq = 2
 			if control in ["submit-overrun", "submit-partial-timeout", "submit-cross-deadline", "submit-peer-close", "submit-peer-close-policy", "submit-partial-peer-close", "submit-end-same-poll"]:
@@ -3141,15 +3141,21 @@ func _record_rigid3d_submit(now_us: int) -> bool:
 	return _journal_rigid3d_ack("submitted", now_us)
 
 
+## A queued submitted ACK counts as sent once an OPEN socket holds none of its bytes.
+func _rigid3d_submit_unsent() -> bool:
+	return not _rigid3d_submit_entry.is_empty() and not _rigid3d_submit_drained \
+			and not (_client.state() == WebSocketPeer.STATE_OPEN and _client.outbound_buffered_amount() == 0)
+
+
 ## Settle the wire outcome before clearing the entry or invalidating the picture.
 ## A non-OPEN state cannot tell us whether that poll finished sending the ACK.
 func _abort_rigid3d_submit() -> bool:
 	if _rigid3d_submit_entry.is_empty() or _rigid3d_submit_drained:
 		return true
+	if not _rigid3d_submit_unsent():
+		return _record_rigid3d_submit(Time.get_ticks_usec())
 	var state: WebSocketPeer.State = _client.state()
 	var buffered: int = _client.outbound_buffered_amount()
-	if state == WebSocketPeer.STATE_OPEN and buffered == 0:
-		return _record_rigid3d_submit(Time.get_ticks_usec())
 	var recorded: bool
 	if state == WebSocketPeer.STATE_OPEN:
 		if _end_seen:
@@ -3243,8 +3249,8 @@ func _queue_rigid3d_replay_filler(seq: int) -> bool:
 		return _queue_rigid3d_partial_filler(seq)
 	var filler: String = "R".repeat(RIGID3D_REPLAY_FILLER_BYTES)
 	var target_buffered: int = 1
-	if _rigid3d_fault in ["submit-timeout", "submit-end-before-drain", "submit-end-disconnect", "submit-end-timeout",
-			"submit-end-peer-close"]:
+	if _rigid3d_fault in ["submit-timeout", "submit-quit", "submit-end-before-drain", "submit-end-disconnect",
+			"submit-end-timeout", "submit-end-quit", "submit-end-peer-close"]:
 		# A partial frame alone can drain into the kernel on a later poll.
 		# Queue enough filler to outlast that progress, with room for the ACK.
 		target_buffered = RIGID3D_REPLAY_TIMEOUT_HIGH_WATER
@@ -3589,8 +3595,13 @@ func _maybe_finish_live(now_us: int) -> bool:
 	if now_us - _live_first_applied_us < _quit_after_s * 1000000:
 		return false
 	if _rigid3d_observer != null:
-		if not _cancel_rigid3d_draw() or not _revoke_rigid3d("quit-after"):
+		# Read this first: cancelling the draw clears the submit entry.
+		var unsent_seq: Variant = _rigid3d_submit_entry["seq"] if _rigid3d_submit_unsent() else null
+		if not _cancel_rigid3d_draw() or (unsent_seq == null and not _revoke_rigid3d("quit-after")):
 			_fail(null, "rigid3d-observer", "could not record quit-after invalidation")
+			return true
+		if unsent_seq != null:
+			_fail(unsent_seq, "rigid3d-send", "submitted ACK was not sent when the quit timer ended the session")
 			return true
 	if _rigid3d == null or (_client != null and _client.state() == WebSocketPeer.STATE_OPEN):
 		if _client != null:

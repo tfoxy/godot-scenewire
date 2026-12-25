@@ -15,9 +15,9 @@ shift 2
 legs=(normal reverse no-depth yaw reset quit-after item-meta overrun malformed apply-failure draw-failure png-short-write-failure
 	send-failure observer-failure disconnect prediction-recovery recovery-malformed
 	disconnect-before-draw ready-short-write-failure invalidate-short-write-failure hello-failure early-grant
-	submit-drain submit-disconnect submit-timeout submit-overrun submit-partial-timeout submit-cross-deadline
+	submit-drain submit-disconnect submit-timeout submit-quit submit-overrun submit-partial-timeout submit-cross-deadline
 	submit-peer-close submit-partial-peer-close submit-peer-close-policy
-	submit-end-same-poll submit-end-before-drain end-before-draw end-with-picture submit-end-disconnect submit-end-timeout
+	submit-end-same-poll submit-end-before-drain end-before-draw end-with-picture submit-end-disconnect submit-end-timeout submit-end-quit
 	end-peer-close submit-end-peer-close end-fetch-close
 	destination-validator
 	startup-userinfo startup-userinfo-rigid3d startup-query startup-query-rigid3d
@@ -133,6 +133,9 @@ run_leg() {
 		# A normal ending with a picture up; quit_frames.gd saves the frames around the quit request.
 		GS_GODOT_ENV+=("RS_RECEIVER_QUIT_AFTER_S=3")
 		observer=(--script res://tests/rigid3d/quit_frames.gd)
+	elif [[ "$leg" == submit-quit || "$leg" == submit-end-quit ]]; then
+		# The timer ends the session with the submitted ACK queued, before its send deadline.
+		GS_GODOT_ENV+=("RS_RECEIVER_QUIT_AFTER_S=3")
 	fi
 	gs_launch_godot "$GS_DISPLAY" "$binary" "$root/render-stream/receiver" "$dir/godot.log" \
 		--audio-driver Dummy --resolution 640x360 --max-fps 60 "${observer[@]}" -- --rigid3d
