@@ -163,8 +163,16 @@ run_leg() {
 }
 
 run_partial_leg() {
-	local leg="$1" filler_wire_bytes=$((220 * 16392)) attempt
-	# Up to twelve steps reach the largest default TCP send buffer; two more attempts size and hit the stall.
+	local leg="$1" filler_wire_bytes attempt probe stall_bytes
+	if ! probe="$(python3 -B "$root/render-stream/scripts/lib/rigid3d-stall-probe.py")"; then
+		echo "$leg: inconclusive: no first filler size from the socket stall probe" >&2
+		return 1
+	fi
+	read -r stall_bytes filler_wire_bytes <<<"$probe"
+	# Beside the leg's directory, which each attempt creates anew.
+	echo "$leg: socket stall at $stall_bytes bytes, first filler $filler_wire_bytes wire bytes" |
+		tee "$out/$leg-stall-probe.txt" >&2
+	# Steps of three frames follow a stall that rose after the probe; a later attempt sizes and hits it.
 	for ((attempt = 1; attempt <= 14; attempt++)); do
 		run_leg "$leg" "$filler_wire_bytes"
 		if [[ -z "$retry_wire_bytes" ]]; then

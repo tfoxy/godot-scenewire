@@ -7,6 +7,8 @@ legs=(late-ack-end)
 RIGID3D_MIN_FREE_GB=0
 mkdir -p -- "$out"
 manifest() { :; }
+# A given stall figure, so no case depends on this kernel. A figure the helper cannot read fails it.
+rigid3d_stall_probe+=(--measured "${3:-3776528}")
 
 run_leg() {
 	local dir="$out/$1"

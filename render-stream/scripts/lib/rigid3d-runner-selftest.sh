@@ -13,6 +13,7 @@ if [[ "$mode" == commands ]]; then legs=("$3"); fi
 # A real obstacle for one cleanup step, only in a leg's first attempt.
 fault="${RIGID3D_TEST_FAULT:-}"
 RIGID3D_MIN_FREE_GB=0
+rigid3d_stall_probe+=(--measured 3776528)
 release=/bin/true
 editor=/bin/true
 release_hash=test editor_hash=test capture_hash=test receiver_hash=test source_hash=test source_tree=test

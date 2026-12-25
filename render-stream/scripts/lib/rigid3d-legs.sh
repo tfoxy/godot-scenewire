@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
 # Run fixture legs and own their interruption and retry.
 
+# Prints a partial-write leg's measured stall and first filler size.
+rigid3d_stall_probe=(python3 -B "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/rigid3d-stall-probe.py")
+
 run_rigid3d_legs() {
-	local leg_name free_gb attempt_filler_bytes leg_status attempt retry retry_bytes
+	local leg_name free_gb attempt_filler_bytes leg_status attempt retry retry_bytes probe stall_bytes
 	# Run each leg in a child shell so its EXIT trap owns all its processes and secrets.
 	leg_pid=""
 	interrupt() {
@@ -25,7 +28,18 @@ run_rigid3d_legs() {
 			exit 2
 		fi
 		attempt_filler_bytes=""
-		if [[ "$leg_name" == late-ack-* ]]; then attempt_filler_bytes=$((235 * 16392)); fi
+		if [[ "$leg_name" == late-ack-* ]]; then
+			if ! probe="$("${rigid3d_stall_probe[@]}")"; then
+				# The leg keeps a directory for the judge and the manifest.
+				mkdir -p -- "$out/$leg_name"
+				echo "$leg_name: inconclusive: no first filler size from the socket stall probe" >&2
+				echo "$leg_name: runner exit 2"
+				result=1
+				continue
+			fi
+			read -r stall_bytes attempt_filler_bytes <<<"$probe"
+			echo "$leg_name: socket stall at $stall_bytes bytes, first filler $attempt_filler_bytes wire bytes" >&2
+		fi
 		leg_status=0
 		for attempt in {1..10}; do
 			run_leg "$leg_name" "$attempt_filler_bytes" &

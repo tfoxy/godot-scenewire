@@ -134,11 +134,16 @@ def interrupt_case(directory):
     # Adopt any orphan from a failing run so the test can reap it.
     libc = ctypes.CDLL(None, use_errno=True)
     assert libc.prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) == 0, "cannot become a child subreaper"
-    runner = subprocess.Popen(
-        ["bash", str(HERE / "rigid3d-legs-selftest.sh"), "interrupt", str(directory)],
-        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-    )
+    directory.mkdir()
+    # A file, so the runner's log cannot fill a pipe nor satisfy the wait for the stub leg's line.
+    errors = directory / "stderr.log"
+    with errors.open("w") as stderr:
+        runner = subprocess.Popen(
+            ["bash", str(HERE / "rigid3d-legs-selftest.sh"), "interrupt", str(directory)],
+            stdout=subprocess.PIPE, stderr=stderr, text=True,
+        )
     children = []
+    passed = False
     try:
         assert select.select([runner.stdout], [], [], TIMEOUT)[0], "stub leg did not start"
         line = runner.stdout.readline()
@@ -153,6 +158,7 @@ def interrupt_case(directory):
         print(f"runner exit {status}; cleanup complete={cleaned}; remaining children={remaining}")
         assert status == 130, "runner did not report interruption"
         assert cleaned and not remaining, "runner exited before leg cleanup and child exit"
+        passed = True
     finally:
         if runner.poll() is None:
             runner.kill()
@@ -171,6 +177,8 @@ def interrupt_case(directory):
             finally:
                 os.close(fd)
         runner.stdout.close()
+        if not passed:
+            print(errors.read_text(), end="")
     print("pass runner waits for interrupted leg cleanup")
 
 
@@ -189,6 +197,30 @@ def retry_cases(directory):
         if retries:
             assert "attempt 2: 16392 bytes" in result.stdout, "retry did not use the measured size"
         print(f"pass runner retry {mode}")
+
+
+def start_cases(directory):
+    # A first filler is six frames of 16,392 bytes below the stall, and both stay in 134..8388608.
+    for name, measured, start in (("low", "98486", 134), ("usual-low", "2367504", 2269152),
+                                  ("usual-high", "3776528", 3678176), ("high", "8388608", 8290256),
+                                  ("start-below", "98485", None), ("stall-above", "8388609", None),
+                                  ("no-figure", "unreadable", None)):
+        out = directory / name
+        result = subprocess.run(
+            ["bash", str(HERE / "rigid3d-legs-selftest.sh"), "success", str(out), measured],
+            capture_output=True, text=True, timeout=TIMEOUT,
+        )
+        print(f"{name}: {result.stdout}{result.stderr}final result={result.returncode}")
+        if start is None:
+            assert result.returncode == 1, f"{name}: runner did not fail the leg"
+            assert "attempt 1:" not in result.stdout, f"{name}: leg ran without a measured start"
+            assert "late-ack-end: inconclusive:" in result.stderr, f"{name}: no inconclusive message"
+            assert "late-ack-end: runner exit 2" in result.stdout, f"{name}: leg was not inconclusive"
+        else:
+            assert result.returncode == 0, f"{name}: runner failed an accepted figure"
+            assert f"attempt 1: {start} bytes" in result.stdout, f"{name}: wrong first filler"
+            assert f"stall at {measured} bytes" in result.stderr, f"{name}: figure not logged"
+        print(f"pass runner start {name}")
 
 
 def adopt_children():
@@ -1147,7 +1179,7 @@ if __name__ == "__main__":
     if sys.argv[1] == "--stub-driver":
         sys.exit(stub_driver(sys.argv[2:]))
     directory = Path(sys.argv[1])
-    cases = {"wait": wait_cases, "interrupt": interrupt_case, "retry": retry_cases, "real": real_runner_cases,
+    cases = {"wait": wait_cases, "interrupt": interrupt_case, "retry": retry_cases, "start": start_cases, "real": real_runner_cases,
              "signals": signal_cases, "commands": command_cases, "active": active_cleanup_cases,
              "held": held_wait_cases, "lost": lost_wait_cases, "windows": window_cases,
              "offsets": offset_cases, "cleanup": cleanup_failure_cases,
