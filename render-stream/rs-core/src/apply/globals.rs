@@ -211,6 +211,8 @@ impl ProgramInfo {
 
 /// The entry a program with globals draws by, given the table.
 fn entry_for(info: &ProgramInfo, globals: &[Param]) -> ProgramEntry {
+    // Names are matched as the program declares them. The translator renames a GLSL reserved
+    // word (`input` to `inputValue`), so a global of such a name is not found and is refused.
     let find = |name: &str| globals.iter().find(|p| &*p.name == name);
     let refused = |detail: String| ProgramEntry::Refused {
         reason: SHADER_GLOBAL,
