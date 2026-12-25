@@ -623,10 +623,103 @@ function vertexCase(): ProgramCase {
   };
 }
 
+// ---- mat2 varyings --------------------------------------------------------------------
+
+// The matrix swaps the two channels: without it the draw would be (0.8, 0.2, 0.4).
+const MAT2_SWAP = server(`shader_type canvas_item;
+varying mat2 basis;
+void vertex() {
+	basis = mat2(vec2(0.0, 1.0), vec2(1.0, 0.0));
+}
+void fragment() {
+	COLOR = vec4(basis * vec2(0.8, 0.2), 0.4, 1.0);
+}
+`);
+// Column-major across both stages: m[0] is (COLOR.r, COLOR.g), m[1] is (COLOR.b, 0.8).
+const MAT2_COLUMNS = server(`shader_type canvas_item;
+varying mat2 basis;
+void vertex() {
+	basis = mat2(COLOR.rg, vec2(COLOR.b, 0.8));
+}
+void fragment() {
+	COLOR = vec4(basis[0].y, basis[1].x, basis[1].y, 1.0);
+}
+`);
+
+function mat2VaryingCase(): ProgramCase {
+  const c: Rgba = [0.2, 0.4, 0.6, 1];
+  return {
+    name: "programMat2Varying",
+    items: scene("programMat2Varying", [
+      at(4, 4, 16, 16, { program: 1 }),
+      at(28, 4, 16, 16, { program: 2, colors: [c, c, c, c] }),
+    ]),
+    programs: [
+      { id: 1, code: MAT2_SWAP },
+      { id: 2, code: MAT2_COLUMNS },
+    ],
+    bindings: [
+      { slot: 0, program: 1 },
+      { slot: 1, program: 2 },
+    ],
+    expect: [
+      {
+        rect: [4, 4, 16, 16],
+        rgba: px(0.2, 0.8, 0.4),
+        maxDelta: 0,
+        why: "the mat2 from vertex() swaps (0.8, 0.2) in fragment()",
+      },
+      {
+        rect: [28, 4, 16, 16],
+        rgba: px(0.4, 0.6, 0.8),
+        maxDelta: 0,
+        why: "a mat2 built from the vertex colour keeps its columns across the stages",
+      },
+    ],
+  };
+}
+
+// ---- lighting outputs without lights -----------------------------------------------------
+
+// Every lighting output is written; without a light pass none of them reaches the colour.
+const LIGHTING_OUTPUTS = server(`shader_type canvas_item;
+varying mat2 NORMAL_MATRIX;
+void vertex() {
+	NORMAL_MATRIX = mat2(vec2(0.0, 1.0), vec2(-1.0, 0.0));
+}
+void fragment() {
+	NORMAL_MAP = texture(TEXTURE, UV).rgb;
+	NORMAL_MAP_DEPTH = 0.5;
+	NORMAL.xy = NORMAL_MATRIX * NORMAL.xy;
+	LIGHT_VERTEX.z = 4.0;
+	SHADOW_VERTEX += vec2(8.0);
+	COLOR = vec4(0.2, 0.6, 0.8, 1.0);
+}
+`);
+
+function lightingOutputsCase(): ProgramCase {
+  return {
+    name: "programLightingOutputs",
+    items: scene("programLightingOutputs", [at(4, 4, 16, 16, { program: 1 })]),
+    programs: [{ id: 1, code: LIGHTING_OUTPUTS }],
+    bindings: [{ slot: 0, program: 1 }],
+    expect: [
+      {
+        rect: [4, 4, 16, 16],
+        rgba: px(0.2, 0.6, 0.8),
+        maxDelta: 0,
+        why: "the program compiles with its lighting locals and draws its own colour",
+      },
+    ],
+  };
+}
+
 export function buildProgramCases(): ProgramCase[] {
   return [
     ...msdfCases(),
     vertexCase(),
+    mat2VaryingCase(),
+    lightingOutputsCase(),
     {
       name: "programTint",
       items: scene("programTint", [

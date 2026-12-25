@@ -462,6 +462,34 @@ describe("transpileGodotItemShader vertex() (P3-VX)", () => {
     );
   });
 
+  it("passes a mat2 varying from vertex() to fragment() as a GLSL mat2", () => {
+    const t = transpileGodotItemShader(
+      server(`shader_type canvas_item;
+varying mat2 basis;
+varying smooth highp mat2 kept;
+void vertex() {
+	basis = mat2(vec2(0, 1), vec2(1, 0));
+	kept = mat2(1);
+}
+void fragment() {
+	COLOR.rg = basis * kept[0];
+}
+`),
+    );
+    expect(t.varyings).toEqual([
+      { name: "basis", type: "mat2", interpolation: null, fromVertex: true },
+      { name: "kept", type: "mat2", interpolation: "smooth", fromVertex: true },
+    ]);
+    expect(t.vertexGlsl).toContain("out mat2 basis;");
+    expect(t.vertexGlsl).toContain("smooth out highp mat2 kept;");
+    expect(t.vertexGlsl).toContain(
+      "basis = mat2(vec2(0.0, 1.0), vec2(1.0, 0.0));",
+    );
+    expect(t.glsl).toContain("in mat2 basis;");
+    expect(t.glsl).toContain("smooth in highp mat2 kept;");
+    expect(t.glsl).toContain("COLOR.rg = basis * kept[0];");
+  });
+
   it("admits a shader without fragment() and keeps a plain one on the plain vertex stage", () => {
     const t = transpileGodotItemShader(
       "shader_type canvas_item;\nvoid vertex() { UV *= 0.5; }",
@@ -594,12 +622,31 @@ void fragment() { COLOR = texture(TEXTURE, UV + TEXTURE_PIXEL_SIZE); }`;
         "uniform sampler2D s : hint_screen_texture;\nvoid vertex() { COLOR = textureLod(s, UV, 0.0); }\nvoid fragment() { COLOR = texture(s, SCREEN_UV); }",
         /screen texture "s"/,
       ],
-      ["varying mat2 m;\nvoid vertex() { m = mat2(1.0); }", /type mat2/],
+      [
+        "varying flat mat2 m;\nvoid vertex() { m = mat2(1.0); }",
+        /type flat mat2/,
+      ],
+      [
+        "varying mat2 m[2];\nvoid vertex() { m[0] = mat2(1.0); }",
+        /type mat2\[\]/,
+      ],
+      ["varying mat3 m;\nvoid vertex() { m = mat3(1.0); }", /type mat3/],
+      ["varying mat4 m;\nvoid vertex() { m = mat4(1.0); }", /type mat4/],
       ["varying vec2 a, b;\nvoid vertex() { a = UV; }", /one name/],
       [
         "varying uvec2 u;\nvoid vertex() { u = uvec2(1); }",
         /unsigned and boolean-vector/,
       ],
+      ...[
+        "SHADOW_VERTEX",
+        "LIGHT_VERTEX",
+        "SPECULAR_SHININESS",
+        "NORMAL_TEXTURE",
+        "SPECULAR_SHININESS_TEXTURE",
+      ].map((name): [string, RegExp] => [
+        `void vertex() { VERTEX += ${name}.xy; }`,
+        new RegExp(`${name} is not a vertex\\(\\) built-in`),
+      ]),
     ];
     for (const [body, why] of refused) {
       const src = `shader_type canvas_item;\n${body}`;
@@ -607,6 +654,215 @@ void fragment() { COLOR = texture(TEXTURE, UV + TEXTURE_PIXEL_SIZE); }`;
         UnsupportedShaderError,
       );
       expect(() => transpileGodotItemShader(src)).toThrow(why);
+    }
+  });
+});
+
+const lit = (body: string, top = "") =>
+  server(`shader_type canvas_item;\n${top}\nvoid fragment() {\n\t${body}\n}\n`);
+
+describe("transpileGodotItemShader lighting outputs", () => {
+  const written = (body: string, top = "") =>
+    transpileGodotItemShader(lit(body, top)).lightingOutputs;
+
+  it("declares the written ones as locals and lists them in a fixed order", () => {
+    const t = transpileGodotItemShader(
+      lit(`SHADOW_VERTEX = vec2(1.0);
+	LIGHT_VERTEX.z = 4.0;
+	NORMAL_MAP_DEPTH = 0.5;
+	NORMAL_MAP = texture(TEXTURE, UV).rgb;
+	NORMAL = vec3(0.0, 0.0, 1.0);
+	COLOR.a = 0.5;`),
+    );
+    expect(t.lightingOutputs).toEqual([
+      "NORMAL",
+      "NORMAL_MAP",
+      "NORMAL_MAP_DEPTH",
+      "LIGHT_VERTEX",
+      "SHADOW_VERTEX",
+    ]);
+    for (const local of [
+      "vec3 NORMAL = ",
+      "vec3 NORMAL_MAP = vec3(0.0, 0.0, 1.0);",
+      "float NORMAL_MAP_DEPTH = 1.0;",
+      "vec3 LIGHT_VERTEX = ",
+      "vec2 SHADOW_VERTEX = ",
+    ])
+      expect(t.glsl).toContain(`  ${local}`);
+    expect(t.glsl).not.toContain("SPECULAR_SHININESS");
+    expect(written("COLOR.a = 0.5;")).toEqual([]);
+    expect(transpileGodotItemShader(lit("COLOR.a = 0.5;")).glsl).not.toContain(
+      "NORMAL",
+    );
+  });
+
+  it("accepts values that only lighting outputs depend on", () => {
+    // Partial write, then a read after it.
+    expect(written("NORMAL.x = 0.5;\n\tNORMAL.y = NORMAL.x * 2.0;")).toEqual([
+      "NORMAL",
+    ]);
+    // Read before any write, through a local.
+    expect(
+      written(
+        "vec3 n = NORMAL, unused = vec3(1.0);\n\tNORMAL_MAP = n;\n\tCOLOR.rgb = unused;",
+      ),
+    ).toEqual(["NORMAL_MAP"]);
+    expect(
+      written("for (int i = 0; i < 2; i++) {\n\t\tNORMAL.xy *= 0.5;\n\t}"),
+    ).toEqual(["NORMAL"]);
+    // An early return or discard no tainted condition guards.
+    expect(
+      written("if (UV.x > 0.5) {\n\t\tdiscard;\n\t}\n\tNORMAL.z = 1.0;"),
+    ).toEqual(["NORMAL"]);
+    expect(
+      written(
+        "NORMAL = bent(NORMAL, 0.5);",
+        "vec3 half_of(vec3 n) { return n * 0.5; }\nvec3 bent(vec3 n, float k) { return half_of(n) * k; }",
+      ),
+    ).toEqual(["NORMAL"]);
+    expect(
+      written("NORMAL_MAP = vec3(SPECULAR_SHININESS.rgb);\n\tCOLOR.a = 0.5;"),
+    ).toEqual(["NORMAL_MAP"]);
+    expect(
+      written(
+        "NORMAL_MAP = vec3(0.5);",
+        "void light() { LIGHT = vec4(NORMAL, 1.0); }",
+      ),
+    ).toEqual(["NORMAL_MAP"]);
+  });
+
+  it("follows a helper whose parameter list nests parentheses", () => {
+    const g = "float g(float n, float weights[(2)]) { return n * weights[0]; }";
+    expect(written("float w[2];\n\tNORMAL.x = g(NORMAL.x, w);", g)).toEqual([
+      "NORMAL",
+    ]);
+    const t = transpileGodotItemShader(
+      server(
+        `shader_type canvas_item;\n${g}\nvoid vertex() { float w[2]; VERTEX.x = g(VERTEX.x, w); }`,
+      ),
+    );
+    expect(t.vertexGlsl).toContain("float g(");
+  });
+
+  it("accepts a normal turned by a mat2 varying", () => {
+    const t = transpileGodotItemShader(
+      lit(
+        "NORMAL.xy = NORMAL_MATRIX * NORMAL.xy;",
+        "varying mat2 NORMAL_MATRIX;\nvoid vertex() { NORMAL_MATRIX = mat2(1.0); }",
+      ),
+    );
+    expect(t.lightingOutputs).toEqual(["NORMAL"]);
+    expect(t.glsl).toContain("in mat2 NORMAL_MATRIX;");
+  });
+
+  it("refuses a value of a missing input that can affect the picture", () => {
+    const refused: [string, string?, RegExp?][] = [
+      [
+        "COLOR.rg = NORMAL_MATRIX * NORMAL.xy;",
+        "const mat2 NORMAL_MATRIX = mat2(1.0);",
+        /NORMAL .*reaches COLOR/,
+      ],
+      ["COLOR.rgb = LIGHT_VERTEX;", "", /LIGHT_VERTEX .*reaches COLOR/],
+      ["COLOR.rg = SHADOW_VERTEX;", "", /SHADOW_VERTEX .*reaches COLOR/],
+      ["COLOR = SPECULAR_SHININESS;", "", /SPECULAR_SHININESS/],
+      ["if (NORMAL.x < 0.0) discard;", "", /condition/],
+      ["if (NORMAL.x < 0.0) {\n\t\tCOLOR.r = 1.0;\n\t}", "", /condition/],
+      ["if (NORMAL.x < 0.0) return;\n\tCOLOR.r = 1.0;", "", /condition/],
+      ["vec3 v = vec3(0.0);\n\tv.x = NORMAL.x;\n\tCOLOR.rgb = v;", "", /COLOR/],
+      ["COLOR.rgb = v;\n\tvec3 v = w;\n\tvec3 w = NORMAL;", "", /COLOR/],
+      ["float a[2];\n\ta[1] = NORMAL.x;\n\tCOLOR.r = a[0];", "", /COLOR/],
+      [
+        "float a[2];\n\ta[int(NORMAL.x)] = 1.0;\n\tCOLOR.r = a[0];",
+        "",
+        /COLOR/,
+      ],
+      ["vec3 v = vec3(0.0);\n\tv += NORMAL;\n\tCOLOR.rgb = v;", "", /COLOR/],
+      ["for (float f = NORMAL.x; f < 1.0; f += 0.5) {}", "", /condition/],
+      ["while (LIGHT_VERTEX.x > 1.0) {}", "", /condition/],
+      ["switch (int(NORMAL.x)) { default: COLOR.r = 1.0; }", "", /condition/],
+      ["NORMAL.z = NORMAL.x > 0.0 ? 1.0 : 0.0;", "", /\?:/],
+      [
+        "bool b = NORMAL.x > 0.0 && cut();",
+        "bool cut() { discard; return true; }",
+        /&& or \|\|/,
+      ],
+      ["NORMAL.x++;", "", /cannot be followed/],
+      [
+        "float v = 0.0;\n\tfloat u = (v = NORMAL.x) * 0.0;\n\tCOLOR.r = v;",
+        "",
+        /cannot be followed/,
+      ],
+      [
+        "float v;\n\tfloat u = modf(NORMAL.x, v);\n\tCOLOR.r = v;",
+        "",
+        /out argument/,
+      ],
+      [
+        "vec3 v;\n\tcopy(NORMAL, v);\n\tCOLOR.rgb = v;",
+        "void copy(vec3 a, out vec3 b) { b = a; }",
+        /cannot be followed/,
+      ],
+      [
+        "float v;\n\tNORMAL.x = copy(NORMAL.x, v);\n\tCOLOR.r = v;",
+        "float copy(float a, out float b) { b = a; return a; }",
+        /helper "copy"/,
+      ],
+      [
+        "COLOR.r = pick(NORMAL);",
+        "float pick(vec3 n) { return n.x; }",
+        /helper "pick"/,
+      ],
+      [
+        "NORMAL.x = cut(NORMAL);",
+        "float cut(vec3 n) { if (n.x < 0.0) discard; return 1.0; }",
+        /helper "cut"/,
+      ],
+      [
+        "NORMAL.x = timed(NORMAL);",
+        "float timed(vec3 n) { return n.x * TIME; }",
+        /helper "timed"/,
+      ],
+      ["", "vec3 peek() { return NORMAL; }", /outside fragment/],
+      [
+        "kept = NORMAL;\n\tCOLOR = shown();",
+        "varying vec3 kept;\nvec4 shown() { return vec4(kept, 1.0); }",
+        /varying "kept"/,
+      ],
+      ["COLOR = texture(NORMAL_TEXTURE, UV);", "", /NORMAL_TEXTURE/],
+      [
+        "NORMAL = texture(SPECULAR_SHININESS_TEXTURE, UV).rgb;",
+        "",
+        /SPECULAR_SHININESS_TEXTURE/,
+      ],
+      // An array bound is an expression, so a parameter list may nest parentheses.
+      [
+        "float w[2];\n\tfloat v;\n\tNORMAL.x = transfer(NORMAL.x, v, w);\n\tCOLOR.r = v;",
+        "float transfer(float n, out float c, float weights[(2)]) { c = n * weights[0]; return n; }",
+        /helper "transfer"/,
+      ],
+      [
+        "float w[2];\n\tNORMAL.x = cut(NORMAL.x, w);",
+        "float cut(float n, float weights[(2)]) { if (n < 0.1) discard; return weights[0]; }",
+        /helper "cut"/,
+      ],
+      [
+        "float w[2];\n\tNORMAL.x = o(NORMAL.x, w);",
+        "varying float kept;\nfloat g(float n, float weights[int((2))]) { kept = n; return weights[0]; }\nfloat o(float n, float w[2]) { return g(n, w); }",
+        /helper "g"/,
+      ],
+      // A top-level block that is no function cannot be looked into.
+      [
+        "NORMAL.x = 0.5;",
+        "const float k[2] = {1.0, 2.0};",
+        /top-level .*block/,
+      ],
+    ];
+    for (const [body, top, why] of refused) {
+      const src = lit(body, top);
+      expect(() => transpileGodotItemShader(src), src).toThrow(
+        UnsupportedShaderError,
+      );
+      expect(() => transpileGodotItemShader(src), src).toThrow(why);
     }
   });
 });

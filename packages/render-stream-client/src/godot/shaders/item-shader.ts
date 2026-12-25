@@ -29,7 +29,10 @@
 // arrays of them), sampler2D uniforms with color/filter/repeat/default hints, `instance uniform`s,
 // helper functions and constants, `render_mode` blend_*/unshaded/light_only, the screen: SCREEN_UV,
 // SCREEN_PIXEL_SIZE and `hint_screen_texture` samplers (see `screenTexture` below), and a
-// `vertex()` with varyings (see `vertexGlsl` below). Anything else throws `UnsupportedShaderError`
+// `vertex()` with varyings (a matrix varying only as a smooth, non-array `mat2`; see `vertexGlsl`
+// below). The lighting outputs NORMAL, NORMAL_MAP, NORMAL_MAP_DEPTH, LIGHT_VERTEX and
+// SHADOW_VERTEX (and the input SPECULAR_SHININESS) are taken only where nothing that depends on
+// them can reach the picture (lighting-outputs.ts). Anything else throws `UnsupportedShaderError`
 // with a message naming it, which a renderer reports as a typed refusal and draws the item without
 // its material. `light()` is dropped: Godot runs it only per light, and an item-space renderer has
 // none.
@@ -69,6 +72,12 @@ import {
   stripComments,
   UnsupportedShaderError,
 } from "./godot-shader";
+import {
+  checkLightingOutputs,
+  type ItemLightingOutput,
+} from "./lighting-outputs";
+
+export type { ItemLightingOutput } from "./lighting-outputs";
 
 /** The names an item-space module expects its renderer to declare or call. */
 export const ITEM_SHADER_PRELUDE_NAMES = {
@@ -190,6 +199,9 @@ export interface TranspiledItemShader {
   time: boolean;
   blend: ItemShaderBlend;
   lightMode: ItemShaderLightMode;
+  /** The lighting outputs `fragment()` writes, for a light pass to consume. Without lights they
+   *  do not reach the colour. */
+  lightingOutputs: ItemLightingOutput[];
   /** The program needs its own vertex stage (a `vertex()`, or `skip_vertex_transform`):
    *  `vertexGlsl` is its module (see the file note). False: the renderer's plain vertex stage. */
   vertexStage: boolean;
@@ -233,14 +245,8 @@ const COMPONENTS: Record<ItemUniformType, number> = {
  *  vertex-only built-ins are here too: Godot refuses them in `fragment()` and helpers alike. */
 const ITEM_UNSUPPORTED_BUILTINS = [
   "VERTEX",
-  "SHADOW_VERTEX",
-  "LIGHT_VERTEX",
   "FRAGCOORD",
-  "NORMAL",
-  "NORMAL_MAP",
-  "NORMAL_MAP_DEPTH",
   "NORMAL_TEXTURE",
-  "SPECULAR_SHININESS",
   "SPECULAR_SHININESS_TEXTURE",
   "SCREEN_TEXTURE",
   "REGION_RECT",
@@ -276,6 +282,12 @@ const VERTEX_REFUSED: Record<string, string> = {
   NORMAL: "NORMAL is not a vertex() built-in",
   NORMAL_MAP: "NORMAL_MAP is not a vertex() built-in",
   NORMAL_MAP_DEPTH: "NORMAL_MAP_DEPTH is not a vertex() built-in",
+  LIGHT_VERTEX: "LIGHT_VERTEX is not a vertex() built-in",
+  SHADOW_VERTEX: "SHADOW_VERTEX is not a vertex() built-in",
+  SPECULAR_SHININESS: "SPECULAR_SHININESS is not a vertex() built-in",
+  NORMAL_TEXTURE: "NORMAL_TEXTURE is not a vertex() built-in",
+  SPECULAR_SHININESS_TEXTURE:
+    "SPECULAR_SHININESS_TEXTURE is not a vertex() built-in",
   REGION_RECT: "REGION_RECT is not a vertex() built-in",
   POINT_COORD: "POINT_COORD is not a vertex() built-in",
   texture_sdf: "texture_sdf is not available in vertex()",
@@ -385,9 +397,12 @@ function parseItemVaryings(
         `varying declaration "${text}" is not supported (one name per declaration)`,
       );
     }
-    if (/^(sampler|mat)/.test(d[3]) || d[3] === "struct") {
+    // A mat2 is a native GLSL ES 3.00 varying; a `flat` one or an array of them is not taken.
+    const plainMat2 = d[3] === "mat2" && d[1] !== "flat" && d[5] === undefined;
+    if (/^(sampler|mat)/.test(d[3]) ? !plainMat2 : d[3] === "struct") {
+      const what = `${d[1] === "flat" ? "flat " : ""}${d[3]}${d[5] !== undefined ? "[]" : ""}`;
       throw new UnsupportedShaderError(
-        `varying "${d[4]}": type ${d[3]} is not supported`,
+        `varying "${d[4]}": type ${what} is not supported`,
       );
     }
     out.push({
@@ -401,8 +416,22 @@ function parseItemVaryings(
   return out;
 }
 
-/** Top-level pieces of the helper text: functions (named) and everything else (constants,
- *  structs), in order. */
+/** The name of the function whose head is `head`: the identifier before the `(` that matches
+ *  its closing `)`. A parameter's array bound is an expression, so the list may nest them. */
+function functionName(head: string): string | null {
+  const text = head.trimEnd();
+  if (!text.endsWith(")")) return null;
+  let depth = 0;
+  for (let i = text.length - 1; i >= 0; i--) {
+    if (text[i] === ")") depth++;
+    else if (text[i] === "(" && --depth === 0)
+      return /([A-Za-z_]\w*)\s*$/.exec(text.slice(0, i))?.[1] ?? null;
+  }
+  return null;
+}
+
+/** Top-level pieces of the helper text, in order: `fn` is a function's name, "" for any other
+ *  `{ … }` block, and null for a `;` statement (constants, structs). */
 function splitTopLevel(src: string): { text: string; fn: string | null }[] {
   const out: { text: string; fn: string | null }[] = [];
   let start = 0;
@@ -424,10 +453,9 @@ function splitTopLevel(src: string): { text: string; fn: string | null }[] {
         i = close + 1;
         continue;
       }
-      const name = /([A-Za-z_][A-Za-z0-9_]*)\s*\([^()]*\)\s*$/.exec(head);
       out.push({
         text: src.slice(start, close + 1).trim(),
-        fn: name?.[1] ?? "",
+        fn: functionName(head) ?? "",
       });
       start = close + 1;
       i = close + 1;
@@ -607,6 +635,16 @@ export function transpileGodotItemShader(
       "unsigned and boolean-vector types are not supported",
     );
   }
+  const pieces = splitTopLevel(parsed.helpers);
+  const lighting = checkLightingOutputs({
+    body: parsed.fragmentBody,
+    helperText: parsed.helpers,
+    helpers: pieces.flatMap((p) =>
+      p.fn ? [{ name: p.fn, text: p.text }] : [],
+    ),
+    unnamedBlock: pieces.some((p) => p.fn === ""),
+    varyings: varyings.map((v) => v.name),
+  });
   const { blend, lightMode, skipVertexTransform, worldVertexCoords } = modes;
 
   const declOf = (name: string) =>
@@ -832,7 +870,10 @@ export function transpileGodotItemShader(
       .filter((line) => line !== "")
       .join("\n");
   const helpers = promote(parsed.helpers).trim();
-  const body = indentBody(promote(parsed.fragmentBody));
+  const body = [
+    ...lighting.locals.map((line) => `  ${line}`),
+    indentBody(promote(parsed.fragmentBody)),
+  ].join("\n");
   const glsl = `${decls.join("\n")}
 ${helpers ? `${helpers}\n` : ""}void ${ITEM_SHADER_PRELUDE_NAMES.entry}(inout vec4 COLOR, in vec2 UV) {
 ${body}
@@ -870,6 +911,7 @@ ${indentBody(promote(vertexBody))}
     time: fragmentTime || vertexTime,
     blend,
     lightMode,
+    lightingOutputs: lighting.written,
     vertexStage,
     vertexGlsl,
     skipVertexTransform,
