@@ -1033,6 +1033,47 @@ describe("render-stream client loop", () => {
     expect(h.last().closed?.code).toBe(1000);
   });
 
+  it("offers canvas2d in the hello and to the core only when the descriptor does", () => {
+    for (const offered of [false, true]) {
+      const h = harness(
+        2,
+        {},
+        undefined,
+        offered ? { ...ENDPOINT, canvas2d: 1 } : ENDPOINT,
+      );
+      h.loop.connect();
+      h.last().on.open();
+      expect(h.last().sent[0]?.canvas2d).toBe(offered ? 1 : undefined);
+      expect(h.core.canvas2dOffers).toEqual([offered]);
+    }
+  });
+
+  it("canvas2d-required (text or close 1008) is its own failure reason, not retried", () => {
+    const a = streaming();
+    a.last().on.message(
+      JSON.stringify({
+        type: "error",
+        reason: "canvas2d-required",
+        detail: "offer it",
+      }),
+    );
+    expect(a.statuses.at(-1)).toEqual({
+      kind: "failed",
+      reason: "canvas2d-required",
+      detail: "canvas2d-required: offer it",
+    });
+    const b = harness();
+    b.loop.connect();
+    b.last().on.open();
+    b.last().on.close(1008, "canvas2d-required");
+    b.clock.frame();
+    expect(b.statuses.at(-1)).toEqual({
+      kind: "failed",
+      reason: "canvas2d-required",
+      detail: "canvas2d-required: the host closed with 1008",
+    });
+  });
+
   it("unauthorized (text or close 1008) is live-connect-failed with detail unauthorized", () => {
     const a = harness();
     a.loop.connect();

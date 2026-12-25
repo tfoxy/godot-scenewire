@@ -243,6 +243,7 @@ pub fn resolve_descriptor(value: &Value, origin: &str) -> Result<Value, Endpoint
             "presentation",
             "webTransport",
             "inputEcho",
+            "canvas2d",
         ]
         .contains(&k.as_str())
         {
@@ -317,6 +318,9 @@ pub fn resolve_descriptor(value: &Value, origin: &str) -> Result<Value, Endpoint
     if e.get("inputEcho").is_some_and(|v| !v.is_boolean()) {
         return Err(fail("inputEcho must be a boolean"));
     }
+    if e.get("canvas2d").is_some_and(|v| json_integer(v, 1) != Some(1)) {
+        return Err(fail("canvas2d must be 1"));
+    }
     let base = endpoint::origin(origin).map_err(resolution_error("origin"))?;
     let ws = endpoint::socket(url, &base).map_err(resolution_error("url"))?;
     let http = endpoint::resource(resource, &base).map_err(resolution_error("resourceBase"))?;
@@ -337,6 +341,9 @@ pub fn resolve_descriptor(value: &Value, origin: &str) -> Result<Value, Endpoint
     }
     if let Some(input_echo) = e.get("inputEcho") {
         out["inputEcho"] = input_echo.clone();
+    }
+    if e.get("canvas2d").is_some() {
+        out["canvas2d"] = 1.into();
     }
     Ok(out)
 }

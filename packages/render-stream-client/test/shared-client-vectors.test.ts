@@ -73,6 +73,7 @@ function run(v: Vector): string {
         ...(e.presentation ? { presentation: e.presentation } : {}),
         ...(e.webTransport ? { webTransport: e.webTransport } : {}),
         ...(e.inputEcho !== undefined ? { inputEcho: e.inputEcho } : {}),
+        ...(e.canvas2d !== undefined ? { canvas2d: e.canvas2d } : {}),
       });
     }
     case "encode_ack":

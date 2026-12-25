@@ -144,6 +144,10 @@ export interface GswRs {
    * registers each program once its link settled (until then its materials' draws are omitted).
    * Optional: a core built before it defines every program synchronously. */
   set_async_programs?(on: boolean): void;
+  /** Whether the next live session may hold the `canvas2d` grant: the hello offered it. A
+   * recording (no live session) accepts it by its session record. Optional: an older core
+   * refuses every granted session. */
+  set_canvas2d_offer?(offered: boolean): void;
   /** Pin material TIME; optional so older glue ignores the client option. */
   set_static_shaders?(on: boolean): void;
   set_draw_batching?(mask: number): void;

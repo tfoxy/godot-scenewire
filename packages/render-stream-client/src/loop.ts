@@ -113,6 +113,8 @@ import type {
 export type RenderStreamFailureReason =
   | "live-connect-failed"
   | "host-error"
+  /** The host's capture has `canvas2d` on and the stream descriptor did not offer it. */
+  | "canvas2d-required"
   | "live-disconnected"
   | "resource-unavailable"
   | "receiver-error"
@@ -1346,7 +1348,7 @@ export class StreamLoop {
     this.firstFrameSent = false;
     const protocol = this.endpoint.protocol;
     try {
-      core.beginConnection(protocol);
+      core.beginConnection(protocol, this.endpoint.canvas2d === 1);
     } catch (e) {
       this.fail(
         e instanceof StreamFailure
@@ -1419,6 +1421,7 @@ export class StreamLoop {
           clientTweens: this.o.clientTweens,
           clientFlipbooks: this.o.clientFlipbooks,
           inputEcho: this.endpoint.inputEcho === true,
+          canvas2d: this.endpoint.canvas2d,
         },
         this.o.loadingPreviews,
       ),
@@ -1511,7 +1514,7 @@ export class StreamLoop {
       throw new StreamFailure(null, "live-connect-failed", "unauthorized");
     throw new StreamFailure(
       this.lastAppliedSeq || null,
-      "host-error",
+      reason === "canvas2d-required" ? reason : "host-error",
       reason === null
         ? `unexpected text message ${JSON.stringify(text)}`
         : `${reason}: ${detail}`,
@@ -2071,6 +2074,13 @@ export class StreamLoop {
       const { code, reason } = conn.closeInfo;
       if (!conn.sessionSeen && code === 1008 && reason === "unauthorized")
         throw new StreamFailure(null, "live-connect-failed", "unauthorized");
+      // The close alone, when the error message before it was lost.
+      if (code === 1008 && reason === "canvas2d-required")
+        throw new StreamFailure(
+          this.lastAppliedSeq || null,
+          "canvas2d-required",
+          `${reason}: the host closed with ${code}`,
+        );
       if (code === 1002 || code === 1008 || code === 1009)
         throw new StreamFailure(
           this.lastAppliedSeq || null,
