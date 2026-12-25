@@ -250,6 +250,7 @@ void hooks_set_canvas2d(bool enabled) {
   g_canvas2d = enabled;
   rs::mirror_instance().set_canvas2d(enabled);
   rs::resource_log().set_canvas2d(enabled);
+  rs::registry_set_canvas2d(enabled);
 }
 
 bool hooks_canvas2d_planned() {
