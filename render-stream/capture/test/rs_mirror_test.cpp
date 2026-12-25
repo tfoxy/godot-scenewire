@@ -1817,13 +1817,14 @@ void test_canvas2d_maps() {
           "unknown maps are null, the entries stay ok and one session entry says so");
     base = next;
   }
-  // A canvas texture is not a map kind.
+  // A canvas texture as a map: Godot finds no texture there and uses its default, so null says it
+  // all and nothing is missing -- unlike the unknown RID it replaces.
   m.canvas_texture_set_channel(300, 1, 301, 11);
   m.canvas_texture_set_channel(301, 2, 0, 11);
   {
     const Snapshot next = m.snapshot(base.seq + 1, base.frame + 1).state;
-    check(texture(next, 3)->canvas.normal == 0 && missing(next) == 1,
-          "a map that is a canvas texture cannot be delivered");
+    check(texture(next, 3)->canvas.normal == 0 && missing(next) == 0,
+          "a map that is a canvas texture is null without a session entry");
     base = next;
   }
   m.free_rid(301, 12);
@@ -2069,6 +2070,56 @@ void test_v15_size_override_and_hint_watch() {
 }
 
 grc::rs::MeshSurfaceInput mesh_input(float x0, uint32_t n);
+
+// canvas2d: a flip-book's extra texture takes a wire id, so the textures created after it move up,
+// and a canvas texture's maps move with them.
+void test_flipbook_canvas_map_remap() {
+  namespace books = grc::rs::flipbooks;
+  Mirror m;
+  m.set_canvas2d(true);
+  bind_root(&m);
+  m.canvas_item_create(100, 1);
+  m.set_parent(100, kRootCanvas, 1);
+  m.texture_2d_placeholder_create(200, 1);  // 1
+  m.add_texture_rect(100, kRect, 200, false, kRed, false, 1);
+  grc::rs::PayloadPtr body;
+  const auto page = rgba8_copy(4, 4, fill(4, 4, 1), &body);
+  books::Host host;
+  host.grant(1);
+  int texture_arg = 0;
+  host.begin({1, 100, {}, 12, true, {{&texture_arg}}}, 1000,
+      [&](std::uint64_t rid, books::Target &out) -> std::string {
+        return m.flipbook_target(rid, &out) && out.item ? "" : "invalid-target";
+      }, [](const books::FrameRequest &, books::Source &out) -> std::string {
+        out = {900, {0, 0, 4, 4}, 4, 4, 900};  // a page the mirror does not know
+        return {};
+      }, [](const books::Source &) { return true; });
+  const auto publish = [&](std::uint64_t frame) {
+    auto captured = m.snapshot(frame, frame);
+    captured.flipbook_grant_epoch = host.grant_epoch();
+    captured.flipbooks = host.sample(captured, frame * 2000,
+        [&](std::uint64_t rid) { return m.flipbook_texture_id(rid); },
+        [&](const books::Source &) {
+          return books::ImageRead{Mirror::flipbook_image(page, body, 4, 4, 1, false), {}};
+        }, [](const books::Source &) { return true; });
+    return host.project(captured);
+  };
+  const auto first = publish(1);
+  check(first && first->state.textures.size() == 2, "flip-book maps: the extra texture takes id 2");
+
+  m.texture_2d_placeholder_create(210, 2);  // mirror 2, wire 3
+  m.canvas_texture_create(300, 2);          // mirror 3, wire 4
+  m.canvas_texture_set_channel(300, 1, 210, 2);
+  m.canvas_texture_set_channel(300, 2, 210, 2);
+  m.canvas_item_create(101, 2);
+  m.set_parent(101, kRootCanvas, 2);
+  m.add_texture_rect(101, kRect, 300, false, kRed, false, 2);
+  const auto second = publish(2);
+  const auto *canvas_texture = second ? second->state.textures.find(4) : nullptr;
+  check(canvas_texture && canvas_texture->has_canvas && canvas_texture->canvas.normal == 3 &&
+            canvas_texture->canvas.specular == 3,
+        "flip-book maps: the maps carry the moved wire id");
+}
 
 void test_flipbook_supplemental_update() {
   namespace books = grc::rs::flipbooks;
@@ -6876,6 +6927,7 @@ int main() {
   test_fresh_session();
   test_canvas2d_root_view();
   test_canvas2d_maps();
+  test_flipbook_canvas_map_remap();
   test_ids_and_recycled_rid();
   test_append_on_same_parent();
   test_flipbook_idle_redraw();

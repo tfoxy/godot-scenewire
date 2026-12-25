@@ -447,8 +447,16 @@ bool Mirror::resolve_canvas_maps(std::vector<std::uint32_t> *visit) {
     Texture &canvas = found->second;
     const std::uint32_t normal = map_texture_id(canvas.normal_rid);
     const std::uint32_t specular = map_texture_id(canvas.specular_rid);
-    missing = missing || (canvas.normal_rid != 0 && normal == 0) ||
-              (canvas.specular_rid != 0 && specular == 0);
+    // A map that is itself a canvas texture is not missing: Godot finds no texture for it and uses
+    // its default, which is what null says.
+    const auto undeliverable = [this](std::uint64_t rid, std::uint32_t resolved) {
+      if (rid == 0 || resolved != 0) return false;
+      const auto at = texture_by_rid_.find(rid);
+      const Texture *map = at != texture_by_rid_.end() ? textures_.find(at->second) : nullptr;
+      return map == nullptr || map->kind != TextureKind::Canvas;
+    };
+    missing = missing || undeliverable(canvas.normal_rid, normal) ||
+              undeliverable(canvas.specular_rid, specular);
     if (normal != canvas.normal_id || specular != canvas.specular_id) {
       canvas.normal_id = normal;
       canvas.specular_id = specular;
