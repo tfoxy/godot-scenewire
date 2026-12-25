@@ -500,7 +500,8 @@ def _meta_errors(suite):
         lambda m, _: m["removed_globals"].reverse(), data=removing, index=3)
     add("removed-globals-repeated", "meta-schema",
         lambda m, _: m.update(removed_globals=["g_float", "g_float"]), data=removing, index=3)
-    add("globals-empty", "meta-schema", insert("globals", []), data=removing, index=3)
+    add("globals-empty", "meta-schema", insert("globals", [], at="removed_globals"), data=removing,
+        index=3)
     add("removed-globals-empty", "meta-schema", insert("removed_globals", []), index=2)
     add("removed-globals-in-full", "patch-encoding", insert("removed_globals", ["g_none"]))
     add("removed-globals-unknown", "patch-removed", insert("removed_globals", ["g_none"]),
@@ -552,7 +553,8 @@ def _plain_errors(suite):
 
     def insert(key, entry):
         def change(meta, _):
-            edited = before(meta, "blocks", {key: entry})
+            # A recorded transaction ends `..., predict_check, blocks`.
+            edited = before(meta, "predict_check", {key: entry})
             meta.clear()
             meta.update(edited)
 
