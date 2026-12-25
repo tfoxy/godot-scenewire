@@ -94,7 +94,7 @@ rs::RegistryTextureFacts to_registry_facts(const ImageFacts &facts) {
   rs::RegistryTextureFacts out;
   if (facts.ok && facts.mipmaps_known && facts.width >= 1 && facts.width <= 65535 &&
       facts.height >= 1 && facts.height <= 65535 && facts.format >= 0 &&
-      facts.format < rs::kImageFormatCount) {
+      facts.format < rs::image_format_count()) {
     out.width = static_cast<int32_t>(facts.width);
     out.height = static_cast<int32_t>(facts.height);
     out.format = static_cast<int32_t>(facts.format);
@@ -219,7 +219,7 @@ void build_payload(const std::string &meta, const uint8_t *data, int64_t size,
 rs::PayloadCopy copy_decoded(rs::PayloadCopy copy, const rs::DecodeResult &decoded,
                              rs::PayloadPtr *bytes) {
   copy.decode_ns = decoded.decode_ns;
-  if (decoded.format < 0 || decoded.format >= rs::kImageFormatCount ||
+  if (decoded.format < 0 || decoded.format >= rs::image_format_count() ||
       !g_resource_policy.formats.permitted[decoded.format]) {
     copy.reason = "unsupported-format";
     return copy;
@@ -344,7 +344,6 @@ void attach_opacity(rs::PayloadCopy *copy, const rs::PayloadPtr &base) {
 // decoded, params) stands in for the engine's decompress, and a derived payload is stored. The
 // cache is bypassed (outcome "uncached") while the perturb-decode sabotage is configured, so a
 // warm cache can never hide it. With the cache off this is exactly texture_decode + copy_decoded.
-constexpr const char *kDecodeParamsId = "engine-decompress/4.5.1";
 
 rs::PayloadCopy derive_decoded(const rs::PayloadCopy &copy, rs::DecodeRequest request,
                                const uint8_t *src_data, rs::PayloadPtr *bytes, bool *handled,
@@ -376,7 +375,7 @@ rs::PayloadCopy derive_decoded(const rs::PayloadCopy &copy, rs::DecodeRequest re
     if (cached && source->built) {
       key.source = source->copy.hash;
       key.encoding = "decoded";
-      key.params = kDecodeParamsId;
+      key.params = engine_profile().decode_params_id;
       keyed = !rs::texture_decode_perturb_active();
     }
   }
@@ -395,7 +394,7 @@ rs::PayloadCopy derive_decoded(const rs::PayloadCopy &copy, rs::DecodeRequest re
           expected >= 0 ? rs::payload_meta(rs::image_format_name(target), copy.width, copy.height,
                                            copy.mipmaps, expected)
                         : std::string();
-      if (expected >= 0 && target < rs::kImageFormatCount &&
+      if (expected >= 0 && target < rs::image_format_count() &&
           g_resource_policy.formats.permitted[target] &&
           rs::payload_size(meta, static_cast<uint64_t>(expected)) == data.size()) {
         rs::PayloadCopy out = copy;
@@ -613,12 +612,12 @@ rs::PayloadCopy copy_payload_identity(const ImageFacts &facts, const Ref *image,
     return copy;
   }
   if (!rs::format_permitted(g_resource_policy.formats, facts.format, facts.height)) {
-    if (rs::texture_decode_enabled() && facts.format >= 0 && facts.format < rs::kImageFormatCount) {
+    if (rs::texture_decode_enabled() && facts.format >= 0 && facts.format < rs::image_format_count()) {
       // under GRC_TEXTURE_DECODE=engine the host-decode seam
       // (rs_texture_decode.cpp) turns a block-compressed image into an RGBA8/R8/RG8 payload with
       // the engine's own Image::decompress, on a duplicate; it declines everything else.
       const int64_t target = rs::decode_target_format(facts.format);
-      if (target >= 0 && (target >= rs::kImageFormatCount ||
+      if (target >= 0 && (target >= rs::image_format_count() ||
                           !g_resource_policy.formats.permitted[target])) {
         // G8f: a decode whose payload the policy would refuse is not run. BC6H and ASTC HDR
         // decode to half floats (RGBH, RGBAH), which only a GRC_RESOURCE_FORMATS naming them
@@ -643,7 +642,7 @@ rs::PayloadCopy copy_payload_identity(const ImageFacts &facts, const Ref *image,
             expected >= 0 ? rs::payload_meta(rs::image_format_name(target), facts.width,
                                              facts.height, facts.mipmaps, expected)
                           : std::string();
-        if (expected >= 0 && target < rs::kImageFormatCount &&
+        if (expected >= 0 && target < rs::image_format_count() &&
             g_resource_policy.formats.permitted[target] &&
             rs::payload_size(meta, static_cast<uint64_t>(expected)) <=
                 g_resource_policy.max_payload_bytes &&

@@ -2,6 +2,7 @@
 #include "audio_driver_probe.h"
 #include "audio_driver_log.h"
 #include "audio_driver_sample.h"
+#include "engine_profile.h"
 #include "rs_audio_config.h"
 #include "rs_audio_slab.h"
 #include "iface.h"
@@ -127,7 +128,10 @@ void initialize([[maybe_unused]] const std::string &evidence_dir) {
         }
       }
     } else if (error.empty()) {
-      error="unsupported engine version: "+fp.version_string;
+      const EngineProfile *engine=engine_profile_for_identity(fp.version_string,fp.build_id,fp.platform);
+      error=engine && !engine->audio_hooks
+        ? "no audio hooks for engine "+std::string(engine->id)+": its audio driver ABI is not reproduced"
+        : "unsupported engine version: "+fp.version_string;
       engine_unverified=true;
     }
   }

@@ -1410,6 +1410,17 @@ def build_abi_table(header_path: str, abstract_class: str, defines: set[str],
     }
 
 
+def format_abi_table(table: dict) -> str:
+    text = json.dumps(table, indent=2) + "\n"
+    # Keep short alias arrays inline, matching the repository's JSON formatter.
+    for key, aliases in table["wanted_slot_aliases"].items():
+        inline = json.dumps(aliases)
+        if len(f"    {json.dumps(key)}: {inline},") <= 80:
+            expanded = json.dumps(aliases, indent=2).replace("\n", "\n    ")
+            text = text.replace(expanded, inline)
+    return text
+
+
 def load_abi_table(path: str, abstract_class: str, defines: set[str]) -> dict:
     try:
         with open(path, encoding="utf-8") as handle:
@@ -1542,7 +1553,8 @@ def derive(
     }
 
 
-def build_record(args: argparse.Namespace, census: bool = True) -> tuple[dict, dict]:
+def build_record(args: argparse.Namespace, census: bool = True,
+                 listing: str | None = None) -> tuple[dict, dict]:
     table_path = getattr(args, "abi_table", None)
     table = (load_abi_table(table_path, args.abstract_class, set(args.define)) if table_path
              else build_abi_table(args.header, args.abstract_class, set(args.define), args.version_name))
@@ -1602,7 +1614,7 @@ def build_record(args: argparse.Namespace, census: bool = True) -> tuple[dict, d
         record["rendering_server"]["pure_placeholder_symbol"] = "___cxa_pure_virtual"
     if census:
         try:
-            result = call_census.run(elf, derived)
+            result = call_census.run(elf, derived, listing=listing)
         except call_census.CensusError as exc:
             raise CalibrationError(str(exc)) from exc
         entries = result["devirtualized_slots"]
@@ -1890,13 +1902,7 @@ def main(argv: list[str]) -> int:
                 parser.error("--emit-abi-table requires --header")
             table = build_abi_table(args.header, args.abstract_class, set(args.define),
                                     args.version_name or DEFAULT_VERSION_NAME)
-            text = json.dumps(table, indent=2) + "\n"
-            # Keep short alias arrays inline, matching the repository's JSON formatter.
-            for key, aliases in table["wanted_slot_aliases"].items():
-                inline = json.dumps(aliases)
-                if len(f"    {json.dumps(key)}: {inline},") <= 80:
-                    expanded = json.dumps(aliases, indent=2).replace("\n", "\n    ")
-                    text = text.replace(expanded, inline)
+            text = format_abi_table(table)
             if args.out:
                 with open(args.out, "w", encoding="utf-8") as handle:
                     handle.write(text)

@@ -29,6 +29,8 @@
 #include <cstdint>
 #include <string>
 
+#include "engine_profile.h"
+
 namespace grc {
 namespace rs {
 
@@ -55,10 +57,10 @@ TextureReleaseDecision resolve_texture_release(TextureReleaseMode mode,
                                                const std::string &display_server);
 
 // Whether `format` (an Image::Format) is in the release tier: a VRAM-compressed format, as the
-// product's HeadlessTextureImageEvictor's tier. Image::Format (core/io/image.h, 4.5.1):
-// FORMAT_RGBE9995 = 16; Image::is_format_compressed is `format > FORMAT_RGBE9995`, FORMAT_MAX = 39
-// (DXT1 = 17 .. ASTC_8x8_HDR = 38).
-constexpr bool release_tier(std::int64_t format) { return format > 16 && format < 39; }
+// product's HeadlessTextureImageEvictor's tier.
+// The engine profile lists the compressed formats, so a format the engine adds later never
+// enters the tier by its number.
+inline bool release_tier(std::int64_t format) { return engine_profile().is_compressed(format); }
 
 // Why a create was not released (None: it was).
 enum class ReleaseSkip { None, Inactive, Omitted, Format, Refused };
@@ -75,7 +77,7 @@ struct ReleaseInputs {
 // The predicate (header comment). With IgnorePredicate only the tier is asked. Inline: the hook
 // runs it right after a texture's copy and hash, when its caches are cold, so it must not cost
 // a call into another page of the library.
-constexpr ReleaseSkip release_decision(const ReleaseInputs &in, TextureReleaseFault fault) {
+inline ReleaseSkip release_decision(const ReleaseInputs &in, TextureReleaseFault fault) {
   if (fault == TextureReleaseFault::IgnorePredicate) {
     return release_tier(in.format) ? ReleaseSkip::None : ReleaseSkip::Format;
   }

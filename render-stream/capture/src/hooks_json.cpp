@@ -475,6 +475,15 @@ std::string hooks_counters_json(uint64_t frames_total, uint64_t frames_armed) {
     json.field("canvas_group_mode_invalid",
                static_cast<int64_t>(g_canvas_group_mode_invalid.load()));
   }
+  // Only where the engine has the argument, so other engines' counters are unchanged.
+  if (engine_profile().viewport_size_has_view_count) {
+    json.field("viewport_view_count_other",
+               static_cast<int64_t>(g_viewport_view_count_other.load()));
+  }
+  if (engine_profile().particle_process_time_has_residual) {
+    json.field("particle_residual_nonzero",
+               static_cast<int64_t>(g_particle_residual_nonzero.load()));
+  }
 #if SCENEWIRE_DEV_PATHS
   if (g_multimesh_hooked) {
     // PM1 (`mm-hook-census`): per multimesh hook (and free of a multimesh), the calls the mirror

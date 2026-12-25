@@ -1,5 +1,8 @@
 #include "calib.h"
+#include "engine_profile.h"
 
+#include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -807,6 +810,78 @@ bool check_behaviour(const Calibration &calib, const LiveVtableFacts &facts,
                 static_cast<double>(via_slot.b), static_cast<double>(via_slot.a));
   record(checks, "behaviour_probe", same, detail);
   return same;
+}
+
+namespace {
+
+// The calibration against the profile's table shape and slots. Every call the calibration names
+// must be the profile's, at the profile's slot: the hooks are installed by name.
+bool check_profile_slots(const EngineProfile &profile, const Calibration &calib,
+                         std::vector<CheckResult> *checks) {
+  std::string wrong;
+  const auto misplaced = [](const std::string &name, int64_t found, int64_t expected) {
+    return name + " is at " + std::to_string(found) + ", not " + std::to_string(expected);
+  };
+  if (calib.object_prefix != profile.object_prefix || calib.slot_count != profile.slot_count) {
+    wrong = "table " + std::to_string(calib.object_prefix) + "+" +
+            std::to_string(calib.slot_count - calib.object_prefix) + ", not " +
+            std::to_string(profile.object_prefix) + "+" +
+            std::to_string(profile.slot_count - profile.object_prefix);
+  } else if (profile.every_slot_required && calib.slots.size() != profile.slot_total) {
+    wrong = std::to_string(calib.slots.size()) + " slots, not " + std::to_string(profile.slot_total);
+  }
+  const EngineSlot *const end = profile.slots + profile.slot_total;
+  for (const auto &[name, found] : calib.slots) {
+    if (!wrong.empty()) break;
+    const EngineSlot *expected = std::find_if(
+        profile.slots, end, [&](const EngineSlot &slot) { return slot.name == name; });
+    if (expected == end) {
+      wrong = name + " is not a call of " + std::string(profile.id);
+    } else if (found != expected->slot) {
+      wrong = misplaced(name, found, expected->slot);
+    }
+  }
+  for (std::size_t i = 0; profile.every_slot_required && wrong.empty() && i < profile.slot_total;
+       ++i) {
+    const std::string name(profile.slots[i].name);
+    const int64_t found = calib.slot(name);
+    if (found != profile.slots[i].slot) wrong = misplaced(name, found, profile.slots[i].slot);
+  }
+  record(checks, "engine_profile_slots", wrong.empty(),
+         wrong.empty() ? std::to_string(calib.slots.size()) + " slots of " + std::string(profile.id)
+                       : wrong);
+  return wrong.empty();
+}
+
+uint64_t elapsed_ns(std::chrono::steady_clock::time_point since) {
+  return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                   std::chrono::steady_clock::now() - since)
+                                   .count());
+}
+
+}  // namespace
+
+const char *check_live_engine(const Calibration &calib, const ProcessFingerprint &fp,
+                              LiveVtableFacts *facts, std::vector<CheckResult> *checks,
+                              const ShadowVtable *shadow, uint64_t *slot_mask_ns,
+                              uint64_t *behaviour_ns) {
+  const EngineProfile *profile = engine_profile_for_identity(fp.version_string, fp.build_id, fp.platform);
+  if (profile == nullptr) {
+    record(checks, "engine_profile", false,
+           "no engine profile for '" + fp.version_string + "' on " + fp.platform);
+    return "fingerprint-mismatch";
+  }
+  if (profile->slots != nullptr && !check_profile_slots(*profile, calib, checks)) {
+    return "slot-mask-mismatch";
+  }
+  auto start = std::chrono::steady_clock::now();
+  const bool layout_ok = check_slot_mask(calib, fp, facts, checks, shadow);
+  if (slot_mask_ns != nullptr) *slot_mask_ns = elapsed_ns(start);
+  if (!layout_ok) return "slot-mask-mismatch";
+  start = std::chrono::steady_clock::now();
+  const bool behaviour_ok = check_behaviour(calib, *facts, checks);
+  if (behaviour_ns != nullptr) *behaviour_ns = elapsed_ns(start);
+  return behaviour_ok ? nullptr : "behaviour-mismatch";
 }
 
 }  // namespace grc

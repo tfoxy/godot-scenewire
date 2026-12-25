@@ -97,6 +97,8 @@ using FnCanvasSetParent = void (*)(void *, RID, RID, float);
 //         (FnCreate)
 //    982: virtual void viewport_set_size(RID p_viewport, int p_width, int p_height) = 0;
 using FnViewportSetSize = void (*)(void *, RID, int, int);
+// 4.7.2 adds the view count (servers/rendering/rendering_server.h:542).
+using FnViewportSetSizeViews = void (*)(void *, RID, int, int, int);
 
 // --- calibrator 9 hooks: decoded, hook-logged and mirror-tapped
 // ----------------------------------------------------------------------------
@@ -395,6 +397,22 @@ void hook_viewport_set_size(void *self, RID viewport, int width, int height) {
   }
 }
 
+// The engine draws no 2D in a viewport whose view count is not 1, but the wire has no reason
+// for that: the size is streamed as ever and the call is counted.
+void hook_viewport_set_size_views(void *self, RID viewport, int width, int height,
+                                  int view_count) {
+  OffmainGuard inflight;
+
+  bump(kViewportSetSize);
+  original<FnViewportSetSizeViews>(kViewportSetSize)(self, viewport, width, height, view_count);
+  if (view_count != 1) {
+    g_viewport_view_count_other.fetch_add(1, std::memory_order_relaxed);
+  }
+  if (streaming()) {
+    mirror().viewport_set_size(viewport.id, width, height, current_frame());
+  }
+}
+
 void hook_viewport_set_active(void *self, RID viewport, bool active) {
   OffmainGuard inflight;
 
@@ -625,6 +643,9 @@ template <> void *thunk_ptr<kTextureProxyCreate>() { return as_ptr(&AttachmentTh
 template <> void *thunk_ptr<kTextureProxyUpdate>() { return as_ptr(&AttachmentThunk<kTextureProxyUpdate, &hook_texture_proxy_update>::call); }
 template <> void *thunk_ptr<kViewportCreate>() { return as_ptr(&AttachmentThunk<kViewportCreate, &hook_viewport_create>::call); }
 template <> void *thunk_ptr<kViewportSetSize>() { return as_ptr(&AttachmentThunk<kViewportSetSize, &hook_viewport_set_size>::call); }
+void *viewport_set_size_views_thunk() {
+  return as_ptr(&AttachmentThunk<kViewportSetSize, &hook_viewport_set_size_views>::call);
+}
 template <> void *thunk_ptr<kViewportSetActive>() { return as_ptr(&AttachmentThunk<kViewportSetActive, &hook_viewport_set_active>::call); }
 template <> void *thunk_ptr<kViewportSetParentViewport>() { return as_ptr(&AttachmentThunk<kViewportSetParentViewport, &hook_viewport_set_parent_viewport>::call); }
 template <> void *thunk_ptr<kViewportSetCanvasCullMask>() { return as_ptr(&AttachmentThunk<kViewportSetCanvasCullMask, &hook_viewport_set_canvas_cull_mask>::call); }

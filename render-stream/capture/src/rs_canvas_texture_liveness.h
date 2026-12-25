@@ -4,6 +4,8 @@
 
 #include "gdextension_interface.h"
 
+#include "engine_profile.h"
+
 namespace grc::rs {
 struct CanvasTextureLiveBindings {
   GDExtensionInterfaceObjectMethodBindPtrcall ptrcall;
@@ -33,8 +35,8 @@ inline bool canvas_texture_is_live(const CanvasTextureLiveBindings &b, std::uint
   }
   std::int64_t format = -1;
   b.ptrcall(b.format, b.server, args, &format);
-  // Image::FORMAT_MAX is 39 in the calibrated 4.5.1 ABI. Resolution separately proves type.
-  if (format < 0 || format >= 39) return false;
+  // Below Image::FORMAT_MAX. Resolution separately proves type.
+  if (format < 0 || format >= engine_profile().image_format_count) return false;
   if (native) ++counts.native;
   else ++counts.rd;
   return true;

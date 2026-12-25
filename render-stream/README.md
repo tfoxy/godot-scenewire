@@ -1,7 +1,7 @@
 # render-stream
 
 render-stream is an engine-side capture of Godot's 2D canvas. A GDExtension loaded into an
-**unmodified official Godot 4.5.1 release template** observes every `RenderingServer` canvas,
+**supported Godot release build** ([supported engines](#supported-engines)) observes every `RenderingServer` canvas,
 texture, mesh, shader and material call the running game makes, mirrors the resulting canvas
 state, and publishes it as a versioned wire protocol (currently `render-stream/23`; every version's
 spec is in [`protocol/`](protocol/)). Receivers
@@ -22,7 +22,7 @@ from this tree, so keep those buildable on their own.
 | Path                          | What it is                                                                                                                                                                                                                                                                                                                                                                               |
 | ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `capture/`                    | The capture GDExtension (C++, CMake): `RenderingServer` hooks, the mirror, codecs for every wire version, the live listener and HTTP payload server, texture decode/encode workers. `capture/test/` holds its ctest unit tests; `capture/vendor/` the vendored `gdextension_interface.h`, zlib and zstd (see `PROVENANCE.md`); `capture/tools/calibrate.py` derives calibration records. |
-| `calibration/`                | Committed Linux and Windows x86-64 records and per-slice macOS arm64/x86-64 records. Records must match the exact engine binary or slice; `abi/` holds engine-version ABI tables for the optional live fallback.                                                                                                                                                                         |
+| `calibration/`                | Committed Linux and Windows x86-64 records and per-slice macOS arm64/x86-64 records. Records must match the exact engine binary or slice; `abi/` holds engine-version ABI tables for the optional live fallback. `forks/` lists the calls a fork adds to one of those tables.                                                                                                            |
 | `rs-core/`                    | `render-stream-core`, the shared Rust core: decode, validation, resolution, the packed draw list, plus the `rs-core-check` CLI.                                                                                                                                                                                                                                                          |
 | `rs-core-capi/`               | The core's C ABI as a staticlib, linked into the native receiver's GDExtension adapter.                                                                                                                                                                                                                                                                                                  |
 | `rs-net/`                     | `render-stream-net`, an optional runtime-loaded Rust module for the capture: WebTransport and TLS for the live listener (patched `wtransport` vendored under `rs-net/vendor/`).                                                                                                                                                                                                          |
@@ -107,7 +107,10 @@ bash $S/build-rs-core-ext.sh [--no-test]
 bash $S/build-basis-transcoder.sh
 ```
 
-`scripts/calibrate.sh --check` re-derives the committed calibration records and diffs them.
+`scripts/calibrate.sh --check` re-derives the committed 4.5.1 calibration records and diffs them.
+`scripts/check-calibration-4.7.2.sh` does the same for the 4.7.2 ABI table and Linux record, and checks the profile's CanvasTexture code patterns against the template.
+`scripts/verify-fork-calibration.sh ENGINE` judges whether that table, with the insertions under `calibration/forks/`, and the private layouts the capture reads hold for a fork of 4.7.2. It only reads the file and enables nothing; `scripts/test/self-test-fork-calibration.py --fork ENGINE` checks the verifier itself.
+On 4.7.2 the capture's `counters.json` also has `viewport_view_count_other` and `particle_residual_nonzero`: calls whose view count or residual time the wire does not carry.
 `scripts/prepare-textures.sh --cache <dir> (--project <dir> | --images <dir> | --list <file>)`
 fills the capture's persisted texture cache before a session runs.
 
@@ -115,6 +118,41 @@ Build outputs and run evidence go under the repo's ignored `artifacts/render-str
 ignored `build/` directories next to the sources). Nothing generated is committed.
 
 ## Calibration records and hook versions
+
+### Supported engines
+
+The capture supports these builds on Linux x86-64. Any other engine refuses to arm with
+`fingerprint-mismatch`. Windows and macOS support is for 4.5.1 alone: neither was examined for 4.7.2,
+so both 4.7.2 builds are refused there.
+
+| Engine                                     | Chosen by                                                                                                            | Refused on it                     |
+| ------------------------------------------ | -------------------------------------------------------------------------------------------------------------------- | --------------------------------- |
+| Godot 4.5.1 official, and its MegaDot fork | version string                                                                                                       | nothing                           |
+| Godot 4.7.2 official                       | version string                                                                                                       | audio hooks                       |
+| One fork of Godot 4.7.2, four calls added  | version string `Godot Engine v4.7.2.stable.custom_build` and GNU build ID `e8990dcbf06af83ac5afcfef1d5a0bc494eed6c1` | audio hooks, CanvasTexture lookup |
+
+4.5.1 is chosen by the version string `Godot Engine v4.5.1.stable.official` or
+`Godot Engine v4.5.1.stable.mono.official`, or by one that contains `MegaDot v4.5.1.`. Any other build
+of 4.5.1, a custom build among them, is refused.
+
+The fork's build ID is read from the running image's own note. Its version string is what any
+custom build of 4.7.2 reports, so another build ID, or none, is refused. A record or ABI table for
+the fork must also name exactly the fork's slots (`slot-mask-mismatch`). One for official 4.7.2 may
+omit a call, but may not move one or name a call the capture does not have. All of these checks run on
+the offline-record path and on the live-table path, before the capture calls any engine slot.
+
+- For the live-table path, set `GRC_ABI_TABLE` to
+  `calibration/abi/godot-4.7.2-custom_build-e8990dcbf06a-rendering-server.json`.
+- For the offline-record path, run `scripts/verify-fork-calibration.sh ENGINE --out <dir>` and set
+  `GRC_CALIBRATION` to `<dir>/record.json`. The record holds addresses of that binary, so it is not
+  committed.
+
+Audio hooks are off on 4.7.2 because its audio driver ABI is not reproduced. On the fork,
+`GRC_CANVAS_TEXTURE_RESOLVE` reports `canvas-create-unproven`: the engine's
+`canvas_texture_create` wrapper is not the one the lookup reads.
+
+4.7.2 adds uncompressed image formats that the wire has no names for. A texture in one of them is
+refused by name and the rest of the stream continues.
 
 `GRC_CALIBRATION=<record.json>` selects the preferred offline calibration record. Its exact engine
 identity must match; an unreadable, invalid or mismatched record refuses to arm. A committed offline

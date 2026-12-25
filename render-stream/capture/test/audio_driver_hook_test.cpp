@@ -12,7 +12,7 @@
 
 namespace {
 int passed = 0, failed = 0, starts = 0;
-std::string version, driver = "Dummy";
+std::string version, build_id, driver = "Dummy";
 bool has_tree = true, fingerprint_ok = true;
 void check(bool ok, const char *name) {
   if (ok) ++passed; else { ++failed; std::fprintf(stderr, "FAIL: %s\n", name); }
@@ -32,7 +32,7 @@ GDExtensionMethodBindPtr method_bind(const char *, const char *, int64_t) {
 std::string singleton_string(const char *, const char *, const char *, int64_t) { return driver; }
 bool collect_fingerprint(ProcessFingerprint *fp, std::string *error) {
   if (!fingerprint_ok) { *error = "test fingerprint unavailable"; return false; }
-  fp->version_string = version; return true;
+  fp->version_string = version; fp->build_id = build_id; return true;
 }
 namespace audio {
 void sample_bench_configure() {}
@@ -80,6 +80,18 @@ int main(int argc, char **argv) {
   run("MegaDot v4.5.1.m.12.mono.custom_build", nullptr, "derived", "unsupported audio ABI fields", "unavailable:seam");
   for (const char *engine : {"MegaDot v4.5.2.m.1.mono.custom_build", "Godot Engine v4.5.1.stable.custom_build", ""})
     run(engine, "sample", "", std::string("unsupported engine version: ") + engine, "unavailable:engine-unverified");
+  run("Godot Engine v4.7.2.stable.official", "sample", "",
+      "no audio hooks for engine 4.7.2: its audio driver ABI is not reproduced",
+      "unavailable:engine-unverified");
+  // The forked build is chosen by its build ID too; without it the version string is unknown.
+  build_id = "e8990dcbf06af83ac5afcfef1d5a0bc494eed6c1";
+  run("Godot Engine v4.7.2.stable.custom_build", "sample", "",
+      "no audio hooks for engine 4.7.2-e8990dcbf06a: its audio driver ABI is not reproduced",
+      "unavailable:engine-unverified");
+  build_id = "";
+  run("Godot Engine v4.7.2.stable.custom_build", "sample", "",
+      "unsupported engine version: Godot Engine v4.7.2.stable.custom_build",
+      "unavailable:engine-unverified");
   driver = "PulseAudio";
   run("MegaDot v4.5.1.m.14.mono.custom_build", "sample", "", "active audio driver is not Dummy: PulseAudio", "unavailable:not-dummy");
   driver = "Dummy"; fingerprint_ok = false;

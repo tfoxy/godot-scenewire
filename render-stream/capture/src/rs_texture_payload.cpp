@@ -8,17 +8,6 @@ namespace rs {
 
 namespace {
 
-// core/io/image.h:75-114, in enum order.
-constexpr const char *kFormatNames[kImageFormatCount] = {
-    "L8",        "LA8",           "R8",          "RG8",           "RGB8",          "RGBA8",
-    "RGBA4444",  "RGB565",        "RF",          "RGF",           "RGBF",          "RGBAF",
-    "RH",        "RGH",           "RGBH",        "RGBAH",         "RGBE9995",      "DXT1",
-    "DXT3",      "DXT5",          "RGTC_R",      "RGTC_RG",       "BPTC_RGBA",     "BPTC_RGBF",
-    "BPTC_RGBFU", "ETC",          "ETC2_R11",    "ETC2_R11S",     "ETC2_RG11",     "ETC2_RG11S",
-    "ETC2_RGB8", "ETC2_RGBA8",    "ETC2_RGB8A1", "ETC2_RA_AS_RG", "DXT5_RA_AS_RG", "ASTC_4x4",
-    "ASTC_4x4_HDR", "ASTC_8x8",   "ASTC_8x8_HDR",
-};
-
 template <typename Buffer>
 void put_u32le(Buffer *out, std::uint32_t value) {
   for (int i = 0; i < 4; ++i) {
@@ -29,15 +18,15 @@ void put_u32le(Buffer *out, std::uint32_t value) {
 }  // namespace
 
 const char *image_format_name(std::int64_t format) {
-  if (format < 0 || format >= kImageFormatCount) {
+  if (format < 0 || format >= image_format_count()) {
     return nullptr;
   }
-  return kFormatNames[format];
+  return engine_profile().image_formats[format];
 }
 
 std::int64_t image_format_from_name(const std::string &name) {
-  for (std::int64_t i = 0; i < kImageFormatCount; ++i) {
-    if (name == kFormatNames[i]) {
+  for (std::int64_t i = 0; i < image_format_count(); ++i) {
+    if (name == engine_profile().image_formats[i]) {
       return i;
     }
   }
@@ -186,7 +175,7 @@ void enable_short_float_formats(FormatPolicy *policy) {
 }
 
 bool format_permitted(const FormatPolicy &policy, std::int64_t format, std::int64_t height) {
-  if (format < 0 || format >= kImageFormatCount) {
+  if (format < 0 || format >= image_format_count()) {
     return false;
   }
   if (policy.permitted[format]) {

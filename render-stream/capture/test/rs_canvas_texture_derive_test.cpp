@@ -36,6 +36,30 @@ constexpr const char *gl_filter =
 constexpr const char *gl_repeat =
     "4883ec084885f6744b89d189f08b979c00000039d6733d31d248c1ee20f7b798000000488bbf8800000089d248c1e206"
     "480314c78b423839f0750d894a304883c408c3";
+// Recorded from the official 4.7.2 Linux release template, separately from the profile.
+constexpr const char *rd_channel472 =
+    "4883ec084885f60f84b10000004189d089f08b97f400000039d60f839e00000031d248c1ee20f7b7f0000000488bbfe0"
+    "00000089d2488d14d248c1e204480314c74889d08b928800000039f275624183f80174544183f80274364585c0750348"
+    "8908488b5068660fefc00f1140380f1140480f1140584885d27425488b707031ff4883c408ffe2660f1f840000000000"
+    "48894810ebcc662e0f1f8400000000004883c408c30f1f0048894808ebb4";
+constexpr const char *rd_filter472 =
+    "4883ec084889f14885f6745289d689c88b97f400000039d1734431d248c1e920f7b7f0000000488bbfe000000089d248"
+    "8d14d248c1e204480314c74889d08b928800000039ca750889702c4883c408c3";
+constexpr const char *rd_repeat472 =
+    "4883ec084889f14885f6745289d689c88b97f400000039d1734431d248c1e920f7b7f0000000488bbfe000000089d248"
+    "8d14d248c1e204480314c74889d08b928800000039ca75088970304883c408c3";
+constexpr const char *gl_channel472 =
+    "4883ec084885f6747b4189d089f08b97bc00000039d6736c31d248c1ee20f7b7b8000000488bbfa800000089d248c1e2"
+    "06480314c78b423839f0753c4183f80174264183f80274104585c0750348890a4883c408c30f1f0048894a104883c408"
+    "c30f1f800000000048894a084883c408c3";
+constexpr const char *gl_filter472 =
+    "4883ec084885f6744b89d189f08b97bc00000039d6733d31d248c1ee20f7b7b8000000488bbfa800000089d248c1e206"
+    "480314c78b423839f0750d894a2c4883c408c3";
+constexpr const char *gl_repeat472 =
+    "4883ec084885f6744b89d189f08b97bc00000039d6733d31d248c1ee20f7b7b8000000488bbfa800000089d248c1e206"
+    "480314c78b423839f0750d894a304883c408c3";
+constexpr const char *version451 = "Godot Engine v4.5.1.stable.official";
+constexpr const char *version472 = "Godot Engine v4.7.2.stable.official";
 struct Fake : CanvasTextureDeriveReader {
   std::vector<unsigned char> memory = std::vector<unsigned char>(0x10000);
   struct Region { std::uint64_t start, end; Range kind; };
@@ -81,9 +105,13 @@ struct Fake : CanvasTextureDeriveReader {
     if (a!=bias+0x4000) return false;
     std::memcpy(p,memory.data()+0x4000,8); return true;
   }
-  bool derive(CanvasTextureRecord *r,std::string *why) {
-    return derive_canvas_texture_record(*this,"linux-x86_64","Godot Engine v4.5.1.stable.official",
-                                        bias+0x1000,r,why);
+  void setters_472() {
+    bytes(0x2100, gl ? gl_channel472 : rd_channel472);
+    bytes(0x2200, gl ? gl_filter472 : rd_filter472);
+    bytes(0x2300, gl ? gl_repeat472 : rd_repeat472);
+  }
+  bool derive(CanvasTextureRecord *r,std::string *why,const char *version=version451) {
+    return derive_canvas_texture_record(*this,"linux-x86_64",version,bias+0x1000,r,why);
   }
 };
 }
@@ -148,6 +176,25 @@ int main() {
   { Fake f;
     check(derive_canvas_texture_record(f,"linux-x86_64","SlayTheSpire2 MegaDot v4.5.1.m.14.mono.custom_build",
                                        0x1000,&r,&why),"MegaDot 4.5.1 still requires entire instruction proof"); }
+  for (bool gl:{false,true}) {
+    Fake f(gl); f.setters_472();
+    check(f.derive(&r,&why,version472),"4.7.2 instruction chain accepts RD/GLES3");
+    const auto &l = gl ? r.gles3 : r.rd;
+    check(l.owner==(gl?160:216) && l.stride==(gl?64:144) && l.validator==(gl?56:136) &&
+          l.diffuse==0 && l.normal==8 && l.specular==16 && l.filter==44 && l.repeat==48,
+          "4.7.2 layout");
+    check(!f.derive(&r,&why) && why=="derive-layout-pattern","4.5.1 refuses the 4.7.2 setters");
+    Fake old(gl);
+    check(!old.derive(&r,&why,version472) && why=="derive-layout-pattern" && !r.global,
+          "4.7.2 refuses the 4.5.1 setters");
+  }
+  { Fake f; f.setters_472();
+    check(!f.derive(&r,&why,"Godot Engine v4.7.2.stable.custom_build") &&
+          why=="derive-engine-version" && f.copies==0,"4.7.2 custom build zero reads"); }
+  { Fake f;
+    check(!derive_canvas_texture_record(f,"windows-x86_64",version472,0x1000,&r,&why) &&
+          why=="derive-canvas-unrecorded-windows-4.7.2" && f.copies==0 && f.storage_reads==0,
+          "unrecorded Windows patterns are refused by name with zero reads"); }
   std::printf("Linux/macOS: %d passed, 0 failed, 0 skipped\n",checks);
   const int windows_checks = windows_derive_tests();
   int skipped = 0;

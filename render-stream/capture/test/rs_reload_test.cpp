@@ -142,7 +142,7 @@ void payloads() {
     const auto malformed = body(invalid);
     EXPECT(!parse_grt1(malformed.data(), malformed.size(), &view));
   }
-  for (int format = 0; format < kImageFormatCount; ++format) {
+  for (int format = 0; format < image_format_count(); ++format) {
     const auto encoded = encode_payload(format, 8, 4, true, data.data(), data.size());
     EXPECT(parse_grt1(encoded.data(), encoded.size(), &view));
     EXPECT(view.shape.format == format && view.shape.mipmaps);

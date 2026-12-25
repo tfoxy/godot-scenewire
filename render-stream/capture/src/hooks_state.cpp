@@ -270,6 +270,11 @@ bool g_path_hook_records = false;
 
 std::atomic<uint64_t> g_canvas_group_mode_invalid{0};
 
+// Calls with a value the 4.7.2 signatures add that the wire does not carry: counters.json
+// `captured.viewport_view_count_other` and `captured.particle_residual_nonzero`.
+std::atomic<uint64_t> g_viewport_view_count_other{0};
+std::atomic<uint64_t> g_particle_residual_nonzero{0};
+
 constinit thread_local PendingViewportTexture t_vp_pending GRC_INITIAL_EXEC_TLS;
 
 // VS2 (D9): which scenario each 3D instance is in, kept while viewports are live, standby

@@ -104,4 +104,14 @@ bool check_slot_mask(const Calibration &calib, const ProcessFingerprint &fp,
 bool check_behaviour(const Calibration &calib, const LiveVtableFacts &facts,
                      std::vector<CheckResult> *checks);
 
+// Every check of the running server against the calibration, record or derived, in the order
+// that keeps an unknown engine safe: the engine has a profile and, for a build verified call by
+// call, the calibration has exactly its slots; then check_slot_mask; then check_behaviour,
+// which makes the first call through a slot. Returns null, or the refusal reason of the first
+// check that failed, having called nothing past it.
+const char *check_live_engine(const Calibration &calib, const ProcessFingerprint &fp,
+                              LiveVtableFacts *facts, std::vector<CheckResult> *checks,
+                              const ShadowVtable *shadow = nullptr,
+                              uint64_t *slot_mask_ns = nullptr, uint64_t *behaviour_ns = nullptr);
+
 }  // namespace grc

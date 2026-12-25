@@ -17,8 +17,10 @@
 //     plain pass-through instead of a collision.
 //   - Private RIDs are `kTag << 32 | (2^31 + n)`. An RID_Alloc RID is `validator << 32 | index`
 //     and owns() rejects any index at or past max_alloc (core/templates/rid_owner.h:167-170,
-//     :317-323), which is far below 2^31 (owners cap their element count), so no engine owner can
-//     ever own or mint one. The dummy storage ignores every canvas_texture_* call whatever the RID
+//     :317-323). Owners cap their element count far below 2^31, but for a few that code no cap
+//     (lightmap instances and occluders; in official 4.7.2 the dummy renderer's own owners too),
+//     where reaching the index would take 2^31 live entries, so no engine owner owns or mints
+//     one. The dummy storage ignores every canvas_texture_* call whatever the RID
 //     (texture_storage.h:54-62), a draw stores it unvalidated (renderer_canvas_cull.cpp:1619), and
 //     free() of an unknown RID falls through every owner silently (dummy/storage/utilities.cpp:
 //     53-73), so the frees are forwarded unchanged.

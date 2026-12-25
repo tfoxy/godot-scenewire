@@ -1,5 +1,6 @@
 #include "rs_canvas_texture_resolver.h"
 #include "rs_dev_paths.h"
+#include "engine_profile.h"
 #include "rs_canvas_texture_derive.h"
 #include "rs_canvas_texture_liveness.h"
 #include "rs_platform.h"
@@ -220,6 +221,11 @@ static void attach_once(const Calibration &calib, const ProcessFingerprint &fp) 
   // Runtime derivation and heap reads are validated only for these two platforms.
   if (fp.platform != "linux-x86_64" && fp.platform != "windows-x86_64") {
     resolver.attach(true, nullptr, "platform-unrecorded"); return;
+  }
+  // A build whose lookup is not proved is refused before any record or live word is read.
+  const EngineProfile *engine = engine_profile_for_identity(fp.version_string, fp.build_id, fp.platform);
+  if (engine != nullptr && !engine->canvas_storage_refusal.empty()) {
+    resolver.attach(true, nullptr, std::string(engine->canvas_storage_refusal)); return;
   }
   CanvasTextureRecord record;
   std::string why;

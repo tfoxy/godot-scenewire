@@ -128,6 +128,10 @@ std::string calibration_check_json() {
   }
   json.field("mode", g_state.mode);
   json.field("schema", g_state.calib.schema);
+  const EngineProfile *profile =
+      engine_profile_for_identity(g_state.fp.version_string, g_state.fp.build_id,
+                                  g_state.fp.platform);
+  json.field_or_null("engine_profile", profile ? std::string(profile->id) : std::string());
   json.field("object_prefix", g_state.calib.object_prefix);
   json.field("slot_count", g_state.calib.slot_count);
   json.field("anchors_total", g_state.calib.anchors_total);
@@ -466,6 +470,19 @@ bool attempt(const char *phase) {
     refuse("fingerprint-mismatch");
     return true;
   }
+  // Both the recorded and the derived path: an engine without a profile is refused before
+  // any layout is read or any slot is called.
+  const EngineProfile *profile =
+      engine_profile_for_identity(g_state.fp.version_string, g_state.fp.build_id,
+                                  g_state.fp.platform);
+  if (profile == nullptr) {
+    g_state.checks.push_back(
+        {"engine_profile", false, "no engine profile for '" + g_state.fp.version_string + "' on " +
+                                      g_state.fp.platform});
+    refuse(derived ? "derive-failed" : "fingerprint-mismatch");
+    return true;
+  }
+  select_engine_profile(*profile);
   if (!(derived && g_state.fingerprint_async) && singleton_object("RenderingServer") == nullptr) {
     // Startup-loaded extensions reach SCENE initialisation before the engine
     // singletons are registered. Not a failure yet: retry from the startup and
@@ -528,21 +545,13 @@ bool attempt(const char *phase) {
     }
     g_state.derived_record = serialize_derived_calibration(g_state.calib, table);
   }
-  const auto slot_mask_start = derived ? rs::warm_now_ns() : 0;
-  const bool slot_mask_ok = check_slot_mask(g_state.calib, g_state.fp, &g_state.facts, &g_state.checks,
-                                           &g_state.shadow);
-  if (derived) slot_mask_ns = rs::warm_now_ns() - slot_mask_start;
-  if (!slot_mask_ok) {
-    log_derive_times();
-    refuse("slot-mask-mismatch");
-    return true;
-  }
-  const auto behaviour_start = derived ? rs::warm_now_ns() : 0;
-  const bool behaviour_ok = check_behaviour(g_state.calib, g_state.facts, &g_state.checks);
-  if (derived) behaviour_ns = rs::warm_now_ns() - behaviour_start;
+  // The profile's own slots, the live layout, then the behavioural probe: the first slot call.
+  const char *live_refusal = check_live_engine(
+      g_state.calib, g_state.fp, &g_state.facts, &g_state.checks, &g_state.shadow,
+      derived ? &slot_mask_ns : nullptr, derived ? &behaviour_ns : nullptr);
   log_derive_times();
-  if (!behaviour_ok) {
-    refuse("behaviour-mismatch");
+  if (live_refusal != nullptr) {
+    refuse(live_refusal);
     return true;
   }
 

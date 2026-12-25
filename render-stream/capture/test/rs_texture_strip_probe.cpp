@@ -114,7 +114,7 @@ void run(void *, GDExtensionInitializationLevel level) {
   rs::set_rest_config({rs::RestCoding::Zstd, false, rs::RestCoding::Identity});
   bool ok = true;
   int formats = 0;
-  for (std::int64_t format = 0; format < rs::kImageFormatCount; ++format) {
+  for (std::int64_t format = 0; format < rs::image_format_count(); ++format) {
     if (rs::block_strip_bytes(format) == 0) continue;
     ++formats;
     bool same = true;
@@ -130,7 +130,7 @@ void run(void *, GDExtensionInitializationLevel level) {
     threads.emplace_back([t, &threads_ok] {
       bool same = true;
       for (int round = 0; round < 20; ++round) {
-        for (std::int64_t format = 0; format < rs::kImageFormatCount; ++format) {
+        for (std::int64_t format = 0; format < rs::image_format_count(); ++format) {
           if (rs::block_strip_bytes(format) != 0) {
             same = check(format, 64 + std::uint32_t(t), 32) && check_recipe(format, 64 + std::uint32_t(t), 32) && same;
           }

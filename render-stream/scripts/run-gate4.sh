@@ -4,12 +4,33 @@
 #
 #   bash run-gate4.sh --extension /abs/path/render_stream_capture.gdextension \
 #     (--calibration /abs/path/record.json | --abi-table /abs/path/table.json) [--binary /abs/path/linux_release.x86_64] [--out DIR] \
-#     [--legs g4a,g4b]
+#     [--legs g4a,g4b] [--record-only [--editor FILE]]
 #
 # --extension and one of --calibration or --abi-table are required; without them the runner
 # refuses before doing anything. --binary defaults to the pinned 4.5.1 release template. --out defaults to
 # artifacts/render-stream/gate4/<UTC>/ and must not already hold files. --legs selects leg groups
-# (comma-separated); the default is every group whose increment has landed: g4a (G4a: font
+# (comma-separated); the default is every group whose increment has landed.
+#
+# --record-only (off by default) records, and judges nothing but the recordings. For the chosen
+# groups it runs the import and the main captures (capture, layout/capture, layout/lcd/capture,
+# rich-capture, rich-underline/capture, i18n/capture, msdf/capture) headless, one child script per
+# group and at most 3 at once, each capture with its own HOME under <out>/home/: no gamescope, no
+# reference, no receiver or receiver import, no sabotage legs. A capture is killed after 45 s; after
+# one that never switched on, its group's remaining captures are skipped and reported as failed.
+# check-gate4-recordings.ts then
+# requires of every capture that it switched on and exited 0, that both sinks decode up to an end
+# record, that the patch sink equals the full one, that the store is complete and that
+# rs-core-check accepts both sinks. It writes <out>/recordings-result.json, never result.json, so
+# nothing that reads a gate's verdict accepts the folder, and the last line says "recordings only,
+# NOT a gate 4 result". --out defaults to artifacts/render-stream/gate4-record/<UTC>/.
+# --editor FILE (with --record-only only) imports with that editor binary instead of
+# `mise exec -- godot`, for a --binary of another engine version. An import writes .godot/, .import
+# and .uid files into its project, so it and the captures then use private copies of the fixtures
+# under <out>/projects/ and leave the checkout's fixtures alone. Official 4.7.2 release templates
+# refuse --path and load the project beside their own executable, so each capture then starts a
+# copy of --binary inside its fixture copy, without --path; the copy is removed afterwards.
+#
+# The groups: g4a (G4a: font
 # provisioning and the Latin grayscale fixture's import, a 400-frame headless capture with both
 # sinks and the store, its rendered reference and a same-build repeat with the glyph oracle on,
 # and an extension-armed reference with the oracle off), g4b (G4b: the unchanged receiver on the
@@ -78,6 +99,10 @@ ABI_TABLE=""
 BINARY="$HOME/.cache/godot-render-stream/templates/4.5.1-stable/linux_release.x86_64"
 OUT=""
 LEGS_ARG=""
+RECORD_ONLY=0
+RECORD_CHILD="" # internal: the leg group a --record-only child script records
+EDITOR_BIN=""
+RECORD_ENV=() # words a --record-only child adds to a main capture's environment (its private HOME)
 
 # The main capture runs 400 frames so the /proc maps/fd sample has time to run (as gates 0-3; the
 # contract's leg table said 102); the rendered legs run the
@@ -116,6 +141,19 @@ while [ $# -gt 0 ]; do
 		LEGS_ARG="${2:-}"
 		shift 2
 		;;
+	--record-only)
+		RECORD_ONLY=1
+		shift
+		;;
+	--record-child)
+		RECORD_CHILD="${2:-}"
+		shift 2
+		;;
+	--editor)
+		[ -n "${2:-}" ] || { echo "run-gate4: --editor needs a file" >&2; exit 2; }
+		EDITOR_BIN="$2"
+		shift 2
+		;;
 	-h | --help)
 		usage
 		exit 0
@@ -131,6 +169,14 @@ while [ $# -gt 0 ]; do
 	esac
 done
 
+if [ "$RECORD_ONLY" = 0 ] && [ -n "$EDITOR_BIN$RECORD_CHILD" ]; then
+	echo "run-gate4: --editor is only for --record-only: the full gate imports with mise's godot" >&2
+	exit 2
+fi
+if [ -n "$EDITOR_BIN" ]; then
+	[ -f "$EDITOR_BIN" ] && [ -x "$EDITOR_BIN" ] || { echo "run-gate4: editor not found or not executable: $EDITOR_BIN" >&2; exit 1; }
+	EDITOR_BIN="$(realpath "$EDITOR_BIN")"
+fi
 if [ -z "$EXTENSION" ] || [ ! -f "$EXTENSION" ]; then
 	echo "run-gate4: extension not found -- pass --extension /abs/path/to/render_stream_capture.gdextension" >&2
 	exit 1
@@ -204,39 +250,56 @@ case " ${GROUPS_RUN[*]} " in
 	;;
 esac
 
-ACTUAL_BINARY_SHA256="$(sha256sum "$BINARY" | awk '{print $1}')"
-if [ "$ACTUAL_BINARY_SHA256" != "$EXPECTED_BINARY_SHA256" ]; then
-	echo "run-gate4: WARNING: $BINARY sha256 is $ACTUAL_BINARY_SHA256, expected $EXPECTED_BINARY_SHA256 (continuing: --binary may intentionally point at a different build)" >&2
-fi
+if [ -z "$RECORD_CHILD" ]; then
+	ACTUAL_BINARY_SHA256="$(sha256sum "$BINARY" | awk '{print $1}')"
+	if [ "$ACTUAL_BINARY_SHA256" != "$EXPECTED_BINARY_SHA256" ]; then
+		echo "run-gate4: WARNING: $BINARY sha256 is $ACTUAL_BINARY_SHA256, expected $EXPECTED_BINARY_SHA256 (continuing: --binary may intentionally point at a different build)" >&2
+	fi
 
-if [ -z "$OUT" ]; then
-	# shellcheck source=lib/evidence-out.sh
-	source "$SCRIPT_DIR/lib/evidence-out.sh"
-	evidence_default_out run-gate4 gate4 "${GROUPS_RUN[@]}" || exit 2
+	if [ -z "$OUT" ]; then
+		# shellcheck source=lib/evidence-out.sh
+		source "$SCRIPT_DIR/lib/evidence-out.sh"
+		gate_dir=gate4
+		[ "$RECORD_ONLY" = 0 ] || gate_dir=gate4-record
+		evidence_default_out run-gate4 "$gate_dir" "${GROUPS_RUN[@]}" || exit 2
+	fi
+	if [ -d "$OUT" ] && [ -n "$(ls -A "$OUT" 2>/dev/null)" ]; then
+		echo "run-gate4: $OUT already holds files; pass a fresh --out" >&2
+		exit 1
+	fi
+	mkdir -p "$OUT"
+	OUT="$(realpath "$OUT")"
+	echo "run-gate4: evidence directory: $OUT (groups: ${GROUPS_RUN[*]})"
+	printf '{"path": "%s", "sha256": "%s"}\n' "$BINARY" "$ACTUAL_BINARY_SHA256" >"$OUT/binary.json"
+	{
+		printf '{"groups_run": ['
+		sep=""
+		for group in "${GROUPS_RUN[@]}"; do
+			printf '%s"%s"' "$sep" "$group"
+			sep=", "
+		done
+		printf '], "groups_landed": ['
+		sep=""
+		for group in "${LANDED_GROUPS[@]}"; do
+			printf '%s"%s"' "$sep" "$group"
+			sep=", "
+		done
+		printf ']'
+		if [ "$RECORD_ONLY" = 1 ]; then
+			python3 -c '
+import json, sys
+binary, sha, editor, calibration, table = sys.argv[1:6]
+print(", " + json.dumps({
+    "mode": "record-only",
+    "binary": {"path": binary, "sha256": sha},
+    "editor": editor or "mise exec -- godot",
+    "calibration": {"kind": "calibration", "path": calibration} if calibration else {"kind": "abi-table", "path": table},
+})[1:-1], end="")
+' "$BINARY" "$ACTUAL_BINARY_SHA256" "$EDITOR_BIN" "$CALIBRATION" "$ABI_TABLE"
+		fi
+		printf '}\n'
+	} >"$OUT/legs.json"
 fi
-if [ -d "$OUT" ] && [ -n "$(ls -A "$OUT" 2>/dev/null)" ]; then
-	echo "run-gate4: $OUT already holds files; pass a fresh --out" >&2
-	exit 1
-fi
-mkdir -p "$OUT"
-OUT="$(realpath "$OUT")"
-echo "run-gate4: evidence directory: $OUT (groups: ${GROUPS_RUN[*]})"
-printf '{"path": "%s", "sha256": "%s"}\n' "$BINARY" "$ACTUAL_BINARY_SHA256" >"$OUT/binary.json"
-{
-	printf '{"groups_run": ['
-	sep=""
-	for group in "${GROUPS_RUN[@]}"; do
-		printf '%s"%s"' "$sep" "$group"
-		sep=", "
-	done
-	printf '], "groups_landed": ['
-	sep=""
-	for group in "${LANDED_GROUPS[@]}"; do
-		printf '%s"%s"' "$sep" "$group"
-		sep=", "
-	done
-	printf ']}\n'
-} >"$OUT/legs.json"
 
 HAVE_STRACE=0
 command -v strace >/dev/null 2>&1 && HAVE_STRACE=1
@@ -303,6 +366,12 @@ run_reference() {
 	run_rendered "$dir" "$project"
 }
 
+# The main captures, one function each: the full gate and --record-only run the same ones.
+capture_main() {
+	CAPTURE_EXTRA_ENV=(GRC_ROOT_SIZE=enforce-min-size RS_FIXTURE_ENV_LOG="$OUT/capture/env.json" ${RECORD_ENV[@]+"${RECORD_ENV[@]}"})
+	run_capture "$OUT/capture" "$CAPTURE_QUIT_FRAME" capture
+}
+
 run_g4a() {
 	# Fonts first: the lock's bytes, verified, into the ignored fonts/.
 	echo "run-gate4: provisioning fonts"
@@ -325,8 +394,7 @@ run_g4a() {
 	# The capture host (headless, release template, extension armed, both sinks and the store,
 	# strace + /proc maps/fd sample, env.json; the oracle never runs here).
 	echo "run-gate4: capture"
-	CAPTURE_EXTRA_ENV=(GRC_ROOT_SIZE=enforce-min-size RS_FIXTURE_ENV_LOG="$OUT/capture/env.json")
-	run_capture "$OUT/capture" "$CAPTURE_QUIT_FRAME" capture
+	capture_main
 
 	# Rendered legs: one private gamescope for all of them.
 	echo "run-gate4: bringing up private gamescope for rendered legs"
@@ -435,6 +503,18 @@ layout_early_csv() {
 	echo "$out"
 }
 
+capture_layout() {
+	CAPTURE_FIXTURE_DIR="$LAYOUT_DIR"
+	CAPTURE_EXTRA_ENV=(GRC_ROOT_SIZE=enforce-min-size RS_FIXTURE_ENV_LOG="$OUT/layout/capture/env.json" ${RECORD_ENV[@]+"${RECORD_ENV[@]}"})
+	run_capture "$OUT/layout/capture" "$CAPTURE_QUIT_FRAME" capture
+}
+
+capture_lcd() {
+	CAPTURE_FIXTURE_DIR="$LAYOUT_DIR"
+	CAPTURE_EXTRA_ENV=(GRC_ROOT_SIZE=enforce-min-size RS_FIXTURE_VARIANT=lcd ${RECORD_ENV[@]+"${RECORD_ENV[@]}"})
+	run_capture "$OUT/layout/lcd/capture" "" none
+}
+
 run_g4c() {
 	local L="$OUT/layout"
 	mkdir -p "$L/import"
@@ -462,9 +542,7 @@ run_g4c() {
 
 	# capture-layout: as g4a's capture (400 frames, both sinks, store, strace + maps, env.json).
 	echo "run-gate4: capture-layout"
-	CAPTURE_FIXTURE_DIR="$LAYOUT_DIR"
-	CAPTURE_EXTRA_ENV=(GRC_ROOT_SIZE=enforce-min-size RS_FIXTURE_ENV_LOG="$L/capture/env.json")
-	run_capture "$L/capture" "$CAPTURE_QUIT_FRAME" capture
+	capture_layout
 
 	echo "run-gate4: sabotage-layout-omit-atlas (capture, omit-op texture_2d_update @$(step_frame4 "$LAYOUT_OMIT_STEP"))"
 	CAPTURE_FIXTURE_DIR="$LAYOUT_DIR"
@@ -473,9 +551,7 @@ run_g4c() {
 	run_capture "$L/sabotage-omit-atlas/capture" "" none
 
 	echo "run-gate4: capture-lcd (RS_FIXTURE_VARIANT=lcd)"
-	CAPTURE_FIXTURE_DIR="$LAYOUT_DIR"
-	CAPTURE_EXTRA_ENV=(GRC_ROOT_SIZE=enforce-min-size RS_FIXTURE_VARIANT=lcd)
-	run_capture "$L/lcd/capture" "" none
+	capture_lcd
 
 	echo "run-gate4: g4c: receiver-headless-trace"
 	if prepare_recording "$L/capture/$RECORDING_NAME" "$L/receiver-headless-trace"; then
@@ -556,6 +632,18 @@ run_rich_reference() {
 # success, receiver equal to the reference, since G5d), which needs a rendered reference-underline
 # too, to know where the real stroke pixels are -- not named in the contract's leg list, added
 # here as built, mirroring G4c's three-leg LCD variant).
+capture_rich() {
+	CAPTURE_FIXTURE_DIR="$RICH_FIXTURE_DIR"
+	CAPTURE_EXTRA_ENV=(GRC_ROOT_SIZE=enforce-min-size RS_FIXTURE_ENV_LOG="$OUT/rich-capture/env.json" ${RECORD_ENV[@]+"${RECORD_ENV[@]}"})
+	run_capture "$OUT/rich-capture" "$CAPTURE_QUIT_FRAME" capture
+}
+
+capture_rich_underline() {
+	CAPTURE_FIXTURE_DIR="$RICH_FIXTURE_DIR"
+	CAPTURE_EXTRA_ENV=(GRC_ROOT_SIZE=enforce-min-size RS_FIXTURE_VARIANT=underline ${RECORD_ENV[@]+"${RECORD_ENV[@]}"})
+	run_capture "$OUT/rich-underline/capture" "" none
+}
+
 run_g4d() {
 	echo "run-gate4: provisioning fonts (gate4-rich)"
 	mkdir -p "$OUT/rich-import"
@@ -574,14 +662,10 @@ run_g4d() {
 	fi
 
 	echo "run-gate4: rich-capture"
-	CAPTURE_FIXTURE_DIR="$RICH_FIXTURE_DIR"
-	CAPTURE_EXTRA_ENV=(GRC_ROOT_SIZE=enforce-min-size RS_FIXTURE_ENV_LOG="$OUT/rich-capture/env.json")
-	run_capture "$OUT/rich-capture" "$CAPTURE_QUIT_FRAME" capture
+	capture_rich
 
 	echo "run-gate4: rich-underline capture (headless, fixture's own default quit)"
-	CAPTURE_FIXTURE_DIR="$RICH_FIXTURE_DIR"
-	CAPTURE_EXTRA_ENV=(GRC_ROOT_SIZE=enforce-min-size RS_FIXTURE_VARIANT=underline)
-	run_capture "$OUT/rich-underline/capture" "" none
+	capture_rich_underline
 
 	echo "run-gate4: bringing up private gamescope for g4d rendered legs"
 	gs_start 640 360 "$OUT/gamescope-g4d"
@@ -631,6 +715,12 @@ i18n_early_csv() {
 	echo "$out"
 }
 
+capture_i18n() {
+	CAPTURE_FIXTURE_DIR="$I18N_DIR"
+	CAPTURE_EXTRA_ENV=(GRC_ROOT_SIZE=enforce-min-size RS_FIXTURE_ENV_LOG="$OUT/i18n/capture/env.json" ${RECORD_ENV[@]+"${RECORD_ENV[@]}"})
+	run_capture "$OUT/i18n/capture" "$CAPTURE_QUIT_FRAME" capture
+}
+
 run_g4f() {
 	local I="$OUT/i18n"
 	mkdir -p "$I/import"
@@ -658,9 +748,7 @@ run_g4f() {
 
 	# capture-i18n: as g4a's capture (400 frames, both sinks, store, strace + maps, env.json).
 	echo "run-gate4: capture-i18n"
-	CAPTURE_FIXTURE_DIR="$I18N_DIR"
-	CAPTURE_EXTRA_ENV=(GRC_ROOT_SIZE=enforce-min-size RS_FIXTURE_ENV_LOG="$I/capture/env.json")
-	run_capture "$I/capture" "$CAPTURE_QUIT_FRAME" capture
+	capture_i18n
 
 	echo "run-gate4: sabotage-i18n-omit-atlas (capture, omit-op texture_2d_update @$(step_frame4 "$I18N_OMIT_STEP"))"
 	CAPTURE_FIXTURE_DIR="$I18N_DIR"
@@ -726,6 +814,12 @@ msdf_early_csv() {
 	echo "$out"
 }
 
+capture_msdf() {
+	CAPTURE_FIXTURE_DIR="$MSDF_DIR"
+	CAPTURE_EXTRA_ENV=(GRC_ROOT_SIZE=enforce-min-size RS_FIXTURE_ENV_LOG="$OUT/msdf/capture/env.json" ${RECORD_ENV[@]+"${RECORD_ENV[@]}"})
+	run_capture "$OUT/msdf/capture" "$CAPTURE_QUIT_FRAME" capture
+}
+
 run_g4e() {
 	local M="$OUT/msdf"
 	mkdir -p "$M/import"
@@ -751,9 +845,7 @@ run_g4e() {
 
 	# capture-msdf: as g4a's capture (400 frames, both sinks, store, strace + maps, env.json).
 	echo "run-gate4: capture-msdf"
-	CAPTURE_FIXTURE_DIR="$MSDF_DIR"
-	CAPTURE_EXTRA_ENV=(GRC_ROOT_SIZE=enforce-min-size RS_FIXTURE_ENV_LOG="$M/capture/env.json")
-	run_capture "$M/capture" "$CAPTURE_QUIT_FRAME" capture
+	capture_msdf
 
 	echo "run-gate4: sabotage-msdf-perturb-glyph (capture, perturb-glyph @$(step_frame4 "$MSDF_PERTURB_STEP"))"
 	CAPTURE_FIXTURE_DIR="$MSDF_DIR"
@@ -804,6 +896,17 @@ run_g4e() {
 	gs_teardown "$OUT/gamescope-g4e"
 	GS_RUN_DIR=""
 }
+
+if [ "$RECORD_ONLY" = 1 ]; then
+	# shellcheck source=lib/gate4-record.sh
+	source "$SCRIPT_DIR/lib/gate4-record.sh"
+	if [ -n "$RECORD_CHILD" ]; then
+		record_child "$RECORD_CHILD"
+	else
+		record_parent
+	fi
+	exit
+fi
 
 for group in "${GROUPS_RUN[@]}"; do
 	case "$group" in

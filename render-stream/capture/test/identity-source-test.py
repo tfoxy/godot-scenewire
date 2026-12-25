@@ -30,16 +30,24 @@ class IdentitySource(unittest.TestCase):
         self.assertLess(attempt.index("if (g_state.identity_pending) return false;"),
                         attempt.index("check_fingerprint("))
         self.assertLess(attempt.index('return false;\n        } catch'),
-                        attempt.index("check_slot_mask("))
+                        attempt.index("check_live_engine("))
+
+    def test_live_checks_run_only_behind_the_barrier_and_probe_last(self):
+        # attempt() reaches them through check_live_engine alone.
+        for name in ("check_slot_mask(", "check_behaviour("):
+            self.assertNotIn(name, ENTRY)
+        checks = (ROOT / "calib.cpp").read_text().split("const char *check_live_engine(", 1)[1]
+        self.assertLess(checks.index("check_profile_slots("), checks.index("check_slot_mask("))
+        self.assertLess(checks.index("check_slot_mask("), checks.index("check_behaviour("))
 
     def test_derived_waits_for_identity_and_consumes_worker_digest(self):
         attempt = ARM.split("bool attempt(const char *phase) {", 1)[1]
         consumer = attempt.index("const auto &scan = result.scan;")
         self.assertLess(attempt.index("if (g_state.identity_pending) return false;"), consumer)
-        self.assertLess(consumer, attempt.index("check_slot_mask("))
+        self.assertLess(consumer, attempt.index("check_live_engine("))
         worker = attempt.split("auto result = compute_windows_image_digest(path, derived);", 1)[1]
         worker = worker.split("return result;", 1)[0]
-        for forbidden in ("singleton_object", "check_behaviour", "check_slot_mask"):
+        for forbidden in ("singleton_object", "check_behaviour", "check_slot_mask", "check_live_engine"):
             self.assertNotIn(forbidden, worker)
         self.assertIn("derive_live_identity(", worker)
         self.assertIn("CalibLiveReader reader(copy)", worker)

@@ -88,6 +88,18 @@ bool safe_read_self(std::uint64_t address, void *out, std::size_t bytes) {
 }  // namespace rs
 }  // namespace grc
 int main() {
+  // The forked build's lookup is refused by name, with a record or without one, before any
+  // word of the image, the record or the engine is read or called.
+  for (bool recorded : {false,true}) {
+    Attachment a;
+    a.fingerprint.platform = "linux-x86_64";
+    a.fingerprint.version_string = "Godot Engine v4.7.2.stable.custom_build";
+    a.fingerprint.build_id = "e8990dcbf06af83ac5afcfef1d5a0bc494eed6c1";
+    if (recorded) a.calibration.canvas_texture_storage = {{"version",1},{"global",0x3000}};
+    const auto json = a.attach();
+    check(json.find("canvas-create-unproven") != std::string::npos, "forked build refuses the lookup by name");
+    check(binds == 0 && copies == 0 && globals == 0 && heaps == 0, "refused lookup reads and calls nothing");
+  }
   for (bool gl : {false,true}) {
     Attachment a(gl);
     const auto json = a.attach();

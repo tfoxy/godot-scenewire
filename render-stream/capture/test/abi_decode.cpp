@@ -32,25 +32,25 @@ struct FakeCowData {
   const T *elements = nullptr;
 
   FakeCowData(uint64_t refcount, const std::vector<T> &values) {
-    storage.resize(static_cast<size_t>(grc::kCowDataOffset) + values.size() * sizeof(T) + 16, 0);
+    storage.resize(static_cast<size_t>(grc::kGodot451.cowdata.data) + values.size() * sizeof(T) + 16, 0);
     uint8_t *base = storage.data();
     // Keep the element pointer 16-byte aligned, like the engine's allocator.
     const size_t misalignment = reinterpret_cast<uintptr_t>(base) % 16;
     uint8_t *aligned = base + ((16 - misalignment) % 16);
     const uint64_t size = values.size();
-    std::memcpy(aligned + grc::kCowRefCountOffset, &refcount, sizeof(refcount));
-    std::memcpy(aligned + grc::kCowSizeOffset, &size, sizeof(size));
+    std::memcpy(aligned + grc::kGodot451.cowdata.refcount, &refcount, sizeof(refcount));
+    std::memcpy(aligned + grc::kGodot451.cowdata.size, &size, sizeof(size));
     if (!values.empty()) {
-      std::memcpy(aligned + grc::kCowDataOffset, values.data(), values.size() * sizeof(T));
+      std::memcpy(aligned + grc::kGodot451.cowdata.data, values.data(), values.size() * sizeof(T));
     }
-    elements = reinterpret_cast<const T *>(aligned + grc::kCowDataOffset);
+    elements = reinterpret_cast<const T *>(aligned + grc::kGodot451.cowdata.data);
   }
 };
 
 void test_offsets() {
-  check(grc::kCowRefCountOffset == 0, "REF_COUNT_OFFSET is 0");
-  check(grc::kCowSizeOffset == 8, "SIZE_OFFSET is 8");
-  check(grc::kCowDataOffset == 16, "DATA_OFFSET is 16");
+  check(grc::kGodot451.cowdata.refcount == 0, "REF_COUNT_OFFSET is 0");
+  check(grc::kGodot451.cowdata.size == 8, "SIZE_OFFSET is 8");
+  check(grc::kGodot451.cowdata.data == 16, "DATA_OFFSET is 16");
 }
 
 void test_empty() {
@@ -87,8 +87,8 @@ void test_large_size() {
   // A size that needs more than 32 bits must survive the decode.
   std::vector<uint8_t> storage(64, 0);
   const uint64_t size = 0x1'0000'0001ull;
-  std::memcpy(storage.data() + grc::kCowSizeOffset, &size, sizeof(size));
-  const void *elements = storage.data() + grc::kCowDataOffset;
+  std::memcpy(storage.data() + grc::kGodot451.cowdata.size, &size, sizeof(size));
+  const void *elements = storage.data() + grc::kGodot451.cowdata.data;
   check(grc::cowdata_size(elements) == static_cast<int64_t>(size), "64-bit element count");
 }
 

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Add a fail-closed x86-64 CanvasTexture record to an existing calibration.
 
-Only the inspected Godot 4.5.1 GCC instruction shapes are accepted. Addresses come
-from the exact binary, never from another build. This does not execute the binary.
+Only the inspected Godot 4.5.1 and official 4.7.2 GCC instruction shapes are accepted.
+Addresses come from the exact binary, never from another build. This does not execute it.
 MinGW PE records decode operands independently; Mach-O remains unsupported.
 """
 
@@ -16,6 +16,10 @@ import subprocess
 from pathlib import Path
 
 from calibrate import CalibrationError, Elf, find_vtable
+
+
+# (RD, GLES3) owner offsets of the engines that differ from 4.5.1.
+OWNERS = {"Godot Engine v4.7.2.stable.official": (216, 160)}
 
 
 def derive(binary, base):
@@ -47,11 +51,20 @@ def derive(binary, base):
         raise ValueError("no unique canvas initialize storage forwarding global")
     record = {"version": 1, "global": candidates[0]}
     evidence = {"create": hex(create), "global": hex(candidates[0]), "backends": {}}
+    # The offset of the canvas texture owner inside each TextureStorage is the only
+    # difference between the engines. The allocator's fields sit at fixed places in it.
+    rd_owner, gl_owner = OWNERS.get(base["engine"].get("version_string"), (176, 128))
+
+    def lookup(owner):
+        return ["8b97" + struct.pack("<I", owner + 28).hex(),
+                "f7b7" + struct.pack("<I", owner + 24).hex(),
+                "488bbf" + struct.pack("<I", owner + 8).hex()]
+
     for prefix, name, owner, stride, validator, patterns in [
-        ("rd", "N10RendererRD14TextureStorageE", 176, 144, 136,
-         ["8b97cc000000", "f7b7c8000000", "488bbfb8000000", "488d14d248c1e204", "8b9288000000"]),
-        ("gles3", "N5GLES314TextureStorageE", 128, 64, 56,
-         ["8b979c000000", "f7b798000000", "488bbf88000000", "48c1e206", "8b4238"]),
+        ("rd", "N10RendererRD14TextureStorageE", rd_owner, 144, 136,
+         lookup(rd_owner) + ["488d14d248c1e204", "8b9288000000"]),
+        ("gles3", "N5GLES314TextureStorageE", gl_owner, 64, 56,
+         lookup(gl_owner) + ["48c1e206", "8b4238"]),
     ]:
         names = image.find_bytes(name.encode() + b"\0")
         refs = [ref for address in names for ref in image.find_pointers_to(address)]

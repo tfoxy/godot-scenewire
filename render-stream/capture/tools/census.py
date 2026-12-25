@@ -304,7 +304,24 @@ def toolchain(image):
     return sorted(values)
 
 
-def run(image, derived, objdump='objdump'):
+def objdump_environment():
+    return dict(os.environ, LC_ALL='C')
+
+
+def objdump_command(image, objdump='objdump'):
+    """The GNU objdump call the census reads: every executable section, AT&T, no bytes."""
+    sections = [s['name'] for s in image.sections
+                if any(start == s['addr'] and end > start for start, end in image.exec_ranges)]
+    command = [objdump, '-d', '--no-show-raw-insn']
+    for name in sections:
+        command.extend(['-j', name])
+    command.append(image.path)
+    return command
+
+
+def run(image, derived, objdump='objdump', listing=None):
+    """`listing` is the output of objdump_command for this ELF image, saved by a caller
+    that reads it too; without one, the census disassembles the binary itself."""
     macho = image.platform.startswith('macos-')
     try:
         if macho:
@@ -320,21 +337,22 @@ def run(image, derived, objdump='objdump'):
             match = re.search(r'(\d+)\.(\d+)', version)
             if not match or tuple(map(int, match.groups())) < (2, 38) or 'pei-x86-64' not in formats:
                 raise CensusError('GNU objdump >= 2.38 with pei-x86-64 is required')
-            sections = [s['name'] for s in image.sections
-                        if any(start == s['addr'] and end > start for start, end in image.exec_ranges)]
-            command = [objdump, '-d', '--no-show-raw-insn']
-            for name in sections:
-                command.extend(['-j', name])
-            command.append(image.path)
+            command = objdump_command(image, objdump)
+        if listing is not None:
+            with open(listing, encoding='utf-8', errors='replace') as lines:
+                result = scan(image, derived, lines)
+            command = None
         with tempfile.TemporaryFile(mode='w+t') as errors:
-            with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=errors, text=True,
-                                  env=dict(os.environ, LC_ALL='C')) as process:
-                try:
-                    result = (scan_macho if macho else scan)(image, derived, process.stdout)
-                except BaseException:
-                    process.terminate()
-                    raise
-                status = process.wait()
+            status = 0
+            if command:
+                with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=errors, text=True,
+                                      env=objdump_environment()) as process:
+                    try:
+                        result = (scan_macho if macho else scan)(image, derived, process.stdout)
+                    except BaseException:
+                        process.terminate()
+                        raise
+                    status = process.wait()
             if status:
                 errors.seek(0)
                 raise CensusError(f'objdump exited {status}: {errors.read().strip()}')

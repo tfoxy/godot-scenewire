@@ -22,6 +22,8 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "engine_profile.h"
+
 namespace grc {
 
 struct RID {
@@ -64,11 +66,7 @@ static_assert(sizeof(Transform2D) == 24, "single-precision Transform2D");
 //   └────────────────────┴─────────────┴──────────...
 //   ↑ ptr - 16             ↑ ptr - 8     ↑ ptr
 //
-// With USize = uint64_t and alignof(max_align_t) == 16 on x86-64, the constants
-// in cowdata.h evaluate to REF_COUNT_OFFSET 0, SIZE_OFFSET 8, DATA_OFFSET 16.
-constexpr std::ptrdiff_t kCowDataOffset = 16;
-constexpr std::ptrdiff_t kCowSizeOffset = 8;
-constexpr std::ptrdiff_t kCowRefCountOffset = 0;
+// The header's offsets differ between engines: engine_profile().cowdata.
 
 // Element count of a CowData allocation whose element pointer is `data`.
 // A null pointer means an empty vector (Godot's Vector<T>::size() does the same).
@@ -76,9 +74,10 @@ inline int64_t cowdata_size(const void *data) {
   if (data == nullptr) {
     return 0;
   }
-  const auto *header = static_cast<const uint8_t *>(data) - kCowDataOffset;
+  const CowDataLayout &layout = engine_profile().cowdata;
+  const auto *header = static_cast<const uint8_t *>(data) - layout.data;
   uint64_t size = 0;
-  __builtin_memcpy(&size, header + kCowSizeOffset, sizeof(size));
+  __builtin_memcpy(&size, header + layout.size, sizeof(size));
   return static_cast<int64_t>(size);
 }
 
@@ -87,9 +86,10 @@ inline uint64_t cowdata_refcount(const void *data) {
   if (data == nullptr) {
     return 0;
   }
-  const auto *header = static_cast<const uint8_t *>(data) - kCowDataOffset;
+  const CowDataLayout &layout = engine_profile().cowdata;
+  const auto *header = static_cast<const uint8_t *>(data) - layout.data;
   uint64_t count = 0;
-  __builtin_memcpy(&count, header + kCowRefCountOffset, sizeof(count));
+  __builtin_memcpy(&count, header + layout.refcount, sizeof(count));
   return count;
 }
 
@@ -153,9 +153,14 @@ struct Vector4 {
 };
 static_assert(sizeof(Vector4) == 16, "single-precision Vector4");
 
-// RenderingServer::SurfaceData (servers/rendering_server.h:366-394), which `mesh_add_surface`
-// takes by const reference and `mesh_create_from_surfaces` walks as `Vector<SurfaceData>`. It is
-// only ever READ through the engine's pointer: never construct, copy or size one of these.
+// RenderingServer::SurfaceData, which `mesh_add_surface` takes by const reference and
+// `mesh_create_from_surfaces` walks as `Vector<SurfaceData>`. It is only ever READ through the
+// engine's pointer: never construct, copy or size one of these.
+//
+// One layout serves both engines: the same members of the same types in the same order in
+// 4.5.1 (servers/rendering_server.h:366-394) and in 4.7.2, which names it
+// RenderingServerTypes::SurfaceData (servers/rendering/rendering_server_types.h:83-115). The
+// offset checks below are therefore not engine profile data.
 //
 // The struct has no preprocessor conditions, so the release define set does not change it. The
 // offsets below were computed by hand (enum = 4 bytes, Vector<T> = two 8-aligned words, AABB = six

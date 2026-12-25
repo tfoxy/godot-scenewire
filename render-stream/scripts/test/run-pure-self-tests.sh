@@ -77,6 +77,13 @@ CMDS+=("python3 '$SCRIPT_DIR/test/test-windows-release-pack.py'")
 # The release's third-party licence collection (crate lookups and refusals), without cargo.
 NAMES+=("self-test-third-party-licenses")
 CMDS+=("python3 '$SCRIPT_DIR/test/test-third-party-licenses.py'")
+# The forked-engine verifier's tables and judging rules. Its engine part needs two engine files
+# and is run by hand.
+NAMES+=("self-test-fork-calibration")
+CMDS+=("python3 '$SCRIPT_DIR/test/self-test-fork-calibration.py' --synthetic")
+# The private-RID walk that verifier follows entry points with, on hand-made instruction listings.
+NAMES+=("self-test-rid-walk")
+CMDS+=("python3 '$SCRIPT_DIR/../capture/test/rid_walk_test.py'")
 # The CanvasTexture probe checker's control branches, judged on synthetic evidence.
 NAMES+=("self-test-canvas-textures-checker")
 CMDS+=("python3 '$SCRIPT_DIR/test/self-test-canvas-textures-checker.py'")
@@ -84,7 +91,7 @@ CMDS+=("python3 '$SCRIPT_DIR/test/self-test-canvas-textures-checker.py'")
 # self-test-socket-owners.sh is not here, because its old-scan half walks every /proc fd (~1 min).
 # self-test-gamescope-owner.sh is not here either: it starts real gamescope compositors on the GPU.
 for b in self-test-gate7-watchdog.sh self-test-par-legs.sh self-test-fast-frames.sh self-test-free-port.sh self-test-validate-tier.sh self-test-source-cache.sh self-test-bench-instr.sh \
-	self-test-bench-capture-scale.sh self-test-bench-capture-instr.sh self-test-bench-live-scale.sh self-test-wire-budget.sh self-test-calibrate.sh self-test-gate6-calibration.sh self-test-stress-policy.sh self-test-evidence-out.sh; do
+	self-test-bench-capture-scale.sh self-test-bench-capture-instr.sh self-test-bench-live-scale.sh self-test-wire-budget.sh self-test-calibrate.sh self-test-gate6-calibration.sh self-test-stress-policy.sh self-test-evidence-out.sh self-test-gate4-record.sh; do
 	NAMES+=("${b%.sh}")
 	CMDS+=("bash '$SCRIPT_DIR/test/$b'")
 done

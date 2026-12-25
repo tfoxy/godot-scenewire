@@ -598,6 +598,20 @@ void hook_particles_request_process_time(void *self, RID p, float time) {
          GRC_PARTICLES_LOG_ARGS(rs::MultimeshArgs().f32("request_process_time", time)));
 }
 
+// 4.7.2 adds a residual time, which the wire does not carry: the request is streamed as ever
+// and a nonzero residual is counted.
+void hook_particles_request_process_time_residual(void *self, RID p, float time, float residual) {
+  OffmainGuard inflight;
+
+  bump(kParticlesRequestProcessTime);
+  original<FnRidFloatFloat>(kParticlesRequestProcessTime)(self, p, time, residual);
+  if (residual != 0.0f) {
+    g_particle_residual_nonzero.fetch_add(1, std::memory_order_relaxed);
+  }
+  pt_tap(kParticlesRequestProcessTime, p, PtOp::RequestProcessTime, pt_floats(&time, 1)
+         GRC_PARTICLES_LOG_ARGS(rs::MultimeshArgs().f32("request_process_time", time)));
+}
+
 void hook_particles_set_explosiveness_ratio(void *self, RID p, float ratio) {
   OffmainGuard inflight;
 
@@ -958,6 +972,10 @@ template <> void *thunk_ptr<kParticlesSetLifetime>() { return as_ptr(&Attachment
 template <> void *thunk_ptr<kParticlesSetOneShot>() { return as_ptr(&AttachmentThunk<kParticlesSetOneShot, &hook_particles_set_one_shot>::call); }
 template <> void *thunk_ptr<kParticlesSetPreProcessTime>() { return as_ptr(&AttachmentThunk<kParticlesSetPreProcessTime, &hook_particles_set_pre_process_time>::call); }
 template <> void *thunk_ptr<kParticlesRequestProcessTime>() { return as_ptr(&AttachmentThunk<kParticlesRequestProcessTime, &hook_particles_request_process_time>::call); }
+void *particles_request_process_time_residual_thunk() {
+  return as_ptr(&AttachmentThunk<kParticlesRequestProcessTime,
+                                 &hook_particles_request_process_time_residual>::call);
+}
 template <> void *thunk_ptr<kParticlesSetExplosivenessRatio>() { return as_ptr(&AttachmentThunk<kParticlesSetExplosivenessRatio, &hook_particles_set_explosiveness_ratio>::call); }
 template <> void *thunk_ptr<kParticlesSetRandomnessRatio>() { return as_ptr(&AttachmentThunk<kParticlesSetRandomnessRatio, &hook_particles_set_randomness_ratio>::call); }
 template <> void *thunk_ptr<kParticlesSetCustomAabb>() { return as_ptr(&AttachmentThunk<kParticlesSetCustomAabb, &hook_particles_set_custom_aabb>::call); }

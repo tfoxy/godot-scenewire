@@ -37,12 +37,8 @@ grc::rs::ReleaseSkip reference_decision(bool logging, bool streaming, bool omitt
   return ReleaseSkip::None;
 }
 
-// release_decision is constexpr (inline in the hook): it folds at compile time.
-constexpr grc::rs::ReleaseInputs kReleasable{true, true, false, 19, true, true};
-static_assert(grc::rs::release_decision(kReleasable, grc::rs::TextureReleaseFault::None) ==
-              grc::rs::ReleaseSkip::None);
-static_assert(!grc::rs::release_tier(16) && grc::rs::release_tier(17) &&
-              grc::rs::release_tier(38) && !grc::rs::release_tier(39));
+static_assert(!grc::kGodot451.is_compressed(16) && grc::kGodot451.is_compressed(17) &&
+              grc::kGodot451.is_compressed(38) && !grc::kGodot451.is_compressed(39));
 
 // The mirror bits share the line the hook already reads for the flags and the placeholder.
 static_assert(sizeof(grc::rs::detail::ReleaseHot) == 64);

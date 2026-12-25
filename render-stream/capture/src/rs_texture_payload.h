@@ -20,13 +20,15 @@
 #include <vector>
 #include "rs_page_allocator.h"
 
+#include "engine_profile.h"
+
 namespace grc {
 namespace rs {
 
 constexpr std::uint8_t kPayloadMagic[8] = {0x47, 0x52, 0x54, 0x31, 0x0D, 0x0A, 0x1A, 0x0A};
 
-// Number of Image::Format values in 4.5.1 (core/io/image.h:75-114).
-constexpr std::int64_t kImageFormatCount = 39;
+// Number of Image::Format values in the running engine.
+inline std::int64_t image_format_count() { return engine_profile().image_format_count; }
 
 // Godot's Image::Format identifier without FORMAT_ ("L8", "RGBA8", ...), or
 // nullptr outside the enum.
@@ -70,7 +72,7 @@ std::vector<std::uint8_t> encode_payload(std::int64_t format, std::int64_t width
 // L8,LA8,R8,RG8,RGB8,RGBA8. `permitted` is indexed by Image::Format; `names`
 // is sorted ascending by byte value (the session's `permitted_formats`).
 struct FormatPolicy {
-  bool permitted[kImageFormatCount] = {};
+  bool permitted[kMaxImageFormatCount] = {};
   std::vector<std::string> names;
   // PM5 (render-stream.md "Particles"): RF, RGF, RGBF and RGBAF are permitted for
   // textures at most kShortFloatMaxRows rows high (the /12 default policy only).

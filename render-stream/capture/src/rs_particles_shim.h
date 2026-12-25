@@ -10,11 +10,11 @@
 // particles_allocate() returns RID() (servers/rendering/dummy/storage/particles_storage.h), so every
 // emitter shares the null RID. Armed (only on a `headless` display server; the capture refuses to
 // arm otherwise), the particles_create hook replaces a RID() result with a private RID
-// `kTag << 32 | (2^31 + n)` with its own tag ("GRCP"), which no RID_Alloc owner can own or mint
-// (an owner's index is far below 2^31). A non-null engine result passes through, counted
-// (`engine_allocated`). The dummy ignores every particles_* call whatever the RID, a canvas
-// command stores it unvalidated, and free() of an unknown RID falls through every owner silently,
-// so frees are forwarded unchanged.
+// `kTag << 32 | (2^31 + n)` with its own tag ("GRCP"), which no RID_Alloc owner owns or mints (an owner's
+// index stays below 2^31: rs_canvas_texture_shim.h). A non-null engine result passes through, counted
+// (`engine_allocated`). The dummy ignores every particles_* call whatever the RID, a canvas command stores
+// it unvalidated, and free() of an unknown RID falls through every owner silently, so frees are forwarded
+// unchanged.
 #ifndef GRC_RS_PARTICLES_SHIM_H
 #define GRC_RS_PARTICLES_SHIM_H
 

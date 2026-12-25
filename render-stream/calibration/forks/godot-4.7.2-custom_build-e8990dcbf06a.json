@@ -1,0 +1,14 @@
+{
+  "schema": "render-stream-fork-insertions/1",
+  "version_string": "Godot Engine v4.7.2.stable.custom_build",
+  "build_id": "e8990dcbf06af83ac5afcfef1d5a0bc494eed6c1",
+  "base_table": "godot-4.7.2-rendering-server.json",
+  "live_table": "godot-4.7.2-custom_build-e8990dcbf06a-rendering-server.json",
+  "slot_numbering": "Absolute slot of the fork's RenderingServer primary vtable, the 22 slots inherited from Object included, counted in the final table with all four insertions present.",
+  "insertions": [
+    { "name": "skeleton_set_bone_transforms_2d", "slot": 141, "pure": true },
+    { "name": "viewport_set_canvas_modulate", "slot": 328, "pure": true },
+    { "name": "set_rendering_threaded", "slot": 605, "pure": true },
+    { "name": "is_rendering_threaded", "slot": 606, "pure": true }
+  ]
+}

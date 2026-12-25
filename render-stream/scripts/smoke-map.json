@@ -118,6 +118,16 @@
   },
   "rules": [
     {
+      "why": "run-gate4.sh --record-only's checker and its fake-engine self-test: no leg runs them; pure runs the self-test",
+      "paths": [
+        "render-stream/scripts/check-gate4-recordings.ts",
+        "render-stream/scripts/test/self-test-gate4-record.sh",
+        "render-stream/scripts/test/gate4-record-recordings.ts",
+        "render-stream/scripts/lib/wait-exit.py"
+      ],
+      "reach": ["pure"]
+    },
+    {
       "why": "Pinned host trace converter fetch tooling needs pure checks only",
       "paths": ["render-stream/scripts/fetch-traceconv.py"],
       "reach": ["pure"]
@@ -1119,6 +1129,21 @@
       "reach": ["pure"]
     },
     {
+      "why": "the 4.7.2 calibration check, run by hand: it compares the committed table and record with a fresh derivation, and no leg runs it",
+      "paths": ["render-stream/scripts/check-calibration-4.7.2.sh"],
+      "reach": ["pure"]
+    },
+    {
+      "why": "the forked-engine verifier's wrapper: pure runs the synthetic part of its self-test; the engine part needs two engine files and is run by hand",
+      "paths": ["render-stream/scripts/verify-fork-calibration.sh"],
+      "reach": ["pure"]
+    },
+    {
+      "why": "the 4.7.2 decoder acceptance check, run by hand on a capture build and rs-core-check: no leg runs it",
+      "paths": ["render-stream/scripts/check-engine-stream.ts"],
+      "reach": ["pure"]
+    },
+    {
       "why": "the draw-list crate: its unit tests and its strict clippy run",
       "paths": ["packages/canvas-rs/rust-draw-list/**"],
       "reach": ["cargo:packages/canvas-rs/rust-draw-list"]
@@ -1227,6 +1252,7 @@
       "why": "gate 4",
       "paths": [
         "render-stream/scripts/run-gate4.sh",
+        "render-stream/scripts/lib/gate4-record.sh",
         "render-stream/scripts/check-gate4.ts",
         "render-stream/scripts/lib/gate4*-*.ts",
         "render-stream/fixtures/gate4/**",

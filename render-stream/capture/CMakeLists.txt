@@ -193,6 +193,14 @@ grc_add_test(NAME rs_safe_read COMMAND rs_safe_read_test)
 
 # Exercise the Apple conversion fallback on Linux too, without changing the Linux parser path.
 if(NOT GRC_WINDOWS)
+add_executable(rs_engine_profile_test test/rs_engine_profile_test.cpp
+  src/rs_texture_payload.cpp src/rs_sha256.cpp)
+target_include_directories(rs_engine_profile_test PRIVATE src)
+target_link_libraries(rs_engine_profile_test PRIVATE grc_warnings)
+target_compile_definitions(rs_engine_profile_test PRIVATE
+  GRC_CALIBRATION_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../calibration")
+grc_add_test(NAME rs_engine_profile COMMAND rs_engine_profile_test)
+
 add_executable(rs_parse_double_test test/rs_parse_double_test.cpp)
 target_include_directories(rs_parse_double_test PRIVATE src)
 target_link_libraries(rs_parse_double_test PRIVATE grc_warnings)
@@ -299,6 +307,20 @@ if(GRC_WINDOWS)
   grc_add_test(NAME calib_slot_mask COMMAND calib_slot_mask_test)
 else()
   grc_add_test(NAME calib_slot_mask COMMAND calib_slot_mask_test ${GRC_CALIBRATION_RECORDS})
+endif()
+
+# The forked build's identity and slots, refused before any slot of a fake server is called.
+if(NOT GRC_WINDOWS)
+add_executable(rs_fork_identity_test test/rs_fork_identity_test.cpp src/calib.cpp src/vtable.cpp
+  ${GRC_FINGERPRINT_SOURCES} src/iface.cpp src/rs_sha256.cpp src/calib_live.cpp src/calib_derive.cpp
+  src/macho_image.cpp $<$<NOT:$<BOOL:${GRC_WINDOWS}>>:src/pe_image.cpp>)
+target_include_directories(rs_fork_identity_test PRIVATE src vendor)
+target_compile_definitions(rs_fork_identity_test PRIVATE
+  "GRC_CALIBRATION_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/../calibration\"")
+target_link_libraries(rs_fork_identity_test PRIVATE grc_warnings grc_platform)
+grc_add_test(NAME rs_fork_identity COMMAND rs_fork_identity_test)
+else()
+  grc_linux_only("rs_fork_identity_test" "An ELF fake server over an mmap image.")
 endif()
 
 # Linux-only: ELF/proc fault injection uses Linux link wrapping.
@@ -1266,8 +1288,11 @@ grc_add_test(NAME rs_identity_source
   COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test/identity-source-test.py)
 grc_add_test(NAME rs_env_source
   COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test/env-source-test.py)
+grc_add_test(NAME rs_raw_read_source
+  COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test/raw-read-source-test.py)
 else()
   grc_linux_only("rs_env_source" "Python source-tree check runs on the build host.")
+  grc_linux_only("rs_raw_read_source" "Python source-tree check runs on the build host.")
 endif()
 
 add_executable(rs_process_test test/rs_process_test.cpp)
@@ -1310,9 +1335,25 @@ target_link_libraries(rs_hook_stream_test PRIVATE grc_warnings grc_codecs grc_ba
   Threads::Threads ${CMAKE_DL_LIBS})
 grc_add_test(NAME rs_hook_stream COMMAND rs_hook_stream_test)
 grc_add_test(NAME rs_hook_stream_threads COMMAND rs_hook_stream_test threads)
+add_executable(rs_engine_signature_test test/rs_engine_signature_test.cpp
+  $<TARGET_OBJECTS:render_stream_capture>)
+target_compile_definitions(rs_engine_signature_test PRIVATE SCENEWIRE_DEV_PATHS=$<BOOL:${SCENEWIRE_DEV_PATHS}>)
+target_include_directories(rs_engine_signature_test PRIVATE src vendor)
+target_link_libraries(rs_engine_signature_test PRIVATE grc_warnings grc_codecs grc_basisu grc_astcenc grc_platform
+  Threads::Threads ${CMAKE_DL_LIBS})
+grc_add_test(NAME rs_engine_signature COMMAND rs_engine_signature_test)
+add_executable(rs_engine_stream_test test/rs_engine_stream_test.cpp
+  $<TARGET_OBJECTS:render_stream_capture>)
+target_compile_definitions(rs_engine_stream_test PRIVATE SCENEWIRE_DEV_PATHS=$<BOOL:${SCENEWIRE_DEV_PATHS}>)
+target_include_directories(rs_engine_stream_test PRIVATE src vendor)
+target_link_libraries(rs_engine_stream_test PRIVATE grc_warnings grc_codecs grc_basisu grc_astcenc grc_platform
+  Threads::Threads ${CMAKE_DL_LIBS})
+grc_add_test(NAME rs_engine_stream COMMAND rs_engine_stream_test)
 else()
   grc_linux_only("rs_mirror_reuse_test" "Heap accounting through glibc.")
   grc_linux_only("rs_hook_stream_test" "In-process capture hooks over a fake server.")
+  grc_linux_only("rs_engine_signature_test" "In-process capture hooks over a fake server.")
+  grc_linux_only("rs_engine_stream_test" "In-process capture hooks over a fake server.")
 endif()
 # seat-hooks end
 

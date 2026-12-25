@@ -74,6 +74,8 @@ using FnMultimeshAllocateData = void (*)(void *, RID, int, int32_t, bool, bool, 
 //   set_custom_aabb (FnMeshSetCustomAabb); and:
 using FnRidFloat = void (*)(void *, RID, float);     // amount_ratio, request_process_time, ...
 using FnRidDouble = void (*)(void *, RID, double);   // lifetime, pre_process_time, speed_scale
+// 4.7.2 particles_request_process_time: time and residual (rendering_server.h:445).
+using FnRidFloatFloat = void (*)(void *, RID, float, float);
 using FnParticlesSetTrails = void (*)(void *, RID, bool, float);
 using FnParticlesSetTrailBindPoses = void (*)(void *, RID, const Vector<Transform3D> *);
 using FnParticlesSetDrawPassMesh = void (*)(void *, RID, int, RID);
@@ -1152,6 +1154,8 @@ extern bool g_path_hook_records;
 void scenario_note(uint64_t instance, uint64_t scenario);  // VS2, defined below
 
 extern std::atomic<uint64_t> g_canvas_group_mode_invalid;
+extern std::atomic<uint64_t> g_viewport_view_count_other;
+extern std::atomic<uint64_t> g_particle_residual_nonzero;
 
 // "Hooks layer adjacency": the last viewport_get_texture on this thread, consumed (cleared) by the
 // next texture_proxy_create/_update on it. Viewport's constructor makes its default ViewportTexture
@@ -1378,6 +1382,9 @@ template <> void *thunk_ptr<kViewportSetSnap2dTransformsToPixel>();
 template <> void *thunk_ptr<kViewportSetSnap2dVerticesToPixel>();
 template <> void *thunk_ptr<kViewportSetMsaa2d>();
 template <> void *thunk_ptr<kInstanceSetScenario>();
+// The thunks for the signatures the engine profile selects over the kSpecs ones.
+void *viewport_set_size_views_thunk();
+void *particles_request_process_time_residual_thunk();
 
 // The definition infers the bound so its completeness check can catch a missing entry.
 extern const HookSpec kSpecs[];

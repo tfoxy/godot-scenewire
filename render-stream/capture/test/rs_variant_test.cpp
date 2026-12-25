@@ -60,16 +60,16 @@ struct FakeCowData {
   const T *elements = nullptr;
 
   explicit FakeCowData(const std::vector<T> &values) {
-    storage.resize(static_cast<size_t>(grc::kCowDataOffset) + values.size() * sizeof(T) + 16, 0);
+    storage.resize(static_cast<size_t>(grc::kGodot451.cowdata.data) + values.size() * sizeof(T) + 16, 0);
     uint8_t *base = storage.data();
     const size_t misalignment = reinterpret_cast<uintptr_t>(base) % 16;
     uint8_t *aligned = base + ((16 - misalignment) % 16);
     const uint64_t size = values.size();
-    std::memcpy(aligned + grc::kCowSizeOffset, &size, sizeof(size));
+    std::memcpy(aligned + grc::kGodot451.cowdata.size, &size, sizeof(size));
     if (!values.empty()) {
-      std::memcpy(aligned + grc::kCowDataOffset, values.data(), values.size() * sizeof(T));
+      std::memcpy(aligned + grc::kGodot451.cowdata.data, values.data(), values.size() * sizeof(T));
     }
-    elements = reinterpret_cast<const T *>(aligned + grc::kCowDataOffset);
+    elements = reinterpret_cast<const T *>(aligned + grc::kGodot451.cowdata.data);
   }
 };
 

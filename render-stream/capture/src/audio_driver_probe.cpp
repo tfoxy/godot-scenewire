@@ -1,4 +1,5 @@
 #include "audio_driver_probe.h"
+#include "engine_profile.h"
 #include "rs_json_lite.h"
 #include <set>
 #include <string_view>
@@ -43,11 +44,22 @@ std::set<uint64_t> tables(const CalibMemoryReader &m, const std::string &name, u
   }
   return result;
 }
+bool audio_abi_version(const std::string &version) {
+  for (const EngineProfile *profile : kEngineProfiles) {
+    if (profile->audio_hooks && version == profile->audio_abi_version) return true;
+  }
+  return false;
+}
 }  // namespace
 EnginePath audio_engine_path(const std::string &version) {
-  if (version == "Godot Engine v4.5.1.stable.official") return EnginePath::official;
-  constexpr std::string_view fork_prefix = "MegaDot v4.5.1.";
-  if (version.starts_with(fork_prefix) && version.size() > fork_prefix.size()) return EnginePath::derived;
+  for (const EngineProfile *profile : kEngineProfiles) {
+    if (!profile->audio_hooks) continue;
+    if (version == profile->exact_version) return EnginePath::official;
+    const auto fork_prefix = profile->fork_version_prefix;
+    if (!fork_prefix.empty() && version.starts_with(fork_prefix) &&
+        version.size() > fork_prefix.size())
+      return EnginePath::derived;
+  }
   return EnginePath::unsupported;
 }
 bool dummy_name(const std::string &name, std::string *error) {
@@ -61,7 +73,7 @@ bool parse_abi(const std::string &json, Abi *out, std::string *error) {
   auto schema = field(j,"schema",J::String), version = field(j,"version",J::String);
   auto sha = field(j,"header_sha256",J::String), slots = field(j,"slots",J::Array);
   if (!schema || schema->text != "render-stream-audio-driver-abi/1" || !version ||
-      version->text != "4.5.1.stable.official" || !sha || sha->text.size()!=64 ||
+      !audio_abi_version(version->text) || !sha || sha->text.size()!=64 ||
       sha->text.find_first_not_of("0123456789abcdef") != std::string::npos || !slots ||
       slots->items.empty() || slots->items.size()>128) return fail(error,"unsupported audio ABI fields");
   Abi result; result.version=version->text; result.header_sha256=sha->text;

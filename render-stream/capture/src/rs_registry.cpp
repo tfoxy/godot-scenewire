@@ -783,7 +783,7 @@ void registry_note_texture_create(std::uint64_t rid, const RegistryTextureFacts 
   if (released) entry.flags |= kReleased;
   if (facts.known && facts.width >= 1 && facts.width <= 65535 &&
       facts.height >= 1 && facts.height <= 65535 && facts.format >= 0 &&
-      facts.format < kImageFormatCount) {
+      facts.format < image_format_count()) {
     entry.flags |= kFacts;
     if (facts.mipmaps) entry.flags |= kMipmaps;
     entry.width = static_cast<std::uint16_t>(facts.width);

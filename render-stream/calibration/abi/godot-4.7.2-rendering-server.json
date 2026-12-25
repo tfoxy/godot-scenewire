@@ -1,0 +1,4444 @@
+{
+  "schema": "render-stream-abi-table/1",
+  "version_name": "Godot Engine",
+  "abstract_class": "RenderingServer",
+  "header_sha256": "5e0e9b836f0c2e41c7237c0a72b76c5d60f632bd8294294a5f28ff1b975c2cd8",
+  "defines": [],
+  "virtuals": [
+    {
+      "name": "_global_shader_parameter_get_list",
+      "pure": false,
+      "override": false,
+      "destructor": false,
+      "line": 77
+    },
+    {
+      "name": "texture_2d_create",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 110
+    },
+    {
+      "name": "texture_2d_layered_create",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 111
+    },
+    {
+      "name": "texture_3d_create",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 112
+    },
+    {
+      "name": "texture_external_create",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 113
+    },
+    {
+      "name": "texture_proxy_create",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 114
+    },
+    {
+      "name": "texture_drawable_create",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 115
+    },
+    {
+      "name": "texture_create_from_native_handle",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 117
+    },
+    {
+      "name": "texture_2d_update",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 119
+    },
+    {
+      "name": "texture_3d_update",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 120
+    },
+    {
+      "name": "texture_external_update",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 121
+    },
+    {
+      "name": "texture_proxy_update",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 122
+    },
+    {
+      "name": "texture_drawable_blit_rect",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 124
+    },
+    {
+      "name": "texture_2d_placeholder_create",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 127
+    },
+    {
+      "name": "texture_2d_layered_placeholder_create",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 128
+    },
+    {
+      "name": "texture_3d_placeholder_create",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 129
+    },
+    {
+      "name": "texture_2d_get",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 131
+    },
+    {
+      "name": "texture_2d_layer_get",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 132
+    },
+    {
+      "name": "texture_3d_get",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 133
+    },
+    {
+      "name": "texture_replace",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 135
+    },
+    {
+      "name": "texture_set_size_override",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 136
+    },
+    {
+      "name": "texture_set_path",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 138
+    },
+    {
+      "name": "texture_get_path",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 139
+    },
+    {
+      "name": "texture_drawable_generate_mipmaps",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 141
+    },
+    {
+      "name": "texture_drawable_get_default_material",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 142
+    },
+    {
+      "name": "texture_get_format",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 144
+    },
+    {
+      "name": "texture_set_detect_3d_callback",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 146
+    },
+    {
+      "name": "texture_set_detect_normal_callback",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 147
+    },
+    {
+      "name": "texture_set_detect_roughness_callback",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 148
+    },
+    {
+      "name": "texture_debug_usage",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 150
+    },
+    {
+      "name": "texture_set_force_redraw_if_visible",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 153
+    },
+    {
+      "name": "texture_rd_create",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 155
+    },
+    {
+      "name": "texture_get_rd_texture",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 156
+    },
+    {
+      "name": "texture_get_native_handle",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 157
+    },
+    {
+      "name": "shader_create",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 161
+    },
+    {
+      "name": "shader_create_from_code",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 162
+    },
+    {
+      "name": "shader_set_code",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 164
+    },
+    {
+      "name": "shader_set_path_hint",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 165
+    },
+    {
+      "name": "shader_get_code",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 166
+    },
+    {
+      "name": "get_shader_parameter_list",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 167
+    },
+    {
+      "name": "shader_get_parameter_default",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 168
+    },
+    {
+      "name": "shader_set_default_texture_parameter",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 170
+    },
+    {
+      "name": "shader_get_default_texture_parameter",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 171
+    },
+    {
+      "name": "shader_get_native_source_code",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 173
+    },
+    {
+      "name": "material_create",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 177
+    },
+    {
+      "name": "material_create_from_shader",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 178
+    },
+    {
+      "name": "material_set_shader",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 180
+    },
+    {
+      "name": "material_set_param",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 182
+    },
+    {
+      "name": "material_get_param",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 183
+    },
+    {
+      "name": "material_set_render_priority",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 185
+    },
+    {
+      "name": "material_set_next_pass",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 187
+    },
+    {
+      "name": "material_set_use_debanding",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 189
+    },
+    {
+      "name": "mesh_create_from_surfaces",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 193
+    },
+    {
+      "name": "mesh_create",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 194
+    },
+    {
+      "name": "mesh_set_blend_shape_count",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 196
+    },
+    {
+      "name": "mesh_surface_get_format_offset",
+      "pure": false,
+      "override": false,
+      "destructor": false,
+      "line": 198
+    },
+    {
+      "name": "mesh_surface_get_format_vertex_stride",
+      "pure": false,
+      "override": false,
+      "destructor": false,
+      "line": 199
+    },
+    {
+      "name": "mesh_surface_get_format_normal_tangent_stride",
+      "pure": false,
+      "override": false,
+      "destructor": false,
+      "line": 200
+    },
+    {
+      "name": "mesh_surface_get_format_attribute_stride",
+      "pure": false,
+      "override": false,
+      "destructor": false,
+      "line": 201
+    },
+    {
+      "name": "mesh_surface_get_format_skin_stride",
+      "pure": false,
+      "override": false,
+      "destructor": false,
+      "line": 202
+    },
+    {
+      "name": "mesh_surface_get_format_index_stride",
+      "pure": false,
+      "override": false,
+      "destructor": false,
+      "line": 203
+    },
+    {
+      "name": "mesh_surface_make_offsets_from_format",
+      "pure": false,
+      "override": false,
+      "destructor": false,
+      "line": 206
+    },
+    {
+      "name": "mesh_create_surface_data_from_arrays",
+      "pure": false,
+      "override": false,
+      "destructor": false,
+      "line": 207
+    },
+    {
+      "name": "mesh_add_surface_from_arrays",
+      "pure": false,
+      "override": false,
+      "destructor": false,
+      "line": 213
+    },
+    {
+      "name": "mesh_add_surface",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 214
+    },
+    {
+      "name": "mesh_get_blend_shape_count",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 216
+    },
+    {
+      "name": "mesh_set_blend_shape_mode",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 218
+    },
+    {
+      "name": "mesh_get_blend_shape_mode",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 219
+    },
+    {
+      "name": "mesh_surface_update_vertex_region",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 221
+    },
+    {
+      "name": "mesh_surface_update_attribute_region",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 222
+    },
+    {
+      "name": "mesh_surface_update_skin_region",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 223
+    },
+    {
+      "name": "mesh_surface_update_index_region",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 224
+    },
+    {
+      "name": "mesh_surface_set_material",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 226
+    },
+    {
+      "name": "mesh_surface_get_material",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 227
+    },
+    {
+      "name": "mesh_get_surface",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 229
+    },
+    {
+      "name": "mesh_get_surface_count",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 231
+    },
+    {
+      "name": "mesh_set_custom_aabb",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 233
+    },
+    {
+      "name": "mesh_get_custom_aabb",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 234
+    },
+    {
+      "name": "mesh_set_path",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 236
+    },
+    {
+      "name": "mesh_get_path",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 237
+    },
+    {
+      "name": "mesh_set_shadow_mesh",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 239
+    },
+    {
+      "name": "mesh_surface_remove",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 241
+    },
+    {
+      "name": "mesh_clear",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 242
+    },
+    {
+      "name": "mesh_debug_usage",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 244
+    },
+    {
+      "name": "multimesh_create",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 248
+    },
+    {
+      "name": "multimesh_allocate_data",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 255
+    },
+    {
+      "name": "multimesh_get_instance_count",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 256
+    },
+    {
+      "name": "multimesh_set_mesh",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 258
+    },
+    {
+      "name": "multimesh_instance_set_transform",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 259
+    },
+    {
+      "name": "multimesh_instance_set_transform_2d",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 260
+    },
+    {
+      "name": "multimesh_instance_set_color",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 261
+    },
+    {
+      "name": "multimesh_instance_set_custom_data",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 262
+    },
+    {
+      "name": "multimesh_get_mesh",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 264
+    },
+    {
+      "name": "multimesh_get_aabb",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 265
+    },
+    {
+      "name": "multimesh_set_custom_aabb",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 267
+    },
+    {
+      "name": "multimesh_get_custom_aabb",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 268
+    },
+    {
+      "name": "multimesh_instance_get_transform",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 270
+    },
+    {
+      "name": "multimesh_instance_get_transform_2d",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 271
+    },
+    {
+      "name": "multimesh_instance_get_color",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 272
+    },
+    {
+      "name": "multimesh_instance_get_custom_data",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 273
+    },
+    {
+      "name": "multimesh_set_buffer",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 275
+    },
+    {
+      "name": "multimesh_get_command_buffer_rd_rid",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 276
+    },
+    {
+      "name": "multimesh_get_buffer_rd_rid",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 277
+    },
+    {
+      "name": "multimesh_get_buffer",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 278
+    },
+    {
+      "name": "multimesh_set_buffer_interpolated",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 281
+    },
+    {
+      "name": "multimesh_set_physics_interpolated",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 282
+    },
+    {
+      "name": "multimesh_set_physics_interpolation_quality",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 283
+    },
+    {
+      "name": "multimesh_instance_reset_physics_interpolation",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 284
+    },
+    {
+      "name": "multimesh_instances_reset_physics_interpolation",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 285
+    },
+    {
+      "name": "multimesh_set_visible_instances",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 287
+    },
+    {
+      "name": "multimesh_get_visible_instances",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 288
+    },
+    {
+      "name": "skeleton_create",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 292
+    },
+    {
+      "name": "skeleton_allocate_data",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 293
+    },
+    {
+      "name": "skeleton_get_bone_count",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 294
+    },
+    {
+      "name": "skeleton_bone_set_transform",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 295
+    },
+    {
+      "name": "skeleton_bone_get_transform",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 296
+    },
+    {
+      "name": "skeleton_bone_set_transform_2d",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 297
+    },
+    {
+      "name": "skeleton_bone_get_transform_2d",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 298
+    },
+    {
+      "name": "skeleton_set_base_transform_2d",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 299
+    },
+    {
+      "name": "directional_light_create",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 303
+    },
+    {
+      "name": "omni_light_create",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 304
+    },
+    {
+      "name": "spot_light_create",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 305
+    },
+    {
+      "name": "area_light_create",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 306
+    },
+    {
+      "name": "light_set_color",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 308
+    },
+    {
+      "name": "light_set_param",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 309
+    },
+    {
+      "name": "light_set_shadow",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 310
+    },
+    {
+      "name": "light_set_projector",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 311
+    },
+    {
+      "name": "light_set_negative",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 312
+    },
+    {
+      "name": "light_set_cull_mask",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 313
+    },
+    {
+      "name": "light_set_distance_fade",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 314
+    },
+    {
+      "name": "light_set_reverse_cull_face_mode",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 315
+    },
+    {
+      "name": "light_set_shadow_caster_mask",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 316
+    },
+    {
+      "name": "light_set_bake_mode",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 318
+    },
+    {
+      "name": "light_set_max_sdfgi_cascade",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 319
+    },
+    {
+      "name": "light_omni_set_shadow_mode",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 323
+    },
+    {
+      "name": "light_directional_set_shadow_mode",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 327
+    },
+    {
+      "name": "light_directional_set_blend_splits",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 328
+    },
+    {
+      "name": "light_directional_set_sky_mode",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 329
+    },
+    {
+      "name": "light_area_set_size",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 331
+    },
+    {
+      "name": "light_area_set_normalize_energy",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 332
+    },
+    {
+      "name": "light_area_set_texture",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 333
+    },
+    {
+      "name": "shadow_atlas_create",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 337
+    },
+    {
+      "name": "shadow_atlas_set_size",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 338
+    },
+    {
+      "name": "shadow_atlas_set_quadrant_subdivision",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 339
+    },
+    {
+      "name": "directional_shadow_atlas_set_size",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 341
+    },
+    {
+      "name": "positional_soft_shadow_filter_set_quality",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 343
+    },
+    {
+      "name": "directional_soft_shadow_filter_set_quality",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 344
+    },
+    {
+      "name": "light_projectors_set_filter",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 346
+    },
+    {
+      "name": "reflection_probe_create",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 350
+    },
+    {
+      "name": "reflection_probe_set_update_mode",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 352
+    },
+    {
+      "name": "reflection_probe_set_intensity",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 353
+    },
+    {
+      "name": "reflection_probe_set_blend_distance",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 354
+    },
+    {
+      "name": "reflection_probe_set_ambient_mode",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 356
+    },
+    {
+      "name": "reflection_probe_set_ambient_color",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 357
+    },
+    {
+      "name": "reflection_probe_set_ambient_energy",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 358
+    },
+    {
+      "name": "reflection_probe_set_max_distance",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 359
+    },
+    {
+      "name": "reflection_probe_set_size",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 360
+    },
+    {
+      "name": "reflection_probe_set_origin_offset",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 361
+    },
+    {
+      "name": "reflection_probe_set_as_interior",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 362
+    },
+    {
+      "name": "reflection_probe_set_enable_box_projection",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 363
+    },
+    {
+      "name": "reflection_probe_set_enable_shadows",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 364
+    },
+    {
+      "name": "reflection_probe_set_cull_mask",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 365
+    },
+    {
+      "name": "reflection_probe_set_reflection_mask",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 366
+    },
+    {
+      "name": "reflection_probe_set_resolution",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 367
+    },
+    {
+      "name": "reflection_probe_set_mesh_lod_threshold",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 368
+    },
+    {
+      "name": "decal_create",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 372
+    },
+    {
+      "name": "decal_set_size",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 373
+    },
+    {
+      "name": "decal_set_texture",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 374
+    },
+    {
+      "name": "decal_set_emission_energy",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 375
+    },
+    {
+      "name": "decal_set_albedo_mix",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 376
+    },
+    {
+      "name": "decal_set_modulate",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 377
+    },
+    {
+      "name": "decal_set_cull_mask",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 378
+    },
+    {
+      "name": "decal_set_distance_fade",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 379
+    },
+    {
+      "name": "decal_set_fade",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 380
+    },
+    {
+      "name": "decal_set_normal_fade",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 381
+    },
+    {
+      "name": "decals_set_filter",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 383
+    },
+    {
+      "name": "voxel_gi_create",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 387
+    },
+    {
+      "name": "voxel_gi_allocate_data",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 389
+    },
+    {
+      "name": "voxel_gi_get_bounds",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 391
+    },
+    {
+      "name": "voxel_gi_get_octree_size",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 392
+    },
+    {
+      "name": "voxel_gi_get_octree_cells",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 393
+    },
+    {
+      "name": "voxel_gi_get_data_cells",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 394
+    },
+    {
+      "name": "voxel_gi_get_distance_field",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 395
+    },
+    {
+      "name": "voxel_gi_get_level_counts",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 396
+    },
+    {
+      "name": "voxel_gi_get_to_cell_xform",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 397
+    },
+    {
+      "name": "voxel_gi_set_dynamic_range",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 399
+    },
+    {
+      "name": "voxel_gi_set_propagation",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 400
+    },
+    {
+      "name": "voxel_gi_set_energy",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 401
+    },
+    {
+      "name": "voxel_gi_set_baked_exposure_normalization",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 402
+    },
+    {
+      "name": "voxel_gi_set_bias",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 403
+    },
+    {
+      "name": "voxel_gi_set_normal_bias",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 404
+    },
+    {
+      "name": "voxel_gi_set_interior",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 405
+    },
+    {
+      "name": "voxel_gi_set_use_two_bounces",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 406
+    },
+    {
+      "name": "voxel_gi_set_quality",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 408
+    },
+    {
+      "name": "sdfgi_reset",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 410
+    },
+    {
+      "name": "lightmap_create",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 414
+    },
+    {
+      "name": "lightmap_set_textures",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 416
+    },
+    {
+      "name": "lightmap_set_probe_bounds",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 417
+    },
+    {
+      "name": "lightmap_set_probe_interior",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 418
+    },
+    {
+      "name": "lightmap_set_probe_capture_data",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 419
+    },
+    {
+      "name": "lightmap_set_baked_exposure_normalization",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 420
+    },
+    {
+      "name": "lightmap_get_probe_capture_points",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 421
+    },
+    {
+      "name": "lightmap_get_probe_capture_sh",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 422
+    },
+    {
+      "name": "lightmap_get_probe_capture_tetrahedra",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 423
+    },
+    {
+      "name": "lightmap_get_probe_capture_bsp_tree",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 424
+    },
+    {
+      "name": "lightmap_set_probe_capture_update_speed",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 426
+    },
+    {
+      "name": "lightmaps_set_bicubic_filter",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 427
+    },
+    {
+      "name": "lightmap_set_shadowmask_textures",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 429
+    },
+    {
+      "name": "lightmap_get_shadowmask_mode",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 430
+    },
+    {
+      "name": "lightmap_set_shadowmask_mode",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 431
+    },
+    {
+      "name": "particles_create",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 435
+    },
+    {
+      "name": "particles_set_mode",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 436
+    },
+    {
+      "name": "particles_set_emitting",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 438
+    },
+    {
+      "name": "particles_get_emitting",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 439
+    },
+    {
+      "name": "particles_set_amount",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 440
+    },
+    {
+      "name": "particles_set_amount_ratio",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 441
+    },
+    {
+      "name": "particles_set_lifetime",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 442
+    },
+    {
+      "name": "particles_set_one_shot",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 443
+    },
+    {
+      "name": "particles_set_pre_process_time",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 444
+    },
+    {
+      "name": "particles_request_process_time",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 445
+    },
+    {
+      "name": "particles_set_explosiveness_ratio",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 446
+    },
+    {
+      "name": "particles_set_randomness_ratio",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 447
+    },
+    {
+      "name": "particles_set_custom_aabb",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 448
+    },
+    {
+      "name": "particles_set_speed_scale",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 449
+    },
+    {
+      "name": "particles_set_use_local_coordinates",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 450
+    },
+    {
+      "name": "particles_set_process_material",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 451
+    },
+    {
+      "name": "particles_set_fixed_fps",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 452
+    },
+    {
+      "name": "particles_set_interpolate",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 453
+    },
+    {
+      "name": "particles_set_fractional_delta",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 454
+    },
+    {
+      "name": "particles_set_collision_base_size",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 455
+    },
+    {
+      "name": "particles_set_seed",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 456
+    },
+    {
+      "name": "particles_set_transform_align",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 458
+    },
+    {
+      "name": "particles_set_transform_align_channel_filter",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 459
+    },
+    {
+      "name": "particles_set_transform_align_axis",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 460
+    },
+    {
+      "name": "particles_set_trails",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 462
+    },
+    {
+      "name": "particles_set_trail_bind_poses",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 463
+    },
+    {
+      "name": "particles_is_inactive",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 465
+    },
+    {
+      "name": "particles_request_process",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 466
+    },
+    {
+      "name": "particles_restart",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 467
+    },
+    {
+      "name": "particles_set_subemitter",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 469
+    },
+    {
+      "name": "particles_emit",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 471
+    },
+    {
+      "name": "particles_set_draw_order",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 473
+    },
+    {
+      "name": "particles_set_draw_passes",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 475
+    },
+    {
+      "name": "particles_set_draw_pass_mesh",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 476
+    },
+    {
+      "name": "particles_get_current_aabb",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 478
+    },
+    {
+      "name": "particles_set_emission_transform",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 480
+    },
+    {
+      "name": "particles_set_emitter_velocity",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 481
+    },
+    {
+      "name": "particles_set_interp_to_end",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 482
+    },
+    {
+      "name": "particles_collision_create",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 486
+    },
+    {
+      "name": "particles_collision_set_collision_type",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 488
+    },
+    {
+      "name": "particles_collision_set_cull_mask",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 489
+    },
+    {
+      "name": "particles_collision_set_sphere_radius",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 490
+    },
+    {
+      "name": "particles_collision_set_box_extents",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 491
+    },
+    {
+      "name": "particles_collision_set_attractor_strength",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 492
+    },
+    {
+      "name": "particles_collision_set_attractor_directionality",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 493
+    },
+    {
+      "name": "particles_collision_set_attractor_attenuation",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 494
+    },
+    {
+      "name": "particles_collision_set_field_texture",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 495
+    },
+    {
+      "name": "particles_collision_height_field_update",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 497
+    },
+    {
+      "name": "particles_collision_set_height_field_resolution",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 499
+    },
+    {
+      "name": "particles_collision_set_height_field_mask",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 500
+    },
+    {
+      "name": "fog_volume_create",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 504
+    },
+    {
+      "name": "fog_volume_set_shape",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 506
+    },
+    {
+      "name": "fog_volume_set_size",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 507
+    },
+    {
+      "name": "fog_volume_set_material",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 508
+    },
+    {
+      "name": "visibility_notifier_create",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 512
+    },
+    {
+      "name": "visibility_notifier_set_aabb",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 513
+    },
+    {
+      "name": "visibility_notifier_set_callbacks",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 514
+    },
+    {
+      "name": "occluder_create",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 518
+    },
+    {
+      "name": "occluder_set_mesh",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 519
+    },
+    {
+      "name": "camera_create",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 523
+    },
+    {
+      "name": "camera_set_perspective",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 524
+    },
+    {
+      "name": "camera_set_orthogonal",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 525
+    },
+    {
+      "name": "camera_set_frustum",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 526
+    },
+    {
+      "name": "camera_set_transform",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 527
+    },
+    {
+      "name": "camera_set_cull_mask",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 528
+    },
+    {
+      "name": "camera_set_environment",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 529
+    },
+    {
+      "name": "camera_set_camera_attributes",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 530
+    },
+    {
+      "name": "camera_set_compositor",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 531
+    },
+    {
+      "name": "camera_set_use_vertical_aspect",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 532
+    },
+    {
+      "name": "viewport_create",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 536
+    },
+    {
+      "name": "viewport_set_use_xr",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 539
+    },
+    {
+      "name": "viewport_set_size",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 542
+    },
+    {
+      "name": "viewport_set_active",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 543
+    },
+    {
+      "name": "viewport_set_parent_viewport",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 544
+    },
+    {
+      "name": "viewport_set_canvas_cull_mask",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 545
+    },
+    {
+      "name": "viewport_attach_to_screen",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 547
+    },
+    {
+      "name": "viewport_set_render_direct_to_screen",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 548
+    },
+    {
+      "name": "viewport_set_scaling_3d_mode",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 550
+    },
+    {
+      "name": "viewport_set_scaling_3d_scale",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 551
+    },
+    {
+      "name": "viewport_set_fsr_sharpness",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 552
+    },
+    {
+      "name": "viewport_set_texture_mipmap_bias",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 553
+    },
+    {
+      "name": "viewport_set_anisotropic_filtering_level",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 554
+    },
+    {
+      "name": "viewport_set_update_mode",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 556
+    },
+    {
+      "name": "viewport_get_update_mode",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 557
+    },
+    {
+      "name": "viewport_set_clear_mode",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 559
+    },
+    {
+      "name": "viewport_get_render_target",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 561
+    },
+    {
+      "name": "viewport_get_texture",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 562
+    },
+    {
+      "name": "viewport_set_environment_mode",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 564
+    },
+    {
+      "name": "viewport_set_disable_3d",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 565
+    },
+    {
+      "name": "viewport_set_disable_2d",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 566
+    },
+    {
+      "name": "viewport_attach_camera",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 568
+    },
+    {
+      "name": "viewport_set_scenario",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 569
+    },
+    {
+      "name": "viewport_attach_canvas",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 570
+    },
+    {
+      "name": "viewport_remove_canvas",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 571
+    },
+    {
+      "name": "viewport_set_canvas_transform",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 572
+    },
+    {
+      "name": "viewport_set_transparent_background",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 573
+    },
+    {
+      "name": "viewport_set_use_hdr_2d",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 574
+    },
+    {
+      "name": "viewport_is_using_hdr_2d",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 575
+    },
+    {
+      "name": "viewport_set_snap_2d_transforms_to_pixel",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 576
+    },
+    {
+      "name": "viewport_set_snap_2d_vertices_to_pixel",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 577
+    },
+    {
+      "name": "viewport_set_default_canvas_item_texture_filter",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 579
+    },
+    {
+      "name": "viewport_set_default_canvas_item_texture_repeat",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 580
+    },
+    {
+      "name": "viewport_set_global_canvas_transform",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 582
+    },
+    {
+      "name": "viewport_set_canvas_stacking",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 583
+    },
+    {
+      "name": "viewport_set_sdf_oversize_and_scale",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 585
+    },
+    {
+      "name": "viewport_set_positional_shadow_atlas_size",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 587
+    },
+    {
+      "name": "viewport_set_positional_shadow_atlas_quadrant_subdivision",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 588
+    },
+    {
+      "name": "viewport_set_msaa_3d",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 590
+    },
+    {
+      "name": "viewport_set_msaa_2d",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 591
+    },
+    {
+      "name": "viewport_set_screen_space_aa",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 593
+    },
+    {
+      "name": "viewport_set_use_taa",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 595
+    },
+    {
+      "name": "viewport_set_use_debanding",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 597
+    },
+    {
+      "name": "viewport_set_force_motion_vectors",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 599
+    },
+    {
+      "name": "viewport_set_mesh_lod_threshold",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 601
+    },
+    {
+      "name": "viewport_set_use_occlusion_culling",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 603
+    },
+    {
+      "name": "viewport_set_occlusion_rays_per_thread",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 604
+    },
+    {
+      "name": "viewport_set_occlusion_culling_build_quality",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 606
+    },
+    {
+      "name": "viewport_get_render_info",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 608
+    },
+    {
+      "name": "viewport_set_debug_draw",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 610
+    },
+    {
+      "name": "viewport_set_measure_render_time",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 612
+    },
+    {
+      "name": "viewport_get_measured_render_time_cpu",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 613
+    },
+    {
+      "name": "viewport_get_measured_render_time_gpu",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 614
+    },
+    {
+      "name": "viewport_find_from_screen_attachment",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 616
+    },
+    {
+      "name": "viewport_set_vrs_mode",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 618
+    },
+    {
+      "name": "viewport_set_vrs_update_mode",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 619
+    },
+    {
+      "name": "viewport_set_vrs_texture",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 620
+    },
+    {
+      "name": "sky_create",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 624
+    },
+    {
+      "name": "sky_set_radiance_size",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 625
+    },
+    {
+      "name": "sky_set_mode",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 626
+    },
+    {
+      "name": "sky_set_material",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 627
+    },
+    {
+      "name": "sky_bake_panorama",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 628
+    },
+    {
+      "name": "compositor_effect_create",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 632
+    },
+    {
+      "name": "compositor_effect_set_enabled",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 633
+    },
+    {
+      "name": "compositor_effect_set_callback",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 634
+    },
+    {
+      "name": "compositor_effect_set_flag",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 635
+    },
+    {
+      "name": "compositor_create",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 639
+    },
+    {
+      "name": "compositor_set_compositor_effects",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 641
+    },
+    {
+      "name": "environment_create",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 645
+    },
+    {
+      "name": "environment_set_background",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 647
+    },
+    {
+      "name": "environment_set_sky",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 648
+    },
+    {
+      "name": "environment_set_sky_custom_fov",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 649
+    },
+    {
+      "name": "environment_set_sky_orientation",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 650
+    },
+    {
+      "name": "environment_set_bg_color",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 651
+    },
+    {
+      "name": "environment_set_bg_energy",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 652
+    },
+    {
+      "name": "environment_set_canvas_max_layer",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 653
+    },
+    {
+      "name": "environment_set_ambient_light",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 654
+    },
+    {
+      "name": "environment_set_camera_feed_id",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 655
+    },
+    {
+      "name": "environment_set_glow",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 657
+    },
+    {
+      "name": "environment_glow_set_use_bicubic_upscale",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 659
+    },
+    {
+      "name": "environment_set_tonemap",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 661
+    },
+    {
+      "name": "environment_set_tonemap_agx_contrast",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 662
+    },
+    {
+      "name": "environment_set_adjustment",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 663
+    },
+    {
+      "name": "environment_set_ssr",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 665
+    },
+    {
+      "name": "environment_set_ssr_half_size",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 667
+    },
+    {
+      "name": "environment_set_ssr_roughness_quality",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 669
+    },
+    {
+      "name": "environment_set_ssao",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 671
+    },
+    {
+      "name": "environment_set_ssao_quality",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 673
+    },
+    {
+      "name": "environment_set_ssil",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 675
+    },
+    {
+      "name": "environment_set_ssil_quality",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 677
+    },
+    {
+      "name": "environment_set_sdfgi",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 679
+    },
+    {
+      "name": "environment_set_sdfgi_ray_count",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 681
+    },
+    {
+      "name": "environment_set_sdfgi_frames_to_converge",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 683
+    },
+    {
+      "name": "environment_set_sdfgi_frames_to_update_light",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 685
+    },
+    {
+      "name": "environment_set_fog",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 687
+    },
+    {
+      "name": "environment_set_fog_depth",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 688
+    },
+    {
+      "name": "environment_set_volumetric_fog",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 690
+    },
+    {
+      "name": "environment_set_volumetric_fog_volume_size",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 691
+    },
+    {
+      "name": "environment_set_volumetric_fog_filter_active",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 692
+    },
+    {
+      "name": "environment_bake_panorama",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 694
+    },
+    {
+      "name": "screen_space_roughness_limiter_set_active",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 696
+    },
+    {
+      "name": "sub_surface_scattering_set_quality",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 698
+    },
+    {
+      "name": "sub_surface_scattering_set_scale",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 699
+    },
+    {
+      "name": "camera_attributes_create",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 703
+    },
+    {
+      "name": "camera_attributes_set_dof_blur_quality",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 705
+    },
+    {
+      "name": "camera_attributes_set_dof_blur_bokeh_shape",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 707
+    },
+    {
+      "name": "camera_attributes_set_dof_blur",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 709
+    },
+    {
+      "name": "camera_attributes_set_exposure",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 710
+    },
+    {
+      "name": "camera_attributes_set_auto_exposure",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 711
+    },
+    {
+      "name": "scenario_create",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 715
+    },
+    {
+      "name": "scenario_set_environment",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 717
+    },
+    {
+      "name": "scenario_set_fallback_environment",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 718
+    },
+    {
+      "name": "scenario_set_camera_attributes",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 719
+    },
+    {
+      "name": "scenario_set_compositor",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 720
+    },
+    {
+      "name": "instance_create2",
+      "pure": false,
+      "override": false,
+      "destructor": false,
+      "line": 724
+    },
+    {
+      "name": "instance_create",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 726
+    },
+    {
+      "name": "instance_set_base",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 728
+    },
+    {
+      "name": "instance_set_scenario",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 729
+    },
+    {
+      "name": "instance_set_layer_mask",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 730
+    },
+    {
+      "name": "instance_set_pivot_data",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 731
+    },
+    {
+      "name": "instance_set_transform",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 732
+    },
+    {
+      "name": "instance_attach_object_instance_id",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 733
+    },
+    {
+      "name": "instance_set_blend_shape_weight",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 734
+    },
+    {
+      "name": "instance_set_surface_override_material",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 735
+    },
+    {
+      "name": "instance_set_visible",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 736
+    },
+    {
+      "name": "instance_teleport",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 738
+    },
+    {
+      "name": "instance_set_custom_aabb",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 740
+    },
+    {
+      "name": "instance_attach_skeleton",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 742
+    },
+    {
+      "name": "instance_set_extra_visibility_margin",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 744
+    },
+    {
+      "name": "instance_set_visibility_parent",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 745
+    },
+    {
+      "name": "instance_set_ignore_culling",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 747
+    },
+    {
+      "name": "instances_cull_aabb",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 750
+    },
+    {
+      "name": "instances_cull_ray",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 751
+    },
+    {
+      "name": "instances_cull_convex",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 752
+    },
+    {
+      "name": "instance_geometry_set_flag",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 758
+    },
+    {
+      "name": "instance_geometry_set_cast_shadows_setting",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 759
+    },
+    {
+      "name": "instance_geometry_set_material_override",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 760
+    },
+    {
+      "name": "instance_geometry_set_material_overlay",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 761
+    },
+    {
+      "name": "instance_geometry_set_visibility_range",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 762
+    },
+    {
+      "name": "instance_geometry_set_lightmap",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 763
+    },
+    {
+      "name": "instance_geometry_set_lod_bias",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 764
+    },
+    {
+      "name": "instance_geometry_set_transparency",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 765
+    },
+    {
+      "name": "instance_geometry_set_shader_parameter",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 767
+    },
+    {
+      "name": "instance_geometry_get_shader_parameter",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 768
+    },
+    {
+      "name": "instance_geometry_get_shader_parameter_default_value",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 769
+    },
+    {
+      "name": "instance_geometry_get_shader_parameter_list",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 770
+    },
+    {
+      "name": "bake_render_uv2",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 774
+    },
+    {
+      "name": "bake_render_area_light_atlas",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 775
+    },
+    {
+      "name": "canvas_create",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 779
+    },
+    {
+      "name": "canvas_set_item_mirroring",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 780
+    },
+    {
+      "name": "canvas_set_item_repeat",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 781
+    },
+    {
+      "name": "canvas_set_modulate",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 782
+    },
+    {
+      "name": "canvas_set_parent",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 783
+    },
+    {
+      "name": "canvas_set_disable_scale",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 785
+    },
+    {
+      "name": "canvas_texture_create",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 789
+    },
+    {
+      "name": "canvas_texture_set_channel",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 790
+    },
+    {
+      "name": "canvas_texture_set_shading_parameters",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 791
+    },
+    {
+      "name": "canvas_texture_set_texture_filter",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 794
+    },
+    {
+      "name": "canvas_texture_set_texture_repeat",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 795
+    },
+    {
+      "name": "canvas_item_create",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 799
+    },
+    {
+      "name": "canvas_item_set_parent",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 800
+    },
+    {
+      "name": "canvas_item_set_default_texture_filter",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 802
+    },
+    {
+      "name": "canvas_item_set_default_texture_repeat",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 803
+    },
+    {
+      "name": "canvas_item_set_visible",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 805
+    },
+    {
+      "name": "canvas_item_set_light_mask",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 806
+    },
+    {
+      "name": "canvas_item_set_update_when_visible",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 808
+    },
+    {
+      "name": "canvas_item_set_transform",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 810
+    },
+    {
+      "name": "canvas_item_set_clip",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 811
+    },
+    {
+      "name": "canvas_item_set_distance_field_mode",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 812
+    },
+    {
+      "name": "canvas_item_set_custom_rect",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 813
+    },
+    {
+      "name": "canvas_item_set_modulate",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 814
+    },
+    {
+      "name": "canvas_item_set_self_modulate",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 815
+    },
+    {
+      "name": "canvas_item_set_visibility_layer",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 816
+    },
+    {
+      "name": "canvas_item_set_draw_behind_parent",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 818
+    },
+    {
+      "name": "canvas_item_set_use_identity_transform",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 819
+    },
+    {
+      "name": "canvas_item_add_line",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 821
+    },
+    {
+      "name": "canvas_item_add_polyline",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 822
+    },
+    {
+      "name": "canvas_item_add_multiline",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 823
+    },
+    {
+      "name": "canvas_item_add_rect",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 824
+    },
+    {
+      "name": "canvas_item_add_ellipse",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 825
+    },
+    {
+      "name": "canvas_item_add_circle",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 826
+    },
+    {
+      "name": "canvas_item_add_texture_rect",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 827
+    },
+    {
+      "name": "canvas_item_add_texture_rect_region",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 828
+    },
+    {
+      "name": "canvas_item_add_msdf_texture_rect_region",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 829
+    },
+    {
+      "name": "canvas_item_add_lcd_texture_rect_region",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 830
+    },
+    {
+      "name": "canvas_item_add_nine_patch",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 831
+    },
+    {
+      "name": "canvas_item_add_primitive",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 832
+    },
+    {
+      "name": "canvas_item_add_polygon",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 833
+    },
+    {
+      "name": "canvas_item_add_triangle_array",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 834
+    },
+    {
+      "name": "canvas_item_add_mesh",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 835
+    },
+    {
+      "name": "canvas_item_add_multimesh",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 836
+    },
+    {
+      "name": "canvas_item_add_particles",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 837
+    },
+    {
+      "name": "canvas_item_add_set_transform",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 838
+    },
+    {
+      "name": "canvas_item_add_clip_ignore",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 839
+    },
+    {
+      "name": "canvas_item_add_animation_slice",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 840
+    },
+    {
+      "name": "canvas_item_set_sort_children_by_y",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 842
+    },
+    {
+      "name": "canvas_item_set_z_index",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 843
+    },
+    {
+      "name": "canvas_item_set_z_as_relative_to_parent",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 844
+    },
+    {
+      "name": "canvas_item_set_copy_to_backbuffer",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 845
+    },
+    {
+      "name": "canvas_item_attach_skeleton",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 847
+    },
+    {
+      "name": "canvas_item_clear",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 849
+    },
+    {
+      "name": "canvas_item_set_draw_index",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 850
+    },
+    {
+      "name": "canvas_item_set_material",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 852
+    },
+    {
+      "name": "canvas_item_set_use_parent_material",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 854
+    },
+    {
+      "name": "canvas_item_set_instance_shader_parameter",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 856
+    },
+    {
+      "name": "canvas_item_get_instance_shader_parameter",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 857
+    },
+    {
+      "name": "canvas_item_get_instance_shader_parameter_default_value",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 858
+    },
+    {
+      "name": "canvas_item_get_instance_shader_parameter_list",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 859
+    },
+    {
+      "name": "canvas_item_set_visibility_notifier",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 861
+    },
+    {
+      "name": "canvas_item_set_canvas_group_mode",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 863
+    },
+    {
+      "name": "canvas_item_set_debug_redraw",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 865
+    },
+    {
+      "name": "canvas_item_get_debug_redraw",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 866
+    },
+    {
+      "name": "canvas_item_set_interpolated",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 868
+    },
+    {
+      "name": "canvas_item_reset_physics_interpolation",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 869
+    },
+    {
+      "name": "canvas_item_transform_physics_interpolation",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 870
+    },
+    {
+      "name": "canvas_light_create",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 874
+    },
+    {
+      "name": "canvas_light_set_mode",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 876
+    },
+    {
+      "name": "canvas_light_attach_to_canvas",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 878
+    },
+    {
+      "name": "canvas_light_set_enabled",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 879
+    },
+    {
+      "name": "canvas_light_set_transform",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 880
+    },
+    {
+      "name": "canvas_light_set_color",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 881
+    },
+    {
+      "name": "canvas_light_set_height",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 882
+    },
+    {
+      "name": "canvas_light_set_energy",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 883
+    },
+    {
+      "name": "canvas_light_set_z_range",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 884
+    },
+    {
+      "name": "canvas_light_set_layer_range",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 885
+    },
+    {
+      "name": "canvas_light_set_item_cull_mask",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 886
+    },
+    {
+      "name": "canvas_light_set_item_shadow_cull_mask",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 887
+    },
+    {
+      "name": "canvas_light_set_directional_distance",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 889
+    },
+    {
+      "name": "canvas_light_set_texture_scale",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 891
+    },
+    {
+      "name": "canvas_light_set_texture",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 892
+    },
+    {
+      "name": "canvas_light_set_texture_offset",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 893
+    },
+    {
+      "name": "canvas_light_set_blend_mode",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 895
+    },
+    {
+      "name": "canvas_light_set_shadow_enabled",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 897
+    },
+    {
+      "name": "canvas_light_set_shadow_filter",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 898
+    },
+    {
+      "name": "canvas_light_set_shadow_color",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 899
+    },
+    {
+      "name": "canvas_light_set_shadow_smooth",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 900
+    },
+    {
+      "name": "canvas_light_set_interpolated",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 902
+    },
+    {
+      "name": "canvas_light_reset_physics_interpolation",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 903
+    },
+    {
+      "name": "canvas_light_transform_physics_interpolation",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 904
+    },
+    {
+      "name": "canvas_light_occluder_create",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 908
+    },
+    {
+      "name": "canvas_light_occluder_attach_to_canvas",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 909
+    },
+    {
+      "name": "canvas_light_occluder_set_enabled",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 910
+    },
+    {
+      "name": "canvas_light_occluder_set_polygon",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 911
+    },
+    {
+      "name": "canvas_light_occluder_set_as_sdf_collision",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 912
+    },
+    {
+      "name": "canvas_light_occluder_set_transform",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 913
+    },
+    {
+      "name": "canvas_light_occluder_set_light_mask",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 914
+    },
+    {
+      "name": "canvas_light_occluder_set_interpolated",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 916
+    },
+    {
+      "name": "canvas_light_occluder_reset_physics_interpolation",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 917
+    },
+    {
+      "name": "canvas_light_occluder_transform_physics_interpolation",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 918
+    },
+    {
+      "name": "canvas_occluder_polygon_create",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 922
+    },
+    {
+      "name": "canvas_occluder_polygon_set_shape",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 923
+    },
+    {
+      "name": "canvas_occluder_polygon_set_cull_mode",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 925
+    },
+    {
+      "name": "canvas_set_shadow_texture_size",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 927
+    },
+    {
+      "name": "_debug_canvas_item_get_rect",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 930
+    },
+    {
+      "name": "global_shader_parameter_add",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 934
+    },
+    {
+      "name": "global_shader_parameter_remove",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 935
+    },
+    {
+      "name": "global_shader_parameter_get_list",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 936
+    },
+    {
+      "name": "global_shader_parameter_set",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 938
+    },
+    {
+      "name": "global_shader_parameter_set_override",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 939
+    },
+    {
+      "name": "global_shader_parameter_get",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 941
+    },
+    {
+      "name": "global_shader_parameter_get_type",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 942
+    },
+    {
+      "name": "global_shader_parameters_load_settings",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 944
+    },
+    {
+      "name": "global_shader_parameters_clear",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 945
+    },
+    {
+      "name": "free_rid",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 951
+    },
+    {
+      "name": "set_physics_interpolation_enabled",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 960
+    },
+    {
+      "name": "request_frame_drawn_callback",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 964
+    },
+    {
+      "name": "draw",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 966
+    },
+    {
+      "name": "sync",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 967
+    },
+    {
+      "name": "has_changed",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 968
+    },
+    {
+      "name": "init",
+      "pure": false,
+      "override": false,
+      "destructor": false,
+      "line": 969
+    },
+    {
+      "name": "finish",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 970
+    },
+    {
+      "name": "tick",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 971
+    },
+    {
+      "name": "pre_draw",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 972
+    },
+    {
+      "name": "get_rendering_info",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 976
+    },
+    {
+      "name": "get_video_adapter_name",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 977
+    },
+    {
+      "name": "get_video_adapter_vendor",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 978
+    },
+    {
+      "name": "get_video_adapter_type",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 979
+    },
+    {
+      "name": "get_video_adapter_api_version",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 980
+    },
+    {
+      "name": "set_frame_profiling_enabled",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 982
+    },
+    {
+      "name": "get_frame_profile",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 983
+    },
+    {
+      "name": "get_frame_profile_frame",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 984
+    },
+    {
+      "name": "get_frame_setup_time_cpu",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 986
+    },
+    {
+      "name": "gi_set_use_half_resolution",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 988
+    },
+    {
+      "name": "get_test_cube",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 992
+    },
+    {
+      "name": "get_test_texture",
+      "pure": false,
+      "override": false,
+      "destructor": false,
+      "line": 994
+    },
+    {
+      "name": "get_white_texture",
+      "pure": false,
+      "override": false,
+      "destructor": false,
+      "line": 995
+    },
+    {
+      "name": "sdfgi_set_debug_probe_select",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 997
+    },
+    {
+      "name": "make_sphere_mesh",
+      "pure": false,
+      "override": false,
+      "destructor": false,
+      "line": 999
+    },
+    {
+      "name": "mesh_add_surface_from_mesh_data",
+      "pure": false,
+      "override": false,
+      "destructor": false,
+      "line": 1001
+    },
+    {
+      "name": "mesh_add_surface_from_planes",
+      "pure": false,
+      "override": false,
+      "destructor": false,
+      "line": 1002
+    },
+    {
+      "name": "set_boot_image_with_stretch",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 1006
+    },
+    {
+      "name": "get_default_clear_color",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 1011
+    },
+    {
+      "name": "set_default_clear_color",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 1012
+    },
+    {
+      "name": "has_feature",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 1018
+    },
+    {
+      "name": "has_os_feature",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 1020
+    },
+    {
+      "name": "set_debug_generate_wireframes",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 1022
+    },
+    {
+      "name": "call_set_vsync_mode",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 1024
+    },
+    {
+      "name": "is_low_end",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 1026
+    },
+    {
+      "name": "set_print_gpu_profile",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 1028
+    },
+    {
+      "name": "get_maximum_viewport_size",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 1030
+    },
+    {
+      "name": "is_on_render_thread",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 1038
+    },
+    {
+      "name": "call_on_render_thread",
+      "pure": true,
+      "override": false,
+      "destructor": false,
+      "line": 1039
+    },
+    {
+      "name": "~RenderingServer",
+      "pure": false,
+      "override": false,
+      "destructor": true,
+      "line": 1049
+    }
+  ],
+  "wanted_slots": {
+    "canvas_item_add_rect": 457,
+    "canvas_item_add_texture_rect": 460,
+    "canvas_item_add_texture_rect_region": 461,
+    "canvas_item_add_msdf_texture_rect_region": 462,
+    "canvas_item_add_polygon": 466,
+    "texture_2d_create": 1,
+    "texture_2d_update": 8,
+    "free": 542,
+    "get_default_clear_color": 570,
+    "canvas_item_add_triangle_array": 467,
+    "canvas_item_add_mesh": 468,
+    "canvas_item_add_multimesh": 469,
+    "canvas_item_add_nine_patch": 464,
+    "canvas_item_add_primitive": 465,
+    "canvas_item_add_line": 454,
+    "canvas_item_add_polyline": 455,
+    "canvas_item_add_circle": 459,
+    "canvas_item_add_set_transform": 471,
+    "canvas_item_set_transform": 445,
+    "canvas_item_set_modulate": 449,
+    "canvas_item_create": 438,
+    "canvas_item_clear": 479,
+    "canvas_item_set_material": 481,
+    "mesh_create": 53,
+    "mesh_add_surface": 64,
+    "mesh_surface_update_vertex_region": 68,
+    "mesh_surface_update_attribute_region": 69,
+    "mesh_clear": 82,
+    "mesh_set_custom_aabb": 76,
+    "shader_create_from_code": 35,
+    "shader_set_code": 36,
+    "material_set_param": 47,
+    "viewport_attach_canvas": 302,
+    "viewport_set_canvas_transform": 304,
+    "canvas_create": 427,
+    "canvas_item_set_parent": 439,
+    "canvas_item_set_visible": 442,
+    "canvas_item_set_clip": 446,
+    "canvas_item_set_custom_rect": 448,
+    "canvas_item_set_self_modulate": 450,
+    "canvas_item_set_visibility_layer": 451,
+    "canvas_item_set_z_index": 475,
+    "canvas_item_set_draw_index": 480,
+    "canvas_item_set_z_as_relative_to_parent": 476,
+    "canvas_item_set_draw_behind_parent": 452,
+    "texture_2d_placeholder_create": 13,
+    "texture_replace": 19,
+    "viewport_set_default_canvas_item_texture_filter": 310,
+    "viewport_set_default_canvas_item_texture_repeat": 311,
+    "canvas_texture_create": 433,
+    "canvas_texture_set_channel": 434,
+    "canvas_texture_set_shading_parameters": 435,
+    "canvas_texture_set_texture_filter": 436,
+    "canvas_texture_set_texture_repeat": 437,
+    "canvas_item_set_default_texture_filter": 440,
+    "canvas_item_set_default_texture_repeat": 441,
+    "canvas_item_add_lcd_texture_rect_region": 463,
+    "canvas_item_add_clip_ignore": 472,
+    "canvas_item_add_multiline": 456,
+    "canvas_item_add_particles": 470,
+    "canvas_item_add_animation_slice": 473,
+    "canvas_item_attach_skeleton": 478,
+    "mesh_create_from_surfaces": 52,
+    "mesh_surface_update_skin_region": 70,
+    "mesh_surface_update_index_region": 71,
+    "mesh_surface_remove": 81,
+    "shader_create": 34,
+    "shader_set_default_texture_parameter": 41,
+    "material_create": 44,
+    "material_create_from_shader": 45,
+    "material_set_shader": 46,
+    "material_set_next_pass": 50,
+    "material_set_render_priority": 49,
+    "canvas_set_modulate": 430,
+    "canvas_item_set_use_parent_material": 482,
+    "canvas_item_set_instance_shader_parameter": 483,
+    "canvas_light_attach_to_canvas": 496,
+    "viewport_remove_canvas": 303,
+    "viewport_set_global_canvas_transform": 312,
+    "viewport_set_canvas_stacking": 313,
+    "canvas_set_item_mirroring": 428,
+    "canvas_set_item_repeat": 429,
+    "canvas_set_parent": 431,
+    "texture_set_path": 21,
+    "canvas_item_set_copy_to_backbuffer": 477,
+    "canvas_item_set_canvas_group_mode": 488,
+    "draw": 545,
+    "multimesh_create": 84,
+    "multimesh_allocate_data": 85,
+    "multimesh_set_mesh": 87,
+    "multimesh_instance_set_transform": 88,
+    "multimesh_instance_set_transform_2d": 89,
+    "multimesh_instance_set_color": 90,
+    "multimesh_instance_set_custom_data": 91,
+    "multimesh_set_custom_aabb": 94,
+    "multimesh_set_buffer": 100,
+    "multimesh_set_buffer_interpolated": 104,
+    "multimesh_set_physics_interpolated": 105,
+    "multimesh_set_visible_instances": 109,
+    "particles_create": 210,
+    "particles_set_mode": 211,
+    "particles_set_emitting": 212,
+    "particles_set_amount": 214,
+    "particles_set_amount_ratio": 215,
+    "particles_set_lifetime": 216,
+    "particles_set_one_shot": 217,
+    "particles_set_pre_process_time": 218,
+    "particles_request_process_time": 219,
+    "particles_set_explosiveness_ratio": 220,
+    "particles_set_randomness_ratio": 221,
+    "particles_set_custom_aabb": 222,
+    "particles_set_speed_scale": 223,
+    "particles_set_use_local_coordinates": 224,
+    "particles_set_process_material": 225,
+    "particles_set_fixed_fps": 226,
+    "particles_set_interpolate": 227,
+    "particles_set_fractional_delta": 228,
+    "particles_set_collision_base_size": 229,
+    "particles_set_seed": 230,
+    "particles_set_transform_align": 231,
+    "particles_set_trails": 234,
+    "particles_set_trail_bind_poses": 235,
+    "particles_request_process": 237,
+    "particles_restart": 238,
+    "particles_set_subemitter": 239,
+    "particles_emit": 240,
+    "particles_set_draw_order": 241,
+    "particles_set_draw_passes": 242,
+    "particles_set_draw_pass_mesh": 243,
+    "particles_set_emission_transform": 245,
+    "particles_set_emitter_velocity": 246,
+    "particles_set_interp_to_end": 247,
+    "canvas_item_set_use_identity_transform": 453,
+    "texture_set_size_override": 20,
+    "texture_proxy_create": 5,
+    "texture_proxy_update": 11,
+    "viewport_create": 279,
+    "viewport_set_size": 281,
+    "viewport_set_active": 282,
+    "viewport_set_parent_viewport": 283,
+    "viewport_set_canvas_cull_mask": 284,
+    "viewport_set_update_mode": 292,
+    "viewport_set_clear_mode": 294,
+    "viewport_get_texture": 296,
+    "viewport_set_disable_3d": 298,
+    "viewport_set_disable_2d": 299,
+    "viewport_attach_camera": 300,
+    "viewport_set_scenario": 301,
+    "viewport_set_transparent_background": 305,
+    "viewport_set_use_hdr_2d": 306,
+    "viewport_set_snap_2d_transforms_to_pixel": 308,
+    "viewport_set_snap_2d_vertices_to_pixel": 309,
+    "viewport_set_msaa_2d": 318,
+    "instance_set_scenario": 396
+  },
+  "wanted_slot_aliases": {
+    "canvas_item_add_rect": ["canvas_item_add_rect"],
+    "canvas_item_add_texture_rect": ["canvas_item_add_texture_rect"],
+    "canvas_item_add_texture_rect_region": [
+      "canvas_item_add_texture_rect_region"
+    ],
+    "canvas_item_add_msdf_texture_rect_region": [
+      "canvas_item_add_msdf_texture_rect_region"
+    ],
+    "canvas_item_add_polygon": ["canvas_item_add_polygon"],
+    "texture_2d_create": ["texture_2d_create"],
+    "texture_2d_update": ["texture_2d_update"],
+    "free": ["free", "free_rid"],
+    "get_default_clear_color": ["get_default_clear_color"],
+    "canvas_item_add_triangle_array": ["canvas_item_add_triangle_array"],
+    "canvas_item_add_mesh": ["canvas_item_add_mesh"],
+    "canvas_item_add_multimesh": ["canvas_item_add_multimesh"],
+    "canvas_item_add_nine_patch": ["canvas_item_add_nine_patch"],
+    "canvas_item_add_primitive": ["canvas_item_add_primitive"],
+    "canvas_item_add_line": ["canvas_item_add_line"],
+    "canvas_item_add_polyline": ["canvas_item_add_polyline"],
+    "canvas_item_add_circle": ["canvas_item_add_circle"],
+    "canvas_item_add_set_transform": ["canvas_item_add_set_transform"],
+    "canvas_item_set_transform": ["canvas_item_set_transform"],
+    "canvas_item_set_modulate": ["canvas_item_set_modulate"],
+    "canvas_item_create": ["canvas_item_create"],
+    "canvas_item_clear": ["canvas_item_clear"],
+    "canvas_item_set_material": ["canvas_item_set_material"],
+    "mesh_create": ["mesh_create"],
+    "mesh_add_surface": ["mesh_add_surface"],
+    "mesh_surface_update_vertex_region": ["mesh_surface_update_vertex_region"],
+    "mesh_surface_update_attribute_region": [
+      "mesh_surface_update_attribute_region"
+    ],
+    "mesh_clear": ["mesh_clear"],
+    "mesh_set_custom_aabb": ["mesh_set_custom_aabb"],
+    "shader_create_from_code": ["shader_create_from_code"],
+    "shader_set_code": ["shader_set_code"],
+    "material_set_param": ["material_set_param"],
+    "viewport_attach_canvas": ["viewport_attach_canvas"],
+    "viewport_set_canvas_transform": ["viewport_set_canvas_transform"],
+    "canvas_create": ["canvas_create"],
+    "canvas_item_set_parent": ["canvas_item_set_parent"],
+    "canvas_item_set_visible": ["canvas_item_set_visible"],
+    "canvas_item_set_clip": ["canvas_item_set_clip"],
+    "canvas_item_set_custom_rect": ["canvas_item_set_custom_rect"],
+    "canvas_item_set_self_modulate": ["canvas_item_set_self_modulate"],
+    "canvas_item_set_visibility_layer": ["canvas_item_set_visibility_layer"],
+    "canvas_item_set_z_index": ["canvas_item_set_z_index"],
+    "canvas_item_set_draw_index": ["canvas_item_set_draw_index"],
+    "canvas_item_set_z_as_relative_to_parent": [
+      "canvas_item_set_z_as_relative_to_parent"
+    ],
+    "canvas_item_set_draw_behind_parent": [
+      "canvas_item_set_draw_behind_parent"
+    ],
+    "texture_2d_placeholder_create": ["texture_2d_placeholder_create"],
+    "texture_replace": ["texture_replace"],
+    "viewport_set_default_canvas_item_texture_filter": [
+      "viewport_set_default_canvas_item_texture_filter"
+    ],
+    "viewport_set_default_canvas_item_texture_repeat": [
+      "viewport_set_default_canvas_item_texture_repeat"
+    ],
+    "canvas_texture_create": ["canvas_texture_create"],
+    "canvas_texture_set_channel": ["canvas_texture_set_channel"],
+    "canvas_texture_set_shading_parameters": [
+      "canvas_texture_set_shading_parameters"
+    ],
+    "canvas_texture_set_texture_filter": ["canvas_texture_set_texture_filter"],
+    "canvas_texture_set_texture_repeat": ["canvas_texture_set_texture_repeat"],
+    "canvas_item_set_default_texture_filter": [
+      "canvas_item_set_default_texture_filter"
+    ],
+    "canvas_item_set_default_texture_repeat": [
+      "canvas_item_set_default_texture_repeat"
+    ],
+    "canvas_item_add_lcd_texture_rect_region": [
+      "canvas_item_add_lcd_texture_rect_region"
+    ],
+    "canvas_item_add_clip_ignore": ["canvas_item_add_clip_ignore"],
+    "canvas_item_add_multiline": ["canvas_item_add_multiline"],
+    "canvas_item_add_particles": ["canvas_item_add_particles"],
+    "canvas_item_add_animation_slice": ["canvas_item_add_animation_slice"],
+    "canvas_item_attach_skeleton": ["canvas_item_attach_skeleton"],
+    "mesh_create_from_surfaces": ["mesh_create_from_surfaces"],
+    "mesh_surface_update_skin_region": ["mesh_surface_update_skin_region"],
+    "mesh_surface_update_index_region": ["mesh_surface_update_index_region"],
+    "mesh_surface_remove": ["mesh_surface_remove"],
+    "shader_create": ["shader_create"],
+    "shader_set_default_texture_parameter": [
+      "shader_set_default_texture_parameter"
+    ],
+    "material_create": ["material_create"],
+    "material_create_from_shader": ["material_create_from_shader"],
+    "material_set_shader": ["material_set_shader"],
+    "material_set_next_pass": ["material_set_next_pass"],
+    "material_set_render_priority": ["material_set_render_priority"],
+    "canvas_set_modulate": ["canvas_set_modulate"],
+    "canvas_item_set_use_parent_material": [
+      "canvas_item_set_use_parent_material"
+    ],
+    "canvas_item_set_instance_shader_parameter": [
+      "canvas_item_set_instance_shader_parameter"
+    ],
+    "canvas_light_attach_to_canvas": ["canvas_light_attach_to_canvas"],
+    "viewport_remove_canvas": ["viewport_remove_canvas"],
+    "viewport_set_global_canvas_transform": [
+      "viewport_set_global_canvas_transform"
+    ],
+    "viewport_set_canvas_stacking": ["viewport_set_canvas_stacking"],
+    "canvas_set_item_mirroring": ["canvas_set_item_mirroring"],
+    "canvas_set_item_repeat": ["canvas_set_item_repeat"],
+    "canvas_set_parent": ["canvas_set_parent"],
+    "texture_set_path": ["texture_set_path"],
+    "canvas_item_set_copy_to_backbuffer": [
+      "canvas_item_set_copy_to_backbuffer"
+    ],
+    "canvas_item_set_canvas_group_mode": ["canvas_item_set_canvas_group_mode"],
+    "draw": ["draw"],
+    "multimesh_create": ["multimesh_create"],
+    "multimesh_allocate_data": ["multimesh_allocate_data"],
+    "multimesh_set_mesh": ["multimesh_set_mesh"],
+    "multimesh_instance_set_transform": ["multimesh_instance_set_transform"],
+    "multimesh_instance_set_transform_2d": [
+      "multimesh_instance_set_transform_2d"
+    ],
+    "multimesh_instance_set_color": ["multimesh_instance_set_color"],
+    "multimesh_instance_set_custom_data": [
+      "multimesh_instance_set_custom_data"
+    ],
+    "multimesh_set_custom_aabb": ["multimesh_set_custom_aabb"],
+    "multimesh_set_buffer": ["multimesh_set_buffer"],
+    "multimesh_set_buffer_interpolated": ["multimesh_set_buffer_interpolated"],
+    "multimesh_set_physics_interpolated": [
+      "multimesh_set_physics_interpolated"
+    ],
+    "multimesh_set_visible_instances": ["multimesh_set_visible_instances"],
+    "particles_create": ["particles_create"],
+    "particles_set_mode": ["particles_set_mode"],
+    "particles_set_emitting": ["particles_set_emitting"],
+    "particles_set_amount": ["particles_set_amount"],
+    "particles_set_amount_ratio": ["particles_set_amount_ratio"],
+    "particles_set_lifetime": ["particles_set_lifetime"],
+    "particles_set_one_shot": ["particles_set_one_shot"],
+    "particles_set_pre_process_time": ["particles_set_pre_process_time"],
+    "particles_request_process_time": ["particles_request_process_time"],
+    "particles_set_explosiveness_ratio": ["particles_set_explosiveness_ratio"],
+    "particles_set_randomness_ratio": ["particles_set_randomness_ratio"],
+    "particles_set_custom_aabb": ["particles_set_custom_aabb"],
+    "particles_set_speed_scale": ["particles_set_speed_scale"],
+    "particles_set_use_local_coordinates": [
+      "particles_set_use_local_coordinates"
+    ],
+    "particles_set_process_material": ["particles_set_process_material"],
+    "particles_set_fixed_fps": ["particles_set_fixed_fps"],
+    "particles_set_interpolate": ["particles_set_interpolate"],
+    "particles_set_fractional_delta": ["particles_set_fractional_delta"],
+    "particles_set_collision_base_size": ["particles_set_collision_base_size"],
+    "particles_set_seed": ["particles_set_seed"],
+    "particles_set_transform_align": ["particles_set_transform_align"],
+    "particles_set_trails": ["particles_set_trails"],
+    "particles_set_trail_bind_poses": ["particles_set_trail_bind_poses"],
+    "particles_request_process": ["particles_request_process"],
+    "particles_restart": ["particles_restart"],
+    "particles_set_subemitter": ["particles_set_subemitter"],
+    "particles_emit": ["particles_emit"],
+    "particles_set_draw_order": ["particles_set_draw_order"],
+    "particles_set_draw_passes": ["particles_set_draw_passes"],
+    "particles_set_draw_pass_mesh": ["particles_set_draw_pass_mesh"],
+    "particles_set_emission_transform": ["particles_set_emission_transform"],
+    "particles_set_emitter_velocity": ["particles_set_emitter_velocity"],
+    "particles_set_interp_to_end": ["particles_set_interp_to_end"],
+    "canvas_item_set_use_identity_transform": [
+      "canvas_item_set_use_identity_transform"
+    ],
+    "texture_set_size_override": ["texture_set_size_override"],
+    "texture_proxy_create": ["texture_proxy_create"],
+    "texture_proxy_update": ["texture_proxy_update"],
+    "viewport_create": ["viewport_create"],
+    "viewport_set_size": ["viewport_set_size"],
+    "viewport_set_active": ["viewport_set_active"],
+    "viewport_set_parent_viewport": ["viewport_set_parent_viewport"],
+    "viewport_set_canvas_cull_mask": ["viewport_set_canvas_cull_mask"],
+    "viewport_set_update_mode": ["viewport_set_update_mode"],
+    "viewport_set_clear_mode": ["viewport_set_clear_mode"],
+    "viewport_get_texture": ["viewport_get_texture"],
+    "viewport_set_disable_3d": ["viewport_set_disable_3d"],
+    "viewport_set_disable_2d": ["viewport_set_disable_2d"],
+    "viewport_attach_camera": ["viewport_attach_camera"],
+    "viewport_set_scenario": ["viewport_set_scenario"],
+    "viewport_set_transparent_background": [
+      "viewport_set_transparent_background"
+    ],
+    "viewport_set_use_hdr_2d": ["viewport_set_use_hdr_2d"],
+    "viewport_set_snap_2d_transforms_to_pixel": [
+      "viewport_set_snap_2d_transforms_to_pixel"
+    ],
+    "viewport_set_snap_2d_vertices_to_pixel": [
+      "viewport_set_snap_2d_vertices_to_pixel"
+    ],
+    "viewport_set_msaa_2d": ["viewport_set_msaa_2d"],
+    "instance_set_scenario": ["instance_set_scenario"]
+  },
+  "anchor_selection": "all-non-pure-new-virtuals"
+}

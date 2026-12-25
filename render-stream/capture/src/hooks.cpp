@@ -696,6 +696,23 @@ void hooks_adopt_instance_param(uint64_t item, const std::string &name, const vo
 #endif
 }
 
+namespace {
+
+// The function to put in a slot. A hook forwards with its own signature, so a method whose
+// signature differs between engines has one thunk per signature; kSpecs holds 4.5.1's.
+void *hook_for_engine(const HookSpec &spec) {
+  const EngineProfile &engine = engine_profile();
+  if (spec.id == kViewportSetSize && engine.viewport_size_has_view_count) {
+    return viewport_set_size_views_thunk();
+  }
+  if (spec.id == kParticlesRequestProcessTime && engine.particle_process_time_has_residual) {
+    return particles_request_process_time_residual_thunk();
+  }
+  return spec.hook;
+}
+
+}  // namespace
+
 bool hooks_plan(const Calibration &calib, HookPlan *plan) {
   *plan = HookPlan();
   g_planned_names.clear();
@@ -705,6 +722,8 @@ bool hooks_plan(const Calibration &calib, HookPlan *plan) {
   const char *cache_dir = grc::rs::env("GRC_TEXTURE_CACHE_DIR");
   g_path_hook_records = cache_dir != nullptr && cache_dir[0] != '\0';
   g_canvas_group_mode_invalid.store(0);
+  g_viewport_view_count_other.store(0);
+  g_particle_residual_nonzero.store(0);
 #if SCENEWIRE_DEV_PATHS
   for (size_t i = 0; i < kHookCount; ++i) {
     g_mm_seen[i].store(0);
@@ -741,7 +760,7 @@ bool hooks_plan(const Calibration &calib, HookPlan *plan) {
     }
     SlotReplacement replacement;
     replacement.index = static_cast<size_t>(index);
-    replacement.hook = spec.hook;
+    replacement.hook = hook_for_engine(spec);
     replacement.original_out = &g_original[spec.id];
     // LS1 (rs_standby.h): also installed in the standby table.
     replacement.standby = rs::standby_hook(spec.name);
@@ -880,6 +899,8 @@ uint64_t hooks_entries() { return g_hook_entries.load(std::memory_order_relaxed)
 void hooks_attachment_reset() {
   hooks_attachment_release();
   g_canvas_group_mode_invalid.store(0, std::memory_order_relaxed);
+  g_viewport_view_count_other.store(0, std::memory_order_relaxed);
+  g_particle_residual_nonzero.store(0, std::memory_order_relaxed);
   g_mesh_region_rehashes.store(0, std::memory_order_relaxed);
   g_hook_entries.store(0, std::memory_order_relaxed);
   for (auto &v : g_count) v.store(0, std::memory_order_relaxed);

@@ -46,6 +46,7 @@ int main(int argc,char **argv) {
     {"MegaDot v4.5.2.m.1.mono.custom_build", EnginePath::unsupported, "different patch refused"},
     {"Godot Engine v4.5.1.stable.custom_build", EnginePath::unsupported, "unverified Godot custom build refused"},
     {"", EnginePath::unsupported, "empty version refused"},
+    {"Godot Engine v4.7.2.stable.official", EnginePath::unsupported, "4.7.2 has no audio hooks"},
     {"MegaDot v4.5.10.m.14.mono.custom_build", EnginePath::unsupported, "patch prefix collision refused"},
     {"MegaDot v4.5.1", EnginePath::unsupported, "missing build separator refused"},
     {"MegaDot v4.5.1.", EnginePath::unsupported, "missing build suffix refused"},
