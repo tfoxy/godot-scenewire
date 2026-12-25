@@ -5,7 +5,9 @@
 //! RenderingServer call stream (`ops.rs`) as ptrcalls. GDScript keeps configuration, I/O,
 //! evidence and shots.
 //!
-//! Every function takes the handle `rsc_new()` returned. Answers land in three per-handle buffers
+//! The WebTransport client has a handle of its own ([`wt`], the `RsWebTransport` class).
+//!
+//! Every other function takes the handle `rsc_new()` returned. Answers land in three per-handle buffers
 //! the shim reads right after the call: `rsc_vt` (a Variant tree), `rsc_text` (bytes) and
 //! `rsc_ops_words`/`rsc_ops_arena` (RenderingServer calls). A panic is caught at this boundary and
 //! reported as an `internal` error; the handle is unusable afterwards.
@@ -19,6 +21,7 @@ pub mod ops;
 pub mod plan;
 pub mod skip_readers;
 pub mod vt;
+pub mod wt;
 
 use crate::core::Core;
 use std::panic::{catch_unwind, AssertUnwindSafe};

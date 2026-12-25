@@ -19,7 +19,8 @@ the notices in binary redistributions. One text file carries every licence text,
 With --adapter, the file covers the native receiver adapter (librs_core_ext.so for Android arm64,
 rs_core_ext.dll for Windows x86_64) instead: the GDExtension interface header, the statically linked
 toolchain runtimes (the Android NDK's LLVM notices, or llvm-mingw's as above), the Rust standard
-library and the crates rs-core-capi links for that target. Scenewire's own crates are not listed.
+library and the crates rs-core-capi links for that target, the WebTransport client's among them
+(the vendored wtransport, QUIC and TLS). Scenewire's own crates are not listed.
 The adapter build scripts write it beside the library, so an app that ships the adapter ships its
 notices.
 

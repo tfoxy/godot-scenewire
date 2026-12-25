@@ -31,9 +31,9 @@ case "${1:-}" in
   *) echo "usage: $0 [--no-test]" >&2; exit 2 ;;
 esac
 
-cargo build --offline --release --manifest-path "${CAPI}/Cargo.toml"
+cargo build --offline --locked --release --manifest-path "${CAPI}/Cargo.toml"
 if [ "${test}" = 1 ]; then
-  cargo test --offline --release --manifest-path "${CAPI}/Cargo.toml"
+  cargo test --offline --locked --release --manifest-path "${CAPI}/Cargo.toml"
 fi
 
 mkdir -p "${OUT}"

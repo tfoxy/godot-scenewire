@@ -38,6 +38,12 @@ extends RefCounted
 ## the host, which falls straight through the existing "non-200 status" rule above into
 ## resource-unavailable -- no separate handling needed.
 ##
+## use_web_transport() sends every GET over a WebTransport session instead, each on its own stream
+## (render-stream.md "Out-of-band resources"); only the byte source changes. A reply names a status
+## and a coding, so `headers` holds Content-Length and, for a coded body, Content-Encoding. The
+## session refuses a coding this receiver did not ask for before the body, so that result has no
+## bytes and no Content-Length.
+##
 
 const READ_CHUNK: int = 65536
 ## A bound on the polls one poll() call makes (each one non-blocking).
@@ -45,6 +51,10 @@ const MAX_POLLS_PER_CALL: int = 64
 ## The largest decoded body a coded response may declare (a bound on a hostile frame header).
 const MAX_DECODED_BYTES: int = 1 << 30
 const KEPT_HEADERS: Array[String] = ["Content-Type", "Content-Length", "Cache-Control", "ETag", "Content-Encoding", "Vary", "Transfer-Encoding", "Connection"]
+## RsWebTransport's answer to a GET whose session ended or was replaced.
+const SESSION_CLOSED: String = "session closed"
+## Starts its answer to a 200 in a coding the GET did not accept; the coding's name follows.
+const CODING_REFUSED: String = "resource reply: coding not accepted: "
 
 var host: String = ""
 var port: int = 0
@@ -72,6 +82,11 @@ var _delay_until_msec: int = 0
 var _deadline_msec: int = 0
 var _connects: int = 0
 var _http_poll_error: Error = OK
+## The RsWebTransport every GET goes over, or null for HTTP.
+var _wt: RefCounted = null
+## The running GET's request id on it, or 0.
+var _wt_id: int = 0
+var _session_lost: bool = false
 
 
 func _init(target_host: String, target_port: int, prefix: String, timeout: int, delay: int, token: String = "") -> void:
@@ -84,8 +99,21 @@ func _init(target_host: String, target_port: int, prefix: String, timeout: int, 
 
 
 
+## Every GET of this fetcher goes over `session` (an RsWebTransport); host, port and scheme are
+## then unused. Call before start().
+func use_web_transport(session: RefCounted) -> void:
+	_wt = session
+
+
+## Whether the queue failed because the WebTransport session ended under it.
+func session_lost() -> bool:
+	return _session_lost
+
+
 ## Queues `hashes` (fetched in this order). Clears the previous results.
 func start(hashes: Array[String]) -> void:
+	_cancel_wt_get()
+	_session_lost = false
 	results.clear()
 	error = ""
 	_queue = hashes.duplicate()
@@ -126,9 +154,22 @@ func cancel() -> void:
 	_queue.clear()
 	_current = {}
 	_phase = "idle"
+	_session_lost = false
+	_disconnect()
+
+
+## Ends whatever carries the current GET.
+func _disconnect() -> void:
+	_cancel_wt_get()
 	if _client != null:
 		_client.close()
 		_client = null
+
+
+func _cancel_wt_get() -> void:
+	if _wt_id != 0:
+		_wt.call("cancel_resource", _wt_id)
+		_wt_id = 0
 
 
 func _next() -> void:
@@ -159,9 +200,7 @@ func _fail(detail: String) -> void:
 	_current = {}
 	_queue.clear()
 	_phase = "idle"
-	if _client != null:
-		_client.close()
-		_client = null
+	_disconnect()
 
 
 ## Starts the current fetch: on the open connection if it is still connected, else a new one.
@@ -171,6 +210,10 @@ func _issue() -> void:
 	_reused = false
 	_http_poll_error = OK
 	_deadline_msec = Time.get_ticks_msec() + timeout_ms
+	if _wt != null:
+		_wt_id = _wt.call("request_resource", path_prefix + str(_current["hash"]), auth_token, accept_encoding)
+		_phase = "requesting"
+		return
 	if _client != null:
 		_client.poll()
 		if _client.get_status() == HTTPClient.STATUS_CONNECTED:
@@ -202,8 +245,7 @@ func _request_failed(detail: String) -> void:
 
 func _backoff(code: int) -> void:
 	# Discard any error body with its connection. The next attempt gets a fresh deadline.
-	_client.close()
-	_client = null
+	_disconnect()
 	_phase = "retry"
 	_delay_until_msec = Time.get_ticks_msec() + _retry_ms
 	print("[receiver-fetch] HTTP %d for %s, retry in %d ms" % [code, _current["hash"], _retry_ms])
@@ -256,10 +298,13 @@ func _poll_once() -> bool:
 		return done()
 	if Time.get_ticks_msec() > _deadline_msec:
 		var detail := "GET %s%s: no complete response within %d ms (RS_RECEIVER_FETCH_TIMEOUT_MS)" % [path_prefix, _current["hash"], timeout_ms]
-		if _phase == "requesting":
+		if _phase == "requesting" and _wt == null:
 			_request_failed(detail)
 		else:
 			_fail(detail)
+		return done()
+	if _wt != null:
+		_poll_web_transport()
 		return done()
 	# Read buffered data before checking the connection again. A TLS peer
 	# can close after sending the final record while HTTPClient still has
@@ -294,6 +339,44 @@ func _poll_once() -> bool:
 		"body":
 			_read_body(status)
 	return done()
+
+
+## Takes the running GET's reply, skipping those of replaced or cancelled requests.
+func _poll_web_transport() -> void:
+	var reply: Variant = _wt.call("take_response")
+	while reply != null and RsWire.as_int(reply["id"]) != _wt_id:
+		reply = _wt.call("take_response")
+	if reply == null:
+		return
+	var answer: Dictionary = reply
+	# Answered: nothing to cancel.
+	_wt_id = 0
+	if answer.has("error"):
+		var reason: String = answer["error"]
+		if reason.begins_with(CODING_REFUSED):
+			var refused: String = reason.trim_prefix(CODING_REFUSED)
+			_current["status"] = 200
+			_current["headers"] = {"Content-Encoding": refused}
+			_current["content_encoding"] = refused
+			_fail_unasked(refused)
+			return
+		_session_lost = reason == SESSION_CLOSED
+		_fail("GET %s%s: %s" % [path_prefix, _current["hash"], reason])
+		return
+	var code: int = answer["status"]
+	if code == 503:
+		_backoff(code)
+		return
+	var data: PackedByteArray = answer["data"]
+	var coding: int = answer["coding"]
+	var headers: Dictionary = {"Content-Length": str(data.size())}
+	if coding != 0:
+		headers["Content-Encoding"] = {1: "gzip", 2: "zstd"}.get(coding, "coding %d" % coding)
+	_current["status"] = code
+	_current["headers"] = headers
+	_current["data"] = data
+	_trace("reply")
+	_complete()
 
 
 func _headers_ready() -> void:
@@ -352,6 +435,12 @@ func _read_body(status: HTTPClient.Status) -> void:
 	if (body_length >= 0 and data.size() != body_length) or (chunked and status == HTTPClient.STATUS_DISCONNECTED):
 		_fail("GET %s%s: truncated response body (%d bytes, Content-Length %d, chunked %s)" % [path_prefix, _current["hash"], data.size(), body_length, chunked])
 		return
+	_complete()
+
+
+## The whole body is in `_current`: check the status, decode, and start the next GET.
+func _complete() -> void:
+	var data: PackedByteArray = _current["data"]
 	_current["bytes"] = data.size()
 	_current["wire_bytes"] = data.size()
 	_current["end_us"] = Time.get_ticks_usec()
@@ -387,7 +476,7 @@ func _decode_content_encoding() -> bool:
 	var hash: String = _current["hash"]
 	_current["content_encoding"] = coding
 	if mode < 0:
-		_fail_invalid("GET %s%s: Content-Encoding %s, which this receiver did not ask for (Accept-Encoding: %s)" % [path_prefix, hash, coding, accept_encoding])
+		_fail_unasked(coding)
 		return false
 	var start_us: int = Time.get_ticks_usec()
 	var coded: PackedByteArray = _current["data"]
@@ -432,6 +521,10 @@ static func zstd_content_size(frame: PackedByteArray) -> int:
 			return frame.decode_u32(offset)
 	var wide: int = frame.decode_s64(offset)
 	return wide if wide > 0 else -1
+
+
+func _fail_unasked(coding: String) -> void:
+	_fail_invalid("GET %s%s: Content-Encoding %s, which this receiver did not ask for (Accept-Encoding: %s)" % [path_prefix, _current["hash"], coding, accept_encoding])
 
 
 ## G8kz: _fail() with the resource-invalid code (a body that arrived but cannot be used).

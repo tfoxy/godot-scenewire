@@ -164,6 +164,12 @@ extends Node
 ##                               transaction arrives
 ##   RS_RECEIVER_ALLOW_LAN       "1" lets RS_RECEIVER_URL be
 ##                               ws://<IPv4>:<port>/... (the gate 8 lan leg); default: loopback only
+##   RS_RECEIVER_WT_URL          https://127.0.0.1:<port>/render-stream or https://[::1]:<port>/...:
+##                               the session and its resource GETs go over WebTransport instead,
+##                               and RS_RECEIVER_URL must be unset. RS_RECEIVER_ALLOW_LAN=1 also
+##                               accepts https://<IPv4>:<port>/...
+##   RS_RECEIVER_WT_CERT_SHA256  the accepted certificate's SHA-256, 64 hex digits (several
+##                               comma-separated); required with RS_RECEIVER_WT_URL
 ##   RS_RECEIVER_TOKEN_FILE      absolute path to a file with the 64-digit lowercase hex bearer
 ##                               token, sent in the hello and on each resource GET
 ##   RS_RECEIVER_PROTOCOL        Must be 24 when set. The receiver offers render-stream.24
@@ -1146,7 +1152,8 @@ func _begin_session(accepted: Dictionary) -> bool:
 	if _live and fetch == "http":
 		var http_path: Variant = resources_meta["http_path"]
 		var origin: Dictionary = _url_origin(_url)
-		if http_path == null or (origin.is_empty() and (_client == null or _client.resource_base.is_empty())):
+		var wt: RefCounted = _client.web_transport() if _client != null else null
+		if http_path == null or (wt == null and origin.is_empty() and (_client == null or _client.resource_base.is_empty())):
 			_fail(null, "resource-unavailable", "fetch http with http_path %s on %s" % [JSON.stringify(http_path), _url])
 			return false
 		if _fetcher != null:
@@ -1160,7 +1167,9 @@ func _begin_session(accepted: Dictionary) -> bool:
 		if _sabotage == "wrong-http-token" and fetch_token != "":
 			fetch_token += "-wrong"
 		_fetcher = RsResourceFetcher.new(origin_host, origin_port, str(http_path), _fetch_timeout_ms, _fetch_delay_ms, fetch_token)
-		if _client != null and not _client.resource_base.is_empty():
+		if wt != null:
+			_fetcher.use_web_transport(wt)
+		elif _client != null and not _client.resource_base.is_empty():
 			if _fetcher.configure_base(_client.resource_base) != OK:
 				_fail(null, "resource-unavailable", "descriptor resourceBase must be an HTTP(S) origin or path prefix")
 				return false
@@ -1585,7 +1594,15 @@ func _ready_live() -> void:
 	# gate 8 lan leg's host address; the default stays loopback only.
 	var allow_lan: bool = RsConfig.get_env("RS_RECEIVER_ALLOW_LAN").strip_edges() == "1"
 	var lan_url: RegEx = RegEx.create_from_string("^ws://[0-9]{1,3}(\\.[0-9]{1,3}){3}:[0-9]+/")
-	if not has_descriptor and not (_url.begins_with("ws://127.0.0.1:") or _url.begins_with("ws://[::1]:") or (allow_lan and lan_url.search(_url) != null)):
+	var wt_url: String = RsConfig.get_env("RS_RECEIVER_WT_URL").strip_edges()
+	var wt_hashes: String = RsConfig.get_env("RS_RECEIVER_WT_CERT_SHA256").strip_edges()
+	var use_wt: bool = not has_descriptor and (wt_url != "" or wt_hashes != "")
+	if use_wt:
+		if not _check_web_transport_env(wt_url, allow_lan):
+			_quit(EXIT_USAGE)
+			return
+		_url = wt_url
+	elif not has_descriptor and not (_url.begins_with("ws://127.0.0.1:") or _url.begins_with("ws://[::1]:") or (allow_lan and lan_url.search(_url) != null)):
 		_log("error: RS_RECEIVER_URL must be ws://127.0.0.1:<port>/... or ws://[::1]:<port>/... (loopback only, unless RS_RECEIVER_ALLOW_LAN=1 for ws://<IPv4>:<port>/; got %s)" % JSON.stringify(_url))
 		_quit(EXIT_USAGE)
 		return
@@ -1727,11 +1744,15 @@ func _ready_live() -> void:
 	var opened: Error = OK
 	if has_descriptor:
 		_client.queue_descriptor_hello(_native_hello_facts())
+		_client.connect_timeout_ms = _connect_timeout_ms
 	else:
 		_client = _make_live_client()
+		_client.use_web_transport = use_wt
+		_client.certificate_sha256 = wt_hashes
+		_client.connect_timeout_ms = _connect_timeout_ms
 		opened = _client.open(_url, _inbound_bytes)
 	if opened != OK:
-		_fail(null, "live-connect-failed", "connect_to_url(%s): %s" % [_url, error_string(opened)])
+		_fail(null, "live-connect-failed", _open_failure(opened))
 		return
 	_live_phase = "connecting"
 	_start_connect_clock(Time.get_ticks_msec())
@@ -1741,6 +1762,34 @@ func _ready_live() -> void:
 		RenderingServer.frame_pre_draw.connect(_process_live)
 		_log("late poll: socket read and apply at frame_pre_draw")
 	set_process(true)
+
+
+## RS_RECEIVER_WT_URL: the loopback and LAN rules of RS_RECEIVER_URL, for https. A missing
+## certificate hash is refused at open.
+func _check_web_transport_env(wt_url: String, allow_lan: bool) -> bool:
+	if RsConfig.get_env("RS_RECEIVER_URL").strip_edges() != "":
+		_log("error: RS_RECEIVER_URL and RS_RECEIVER_WT_URL/RS_RECEIVER_WT_CERT_SHA256 are two transports; set one")
+		return false
+	var loopback: RegEx = RegEx.create_from_string("^https://(127\\.0\\.0\\.1|\\[::1\\]):[0-9]+/")
+	var lan: RegEx = RegEx.create_from_string("^https://[0-9]{1,3}(\\.[0-9]{1,3}){3}:[0-9]+/")
+	if loopback.search(wt_url) == null and not (allow_lan and lan.search(wt_url) != null):
+		_log("error: RS_RECEIVER_WT_URL must be https://127.0.0.1:<port>/... or https://[::1]:<port>/... (loopback only, unless RS_RECEIVER_ALLOW_LAN=1 for https://<IPv4>:<port>/; got %s)" % JSON.stringify(wt_url))
+		return false
+	return true
+
+
+func _open_failure(opened: Error) -> String:
+	if _client.web_transport() != null:
+		return "WebTransport %s: %s" % [_url, _client.last_error]
+	return "connect_to_url(%s): %s" % [_url, error_string(opened)]
+
+
+func _no_connection(state: WebSocketPeer.State) -> String:
+	var detail: String = "no open connection to %s (state %d, close code %d)" % [_url, state, _client.close_code()]
+	# A WebTransport connect that failed says why.
+	if _client.web_transport() != null and _client.close_reason() != "":
+		detail += ": " + _client.close_reason()
+	return detail
 
 
 ## Validates protocol, credit, coding and manifest configuration before opening the connection.
@@ -1892,13 +1941,13 @@ func _process_live() -> void:
 				_applier.coding_open(_live_coding, _inbound_bytes)
 				_coding_on = true
 				if _client.descriptor.is_empty():
-					_client.peer.send_text(_client.protocol_call("client_hello", JSON.stringify(_native_hello_facts())))
-				_log("connected to %s as connection %d (subprotocol %s); hello sent" % [_url, _conn_index, _client.peer.get_selected_protocol()])
+					_client.send_text(_client.protocol_call("client_hello", JSON.stringify(_native_hello_facts())))
+				_log("connected to %s as connection %d (subprotocol %s); hello sent" % [_url, _conn_index, _client.selected_protocol()])
 			elif _connect_timed_out(Time.get_ticks_msec()):
-				_fail(null, "live-connect-failed", "no open connection to %s (state %d, close code %d)" % [_url, state, _client.close_code()])
+				_fail(null, "live-connect-failed", _no_connection(state))
 			elif state == WebSocketPeer.STATE_CLOSED:
 				if not _reconnecting:
-					_fail(null, "live-connect-failed", "no open connection to %s (state %d, close code %d)" % [_url, state, _client.close_code()])
+					_fail(null, "live-connect-failed", _no_connection(state))
 					return
 				# A reconnect can race the host's teardown of connection 1 (one receiver at a time: a
 				# second gets 503), so it retries until the connect timeout.
@@ -1906,7 +1955,7 @@ func _process_live() -> void:
 				reconnect["connect_attempts"] = RsWire.as_int(reconnect["connect_attempts"]) + 1
 				var opened: Error = _reopen_live_client()
 				if opened != OK:
-					_fail(null, "live-connect-failed", "connect_to_url(%s): %s" % [_url, error_string(opened)])
+					_fail(null, "live-connect-failed", _open_failure(opened))
 			return
 		"reconnect-closing":
 			# Connection 1 closes (1000) before anything of connection 2 starts.
@@ -2101,7 +2150,7 @@ func _start_next_connection() -> void:
 	_reconnecting = true
 	var opened: Error = _reopen_live_client()
 	if opened != OK:
-		_fail(null, "live-connect-failed", "connect_to_url(%s): %s" % [_url, error_string(opened)])
+		_fail(null, "live-connect-failed", _open_failure(opened))
 		return
 	_live_phase = "connecting"
 	_start_connect_clock(Time.get_ticks_msec())
@@ -2447,6 +2496,10 @@ func _poll_fetches() -> void:
 			_fetcher.retain_needed(_http_misses())
 	var done: bool = _fetcher.poll()
 	if not done:
+		return
+	# A WebTransport session that ended took its GETs with it. The close is what to report (and
+	# may reconnect from): _process_live sees it closed and drops this pending apply.
+	if _fetcher.session_lost() and not _end_seen:
 		return
 	# Newer records may already have released bodies completed by this queue.
 	if not _waiting.is_empty() and not _fetcher.results.is_empty():

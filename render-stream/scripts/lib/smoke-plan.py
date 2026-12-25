@@ -246,6 +246,8 @@ def runs(targets, m, sabotage, tier="smoke"):
         out.append({"id": "canvas-pixel", "kind": "canvas-pixel"})
     if "bench-instr" in targets:  # R4: instruction counts (load-insensitive, so a setup-phase run)
         out.append({"id": "bench-instr", "kind": "bench-instr"})
+    if "receiver-wt" in targets:  # after the setup phase: it runs build-capture.sh again, ahead of the gates
+        out.append({"id": "receiver-wt", "kind": "receiver-wt", "phase": "native"})
     for core in u["cores"]:
         gates = [g for g in order if f"native:{g}@{core}" in targets]
         for g in gates:
@@ -423,15 +425,41 @@ def self_test(m):
           and {"id": "libcxx-control", "kind": "libcxx", "phase": "native"} in control["runs"])
     pin = P("render-stream/scripts/lib/llvm-mingw.sh")
     check("the Windows pin reaches only pure and windows", set(pin["targets"]) == {"pure", "windows"})
+    net_targets = {"pure", "capture-build", "cargo:render-stream/rs-net", "windows", "macos", "rtc",
+                   "receiver-wt"}
     for path in ["rs-net/src/lib.rs", "rs-net/tests/wt.rs", "rs-net/Cargo.toml",
-                 "rs-net/Cargo.lock", "rs-net/.cargo/config.toml", "rs-net/vendor/wtransport/src/lib.rs",
-                 "scripts/build-rs-net.sh"]:
+                 "rs-net/Cargo.lock", "rs-net/.cargo/config.toml", "scripts/build-rs-net.sh"]:
         net = P("render-stream/" + path)
-        check(f"{path} reaches the Linux, Windows and macOS net checks only",
-              not net["unmatched"] and set(net["targets"]) == {
-                  "pure", "capture-build", "cargo:render-stream/rs-net", "windows", "macos", "rtc"}
+        check(f"{path} reaches the net checks and the WebTransport receiver run only",
+              not net["unmatched"] and set(net["targets"]) == net_targets
               and {"id": "windows", "kind": "windows", "phase": "setup"} in net["runs"]
               and {"id": "macos", "kind": "macos", "phase": "setup"} in net["runs"])
+    # the adapter's receiver legs: what a change to the Rust it links can reach
+    receivers = expand("native:*@rust", uni) | expand("g7:*@*", uni) | expand("g7live:*@native", uni)
+    receivers |= expand("g7x:*", uni) | {"receiver-wt", "cargo:render-stream/rs-wt-client",
+                                         "cargo:render-stream/rs-core-capi"}
+    vendored = P("render-stream/rs-net/vendor/wtransport/src/lib.rs")
+    check("vendored wtransport reaches the net, client and receiver checks",
+          not vendored["unmatched"] and set(vendored["targets"]) == net_targets | receivers)
+    client = P("render-stream/rs-wt-client/src/lib.rs")
+    check("rs-wt-client reaches its crate, its dependants and the receiver checks",
+          not client["unmatched"]
+          and set(client["targets"]) == receivers | {"pure", "cargo:render-stream/rs-net", "windows", "macos"}
+          and {"id": "windows", "kind": "windows", "phase": "setup"} in client["runs"]
+          and {"id": "cargo-rs-wt-client", "kind": "cargo",
+               "crate": "render-stream/rs-wt-client", "phase": "setup"} in client["runs"])
+    ids = [r["id"] for r in client["runs"]]
+    check("the WebTransport receiver run follows the setup phase and precedes the native gates",
+          {"id": "receiver-wt", "kind": "receiver-wt", "phase": "native"} in client["runs"]
+          and ids.index("cargo-rs-wt-client") < ids.index("receiver-wt")
+          < ids.index("native-rust-gate-minus1"))
+    for path in ("scripts/test/receiver-wt.ts", "scripts/test/run-receiver-wt.sh"):
+        runner = P("render-stream/" + path)
+        check(f"{path} reaches the WebTransport receiver run and pure checks only",
+              set(runner["targets"]) == {"pure", "receiver-wt"})
+    for path in ("rs-core-capi/src/wt.rs", "receiver/rs_live_client.gd", "capture/test/rs_live_host.cpp"):
+        check(f"{path} reaches the WebTransport receiver run",
+              "receiver-wt" in P("render-stream/" + path)["targets"])
     for path in ("rs-net/src/rtc/mod.rs", "rs-net/src/bin/rs-net-rtc-probe.rs",
                  "rs-net/vendor/str0m-rust-crypto/src/lib.rs", "rtc/page/index.html",
                  "rtc/run-browsers.ts", "scripts/rtc-g0.sh", "scripts/rtc-sizes.py", "scripts/lib/rtc-run.py",

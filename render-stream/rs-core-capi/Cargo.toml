@@ -19,9 +19,17 @@ half = { version = "2.7", default-features = false }
 rustc-hash = "2.1.3"
 gsw-canvas-draw-list = { path = "../../packages/canvas-rs/rust-draw-list" }
 render-stream-core = { path = "../rs-core" }
+# The WebTransport client behind the adapter's RsWebTransport class (src/wt.rs). The adapter's
+# builds are all native; a browser build must not gain it.
+render-stream-wt-client = { path = "../rs-wt-client" }
 # Already in rs-core's dependency graph (same lockfile versions); used only by the check CLI to
 # read applied.json and by the session/transaction meta helpers.
 serde_json = { version = "1", features = ["preserve_order"] }
+
+# The vendored wtransport the client is built on (rs-net/vendor/RENDER-STREAM-PATCH.md). `[patch]`
+# applies only in the root package, so every package that builds the client repeats it.
+[patch.crates-io]
+wtransport = { path = "../rs-net/vendor/wtransport" }
 
 [profile.release]
 opt-level = 3

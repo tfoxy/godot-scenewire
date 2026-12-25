@@ -61,6 +61,7 @@ func _run_checks() -> void:
 	_check_summary_uploads()
 	_check_protocol_helpers()
 	_check_json_descriptor()
+	_check_web_transport_descriptor()
 	_check_view_tapped()
 	_check_view_tap_presentation()
 	_check_view_tap_presentation(true)
@@ -668,6 +669,65 @@ func _check_json_descriptor() -> void:
 		_fail("native descriptor accepted protocol 23")
 		if client.peer != null:
 			client.peer.close()
+
+
+## WebTransport is opt-in: the descriptor's webTransport alone changes nothing. Nothing listens on
+## the port; no check here waits for the connection.
+func _check_web_transport_descriptor() -> void:
+	var hash: String = "ab".repeat(32)
+	var endpoint: Dictionary = {"url": "https://127.0.0.1:1/render-stream", "certificateHashes": [hash]}
+	var descriptor: Dictionary = {"url": "ws://127.0.0.1:1/rs", "resourceBase": "", "token": null, "protocol": 24, "webTransport": endpoint}
+	var plain := RsLiveClient.new()
+	_checked += 1
+	if plain.connect_descriptor(descriptor) != OK or plain.peer == null or plain.web_transport() != null:
+		_fail("a descriptor with webTransport did not stay on WebSocket: " + plain.last_error)
+	if plain.peer != null:
+		plain.peer.close()
+
+	var client := RsLiveClient.new()
+	client.use_web_transport = true
+	_checked += 1
+	if client.connect_descriptor(descriptor) != OK or client.peer != null or client.web_transport() == null:
+		_fail("opting in did not open WebTransport: " + client.last_error)
+		return
+	_checked += 1
+	if client.url != endpoint["url"] or client.certificate_sha256 != hash or client.state() != WebSocketPeer.STATE_CONNECTING:
+		_fail("WebTransport open: url %s, state %d" % [client.url, client.state()])
+	_checked += 1
+	if RsLiveClient.web_transport_url("https://h:1/p?a=1&protocol=old&b#f", "render-stream.24") != "https://h:1/p?a=1&b&protocol=render-stream.24":
+		_fail("the subprotocol query")
+
+	# A reconnect calls open() directly and stays on the same session object.
+	var session: RefCounted = client.web_transport()
+	var view := InputView.new()
+	view.set("_client", client)
+	view.set("_url", client.url)
+	view.set("_inbound_bytes", client.inbound_buffer_bytes)
+	_checked += 1
+	if view._reopen_live_client() != OK or client.web_transport() != session or client.peer != null \
+			or client.state() != WebSocketPeer.STATE_CONNECTING or client._descriptor_hello == "":
+		_fail("a reconnect did not stay on WebTransport: " + client.last_error)
+	view.free()
+
+	for refused: Dictionary in [{}, {"url": "https://127.0.0.1:1/render-stream"}]:
+		var lacking: Dictionary = descriptor.duplicate()
+		if refused.is_empty():
+			lacking.erase("webTransport")
+		else:
+			lacking["webTransport"] = refused
+		var client_without := RsLiveClient.new()
+		client_without.use_web_transport = true
+		_checked += 1
+		if client_without.connect_descriptor(lacking) != ERR_INVALID_PARAMETER or not client_without.last_error.contains("certificateHashes") \
+				or client_without.peer != null or client_without.web_transport() != null:
+			_fail("opting in without hashes was not refused: " + client_without.last_error)
+
+	var named := RsLiveClient.new()
+	named.use_web_transport = true
+	descriptor["webTransport"] = {"url": "https://localhost:1/render-stream", "certificateHashes": [hash]}
+	_checked += 1
+	if named.connect_descriptor(descriptor) == OK or not named.last_error.contains("not a name") or named.state() != WebSocketPeer.STATE_CLOSED:
+		_fail("a host name was not refused at open: " + named.last_error)
 
 
 ## An applier whose renderer reports `limit`.

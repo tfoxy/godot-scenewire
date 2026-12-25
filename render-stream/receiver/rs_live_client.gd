@@ -1,7 +1,8 @@
 class_name RsLiveClient
 extends RefCounted
-## WebSocket transport for render-stream/24. The Rust client helpers encode the
-## hello and acknowledgements, validate descriptors, and decode host errors.
+## The transport for render-stream/24: WebSocket, or WebTransport when use_web_transport is set.
+## The Rust client helpers encode the hello and acknowledgements, validate descriptors, and decode
+## host errors; the WebTransport protocol is the adapter's RsWebTransport.
 
 const CREDIT_STAGES: Array[String] = ["submitted", "applied"]
 
@@ -32,37 +33,122 @@ var peer: WebSocketPeer = null
 var url: String = ""
 var inbound_buffer_bytes: int = 0
 
+## Set before opening to carry the session over WebTransport (render-stream.md "WebTransport").
+## `url` is then the https URL, without the subprotocol query. A failed connect closes with a
+## reason; there is no fallback to WebSocket.
+var use_web_transport: bool = false
+## Comma-separated SHA-256 hashes of acceptable server certificates. WebTransport needs one;
+## connect_descriptor takes them from the descriptor.
+var certificate_sha256: String = ""
+## The WebTransport connect timeout.
+var connect_timeout_ms: int = 10000
+## The RsWebTransport, once a WebTransport session was opened; `peer` is then null.
+var _wt: RefCounted = null
+## Its state as of the last open(), poll() or close(), as a WebSocketPeer's is of its last poll.
+var _wt_state: WebSocketPeer.State = WebSocketPeer.STATE_CLOSED
 
-## Opens the socket with the current subprotocol. The bearer token travels in the hello.
+
+## Opens the connection with the current subprotocol. The bearer token travels in the hello.
 func open(target_url: String, inbound_bytes: int) -> Error:
 	_descriptor_hello = ""
 	url = target_url
 	inbound_buffer_bytes = inbound_bytes
+	if use_web_transport:
+		return _open_web_transport()
+	_wt = null
 	peer = WebSocketPeer.new()
 	peer.inbound_buffer_size = inbound_bytes
 	peer.supported_protocols = PackedStringArray([protocol_call("subprotocol", str(RsWire.VERSION))])
 	return peer.connect_to_url(target_url)
 
 
+## Replaces any connection without waiting for the network; `url` keeps the caller's form.
+func _open_web_transport() -> Error:
+	peer = null
+	_wt_state = WebSocketPeer.STATE_CLOSED
+	# Also loads the adapter that registers RsWebTransport.
+	var subprotocol: String = protocol_call("subprotocol", str(RsWire.VERSION))
+	if _wt == null:
+		if not ClassDB.class_exists("RsWebTransport"):
+			last_error = "this receiver's adapter has no WebTransport"
+			return ERR_UNAVAILABLE
+		_wt = ClassDB.instantiate("RsWebTransport")
+	var reason: String = _wt.call("open", web_transport_url(url, subprotocol), certificate_sha256, inbound_buffer_bytes, connect_timeout_ms)
+	if reason != "":
+		last_error = reason
+		return ERR_CANT_CONNECT
+	_wt_state = WebSocketPeer.STATE_CONNECTING
+	return OK
+
+
+## `target` with the subprotocol as its `protocol` query parameter, which the host reads.
+static func web_transport_url(target: String, subprotocol: String) -> String:
+	var parts: PackedStringArray = target.get_slice("#", 0).split("?", true, 1)
+	var query: PackedStringArray = []
+	if parts.size() > 1:
+		for pair: String in parts[1].split("&", false):
+			if pair.get_slice("=", 0) != "protocol":
+				query.append(pair)
+	query.append("protocol=" + subprotocol)
+	return parts[0] + "?" + "&".join(query)
+
+
+## The session's RsWebTransport, for resource GETs; null on WebSocket.
+func web_transport() -> RefCounted:
+	return _wt
+
+
+func selected_protocol() -> String:
+	if _wt != null:
+		return protocol_call("subprotocol", str(RsWire.VERSION))
+	return peer.get_selected_protocol() if peer != null else ""
+
+
 func poll() -> void:
-	if peer != null:
+	if _wt != null:
+		_wt_state = _wt.call("state")
+	elif peer != null:
 		peer.poll()
-		if input_echo_active and peer.get_ready_state() in [WebSocketPeer.STATE_CLOSING, WebSocketPeer.STATE_CLOSED]:
-			end_input_echo()
-		if not _descriptor_hello.is_empty() and peer.get_ready_state() == WebSocketPeer.STATE_OPEN:
-			peer.send_text(_descriptor_hello)
-			_descriptor_hello = ""
+	else:
+		return
+	var current: WebSocketPeer.State = state()
+	if input_echo_active and current in [WebSocketPeer.STATE_CLOSING, WebSocketPeer.STATE_CLOSED]:
+		end_input_echo()
+	if not _descriptor_hello.is_empty() and current == WebSocketPeer.STATE_OPEN:
+		_send(_descriptor_hello)
+		_descriptor_hello = ""
 
 
 func state() -> WebSocketPeer.State:
+	if _wt != null:
+		return _wt_state
 	if peer == null:
 		return WebSocketPeer.STATE_CLOSED
 	return peer.get_ready_state()
 
 
+## Sends one text on an open connection.
+func _send(text: String) -> Error:
+	if _wt != null:
+		return OK if _wt.call("send_text", text) else ERR_CONNECTION_ERROR
+	if peer == null or peer.get_ready_state() != WebSocketPeer.STATE_OPEN:
+		return ERR_CONNECTION_ERROR
+	return peer.send_text(text)
+
+
 ## Every packet available now, in order: {binary: bool, data: PackedByteArray}.
 func take_packets() -> Array[Dictionary]:
 	var out: Array[Dictionary] = []
+	if _wt != null:
+		# Only what is waiting now: a session seen closed has all its messages queued, and more
+		# arriving during an open one wait for the next call.
+		var waiting: int = _wt.call("available")
+		for _i: int in waiting:
+			var message: Variant = _wt.call("take_message")
+			if message == null:
+				break
+			out.append(message)
+		return out
 	if peer == null:
 		return out
 	while peer.get_available_packet_count() > 0:
@@ -75,14 +161,18 @@ func take_packets() -> Array[Dictionary]:
 
 ## Sends one control message as a text frame.
 func send(message: Dictionary) -> Error:
-	if peer == null or peer.get_ready_state() != WebSocketPeer.STATE_OPEN:
-		return ERR_CONNECTION_ERROR
-	return peer.send_text(encode(message))
+	return _send(encode(message))
 
 
 func close(code: int, reason: String) -> void:
 	end_input_echo()
-	if peer != null and peer.get_ready_state() == WebSocketPeer.STATE_OPEN:
+	if _wt != null:
+		# A session still connecting would open later and send the queued hello.
+		_descriptor_hello = ""
+		if _wt.call("state") in [WebSocketPeer.STATE_CONNECTING, WebSocketPeer.STATE_OPEN]:
+			_wt.call("close", code, reason)
+			_wt_state = _wt.call("state")
+	elif peer != null and peer.get_ready_state() == WebSocketPeer.STATE_OPEN:
 		peer.close(code, reason)
 
 
@@ -93,10 +183,14 @@ func end_input_echo() -> void:
 
 
 func close_code() -> int:
+	if _wt != null:
+		return _wt.call("close_code")
 	return peer.get_close_code() if peer != null else -1
 
 
 func close_reason() -> String:
+	if _wt != null:
+		return _wt.call("close_reason")
 	return peer.get_close_reason() if peer != null else ""
 
 
@@ -149,10 +243,19 @@ func connect_descriptor(d: Dictionary) -> Error:
 	if wire_version != RsWire.VERSION:
 		last_error = "connect_descriptor requires protocol 24"
 		return ERR_INVALID_PARAMETER
+	var target: String = str(result["url"])
+	if use_web_transport:
+		var endpoint: Dictionary = result.get("webTransport", {})
+		var hashes: Array = endpoint.get("certificateHashes", [])
+		if hashes.is_empty():
+			last_error = "use_web_transport needs a descriptor with webTransport.certificateHashes"
+			return ERR_INVALID_PARAMETER
+		target = str(endpoint["url"])
+		certificate_sha256 = ",".join(PackedStringArray(hashes))
 	descriptor = result
 	resource_base = str(descriptor["resourceBase"])
 	var presentation: Array = descriptor.get("presentation", [640, 360])
-	var err: Error = open(str(descriptor["url"]), 16777216)
+	var err: Error = open(target, 16777216)
 	if err != OK:
 		return err
 	_descriptor_hello = protocol_call("client_hello", JSON.stringify({
@@ -200,15 +303,13 @@ func take_tap_echo() -> Variant:
 
 ## Sends a control message the Rust core encoded.
 func send_text(text: String) -> Error:
-	if peer == null or peer.get_ready_state() != WebSocketPeer.STATE_OPEN:
-		return ERR_CONNECTION_ERROR
-	return peer.send_text(text)
+	return _send(text)
 
 
 func send_ack(stream_id: String, seq: int, stage: String, t_us: int) -> Error:
-	if peer == null or peer.get_ready_state() != WebSocketPeer.STATE_OPEN:
+	if state() != WebSocketPeer.STATE_OPEN:
 		return ERR_CONNECTION_ERROR
-	return peer.send_text(protocol_call("encode_ack", JSON.stringify({"stream_id": stream_id, "seq": seq, "stage": stage, "t_us": t_us})))
+	return _send(protocol_call("encode_ack", JSON.stringify({"stream_id": stream_id, "seq": seq, "stage": stage, "t_us": t_us})))
 
 
 func host_error(text: String) -> Dictionary:

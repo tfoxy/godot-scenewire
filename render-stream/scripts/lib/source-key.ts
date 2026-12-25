@@ -12,8 +12,9 @@
 //   - files_digest        every git-visible file (tracked, or untracked and not ignored: the
 //                         working tree as it is, committed or not) under SOURCE_ROOTS, minus
 //                         SOURCE_EXCLUDES -- by path and content.
-// SOURCE_ROOTS is conservative: the native receiver and the Rust core it runs (rs-core,
-// rs-core-capi), the capture library's source, every fixture, and all of scripts/ -- the runners,
+// SOURCE_ROOTS is conservative: the native receiver and the Rust it runs (rs-core,
+// rs-core-capi, rs-wt-client and the wtransport copy rs-net vendors), the capture library's
+// source, every fixture, and all of scripts/ -- the runners,
 // lib/legs.sh, the expected-value derivations and the gate checkers that write the source's
 // result.json -- except files that only gate 7's browsers, the lock or the docs read
 // (SOURCE_EXCLUDES). A new file under a root is IN the key until someone excludes it.
@@ -42,6 +43,8 @@ export const SOURCE_ROOTS = [
   "render-stream/fixtures",
   "render-stream/rs-core",
   "render-stream/rs-core-capi",
+  "render-stream/rs-wt-client",
+  "render-stream/rs-net/vendor/wtransport",
   "render-stream/scripts",
 ];
 

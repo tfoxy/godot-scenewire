@@ -333,7 +333,7 @@ run_one() {
 		# The standalone crates are held strict-clippy clean (every target, warnings denied), so lint drift
 		# fails the leg that already builds them. rs-core, gsw-rs and rust-prototype are not in this list yet.
 		case "$crate" in
-		*/rs-net | */rs-core-capi | */decode-proto-rs | */rust-draw-list)
+		*/rs-net | */rs-wt-client | */rs-core-capi | */decode-proto-rs | */rust-draw-list)
 			cmd="cargo clippy --offline --all-targets -- -D warnings && $cmd"
 			;;
 		esac
@@ -347,6 +347,13 @@ run_one() {
 		esac
 		launch "$dir" -- bash "$Q" shared --label "validate:cargo:$(basename "$crate")" -- \
 			bash -c "cd '$REPO_ROOT/$crate' && $cmd" >"$dir/run.log" 2>&1 || rc=$?
+		;;
+	receiver-wt)
+		# The capture tree (rs_live_host) and the adapter first; the runner builds the net module
+		# and takes the quiet lock itself. Both builds are no-ops when fresh.
+		launch "$dir" -- bash -c 'bash "$1" && bash "$2" --no-test && bash "$3" --out "$4"' _ \
+			"$SCRIPT_DIR/build-capture.sh" "$SCRIPT_DIR/build-rs-core-ext.sh" \
+			"$SCRIPT_DIR/test/run-receiver-wt.sh" "$dir/run" >"$dir/run.log" 2>&1 || rc=$?
 		;;
 	bench-instr)
 		# R4: instruction counts, so load cannot disturb them: no timing lock, a shared one for the build

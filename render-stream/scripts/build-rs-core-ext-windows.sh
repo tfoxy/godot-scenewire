@@ -23,6 +23,9 @@ OUT="$RS/receiver/ext/build/windows/x86_64"
 # libstdc++/libgcc with the adapter's libc++. Statically link libc++/libunwind
 # so the installed client needs only Windows system DLLs, with no runtime bundle.
 export CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_LINKER="$BIN/x86_64-w64-mingw32-clang"
+# ring (the WebTransport client's TLS) compiles C and assembly of its own.
+export CC_x86_64_pc_windows_gnullvm="$CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_LINKER"
+export AR_x86_64_pc_windows_gnullvm="$BIN/llvm-ar"
 export CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_RUSTFLAGS='-C target-feature=+crt-static'
 CARGO_PROFILE_RELEASE_PANIC=abort cargo +stable build --offline --locked --release --lib \
   --target x86_64-pc-windows-gnullvm --manifest-path "$CAPI/Cargo.toml"

@@ -1,0 +1,25 @@
+[package]
+name = "render-stream-wt-client"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "render-stream's WebTransport client for the native receiver"
+
+[lib]
+name = "render_stream_wt_client"
+crate-type = ["rlib"]
+
+# Every name here is already in rs-net's lockfile, which this crate's was seeded from.
+[dependencies]
+wtransport = { version = "0.7.2", default-features = false, features = ["ring", "quinn"] }
+tokio = { version = "1", features = ["rt", "sync", "time", "macros", "net"] }
+socket2 = "0.6"
+url = "2"
+
+# The vendored wtransport (rs-net/vendor/RENDER-STREAM-PATCH.md). `[patch]` applies only in the
+# root package, so every package that builds this crate repeats it.
+[patch.crates-io]
+wtransport = { path = "../rs-net/vendor/wtransport" }
+
+[profile.release]
+panic = "unwind"

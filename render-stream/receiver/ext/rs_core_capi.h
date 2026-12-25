@@ -152,6 +152,30 @@ int32_t rsc_movement(RsCore *h, const uint8_t *data, size_t len);
 // Input echo: one JSON operation on the stream's matcher; text: the JSON answer. 1 ok, 0 error.
 int32_t rsc_input_echo(RsCore *h, const uint8_t *data, size_t len);
 
+// --- WebTransport (src/wt.rs): a handle holds at most one connection. Only rsc_wt_free and
+// rsc_wt_shutdown wait for a network thread. rsc_wt_data holds the last answer's bytes.
+struct RscWt;
+RscWt *rsc_wt_new();
+void rsc_wt_free(RscWt *h);
+// Joins every handle's network threads; the handles stay usable, with no connection.
+void rsc_wt_shutdown();
+// hashes: certificate SHA-256, comma-separated; connect_timeout_ms 0 is the default. 1, or 0 with
+// the reason in data.
+int32_t rsc_wt_open(RscWt *h, const uint8_t *url, size_t url_len, const uint8_t *hashes, size_t hashes_len,
+                    uint64_t inbound_buffer_bytes, uint32_t connect_timeout_ms);
+int32_t rsc_wt_state(RscWt *h);      // a WebSocketPeer.State value
+int32_t rsc_wt_close_info(RscWt *h); // the code, reason in data; -1 until closed
+uint64_t rsc_wt_available(RscWt *h);
+int32_t rsc_wt_take_message(RscWt *h); // 1 binary, 2 text, 0 none
+int32_t rsc_wt_send_text(RscWt *h, const uint8_t *data, size_t len);
+void rsc_wt_close(RscWt *h, uint16_t code, const uint8_t *reason, size_t len);
+uint64_t rsc_wt_get(RscWt *h, const uint8_t *path, size_t path_len, const uint8_t *token, size_t token_len,
+                    const uint8_t *accept, size_t accept_len);
+void rsc_wt_cancel(RscWt *h, uint64_t id);
+// 1 a reply (body in data), 2 no reply (reason in data), 0 none.
+int32_t rsc_wt_take_response(RscWt *h, uint64_t *id, uint16_t *status, uint8_t *coding);
+const uint8_t *rsc_wt_data(RscWt *h, size_t *len);
+
 }  // extern "C"
 
 namespace rsc {

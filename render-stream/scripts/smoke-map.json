@@ -1,6 +1,6 @@
 {
   "schema": "render-stream-smoke-map/1",
-  "doc": "GRT smoke tier (results/grt.md, scripts/validate-increment.sh): which validation targets a changed path can reach. Every rule whose paths match a changed file adds its reach (an 'exclusive' rule that matches first ends the search: a .md anywhere reaches nothing); a changed file that NO rule matches reaches every target ('*'): conservative by default. Targets: pure (the pure self-tests, always run), lock-tests, capture-build, pnpm-test, cargo:<crate dir>, native:<gate>@<core>, g7:<group>@<receiver>, g7live:<group>@<receiver>, g7x:<group> (desktop g7-dev/g7-bench), none. '*' in a target pattern ranges over the universe below. Sabotage legs (native runs) run only when a changed path matches sabotage_paths or a changed file's content matches sabotage_content; otherwise they are skipped-by-tier (RS_SABOTAGE_TIER=skip). --milestone runs every target with sabotage.",
+  "doc": "GRT smoke tier (results/grt.md, scripts/validate-increment.sh): which validation targets a changed path can reach. Every rule whose paths match a changed file adds its reach (an 'exclusive' rule that matches first ends the search: a .md anywhere reaches nothing); a changed file that NO rule matches reaches every target ('*'): conservative by default. Targets: pure (the pure self-tests, always run), lock-tests, capture-build, pnpm-test, cargo:<crate dir>, receiver-wt, native:<gate>@<core>, g7:<group>@<receiver>, g7live:<group>@<receiver>, g7x:<group> (desktop g7-dev/g7-bench), none. '*' in a target pattern ranges over the universe below. Sabotage legs (native runs) run only when a changed path matches sabotage_paths or a changed file's content matches sabotage_content; otherwise they are skipped-by-tier (RS_SABOTAGE_TIER=skip). --milestone runs every target with sabotage.",
   "universe": {
     "native": [
       "gate-minus1",
@@ -37,6 +37,7 @@
       "render-stream/web/gsw-rs",
       "render-stream/decode-proto-rs",
       "render-stream/rs-net",
+      "render-stream/rs-wt-client",
       "packages/canvas-rs/rust-draw-list"
     ],
     "opt_in": ["libcxx-control"],
@@ -49,7 +50,8 @@
       "bench-instr",
       "windows",
       "macos",
-      "rtc"
+      "rtc",
+      "receiver-wt"
     ]
   },
   "sabotage_paths": [
@@ -105,7 +107,8 @@
       "ids": {
         "lock-tests": "lock self-tests need this machine's quiet lock",
         "canvas-pixel": "the canvas-items pixel suites explicitly reject llvmpipe and SwiftShader; hosted lavapipe reports llvmpipe, and these suites do not implement the CI renderer allowance",
-        "g7x": "Gate 7 desktop replay and benchmark controls"
+        "g7x": "Gate 7 desktop replay and benchmark controls",
+        "receiver-wt": "no hosted job sets up Godot, the capture build and the adapter for this run"
       },
       "match": {
         "(?i)device|g31|phone|adb": "device-related: the attached phone is local"
@@ -171,6 +174,19 @@
       ],
       "reach": ["pure", "pnpm-test"],
       "exclusive": true
+    },
+    {
+      "why": "The wtransport copy rs-net vendors is also what rs-wt-client, and so the native receiver's adapter, links: the client and receiver checks, on top of rs-net's own rule",
+      "paths": ["render-stream/rs-net/vendor/wtransport/**"],
+      "reach": [
+        "cargo:render-stream/rs-wt-client",
+        "cargo:render-stream/rs-core-capi",
+        "receiver-wt",
+        "native:*@rust",
+        "g7:*@*",
+        "g7live:*@native",
+        "g7x:*"
+      ]
     },
     {
       "why": "Opt-in RTC engine and crypto backend reach the RTC probe and feature-enabled Rust tests",
@@ -721,7 +737,8 @@
         "cargo:render-stream/rs-net",
         "windows",
         "macos",
-        "rtc"
+        "rtc",
+        "receiver-wt"
       ],
       "exclusive": true
     },
@@ -798,7 +815,7 @@
     {
       "why": "the native receiver: every native gate, the native live harness and native benchmarks",
       "paths": ["render-stream/receiver/**"],
-      "reach": ["native:*@*", "g7live:*@native", "g7x:*"]
+      "reach": ["native:*@*", "g7live:*@native", "g7x:*", "receiver-wt"]
     },
     {
       "why": "Optimizes every WebAssembly module: the shared core, the stream client and the canvas. It reaches what the three scripts that call it reach",
@@ -832,8 +849,35 @@
         "cargo:render-stream/rs-core",
         "cargo:render-stream/rs-core-capi",
         "bench-instr",
-        "g7x:*"
+        "g7x:*",
+        "receiver-wt"
       ]
+    },
+    {
+      "why": "The native receiver's WebTransport client: its unit tests, the adapter that links it unconditionally (every native receiver leg loads that library), rs-net's integration tests of it against the real `wt` carrier (also in the Windows and macOS net tests) and the two-receiver run",
+      "paths": ["render-stream/rs-wt-client/**"],
+      "reach": [
+        "cargo:render-stream/rs-wt-client",
+        "cargo:render-stream/rs-core-capi",
+        "cargo:render-stream/rs-net",
+        "windows",
+        "macos",
+        "receiver-wt",
+        "native:*@rust",
+        "g7:*@*",
+        "g7live:*@native",
+        "g7x:*"
+      ],
+      "exclusive": true
+    },
+    {
+      "why": "The WebTransport receiver runner and its checks",
+      "paths": [
+        "render-stream/scripts/test/receiver-wt.ts",
+        "render-stream/scripts/test/run-receiver-wt.sh"
+      ],
+      "reach": ["pure", "receiver-wt"],
+      "exclusive": true
     },
     {
       "why": "Damage oracle replays recordings by hand on the browser harness.",

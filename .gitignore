@@ -38,6 +38,7 @@ packages/canvas-rs/rust-draw-list/target/
 render-stream/rs-core/target/
 render-stream/rs-core-capi/target/
 render-stream/rs-net/target/
+render-stream/rs-wt-client/target/
 render-stream/web/gsw-rs/target/
 # The native receiver's GDExtension adapter (G7xn), built by scripts/build-rs-core-ext.sh.
 render-stream/receiver/ext/build/

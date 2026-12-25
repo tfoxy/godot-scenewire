@@ -1,6 +1,6 @@
 {
   "schema": "render-stream-license-overrides/1",
-  "doc": "Upstream licence texts for crates linked into the net module whose published packages ship no licence file. scripts/third-party-licenses.py uses these, checks each sha256, and fails for any linked crate that has neither a licence file nor an entry here.",
+  "doc": "Upstream licence texts for crates linked into the net module or the native receiver's adapter whose published packages ship no licence file. scripts/third-party-licenses.py uses these, checks each sha256, and fails for any linked crate that has neither a licence file nor an entry here.",
   "crates": {
     "wtransport 0.7.2": "wtransport",
     "wtransport-proto 0.7.2": "wtransport",

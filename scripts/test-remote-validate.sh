@@ -1597,7 +1597,7 @@ assert restore['with'] == {
     'path': 'render-stream/rs-net/target',
     'key': prefix + '${{ steps.apple-toolchain.outputs.xcode }}-sdk${{ steps.apple-toolchain.outputs.sdk }}-' +
            "${{ hashFiles('render-stream/rs-net/**', 'render-stream/capture/src/grc_net_rtc.h', "
-           "'render-stream/scripts/build-rs-net.sh') }}",
+           "'render-stream/rs-wt-client/**', 'render-stream/scripts/build-rs-net.sh') }}",
     'restore-keys': prefix,
 }
 assert save['uses'].startswith('actions/cache/save@')

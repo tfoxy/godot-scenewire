@@ -15,6 +15,9 @@ CAPI="$RS/rs-core-capi"
 OUT="$RS/receiver/ext/build/android/arm64"
 [[ -x "$CXX" ]] || { echo "missing Android NDK compiler: $CXX" >&2; exit 1; }
 export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$BIN/aarch64-linux-android24-clang"
+# ring (the WebTransport client's TLS) compiles C and assembly of its own.
+export CC_aarch64_linux_android="$CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER"
+export AR_aarch64_linux_android="$BIN/llvm-ar"
 CARGO_PROFILE_RELEASE_PANIC=abort cargo +stable build --offline --locked --release --lib \
   --target aarch64-linux-android --manifest-path "$CAPI/Cargo.toml"
 mkdir -p "$OUT"

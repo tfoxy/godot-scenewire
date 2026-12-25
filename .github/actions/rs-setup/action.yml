@@ -286,13 +286,13 @@ runs:
 
     # Build scripts, proc macros and crate tests are host-specific. The hash covers Cargo.lock,
     # both checkout-local patches (vendor/str0m-rust-crypto and vendor/wtransport), the C header
-    # a crate test includes and the build script.
+    # a crate test includes, rs-wt-client (which the crate tests link) and the build script.
     - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       id: rsnet-target-cache
       if: runner.os == 'macOS' && inputs.rs-net-target == 'true'
       with:
         path: render-stream/rs-net/target
-        key: rsnet-target-macOS-${{ steps.image.outputs.os }}-${{ runner.arch }}-${{ inputs.rust-version }}-${{ steps.apple-toolchain.outputs.xcode }}-sdk${{ steps.apple-toolchain.outputs.sdk }}-${{ hashFiles('render-stream/rs-net/**', 'render-stream/capture/src/grc_net_rtc.h', 'render-stream/scripts/build-rs-net.sh') }}
+        key: rsnet-target-macOS-${{ steps.image.outputs.os }}-${{ runner.arch }}-${{ inputs.rust-version }}-${{ steps.apple-toolchain.outputs.xcode }}-sdk${{ steps.apple-toolchain.outputs.sdk }}-${{ hashFiles('render-stream/rs-net/**', 'render-stream/capture/src/grc_net_rtc.h', 'render-stream/rs-wt-client/**', 'render-stream/scripts/build-rs-net.sh') }}
         restore-keys: rsnet-target-macOS-${{ steps.image.outputs.os }}-${{ runner.arch }}-${{ inputs.rust-version }}-
 
     # Cargo judges a local crate by file times, and a fresh checkout is newer than any restored
@@ -309,7 +309,7 @@ runs:
         MATCHED: ${{ steps.rsnet-target-cache.outputs.cache-matched-key }}
       run: |
         marker=render-stream/rs-net/target/.seeded-key
-        sources=(render-stream/rs-net render-stream/capture/src/grc_net_rtc.h)
+        sources=(render-stream/rs-net render-stream/capture/src/grc_net_rtc.h render-stream/rs-wt-client)
         if [ "$MATCHED" = "$KEY" ] && [ -f "$marker" ] && [ "$(cat "$marker")" = "$KEY" ]; then
           git ls-files -z -- "${sources[@]}" | TZ=UTC0 xargs -0 touch -t 200001010000
           echo 'rs-net cache: seeded for this key; sources dated 2000-01-01'
@@ -687,7 +687,7 @@ runs:
       if: inputs.rs-core-ext == 'true'
       with:
         path: render-stream/receiver/ext/build
-        key: rs-core-ext-${{ runner.os }}-${{ steps.image.outputs.os }}-${{ inputs.rust-version }}-${{ hashFiles('render-stream/rs-core/**', 'render-stream/rs-core-capi/**', 'packages/canvas-rs/rust-draw-list/**', 'render-stream/receiver/ext/*.cpp', 'render-stream/receiver/ext/*.h', 'render-stream/capture/vendor/**', 'render-stream/scripts/build-rs-core-ext.sh') }}
+        key: rs-core-ext-${{ runner.os }}-${{ steps.image.outputs.os }}-${{ inputs.rust-version }}-${{ hashFiles('render-stream/rs-core/**', 'render-stream/rs-core-capi/**', 'render-stream/rs-wt-client/**', 'render-stream/rs-net/vendor/wtransport/**', 'packages/canvas-rs/rust-draw-list/**', 'render-stream/receiver/ext/*.cpp', 'render-stream/receiver/ext/*.h', 'render-stream/capture/vendor/**', 'render-stream/scripts/build-rs-core-ext.sh') }}
 
     - name: rs-core GDExtension
       if: inputs.rs-core-ext == 'true' && steps.rs-core-ext-cache.outputs.cache-hit != 'true'

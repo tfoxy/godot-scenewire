@@ -27,6 +27,7 @@ on:
       - render-stream/rs-core/**
       - render-stream/rs-core-capi/**
       - render-stream/rs-net/**
+      - render-stream/rs-wt-client/**
       - packages/canvas-rs/rust-draw-list/**
       - packages/canvas-rs/rust-prototype/Cargo.lock
       - render-stream/receiver/ext/*.cpp

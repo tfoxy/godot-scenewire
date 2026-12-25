@@ -39,6 +39,8 @@ log = "0.4"
 
 [dev-dependencies]
 flate2 = "1"
+# The native receiver's client, tested against this carrier (tests/wt_client*.rs).
+render-stream-wt-client = { path = "../rs-wt-client" }
 
 [[bin]]
 name = "rs-net-probe"

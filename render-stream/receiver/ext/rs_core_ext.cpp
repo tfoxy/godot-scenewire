@@ -2,7 +2,7 @@
 // C++ over the raw gdextension_interface.h (the capture extension's vendored
 // copy, ../../capture/vendor), no godot-cpp.
 //
-// It registers one class, RsCore (RefCounted), whose methods receiver.gd reaches through
+// RsCore (RefCounted) is the core's class, whose methods receiver.gd reaches through
 // Object.call() when RS_RECEIVER_CORE=rust (receiver/rs_rust_applier.gd). Each method hands its
 // PackedByteArray/String/int arguments to rs-core-capi (rs_core_capi.h) by pointer, then:
 //   - turns the core's Variant-tree answer (vt.rs) into the Dictionary/Array/String receiver.gd
@@ -14,7 +14,13 @@
 //
 // Nothing here interprets render-stream: the decode, validation, resolve and the applier's
 // reconciliation are all the core's.
+//
+// A second class, RsWebTransport (RefCounted), is one WebTransport connection (rsc_wt_*, over
+// rs-wt-client): live messages and resource GETs, forwarded as they are. No method waits for the
+// network. Freeing the object joins its network threads, and deinitialisation joins those of the
+// objects still alive, so none outlives the library.
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstdio>
@@ -2518,13 +2524,201 @@ void method_call(void *userdata, GDExtensionClassInstancePtr instance, const GDE
 }
 
 void method_ptrcall(void *, GDExtensionClassInstancePtr, const GDExtensionConstTypePtr *, GDExtensionTypePtr) {
-  // RsCore is reached through Object.call() only (receiver.gd cannot type it statically).
-  std::fprintf(stderr, "[rs_core_ext] ptrcall into RsCore is not supported\n");
+  // Both classes are reached through Object.call() only (receiver.gd cannot type them statically).
+  std::fprintf(stderr, "[rs_core_ext] ptrcall is not supported\n");
+}
+
+// ------------------------------------------------------------------------------ RsWebTransport
+
+// A render-stream session over WebTransport (rs-wt-client, through rsc_wt_*). GDScript only
+// forwards. No method waits for the network; freeing the object joins its network threads, and
+// deinitialisation joins those of the objects still alive.
+struct WtInstance {
+  RscWt *wt = nullptr;
+};
+
+enum WtMethod : int {
+  W_OPEN,
+  W_STATE,
+  W_CLOSE_CODE,
+  W_CLOSE_REASON,
+  W_AVAILABLE,
+  W_TAKE_MESSAGE,
+  W_SEND_TEXT,
+  W_CLOSE,
+  W_REQUEST_RESOURCE,
+  W_CANCEL_RESOURCE,
+  W_TAKE_RESPONSE,
+  W_COUNT,
+};
+
+constexpr MethodSpec WT_METHODS[W_COUNT] = {
+    {"open", 4},             // (url, certificate_sha256 comma-separated, inbound_bytes, connect_timeout_ms or 0)
+                             //   -> String ("" ok); replaces any connection
+    {"state", 0},            // () -> int: a WebSocketPeer.State value
+    {"close_code", 0},       // () -> int: -1 until closed
+    {"close_reason", 0},     // () -> String
+    {"available", 0},        // () -> int: messages waiting
+    {"take_message", 0},     // () -> {binary: bool, data: PackedByteArray} or null
+    {"send_text", 1},        // (text: String) -> bool
+    {"close", 2},            // (code: int, reason: String) -> void
+    {"request_resource", 3}, // (path, token, accept_encoding) -> int: the request's id
+    {"cancel_resource", 1},  // (id: int) -> void
+    {"take_response", 0},    // () -> {id, status, coding, data} or {id, error} or null
+};
+// Argument types by method: s String, i int.
+constexpr const char *WT_ARGS[W_COUNT] = {"ssii", "", "", "", "", "", "s", "is", "sss", "i", ""};
+
+// A Dictionary being built as a return value.
+struct Dictionary {
+  Str d{};
+  Dictionary() { gd.ctor[GDEXTENSION_VARIANT_TYPE_DICTIONARY](&d, nullptr); }
+  ~Dictionary() { gd.dtor[GDEXTENSION_VARIANT_TYPE_DICTIONARY](&d); }
+  Dictionary(const Dictionary &) = delete;
+  Dictionary &operator=(const Dictionary &) = delete;
+  // Takes `value` over.
+  void set(const char *key, Variant &value) {
+    Variant k;
+    {
+      String text{std::string(key)};
+      gd.from[GDEXTENSION_VARIANT_TYPE_STRING](&k, &text.s);
+    }
+    GDExtensionVariantPtr slot = gd.dict_index(&d, &k);
+    gd.variant_destroy(slot);
+    gd.variant_new_copy(slot, &value);
+    gd.variant_destroy(&value);
+    gd.variant_destroy(&k);
+  }
+  void set_int(const char *key, int64_t v) {
+    Variant value;
+    ret_int(&value, v);
+    set(key, value);
+  }
+  void ret(GDExtensionVariantPtr r) { gd.from[GDEXTENSION_VARIANT_TYPE_DICTIONARY](r, &d); }
+};
+
+std::string wt_data_string(RscWt *wt) {
+  size_t n = 0;
+  const uint8_t *b = rsc_wt_data(wt, &n);
+  return std::string(reinterpret_cast<const char *>(b), n);
+}
+
+void wt_data_bytes(RscWt *wt, Variant *out) {
+  size_t n = 0;
+  const uint8_t *b = rsc_wt_data(wt, &n);
+  PackedArray arr(GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY);
+  arr.fill(b, n, 1);
+  gd.from[GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY](out, &arr.p);
+}
+
+const uint8_t *utf8(const std::string &s) { return reinterpret_cast<const uint8_t *>(s.data()); }
+
+void wt_method_call(void *userdata, GDExtensionClassInstancePtr instance, const GDExtensionConstVariantPtr *args,
+                    GDExtensionInt argc, GDExtensionVariantPtr ret, GDExtensionCallError *error) {
+  auto m = static_cast<WtMethod>(reinterpret_cast<intptr_t>(userdata));
+  RscWt *wt = static_cast<WtInstance *>(instance)->wt;
+  error->error = GDEXTENSION_CALL_OK;
+  if (argc != WT_METHODS[m].args) {
+    error->error = argc < WT_METHODS[m].args ? GDEXTENSION_CALL_ERROR_TOO_FEW_ARGUMENTS
+                                             : GDEXTENSION_CALL_ERROR_TOO_MANY_ARGUMENTS;
+    error->expected = WT_METHODS[m].args;
+    return;
+  }
+  for (int a = 0; a < WT_METHODS[m].args; a++) {
+    const auto type = WT_ARGS[m][a] == 's' ? GDEXTENSION_VARIANT_TYPE_STRING : GDEXTENSION_VARIANT_TYPE_INT;
+    if (!arg_is(args[a], type)) {
+      error->error = GDEXTENSION_CALL_ERROR_INVALID_ARGUMENT;
+      error->argument = a;
+      error->expected = type;
+      return;
+    }
+  }
+  switch (m) {
+    case W_OPEN: {
+      const std::string url = arg_string(args[0]), hashes = arg_string(args[1]);
+      const int64_t inbound = arg_int(args[2]), timeout_ms = arg_int(args[3]);
+      const int ok = rsc_wt_open(wt, utf8(url), url.size(), utf8(hashes), hashes.size(),
+                                 static_cast<uint64_t>(inbound > 0 ? inbound : 0),
+                                 static_cast<uint32_t>(timeout_ms > 0 ? std::min<int64_t>(timeout_ms, UINT32_MAX) : 0));
+      ret_string(ret, ok ? std::string() : wt_data_string(wt));
+      return;
+    }
+    case W_STATE:
+      ret_int(ret, rsc_wt_state(wt));
+      return;
+    case W_CLOSE_CODE:
+      ret_int(ret, rsc_wt_close_info(wt));
+      return;
+    case W_CLOSE_REASON:
+      rsc_wt_close_info(wt);
+      ret_string(ret, wt_data_string(wt));
+      return;
+    case W_AVAILABLE:
+      ret_int(ret, static_cast<int64_t>(rsc_wt_available(wt)));
+      return;
+    case W_TAKE_MESSAGE: {
+      const int kind = rsc_wt_take_message(wt);
+      if (kind == 0) return;
+      Dictionary message;
+      Variant binary;
+      ret_bool(&binary, kind == 1);
+      message.set("binary", binary);
+      Variant data;
+      wt_data_bytes(wt, &data);
+      message.set("data", data);
+      message.ret(ret);
+      return;
+    }
+    case W_SEND_TEXT: {
+      const std::string text = arg_string(args[0]);
+      ret_bool(ret, rsc_wt_send_text(wt, utf8(text), text.size()) == 1);
+      return;
+    }
+    case W_CLOSE: {
+      const int64_t code = arg_int(args[0]);
+      const std::string reason = arg_string(args[1]);
+      rsc_wt_close(wt, static_cast<uint16_t>(code), utf8(reason), reason.size());
+      return;
+    }
+    case W_REQUEST_RESOURCE: {
+      const std::string path = arg_string(args[0]), token = arg_string(args[1]), accept = arg_string(args[2]);
+      ret_int(ret, static_cast<int64_t>(rsc_wt_get(wt, utf8(path), path.size(), utf8(token), token.size(),
+                                                   utf8(accept), accept.size())));
+      return;
+    }
+    case W_CANCEL_RESOURCE:
+      rsc_wt_cancel(wt, static_cast<uint64_t>(arg_int(args[0])));
+      return;
+    case W_TAKE_RESPONSE: {
+      uint64_t id = 0;
+      uint16_t status = 0;
+      uint8_t coding = 0;
+      const int kind = rsc_wt_take_response(wt, &id, &status, &coding);
+      if (kind == 0) return;
+      Dictionary response;
+      response.set_int("id", static_cast<int64_t>(id));
+      Variant payload;
+      if (kind == 1) {
+        response.set_int("status", status);
+        response.set_int("coding", coding);
+        wt_data_bytes(wt, &payload);
+        response.set("data", payload);
+      } else {
+        ret_string(&payload, wt_data_string(wt));
+        response.set("error", payload);
+      }
+      response.ret(ret);
+      return;
+    }
+    case W_COUNT:
+      return;
+  }
 }
 
 // ------------------------------------------------------------------------------ class
 
 const char *CLASS_NAME = "RsCore";
+const char *WT_CLASS_NAME = "RsWebTransport";
 
 GDExtensionObjectPtr create_instance(void *, GDExtensionBool) {
   StringName parent("RefCounted");
@@ -2549,19 +2743,37 @@ void free_instance(void *, GDExtensionClassInstancePtr instance) {
   delete inst;
 }
 
-void register_class() {
-  StringName cls(CLASS_NAME);
+GDExtensionObjectPtr wt_create_instance(void *, GDExtensionBool) {
+  StringName parent("RefCounted");
+  StringName cls(WT_CLASS_NAME);
+  GDExtensionObjectPtr object = gd.construct_object(parent.ptr());
+  auto *inst = new WtInstance();
+  inst->wt = rsc_wt_new();
+  gd.object_set_instance(object, cls.ptr(), inst);
+  return object;
+}
+
+void wt_free_instance(void *, GDExtensionClassInstancePtr instance) {
+  auto *inst = static_cast<WtInstance *>(instance);
+  rsc_wt_free(inst->wt);
+  delete inst;
+}
+
+void register_class(const char *class_name, GDExtensionClassCreateInstance2 create,
+                    GDExtensionClassFreeInstance release, const MethodSpec *methods, int count,
+                    GDExtensionClassMethodCall call) {
+  StringName cls(class_name);
   StringName parent("RefCounted");
   GDExtensionClassCreationInfo5 info{};
   info.is_exposed = true;
-  info.create_instance_func = create_instance;
-  info.free_instance_func = free_instance;
+  info.create_instance_func = create;
+  info.free_instance_func = release;
   gd.register_class(gd.library, cls.ptr(), parent.ptr(), &info);
-  for (int i = 0; i < M_COUNT; i++) {
-    StringName name(METHODS[i].name);
+  for (int i = 0; i < count; i++) {
+    StringName name(methods[i].name);
     StringName empty("");
     std::vector<StringName *> arg_names;
-    std::vector<GDExtensionPropertyInfo> args(static_cast<size_t>(METHODS[i].args));
+    std::vector<GDExtensionPropertyInfo> args(static_cast<size_t>(methods[i].args));
     std::vector<GDExtensionClassMethodArgumentMetadata> meta(args.size(), GDEXTENSION_METHOD_ARGUMENT_METADATA_NONE);
     Str hint{};
     gd.string_utf8(&hint, "", 0);
@@ -2584,7 +2796,7 @@ void register_class() {
     GDExtensionClassMethodInfo mi{};
     mi.name = const_cast<void *>(name.ptr());
     mi.method_userdata = reinterpret_cast<void *>(static_cast<intptr_t>(i));
-    mi.call_func = method_call;
+    mi.call_func = call;
     mi.ptrcall_func = method_ptrcall;
     mi.method_flags = GDEXTENSION_METHOD_FLAGS_DEFAULT;
     mi.has_return_value = true;
@@ -2668,11 +2880,16 @@ bool g_loaded = false;
 
 void initialize(void *, GDExtensionInitializationLevel level) {
   if (level != GDEXTENSION_INITIALIZATION_SCENE || !g_loaded) return;
-  register_class();
+  register_class(CLASS_NAME, create_instance, free_instance, METHODS, M_COUNT, method_call);
+  register_class(WT_CLASS_NAME, wt_create_instance, wt_free_instance, WT_METHODS, W_COUNT, wt_method_call);
 }
 
 void deinitialize(void *, GDExtensionInitializationLevel level) {
   if (level != GDEXTENSION_INITIALIZATION_SCENE || !g_loaded) return;
+  // No network thread may outlive the library, whatever objects are still alive.
+  rsc_wt_shutdown();
+  StringName wt_cls(WT_CLASS_NAME);
+  gd.unregister_class(gd.library, wt_cls.ptr());
   StringName cls(CLASS_NAME);
   gd.unregister_class(gd.library, cls.ptr());
 }

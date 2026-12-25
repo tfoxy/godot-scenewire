@@ -50,6 +50,10 @@
 //   --skip-register=NAME a listed name left unregistered (carrier-unregistered; exit 2)
 //   --big-resource-mib=N also serves hash 22...2: a GRT1 body of N MiB held zstd at rest in a
 //                     ServedResources, as the capture holds a texture body (resource-path costs)
+//   --textures=N      instead of the one rectangle, N items (1..32), each drawing its own RGBA8
+//                     texture: deterministic texels, served as a resource under its SHA-256. The
+//                     sizes cycle 16, 64 and 256 texels a side; every other one is noise, the rest
+//                     are smooth and held zstd at rest; `ws` codes GETs as the capture does
 //   --register-checks   first registers the refused cases (bad version, short size, a null entry
 //                       point, a bad name, ws, wt, a duplicate) and prints each result
 //   stdout, CAR6: "RS_LIVE_HOST_REGISTER <case> <result>" per registration, including `late`
@@ -116,6 +120,7 @@
 #include "rs_tracks.h"
 #include "rs_sha256.h"
 #include "rs_payload_rest.h"
+#include "rs_texture_payload.h"
 #include "rs_publish.h"
 #include "rs_resource_store.h"
 #include "rs_ws.h"
@@ -169,29 +174,41 @@ class FixedSource : public grc::live::ResourceSource {
     std::vector<grc::rs::ServeEvent> events;
     big_->pin({&map}, 1, &events);
   }
+  // --textures: the scene's payloads, held as the capture holds them.
+  void hold_textures(const grc::rs::PayloadMap &map) {
+    textures_ = std::make_unique<grc::rs::ServedResources>();
+    std::vector<grc::rs::ServeEvent> events;
+    textures_->pin({&map}, 1, &events);
+  }
   std::atomic<std::uint64_t> audio_hits{0};
   std::shared_ptr<const ::grc::rs::PageBytes> lookup(std::string_view hash) override {
+    if (textured(hash)) return textures_->lookup(hash);
     if (hash == kHash) return body_;
     if (audio_ && hash == audio_hash_) { ++audio_hits; return audio_; }
     return big_ != nullptr ? big_->lookup(hash) : nullptr;
   }
   std::shared_ptr<const ::grc::rs::PageBytes> lookup_coded(std::string_view hash,
                                                                 grc::live::Coding coding) override {
+    if (textured(hash)) return textures_->lookup_coded(hash, coding);
     return big_ != nullptr ? big_->lookup_coded(hash, coding) : nullptr;
   }
   bool contains(std::string_view hash) override {
-    return hash == kHash || (audio_ && hash == audio_hash_) || (big_ != nullptr && big_->contains(hash));
+    return textured(hash) || hash == kHash || (audio_ && hash == audio_hash_) || (big_ != nullptr && big_->contains(hash));
   }
   grc::live::ResourceBody lookup_body(std::string_view hash, grc::live::Coding accepted) override {
+    if (textured(hash)) return textures_->lookup_body(hash, accepted);
     if (hash != kHash && hash != audio_hash_ && big_ != nullptr) return big_->lookup_body(hash, accepted);
     return ResourceSource::lookup_body(hash, accepted);
   }
   bool lookup_coded_body(std::string_view hash, grc::live::Coding coding, grc::live::ResourceBody *out) override {
+    if (textured(hash)) return textures_->lookup_coded_body(hash, coding, out);
     if (hash != kHash && hash != audio_hash_ && big_ != nullptr) return big_->lookup_coded_body(hash, coding, out);
     return ResourceSource::lookup_coded_body(hash, coding, out);
   }
 
  private:
+  bool textured(std::string_view hash) { return textures_ != nullptr && textures_->contains(hash); }
+  std::unique_ptr<grc::rs::ServedResources> textures_;
   static constexpr std::string_view kBigHash = "2222222222222222222222222222222222222222222222222222222222222222";
   std::shared_ptr<const ::grc::rs::PageBytes> body_;
   std::shared_ptr<const ::grc::rs::PageBytes> audio_;
@@ -217,6 +234,61 @@ grc::rs::Captured scene() {
   out.state.version = ProtocolVersion::V24;
   out.state.canvases = {golden::root_canvas({1})};
   out.state.items = {it};
+  return out;
+}
+
+// --textures: `count` items in a row instead of scene()'s rectangle, each with its own texture.
+grc::rs::Captured textured_scene(std::uint32_t count) {
+  grc::rs::RestConfig rest;
+  rest.coding = grc::rs::RestCoding::Zstd;
+  grc::rs::set_rest_config(rest);
+  grc::rs::Captured out = scene();
+  const ItemState prototype = out.state.items.front();
+  out.state.items.clear();
+  CanvasState canvas = out.state.canvases.front();
+  canvas.items.clear();
+  float x = 0.0f;
+  for (std::uint32_t id = 1; id <= count; ++id) {
+    const int side = 16 << (2 * ((id - 1) % 3));
+    const bool noise = id % 2 == 0;
+    std::vector<std::uint8_t> texels(static_cast<std::size_t>(side) * side * 4);
+    std::uint32_t random = 0x9e3779b9u * id;
+    for (std::size_t i = 0; i < texels.size(); ++i) {
+      random = random * 1664525u + 1013904223u;
+      const std::size_t texel = i / 4;
+      std::uint32_t value = noise ? random >> 24 : (texel % side) / 4 + (texel / side) % 32 + id * 8 + i % 4 * 16;
+      texels[i] = static_cast<std::uint8_t>(i % 4 == 3 && !noise ? 255 : value);
+    }
+    std::vector<std::uint8_t> body = grc::rs::encode_payload(
+        grc::rs::image_format_from_name("RGBA8"), side, side, false, texels.data(), texels.size());
+
+    TextureEntry texture;
+    texture.id = id;
+    texture.kind = TextureKind::Image;
+    texture.version = 1;
+    texture.has_hash = true;
+    texture.hash = grc::sha256_hex(body.data(), body.size());
+    texture.has_format = true;
+    texture.format = "RGBA8";
+    texture.width = side;
+    texture.height = side;
+    texture.payload_bytes = body.size();
+    grc::rs::PayloadPtr payload = std::make_shared<grc::rs::PayloadBytes>(std::move(body));
+    grc::rs::code_at_rest(&payload);
+    out.payloads.set(texture.hash, std::move(payload));
+    out.state.textures.set(std::move(texture));
+
+    ItemState item = prototype;
+    item.id = id;
+    item.draw_index = static_cast<std::int32_t>(id - 1);
+    item.xform[4] = x;
+    x += static_cast<float>(side);
+    item.commands = {golden::add_texture_rect(true, id, false, false,
+                                              Rect4{0.0f, 0.0f, static_cast<float>(side), static_cast<float>(side)})};
+    out.state.items.set(std::move(item));
+    canvas.items.push_back(id);
+  }
+  out.state.canvases.set(std::move(canvas));
   return out;
 }
 
@@ -346,6 +418,7 @@ int main(int argc, char **argv) {
   bool track_echo = false;
   std::string track_caps;
   unsigned long big_resource_mib = 0;
+  unsigned long texture_count = 0;
   bool benchmark = false;
   bool latency_bench = false;
   unsigned long item_count = 1024;
@@ -439,6 +512,13 @@ int main(int argc, char **argv) {
       register_checks = true;
     } else if (const char *v = value_of("--big-resource-mib")) {
       big_resource_mib = std::strtoul(v, nullptr, 10);
+    } else if (const char *v = value_of("--textures")) {
+      char *end = nullptr;
+      texture_count = std::strtoul(v, &end, 10);
+      if (*end != '\0' || texture_count < 1 || texture_count > 32) {
+        std::fprintf(stderr, "rs_live_host: --textures needs 1..32\n");
+        return 2;
+      }
     }
   }
 
@@ -484,6 +564,8 @@ int main(int argc, char **argv) {
     return 2;
   }
   server_config.allow_non_loopback = expose == grc::live::Expose::Lan;
+  // The capture's default HTTP codings, so `ws` serves a textured scene's bodies as a game would.
+  if (texture_count > 0) server_config.codings = {grc::live::Coding::Zstd, grc::live::Coding::Gzip};
   if (!grc::live::parse_lan_plaintext(std::getenv("GRC_LIVE_LAN_PLAINTEXT"), expose, &server_config.lan_plaintext,
                                       &error)) {
     std::fprintf(stderr, "rs_live_host: %s\n", error.c_str());
@@ -900,8 +982,10 @@ int main(int argc, char **argv) {
     }
     write_tracks_json();
   }
-  grc::rs::Captured snapshot = scene();
+  grc::rs::Captured snapshot =
+      texture_count > 0 ? textured_scene(static_cast<std::uint32_t>(texture_count)) : scene();
   snapshot.state.version = tmpl.version;
+  if (texture_count > 0) source.hold_textures(snapshot.payloads);
   if (benchmark) {
     const ItemState prototype = snapshot.state.items.front();
     snapshot.state.items.clear();
