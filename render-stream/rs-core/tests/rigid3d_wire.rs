@@ -338,8 +338,8 @@ fn grant_requires_disabled_stretch() {
 #[test]
 fn grant_requires_unit_content_scale() {
     let session = records(REPLAY)[0];
-    let cases = [2.0, f32::NAN]
-        .map(|scale| (with_block(session, "content_scale_factor", &[scale]), None));
+    let cases =
+        [2.0, f32::NAN].map(|scale| (with_block(session, "content_scale_factor", &[scale]), None));
     assert_window_refused("content_scale_factor", &cases);
 }
 
@@ -595,6 +595,71 @@ fn quad_half_sizes_stay_in_bounds() {
             } else {
                 assert_code(got, "rigid3d-world");
             }
+        }
+    }
+}
+
+/// Both meta decoders and a fresh validator give this picture the same answer.
+fn assert_picture(session: &[u8], record: &[u8], code: Option<&str>) {
+    assert_decode(record, code);
+    let mut v = native(session);
+    match code {
+        Some(code) => assert_code(v.accept(record, 0), code),
+        None => accept(&mut v, record),
+    }
+}
+
+/// The wire bounds a world at two meshes, also when the length and the count agree on more.
+#[test]
+fn world_holds_at_most_two_meshes() {
+    let r = records(REPLAY);
+    // The replay's picture has two meshes of 103 bytes after its 61 camera bytes.
+    let mut v = native(r[0]);
+    accept(&mut v, r[1]);
+    assert_eq!(v.rigid3d_world().unwrap().meshes.len(), 2);
+    assert_picture(r[0], r[1], None);
+    let three = edit(r[1], |meta, blocks| {
+        let world = blocks.last_mut().unwrap();
+        world.extend_from_within(61..61 + 103);
+        world[60] = 3;
+        assert_eq!(world.len(), 61 + 3 * 103);
+        meta["blocks"][9]["count"] = json!(world.len());
+    });
+    assert_picture(r[0], &three, Some("rigid3d-count"));
+}
+
+/// Rewrites the basis at this byte of the world block as axis-aligned rows of these lengths.
+fn with_row_lengths(record: &[u8], start: usize, lengths: [f32; 3]) -> Vec<u8> {
+    edit(record, |_, blocks| {
+        let world = blocks.last_mut().unwrap();
+        for (row, length) in lengths.into_iter().enumerate() {
+            for column in 0..3 {
+                let value = if row == column { length } else { 0.0 };
+                let at = start + 4 * (3 * row + column);
+                world[at..at + 4].copy_from_slice(&value.to_le_bytes());
+            }
+        }
+    })
+}
+
+/// A rigid basis has unit rows. Reciprocal row lengths keep the rows orthogonal and the
+/// determinant at 1, so no other pose rule can refuse these.
+#[test]
+fn basis_rows_have_unit_length() {
+    let r = records(REPLAY);
+    // The tolerance of 0.0001 applies to a row's squared length.
+    let stretched = |excess: f64| {
+        let long = (1.0 + excess).sqrt() as f32;
+        [long, long.recip(), 1.0]
+    };
+    // The camera's basis starts the block; the first mesh's follows the 61 camera bytes.
+    for start in [0, 61] {
+        for (lengths, code) in [
+            ([2.0, 0.5, 1.0], Some("rigid3d-world")),
+            (stretched(0.00011), Some("rigid3d-world")),
+            (stretched(0.00009), None),
+        ] {
+            assert_picture(r[0], &with_row_lengths(r[1], start, lengths), code);
         }
     }
 }
