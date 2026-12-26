@@ -42,7 +42,9 @@ fn image(s: &mut ResolvedState, store: &mut PayloadStore, id: Id, mipmaps: bool)
     let len = if mipmaps { chain_len(8, 8, 4) } else { 256 };
     let data = pattern(len, id as u8);
     let (hash, bytes) = flagged_body("RGBA8", 8, 8, mipmaps, &data);
-    store.provide(&bytes, &hash, crate::wire::LATEST, true).unwrap();
+    store
+        .provide(&bytes, &hash, crate::wire::LATEST, true)
+        .unwrap();
     let version = s.textures.get(&id).map_or(1, |t| t.version + 1);
     s.textures.insert(
         id,
@@ -64,7 +66,12 @@ fn scene(tex: Id, filter: Filter) -> (ResolvedState, PayloadStore) {
     let mut s = base();
     let mut store = PayloadStore::default();
     store.set_lower_levels(true);
-    s.items.get_mut(&super::override_tests::G).unwrap().commands.list.clear();
+    s.items
+        .get_mut(&super::override_tests::G)
+        .unwrap()
+        .commands
+        .list
+        .clear();
     for (id, mipmaps) in [(MIP, true), (FLAT, false), (CHAINLESS, true)] {
         image(&mut s, &mut store, id, mipmaps);
     }
@@ -72,6 +79,9 @@ fn scene(tex: Id, filter: Filter) -> (ResolvedState, PayloadStore) {
     let px = store.textures.get_mut(&chainless).unwrap();
     px.lower = Default::default();
     px.lower.looked = true;
+    for other in [C2, super::override_tests::Q] {
+        s.items.get_mut(&other).unwrap().commands.list.clear();
+    }
     let item = s.items.get_mut(&C1).unwrap();
     item.commands = rect_of(tex, false);
     item.texture_filter = filter;
@@ -123,8 +133,7 @@ fn every_filter_describes_its_sampler_with_one_level_and_with_several() {
             for (grant, bits, anisotropy) in grants {
                 // The item's own filter, and the viewport's default through the item.
                 for own in [true, false] {
-                    let (mut s, store) =
-                        scene(tex, if own { filter } else { Filter::Default });
+                    let (mut s, store) = scene(tex, if own { filter } else { Filter::Default });
                     s.default_texture_filter = filter;
                     let a = drawn(&s, &store, grant.as_ref(), None);
                     let sampled = match mipmap.filter(|_| levels) {
@@ -137,10 +146,25 @@ fn every_filter_describes_its_sampler_with_one_level_and_with_several() {
                     assert_eq!(d.sampler, within | sampled, "{case}");
                     assert_eq!(marked(&d), sampled != 0, "{case}");
                     assert_eq!(a.levels.wanted.contains(&tex), sampled != 0, "{case}");
+                    // Only a session without the grant draws level 0 in place of levels.
+                    let level0 = a.shortcut_totals.contains_key("slice-mipmaps-level0");
+                    assert_eq!(level0, grant.is_none() && tex != FLAT, "{case}");
                 }
             }
         }
     }
+}
+
+/// A body stored before the grant was not looked through for levels: the texture's flag decides.
+#[test]
+fn a_texture_without_the_flag_is_plain_before_its_body_is_looked_through() {
+    let (s, mut store) = scene(FLAT, Filter::LinearMipmaps);
+    let hash = s.textures[&FLAT].hash.unwrap();
+    store.textures.get_mut(&hash).unwrap().lower = Default::default();
+    let a = drawn(&s, &store, Some(&trilinear()), None);
+    let d = only_draw(&a);
+    assert_eq!((d.sampler, marked(&d)), (L, false));
+    assert!(!a.levels.wanted.contains(&FLAT));
 }
 
 #[test]
@@ -152,7 +176,13 @@ fn a_canvas_textures_own_filter_decides_over_the_items() {
     ] {
         let (mut s, store) = scene(CT, item);
         canvas_texture(&mut s, CT, Some(MIP), None, [1.0; 4]);
-        s.textures.get_mut(&CT).unwrap().canvas.as_mut().unwrap().filter = own;
+        s.textures
+            .get_mut(&CT)
+            .unwrap()
+            .canvas
+            .as_mut()
+            .unwrap()
+            .filter = own;
         let a = drawn(&s, &store, Some(&trilinear()), None);
         assert_eq!(only_draw(&a).sampler, sampled, "{item:?} {own:?}");
     }
@@ -249,12 +279,28 @@ fn a_programs_sampler_follows_its_own_hint_and_marks_its_draws() {
             .iter()
             .map(|s| s.sampler)
             .collect();
-        let hinted = if grant.is_some() { L | MIPS | BLEND | ANISOTROPY_8 } else { L };
+        let hinted = if grant.is_some() {
+            L | MIPS | BLEND | ANISOTROPY_8
+        } else {
+            L
+        };
         // Without a hint a canvas sampler is plain linear, whatever the item's filter.
         assert_eq!(bits, [hinted, L, L], "{grant:?}");
         // The draw's own texture is nearest: the mark is for the program's sampler.
         assert_eq!((d.sampler, marked(&d)), (0, grant.is_some()), "{grant:?}");
     }
+}
+
+#[test]
+fn a_programs_meta_states_its_samplers_mipmap_hints() {
+    let meta = r#"{"blend":"mix","lightMode":"normal","uniforms":[],"samplers":[{"name":"a","filter":"linear","mipmaps":true,"anisotropic":true,"repeat":null,"default":"white"},{"name":"b","filter":"linear","mipmaps":true,"repeat":null,"default":"white"},{"name":"c","filter":null,"repeat":null,"default":"white"}]}"#;
+    let info = ProgramInfo::from_meta_json(8, meta).unwrap();
+    let hints: Vec<_> = info
+        .samplers
+        .iter()
+        .map(|s| (s.mipmaps, s.anisotropic))
+        .collect();
+    assert_eq!(hints, [(true, true), (true, false), (false, false)]);
 }
 
 #[test]
@@ -267,7 +313,10 @@ fn a_map_samples_as_the_draws_filter_where_it_has_levels() {
         let a = drawn(&s, &store, Some(&trilinear()), Some(info(7, true)));
         let d = only_draw(&a);
         let samplers = &a.list.bindings[d.program as usize - 1].samplers;
-        assert_eq!((samplers[0].texture, samplers[0].sampler), (map as u32, sampled));
+        assert_eq!(
+            (samplers[0].texture, samplers[0].sampler),
+            (map as u32, sampled)
+        );
         assert_eq!((d.sampler, marked(&d)), (L, map == MIP), "{map}");
     }
 }
@@ -281,7 +330,11 @@ fn a_nonzero_bias_is_counted_and_not_applied() {
             ..trilinear()
         };
         let a = drawn(&s, &store, Some(&grant), None);
-        assert_eq!(a.shortcut_totals.get("mipmap-bias-ignored"), counted, "{bias}");
+        assert_eq!(
+            a.shortcut_totals.get("mipmap-bias-ignored"),
+            counted,
+            "{bias}"
+        );
         assert_eq!(only_draw(&a).sampler, L | MIPS | BLEND);
     }
 }
@@ -289,7 +342,9 @@ fn a_nonzero_bias_is_counted_and_not_applied() {
 /// The surfaces ordered for the next draw, with whether each clears.
 fn ordered(a: &Applier) -> Vec<(u32, bool)> {
     let set = a.surfaces.as_ref().unwrap();
-    set.passes().map(|(l, clear)| (l.target.surface, clear)).collect()
+    set.passes()
+        .map(|(l, clear)| (l.target.surface, clear))
+        .collect()
 }
 
 /// The draw ran: the lists are consumed, the levels not yet queued.
@@ -306,10 +361,13 @@ fn nested(filter: Filter, clear: ViewportClear) -> (ResolvedState, PayloadStore)
     store.set_lower_levels(true);
     image(&mut s, &mut store, MIP, true);
     s.canvases.insert(3, canvas(3, false, vec![30]));
-    s.items.insert(20, item(20, on(2), tex_rect(101, [0.0, 0.0, 16.0, 8.0])));
-    s.items.insert(30, item(30, on(3), tex_rect(MIP, [0.0, 0.0, 4.0, 4.0])));
+    s.items
+        .insert(20, item(20, on(2), tex_rect(101, [0.0, 0.0, 16.0, 8.0])));
+    s.items
+        .insert(30, item(30, on(3), tex_rect(MIP, [0.0, 0.0, 4.0, 4.0])));
     s.items.get_mut(&30).unwrap().texture_filter = filter;
-    s.textures.insert(101, texture(101, TextureKind::Viewport, Some(6), None));
+    s.textures
+        .insert(101, texture(101, TextureKind::Viewport, Some(6), None));
     s.viewports.insert(6, surface(6, 5, &[3], [16, 8]));
     s.viewports.get_mut(&6).unwrap().clear = clear;
     (s, store)
@@ -319,7 +377,11 @@ fn nested(filter: Filter, clear: ViewportClear) -> (ResolvedState, PayloadStore)
 fn levels_queued_after_the_apply_render_the_surfaces_that_sample_them() {
     for (filter, clear, expected) in [
         // The surface that samples the texture, then the one that samples that surface.
-        (Filter::LinearMipmaps, ViewportClear::Always, vec![(6, true), (5, true)]),
+        (
+            Filter::LinearMipmaps,
+            ViewportClear::Always,
+            vec![(6, true), (5, true)],
+        ),
         (Filter::Linear, ViewportClear::Always, vec![]),
         // An accumulating surface would draw over itself: it waits until it is next due.
         (Filter::LinearMipmaps, ViewportClear::Never, vec![]),
@@ -330,6 +392,36 @@ fn levels_queued_after_the_apply_render_the_surfaces_that_sample_them() {
         a.settle_levels(&store);
         assert_eq!(ordered(&a), expected, "{filter:?} {clear:?}");
     }
+}
+
+#[test]
+fn a_surface_added_after_the_apply_takes_its_place_before_one_already_ordered() {
+    use super::surface_tests::{canvas, item, on, rect, surface, texture};
+    let (mut s, store) = nested(Filter::LinearMipmaps, ViewportClear::Always);
+    // Viewport 7 samples no surface and no level, and comes after 5 and 6 in Godot's order.
+    s.canvases.insert(4, canvas(4, false, vec![40]));
+    s.items
+        .insert(40, item(40, on(4), rect([0.0, 0.0, 4.0, 4.0])));
+    s.viewports.insert(7, surface(7, 0, &[4], [8, 8]));
+    s.textures
+        .insert(102, texture(102, TextureKind::Viewport, Some(7), None));
+    s.canvases.get_mut(&1).unwrap().items.push(11);
+    s.items.insert(11, item(11, on(1), rect_of(102, false)));
+    let mut a = drawn(&s, &store, Some(&trilinear()), None);
+    executed(&mut a);
+    // The next apply orders viewport 7 alone.
+    let changed = s.items.get_mut(&40).unwrap();
+    changed.commands = rect([0.0, 0.0, 2.0, 2.0]);
+    changed.content_version += 1;
+    let delta = TxDelta {
+        items_upserted: vec![40],
+        items_commands: vec![40],
+        ..TxDelta::default()
+    };
+    step(&mut a, &s, &delta, &store);
+    assert_eq!(ordered(&a), [(7, true)]);
+    a.settle_levels(&store);
+    assert_eq!(ordered(&a), [(6, true), (5, true), (7, true)]);
 }
 
 #[test]

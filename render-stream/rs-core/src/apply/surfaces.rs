@@ -46,7 +46,7 @@ use crate::state::{
     Filter, Id, Repeat, ResolvedState, TxDelta, ViewportClear, ViewportSurface, ViewportUpdate,
 };
 use gsw_canvas_draw_list::{DrawList, Format, Sampler, Target, DRAW_UNTEXTURED};
-use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::hash::BuildHasherDefault;
 
 pub(crate) type IdSet = HashSet<Id, BuildHasherDefault<crate::validate::IdHasher>>;
@@ -183,11 +183,19 @@ impl SurfaceSet {
                 s.sampler & Sampler::MIPMAP != 0 && textures.contains(&(s.texture as Id))
             })
         }
+        // The order the apply writes: the viewports in Godot's order, then the static bakes. A
+        // restored context also orders the live viewports Godot's order does not place, between
+        // the two.
+        let unplaced = self.order.iter().filter_map(|&(key, _)| match key {
+            PassKey::Viewport(id) if !self.last_order.contains(&id) => Some(key),
+            _ => None,
+        });
         let keys: Vec<PassKey> = (self.last_order.iter().map(|&id| PassKey::Viewport(id)))
+            .chain(unplaced)
             .chain(self.static_order.iter().map(|&id| PassKey::Static(id)))
             .collect();
         let mut ordered: BTreeMap<PassKey, bool> = self.order.iter().copied().collect();
-        let (mut done, mut changed) = (HashSet::new(), IdSet::default());
+        let (mut done, mut changed) = (BTreeSet::new(), IdSet::default());
         let mut scratch = Vec::new();
         // A surface may sample one that comes later in the order: repeat until none is added.
         let mut more = true;
@@ -226,10 +234,18 @@ impl SurfaceSet {
                 more = true;
             }
         }
-        self.order = keys
+        let order: Vec<(PassKey, bool)> = keys
             .iter()
             .filter_map(|key| ordered.get(key).map(|&clear| (*key, clear)))
             .collect();
+        debug_assert!(
+            {
+                let mut new = order.iter();
+                self.order.iter().all(|old| new.any(|entry| entry == old))
+            },
+            "the surfaces already ordered all stay, in their order"
+        );
+        self.order = order;
     }
 
     /// Move the lower levels the passes' draws want to the root, which owns their textures.

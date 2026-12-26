@@ -57,7 +57,9 @@ fn scene(format: &str, width: u32, height: u32, data: &[u8]) -> (ResolvedState, 
 fn store_with(hash: &Hash, bytes: &[u8], granted: bool) -> PayloadStore {
     let mut store = PayloadStore::default();
     store.set_lower_levels(granted);
-    store.provide(bytes, hash, crate::wire::LATEST, true).unwrap();
+    store
+        .provide(bytes, hash, crate::wire::LATEST, true)
+        .unwrap();
     store
 }
 
@@ -75,7 +77,9 @@ fn drawn(refetchable: bool) -> (ResolvedState, PayloadStore, Hash, Vec<u8>, Appl
 
 /// The fetched body arrives again.
 fn arrive(store: &mut PayloadStore, hash: &Hash, bytes: &[u8]) {
-    store.provide(bytes, hash, crate::wire::LATEST, true).unwrap();
+    store
+        .provide(bytes, hash, crate::wire::LATEST, true)
+        .unwrap();
     store.textures.get_mut(hash).unwrap().refetchable = true;
 }
 
@@ -85,7 +89,9 @@ fn queued_levels(a: &Applier) -> Vec<(u32, LevelFormat, u32)> {
         .texture_ops
         .iter()
         .filter_map(|op| match *op {
-            TextureOp::UploadLevels { id, format, len, .. } => Some((id, format, len)),
+            TextureOp::UploadLevels {
+                id, format, len, ..
+            } => Some((id, format, len)),
             _ => None,
         })
         .collect()
@@ -119,23 +125,41 @@ fn upload_case(
     let (s, h, bytes) = scene(format, width, height, data);
     let store = store_with(&h, &bytes, true);
     let px = &store.textures[&h];
-    assert_eq!(px.lower.bytes.as_ref().map(|b| &b[..]), Some(lower), "{format}");
+    assert_eq!(
+        px.lower.bytes.as_ref().map(|b| &b[..]),
+        Some(lower),
+        "{format}"
+    );
     assert_eq!(px.lower.len, lower.len() as u64, "{format}");
     assert_eq!(store.total_bytes(), level0 + lower.len() as u64, "{format}");
 
     let mut a = applier();
     a.apply(&s, &full_delta_tex(&s), &store);
-    assert_eq!(a.stats.texture_upload_bytes, level0, "{format}: level 0 alone");
+    assert_eq!(
+        a.stats.texture_upload_bytes, level0,
+        "{format}: level 0 alone"
+    );
     assert_eq!(queued_levels(&a), [], "{format}: nothing wants them yet");
     assert!(!a.needs_revisit(&s, &store), "{format}");
     a.want_levels(5);
-    assert!(a.needs_revisit(&s, &store), "{format}: only a redraw queues them");
+    assert!(
+        a.needs_revisit(&s, &store),
+        "{format}: only a redraw queues them"
+    );
     a.settle_levels(&store);
     let len = lower.len() as u32;
     assert_eq!(queued_levels(&a), [(5, level_format, len)], "{format}");
     assert_eq!(level0_ops(&a), 1, "{format}");
-    assert_eq!(a.list.texture_levels.get(&5), Some(&u64::from(len)), "{format}");
-    assert_eq!(a.stats.texture_upload_bytes, level0 + u64::from(len), "{format}");
+    assert_eq!(
+        a.list.texture_levels.get(&5),
+        Some(&u64::from(len)),
+        "{format}"
+    );
+    assert_eq!(
+        a.stats.texture_upload_bytes,
+        level0 + u64::from(len),
+        "{format}"
+    );
     assert!(!a.needs_revisit(&s, &store), "{format}");
     a.list.consumed();
     a.settle_levels(&store);
@@ -192,7 +216,10 @@ fn a_chain_that_ends_early_keeps_what_it_has() {
     let mut px = payloads::texture_rgba8("RGBA8", 8, 8, &data[..256]).unwrap();
     px.mipmaps = true;
     let px = px.with_lower_levels(&data[..256 + 64 + 5]);
-    assert_eq!(px.lower.bytes.as_ref().map(|b| &b[..]), Some(&data[256..320]));
+    assert_eq!(
+        px.lower.bytes.as_ref().map(|b| &b[..]),
+        Some(&data[256..320])
+    );
 }
 
 #[test]
@@ -253,7 +280,11 @@ fn staged_bodies_keep_their_levels_when_the_stage_does() {
 fn a_released_texture_draws_from_level_0_until_its_body_returns() {
     let (s, mut store, h, bytes, mut a) = drawn(true);
     assert!(store.release_pixels(&h));
-    assert_eq!(store.total_bytes(), 0, "lower levels are released with level 0");
+    assert_eq!(
+        store.total_bytes(),
+        0,
+        "lower levels are released with level 0"
+    );
     a.want_levels(5);
     a.settle_levels(&store);
     assert_eq!(a.take_level_fetches(), [h]);
@@ -268,7 +299,10 @@ fn a_released_texture_draws_from_level_0_until_its_body_returns() {
     a.settle_levels(&store);
     assert_eq!(queued_levels(&a), [(5, LevelFormat::Rgba8, 84)]);
     assert_eq!(level0_ops(&a), 0, "level 0 is on the GPU already");
-    assert!(a.uploaded_hashes.contains(&h), "released again after the draw");
+    assert!(
+        a.uploaded_hashes.contains(&h),
+        "released again after the draw"
+    );
     assert!(store.release_pixels(&h));
 }
 
@@ -359,7 +393,10 @@ fn a_session_without_the_grant_drops_the_inherited_levels() {
         fresh.inherit_residency(a);
         fresh.drop_inherited_levels();
         assert_eq!(fresh.gpu_level_bytes(), 0);
-        assert!(matches!(fresh.list.texture_ops[..], [TextureOp::Free { id: 5 }]));
+        assert!(matches!(
+            fresh.list.texture_ops[..],
+            [TextureOp::Free { id: 5 }]
+        ));
         assert_eq!(fresh.resident_texture_hashes().count(), 0);
         // The next apply uploads level 0 alone, or asks for a body the store released.
         fresh.prepare(&s, &full_delta_tex(&s));
@@ -387,10 +424,16 @@ fn new_contents_under_an_id_get_their_levels_too() {
     a.settle_levels(&store);
     a.list.consumed();
     let (next, bytes) = body("RGBA8", 8, 8, &pattern(chain_len(8, 8, 4), 2));
-    store.provide(&bytes, &next, crate::wire::LATEST, true).unwrap();
+    store
+        .provide(&bytes, &next, crate::wire::LATEST, true)
+        .unwrap();
     let t = s.textures.get_mut(&5).unwrap();
     (t.hash, t.version) = (Some(next), 2);
-    let d = TxDelta { seq: 1, textures_upserted: vec![5], ..TxDelta::default() };
+    let d = TxDelta {
+        seq: 1,
+        textures_upserted: vec![5],
+        ..TxDelta::default()
+    };
     a.apply(&s, &d, &store);
     assert!(a.list.texture_levels.is_empty(), "level 0 replaced them");
     a.settle_levels(&store);
@@ -409,7 +452,11 @@ fn a_freed_or_evicted_texture_loses_its_want_and_its_fetch() {
             assert_eq!(a.restore_unavailable(h), 1);
         } else {
             s.textures.remove(&5);
-            let d = TxDelta { seq: 1, textures_removed: vec![5], ..TxDelta::default() };
+            let d = TxDelta {
+                seq: 1,
+                textures_removed: vec![5],
+                ..TxDelta::default()
+            };
             a.apply(&s, &d, &store);
         }
         a.settle_levels(&store);

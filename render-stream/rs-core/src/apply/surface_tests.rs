@@ -38,7 +38,7 @@ pub(super) fn item(id: Id, parent: Parent, commands: Commands) -> Item {
     }
 }
 
-fn rect(r: [f32; 4]) -> Commands {
+pub(super) fn rect(r: [f32; 4]) -> Commands {
     Commands {
         list: vec![Command::Rect {
             aa: false,

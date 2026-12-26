@@ -466,7 +466,8 @@ fn a_draw_that_samples_lower_levels_covers_nothing() {
             (top.texture, top.flags) = (7, top.flags | flags);
             let covers = flags == 0;
             assert_eq!(draw_claim(&l.list, 1, &facts, 0).is_some(), covers, "{blend:?} {flags}");
-            assert_eq!(walk(&l, &facts).0, [covers, false], "{blend:?} {flags}");
+            // The walk keeps the draw below unless the one above covers it.
+            assert_eq!(walk(&l, &facts).0, [!covers, true], "{blend:?} {flags}");
         }
     }
 }

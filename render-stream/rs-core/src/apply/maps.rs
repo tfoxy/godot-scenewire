@@ -143,11 +143,17 @@ impl Applier {
                 continue;
             };
             wanted.extend(rec.lowered.draws.iter().filter_map(|ld| {
-                map_sampling(state, ld.tex, a.filter, a.repeat, ld.force_repeat, self.mips).map(|map| {
-                    BindingKey {
-                        map: Some(map),
-                        ..base
-                    }
+                map_sampling(
+                    state,
+                    ld.tex,
+                    a.filter,
+                    a.repeat,
+                    ld.force_repeat,
+                    self.mips,
+                )
+                .map(|map| BindingKey {
+                    map: Some(map),
+                    ..base
                 })
             }));
         }

@@ -145,8 +145,9 @@ pub const DRAW_INSTANCED: u32 = 128;
 /// it carries no new executor behaviour.
 pub const DRAW_TEXT_GLYPH: u32 = 256;
 /// [`Draw::flags`]: the draw samples levels below level 0 ([`Sampler::MIPMAP`]), through its own
-/// texture or a sampler of its program. It joins no other draw into one call, and it covers
-/// nothing: an opacity proof holds for level 0 alone.
+/// texture or a sampler of its program. It joins a draw of equal state, the mark included, but the
+/// four-slot batcher ([`plan`]) leaves it out: that batcher samples inside branches, where the
+/// level of a texture is undefined. It covers nothing: an opacity proof holds for level 0 alone.
 pub const DRAW_LOWER_LEVELS: u32 = 512;
 
 /// One instance of a [`DRAW_INSTANCED`] draw: 64 bytes, Godot's `MULTIMESH_TRANSFORM_2D` instance
@@ -1173,8 +1174,8 @@ impl DrawList {
 /// Whether `next` can extend the run `prev` (one draw, or a run's state from [`merged`]) into one
 /// draw call: touching index ranges and equal state, where a [`DRAW_UNTEXTURED`] side's texture and
 /// sampler match anything, and a [`DRAW_SCREEN_OPS`] `next` never joins (its operations run before
-/// it), nor does a [`DRAW_INSTANCED`] or a [`DRAW_LOWER_LEVELS`] draw on either side. Without such
-/// draws, untextured ones and screen operations this is plain equality of adjacent draws.
+/// it), nor does a [`DRAW_INSTANCED`] draw on either side. Without untextured, instanced draws
+/// or screen operations this is plain equality of adjacent draws.
 pub fn mergeable(prev: &Draw, next: &Draw) -> bool {
     let untextured = (prev.flags | next.flags) & DRAW_UNTEXTURED != 0;
     prev.first_index + prev.index_count == next.first_index
@@ -1184,7 +1185,7 @@ pub fn mergeable(prev: &Draw, next: &Draw) -> bool {
         && (prev.flags & !(DRAW_UNTEXTURED | DRAW_SCREEN_OPS))
             == (next.flags & !(DRAW_UNTEXTURED | DRAW_SCREEN_OPS))
         && next.flags & DRAW_SCREEN_OPS == 0
-        && (prev.flags | next.flags) & (DRAW_INSTANCED | DRAW_LOWER_LEVELS) == 0
+        && (prev.flags | next.flags) & DRAW_INSTANCED == 0
         && (prev.flags & DRAW_SCISSOR == 0 || prev.scissor == next.scissor)
         && (prev.flags & DRAW_MSDF == 0 || prev.msdf == next.msdf)
 }
@@ -1673,34 +1674,45 @@ mod tests {
     }
 
     #[test]
-    fn a_draw_that_samples_lower_levels_joins_no_other() {
-        let at = |first: u32, flags: u32| Draw {
+    fn draws_that_sample_lower_levels_join_their_like_outside_the_four_slot_batcher() {
+        let at = |first: u32, texture: u32, flags: u32| Draw {
             first_index: first,
             index_count: 6,
-            texture: 3,
+            texture,
             sampler: Sampler::LINEAR | Sampler::MIPMAP,
             flags,
             ..Draw::default()
         };
         let low = DRAW_LOWER_LEVELS;
-        for (a, b) in [(low, low), (low, 0), (0, low), (low, low | DRAW_UNTEXTURED)] {
-            assert!(!mergeable(&at(0, a), &at(6, b)), "{a} {b}");
-        }
-        assert!(mergeable(&at(0, 0), &at(6, 0)));
-        let list = DrawList {
-            indices: vec![0; 18],
-            draws: vec![at(0, low), at(6, low), at(12, low)],
-            ..DrawList::default()
-        };
-        assert_eq!(list.merged_draw_count(), 3);
-        // The four-slot batcher gives such a draw a call of its own, with the plain program.
-        for texture_slots in [1, 4] {
-            let mut calls = Vec::new();
-            let options = plan::PlanOptions { texture_slots, ..plan::PlanOptions::default() };
-            let counts =
-                plan::plan_calls_with_options(&list, options, |_| true, |_| true, &mut calls);
-            assert_eq!(calls.len(), 3, "{texture_slots} slots");
-            assert_eq!(counts.breaks.other_flags, 2, "{texture_slots} slots");
+        for slots in [1, 4] {
+            let plan = |draws: Vec<Draw>| {
+                let list = DrawList {
+                    indices: vec![0; 6 * draws.len()],
+                    draws,
+                    ..DrawList::default()
+                };
+                let mut calls = Vec::new();
+                let options = plan::PlanOptions {
+                    texture_slots: slots,
+                };
+                let counts =
+                    plan::plan_calls_with_options(&list, options, |_| true, |_| true, &mut calls);
+                (calls.len(), list.merged_draw_count(), counts.breaks)
+            };
+            // Equal state, the mark included: one call, as for any other draws.
+            let (calls, merged, breaks) = plan(vec![at(0, 3, low), at(6, 3, low), at(12, 3, low)]);
+            assert_eq!((calls, merged), (1, 1), "{slots} slots");
+            assert_eq!(breaks.other_flags, 0, "{slots} slots");
+            // The mark is part of the state.
+            for (a, b) in [(low, 0), (0, low)] {
+                let (calls, merged, breaks) = plan(vec![at(0, 3, a), at(6, 3, b)]);
+                assert_eq!((calls, merged), (2, 2), "{slots} slots, {a} {b}");
+                assert_eq!(breaks.other_flags, 1, "{slots} slots, {a} {b}");
+            }
+            // Two textures stay two calls: four slots do not take a marked draw.
+            let (calls, merged, breaks) = plan(vec![at(0, 3, low), at(6, 4, low)]);
+            assert_eq!((calls, merged), (2, 2), "{slots} slots");
+            assert_eq!(breaks.texture, 1, "{slots} slots");
         }
     }
 

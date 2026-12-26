@@ -27,8 +27,16 @@ impl MipSampling {
     /// The [`Sampler`] bits of a mipmap filter.
     pub(super) fn bits(self, anisotropic: bool) -> u32 {
         Sampler::MIPMAP
-            | if self.blend { Sampler::MIPMAP_LINEAR } else { 0 }
-            | if anisotropic { self.anisotropy_log2 << Sampler::ANISOTROPY_SHIFT } else { 0 }
+            | if self.blend {
+                Sampler::MIPMAP_LINEAR
+            } else {
+                0
+            }
+            | if anisotropic {
+                self.anisotropy_log2 << Sampler::ANISOTROPY_SHIFT
+            } else {
+                0
+            }
     }
 }
 
@@ -68,7 +76,10 @@ pub(super) fn sampled_levels(
 
 /// Whether a sampler of `binding` samples levels below level 0.
 pub(super) fn samples_lower(binding: &Binding) -> bool {
-    binding.samplers.iter().any(|s| s.sampler & Sampler::MIPMAP != 0)
+    binding
+        .samplers
+        .iter()
+        .any(|s| s.sampler & Sampler::MIPMAP != 0)
 }
 
 /// The textures whose lower levels are wanted, and the bodies being fetched again for them.
@@ -92,7 +103,13 @@ enum LevelStep<'s> {
     /// The executor reduces it at upload: it has no chain that continues its level 0.
     Reduced,
     /// The store holds them: queue them.
-    Upload(Hash, u32, u32, LevelFormat, &'s gsw_canvas_draw_list::SharedBytes),
+    Upload(
+        Hash,
+        u32,
+        u32,
+        LevelFormat,
+        &'s gsw_canvas_draw_list::SharedBytes,
+    ),
     /// The store no longer holds them and the body can be fetched again.
     Fetch(Hash),
 }
@@ -119,10 +136,16 @@ impl Applier {
     }
 
     fn level_step<'s>(&self, id: Id, store: &'s PayloadStore) -> LevelStep<'s> {
-        let Some(r) = self.resident.get(&id).filter(|r| r.kind == TextureKind::Image) else {
+        let Some(r) = self
+            .resident
+            .get(&id)
+            .filter(|r| r.kind == TextureKind::Image)
+        else {
             return LevelStep::Settled;
         };
-        if !r.mipmaps || (r.width <= 1 && r.height <= 1) || self.list.texture_levels.contains_key(&id)
+        if !r.mipmaps
+            || (r.width <= 1 && r.height <= 1)
+            || self.list.texture_levels.contains_key(&id)
         {
             return LevelStep::Settled;
         }
@@ -179,7 +202,11 @@ impl Applier {
             return;
         }
         let resident = &self.resident;
-        let image = |id: &Id| resident.get(id).is_some_and(|r| r.kind == TextureKind::Image);
+        let image = |id: &Id| {
+            resident
+                .get(id)
+                .is_some_and(|r| r.kind == TextureKind::Image)
+        };
         self.levels.wanted.retain(image);
         self.levels.reduced.retain(image);
         let mut wanted: Vec<Id> = self.levels.wanted.iter().copied().collect();
@@ -202,7 +229,10 @@ impl Applier {
                 }
                 LevelStep::Upload(hash, width, height, format, bytes) => {
                     let arena = self.sabotage.arena_upload;
-                    if self.list.upload_levels(id, width, height, format, bytes, arena) {
+                    if self
+                        .list
+                        .upload_levels(id, width, height, format, bytes, arena)
+                    {
                         self.stats.texture_upload_bytes += bytes.len() as u64;
                         queued.insert(id);
                         // The pixels are released again after the draw, as after any upload.

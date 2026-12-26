@@ -6,8 +6,7 @@ use render_stream_core as fixture_core;
 include!("../../../rs-core/src/apply/ablation_fixture.rs");
 use fixture_core::apply::payloads::{texture_rgba8, Decoded};
 
-const GRANTED: &[u8] =
-    include_bytes!("../../../protocol/golden-24/canvas2d/canvas2d-small.rs24");
+const GRANTED: &[u8] = include_bytes!("../../../protocol/golden-24/canvas2d/canvas2d-small.rs24");
 const UNGRANTED: &[u8] = include_bytes!("../../../protocol/golden-24/hints.rs24");
 
 /// An 8×8 RGBA8 chain's level 0 and the levels below it.
@@ -61,22 +60,35 @@ fn client() -> GswRs {
 /// Stage `body` as a fetched one and take it into the store, as a refetch does.
 fn refetch(g: &mut GswRs, hash: Hash, body: &[u8]) {
     g.payload_buf = body.to_vec();
-    assert_eq!(g.stage_payload(body.len(), &hash.to_hex()), 0, "{}", g.error());
+    assert_eq!(
+        g.stage_payload(body.len(), &hash.to_hex()),
+        0,
+        "{}",
+        g.error()
+    );
     assert_eq!(g.restore_take(&hash.to_hex()), 0, "{}", g.error());
 }
 
 fn number(json: &str, key: &str) -> u64 {
     let at = json.find(&format!("\"{key}\":")).unwrap() + key.len() + 3;
-    let digits: String = json[at..].chars().take_while(char::is_ascii_digit).collect();
+    let digits: String = json[at..]
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
     digits.parse().unwrap()
 }
 
 #[wasm_bindgen]
-pub fn canvas2d_the_session_grant_sets_the_store_and_a_later_session_without_it_drops_the_levels(canvas: JsValue) {
+pub fn canvas2d_the_session_grant_sets_the_store_and_a_later_session_without_it_drops_the_levels(
+    canvas: JsValue,
+) {
     let mut g = session_client(canvas.clone());
     g.set_canvas2d_offer(true);
     live(GRANTED, &mut g);
     assert!(g.payloads.lower_levels() && g.stage.lower_levels);
+    // The applier has the grant too: it counts the fixture's mipmap bias of -0.5.
+    let totals = &g.applier.as_ref().unwrap().shortcut_totals;
+    assert_eq!(totals["mipmap-bias-ignored"], 1);
     let (hash, body) = grt("RGBA8", 8, 8, &vec![9; (LEVEL0 + LOWER) as usize]);
     refetch(&mut g, hash, &body);
     let a = resident(&g, hash);
@@ -89,7 +101,11 @@ pub fn canvas2d_the_session_grant_sets_the_store_and_a_later_session_without_it_
     assert!(!g.payloads.lower_levels() && !g.stage.lower_levels);
     let a = g.applier.as_ref().unwrap();
     assert_eq!(a.gpu_level_bytes(), 0);
-    assert_eq!(a.resident_texture_hashes().count(), 0, "it uploads again without levels");
+    assert_eq!(
+        a.resident_texture_hashes().count(),
+        0,
+        "it uploads again without levels"
+    );
     let px = &g.payloads.textures[&hash];
     assert!(px.lower.bytes.is_none());
     assert_eq!(g.payloads.total_bytes(), LEVEL0);
@@ -158,7 +174,9 @@ pub fn regression_canvas2d_an_inline_body_keeps_its_levels_in_memory() {
     let mut g = client();
     g.payloads.set_lower_levels(true);
     let (hash, body) = grt("RGBA8", 8, 8, &vec![3; (LEVEL0 + LOWER) as usize]);
-    g.payloads.provide(&body, &hash, wire::LATEST, true).unwrap();
+    g.payloads
+        .provide(&body, &hash, wire::LATEST, true)
+        .unwrap();
     let mut a = resident(&g, hash);
     a.list.consumed();
     let mut queue = ReleaseQueue::new();
@@ -179,13 +197,22 @@ pub fn regression_canvas2d_a_transcoded_texture_keeps_the_levels_the_worker_sent
             g.payloads.set_lower_levels(granted);
             let hash = Hash([42; 32]);
             let len = level0 + lower;
-            g.ktx2_verified.insert((hash, false), (width, height, true, len, true));
+            g.ktx2_verified
+                .insert((hash, false), (width, height, true, len, true));
             g.payload_buf = vec![5; len];
-            assert_eq!(g.stage_http_transcoded(len, &hash.to_hex(), format), 0, "{}", g.error());
+            assert_eq!(
+                g.stage_http_transcoded(len, &hash.to_hex(), format),
+                0,
+                "{}",
+                g.error()
+            );
             let Decoded::Texture(px) = g.stage.take(&hash).unwrap().decoded else {
                 panic!("{format}: not a texture");
             };
-            assert_eq!(px.held_bytes(), (level0 + if granted { lower } else { 0 }) as u64);
+            assert_eq!(
+                px.held_bytes(),
+                (level0 + if granted { lower } else { 0 }) as u64
+            );
             assert!(px.refetchable);
         }
     }
@@ -194,9 +221,10 @@ pub fn regression_canvas2d_a_transcoded_texture_keeps_the_levels_the_worker_sent
 #[test]
 #[wasm_bindgen]
 pub fn regression_canvas2d_the_reported_memory_counts_the_levels_in_memory_and_on_the_gpu() {
-    for (granted, held, gl) in
-        [(false, LEVEL0, LEVEL0), (true, LEVEL0 + LOWER, LEVEL0 + LOWER)]
-    {
+    for (granted, held, gl) in [
+        (false, LEVEL0, LEVEL0),
+        (true, LEVEL0 + LOWER, LEVEL0 + LOWER),
+    ] {
         let mut g = client();
         g.payloads.set_lower_levels(granted);
         let mut px = texture_rgba8("RGBA8", 8, 8, &[7; LEVEL0 as usize]).unwrap();
@@ -225,8 +253,17 @@ pub fn canvas2d_the_memory_budget_counts_the_levels_on_the_gpu(canvas: JsValue) 
         let unused = Hash([1; 32]);
         let px = texture_rgba8("RGBA8", 64, 64, &vec![1; 64 * 64 * 4]).unwrap();
         g.payloads.insert(unused, Decoded::Texture(px));
-        g.applier.as_mut().unwrap().list.texture_levels.insert(9, levels);
+        g.applier
+            .as_mut()
+            .unwrap()
+            .list
+            .texture_levels
+            .insert(9, levels);
         g.apply();
-        assert_eq!(g.payloads.textures.contains_key(&unused), levels == 0, "{levels}");
+        assert_eq!(
+            g.payloads.textures.contains_key(&unused),
+            levels == 0,
+            "{levels}"
+        );
     }
 }

@@ -111,7 +111,7 @@ fn count_break(
         h.scissor_rect += 1;
     } else if xor & group_flags != 0 {
         h.back_buffer_group_flags += 1;
-    } else if xor & !known_flags != 0 || (a.flags | b.flags) & DRAW_LOWER_LEVELS != 0 {
+    } else if xor & !known_flags != 0 {
         h.other_flags += 1;
     } else if (a.flags | b.flags) & DRAW_INSTANCED != 0 {
         h.instanced += 1;
