@@ -276,6 +276,13 @@ void record_global_shader_call(rs::GlobalShaderCall call, const void *name, int3
     // Before either lock: an Object's get_rid() may call the RenderingServer.
     record.value = rs::read_global_value(value);
   }
+  if (record.value.kind == rs::GlobalValue::Kind::Object && record.value.rid != 0) {
+    // A texture loaded before the capture has only its Object to prove it 2D.
+    void *object = nullptr;
+    g_iface.get_variant_to_type_constructor(GDEXTENSION_VARIANT_TYPE_OBJECT)(
+        &object, const_cast<void *>(value));
+    rs::prove_global_texture(object, record.value.rid);
+  }
   if (log_active()) {
     std::lock_guard<std::mutex> order(g_texture_order);
     resources().global_shader_parameter(tap_context(), record);

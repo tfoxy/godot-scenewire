@@ -347,6 +347,10 @@ The capture knows a global when it knows both its declaration and its value:
   held.
 - A sampler is known while its texture is one the stream carries. Once the engine frees the texture,
   the global is left out: Godot then draws plain white whatever the hint, and no value says that.
+- On a GL host the stream carries a texture that was loaded before the capture only where its class
+  is seen to be 2D. A project sampler's cached resource and a texture that a call gives as an object
+  show it. A call that gives such a texture by its bare `RID` does not: the global is left out while
+  nothing else has proved the texture.
 
 #### `GRC_GLOBALS=project`
 

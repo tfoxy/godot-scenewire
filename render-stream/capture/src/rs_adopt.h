@@ -717,6 +717,10 @@ bool materialize_param_texture(std::uint64_t rid, bool shader_default = false,
 // canvas2d: after a global shader parameter call, the texture that the sampler global `name` now
 // draws is adopted like one a material names. Nothing for any other global.
 void materialize_global_texture(const std::string &name);
+// canvas2d: the capture holds `resource`, the loaded Resource behind a sampler global's texture
+// `rid`. Its class may prove the texture 2D, which GL read-back needs and which a texture loaded
+// before the hooks has nothing else to prove. Kept across streams; call it on the main thread.
+void prove_global_texture(void *resource, std::uint64_t rid);
 
 // item identity through the node map, which is
 // reference-counted between adoption and TAG. node_map_acquire_tag() connects SceneTree.node_added

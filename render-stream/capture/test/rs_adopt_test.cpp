@@ -1200,6 +1200,33 @@ void test_canvas2d_global_textures() {
   mirror.forget_freed_rid(0xabd002);  // the table of globals outlives the test
   check(mirror.global_sampler_textures().empty(), "globals: and none is left to adopt");
   stream_end();
+
+  // On GL, a texture loaded before the hooks has only its resource's class to prove it 2D. The
+  // project's samplers are proved before the stream that adopts them begins.
+  g_gl_readback = true;
+  auto &flat = w.make({"Object", "Resource", "Texture", "ImageTexture", "Texture2D"}, 0xabd103);
+  auto &layers =
+      w.make({"Object", "Resource", "Texture", "TextureLayered", "Texture2DArray"}, 0xabd104);
+  prove_global_texture(&flat, 0xabd003);
+  prove_global_texture(&layers, 0xabd004);
+  reads.clear();
+  stream_begin();
+  fake_rendering_server(&reads);  // stream_end() reset the fake world
+  declare("adopt_loaded", GlobalType::Sampler2d, 0xabd003);
+  declare("adopt_layers", GlobalType::Sampler2d, 0xabd004);
+  declare("adopt_unheld", GlobalType::Sampler2d, 0xabd005);
+  adopt_materials_at_arm();
+  check(reads == std::vector<uint64_t>{0xabd003},
+        "globals: GL reads back only what a resource proves to be 2D");
+  declare("adopt_sampler", GlobalType::Sampler2d, 0xabd003);
+  mirror.forget_freed_rid(0xabd003);
+  declare("adopt_later", GlobalType::Sampler2d, 0xabd006);
+  prove_global_texture(&flat, 0xabd006);
+  materialize_global_texture("adopt_later");
+  check(reads.back() == 0xabd006, "globals: and so does a live adoption");
+  for (const uint64_t rid : {0xabd004, 0xabd005, 0xabd006}) mirror.forget_freed_rid(rid);
+  stream_end();
+  g_gl_readback = false;
 }
 
 // The fake getter records calls without touching a real layered texture.

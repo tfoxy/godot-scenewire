@@ -155,6 +155,8 @@ std::optional<GlobalValue> cached_resource(const std::string &path) {
     OwnedVariant held;
     from_object(held.bytes, &object);
     value = read_global_value(held.bytes);
+    // Loaded before the capture: only its class can prove such a texture 2D.
+    if (value->rid != 0) prove_global_texture(object, value->rid);
   }
   g_iface.ref_set_object(&ref, nullptr);
   return value;
