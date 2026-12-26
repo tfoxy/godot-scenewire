@@ -1268,6 +1268,7 @@ dependencies = [
  "base64",
  "flate2",
  "log",
+ "quinn-proto",
  "rcgen",
  "render-stream-wt-client",
  "ring",

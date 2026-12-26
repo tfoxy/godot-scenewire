@@ -25,6 +25,9 @@ str0m-rust-crypto = { version = "=0.7.0", optional = true }
 base64 = { version = "0.22", optional = true }
 serde_json = "1"
 wtransport = { version = "0.7.2", default-features = false, features = ["ring", "quinn"] }
+# The type quinn hands a congestion controller; quinn does not export it. Already in the tree
+# through quinn (same version, Cargo.lock); naming it adds no crate.
+quinn-proto = { version = "0.11", default-features = false }
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring"] }
 time = "0.3"
 # wss on ws: the sans-IO server session. Both are already in the tree

@@ -268,6 +268,8 @@ or an end.
   Deadlines are compared only against the optional, size-guarded carrier-host `now_us` callback,
   which uses the capture's steady-clock epoch. Without it WT does not reset lanes; carrier evidence
   records `lane_reset: "no-clock"`. Evidence counts `reset_open` and `reset_unacked` separately.
+- **Order within a session:** when not everything fits, the host's `wt` carrier sends the live
+  stream first, then lanes, then takes, then assets. A client must not rely on it.
 - **Client selection:** `openAudioTrack` accepts `webTransport: {url, certificateHashes?, features}`
   alongside its WS `url`. The product passes the loaded net module's feature bitmap. Audio uses
   WT when bit 1 is set and the carrier is available, otherwise WS; `carrier` selects `auto`,

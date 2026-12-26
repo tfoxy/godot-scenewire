@@ -26,20 +26,27 @@ use tokio::sync::{mpsc, oneshot};
 use wtransport::endpoint::endpoint_side::Server;
 use wtransport::endpoint::IncomingSession;
 use wtransport::error::ConnectionError;
-use wtransport::quinn::congestion::BbrConfig;
 #[cfg(feature = "dev-paths")]
-use wtransport::quinn::congestion::{Bbr, Cubic};
+use wtransport::quinn::congestion::Cubic;
 use wtransport::quinn::{AckFrequencyConfig, TransportConfig, VarInt as QVarInt};
 use wtransport::{Connection, Endpoint, RecvStream, SendStream, ServerConfig, VarInt};
 
 use crate::abi::*;
 use crate::cert;
+use crate::congestion::SteadyBbrConfig;
+#[cfg(feature = "dev-paths")]
+use crate::congestion::SteadyBbr;
 use crate::host::{Coded, Host, HostBuf};
 
 pub const STREAM_LIVE: u8 = 0x00;
 pub const STREAM_RESOURCE: u8 = 0x01;
 pub const STREAM_TAKE: u8 = 0x02;
 pub const STREAM_LANE: u8 = 0x03;
+/// What an audio session sends first when not all of it fits: the live stream, then lanes, which are
+/// worthless when late, then takes (0, QUIC's default), then assets.
+const PRIORITY_LIVE: i32 = 2;
+const PRIORITY_LANE: i32 = 1;
+const PRIORITY_ASSET: i32 = -1;
 pub const ERR_STALE: u32 = 0x02;
 pub const ERR_ABANDONED: u32 = 0x03;
 pub const AUDIO_PROTOCOL: &str = "render-stream-audio.1";
@@ -141,7 +148,8 @@ pub enum CertMode {
 
 /// The congestion controller of what the carrier sends (`wt_congestion`,
 /// GRC_LIVE_WT_CONGESTION). It is the sender's own affair: nothing on the wire names it. CUBIC is
-/// quinn's default; its BBR is marked experimental, so it stays a choice.
+/// quinn's default; its BBR is marked experimental, so it stays a choice, and it runs inside
+/// [`SteadyBbr`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Congestion {
     Cubic,
@@ -735,7 +743,7 @@ impl Running {
             .ack_frequency_config(Some(ack_frequency));
         // CUBIC is the transport's default, so only another choice sets a factory.
         if cfg.congestion == Congestion::Bbr {
-            transport.congestion_controller_factory(Arc::new(BbrConfig::default()));
+            transport.congestion_controller_factory(Arc::new(SteadyBbrConfig::default()));
         }
         let server_config = ServerConfig::builder()
             .with_bind_address(cfg.listen)
@@ -1310,6 +1318,9 @@ async fn writer(
         discard(&conn, pending);
         return;
     };
+    if conn.audio {
+        stream.set_priority(PRIORITY_LIVE);
+    }
     let mut broken = false;
     loop {
         let m = match pending.pop_front() {
@@ -1419,6 +1430,7 @@ async fn lane_writer(shared: Arc<Shared>, conn: Arc<Conn>, lane: u8, state: Arc<
         _ = conn.connection.closed() => None,
     };
     if let Some(ref mut stream) = stream {
+        stream.set_priority(PRIORITY_LANE);
         let mut fin = false;
         let write = async {
             stream.write_all(&[STREAM_LANE, lane]).await.ok()?;
@@ -1470,7 +1482,7 @@ async fn lane_writer(shared: Arc<Shared>, conn: Arc<Conn>, lane: u8, state: Arc<
 #[cfg(feature = "dev-paths")]
 fn running_controller(connection: &Connection) -> &'static str {
     let controller = connection.quic_connection().congestion_state().into_any();
-    if controller.is::<Bbr>() {
+    if controller.is::<SteadyBbr>() {
         "bbr"
     } else if controller.is::<Cubic>() {
         "cubic"
@@ -1598,6 +1610,9 @@ pub fn parse_resource_request(b: &[u8]) -> Result<(u8, [u8; 64], Vec<u8>), &'sta
 }
 
 async fn resource(shared: Arc<Shared>, conn: Arc<Conn>, mut send: SendStream, mut recv: RecvStream) {
+    if conn.audio {
+        send.set_priority(PRIORITY_ASSET);
+    }
     // The request after the type byte, up to FIN (at most 1 + 2 + 1024 + 1 + 64 bytes).
     const MAX_REQ: usize = 1 + 2 + MAX_PATH + 1 + 64;
     let mut req = Vec::with_capacity(160);
