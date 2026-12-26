@@ -23,14 +23,14 @@ namespace rs {
 
 constexpr std::uint8_t kShaderPayloadMagic[8] = {0x47, 0x52, 0x50, 0x31, 0x0D, 0x0A, 0x1A, 0x0A};
 
-// D11: the typed shader dependencies a token scan found, and the first reason in precedence
-// order (TIME, SDF, global uniform, mode), if any.
 // One `global uniform` declaration: the type the shader declares it with and the global's name.
 struct ShaderGlobal {
   std::string type;
   std::string name;
 };
 
+// D11: the typed shader dependencies a token scan found, and the first reason in precedence
+// order (TIME, SDF, global uniform, mode), if any.
 struct ShaderScan {
   // A fixed subset of {"global_uniform","instance_uniform","light","screen_texture","sdf","time"},
   // in that order -- every category the scan matched, for information (Q3a); never a reason by
