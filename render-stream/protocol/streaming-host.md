@@ -349,8 +349,8 @@ The capture knows a global when it knows both its declaration and its value:
   the global is left out: Godot then draws plain white whatever the hint, and no value says that.
 - On a GL host the stream carries a texture that was loaded before the capture only where its class
   is seen to be 2D. A project sampler's cached resource and a texture that a call gives as an object
-  show it. A call that gives such a texture by its bare `RID` does not: the global is left out while
-  nothing else has proved the texture.
+  show it. A call that gives such a texture by its bare `RID` does not. Unless something else has
+  proved the texture by then, it is refused for the rest of the stream and the global is left out.
 
 #### `GRC_GLOBALS=project`
 
