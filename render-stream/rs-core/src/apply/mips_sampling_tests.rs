@@ -39,8 +39,13 @@ fn trilinear() -> Canvas2dGrant {
 
 /// Texture `id` as an 8x8 RGBA8 image; `mipmaps` with its whole chain.
 fn image(s: &mut ResolvedState, store: &mut PayloadStore, id: Id, mipmaps: bool) {
+    image_of(s, store, id, mipmaps, id as u8);
+}
+
+/// [`image`] with the contents `seed` gives, a new version of the id that already exists.
+fn image_of(s: &mut ResolvedState, store: &mut PayloadStore, id: Id, mipmaps: bool, seed: u8) {
     let len = if mipmaps { chain_len(8, 8, 4) } else { 256 };
-    let data = pattern(len, id as u8);
+    let data = pattern(len, seed);
     let (hash, bytes) = flagged_body("RGBA8", 8, 8, mipmaps, &data);
     store
         .provide(&bytes, &hash, crate::wire::LATEST, true)
@@ -447,4 +452,46 @@ fn levels_queued_after_a_bake_render_the_bake_again() {
     let baked: Vec<_> = set.passes().collect();
     assert_eq!(baked.len(), 1);
     assert!(baked[0].1 && baked[0].0.draws.iter().all(marked));
+}
+
+/// [`nested`] with viewport 6 a `once` viewport, its first request not yet honoured.
+fn once_child() -> (ResolvedState, PayloadStore) {
+    let (mut s, store) = nested(Filter::LinearMipmaps, ViewportClear::Always);
+    let six = s.viewports.get_mut(&6).unwrap();
+    (six.update, six.once_seq) = (ViewportUpdate::Once, 1);
+    (s, store)
+}
+
+#[test]
+fn new_contents_do_not_redraw_a_viewport_that_is_not_due() {
+    let (mut s, mut store) = once_child();
+    let mut a = drawn(&s, &store, Some(&trilinear()), None);
+    a.settle_levels(&store);
+    executed(&mut a);
+    // New contents with a chain under the same id; `once_seq` does not move.
+    image_of(&mut s, &mut store, MIP, true, 99);
+    let delta = TxDelta {
+        textures_upserted: vec![MIP],
+        ..TxDelta::default()
+    };
+    step(&mut a, &s, &delta, &store);
+    assert_eq!(ordered(&a), []);
+    a.settle_levels(&store);
+    assert!(a.list.texture_levels.contains_key(&(MIP as u32)));
+    assert_eq!(ordered(&a), [], "viewport 6 keeps its old picture");
+    executed(&mut a);
+    s.viewports.get_mut(&6).unwrap().once_seq = 2;
+    step(&mut a, &s, &TxDelta::default(), &store);
+    assert_eq!(ordered(&a), [(6, true), (5, true)]);
+}
+
+#[test]
+fn late_levels_of_the_same_contents_redraw_a_once_viewport_already_honoured() {
+    let (s, store) = once_child();
+    let mut a = drawn(&s, &store, Some(&trilinear()), None);
+    executed(&mut a);
+    step(&mut a, &s, &TxDelta::default(), &store);
+    assert_eq!(ordered(&a), []);
+    a.settle_levels(&store);
+    assert_eq!(ordered(&a), [(6, true), (5, true)]);
 }

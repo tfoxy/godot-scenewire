@@ -172,7 +172,8 @@ impl SurfaceSet {
     /// `canvas2d`: the lower levels of `textures` were queued after the apply that ordered this
     /// draw's passes. Every surface that samples them there renders with this draw, from the list
     /// it holds, as does every surface that samples such a surface; an accumulating one waits
-    /// until it is next due, or it would draw over itself. `aliases` are the root's.
+    /// until it is next due, or it would draw over itself, and so does a stale one, or it would
+    /// show what changed before it is due. `aliases` are the root's.
     pub(super) fn render_again(&mut self, textures: &IdSet, aliases: &IdMap<Id>) {
         fn minified(list: &DrawList, textures: &IdSet) -> bool {
             list.draws.iter().any(|d| {
@@ -224,7 +225,7 @@ impl SurfaceSet {
                 done.insert(key);
                 if let (PassKey::Viewport(id), false) = (key, ordered.contains_key(&key)) {
                     let pass = self.passes.get_mut(&id).unwrap();
-                    if pass.accumulates {
+                    if pass.accumulates || pass.stale {
                         pass.stale = true;
                         continue;
                     }
