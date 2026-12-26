@@ -320,9 +320,11 @@ accepted and not granted.
 The load is refused with a value other than `1`, or with `GRC_RIGID3D`. The stream is refused as
 `canvas2d-hooks-unavailable`, `canvas2d-clear-color-unavailable` or `canvas2d-sampling-unreadable`
 when the engine does not give the capture what the grant states. `canvas2d-hooks-unavailable` means
-the calibration lacks one of the root view's three setters or one of the four calls that change a
-global shader parameter (`global_shader_parameter_add`, `_remove`, `_set` and `_set_override`). The
-capture hooks the four calls only with the switch.
+the calibration lacks one of the root view's three setters, one of the five canvas texture calls
+(`canvas_texture_create`, `_set_channel`, `_set_shading_parameters`, `_set_texture_filter` and
+`_set_texture_repeat`) or one of the four calls that change a global shader parameter
+(`global_shader_parameter_add`, `_remove`, `_set` and `_set_override`). The capture hooks the four
+global calls only with the switch.
 
 A headless host's renderer gives every canvas texture the null RID. By default the capture gives
 each one that is created after the load an identity of its own (`GRC_HEADLESS_CANVAS_TEXTURE`), and

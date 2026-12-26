@@ -3,6 +3,11 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstdio>
+#include <cstring>
+#include <iterator>
+#include <string>
+#include <thread>
+#include <vector>
 
 #include "fake_godot_iface.h"
 #include "hooks.h"
@@ -271,8 +276,7 @@ void test_canvas2d_root_hooks() {
   hooks_set_canvas2d(true);
   HookPlan plan;
   hooks_plan(calib, &plan);
-  expect(hooks_canvas2d_planned(), "canvas2d plans the root view's setters");
-  expect(plan.replacements.size() == 7, "and no other viewport hook");
+  expect(plan.replacements.size() == 7, "canvas2d plans the root view's setters and no other viewport hook");
   rs::Mirror &mirror = rs::mirror_instance();
   mirror.reset();
   mirror.set_root(7, 8, rs2::kIdentityXform);
@@ -419,6 +423,39 @@ GDExtensionBool fake_booleanize(GDExtensionConstVariantPtr ptr) {
 
 // canvas2d: the global shader parameter hooks are planned only with the switch, and the armed
 // thunk, its closed-attachment path and the lean table each record the call after forwarding it.
+// canvas2d is granted only when every hook that reports what it states is there: without one of
+// them the capture would send the engine's default for a value whose setter it never saw.
+void test_canvas2d_grant_hooks() {
+  using namespace grc;
+  std::vector<const char *> needed = {"viewport_set_canvas_cull_mask",
+                                      "viewport_set_snap_2d_transforms_to_pixel",
+                                      "viewport_set_snap_2d_vertices_to_pixel",
+                                      "canvas_texture_create",
+                                      "canvas_texture_set_channel",
+                                      "canvas_texture_set_shading_parameters",
+                                      "canvas_texture_set_texture_filter",
+                                      "canvas_texture_set_texture_repeat"};
+  needed.insert(needed.end(), std::begin(kGlobalShaderCalls), std::end(kGlobalShaderCalls));
+  const auto planned_without = [&](const char *missing) {
+    Calibration calib;
+    for (const char *name : needed) {
+      if (missing == nullptr || std::strcmp(name, missing) != 0) {
+        calib.slots.emplace_back(name, calib.slots.size() + 1);
+      }
+    }
+    HookPlan plan;
+    hooks_plan(calib, &plan);
+    return hooks_canvas2d_planned();
+  };
+  hooks_set_canvas2d(true);
+  expect(planned_without(nullptr), "a record with every hook grants canvas2d");
+  for (const char *name : needed) {
+    const std::string what = std::string("a record without ") + name + " cannot grant canvas2d";
+    expect(!planned_without(name), what.c_str());
+  }
+  hooks_set_canvas2d(false);
+}
+
 void test_canvas2d_global_hooks() {
   using namespace grc;
   Calibration calib;
@@ -850,6 +887,7 @@ int main() {
   test_canvas2d_global_shader_log();
   test_late_version_plans();
   test_canvas2d_root_hooks();
+  test_canvas2d_grant_hooks();
   test_lean_canvas_shading();
   test_canvas2d_global_hooks();
   test_canvas2d_global_proof_free();
