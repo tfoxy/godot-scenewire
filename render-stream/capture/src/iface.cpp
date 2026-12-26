@@ -56,6 +56,10 @@ bool iface_load(GDExtensionInterfaceGetProcAddress get_proc_address,
                  &g_iface.variant_get_ptr_constructor);
   g_iface.complete = ok;
   // Optional (see iface.h): a miss is not recorded in `missing`.
+  g_iface.variant_get_named = reinterpret_cast<GDExtensionInterfaceVariantGetNamed>(
+      get_proc_address("variant_get_named"));
+  g_iface.variant_stringify = reinterpret_cast<GDExtensionInterfaceVariantStringify>(
+      get_proc_address("variant_stringify"));
   g_iface.ref_get_object =
       reinterpret_cast<GDExtensionInterfaceRefGetObject>(get_proc_address("ref_get_object"));
   g_iface.ref_set_object =

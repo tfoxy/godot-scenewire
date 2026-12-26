@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdio>
 #include <limits>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -425,6 +426,128 @@ void test_every_type() {
         "transform of a Basis");
 }
 
+// GRC_GLOBALS: what it may say, and when the statement cannot hold.
+void test_project_statement() {
+  bool project = true;
+  check(grc::rs::parse_globals_statement("", &project) && !project, "no GRC_GLOBALS states nothing");
+  check(grc::rs::parse_globals_statement("project", &project) && project, "project");
+  for (const char *value : {"Project", "1", "off", "project "}) {
+    check(!grc::rs::parse_globals_statement(value, &project), std::string("refused: ") + value);
+  }
+  using grc::rs::project_statement_refusal;
+  check(project_statement_refusal(0, 0, true) == nullptr, "at load, before any frame or call");
+  check(project_statement_refusal(1, 0, true) != nullptr, "a process frame has run");
+  check(project_statement_refusal(-1, 0, true) != nullptr, "the frame count cannot be read");
+  check(project_statement_refusal(0, 1, true) != nullptr, "a global call was seen");
+  check(project_statement_refusal(0, 0, false) != nullptr, "the hooks went in after load");
+}
+
+grc::rs::ProjectGlobalSetting setting(const std::string &property, const std::string &type,
+                                      GlobalValue value, const std::string &path = std::string()) {
+  grc::rs::ProjectGlobalSetting out;
+  out.property = property;
+  out.has_type = out.has_value = true;
+  out.type = type;
+  out.value = std::move(value);
+  out.path = path;
+  return out;
+}
+
+// The `shader_globals/` settings, read as the engine's loader reads them.
+void test_project_settings() {
+  using grc::rs::ProjectGlobals;
+  std::vector<std::string> asked;
+  const grc::rs::CachedResource cached = [&asked](const std::string &path)
+      -> std::optional<GlobalValue> {
+    asked.push_back(path);
+    if (path == "res://loaded.png") return rid(Kind::Object, 77);
+    return std::nullopt;
+  };
+  auto no_type = setting("shader_globals/no_type", "float", real(1));
+  no_type.has_type = false;
+  auto no_value = setting("shader_globals/no_value", "float", real(1));
+  no_value.has_value = false;
+  const GlobalValue path = text(0, 0, {0, 0, 0, 1});
+  const ProjectGlobals read = grc::rs::read_project_globals(
+      {setting("application/config/name", "float", real(1)),
+       setting("shader_globals_more/x", "float", real(1)), no_type, no_value,
+       setting("shader_globals/odd", "vec5", real(1)), setting("shader_globals/", "float", real(1)),
+       setting("shader_globals/speed", "float", integer(3), "3"),
+       setting("shader_globals/nested/more", "int", integer(4), "4"),
+       setting("shader_globals/twice", "float", real(1), "1.0"),
+       setting("shader_globals/twice", "int", integer(9), "9"),
+       setting("shader_globals/blank", "sampler2D", path, ""),
+       setting("shader_globals/none", "sampler2D", nil(), "<null>"),
+       setting("shader_globals/loaded", "sampler2D", path, "res://loaded.png"),
+       setting("shader_globals/later", "sampler2DArray", path, "res://later.png")},
+      cached);
+  std::vector<std::string> names;
+  for (const auto &declared : read.declared) names.push_back(declared.name);
+  check(names == std::vector<std::string>{"speed", "nested", "twice", "blank", "none", "loaded",
+                                          "later"},
+        "what the engine leaves out is left out, and a name ends at a slash");
+  check(asked == std::vector<std::string>{"res://loaded.png", "res://later.png"},
+        "only a sampler's path is looked up, and neither an empty one nor nil");
+  check(read.unresolved.size() == 1 && read.unresolved[0].name == "later" &&
+            read.unresolved[0].path == "res://later.png",
+        "a sampler that is not loaded is tried again");
+
+  GlobalsTable table;
+  check(table.state_project(read.declared), "the statement");
+  const auto speed = table.value("speed");
+  check(speed && speed->type == VariantType::Float && speed->floats == Floats{3.0},
+        "a value is kept as the setting holds it and cast by the declared type");
+  const auto twice = table.value("twice");
+  check(twice && twice->type == VariantType::Float && twice->floats == Floats{9.0},
+        "a name set twice keeps its first type and the later value");
+  for (const char *name : {"blank", "none"}) {
+    const auto sampler = table.value(name);
+    check(sampler && sampler->type == VariantType::Nil, std::string("nil: ") + name);
+  }
+  const auto loaded = table.value("loaded");
+  check(loaded && loaded->tex_rid == 77, "a loaded resource is the sampler's texture");
+  check(!table.value("later"), "an unloaded one is unknown");
+}
+
+// The samplers the engine loads after the statement, and what a call does to them.
+void test_project_samplers_resolved() {
+  std::vector<grc::rs::ProjectSampler> unresolved;
+  std::vector<GlobalsTable::Declaration> declared;
+  const std::int32_t sampler = static_cast<std::int32_t>(GlobalType::Sampler2d);
+  for (const char *name : {"found", "missing", "set", "removed", "added", "overridden"}) {
+    unresolved.push_back({name, std::string("res://") + name});
+    declared.push_back({name, sampler, GlobalValue()});
+  }
+  GlobalsTable table;
+  check(table.state_project(declared), "the statement");
+  table.apply({GlobalShaderCall::Set, "set", 0, rid(Kind::Rid, 5)});
+  table.apply({GlobalShaderCall::Remove, "removed", 0, {}});
+  table.apply({GlobalShaderCall::Remove, "added", 0, {}});
+  table.apply({GlobalShaderCall::Add, "added", sampler, rid(Kind::Rid, 6)});
+  table.apply({GlobalShaderCall::SetOverride, "overridden", 0, nil()});
+  bool loaded = false;
+  const grc::rs::CachedResource cached = [&loaded](const std::string &path)
+      -> std::optional<GlobalValue> {
+    if (!loaded || path == "res://missing") return std::nullopt;
+    return rid(Kind::Object, 9);
+  };
+  const auto resolve = [&table](const std::string &name, const GlobalValue &value) {
+    return table.resolve_stated(name, value);
+  };
+  check(grc::rs::resolve_project_samplers(&unresolved, cached, resolve).empty() &&
+            unresolved.size() == 6,
+        "nothing loaded: all are kept");
+  loaded = true;
+  check(grc::rs::resolve_project_samplers(&unresolved, cached, resolve) ==
+            std::vector<std::string>{"found", "overridden"},
+        "only names that no call has set, added or removed take the project's value");
+  check(unresolved.size() == 1 && unresolved[0].name == "missing", "a found one is not tried again");
+  check(table.value("found") && table.value("found")->tex_rid == 9, "resolved");
+  check(table.value("set") && table.value("set")->tex_rid == 5, "a set stays");
+  check(table.value("added") && table.value("added")->tex_rid == 6, "an add stays");
+  check(!table.value("removed"), "a removed name stays absent");
+}
+
 }  // namespace
 
 int main() {
@@ -435,6 +558,9 @@ int main() {
   test_names();
   test_every_type();
   test_wire_needs();
+  test_project_statement();
+  test_project_settings();
+  test_project_samplers_resolved();
   if (g_failures != 0) {
     std::fprintf(stderr, "%d failure(s)\n", g_failures);
     return 1;

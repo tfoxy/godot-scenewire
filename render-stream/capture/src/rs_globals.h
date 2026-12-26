@@ -5,6 +5,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <optional>
 #include <set>
@@ -130,6 +131,56 @@ class GlobalsTable {
   bool stated_ = false;
   bool applied_ = false;
 };
+
+// GRC_GLOBALS: absent (empty), or `project`, the loader's statement (streaming-host.md). False for
+// any other value.
+bool parse_globals_statement(const std::string &value, bool *project);
+
+// Why the loader's statement cannot hold, or null when it can. `process_frames` is
+// Engine.get_process_frames(), negative when it cannot be read; `calls_seen` the global calls the
+// hooks have recorded; `at_load` that the hooks went in as the capture was loaded.
+const char *project_statement_refusal(std::int64_t process_frames, std::uint64_t calls_seen,
+                                      bool at_load);
+
+// A ProjectSettings `shader_globals/<name>` setting, as the engine's loader meets it
+// (material_storage.cpp global_shader_parameters_load_settings).
+struct ProjectGlobalSetting {
+  std::string property;  // the setting's whole name
+  bool has_type = false;
+  bool has_value = false;
+  std::string type;   // String(setting["type"])
+  GlobalValue value;  // setting["value"]
+  std::string path;   // String(setting["value"]): the resource a sampler names
+};
+
+// Whether the loader reads the setting `property` at all.
+bool is_project_global(const std::string &property);
+
+// The value of the resource that `path` names when the engine holds it loaded; nothing otherwise.
+using CachedResource = std::function<std::optional<GlobalValue>(const std::string &path)>;
+
+struct ProjectSampler {
+  std::string name;
+  std::string path;
+};
+
+struct ProjectGlobals {
+  std::vector<GlobalsTable::Declaration> declared;
+  std::vector<ProjectSampler> unresolved;  // declared, the value unknown until the resource is found
+};
+
+// The declarations that the engine's loader makes of `settings`, which are in the order of the
+// project's property list. It leaves out what the engine leaves out: a setting without a type or a
+// value, and a type it does not know.
+ProjectGlobals read_project_globals(const std::vector<ProjectGlobalSetting> &settings,
+                                    const CachedResource &cached);
+
+// Looks up each unresolved sampler again and gives those found to `resolve`
+// (GlobalsTable::resolve_stated). A found one is not looked up again, whether or not `resolve` took
+// it. Returns the names it took.
+std::vector<std::string> resolve_project_samplers(
+    std::vector<ProjectSampler> *unresolved, const CachedResource &cached,
+    const std::function<bool(const std::string &name, const GlobalValue &value)> &resolve);
 
 }  // namespace rs
 }  // namespace grc

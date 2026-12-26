@@ -924,6 +924,11 @@ bool attempt(const char *phase) {
                   ? std::string(", fault ") + rs::standby_fault_name(g_state.standby_fault)
                   : std::string()) +
              ")");
+    // canvas2d: here the global shader hooks have just gone in, and at scene init nothing ran since
+    // the load, so the statement is what the table starts from.
+    if (g_rearm.project_globals) {
+      rs::project_globals_state(std::strcmp(phase, "scene-init") == 0);
+    }
   }
   if (g_state.mode != "detached" && !g_state.preserve_lean) {
     [[maybe_unused]] const bool attached = rs::canvas_texture_resolver_attach(g_state.calib, g_state.fp);

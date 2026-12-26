@@ -2317,8 +2317,8 @@ std::vector<Param> typed_globals(std::uint32_t tex) {
 }
 
 // canvas2d (render-stream.md "Canvas 2D"): the session grant, root_view's place and the param_f64
-// order. GRC_CANVAS2D_RECORDING=<path> also writes a canvas2d recording without canvas textures,
-// for `rs-core-check validate`.
+// order. GRC_CANVAS2D_RECORDING=<path> also writes its states as a canvas2d recording without canvas
+// textures, for `rs-core-check validate`.
 void test_canvas2d() {
   Session session = draw_session(Encoding::Patch, std::string(32, 'a'), std::string(32, 'b'),
                                  Delivery::OutOfBand);
@@ -2402,8 +2402,6 @@ void test_canvas2d() {
     check(false, "a listed global adds its numbers");
   }
 
-  const char *path = std::getenv("GRC_CANVAS2D_RECORDING");
-  if (path == nullptr) return;
   session.input_echo = false;
   std::vector<Snapshot> states(5, mini_state());
   for (std::size_t i = 0; i < states.size(); ++i) {
@@ -2490,6 +2488,8 @@ void test_canvas2d() {
     }
   }
   records.push_back(encode_end(end));
+  const char *path = std::getenv("GRC_CANVAS2D_RECORDING");
+  if (path == nullptr) return;
   std::ofstream out(path, std::ios::binary);
   for (const Bytes &record : records) {
     out.write(reinterpret_cast<const char *>(record.data()),

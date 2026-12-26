@@ -117,6 +117,7 @@ set(GRC_CAPTURE_SOURCES
   src/rs_mesh_payload.cpp src/rs_surface_reader.cpp
   src/rs_resource_log.cpp
   src/rs_resource_store.cpp
+  src/rs_project_globals.cpp
   src/rs_root_query.cpp
   src/rs_shader_clock.cpp
   src/rs_sha1.cpp

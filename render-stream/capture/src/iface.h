@@ -42,6 +42,9 @@ struct Iface {
   GDExtensionInterfaceVariantCall variant_call = nullptr;
   GDExtensionInterfaceVariantConstruct variant_construct = nullptr;
   GDExtensionInterfaceVariantGetIndexed variant_get_indexed = nullptr;
+  // Optional: GRC_GLOBALS=project reads the settings' dictionaries with these.
+  GDExtensionInterfaceVariantGetNamed variant_get_named = nullptr;
+  GDExtensionInterfaceVariantStringify variant_stringify = nullptr;
   GDExtensionInterfaceGetVariantToTypeConstructor get_variant_to_type_constructor = nullptr;
   GDExtensionInterfaceVariantGetPtrConstructor variant_get_ptr_constructor = nullptr;
 

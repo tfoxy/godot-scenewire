@@ -53,6 +53,7 @@
 #include "rs_live.h"
 #include "rs2_diff.h"
 #include "rs_mirror.h"
+#include "rs_project_globals.h"
 #include "rs_payload_rest.h"
 #include "rs_publish.h"
 #include "rs_resource_log.h"
@@ -455,6 +456,7 @@ struct Rearm {
   const char *rigid3d_config_error = nullptr;  // Per load, survives detach and standby rebuilds.
   bool canvas2d = false;                       // GRC_CANVAS2D=1
   const char *canvas2d_config_error = nullptr;  // Per load, like rigid3d_config_error.
+  bool project_globals = false;                 // GRC_GLOBALS=project, with canvas2d
 #if SCENEWIRE_DEV_PATHS
   uint64_t rigid3d_delay_frames = 0;
 #endif
