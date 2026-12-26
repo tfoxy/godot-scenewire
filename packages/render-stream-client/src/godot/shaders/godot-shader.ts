@@ -578,11 +578,17 @@ function parseUniforms(src: string): {
   const screenTextureNames: string[] = [];
   const declarations = new Map<string, ShaderUniformDeclaration>();
   const re =
-    /(?:\b(instance|global)\s+)?uniform\s+([a-zA-Z0-9_]+)\s+([a-zA-Z_][a-zA-Z0-9_]*)\s*([^;]*);/g;
+    /(?:\b(instance|global)\s+)?uniform\s+(?:(lowp|mediump|highp)\s+)?([a-zA-Z0-9_]+)\s+([a-zA-Z_][a-zA-Z0-9_]*)\s*([^;]*);/g;
   for (const match of src.matchAll(re)) {
-    const type = match[2];
-    const name = match[3];
-    const rest = match[4].trim(); // array length, hints, and/or `= default`
+    // A precision is admitted on a `global uniform` only.
+    if (match[2] !== undefined && match[1] !== "global") {
+      throw new UnsupportedShaderError(
+        `unsupported uniform type "${match[2]}"`,
+      );
+    }
+    const type = match[3];
+    const name = match[4];
+    const rest = match[5].trim(); // array length, hints, and/or `= default`
     const arrayLength = parseArrayLength(rest, src);
     const eq = rest.indexOf("=");
     declarations.set(name, {
@@ -876,12 +882,18 @@ export function promoteIntLiterals(
      *  (`phase % 6`, `5 - p`, `iv.y * 2`), not only a comparison one. Godot converts an int
      *  literal only where a float is expected, so these stay int in Godot too. */
     arithmetic?: boolean;
+    /** Also keep a literal beside a bit operator (`<< >> & | ^`, plain or compound): GLSL ES
+     *  takes integers only there, whatever the other operand is. */
+    bitwise?: boolean;
   } = {},
 ): string {
   const ranges = skipRanges(src);
   const intNames = [...intIdentifiers];
   return src.replace(/(?<![\w.])(\d+)(?![\w.])/g, (match, _digits, offset) => {
     if (ranges.some(([start, end]) => offset >= start && offset < end)) {
+      return match;
+    }
+    if (options.bitwise && isBitOperand(src, offset, match.length)) {
       return match;
     }
     if (
@@ -892,6 +904,17 @@ export function promoteIntLiterals(
     }
     return `${match}.0`;
   });
+}
+
+/** Whether the literal is the direct operand of `<<`, `>>`, `&`, `|` or `^` (not `&&`, `||` or
+ *  `^^`), a unary sign between them included. */
+function isBitOperand(src: string, offset: number, length: number): boolean {
+  const before = src.slice(Math.max(0, offset - 96), offset);
+  const after = src.slice(offset + length, offset + length + 96);
+  return (
+    /(?:<<|>>|(?<!&)&|(?<!\|)\||(?<!\^)\^)=?\s*[-+~]?\s*$/.test(before) ||
+    /^\s*(?:<<|>>|&(?!&)|\|(?!\|)|\^(?!\^))/.test(after)
+  );
 }
 
 function skipRanges(src: string): Array<[number, number]> {

@@ -204,6 +204,17 @@ void fragment() {
 	COLOR = texture(g_map, UV);
 }
 `);
+// Globals named like the renderer's own uniforms are declared under other names, which the
+// executor must set: left alone, the float stays 0 and the sampler reads the draw's texture.
+const GLOBAL_PREFIXED = server(`shader_type canvas_item;
+
+global uniform float u_gain;
+global uniform sampler2D gsw_image : filter_nearest;
+
+void fragment() {
+	COLOR = vec4(texture(gsw_image, UV).rgb * u_gain, 1.0);
+}
+`);
 // A canvas texture's map and shading (`canvas2d`): the applier binds the map (white without one)
 // and the specular colour and shininess Godot packed, so the executor sees one more sampler and
 // uniform. Godot's fragment() reads `texture(specular, UV) * unpackUnorm4x8(packed)`.
@@ -1039,14 +1050,17 @@ export function buildProgramCases(): ProgramCase[] {
           at(20, 4, 12, 12, { program: 2 }),
           at(36, 4, 12, 12, { program: 3 }),
           at(4, 24, 16, 16, { program: 4 }),
+          // The draw's own texture differs from the global's image.
+          at(24, 24, 16, 16, { program: 5, texture: 3 }),
         ],
-        [QUADRANTS],
+        [QUADRANTS, texture(3, 1, 1, [[255, 0, 255, 255]])],
       ),
       programs: [
         { id: 1, code: GLOBAL_UINT },
         { id: 2, code: GLOBAL_BVEC },
         { id: 3, code: GLOBAL_MAT3 },
         { id: 4, code: GLOBAL_SAMPLER },
+        { id: 5, code: GLOBAL_PREFIXED },
       ],
       bindings: [
         // 3000000000 as the same 32 bits in a signed int, as the applier sends a `uint`.
@@ -1076,6 +1090,19 @@ export function buildProgramCases(): ProgramCase[] {
           program: 4,
           samplers: [{ name: "g_map", texture: 2, sampler: NEAREST_CLAMP }],
         },
+        // The names the translator declares them by.
+        {
+          slot: 4,
+          program: 5,
+          uniforms: [{ name: "GSW_GLOBAL_u_gain", float: [0.6] }],
+          samplers: [
+            {
+              name: "GSW_GLOBAL_gsw_image",
+              texture: 2,
+              sampler: NEAREST_CLAMP,
+            },
+          ],
+        },
       ],
       expect: [
         {
@@ -1097,6 +1124,7 @@ export function buildProgramCases(): ProgramCase[] {
           why: "global mat3: its second column",
         },
         ...quadrants(4, 24, [1, 1, 1, 1], "global sampler"),
+        ...quadrants(24, 24, [0.6, 0.6, 0.6, 1], "globals with renderer names"),
       ],
     },
     {

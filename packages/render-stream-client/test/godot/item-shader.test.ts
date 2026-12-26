@@ -941,6 +941,139 @@ void fragment() { COLOR = texture(noise, UV) + texture(own, UV); }`);
     expect(t.vertexGlsl).toContain("uniform sampler2D noise;");
   });
 
+  const item = (top: string, body: string) =>
+    transpileGodotItemShader(
+      `shader_type canvas_item;\n${top}\nvoid fragment() {\n\t${body}\n}`,
+    );
+
+  it("declares a global with a renderer prefix under a name the executor sets", () => {
+    const t = item(
+      `global uniform float u_gain;
+global uniform int gsw_count;
+global uniform float a_lift;
+global uniform float v_fade;
+global uniform sampler2D gsw_image : filter_nearest;
+void vertex() { VERTEX.y += a_lift; }`,
+      "COLOR = texture(gsw_image, UV) * u_gain * v_fade + float(gsw_count % 2);",
+    );
+    expect(t.uniforms.map((u) => [u.name, u.glslName])).toEqual([
+      ["u_gain", "GSW_GLOBAL_u_gain"],
+      ["gsw_count", "GSW_GLOBAL_gsw_count"],
+      ["a_lift", "GSW_GLOBAL_a_lift"],
+      ["v_fade", "GSW_GLOBAL_v_fade"],
+    ]);
+    expect(t.samplers).toMatchObject([
+      { name: "gsw_image", glslName: "GSW_GLOBAL_gsw_image", global: true },
+    ]);
+    for (const glsl of [t.glsl, t.vertexGlsl]) {
+      expect(glsl).toContain("uniform float GSW_GLOBAL_u_gain;");
+      expect(glsl).toContain("uniform sampler2D GSW_GLOBAL_gsw_image;");
+      expect(glsl).not.toMatch(/(?<!\w)(u_gain|gsw_image|gsw_count)(?!\w)/);
+    }
+    expect(t.glsl).toContain(
+      "texture(GSW_GLOBAL_gsw_image, UV) * GSW_GLOBAL_u_gain",
+    );
+    // An int global stays an int context under its new name.
+    expect(t.glsl).toContain("GSW_GLOBAL_gsw_count % 2)");
+    expect(t.vertexGlsl).toContain("VERTEX.y += GSW_GLOBAL_a_lift;");
+  });
+
+  it("renames a global past a name the shader already uses", () => {
+    const t = item(
+      "global uniform float u_gain;\nuniform float GSW_GLOBAL_u_gain;",
+      "COLOR.r = u_gain + GSW_GLOBAL_u_gain;",
+    );
+    expect(t.uniforms.map((u) => u.glslName)).toEqual([
+      "GSW_GLOBAL1_u_gain",
+      undefined,
+    ]);
+    expect(t.glsl).toContain("GSW_GLOBAL1_u_gain + GSW_GLOBAL_u_gain");
+  });
+
+  it.each([
+    ["an unused float", "global uniform float unused;", ""],
+    ["an unused sampler", "global uniform sampler2D unused;", ""],
+    [
+      "a float only light() reads",
+      "global uniform float unused;\nvoid light() { LIGHT.r = unused; }",
+      "",
+    ],
+    [
+      "a name read only as a member",
+      "global uniform float x;",
+      "vec2 p = UV;\n\tCOLOR.r = p.x;",
+    ],
+  ])("leaves out %s", (_case, top, body) => {
+    const t = item(top, `${body}\n\tCOLOR = vec4(1.0);`);
+    expect(t.uniforms).toEqual([]);
+    expect(t.samplers).toEqual([]);
+    expect(t.glsl).not.toContain("uniform float");
+    expect(t.glsl).not.toContain("uniform sampler2D");
+  });
+
+  it("keeps a global that only a helper or only vertex() reads", () => {
+    const t = item(
+      `global uniform float in_helper;
+global uniform float in_vertex;
+global uniform sampler2D map_in_vertex;
+float level() { return in_helper; }
+void vertex() { VERTEX.x += in_vertex + texture(map_in_vertex, UV).r; }`,
+      "COLOR.r = level();",
+    );
+    expect(t.uniforms.map((u) => u.name)).toEqual(["in_helper", "in_vertex"]);
+    expect(t.samplers.map((s) => s.name)).toEqual(["map_in_vertex"]);
+  });
+
+  it("accepts a precision on a global, and on no other uniform", () => {
+    const t = item(
+      "global uniform highp float gain;\nglobal uniform lowp sampler2D mask;",
+      "COLOR = texture(mask, UV) * gain;",
+    );
+    expect(t.uniforms).toMatchObject([
+      { name: "gain", type: "float", global: true },
+    ]);
+    expect(t.samplers).toMatchObject([{ name: "mask", global: true }]);
+    expect(t.glsl).toContain("uniform float gain;");
+    for (const decl of [
+      "uniform highp float gain;",
+      "instance uniform mediump float gain;",
+      "uniform lowp sampler2D gain;",
+    ])
+      expect(() => item(decl, "COLOR = vec4(1.0);")).toThrow(
+        /unsupported uniform type "(lowp|mediump|highp)"/,
+      );
+  });
+
+  it.each([
+    "<<",
+    ">>",
+    "&",
+    "|",
+    "^",
+  ])("keeps the int literals beside %s where a shader declares a global", (op) => {
+    const t = item(
+      "global uniform int flag;",
+      `int acc = flag;
+\tacc ${op}= 3;
+\tCOLOR.r = float(flag ${op} 1) + float(1 ${op} flag) + float((flag + flag) ${op} 2);`,
+    );
+    expect(t.glsl).toContain(`acc ${op}= 3;`);
+    expect(t.glsl).toContain(`flag ${op} 1)`);
+    expect(t.glsl).toContain(`float(1 ${op} flag)`);
+    expect(t.glsl).toContain(`) ${op} 2)`);
+  });
+
+  it("leaves bit operations without a global, and logical ones, as they were", () => {
+    const plain = item("uniform int flag;", "COLOR.r = float(flag >> 1);");
+    expect(plain.glsl).toContain("flag >> 1.0");
+    const logical = item(
+      "global uniform bool on;",
+      "if (on && 1 > COLOR.r || COLOR.g < 1) COLOR.b = 1;",
+    );
+    expect(logical.glsl).toContain("on && 1.0 > COLOR.r || COLOR.g < 1.0");
+    expect(logical.glsl).toContain("COLOR.b = 1.0;");
+  });
+
   it("leaves material and instance uniforms of the global-only types refused", () => {
     for (const [decl, why] of [
       ["uniform mat4 m;", /matrix uniforms/],
