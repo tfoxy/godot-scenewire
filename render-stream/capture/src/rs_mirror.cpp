@@ -158,6 +158,13 @@ void Mirror::reset() {
   failures_.clear();
   session_unsupported_.clear();
   stats_ = MirrorStats();
+  // canvas2d: the globals outlive a stream, but what was published of them does not: a sampler is
+  // known only while this stream's table has its texture.
+  pub_globals_.reset();
+  pub_global_types_.clear();
+  global_samplers_.clear();
+  globals_dirty_ = true;
+  if (canvas2d_) publish_globals();
   // HC4a: the next snapshot rebuilds the published tables (items_.clear() marked every item).
   pub_valid_ = false;
   withheld_prev_.clear();

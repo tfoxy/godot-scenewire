@@ -953,6 +953,41 @@ void test_canvas2d_global_shader_log() {
   service();
   agree(false, 0x803, "and after a change there");
 
+  // A sampler global is known only while its texture is in the stream's table: the next stream,
+  // which has not met the texture, judges its first shader without the last stream's answer.
+  mirror.texture_2d_placeholder_create(0xabf100, 1);
+  rs::GlobalValue map;
+  map.kind = rs::GlobalValue::Kind::Rid;
+  map.rid = 0xabf100;
+  mirror.global_shader_call({GlobalShaderCall::Remove, "tint_map", 0, {}});
+  mirror.global_shader_call({GlobalShaderCall::Add, "tint_map",
+                             static_cast<std::int32_t>(rs::GlobalType::Sampler2d), map});
+  const std::string mapped =
+      "shader_type canvas_item;\nglobal uniform sampler2D tint_map;\n"
+      "void fragment() { COLOR = texture(tint_map, UV); }\n";
+  snapshot();
+  service();
+  log.stop();
+  session();
+  log.take_lines();
+  next_rid = 0x804;
+  reinterpret_cast<Rid (*)(void *, const void *, const void *)>(server.vptr[0])(&server, &mapped,
+                                                                              nullptr);
+  const auto *first_entry = rs::ResourceLogTestAccess::shader(log, 0x804);
+  expect(first_entry != nullptr && first_entry->version == 1 && first_entry->status == "unsupported" &&
+             first_entry->reason == "shader-global-uniform",
+         "the last stream's sampler does not lift a shader of the next one");
+  service();
+  expect(rejudged_lines() == 0, "and no verdict has to take it back");
+  const auto unmapped = snapshot();
+  std::size_t judged = 0;
+  for (const auto &shader : unmapped.shaders) {
+    ++judged;
+    expect(shader.version == 1 && shader.status == rs2::ShaderStatus::Unsupported,
+           "the mirror refuses it from its first version");
+  }
+  expect(judged == 1, "the next stream has the one shader");
+
   log.stop();
   rs::mirror_enable(false);
   mirror.set_canvas2d(false);
