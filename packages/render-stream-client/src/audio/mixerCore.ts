@@ -327,7 +327,8 @@ export class MixerCore {
       } else {
         j = first - q0;
         seg.t0 = seg.startFrame;
-        seg.pos = (first - seg.startFrame) * seg.step;
+        // `first` may sit a hair before startFrame, which must not read before the PCM.
+        seg.pos = Math.max(0, (first - seg.startFrame) * seg.step);
       }
       seg.started = true;
     }
