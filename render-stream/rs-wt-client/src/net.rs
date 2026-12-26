@@ -8,12 +8,15 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
+use ring::rand::{SecureRandom, SystemRandom};
 use socket2::{Domain, Protocol, Socket, Type};
 use tokio::sync::{mpsc, Notify, Semaphore};
 use tokio::task::{AbortHandle, JoinSet};
 use tokio::time::timeout;
 use wtransport::config::{DnsLookupFuture, DnsResolver};
 use wtransport::endpoint::endpoint_side;
+use wtransport::error::{ConnectingError, ConnectionError};
+use wtransport::quinn::ConnectionId;
 use wtransport::tls::Sha256Digest;
 use wtransport::{ClientConfig, Connection, Endpoint, RecvStream, SendStream, VarInt};
 
@@ -52,6 +55,7 @@ pub(crate) struct Target {
     pub hashes: Vec<[u8; 32]>,
     pub connect_timeout: Duration,
     pub idle_timeout: Duration,
+    pub connection_id_prefix: Option<[u8; 16]>,
 }
 
 type Commands = mpsc::UnboundedReceiver<Command>;
@@ -118,9 +122,19 @@ fn socket(target: SocketAddr) -> std::io::Result<UdpSocket> {
     Ok(socket.into())
 }
 
+/// The prefix and 4 random bytes. QUIC finds a new connection by this ID alone, so each
+/// connection draws its own: a repeated ID would reach an earlier connection.
+fn connection_id(prefix: [u8; 16]) -> ConnectionId {
+    let mut id = [0u8; 20];
+    id[..16].copy_from_slice(&prefix);
+    // Panics, as QUIC's own random ID does, should the operating system give no random bytes.
+    SystemRandom::new().fill(&mut id[16..]).expect("the operating system's random source");
+    ConnectionId::new(&id)
+}
+
 fn endpoint(target: &Target) -> Result<Client, String> {
     let socket = socket(target.address).map_err(|e| format!("UDP socket: {e}"))?;
-    let config = ClientConfig::builder()
+    let mut config = ClientConfig::builder()
         .with_bind_socket(socket)
         .with_server_certificate_hashes(target.hashes.iter().copied().map(Sha256Digest::new))
         .max_idle_timeout(Some(target.idle_timeout))
@@ -128,11 +142,29 @@ fn endpoint(target: &Target) -> Result<Client, String> {
         .keep_alive_interval(Some(KEEP_ALIVE))
         .dns_resolver(NoNames)
         .build();
+    if let Some(prefix) = target.connection_id_prefix {
+        config.quic_config_mut().initial_dst_cid_provider(Arc::new(move || connection_id(prefix)));
+    }
     Endpoint::client(config).map_err(|e| format!("endpoint: {e}"))
 }
 
-async fn connect(endpoint: &Client, url: &str) -> Result<(Connection, SendStream, RecvStream), String> {
-    let connection = endpoint.connect(url).await.map_err(|e| format!("connect: {e}"))?;
+struct ConnectError {
+    reason: String,
+    /// Nothing answered before QUIC's idle timeout, which can be the shorter clock.
+    unanswered: bool,
+}
+
+impl From<String> for ConnectError {
+    fn from(reason: String) -> Self {
+        Self { reason, unanswered: false }
+    }
+}
+
+async fn connect(endpoint: &Client, url: &str) -> Result<(Connection, SendStream, RecvStream), ConnectError> {
+    let connection = endpoint.connect(url).await.map_err(|e| ConnectError {
+        reason: format!("connect: {e}"),
+        unanswered: matches!(e, ConnectingError::ConnectionError(ConnectionError::TimedOut)),
+    })?;
     let (mut send, recv) = connection
         .open_bi()
         .await
@@ -277,8 +309,9 @@ async fn session(endpoint: &Client, target: &Target, shared: &Arc<Shared>, mut c
             tokio::select! {
                 connected = &mut connecting => match connected {
                     Ok(Ok(link)) => break link,
-                    Ok(Err(reason)) => return shared.closed(1006, truncate_reason(&reason).to_string()),
-                    Err(_) => return shared.closed(1006, "connect timed out".into()),
+                    Ok(Err(e)) if e.unanswered => return shared.unanswered(truncate_reason(&e.reason).to_string()),
+                    Ok(Err(e)) => return shared.closed(1006, truncate_reason(&e.reason).to_string()),
+                    Err(_) => return shared.unanswered("connect timed out".into()),
                 },
                 command = commands.recv() => match command {
                     Some(Command::Get { id, request }) => waiting.push((id, request)),

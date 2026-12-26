@@ -161,12 +161,14 @@ RscWt *rsc_wt_new();
 void rsc_wt_free(RscWt *h);
 // Joins every handle's network threads; the handles stay usable, with no connection.
 void rsc_wt_shutdown();
-// hashes: certificate SHA-256, comma-separated; connect_timeout_ms 0 is the default. 1, or 0 with
-// the reason in data.
+// hashes: certificate SHA-256, comma-separated; connect_timeout_ms 0 is the default; prefix: 32 hex
+// digits that start the connection's first destination ID, or empty. 1, or 0 with the reason in data.
 int32_t rsc_wt_open(RscWt *h, const uint8_t *url, size_t url_len, const uint8_t *hashes, size_t hashes_len,
-                    uint64_t inbound_buffer_bytes, uint32_t connect_timeout_ms);
+                    uint64_t inbound_buffer_bytes, uint32_t connect_timeout_ms, const uint8_t *prefix, size_t prefix_len);
 int32_t rsc_wt_state(RscWt *h);      // a WebSocketPeer.State value
 int32_t rsc_wt_close_info(RscWt *h); // the code, reason in data; -1 until closed
+// 0 pending (or no connection), 1 opened, 2 the connect timed out, 3 failed; kept once it leaves 0.
+int32_t rsc_wt_connect_outcome(RscWt *h);
 uint64_t rsc_wt_available(RscWt *h);
 int32_t rsc_wt_take_message(RscWt *h); // 1 binary, 2 text, 0 none
 int32_t rsc_wt_send_text(RscWt *h, const uint8_t *data, size_t len);

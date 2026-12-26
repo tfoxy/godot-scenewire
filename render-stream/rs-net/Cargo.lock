@@ -1285,6 +1285,7 @@ dependencies = [
 name = "render-stream-wt-client"
 version = "0.0.0"
 dependencies = [
+ "ring",
  "socket2",
  "tokio",
  "url",

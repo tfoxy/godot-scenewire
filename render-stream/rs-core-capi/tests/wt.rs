@@ -8,8 +8,15 @@ use std::time::{Duration, Instant};
 
 const CONNECTING: i32 = 0;
 const CLOSED: i32 = 3;
+const PENDING: i32 = 0;
+const NO_ANSWER: i32 = 2;
+const FAILED: i32 = 3;
 
 fn open(h: *mut RscWt, url: &str, timeout_ms: u32) -> i32 {
+    open_with_prefix(h, url, timeout_ms, "")
+}
+
+fn open_with_prefix(h: *mut RscWt, url: &str, timeout_ms: u32, prefix: &str) -> i32 {
     let hashes = "ab".repeat(32);
     unsafe {
         rsc_wt_open(
@@ -20,6 +27,8 @@ fn open(h: *mut RscWt, url: &str, timeout_ms: u32) -> i32 {
             hashes.len(),
             1024,
             timeout_ms,
+            prefix.as_ptr(),
+            prefix.len(),
         )
     }
 }
@@ -54,6 +63,10 @@ fn answer(h: *mut RscWt) -> (i32, u64, String) {
 
 fn state(h: *mut RscWt) -> i32 {
     unsafe { rsc_wt_state(h) }
+}
+
+fn outcome(h: *mut RscWt) -> i32 {
+    unsafe { rsc_wt_connect_outcome(h) }
 }
 
 fn wait(what: &str, mut ready: impl FnMut() -> bool) {
@@ -104,8 +117,23 @@ fn ids_answers_and_threads() {
     assert_eq!(answer(a), (2, unconnected, "session closed".to_string()));
     assert_eq!(answer(a).0, 0);
 
+    // A prefix is 32 hex digits or nothing.
+    for wrong in [
+        "0".repeat(31),
+        "0".repeat(33),
+        format!("g{}", "0".repeat(31)),
+        format!("+{}", "0".repeat(31)),
+    ] {
+        assert_eq!(open_with_prefix(a, &url, 0, &wrong), 0, "{wrong}");
+        assert_eq!(data(a), "the connection ID prefix is not 32 hex digits");
+        assert_eq!((state(a), outcome(a), threads()), (CLOSED, PENDING, 0));
+    }
+    assert_eq!(open_with_prefix(a, &url, 0, &"aB09".repeat(8)), 1);
+    assert_eq!(state(a), CONNECTING);
+
     assert_eq!(open(a, &url, 0), 1);
     assert_eq!(state(a), CONNECTING);
+    assert_eq!(outcome(a), PENDING);
     settles_at(1, "one thread per connection");
     assert_eq!(
         unsafe { rsc_wt_send_text(a, b"x".as_ptr(), 1) },
@@ -129,6 +157,7 @@ fn ids_answers_and_threads() {
 
     unsafe { rsc_wt_close(a, 4321, b"done".as_ptr(), 4) };
     wait("closed", || state(a) == CLOSED);
+    assert_eq!(outcome(a), FAILED, "closed by its owner while connecting");
     assert_eq!(unsafe { rsc_wt_close_info(a) }, 4321);
     assert_eq!(data(a), "done");
     assert_eq!(answer(a), (2, second, "session closed".to_string()));
@@ -138,6 +167,7 @@ fn ids_answers_and_threads() {
     wait("connect timeout", || state(a) == CLOSED);
     assert_eq!(unsafe { rsc_wt_close_info(a) }, 1006);
     assert_eq!(data(a), "connect timed out");
+    assert_eq!(outcome(a), NO_ANSWER);
 
     // Freeing joins the handle's thread; shutdown joins those of handles never freed.
     let (b, c) = (rsc_wt_new(), rsc_wt_new());

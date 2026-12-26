@@ -2559,12 +2559,13 @@ enum WtMethod : int {
   W_REQUEST_RESOURCE,
   W_CANCEL_RESOURCE,
   W_TAKE_RESPONSE,
+  W_CONNECT_OUTCOME,
   W_COUNT,
 };
 
 constexpr MethodSpec WT_METHODS[W_COUNT] = {
-    {"open", 4},             // (url, certificate_sha256 comma-separated, inbound_bytes, connect_timeout_ms or 0)
-                             //   -> String ("" ok); replaces any connection
+    {"open", 5},             // (url, certificate_sha256 comma-separated, inbound_bytes, connect_timeout_ms or 0,
+                             //   connection_id_prefix as 32 hex digits or "") -> String ("" ok); replaces any connection
     {"state", 0},            // () -> int: a WebSocketPeer.State value
     {"close_code", 0},       // () -> int: -1 until closed
     {"close_reason", 0},     // () -> String
@@ -2575,9 +2576,10 @@ constexpr MethodSpec WT_METHODS[W_COUNT] = {
     {"request_resource", 3}, // (path, token, accept_encoding) -> int: the request's id
     {"cancel_resource", 1},  // (id: int) -> void
     {"take_response", 0},    // () -> {id, status, coding, data} or {id, error} or null
+    {"connect_outcome", 0},  // () -> int: 0 pending, 1 opened, 2 no answer, 3 failed; kept once known
 };
 // Argument types by method: s String, i int.
-constexpr const char *WT_ARGS[W_COUNT] = {"ssii", "", "", "", "", "", "s", "is", "sss", "i", ""};
+constexpr const char *WT_ARGS[W_COUNT] = {"ssiis", "", "", "", "", "", "s", "is", "sss", "i", "", ""};
 
 // A Dictionary being built as a return value.
 struct Dictionary {
@@ -2647,14 +2649,19 @@ void wt_method_call(void *userdata, GDExtensionClassInstancePtr instance, const 
     case W_OPEN: {
       const std::string url = arg_string(args[0]), hashes = arg_string(args[1]);
       const int64_t inbound = arg_int(args[2]), timeout_ms = arg_int(args[3]);
+      const std::string prefix = arg_string(args[4]);
       const int ok = rsc_wt_open(wt, utf8(url), url.size(), utf8(hashes), hashes.size(),
                                  static_cast<uint64_t>(inbound > 0 ? inbound : 0),
-                                 static_cast<uint32_t>(timeout_ms > 0 ? std::min<int64_t>(timeout_ms, UINT32_MAX) : 0));
+                                 static_cast<uint32_t>(timeout_ms > 0 ? std::min<int64_t>(timeout_ms, UINT32_MAX) : 0),
+                                 utf8(prefix), prefix.size());
       ret_string(ret, ok ? std::string() : wt_data_string(wt));
       return;
     }
     case W_STATE:
       ret_int(ret, rsc_wt_state(wt));
+      return;
+    case W_CONNECT_OUTCOME:
+      ret_int(ret, rsc_wt_connect_outcome(wt));
       return;
     case W_CLOSE_CODE:
       ret_int(ret, rsc_wt_close_info(wt));

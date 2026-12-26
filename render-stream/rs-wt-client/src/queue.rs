@@ -8,7 +8,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use tokio::sync::Notify;
 
 use crate::frame::Message;
-use crate::{Response, ResponseBody, State};
+use crate::{ConnectOutcome, Response, ResponseBody, State};
 
 /// The least a waiting message counts against the byte limit, so a run of empty messages is
 /// bounded too.
@@ -21,6 +21,7 @@ fn cost(len: usize) -> usize {
 
 struct Inner {
     state: State,
+    outcome: ConnectOutcome,
     close: Option<(u16, String)>,
     messages: VecDeque<Message>,
     queued: usize,
@@ -29,6 +30,15 @@ struct Inner {
     /// Requests with no response yet; cancelling one removes it here, so it is never answered.
     pending: HashSet<u64>,
     responses: VecDeque<Response>,
+}
+
+impl Inner {
+    /// Records how the connect ended; the first record stays.
+    fn settle(&mut self, outcome: ConnectOutcome) {
+        if self.outcome == ConnectOutcome::Pending {
+            self.outcome = outcome;
+        }
+    }
 }
 
 pub(crate) struct Shared {
@@ -45,6 +55,7 @@ impl Shared {
         Self {
             inner: Mutex::new(Inner {
                 state: State::Connecting,
+                outcome: ConnectOutcome::Pending,
                 close: None,
                 messages: VecDeque::new(),
                 queued: 0,
@@ -70,19 +81,28 @@ impl Shared {
         self.lock().close.clone()
     }
 
+    pub fn connect_outcome(&self) -> ConnectOutcome {
+        self.lock().outcome
+    }
+
+    /// The session opened. A close the owner asked for meanwhile keeps its state and
+    /// outcome.
     pub fn set_open(&self) {
         let mut inner = self.lock();
+        inner.settle(ConnectOutcome::Open);
         if inner.state == State::Connecting {
             inner.state = State::Open;
         }
     }
 
-    /// The owner's close: false when there is nothing left to close.
+    /// The owner's close: false when there is nothing left to close. A connect still pending has
+    /// failed, whatever it goes on to do.
     pub fn begin_close(&self) -> bool {
         let mut inner = self.lock();
         if !matches!(inner.state, State::Connecting | State::Open) {
             return false;
         }
+        inner.settle(ConnectOutcome::Failed);
         inner.state = State::Closing;
         inner.discard = true;
         drop(inner);
@@ -96,6 +116,12 @@ impl Shared {
         self.room.notify_one();
     }
 
+    /// Ends a connect whose timeout passed.
+    pub fn unanswered(&self, reason: String) {
+        self.lock().settle(ConnectOutcome::NoAnswer);
+        self.closed(1006, reason);
+    }
+
     /// Ends the session: every unanswered request fails and the state becomes Closed. The first
     /// call wins. Call it only once everything received has been queued.
     pub fn closed(&self, code: u16, reason: String) {
@@ -103,6 +129,7 @@ impl Shared {
         if inner.state == State::Closed {
             return;
         }
+        inner.settle(ConnectOutcome::Failed);
         let mut unanswered: Vec<u64> = inner.pending.drain().collect();
         unanswered.sort_unstable();
         for id in unanswered {
@@ -211,6 +238,25 @@ mod tests {
             q.push(m);
         }
         room
+    }
+
+    #[test]
+    fn a_close_while_connecting_settles_the_outcome() {
+        let q = Shared::new(1000);
+        assert!(q.begin_close());
+        assert_eq!(q.connect_outcome(), ConnectOutcome::Failed, "at once");
+        q.set_open();
+        assert_eq!(q.connect_outcome(), ConnectOutcome::Failed, "the connect finished after it");
+
+        let q = Shared::new(1000);
+        assert!(q.begin_close());
+        q.unanswered("late".into());
+        assert_eq!(q.connect_outcome(), ConnectOutcome::Failed, "the timeout passed after it");
+
+        let q = Shared::new(1000);
+        q.set_open();
+        assert!(q.begin_close());
+        assert_eq!(q.connect_outcome(), ConnectOutcome::Open);
     }
 
     #[test]

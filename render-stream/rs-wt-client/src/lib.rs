@@ -40,6 +40,11 @@ pub struct Options {
     pub inbound_buffer_bytes: usize,
     pub connect_timeout: Duration,
     pub idle_timeout: Duration,
+    /// The first 16 bytes of the destination connection ID of the connection's first packets, so
+    /// that a host can forward packets by it; 4 bytes from the operating system's random source
+    /// follow, fresh for every connection. It is neither a secret nor a check. None: QUIC's
+    /// random ID.
+    pub connection_id_prefix: Option<[u8; 16]>,
 }
 
 impl Options {
@@ -50,6 +55,7 @@ impl Options {
             inbound_buffer_bytes,
             connect_timeout: DEFAULT_CONNECT_TIMEOUT,
             idle_timeout: DEFAULT_IDLE_TIMEOUT,
+            connection_id_prefix: None,
         }
     }
 }
@@ -62,6 +68,21 @@ pub enum State {
     Open = 1,
     Closing = 2,
     Closed = 3,
+}
+
+/// How a client's connect ended. It leaves [`Pending`](Self::Pending) once and never changes again,
+/// whatever later happens to the session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum ConnectOutcome {
+    Pending = 0,
+    /// The session opened, whether or not it is still open.
+    Open = 1,
+    /// The connect timeout passed: [`Options::connect_timeout`], or
+    /// [`Options::idle_timeout`] where that ends the connect first.
+    NoAnswer = 2,
+    /// The connect ended any other way, a close by the owner included.
+    Failed = 3,
 }
 
 /// A reply to a resource GET.
@@ -111,6 +132,7 @@ fn target(options: &Options) -> Result<net::Target, String> {
         hashes: hashes.ok_or("a certificate hash is not 64 hex digits")?,
         connect_timeout: options.connect_timeout,
         idle_timeout: options.idle_timeout,
+        connection_id_prefix: options.connection_id_prefix,
     })
 }
 
@@ -145,6 +167,12 @@ impl Client {
 
     pub fn state(&self) -> State {
         self.shared.state()
+    }
+
+    /// How the connect ended, recorded by the network thread as it happens: a session that opened
+    /// and closed before the owner first looked reads as [`ConnectOutcome::Open`].
+    pub fn connect_outcome(&self) -> ConnectOutcome {
+        self.shared.connect_outcome()
     }
 
     /// The code and reason once [`State::Closed`].

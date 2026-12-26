@@ -47,7 +47,7 @@ func _settles_at(count: int) -> bool:
 
 
 func _open(client: Object, url: String, timeout_ms: int) -> String:
-	return client.call("open", url, "ab".repeat(32), 1 << 20, timeout_ms)
+	return client.call("open", url, "ab".repeat(32), 1 << 20, timeout_ms, "")
 
 
 func _run() -> void:
@@ -69,7 +69,10 @@ func _answers(url: String) -> void:
 	_check(client.call("state") == CLOSED and client.call("close_code") == -1, "a new object is closed")
 	_check(client.call("close_reason") == "", "and has no close reason")
 	_check(str(_open(client, "https://localhost:1/x", 0)).contains("not a name"), "a host name is refused")
-	_check(str(client.call("open", url, "", 1024, 0)).contains("needs a certificate"), "a hash is required")
+	_check(str(client.call("open", url, "", 1024, 0, "")).contains("needs a certificate"), "a hash is required")
+	for prefix: String in ["0".repeat(31), "0".repeat(33), "g" + "0".repeat(31)]:
+		var reason: String = client.call("open", url, "ab".repeat(32), 1024, 0, prefix)
+		_check(reason == "the connection ID prefix is not 32 hex digits", "prefix %s: %s" % [prefix, reason])
 	_check(client.call("state") == CLOSED and _threads() == 0, "a refused open starts nothing")
 
 	_check(_open(client, url, 0) == "", "open")
@@ -93,6 +96,7 @@ func _answers(url: String) -> void:
 		OS.delay_msec(5)
 	_check(client.call("close_code") == 1006, "the connect timeout closes: %s" % str(client.call("close_code")))
 	_check(client.call("close_reason") == "connect timed out", str(client.call("close_reason")))
+	_check(client.call("connect_outcome") == 2, "no answer: %s" % str(client.call("connect_outcome")))
 	_check(client.call("take_response") == null, "a cancelled request is never answered")
 
 	_check(_open(client, url, 0) == "", "open again")

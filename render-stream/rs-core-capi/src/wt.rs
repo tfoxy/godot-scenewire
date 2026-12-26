@@ -8,7 +8,7 @@
 //!
 //! Every request id is answered once, by [`rsc_wt_take_response`], unless it is cancelled.
 
-use render_stream_wt_client::{Client, Options, State};
+use render_stream_wt_client::{Client, ConnectOutcome, Options, State};
 use std::collections::{BTreeSet, VecDeque};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
@@ -69,6 +69,20 @@ unsafe fn text<'a>(ptr: *const u8, len: usize) -> Option<&'a str> {
     std::str::from_utf8(std::slice::from_raw_parts(ptr, len)).ok()
 }
 
+/// 32 hex digits, or empty for none.
+fn connection_id_prefix(hex: &str) -> Result<Option<[u8; 16]>, String> {
+    if hex.is_empty() {
+        return Ok(None);
+    }
+    // from_str_radix alone would take a sign.
+    if hex.len() == 32 && hex.bytes().all(|c| c.is_ascii_hexdigit()) {
+        if let Ok(value) = u128::from_str_radix(hex, 16) {
+            return Ok(Some(value.to_be_bytes()));
+        }
+    }
+    Err("the connection ID prefix is not 32 hex digits".to_string())
+}
+
 /// A panic stops at the C boundary (where the build unwinds) and reads as `fallback`.
 fn guard<T>(fallback: T, f: impl FnOnce() -> T) -> T {
     catch_unwind(AssertUnwindSafe(f)).unwrap_or(fallback)
@@ -119,11 +133,12 @@ pub extern "C" fn rsc_wt_shutdown() {
 }
 
 /// Replaces the connection, starting to connect. `hashes` is the accepted certificate SHA-256
-/// hashes, comma-separated; `connect_timeout_ms` 0 takes the default. 1, or 0 with the reason in
+/// hashes, comma-separated; `connect_timeout_ms` 0 takes the default; `prefix` is
+/// [`Options::connection_id_prefix`] as 32 hex digits, empty for none. 1, or 0 with the reason in
 /// the data buffer and no connection.
 ///
 /// # Safety
-/// `h` is a live handle; `url` and `hashes` point to their lengths in bytes.
+/// `h` is a live handle; `url`, `hashes` and `prefix` point to their lengths in bytes.
 #[no_mangle]
 pub unsafe extern "C" fn rsc_wt_open(
     h: *mut RscWt,
@@ -133,15 +148,18 @@ pub unsafe extern "C" fn rsc_wt_open(
     hashes_len: usize,
     inbound_buffer_bytes: u64,
     connect_timeout_ms: u32,
+    prefix: *const u8,
+    prefix_len: usize,
 ) -> i32 {
     let h = &mut *h;
     let (url, hashes) = (text(url, url_len), text(hashes, hashes_len));
+    let prefix = text(prefix, prefix_len);
     let opened = guard(Err("internal: the client panicked".to_string()), || {
         let mut conn = lock(&h.conn);
         conn.retire();
         conn.reap();
-        let (Some(url), Some(hashes)) = (url, hashes) else {
-            return Err("the URL or a hash is not UTF-8".to_string());
+        let (Some(url), Some(hashes), Some(prefix)) = (url, hashes, prefix) else {
+            return Err("the URL, a hash or the prefix is not UTF-8".to_string());
         };
         let hashes = if hashes.is_empty() {
             Vec::new()
@@ -153,6 +171,7 @@ pub unsafe extern "C" fn rsc_wt_open(
         if connect_timeout_ms > 0 {
             options.connect_timeout = Duration::from_millis(u64::from(connect_timeout_ms));
         }
+        options.connection_id_prefix = connection_id_prefix(prefix)?;
         conn.current = Some(Client::open(options)?);
         Ok(())
     });
@@ -179,6 +198,22 @@ pub unsafe extern "C" fn rsc_wt_state(h: *mut RscWt) -> i32 {
         let mut conn = lock(&h.conn);
         conn.reap();
         conn.current.as_ref().map_or(State::Closed, Client::state) as i32
+    })
+}
+
+/// A `ConnectOutcome` value: how the current connection's connect ended. 0 (pending) without a
+/// connection.
+///
+/// # Safety
+/// `h` is a live handle.
+#[no_mangle]
+pub unsafe extern "C" fn rsc_wt_connect_outcome(h: *mut RscWt) -> i32 {
+    let h = &*h;
+    guard(0, || {
+        lock(&h.conn)
+            .current
+            .as_ref()
+            .map_or(ConnectOutcome::Pending, Client::connect_outcome) as i32
     })
 }
 

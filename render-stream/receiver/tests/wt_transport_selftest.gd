@@ -1,7 +1,9 @@
 extends SceneTree
-## WebTransport in the live client, the resource fetcher and the receiver, without a capture host:
-## a scripted session stands in for RsWebTransport, and the adapter's own connects to a UDP port
-## that never answers. Needs the built adapter (scripts/build-rs-core-ext.sh).
+## WebTransport in the live client, the resource fetcher and the receiver: a scripted session stands
+## in for RsWebTransport, and the adapter's own connects to a UDP port that never answers and, for
+## what needs a certificate and a session, to capture/build/rs_live_host. The connect outcome is
+## checked over WebSocket too. Needs the built adapter (scripts/build-rs-core-ext.sh), the host
+## (scripts/build-capture.sh) and its net module (scripts/build-rs-net.sh).
 ##
 ##   godot --headless --path render-stream/receiver --script res://tests/wt_transport_selftest.gd
 
@@ -10,6 +12,12 @@ const OPEN: int = WebSocketPeer.STATE_OPEN
 const CLOSING: int = WebSocketPeer.STATE_CLOSING
 const CLOSED: int = WebSocketPeer.STATE_CLOSED
 const HASH: String = "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+const PREFIX: String = "000102030405060708090a0b0c0d0e0f"
+## RsWebTransport.connect_outcome()'s values.
+const PENDING: int = 0
+const OPENED: int = 1
+const NO_ANSWER: int = 2
+const FAILED: int = 3
 
 
 ## RsWebTransport's methods, answering what the test put there.
@@ -17,6 +25,9 @@ class Session extends RefCounted:
 	var current: int = WebSocketPeer.STATE_OPEN
 	var open_reason: String = ""
 	var opened: Array = []
+	var prefixes: Array[String] = []
+	## The Rust client's record, which it keeps apart from the state.
+	var outcome: int = 0
 	var messages: Array[Dictionary] = []
 	## Added to the queue by the next take_message(), as if it arrived meanwhile.
 	var arriving: Array[Dictionary] = []
@@ -26,11 +37,16 @@ class Session extends RefCounted:
 	var cancelled: Array[int] = []
 	var replies: Array[Dictionary] = []
 
-	func open(url: String, hashes: String, inbound: int, timeout_ms: int) -> String:
+	func open(url: String, hashes: String, inbound: int, timeout_ms: int, prefix: String) -> String:
 		opened = [url, hashes, inbound, timeout_ms]
+		prefixes.append(prefix)
+		outcome = 0
 		if open_reason == "":
 			current = WebSocketPeer.STATE_CONNECTING
 		return open_reason
+
+	func connect_outcome() -> int:
+		return outcome
 
 	func state() -> int:
 		return current
@@ -135,6 +151,9 @@ func _run() -> void:
 	_fetcher_checks()
 	_receiver_checks()
 	_adapter_checks()
+	_outcome_checks()
+	_web_socket_checks()
+	_host_checks()
 	await _startup_checks()
 	print("[wt-transport-selftest] %d checks, %d failed" % [_checks, _failures])
 	quit(0 if _failures == 0 else 1)
@@ -389,6 +408,237 @@ func _until_closed(client: RsLiveClient) -> int:
 	return Time.get_ticks_msec() - started
 
 
+## connect_outcome and the connection ID prefix, over the scripted session and the adapter's own.
+func _outcome_checks() -> void:
+	var session := Session.new()
+	var client: RsLiveClient = _client(session)
+	_check(session.prefixes == [""] and client.connect_outcome == "", "no prefix, no outcome yet")
+	client.connection_id_prefix = PREFIX
+	client.open("https://127.0.0.1:5/render-stream", 4096)
+	client.open("https://127.0.0.1:5/render-stream", 4096)
+	_check(session.prefixes == ["", PREFIX, PREFIX], "every open takes the prefix: %s" % str(session.prefixes))
+
+	# Opened and lost between two polls: the state never read open, the record did.
+	client.poll()
+	session.outcome = OPENED
+	session.current = CLOSED
+	client.poll()
+	_check(client.state() == CLOSED and client.connect_outcome == "open", "opened between polls: " + client.connect_outcome)
+	client.close(1000, "gone")
+	client.give_up_connect()
+	_check(client.connect_outcome == "open", "and stays: " + client.connect_outcome)
+	client.open("https://127.0.0.1:5/render-stream", 4096)
+	_check(client.connect_outcome == "", "the next open resets it: " + client.connect_outcome)
+
+	# Kept from the poll that saw it, whatever the record says later.
+	session.outcome = NO_ANSWER
+	client.poll()
+	session.outcome = PENDING
+	_check(client.connect_outcome == "no_answer", "no answer: " + client.connect_outcome)
+	session.open_reason = "refused"
+	client.open("https://127.0.0.1:5/render-stream", 4096)
+	_check(client.connect_outcome == "failed", "a refused open: " + client.connect_outcome)
+
+	# The receiver's connect clock ends a connect the session still reports pending.
+	session = Session.new()
+	var view: View = _streaming_view(session)
+	client = view.get("_client")
+	client.open("https://127.0.0.1:5/render-stream", 4096)
+	view.set("_live_phase", "connecting")
+	view.set("_connect_timeout_ms", 50)
+	view.call("_start_connect_clock", Time.get_ticks_msec())
+	_run_until_ended(view, func() -> bool: return not view.failures.is_empty(), 2000)
+	client.close(1000, "receiver exit")
+	session.outcome = FAILED
+	_check(view.failures == ["live-connect-failed"] and client.connect_outcome == "no_answer",
+			"the receiver's clock: %s, %s" % [str(view.failures), client.connect_outcome])
+	view.free()
+
+	for wrong: String in [PREFIX.left(30), PREFIX + "00", "g" + PREFIX.substr(1)]:
+		client = RsLiveClient.new()
+		client.use_web_transport = true
+		client.certificate_sha256 = HASH
+		client.connection_id_prefix = wrong
+		_check(client.open(_silent_url(), 1 << 20) == ERR_CANT_CONNECT and client.last_error == "the connection ID prefix is not 32 hex digits"
+				and client.state() == CLOSED and client.connect_outcome == "failed", "prefix %s: %s, %s" % [wrong, client.last_error, client.connect_outcome])
+
+	client = _adapter_client(300)
+	_check(client.connect_outcome == "", "still connecting")
+	_until_closed(client)
+	_check(client.connect_outcome == "no_answer", "a silent port: " + client.connect_outcome)
+	client.close(1000, "quit")
+	_check(client.connect_outcome == "no_answer", "after close(): " + client.connect_outcome)
+
+	client = _adapter_client(30000)
+	client.connection_id_prefix = PREFIX.to_upper()
+	_check(client.open(_silent_url(), 1 << 20) == OK, "a prefix is taken: " + client.last_error)
+	client.close(1000, "not waiting")
+	_until_closed(client)
+	_check(client.connect_outcome == "failed", "closed by its owner while connecting: " + client.connect_outcome)
+
+	client = _adapter_client(30000)
+	client.give_up_connect()
+	client.close(1000, "gave up")
+	_until_closed(client)
+	_check(client.connect_outcome == "no_answer", "given up: " + client.connect_outcome)
+
+
+## A WebSocket server for one connection, polled by the test.
+class WsServer extends RefCounted:
+	var listener := TCPServer.new()
+	var peer: WebSocketPeer = null
+
+	func url() -> String:
+		return "ws://127.0.0.1:%d/render-stream" % listener.get_local_port()
+
+	func poll() -> void:
+		if peer == null and listener.is_connection_available():
+			peer = WebSocketPeer.new()
+			peer.supported_protocols = PackedStringArray(["render-stream.24"])
+			peer.accept_stream(listener.take_connection())
+		if peer != null:
+			peer.poll()
+
+	func is_open() -> bool:
+		return peer != null and peer.get_ready_state() == WebSocketPeer.STATE_OPEN
+
+
+func _web_socket_checks() -> void:
+	var server := WsServer.new()
+	_check(server.listener.listen(0, "127.0.0.1") == OK, "a WebSocket server")
+	var client := RsLiveClient.new()
+	client.connection_id_prefix = "not used here"
+	_check(client.open(server.url(), 1 << 20) == OK and client.connect_outcome == "", "connecting: " + client.connect_outcome)
+	var deadline: int = Time.get_ticks_msec() + 3000
+	while client.state() != OPEN and Time.get_ticks_msec() < deadline:
+		client.poll()
+		server.poll()
+		OS.delay_msec(2)
+	_check(client.state() == OPEN and client.connect_outcome == "open", "over WebSocket: " + client.connect_outcome)
+	client.close(1000, "done")
+	_check(client.connect_outcome == "open", "after close(): " + client.connect_outcome)
+
+	# Opened and lost between two polls: the server answers and closes before the client reads either.
+	server.peer = null
+	_check(client.open(server.url(), 1 << 20) == OK and client.connect_outcome == "", "the next open resets it")
+	deadline = Time.get_ticks_msec() + 3000
+	while not server.is_open() and Time.get_ticks_msec() < deadline:
+		client.poll()
+		server.poll()
+		OS.delay_msec(2)
+	_check(server.is_open() and client.state() == WebSocketPeer.STATE_CONNECTING, "answered, not yet read")
+	server.peer.close(1000, "gone")
+	OS.delay_msec(50)
+	client.poll()
+	_check(client.state() != OPEN and client.connect_outcome == "open",
+			"opened between polls: %s, state %d" % [client.connect_outcome, client.state()])
+
+	# Closed by the owner before the server, which is not polled until then, could answer.
+	for gives_up: bool in [false, true]:
+		var expected: String = "no_answer" if gives_up else "failed"
+		server.peer = null
+		_check(client.open(server.url(), 1 << 20) == OK, "another open")
+		client.queue_descriptor_hello({"protocol": 24, "creditWindow": 2, "token": null, "backing": [1, 1], "css": [1, 1], "dprMilli": 1000})
+		if gives_up:
+			client.give_up_connect()
+		client.close(1000, "cancel")
+		_check(client.state() == CLOSED and client.connect_outcome == expected,
+				"closed while connecting: %s, state %d" % [client.connect_outcome, client.state()])
+		var hellos: int = 0
+		for _i: int in 100:
+			server.poll()
+			client.poll()
+			hellos = server.peer.get_available_packet_count() if server.is_open() else 0
+			OS.delay_msec(2)
+		_check(client.connect_outcome == expected and hellos == 0,
+				"and stays closed: %s, %d messages sent" % [client.connect_outcome, hellos])
+
+	var port: int = server.listener.get_local_port()
+	server.listener.stop()
+	_check(client.open("ws://127.0.0.1:%d/render-stream" % port, 1 << 20) == OK, "a port nothing listens on")
+	_until_closed(client)
+	_check(client.connect_outcome == "failed", "refused: " + client.connect_outcome)
+
+
+## rs_live_host on `wt`: {pid, port, cert, stdio}, or {} when it did not start.
+func _start_host() -> Dictionary:
+	var build: String = ProjectSettings.globalize_path("res://").path_join("../capture/build").simplify_path()
+	var host: Dictionary = OS.execute_with_pipe(build.path_join("rs_live_host"), PackedStringArray([
+		"--carriers=ws,wt", "--net-module=" + build.path_join("librender_stream_net.so"), "--token=" + "5a".repeat(32),
+	]), false)
+	if host.is_empty():
+		return {}
+	var stdout: FileAccess = host["stdio"]
+	var out: String = ""
+	var values: Dictionary[String, String] = {}
+	var pid: int = host["pid"]
+	var deadline: int = Time.get_ticks_msec() + 15000
+	while not (values.has("RS_LIVE_HOST_WT_PORT") and values.has("RS_LIVE_HOST_CERT_SHA256")) and Time.get_ticks_msec() < deadline:
+		out += stdout.get_buffer(4096).get_string_from_utf8()
+		# Only whole lines.
+		for line: String in out.left(out.rfind("\n") + 1).split("\n", false):
+			values[line.get_slice(" ", 0)] = line.get_slice(" ", 1)
+		OS.delay_msec(5)
+	if not values.has("RS_LIVE_HOST_CERT_SHA256"):
+		OS.kill(pid)
+		return {}
+	return {"pid": pid, "port": values["RS_LIVE_HOST_WT_PORT"].to_int(), "cert": values["RS_LIVE_HOST_CERT_SHA256"], "stdio": stdout}
+
+
+func _host_client(host: Dictionary, cert: String) -> RsLiveClient:
+	var client := RsLiveClient.new()
+	client.use_web_transport = true
+	client.certificate_sha256 = cert
+	client.connection_id_prefix = PREFIX
+	_check(client.open("https://127.0.0.1:%d/render-stream" % host["port"], 1 << 20) == OK, "open: " + client.last_error)
+	return client
+
+
+## Has the host close the session, by a text it cannot read. False until the session is open.
+func _provoke_close(client: RsLiveClient) -> bool:
+	return client.web_transport().call("send_text", "not a message")
+
+
+func _host_checks() -> void:
+	var host: Dictionary = _start_host()
+	_check(not host.is_empty(), "rs_live_host starts")
+	if host.is_empty():
+		return
+
+	var pid: int = host["pid"]
+	var cert: String = host["cert"]
+	var client: RsLiveClient = _host_client(host, HASH)
+	_until_closed(client)
+	_check(client.connect_outcome == "failed" and client.close_reason().begins_with("connect: "),
+			"a wrong certificate hash: %s, %s" % [client.connect_outcome, client.close_reason()])
+
+	client = _host_client(host, cert)
+	var deadline: int = Time.get_ticks_msec() + 5000
+	while client.state() != OPEN and Time.get_ticks_msec() < deadline:
+		client.poll()
+		OS.delay_msec(5)
+	_check(client.state() == OPEN and client.connect_outcome == "open", "a session opens: " + client.connect_outcome)
+	_check(_provoke_close(client), "a text the host refuses")
+	_until_closed(client)
+	_check(client.state() == CLOSED and client.connect_outcome == "open",
+			"lost later: state %d, %s" % [client.state(), client.connect_outcome])
+	client.close(1000, "after")
+	_check(client.connect_outcome == "open", "after close(): " + client.connect_outcome)
+
+	# Opened and lost with no poll of the client in between.
+	client = _host_client(host, cert)
+	deadline = Time.get_ticks_msec() + 5000
+	while not _provoke_close(client) and Time.get_ticks_msec() < deadline:
+		OS.delay_msec(5)
+	while client.web_transport().call("state") != CLOSED and Time.get_ticks_msec() < deadline:
+		OS.delay_msec(5)
+	_check(client.state() == WebSocketPeer.STATE_CONNECTING, "not polled since the open")
+	client.poll()
+	_check(client.state() == CLOSED and client.connect_outcome == "open",
+			"opened between polls: state %d, %s (%s)" % [client.state(), client.connect_outcome, client.close_reason()])
+	OS.kill(pid)
+
+
 func _adapter_checks() -> void:
 	var client: RsLiveClient = _adapter_client(300)
 	_check(client.web_transport() != null and client.state() == WebSocketPeer.STATE_CONNECTING, "connecting")
@@ -444,8 +694,10 @@ func _start(settings: Dictionary) -> Array:
 	while view.exit_code == -1 and Time.get_ticks_msec() - started < 5000:
 		view._process_live()
 		OS.delay_msec(5)
+	var client: RsLiveClient = view.get("_client")
 	var out: Array = [view.exit_code, Time.get_ticks_msec() - started,
-			FileAccess.get_file_as_string(base.path_join("applied.json"))]
+			FileAccess.get_file_as_string(base.path_join("applied.json")),
+			client.connect_outcome if client != null else ""]
 	view._dispose_applier()
 	view.free()
 	for key: String in saved:
@@ -481,5 +733,12 @@ func _startup_checks() -> void:
 		_check(late[0] > 0 and late[0] != usage and str(late[2]).contains("live-connect-failed") and late[1] < 3000,
 				"the connect deadline: exit %d after %d ms" % [late[0], late[1]])
 		_check(live.get("url") == url, "the report names the url: %s" % str(live.get("url")))
+		_check(late[3] == "no_answer", "and the outcome: %s" % str(late[3]))
 		_check(url != _silent_url() or text.contains("connect timed out") or text.contains("close code -1"),
 				"and the reason")
+
+	# Over WebSocket only the receiver's clock bounds the connect: a listener that never accepts.
+	var mute_server := TCPServer.new()
+	_check(mute_server.listen(0, "127.0.0.1") == OK, "a silent TCP port")
+	var mute: Array = await _start({"RS_RECEIVER_URL": "ws://127.0.0.1:%d/render-stream" % mute_server.get_local_port()})
+	_check(mute[0] > 0 and mute[0] != usage and mute[3] == "no_answer", "over WebSocket: exit %d, %s" % [mute[0], str(mute[3])])

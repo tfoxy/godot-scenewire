@@ -9,6 +9,9 @@ const CREDIT_STAGES: Array[String] = ["submitted", "applied"]
 signal tapped(screen_pos: Vector2, item: int, game_pos: Vector2)
 signal input_echo_ended
 
+## RsWebTransport.connect_outcome()'s values, as `connect_outcome` words them.
+const WT_CONNECT_OUTCOMES: Array[String] = ["", "open", "no_answer", "failed"]
+
 var movement_active: bool = false
 
 ## Input echo: the receiver sets this while its statistics run is positive. Off, taps keep no
@@ -42,6 +45,19 @@ var use_web_transport: bool = false
 var certificate_sha256: String = ""
 ## The WebTransport connect timeout.
 var connect_timeout_ms: int = 10000
+## 32 hex digits: the first 16 bytes of the destination connection ID of a WebTransport
+## connection's first packets, for a host that forwards by it; 4 random bytes follow. Empty: a
+## random ID. Every open() uses it and refuses anything else. WebSocket has no use for it.
+var connection_id_prefix: String = ""
+## How the last open()'s connect ended: "" until known, then "open", "no_answer" (the connect
+## timeout passed) or "failed" (anything else). A later loss or close() does not change it.
+var connect_outcome: String:
+	get:
+		_note_connect_outcome()
+		return _connect_outcome
+var _connect_outcome: String = ""
+## The subprotocol the last WebSocket open() asked for.
+var _ws_protocol: String = ""
 ## The RsWebTransport, once a WebTransport session was opened; `peer` is then null.
 var _wt: RefCounted = null
 ## Its state as of the last open(), poll() or close(), as a WebSocketPeer's is of its last poll.
@@ -85,13 +101,20 @@ func open(target_url: String, inbound_bytes: int) -> Error:
 	_descriptor_hello = ""
 	url = target_url
 	inbound_buffer_bytes = inbound_bytes
-	if use_web_transport:
-		return _open_web_transport()
+	_connect_outcome = ""
+	var opened: Error = _open_web_transport() if use_web_transport else _open_web_socket()
+	if opened != OK:
+		_connect_outcome = "failed"
+	return opened
+
+
+func _open_web_socket() -> Error:
 	_wt = null
 	peer = WebSocketPeer.new()
-	peer.inbound_buffer_size = inbound_bytes
-	peer.supported_protocols = PackedStringArray([protocol_call("subprotocol", str(RsWire.VERSION))])
-	return peer.connect_to_url(target_url)
+	peer.inbound_buffer_size = inbound_buffer_bytes
+	_ws_protocol = protocol_call("subprotocol", str(RsWire.VERSION))
+	peer.supported_protocols = PackedStringArray([_ws_protocol])
+	return peer.connect_to_url(url)
 
 
 ## Replaces any connection without waiting for the network; `url` keeps the caller's form.
@@ -105,7 +128,7 @@ func _open_web_transport() -> Error:
 			last_error = "this receiver's adapter has no WebTransport"
 			return ERR_UNAVAILABLE
 		_wt = ClassDB.instantiate("RsWebTransport")
-	var reason: String = _wt.call("open", web_transport_url(url, subprotocol), certificate_sha256, inbound_buffer_bytes, connect_timeout_ms)
+	var reason: String = _wt.call("open", web_transport_url(url, subprotocol), certificate_sha256, inbound_buffer_bytes, connect_timeout_ms, connection_id_prefix)
 	if reason != "":
 		last_error = reason
 		return ERR_CANT_CONNECT
@@ -143,6 +166,7 @@ func poll() -> void:
 		peer.poll()
 	else:
 		return
+	_note_connect_outcome()
 	var current: WebSocketPeer.State = state()
 	if input_echo_active and current in [WebSocketPeer.STATE_CLOSING, WebSocketPeer.STATE_CLOSED]:
 		end_input_echo()
@@ -157,6 +181,28 @@ func state() -> WebSocketPeer.State:
 	if peer == null:
 		return WebSocketPeer.STATE_CLOSED
 	return peer.get_ready_state()
+
+
+## The owner's own connect clock ran out: records "no_answer" unless the connect already ended.
+## Call it before close(), which would end a pending connect as "failed".
+func give_up_connect() -> void:
+	_note_connect_outcome()
+	if _connect_outcome == "":
+		_connect_outcome = "no_answer"
+
+
+## Keeps the first known outcome. WebTransport's is the Rust client's record, which sees a session
+## that opened and closed between two polls; a WebSocket shows that by its selected subprotocol.
+func _note_connect_outcome() -> void:
+	if _connect_outcome != "":
+		return
+	if _wt != null:
+		_connect_outcome = WT_CONNECT_OUTCOMES[_wt.call("connect_outcome")]
+	elif peer != null:
+		if peer.get_selected_protocol() == _ws_protocol:
+			_connect_outcome = "open"
+		elif peer.get_ready_state() == WebSocketPeer.STATE_CLOSED:
+			_connect_outcome = "failed"
 
 
 ## Sends one text on an open connection.
@@ -204,13 +250,13 @@ func send(message: Dictionary) -> Error:
 
 func close(code: int, reason: String) -> void:
 	end_input_echo()
+	# A connection still connecting must not open later and send the queued hello.
+	_descriptor_hello = ""
 	if _wt != null:
-		# A session still connecting would open later and send the queued hello.
-		_descriptor_hello = ""
 		if _wt.call("state") in [WebSocketPeer.STATE_CONNECTING, WebSocketPeer.STATE_OPEN]:
 			_wt.call("close", code, reason)
 			_wt_state = _wt.call("state")
-	elif peer != null and peer.get_ready_state() == WebSocketPeer.STATE_OPEN:
+	elif peer != null and peer.get_ready_state() in [WebSocketPeer.STATE_CONNECTING, WebSocketPeer.STATE_OPEN]:
 		peer.close(code, reason)
 
 

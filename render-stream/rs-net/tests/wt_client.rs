@@ -3,10 +3,11 @@
 
 mod common;
 
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use common::*;
-use render_stream_wt_client::{Client, Message, Options, Response, State};
+use render_stream_wt_client::{Client, ConnectOutcome, Message, Options, Response, State};
 
 const SP24: &str = "render-stream.24";
 /// Every required key (render-stream.md, "Hello").
@@ -201,6 +202,9 @@ fn a_wrong_certificate_hash_is_refused() {
     assert_eq!(code, 1006);
     assert!(reason.starts_with("connect: "), "{reason}");
     assert!(!h.events().iter().any(|e| matches!(e, Ev::Opened { .. })));
+    assert_eq!(c.connect_outcome(), ConnectOutcome::Failed);
+    c.close(1000, "");
+    assert_eq!(c.connect_outcome(), ConnectOutcome::Failed);
 }
 
 #[test]
@@ -213,6 +217,7 @@ fn no_listener_closes_within_the_connect_timeout() {
         let t = Instant::now();
         let c = Client::open(o).expect("open");
         assert_eq!(c.state(), State::Connecting);
+        assert_eq!(c.connect_outcome(), ConnectOutcome::Pending);
         assert!(!c.send_text("early"));
         let id = c.get("/resources/sha256/x", "", "");
         let (_, (code, reason)) = drain_to_close(&c);
@@ -220,8 +225,129 @@ fn no_listener_closes_within_the_connect_timeout() {
         assert!((Duration::from_millis(900)..Duration::from_secs(5)).contains(&t.elapsed()), "{:?}", t.elapsed());
         let r = c.take_response().expect("a waiting GET is answered");
         assert_eq!((r.id, r.result.unwrap_err().as_str()), (id, "session closed"));
+        assert_eq!(c.connect_outcome(), ConnectOutcome::NoAnswer);
+        c.close(1000, "");
+        assert_eq!(c.connect_outcome(), ConnectOutcome::NoAnswer);
     }
     drop(quiet);
+}
+
+#[test]
+fn a_silent_connect_the_idle_timeout_ends_reads_no_answer() {
+    let (quiet, port) = silent();
+    let mut o = Options::new(url(port), vec!["a".repeat(64)], 1 << 20);
+    o.idle_timeout = Duration::from_secs(1);
+    let c = Client::open(o).expect("open");
+    let (_, (code, reason)) = drain_to_close(&c);
+    assert_eq!(code, 1006);
+    assert!(reason.starts_with("connect: "), "{reason}");
+    assert_eq!(c.connect_outcome(), ConnectOutcome::NoAnswer);
+    drop(quiet);
+}
+
+#[test]
+fn a_session_opened_and_closed_before_the_first_look_reads_open() {
+    let h = harness("");
+    let c = Client::open(options(&h)).expect("open");
+    // A send succeeds only once the session is open; neither the state nor the outcome is read.
+    until("a sent hello", || c.send_text(HELLO).then_some(()));
+    let local = h.wait_opened(0);
+    h.wait("hello", |_| (!h.texts(local).is_empty()).then_some(()));
+    h.close(local, 4000, "shutdown");
+    until("the network thread's end", || c.is_finished().then_some(()));
+    assert_eq!(c.state(), State::Closed);
+    assert_eq!(c.connect_outcome(), ConnectOutcome::Open);
+    c.close(1000, "");
+    assert_eq!(c.connect_outcome(), ConnectOutcome::Open);
+}
+
+#[test]
+fn a_close_while_connecting_reads_failed() {
+    let (quiet, port) = silent();
+    let c = Client::open(Options::new(url(port), vec!["a".repeat(64)], 1 << 20)).expect("open");
+    c.close(1000, "given up");
+    let (_, close) = drain_to_close(&c);
+    assert_eq!(close, (1000, "given up".to_string()));
+    assert_eq!(c.connect_outcome(), ConnectOutcome::Failed);
+    drop(quiet);
+}
+
+// ------------------------------------------------------------------------------ the connection ID
+
+/// A UDP relay in front of the carrier for one client, keeping the first datagram the client sent.
+/// Dropping it ends it.
+struct Relay {
+    port: i32,
+    first: Arc<OnceLock<Vec<u8>>>,
+    _runtime: tokio::runtime::Runtime,
+}
+
+fn relay(server: i32) -> Relay {
+    let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
+    let (front, back) = runtime.block_on(async {
+        let front = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let back = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        back.connect(format!("127.0.0.1:{server}")).await.unwrap();
+        (front, back)
+    });
+    let port = i32::from(front.local_addr().unwrap().port());
+    let first = Arc::new(OnceLock::new());
+    let seen = first.clone();
+    runtime.spawn(async move {
+        let mut client = None;
+        let (mut up, mut down) = (vec![0u8; 65536], vec![0u8; 65536]);
+        loop {
+            tokio::select! {
+                Ok((n, from)) = front.recv_from(&mut up) => {
+                    client = Some(from);
+                    seen.get_or_init(|| up[..n].to_vec());
+                    let _ = back.send(&up[..n]).await;
+                }
+                Ok(n) = back.recv(&mut down) => {
+                    if let Some(to) = client {
+                        let _ = front.send_to(&down[..n], to).await;
+                    }
+                }
+            }
+        }
+    });
+    Relay { port, first, _runtime: runtime }
+}
+
+/// Opens a session through its own relay and returns it, still open, with the destination
+/// connection ID of the client's first datagram: a QUIC long header (RFC 9000, 17.2).
+fn attempt(h: &Harness, prefix: Option<[u8; 16]>) -> (Relay, Client, Vec<u8>) {
+    let relay = relay(h.info().port);
+    let mut o = Options::new(url(relay.port), vec![h.hash.clone()], 1 << 20);
+    o.connection_id_prefix = prefix;
+    let (c, _) = open(h, o);
+    assert_eq!(c.connect_outcome(), ConnectOutcome::Open);
+    let packet = relay.first.get().expect("a datagram");
+    assert_eq!(packet[0] & 0x80, 0x80, "a long header");
+    let id = packet[6..6 + usize::from(packet[5])].to_vec();
+    (relay, c, id)
+}
+
+#[test]
+fn the_connection_id_starts_with_the_prefix_and_ends_fresh() {
+    let h = harness("");
+    let prefix: [u8; 16] = std::array::from_fn(|i| 0xa0 + i as u8);
+    let (_first_relay, _first, a) = attempt(&h, Some(prefix));
+    let (_second_relay, _second, b) = attempt(&h, Some(prefix));
+    for id in [&a, &b] {
+        assert_eq!(id.len(), 20);
+        assert_eq!(id[..16], prefix);
+    }
+    assert_ne!(a[16..], b[16..]);
+}
+
+#[test]
+fn without_a_prefix_the_connection_id_is_random() {
+    let h = harness("");
+    let (_first_relay, _first, a) = attempt(&h, None);
+    let (_second_relay, _second, b) = attempt(&h, None);
+    assert_eq!((a.len(), b.len()), (20, 20));
+    assert_ne!(a[..16], b[..16]);
 }
 
 /// The host vanishes without a word: the idle timeout ends the session.

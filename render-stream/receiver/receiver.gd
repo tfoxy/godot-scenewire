@@ -2179,6 +2179,7 @@ func _process_live() -> void:
 					_client.send_text(_client.protocol_call("client_hello", JSON.stringify(_native_hello_facts())))
 				_log("connected to %s as connection %d (subprotocol %s); hello sent" % [_url, _conn_index, _client.selected_protocol()])
 			elif _connect_timed_out(Time.get_ticks_msec()):
+				_client.give_up_connect()
 				_fail(null, "live-connect-failed", _after_quit_timer(_no_connection(state)))
 			elif state == WebSocketPeer.STATE_CLOSED:
 				if not _reconnecting:

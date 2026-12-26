@@ -163,6 +163,24 @@ with a reason; the receiver does not fall back to WebSocket.
 `RS_RECEIVER_INBOUND_BYTES` limits the messages waiting to be processed; at the limit the receiver
 stops reading and the host is held back, with nothing dropped.
 
+### Connect outcome and connection ID prefix
+
+Two members of the live client (`RsLiveClient`) are for its owner:
+
+- `connect_outcome: String` says how the last `open()`'s connect ended, over either transport: `""`
+  until known, then `"open"` (the session opened, even if it was lost before the owner looked),
+  `"no_answer"` (the connect timeout passed, whether the transport's or the receiver's
+  `RS_RECEIVER_CONNECT_TIMEOUT`) or `"failed"` (anything else, a refused `open()` and a close by the
+  owner while connecting included). Each `open()` resets it; a later loss or `close()` does not
+  change it. An owner with a connect clock of its own calls `give_up_connect()` before `close()`, so
+  that running out of time reads as `"no_answer"`.
+- `connection_id_prefix: String` (32 hex digits, empty by default) sets the first 16 bytes of the
+  destination connection ID of a WebTransport connection's first packets, so that a host can forward
+  packets by it. 4 bytes from the operating system's random source follow, fresh for every
+  connection; every `open()`, reconnects included, uses the prefix. It is neither a secret nor a
+  check. Any other text is refused: `open()` returns an error, sets `last_error` and starts nothing.
+  WebSocket ignores it.
+
 ## Diagnostics and evidence
 
 | Variable                                           | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
