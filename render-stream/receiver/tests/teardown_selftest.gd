@@ -294,6 +294,7 @@ func _run() -> void:
 		if maps:
 			ProjectSettings.set_setting(nearest_key, grant["mipmap_blend"] != "nearest")
 		view._receive_binary(_granted_session(session, RsWire.as_int(records[0]["offset"])) if maps else session)
+		_check(mode + " knows whether the session has the grant", view.get("_canvas2d_granted") == maps)
 		_check(mode + " notes differing mipmap sampling once", _mipmap_notes(view) == (1 if maps else 0))
 		if maps:
 			view._note_mipmap_sampling(_canvas2d_session)
@@ -301,8 +302,15 @@ func _run() -> void:
 			var reported: Dictionary = view.get("_withheld_reported")
 			reported.erase("mipmap-sampling")
 			ProjectSettings.set_setting(nearest_key, grant["mipmap_blend"] == "nearest")
-			view._note_mipmap_sampling(_canvas2d_session)
+			# The golden grant states a mipmap bias, which the canvas here never applies.
+			var matching: Dictionary = _canvas2d_session.duplicate(true)
+			matching["canvas2d"]["mipmap_bias"] = 0.0
+			view._note_mipmap_sampling(matching)
 			_check("matching mipmap sampling is not noted", _mipmap_notes(view) == 1)
+			var biased: Dictionary = matching.duplicate(true)
+			biased["canvas2d"]["mipmap_bias"] = -0.5
+			view._note_mipmap_sampling(biased)
+			_check("a host mipmap bias alone is noted", _mipmap_notes(view) == 2)
 			ProjectSettings.set_setting(nearest_key, nearest)
 		for resource: PackedByteArray in resources:
 			view._receive_binary(resource)

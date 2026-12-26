@@ -520,6 +520,8 @@ var _coding_reports: Array[Dictionary] = []
 var _w11: Dictionary = {}
 ## W11e: the previous applied transaction's resolved `unsupported` list (_note_applied).
 var _previous_unsupported_list: Array = []
+## `canvas2d`: the session has the grant.
+var _canvas2d_granted: bool = false
 
 
 var _rigid3d: RsRigid3DView
@@ -1245,14 +1247,20 @@ func _begin_session(accepted: Dictionary) -> bool:
 	var blocks: Array = record["blocks"]
 	_applier.sabotage = _sabotage + (";ablate=" + _ablate if _ablate != "" else "")
 	_applier.begin_session()
-	_note_mipmap_sampling(meta)
+	_note_canvas2d_session(meta)
 	_log("session %s stream %s (%s, %s) applied (%d RS calls)" % [meta["session_id"], stream_meta["stream_id"], stream_meta["transport"], stream_meta["encoding"], _applier.rs_calls])
 	return true
 
 
 ## Use the same integer target size for fitted presentation checks, including headless tests.
+func _note_canvas2d_session(session_meta: Dictionary) -> void:
+	_canvas2d_granted = session_meta.has("canvas2d")
+	_note_mipmap_sampling(session_meta)
+
+
 ## `canvas2d`: Godot reads the mipmap blending, and on GL Compatibility the anisotropy, from the
-## project's settings at start, so a host that samples otherwise is noted once rather than followed.
+## project's settings at start, and its canvas applies no mipmap bias, so a host that samples
+## otherwise is noted once rather than followed.
 func _note_mipmap_sampling(session_meta: Dictionary) -> void:
 	if not session_meta.has("canvas2d") or _withheld_reported.has("mipmap-sampling"):
 		return
@@ -1267,11 +1275,12 @@ func _note_mipmap_sampling(session_meta: Dictionary) -> void:
 	var blend: String = "nearest" if nearest else "linear"
 	var host_blend: String = host["mipmap_blend"]
 	var host_anisotropy: int = RsWire.as_int(host["anisotropy"])
-	if host_blend == blend and host_anisotropy == anisotropy:
+	var host_bias: float = host["mipmap_bias"]
+	if host_blend == blend and host_anisotropy == anisotropy and host_bias == 0.0:
 		return
 	_withheld_reported["mipmap-sampling"] = true
 	_unsupported.append({"seq": null, "item": null, "name": "project_settings", "reason": "canvas-mipmap-sampling"})
-	_log("session: the host blends mipmaps %s with anisotropy %d, this project %s with %d" % [host_blend, host_anisotropy, blend, anisotropy])
+	_log("session: the host blends mipmaps %s with anisotropy %d and bias %s, this project %s with %d and no bias" % [host_blend, host_anisotropy, host_bias, blend, anisotropy])
 
 
 func _expected_visible_size(session_viewport: Dictionary, blocks: Array) -> Vector2:
@@ -1536,6 +1545,10 @@ func _note_applied(entry: Dictionary, meta: Dictionary, stats: Dictionary) -> vo
 		var current: Dictionary[String, bool] = {}
 		for value: Variant in unsupported_list:
 			var unsupported_entry: Dictionary = value
+			# Under `canvas2d` the root view's snap flags are applied here, so the host's session-level
+			# entry for them is not something this receiver leaves out.
+			if _canvas2d_granted and unsupported_entry["item"] == null and unsupported_entry["reason"] == "snap-2d":
+				continue
 			var key: String = JSON.stringify([unsupported_entry["op"], unsupported_entry["item"], unsupported_entry["reason"]])
 			current[key] = true
 			if not _previous_unsupported.has(key):

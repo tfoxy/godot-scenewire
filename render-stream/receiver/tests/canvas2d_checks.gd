@@ -101,6 +101,7 @@ func run(golden_dir: String) -> Dictionary:
 		_run_removals_within_an_apply()
 		_run_maps()
 		_run_root_view()
+		_run_unsupported()
 		_run_hello()
 	if ledger == "":
 		OS.unset_environment("RS_RECEIVER_RID_LEDGER")
@@ -291,6 +292,34 @@ static func _change(peer: Peer, id: int, what: Dictionary) -> void:
 static func _resource(stats: Dictionary, counter: String) -> int:
 	var resources: Dictionary = stats.get("resources", {})
 	return RsWire.as_int(resources.get(counter, -1))
+
+
+## The host's `snap-2d` entry is among the receiver's unsupported ones only without the grant, which
+## draws the flags.
+func _run_unsupported() -> void:
+	var peer := Peer.new()
+	peer.shaders = false
+	_open(peer)
+	var stats: Dictionary = _send(peer, "stats for the unsupported list", [])
+	var listed: Array = [
+		{"op": "viewport_set_snap_2d_transforms_to_pixel", "item": null, "reason": "snap-2d"},
+		{"op": "canvas_item_add_lcd_texture_rect_region", "item": 1, "reason": "unsupported-op"},
+	]
+	for granted: bool in [true, false]:
+		var view: Node = View.new()
+		view.set("_applier", peer.applier)
+		view.set("_cache", peer.cache)
+		view.call("_note_canvas2d_session", {"canvas2d": {"mipmap_blend": "linear", "anisotropy": 4, "mipmap_bias": 0.0}} if granted else {})
+		view.call("_note_applied", {"seq": 1, "frame": 1}, {"unsupported": listed}, stats)
+		var reasons: Array = []
+		var notes: Array = view.get("_unsupported")
+		for note: Dictionary in notes:
+			if note["reason"] != "canvas-mipmap-sampling":
+				reasons.append(note["reason"])
+		var expected: Array = ["unsupported-op"] if granted else ["snap-2d", "unsupported-op"]
+		_check("the receiver's unsupported list %s the grant: %s" % ["with" if granted else "without", reasons], reasons == expected)
+		view.free()
+	peer.free_rids()
 
 
 ## The offer is the receiver's option, and without it the hello is the one sent before it existed.

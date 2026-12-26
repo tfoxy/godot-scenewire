@@ -58,10 +58,12 @@ With the grant the receiver draws:
   `applied.json`'s `unsupported` lists it once as `canvas-map-default`.
 - The root view: the clear colour, the canvas cull mask and the 2D snap flags, as each transaction
   changes them. Ending the session puts back the cull mask and snap flags the receiver's viewport
-  had. The clear colour belongs to the whole process and stays.
+  had. The clear colour belongs to the whole process and stays. The host's `snap-2d` entry is then
+  not listed in `applied.json`'s `unsupported`.
 
-Godot reads mipmap blending, and on GL Compatibility the anisotropy, from project settings at start.
-When the host's differ, `unsupported` lists `canvas-mipmap-sampling` once and nothing is refused.
+Godot reads mipmap blending, and on GL Compatibility the anisotropy, from project settings at start,
+and its canvas applies no mipmap bias. When the host's differ, or its bias is not zero,
+`unsupported` lists `canvas-mipmap-sampling` once and nothing is refused.
 
 A library user of `RsRustApplier` calls `enable_canvas2d(viewport)` with the Viewport that owns the
 applier's viewport RID.
