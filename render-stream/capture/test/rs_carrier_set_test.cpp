@@ -484,7 +484,7 @@ void test_resources_and_services() {
   check(json.find("\"schema\":\"render-stream-live-carriers/1\"") != std::string::npos &&
             json.find("\"name\":\"fb\",\"index\":2,\"status\":\"listening\"") != std::string::npos &&
             json.find("\"resource_gets\":1") != std::string::npos &&
-            json.find("\"abi_version\":1,\"module_version\":null") != std::string::npos,
+            json.find("\"abi_version\":1,\"module_version\":null,\"congestion\":null") != std::string::npos,
         "live-carriers.json: " + json);
 }
 

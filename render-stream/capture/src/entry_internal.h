@@ -322,6 +322,7 @@ struct Live {
   const grc_net_module_table_v1 *net_module = nullptr;
   std::string wt_listen;  // GRC_LIVE_WT_LISTEN as given ("" = GRC_LIVE_LISTEN's host and port)
   std::string wt_cert = "self";
+  std::string wt_congestion;  // GRC_LIVE_WT_CONGESTION as given ("" = cubic); `wt` checks it
   std::string tls_cert;
   std::string tls_key;
   // GRC_LIVE_TLS_CERT_PEM / GRC_LIVE_TLS_KEY_PEM: the pair as text instead of paths. Scrubbed once

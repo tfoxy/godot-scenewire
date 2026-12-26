@@ -359,6 +359,16 @@ impl Harness {
         })
     }
 
+    /// The first per-session statistics line (`debug_stats_ms` must be set).
+    pub fn wait_stats(&self) -> String {
+        let mut found = None;
+        self.wait("a stats line", |_| {
+            found = self.fake.logs.lock().unwrap().iter().find(|l| l.starts_with("wt: stats ")).cloned();
+            found.clone()
+        });
+        found.unwrap()
+    }
+
     pub fn texts(&self, local: u32) -> Vec<String> {
         self.events()
             .into_iter()

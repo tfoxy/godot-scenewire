@@ -113,7 +113,8 @@ typedef struct grc_carrier_host_v1 {
   /* Resolved configuration, NUL-terminated, or NULL when unset. Keys: "listen", "expose",
    * "path", "subprotocols" and "hello_token_subprotocols" (comma lists, most preferred first),
    * "max_inbound_text", "max_queued_bytes" (decimal), "tls_cert", "tls_key", "wt_listen",
-   * "wt_cert", "evidence_dir"; TRK1: "track_subprotocols" (a comma list, render-stream-track.1,
+   * "wt_cert", "wt_congestion" (GRC_LIVE_WT_CONGESTION: cubic | bbr, unset is cubic),
+   * "evidence_dir"; TRK1: "track_subprotocols" (a comma list, render-stream-track.1,
    * NULL unless GRC_LIVE_TRACKS grants a kind; never listed in "subprotocols"); "tls_cert_pem",
    * "tls_key_pem" (the consumer's pair as PEM text, only with "wt_cert" tls): start-only, read
    * them inside start(); once every carrier has started they read as "". The pointer stays

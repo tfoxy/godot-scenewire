@@ -75,6 +75,9 @@ typedef struct grc_net_module_table_v1 {
 #define GRC_NET_FEATURE_TRACKS 1u
 /* Bit 1: the wt carrier supports render-stream-audio.1 and send_media. */
 #define GRC_NET_FEATURE_AUDIO 2u
+/* Bit 2: the wt carrier reads the "wt_congestion" key (cubic | bbr). Without it the carrier runs
+ * cubic whatever the key says, and the capture reports that. */
+#define GRC_NET_FEATURE_CONGESTION 4u
 
 typedef const grc_net_module_table_v1 *(*grc_net_module_table_v1_fn)(void);
 

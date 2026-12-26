@@ -17,6 +17,8 @@ pub const GRC_CODING_ZSTD: c_int = 2;
 pub const GRC_NET_FEATURE_TRACKS: u32 = 1;
 /// Bit 1: the wt carrier implements render-stream-audio.1 media streams.
 pub const GRC_NET_FEATURE_AUDIO: u32 = 2;
+/// grc_net_module_table_v1.features bit 2: the wt carrier reads `wt_congestion`.
+pub const GRC_NET_FEATURE_CONGESTION: u32 = 4;
 
 pub const MEDIA_CONTROL: u8 = 0;
 pub const MEDIA_TAKE: u8 = 2;

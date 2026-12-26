@@ -253,6 +253,8 @@ bool live_carriers_ok(std::string *why) {
       return false;
     }
   }
+  // Checked when `wt` starts (NetWtCarrier::start), so a wrong value fails that carrier alone.
+  g_live.wt_congestion = env_string("GRC_LIVE_WT_CONGESTION");
   // D8: loaded only now that `wt` is listed; never unloaded.
   g_live.net_module = live::load_net_module(grc::rs::env("GRC_LIVE_NET_MODULE"), why);
   return g_live.net_module != nullptr;
@@ -1633,6 +1635,7 @@ void stream_start() {
         // (port 0 stays 0: wt binds its own ephemeral UDP port).
         c["wt_listen"] = g_live.wt_listen.empty() ? hostport(live_host, live_port) : g_live.wt_listen;
         c["wt_cert"] = g_live.wt_cert;
+        if (!g_live.wt_congestion.empty()) c["wt_congestion"] = g_live.wt_congestion;
         if (!g_live.tls_cert.empty()) {
           c["tls_cert"] = g_live.tls_cert;
           c["tls_key"] = g_live.tls_key;

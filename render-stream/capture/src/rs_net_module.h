@@ -79,6 +79,8 @@ std::string default_net_module_path();
 // GRC_NET_FEATURE_TRACKS (a CAR3-era table, size 40, serves no tracks). False for null.
 bool net_module_serves_tracks(const grc_net_module_table_v1 *m);
 bool net_module_serves_audio(const grc_net_module_table_v1 *m);
+// The same rule for GRC_NET_FEATURE_CONGESTION: the module's `wt` reads "wt_congestion".
+bool net_module_chooses_congestion(const grc_net_module_table_v1 *m);
 
 class NetWtCarrier final : public Carrier {
  public:
@@ -120,6 +122,7 @@ class NetWtCarrier final : public Carrier {
   std::unique_ptr<AbiCarrier> abi_;
   void *self_;
   CarrierContext *ctx_ = nullptr;
+  std::string congestion_;  // the controller in force, "" before a successful start
   bool fault_noted_ = false;
   bool expiry_noted_ = false;
 };

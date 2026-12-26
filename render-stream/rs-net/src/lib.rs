@@ -262,7 +262,7 @@ static MODULE: GrcNetModuleV1 = GrcNetModuleV1 {
     module_version: MODULE_VERSION.as_ptr() as *const c_char,
     wt_create,
     wt_info,
-    features: GRC_NET_FEATURE_TRACKS | GRC_NET_FEATURE_AUDIO,
+    features: GRC_NET_FEATURE_TRACKS | GRC_NET_FEATURE_AUDIO | GRC_NET_FEATURE_CONGESTION,
     features_reserved: 0,
 };
 

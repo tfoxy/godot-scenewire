@@ -26,6 +26,9 @@ use tokio::sync::{mpsc, oneshot};
 use wtransport::endpoint::endpoint_side::Server;
 use wtransport::endpoint::IncomingSession;
 use wtransport::error::ConnectionError;
+use wtransport::quinn::congestion::BbrConfig;
+#[cfg(feature = "dev-paths")]
+use wtransport::quinn::congestion::{Bbr, Cubic};
 use wtransport::quinn::{AckFrequencyConfig, TransportConfig, VarInt as QVarInt};
 use wtransport::{Connection, Endpoint, RecvStream, SendStream, ServerConfig, VarInt};
 
@@ -136,6 +139,26 @@ pub enum CertMode {
     ConsumerPem { cert: String, key: String },
 }
 
+/// The congestion controller of what the carrier sends (`wt_congestion`,
+/// GRC_LIVE_WT_CONGESTION). It is the sender's own affair: nothing on the wire names it. CUBIC is
+/// quinn's default; its BBR is marked experimental, so it stays a choice.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Congestion {
+    Cubic,
+    Bbr,
+}
+
+impl Congestion {
+    /// Unset and empty are CUBIC; an unknown value is refused, never ignored.
+    pub fn parse(value: Option<&str>) -> Result<Self, String> {
+        match value.unwrap_or("") {
+            "" | "cubic" => Ok(Self::Cubic),
+            "bbr" => Ok(Self::Bbr),
+            other => Err(format!("carrier-config-invalid: GRC_LIVE_WT_CONGESTION={other} (cubic or bbr)")),
+        }
+    }
+}
+
 pub struct Config {
     pub listen: SocketAddr,
     pub path: String,
@@ -147,6 +170,7 @@ pub struct Config {
     pub track_subprotocols: Vec<String>,
     pub max_inbound_text: usize,
     pub max_queued_bytes: u64,
+    pub congestion: Congestion,
     pub cert: CertMode,
     pub evidence_dir: Option<PathBuf>,
     #[cfg(feature = "dev-paths")]
@@ -214,6 +238,7 @@ impl Config {
         };
         let max_inbound_text = num("max_inbound_text", 4096)? as usize;
         let max_queued_bytes = num("max_queued_bytes", 64 << 20)?;
+        let congestion = Congestion::parse(host.config("wt_congestion").as_deref())?;
         let cert = match host.config("wt_cert").as_deref().unwrap_or("self") {
             "self" => CertMode::SelfSigned,
             "tls" => match (
@@ -254,6 +279,7 @@ impl Config {
             track_subprotocols,
             max_inbound_text,
             max_queued_bytes,
+            congestion,
             cert,
             evidence_dir,
             #[cfg(feature = "dev-paths")]
@@ -707,6 +733,10 @@ impl Running {
             .max_idle_timeout(Some(IDLE_TIMEOUT.try_into().expect("30 s is a valid idle timeout")))
             .keep_alive_interval(Some(KEEP_ALIVE))
             .ack_frequency_config(Some(ack_frequency));
+        // CUBIC is the transport's default, so only another choice sets a factory.
+        if cfg.congestion == Congestion::Bbr {
+            transport.congestion_controller_factory(Arc::new(BbrConfig::default()));
+        }
         let server_config = ServerConfig::builder()
             .with_bind_address(cfg.listen)
             .with_custom_transport(cert.identity, transport)
@@ -1436,6 +1466,19 @@ async fn lane_writer(shared: Arc<Shared>, conn: Arc<Conn>, lane: u8, state: Arc<
     conn.takes_done.notify_one();
 }
 
+/// The congestion controller quinn is running on `connection`, as quinn itself reports it.
+#[cfg(feature = "dev-paths")]
+fn running_controller(connection: &Connection) -> &'static str {
+    let controller = connection.quic_connection().congestion_state().into_any();
+    if controller.is::<Bbr>() {
+        "bbr"
+    } else if controller.is::<Cubic>() {
+        "cubic"
+    } else {
+        "other"
+    }
+}
+
 /// GRC_NET_DEBUG_STATS_MS: one line per period while the session lives.
 #[cfg(feature = "dev-paths")]
 async fn debug_stats(shared: Arc<Shared>, conn: Arc<Conn>) {
@@ -1454,7 +1497,7 @@ async fn debug_stats(shared: Arc<Shared>, conn: Arc<Conn>) {
                  udp_rx={} udp_tx={} rx_stream={} rx_max_stream_data={} rx_max_data={} rx_stream_data_blocked={} \
                  rx_data_blocked={} tx_max_stream_data={} tx_max_data={} tx_acks={} rx_acks={} tx_stream={} \
                  remote={} rx_path_challenge={} tx_path_challenge={} rx_new_cid={} rx_retire_cid={} rx_ping={} tx_ping={} \
-                 uplink_streams={} uplink_duplicates={} uplink_next={}",
+                 uplink_streams={} uplink_duplicates={} uplink_next={} congestion={}",
                 conn.local,
                 conn.in_bytes.load(Ordering::Acquire),
                 conn.in_texts.load(Ordering::Acquire),
@@ -1485,6 +1528,7 @@ async fn debug_stats(shared: Arc<Shared>, conn: Arc<Conn>) {
                 up_streams,
                 up_dups,
                 up_next,
+                running_controller(&conn.connection),
             ),
         );
     }

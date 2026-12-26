@@ -92,6 +92,11 @@ bool net_module_serves_audio(const grc_net_module_table_v1 *m) {
          (m->features & GRC_NET_FEATURE_AUDIO) != 0;
 }
 
+bool net_module_chooses_congestion(const grc_net_module_table_v1 *m) {
+  return m != nullptr && m->size >= offsetof(grc_net_module_table_v1, features) + sizeof(std::uint32_t) &&
+         (m->features & GRC_NET_FEATURE_CONGESTION) != 0;
+}
+
 const grc_net_module_table_v1 *load_net_module(const char *explicit_path, std::string *error,
                                          std::string *path_out) {
   std::lock_guard<std::mutex> lock(load_mu());
@@ -246,8 +251,26 @@ std::unique_ptr<NetWtCarrier> NetWtCarrier::create(const grc_net_module_table_v1
 
 bool NetWtCarrier::start(CarrierContext &ctx, std::string *error) {
   ctx_ = &ctx;
+  // Checked here as well as in the module: one without the setting never reads the key, and a
+  // wrong value must not be ignored.
+  const auto &config = ctx.services().config;
+  const auto it = config.find("wt_congestion");
+  const std::string asked = it == config.end() || it->second.empty() ? "cubic" : it->second;
+  if (asked != "cubic" && asked != "bbr") {
+    *error = "carrier-config-invalid: GRC_LIVE_WT_CONGESTION=" + asked + " (cubic or bbr)";
+    // The start of another carrier hides this reason from the log.
+    if (ctx.services().log) ctx.services().log(GRC_LOG_WARN, "live: wt not started (" + *error + ")");
+    return false;
+  }
   abi_->set_wt_audio_supported(media_threaded());
-  return abi_->start(ctx, error);
+  if (!abi_->start(ctx, error)) return false;
+  const bool honoured = asked == "cubic" || net_module_chooses_congestion(module_);
+  congestion_ = honoured ? asked : "cubic";
+  if (!honoured && ctx.services().log) {
+    ctx.services().log(GRC_LOG_WARN, "live: wt uses cubic, not GRC_LIVE_WT_CONGESTION=" + asked +
+                                         ": the net module predates the setting");
+  }
+  return true;
 }
 
 grc_net_wt_info_v1 NetWtCarrier::module_info() const {
@@ -288,6 +311,7 @@ CarrierInfo NetWtCarrier::info() const {
     info.cert_sha256 = std::string(m.cert_sha256, strnlen(m.cert_sha256, sizeof m.cert_sha256));
   }
   if (module_->module_version != nullptr) info.module_version = module_->module_version;
+  info.congestion = congestion_;
   return info;
 }
 

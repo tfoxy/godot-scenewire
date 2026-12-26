@@ -26,6 +26,12 @@ fn audio_feature_is_advertised() {
     assert_eq!(module.features & GRC_NET_FEATURE_AUDIO, GRC_NET_FEATURE_AUDIO, "WT module must advertise audio carriage");
 }
 
+#[test]
+fn congestion_setting_is_advertised() {
+    let module = unsafe { &*render_stream_net::grc_net_module_v1() };
+    assert_eq!(module.features & GRC_NET_FEATURE_CONGESTION, GRC_NET_FEATURE_CONGESTION);
+}
+
 // ------------------------------------------------------------------------------ client side
 
 fn rt() -> tokio::runtime::Runtime {
@@ -843,6 +849,8 @@ fn start_refusals_are_typed() {
         (vec![("wt_listen", "192.168.1.5:9".to_string()), ("expose", "loopback".to_string())], "non-loopback"),
         (vec![("wt_listen", "0.0.0.0:0".to_string()), ("expose", "wan".to_string())], "expose-invalid"),
         (vec![("hello_token_subprotocols", "".to_string())], "carrier-config-invalid"),
+        (vec![("wt_congestion", "reno".to_string())], "carrier-config-invalid: GRC_LIVE_WT_CONGESTION=reno"),
+        (vec![("wt_congestion", "BBR".to_string())], "carrier-config-invalid: GRC_LIVE_WT_CONGESTION=BBR"),
     ] {
         let fake = Box::new(Fake {
             config: {
@@ -922,21 +930,31 @@ struct LoopOpts {
     wedge_after: Option<u32>,
     impair: Option<impair::Profile>,
     total: u32,
+    /// Messages the host may have unacknowledged.
+    window: u32,
+    /// The host's `wt_congestion` (None: unset).
+    congestion: Option<&'static str>,
 }
 
-/// The hub's credit loop: the host sends a ~2.4 KB binary message whenever fewer than 2 are
-/// unacknowledged (credit window 2); the client answers each with three ~110-byte text acks
+/// The hub's credit loop: the host sends a ~2.4 KB binary message whenever fewer than `window`
+/// (the hub's credit window: 2) are unacknowledged; the client checks it is the next one, whole, and answers each with three ~110-byte text acks
 /// (received, applied, submitted), as the browser client does. Returns Ok(seconds) when every
 /// message was acknowledged, Err(diagnosis) when no ack arrived for 5 s while one was owed.
 fn credit_loop(o: LoopOpts) -> Result<f64, String> {
-    let h = Harness::start(Opts::default());
+    let mut extra = Vec::new();
+    if let Some(c) = o.congestion {
+        extra.push(("wt_congestion", c.to_string()));
+        extra.push(("debug_stats_ms", "10".to_string()));
+    }
+    let h = Harness::start(Opts { extra, ..Opts::default() });
     let rt = rt();
     let counts = Arc::new(impair::Counts::default());
+    let damaged = Arc::new(Mutex::new(None::<String>));
     let port = h.info().port as u16;
     let client_sent = Arc::new(std::sync::atomic::AtomicU64::new(0));
     let client_got = Arc::new(std::sync::atomic::AtomicU64::new(0));
     let (cs, cg, hash, c2, prof) = (client_sent.clone(), client_got.clone(), h.hash.clone(), counts.clone(), o.impair);
-    let (use_uplink, wedge_after) = (o.uplink, o.wedge_after);
+    let (use_uplink, wedge_after, bad) = (o.uplink, o.wedge_after, damaged.clone());
     let client = rt.spawn(async move {
         let target = match prof {
             Some(p) => impair::start(format!("127.0.0.1:{port}").parse().unwrap(), p, c2).await.port(),
@@ -963,6 +981,9 @@ fn credit_loop(o: LoopOpts) -> Result<f64, String> {
                     break;
                 }
                 let seq = u32::from_le_bytes(buf[at + 5..at + 9].try_into().unwrap());
+                if seq != got || buf[at + 9..at + 5 + len] != body(2400, (seq % 251) as u8)[4..] {
+                    bad.lock().unwrap().get_or_insert(format!("message {got} arrived as seq {seq}, {len} bytes"));
+                }
                 at += 5 + len;
                 got += 1;
                 cg.fetch_add(1, Ordering::AcqRel);
@@ -1004,7 +1025,7 @@ fn credit_loop(o: LoopOpts) -> Result<f64, String> {
         if sent >= total && got == 1 + 3 * u64::from(total) {
             break Ok(started.elapsed().as_secs_f64());
         }
-        while sent < total && sent - credited.min(sent) < 2 {
+        while sent < total && sent - credited.min(sent) < o.window {
             let mut m = body(2400, (sent % 251) as u8);
             m[..4].copy_from_slice(&sent.to_le_bytes());
             assert!(h.send(local, m));
@@ -1027,9 +1048,17 @@ fn credit_loop(o: LoopOpts) -> Result<f64, String> {
         }
         std::thread::sleep(Duration::from_millis(1));
     };
+    #[cfg(feature = "dev-paths")]
+    if let Some(c) = o.congestion {
+        let stats = h.wait_stats();
+        assert!(stats.ends_with(&format!(" congestion={c}")), "{stats}");
+    }
     h.close(local, 1000, "done");
     h.wait_closed(local);
     client.abort();
+    if let Some(e) = damaged.lock().unwrap().take() {
+        return Err(e);
+    }
     result
 }
 
@@ -1038,7 +1067,8 @@ fn credit_loop(o: LoopOpts) -> Result<f64, String> {
 fn credit_loop_survives_loss_and_reordering() {
     let total = env_u64("RS_NET_IMPAIR_MESSAGES", 600) as u32;
     for uplink in [false, true] {
-        let s = credit_loop(LoopOpts { uplink, wedge_after: None, impair: Some(wifi_profile()), total })
+        let impair = Some(wifi_profile());
+        let s = credit_loop(LoopOpts { uplink, wedge_after: None, impair, total, window: 2, congestion: None })
             .unwrap_or_else(|e| panic!("uplink={uplink}: {e}"));
         eprintln!("credit loop uplink={uplink}: {total} messages in {s:.1} s over the impaired path");
     }
@@ -1050,7 +1080,8 @@ fn credit_loop_survives_loss_and_reordering() {
 /// proves the loop detects the stall.
 #[test]
 fn credit_loop_on_a_wedged_live_stream_stalls() {
-    let e = credit_loop(LoopOpts { uplink: false, wedge_after: Some(40), impair: None, total: 200 })
+    let o = LoopOpts { uplink: false, wedge_after: Some(40), impair: None, total: 200, window: 2, congestion: None };
+    let e = credit_loop(o)
         .expect_err("acks on a wedged live stream must stall the credit loop");
     assert!(e.contains("host sent 42 of 200"), "{e}");
 }
@@ -1058,7 +1089,48 @@ fn credit_loop_on_a_wedged_live_stream_stalls() {
 /// The fix: acks on uplink batches reach the host whatever the live stream's send side does.
 #[test]
 fn credit_loop_with_uplink_batches_ignores_a_wedged_live_stream() {
-    credit_loop(LoopOpts { uplink: true, wedge_after: Some(40), impair: Some(wifi_profile()), total: 300 }).unwrap();
+    let impair = Some(wifi_profile());
+    credit_loop(LoopOpts { uplink: true, wedge_after: Some(40), impair, total: 300, window: 2, congestion: None })
+        .unwrap();
+}
+
+/// BBR over a path that loses 2 % of datagrams: every message arrives, once and in order. The
+/// second window holds more than BBR's initial congestion window (200 datagrams), so the
+/// controller and not the credit limits what is in flight.
+#[test]
+fn bbr_delivers_every_message_in_order_over_a_lossy_path() {
+    let lossy = impair::Profile { loss_pm: 20, ..wifi_profile() };
+    for window in [2, 256] {
+        let o = LoopOpts {
+            uplink: false,
+            wedge_after: None,
+            impair: Some(lossy),
+            total: 600,
+            window,
+            congestion: Some("bbr"),
+        };
+        let s = credit_loop(o).unwrap_or_else(|e| panic!("window={window}: {e}"));
+        eprintln!("credit loop bbr window={window}: 600 messages in {s:.1} s at 2 % loss");
+    }
+}
+
+/// The controller of an accepted connection, as quinn reports it (the stats line reads
+/// Connection::congestion_state): unset, empty and `cubic` run CUBIC, `bbr` runs BBR.
+#[cfg(feature = "dev-paths")] // the stats line is a dev-paths diagnostic
+#[test]
+fn accepted_connections_run_the_chosen_congestion_controller() {
+    let rt = rt();
+    for (asked, runs) in [(None, "cubic"), (Some(""), "cubic"), (Some("cubic"), "cubic"), (Some("bbr"), "bbr")] {
+        let mut extra = vec![("debug_stats_ms", "10".to_string())];
+        if let Some(v) = asked {
+            extra.push(("wt_congestion", v.to_string()));
+        }
+        let h = Harness::start(Opts { extra, ..Opts::default() });
+        let _c = rt.block_on(connect(&h));
+        h.wait_opened(0);
+        let stats = h.wait_stats();
+        assert!(stats.ends_with(&format!(" congestion={runs}")), "asked {asked:?}: {stats}");
+    }
 }
 
 /// Q4.3a: uplink batches wait for the live stream's first text (the hello), are delivered in

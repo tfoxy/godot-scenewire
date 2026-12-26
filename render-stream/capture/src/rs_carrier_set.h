@@ -131,6 +131,7 @@ struct CarrierInfo {
   std::optional<bool> lan_plaintext;
   std::uint32_t abi_version = 0;  // 0 -> null: built in, not behind the C ABI
   std::string module_version;     // "" -> null
+  std::string congestion;         // wt's congestion controller in force; "" -> null
 };
 
 // Handed to a carrier at start(); valid until its stop() returns.

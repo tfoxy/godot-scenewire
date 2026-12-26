@@ -8,6 +8,7 @@
 #include <cstring>
 #include <cstdlib>
 #include <string>
+#include <vector>
 
 #include "rs_carrier_set.h"
 #include "rs_net_module.h"
@@ -23,6 +24,67 @@ void check(bool ok, const std::string &what) {
 }
 
 bool starts_with(const std::string &s, const std::string &p) { return s.rfind(p, 0) == 0; }
+
+// A module from before the setting: the real one behind a table without the bit, whose carrier
+// never sees the key, as code that does not know it never asks for it.
+const grc_net_module_table_v1 *g_module = nullptr;
+int (*g_start)(void *, const grc_carrier_host_v1 *, char *, size_t) = nullptr;
+const char *(*g_config)(void *, const char *) = nullptr;
+
+const char *config_before_congestion(void *host, const char *key) {
+  return std::strcmp(key, "wt_congestion") == 0 ? nullptr : g_config(host, key);
+}
+
+int start_before_congestion(void *self, const grc_carrier_host_v1 *host, char *error, size_t cap) {
+  grc_carrier_host_v1 seen = *host;
+  g_config = host->config;
+  seen.config = config_before_congestion;
+  return g_start(self, &seen, error, cap);
+}
+
+int create_before_congestion(grc_carrier_v1 *out, char *error, size_t cap) {
+  if (g_module->wt_create(out, error, cap) != 1) return 0;
+  g_start = out->start;
+  out->start = start_before_congestion;
+  return 1;
+}
+
+// One `wt` carrier asked for `asked` (null: wt_congestion unset): what live-carriers.json states
+// is in force (`want`, "" for a refused carrier) and whether the capture logs that it could not
+// honour the value.
+void check_congestion(const grc_net_module_table_v1 *module, grc::live::CarrierServices services, const char *asked,
+                      const std::string &want, bool want_log, const std::string &what) {
+  using namespace grc::live;  // NOLINT
+  std::vector<std::string> said;
+  services.log = [&said](int, const std::string &line) {
+    if (line.find("GRC_LIVE_WT_CONGESTION") != std::string::npos) said.push_back(line);
+  };
+  if (asked != nullptr) services.config["wt_congestion"] = asked;
+  CarrierSet set(1, services);
+  std::string error;
+  std::unique_ptr<NetWtCarrier> wt = NetWtCarrier::create(module, &error);
+  if (wt == nullptr || !set.add(kCarrierWt, std::move(wt), &error)) {
+    check(false, what + ": no carrier (" + error + ")");
+    return;
+  }
+  const bool started = set.start(&error);
+  const std::string json = set.carriers_json();
+  if (want.empty()) {
+    check(!started && starts_with(error, std::string("carrier-config-invalid: GRC_LIVE_WT_CONGESTION=") + asked) &&
+              json.find("\"status\":\"failed\"") != std::string::npos &&
+              json.find("\"congestion\":null") != std::string::npos,
+          what + ": refused, with the reason (" + error + ")");
+  } else {
+    check(started && json.find("\"congestion\":\"" + want + "\"") != std::string::npos,
+          what + ": live-carriers.json states " + want + " (" + error + ")");
+  }
+  check(said.size() == (want_log ? 1U : 0U),
+        what + (want_log ? ": one log line says so" : ": nothing to log") + (said.empty() ? "" : " (" + said[0] + ")"));
+  if (want.empty()) {
+    check(said.size() == 1 && said[0].find(error) != std::string::npos, what + ": the log line gives the reason");
+  }
+  set.stop();
+}
 
 }  // namespace
 
@@ -71,6 +133,15 @@ int main(int argc, char **argv) {
     check(!net_module_serves_tracks(&t), "TRK3: a size-40 table is never read for features");
     check(!net_module_serves_audio(nullptr), "audio: a null module never enables audio");
     check(!net_module_serves_tracks(nullptr), "TRK3: a null table serves no tracks");
+    t.size = sizeof(grc_net_module_table_v1);
+    t.features = GRC_NET_FEATURE_CONGESTION;
+    check(net_module_chooses_congestion(&t), "congestion: bit 2 says wt reads wt_congestion");
+    t.features = GRC_NET_FEATURE_TRACKS | GRC_NET_FEATURE_AUDIO;
+    check(!net_module_chooses_congestion(&t), "congestion: the other bits never say so");
+    t.features = GRC_NET_FEATURE_CONGESTION;
+    t.size = 40;
+    check(!net_module_chooses_congestion(&t), "congestion: a size-40 table is never read for features");
+    check(!net_module_chooses_congestion(nullptr), "congestion: a null module reads nothing");
   }
   // CAR4: the TLS entry is looked up on its own; the bad-ABI fake (a CAR3-shaped module) has none.
   {
@@ -160,9 +231,25 @@ int main(int argc, char **argv) {
             json.find("\"transport\":\"udp\"") != std::string::npos &&
             json.find("\"module_version\":\"render-stream-net ") != std::string::npos,
         "live-carriers.json names wt over udp with its module version");
+  check(json.find("\"congestion\":\"cubic\"") != std::string::npos,
+        "live-carriers.json: wt_congestion unset is cubic");
   check(set.take_events().empty(), "no events without a client");
   set.stop();
   check(raw->abi().outstanding_buffers() == 0, "no host buffer outstanding after stop");
+
+  check(net_module_chooses_congestion(m), "the real module reads wt_congestion");
+  check_congestion(m, services, "", "cubic", false, "congestion empty");
+  check_congestion(m, services, "cubic", "cubic", false, "congestion cubic");
+  check_congestion(m, services, "bbr", "bbr", false, "congestion bbr");
+  check_congestion(m, services, "reno", "", true, "congestion reno");
+  g_module = m;
+  grc_net_module_table_v1 older = *m;
+  older.features &= ~GRC_NET_FEATURE_CONGESTION;
+  older.wt_create = create_before_congestion;
+  check_congestion(&older, services, nullptr, "cubic", false, "older module, unset");
+  check_congestion(&older, services, "cubic", "cubic", false, "older module, cubic");
+  check_congestion(&older, services, "bbr", "cubic", true, "older module, bbr");
+  check_congestion(&older, services, "reno", "", true, "older module, reno");
   check(grc::test::remove_tree(dir), "remove the evidence dir recursively");
   return g_failed == 0 ? 0 : 1;
 }

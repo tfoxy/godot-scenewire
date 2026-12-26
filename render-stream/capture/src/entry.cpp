@@ -100,9 +100,12 @@
 // evidence/live-cert-sha256 when GRC_EVIDENCE_DIR is set) or tls (the consumer's pair: PEM paths
 // in GRC_LIVE_TLS_CERT/GRC_LIVE_TLS_KEY or PEM text in GRC_LIVE_TLS_CERT_PEM/GRC_LIVE_TLS_KEY_PEM;
 // each pair both or neither, never both pairs; `tls-config-invalid` otherwise, naming variables,
-// never their values). Without `wt` or a pair nothing new is loaded. The PEM text is read again
-// at every arm (the environment is never unset); the capture's copies are zeroed once the
-// carriers have started.
+// never their values). GRC_LIVE_WT_CONGESTION=cubic (default, also when empty) or bbr picks the
+// congestion controller of what `wt` sends; another value fails `wt` with `carrier-config-invalid`,
+// and a net module that predates the setting keeps cubic (logged). live-carriers.json records the
+// controller in force as `wt`'s congestion. Without `wt` or a pair nothing new is loaded. The PEM
+// text is read again at every arm (the environment is never unset); the capture's copies are
+// zeroed once the carriers have started.
 //
 // wss: either pair also loads the net
 // module (with or without `wt`) and turn `ws` into ws+wss on its one port: a connection whose

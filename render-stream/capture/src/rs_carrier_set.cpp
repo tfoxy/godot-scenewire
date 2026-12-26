@@ -1114,6 +1114,8 @@ std::string CarrierSet::carriers_json() const {
     out.append(info.abi_version != 0 ? std::to_string(info.abi_version) : std::string("null"));
     out.append(",\"module_version\":");
     json_string_or_null(&out, info.module_version);
+    out.append(",\"congestion\":");
+    json_string_or_null(&out, info.congestion);
     out.append(",\"sessions\":" + std::to_string(slot->sessions) +
                ",\"resource_gets\":" + std::to_string(slot->resource_gets) +
                ",\"messages_sent\":" + std::to_string(slot->messages_sent) +
