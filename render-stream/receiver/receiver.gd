@@ -1252,7 +1252,7 @@ func _begin_session(accepted: Dictionary) -> bool:
 	return true
 
 
-## Use the same integer target size for fitted presentation checks, including headless tests.
+## A new session: whether it has the `canvas2d` grant, which decides what the receiver reports.
 func _note_canvas2d_session(session_meta: Dictionary) -> void:
 	_canvas2d_granted = session_meta.has("canvas2d")
 	_note_mipmap_sampling(session_meta)
@@ -1283,6 +1283,7 @@ func _note_mipmap_sampling(session_meta: Dictionary) -> void:
 	_log("session: the host blends mipmaps %s with anisotropy %d and bias %s, this project %s with %d and no bias" % [host_blend, host_anisotropy, host_bias, blend, anisotropy])
 
 
+## Use the same integer target size for fitted presentation checks, including headless tests.
 func _expected_visible_size(session_viewport: Dictionary, blocks: Array) -> Vector2:
 	if _presentation_space_viewport:
 		return Vector2(_host_content_size)

@@ -400,7 +400,9 @@ fn declaration<'a>(unit: &[Token<'a>], at: usize) -> Result<(Token<'a>, Declared
         ty = rest.next().ok_or_else(malformed)?;
     }
     let name = *rest.next().ok_or_else(malformed)?;
-    let ends = rest.next().is_some_and(|t| matches!(t.text, ";" | ":" | "="));
+    let ends = rest
+        .next()
+        .is_some_and(|t| matches!(t.text, ";" | ":" | "="));
     if ty.kind != Kind::Word || name.kind != Kind::Word || !ends {
         return Err(malformed());
     }
@@ -784,9 +786,8 @@ mod tests {
     fn an_initializer_stays_and_its_names_are_renamed() {
         let float = DeclaredType::Value(GlobalType::Float);
         for tail in ["= 0.5", ": hint_range(0.0, 1.0) = 0.5"] {
-            let code = format!(
-                "{HEAD}global uniform float g {tail};\nvoid fragment() {{ COLOR.r = g; }}"
-            );
+            let code =
+                format!("{HEAD}global uniform float g {tail};\nvoid fragment() {{ COLOR.r = g; }}");
             let out = done(&code);
             assert_eq!(out.globals, [declaration_of("g", float)], "{tail}");
             assert_eq!(

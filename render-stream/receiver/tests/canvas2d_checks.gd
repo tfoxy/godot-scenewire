@@ -36,10 +36,10 @@ class Errors extends Logger:
 		mutex.unlock()
 
 
-## One receiver: an applier, its viewport and canvas, and the stream it is sent.
 const View := preload("res://receiver.gd")
 
 
+## One receiver: an applier, its viewport and canvas, and the stream it is sent.
 class Peer:
 	var view := SubViewport.new()
 	var viewport: RID = view.get_viewport_rid()

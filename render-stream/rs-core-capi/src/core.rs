@@ -9,7 +9,6 @@
 use crate::mm::MmStore;
 use crate::ops::OpBuf;
 use crate::plan::{FoundRootView, Library, Needed, Payloads, Planner, Sabotage};
-use render_stream_core::state::RootView;
 use crate::vt::{gd, Vt};
 use render_stream_core::apply::dynamic::{body_sha256, DynamicMeshes};
 use render_stream_core::apply::overrides::PickOrder;
@@ -18,6 +17,7 @@ use render_stream_core::apply::retention::Retention;
 use render_stream_core::canon;
 use render_stream_core::meta::{self, DecodeBufs, TxMeta};
 use render_stream_core::payload::{self, PayloadKind};
+use render_stream_core::state::RootView;
 use render_stream_core::state::{Hash, ResolvedState, TxStatus};
 use render_stream_core::validate::{Accepted, DigestPolicy, Options, Validator};
 use render_stream_core::wire::{self, Error};
