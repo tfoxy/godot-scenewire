@@ -50,7 +50,9 @@ with rigid3d. A file replay takes the grant from its session record.
 
 With the grant the receiver draws:
 
-- Global shader parameters as Godot globals under a private name per receiver.
+- Global shader parameters as Godot globals under a private name per receiver. Global names that
+  start with `gsw_g<number>_` are reserved for the receiver. It stays above the numbers that the
+  project's `shader_globals/` settings use, but it cannot see a name the project adds at run time.
 - The normal and specular maps and shading of canvas textures. A draw waits for its maps as it does
   for its diffuse. A map that names a viewport's picture or a proxy stays the engine's default, and
   `applied.json`'s `unsupported` lists it once as `canvas-map-default`.

@@ -2187,7 +2187,7 @@ constexpr MethodSpec METHODS[M_COUNT] = {
     {"enable_rigid3d", 0},
     {"rigid3d_submitted", 0},
     // (found cull mask: int, found snap transforms: bool, found snap vertices: bool) -> void
-    {"enable_canvas2d", 3},
+    {"enable_canvas2d", 4},
 };
 
 void method_call(void *userdata, GDExtensionClassInstancePtr instance, const GDExtensionConstVariantPtr *args,
@@ -2437,7 +2437,7 @@ void method_call(void *userdata, GDExtensionClassInstancePtr instance, const GDE
       return;
     case M_ENABLE_CANVAS2D:
       rsc_enable_canvas2d(inst->core, static_cast<uint32_t>(arg_int(args[0])), arg_bool(args[1]),
-                          arg_bool(args[2]));
+                          arg_bool(args[2]), static_cast<uint64_t>(arg_int(args[3])));
       return;
     case M_SET_DIGEST_POLICY:
       ret_bool(ret, rsc_set_digest_policy(inst->core, static_cast<int32_t>(arg_int(args[0]))) == 1);

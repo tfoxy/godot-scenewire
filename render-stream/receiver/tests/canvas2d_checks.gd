@@ -94,6 +94,7 @@ func run(golden_dir: String) -> Dictionary:
 	_check("the adapter loads: " + load_error, load_error == "")
 	if load_error == "" and _read_fixtures():
 		_run_sessions()
+		_run_taken_names()
 		_run_maps()
 		_run_root_view()
 		_run_hello()
@@ -167,6 +168,45 @@ func _run_sessions() -> void:
 	_check("the embedding project's global keeps its type", _type("gl_level") == RenderingServer.GLOBAL_VAR_TYPE_VEC4)
 	RenderingServer.global_shader_parameter_remove("gl_level")
 	_check("the list is as before", _listed() == before)
+
+
+## Globals of the embedding project under names a receiver would take: the next instance's, and one
+## of a higher number. Godot refuses to add a name that exists.
+func _run_taken_names() -> void:
+	var before: Array[String] = _listed()
+	var probe := Peer.new()
+	_open(probe)
+	probe.textures = {1: _image(IMAGE_A, 16, 1135)}
+	probe.globals = {"gl_level": 0.25, "gl_map": 1}
+	_send(probe, "the instance before the project's names", [])
+	var next: int = _prefix(_new_names(before)).trim_prefix("gsw_g").to_int() + 1
+	probe.free_rids()
+
+	var taken: Array[String] = ["gsw_g%d_gl_level" % next, "gsw_g%d_other" % (next + 4)]
+	for name: String in taken:
+		ProjectSettings.set_setting("shader_globals/" + name, {"type": "vec4", "value": Vector4(1, 2, 3, 4)})
+		RenderingServer.global_shader_parameter_add(name, RenderingServer.GLOBAL_VAR_TYPE_VEC4, Vector4(1, 2, 3, 4))
+	var host: Array[String] = _listed()
+	var peers: Array[Peer] = [Peer.new(), Peer.new()]
+	for peer: Peer in peers:
+		var others: Array[String] = _listed()
+		_open(peer)
+		peer.textures = {1: _image(IMAGE_A, 16, 1135)}
+		peer.globals = {"gl_level": 0.25, "gl_map": 1}
+		_send(peer, "beside the project's names", [])
+		var mine: Array[String] = _new_names(others)
+		var number: int = _prefix(mine).trim_prefix("gsw_g").to_int()
+		_check("a receiver is above the project's numbers %s" % [mine], mine.size() == 2 and number > next + 4)
+		peer.globals["gl_level"] = 0.5
+		_send(peer, "a change beside the project's names", [])
+	for peer: Peer in peers:
+		peer.free_rids()
+	_check("the project's names stay", _listed() == host)
+	for name: String in taken:
+		_check("%s keeps its type" % name, _type(name) == RenderingServer.GLOBAL_VAR_TYPE_VEC4)
+		RenderingServer.global_shader_parameter_remove(name)
+		ProjectSettings.set_setting("shader_globals/" + name, null)
+	_check("the list is as it was before the taken names", _listed() == before)
 
 
 ## Maps and shading of two canvas textures that items draw: 20 and 21. A new id is above every

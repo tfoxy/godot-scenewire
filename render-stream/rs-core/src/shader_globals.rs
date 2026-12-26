@@ -61,10 +61,18 @@ impl Refusal {
     }
 }
 
+/// The number of the next instance.
+static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
+
 /// A prefix no other receiver instance in this process has.
 pub fn instance_prefix() -> String {
-    static NEXT: AtomicU64 = AtomicU64::new(1);
-    format!("gsw_g{}_", NEXT.fetch_add(1, Ordering::Relaxed))
+    format!("gsw_g{}_", NEXT_INSTANCE.fetch_add(1, Ordering::Relaxed))
+}
+
+/// Keeps every later [`instance_prefix`] above `taken`, an instance number that names of the
+/// embedding project already use.
+pub fn reserve_instances(taken: u64) {
+    NEXT_INSTANCE.fetch_max(taken.saturating_add(1), Ordering::Relaxed);
 }
 
 /// Reads the globals of `code` and renames each to `prefix` and its name.
@@ -781,5 +789,20 @@ mod tests {
         assert!(first.contains(&format!("float {a}wind;")));
         assert!(second.contains(&format!("float {b}wind;")));
         assert!(!first.contains(&b) && !second.contains(&a));
+    }
+
+    #[test]
+    fn a_prefix_stays_above_the_numbers_a_project_uses() {
+        let number = || -> u64 {
+            let prefix = instance_prefix();
+            prefix["gsw_g".len()..prefix.len() - 1].parse().unwrap()
+        };
+        reserve_instances(1000);
+        assert!(number() > 1000);
+        // A lower number takes nothing back.
+        reserve_instances(5);
+        assert!(number() > 1000);
+        reserve_instances(2000);
+        assert!(number() > 2000);
     }
 }

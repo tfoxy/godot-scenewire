@@ -39,10 +39,13 @@ fn an_enabled_core_replays_the_golden_globals() {
         ))
         .unwrap();
         let mut core = Core::default();
-        core.enable_canvas2d(FoundRootView {
-            canvas_cull_mask: u32::MAX,
-            snap_2d: [false, false],
-        });
+        core.enable_canvas2d(
+            FoundRootView {
+                canvas_cull_mask: u32::MAX,
+                snap_2d: [false, false],
+            },
+            0,
+        );
         let mut noted = false;
         for (i, span) in wire::split_records(&data, 24).unwrap().iter().enumerate() {
             if i == 0 {

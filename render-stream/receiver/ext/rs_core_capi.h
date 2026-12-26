@@ -67,7 +67,7 @@ void rsc_set_digest_deferred(RsCore *h, int32_t on);
 // Before session creation, disable source for this handle and all its reconnects.
 int32_t rsc_enable_parameters_only(RsCore *h);
 void rsc_enable_canvas2d(RsCore *h, uint32_t canvas_cull_mask, bool snap_transforms,
-                         bool snap_vertices);
+                         bool snap_vertices, uint64_t taken_instance);
 int32_t rsc_enable_rigid3d(RsCore *h);
 void rsc_rigid3d_submitted(RsCore *h);
 // Next session: 0 inline, 1 deferred, 2 never. Returns 0 for an invalid policy.

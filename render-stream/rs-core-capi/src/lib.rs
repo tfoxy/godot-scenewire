@@ -343,19 +343,22 @@ pub extern "C" fn rsc_enable_parameters_only(h: *mut RsCore) -> i32 {
 }
 
 /// Take the `canvas2d` grant in the sessions that follow. The arguments are the receiver
-/// viewport's canvas cull mask and 2D snap flags, which rsc_dispose puts back.
+/// viewport's canvas cull mask and 2D snap flags, which rsc_dispose puts back. `taken_instance` is
+/// the highest `n` of the project's own global names `gsw_g<n>_...`, or 0: the private names stay
+/// above it.
 #[no_mangle]
 pub extern "C" fn rsc_enable_canvas2d(
     h: *mut RsCore,
     canvas_cull_mask: u32,
     snap_transforms: bool,
     snap_vertices: bool,
+    taken_instance: u64,
 ) {
     let found = plan::FoundRootView {
         canvas_cull_mask,
         snap_2d: [snap_transforms, snap_vertices],
     };
-    guard(h, (), |c| c.enable_canvas2d(found));
+    guard(h, (), |c| c.enable_canvas2d(found, taken_instance));
 }
 
 /// Select the native rigid3d profile before accepting a session.

@@ -253,7 +253,9 @@ impl Core {
 
     /// Takes the `canvas2d` grant in the sessions that follow; a core that was not told to
     /// refuses it. `found` is what the receiver's viewport has, which dispose puts back.
-    pub fn enable_canvas2d(&mut self, found: FoundRootView) {
+    /// `taken_instance` is the highest `n` of the project's own `gsw_g<n>_` global names, or 0.
+    pub fn enable_canvas2d(&mut self, found: FoundRootView, taken_instance: u64) {
+        render_stream_core::shader_globals::reserve_instances(taken_instance);
         self.canvas2d_enabled = true;
         self.planner.set_found_root_view(found);
     }
