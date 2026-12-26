@@ -1090,6 +1090,18 @@ func _fetch_and_apply(stream_index: int, seq: int, prefetched: Dictionary = {}) 
 		_withheld_reported[reported_key] = true
 		_unsupported.append({"seq": seq, "item": null, "name": "shader_set_code", "reason": skip["reason"], "shader": shader_id})
 		_log("seq %d: shader %d (%s) skipped: %s (%s)" % [seq, shader_id, skip_hash, skip["reason"], skip["detail"]])
+	# `canvas2d`: maps bound as the engine's default, once per canvas texture and map.
+	var default_maps: Array = stats.get("default_maps", [])
+	for value: Variant in default_maps:
+		var row: Dictionary = value
+		var texture_id: int = RsWire.as_int(row["texture"])
+		var map_name: String = row["map"]
+		var map_key: String = "%d:map:%d:%s" % [stream_index, texture_id, map_name]
+		if _withheld_reported.has(map_key):
+			continue
+		_withheld_reported[map_key] = true
+		_unsupported.append({"seq": seq, "item": null, "name": "canvas_texture_set_channel", "reason": "canvas-map-default", "texture": texture_id, "map": map_name})
+		_log("seq %d: canvas texture %d draws the default %s map" % [seq, texture_id, map_name])
 	stats["resources"] = resources
 	# G6s: RS_RECEIVER_LOG=summary drops these per-transaction arrays too, the same as
 	# _transactions (_record_transaction), never just their report field -- a 300-s soak can

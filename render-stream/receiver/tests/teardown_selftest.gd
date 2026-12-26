@@ -26,6 +26,9 @@ class View extends "res://receiver.gd":
 
 var _checks: int = 0
 var _failed: int = 0
+## The golden `canvas2d` session and first transaction, whose keys give a granted record's order.
+var _canvas2d_session: Dictionary
+var _canvas2d_transaction: Dictionary
 
 
 func _initialize() -> void:
@@ -65,6 +68,33 @@ func _shader_payload() -> PackedByteArray:
 	return bytes
 
 
+# The metadata of the record at `offset`.
+func _meta(data: PackedByteArray, offset: int) -> Dictionary:
+	var meta_end: int = offset + 8 + data.decode_u32(offset + 4)
+	return _integers(JSON.parse_string(data.slice(offset + 8, meta_end).get_string_from_utf8()))
+
+
+# `meta` with the keys the grant adds, in the order of the golden record `like`.
+func _granted(meta: Dictionary, like: Dictionary, added: Dictionary) -> Dictionary:
+	var out: Dictionary = {}
+	for key: String in like:
+		if meta.has(key):
+			out[key] = meta[key]
+		elif added.has(key):
+			out[key] = added[key]
+	return out
+
+
+# `data` is a file's header and its session record, which starts at `offset`.
+func _granted_session(data: PackedByteArray, offset: int) -> PackedByteArray:
+	var meta: Dictionary = _granted(_meta(data, offset), _canvas2d_session, {"canvas2d": _canvas2d_session["canvas2d"]})
+	# A proxy entry needs viewports.
+	meta["viewports"] = _canvas2d_session["viewports"]
+	var out: PackedByteArray = data.slice(0, offset)
+	out.append_array(_record(meta, data.slice(offset + 8 + data.decode_u32(offset + 4))))
+	return out
+
+
 func _record(meta: Dictionary, body: PackedByteArray) -> PackedByteArray:
 	var text: PackedByteArray = JSON.stringify(meta, "", false).to_utf8_buffer()
 	var bytes := PackedByteArray()
@@ -76,10 +106,13 @@ func _record(meta: Dictionary, body: PackedByteArray) -> PackedByteArray:
 	return bytes
 
 
-func _canvas_transaction(data: PackedByteArray, record: Dictionary, seq: int = 1, placeholder: bool = false) -> PackedByteArray:
+## Canvas textures 8 and 9 draw diffuse 1. With `maps`, under the grant: 8 draws diffuse and normal
+## from image 1 and specular from image 2; 9 draws diffuse from image 2, normal from image 1 and,
+## as its specular, a proxy, which this receiver has no RID for.
+func _canvas_transaction(data: PackedByteArray, record: Dictionary, seq: int = 1, placeholder: bool = false, maps: bool = false) -> PackedByteArray:
 	var offset: int = RsWire.as_int(record["offset"])
-	var meta_end: int = offset + 8 + data.decode_u32(offset + 4)
-	var meta: Dictionary = _integers(JSON.parse_string(data.slice(offset + 8, meta_end).get_string_from_utf8()))
+	var meta: Dictionary = _meta(data, offset)
+	var floats := PackedFloat64Array()
 	meta["seq"] = seq
 	meta["frame"] = seq
 	var textures: Array = meta["textures"]
@@ -106,7 +139,23 @@ func _canvas_transaction(data: PackedByteArray, record: Dictionary, seq: int = 1
 				var image_texture: Dictionary = textures[0]
 				canvas_texture = image_texture.duplicate(true)
 				canvas_texture["id"] = id
+		if maps and canvas_texture["kind"] == "canvas":
+			# A freed image 1 cannot be a map, so those maps are dropped with it.
+			var from_one: Variant = null if seq == 4 else 1
+			canvas_texture["canvas"] = {
+				"diffuse": 1 if id == 8 else 2, "filter": "default", "repeat": "default",
+				"normal": from_one, "specular": 2 if id == 8 else 10, "f": floats.size(),
+			}
+			floats.append_array([0.5, 0.25, 1.0, 0.75])
 		textures.append(canvas_texture)
+	if maps:
+		var last: Dictionary = textures[-1]
+		var proxy: Dictionary = last.duplicate(true)
+		proxy.erase("canvas")
+		proxy.merge({"id": 10, "kind": "proxy", "status": "ok", "reason": null, "version": 1, "hash": null, "format": null, "source_format": null, "width": 0, "height": 0, "mipmaps": false, "payload_bytes": 0, "variants": []}, true)
+		proxy["target"] = 2
+		proxy["canvas"] = null
+		textures.append(proxy)
 	meta["textures"] = textures
 	var shader: PackedByteArray = _shader_payload()
 	meta["shaders"] = [{
@@ -150,6 +199,17 @@ func _canvas_transaction(data: PackedByteArray, record: Dictionary, seq: int = 1
 		var start: int = spans[i][0]
 		var size: int = spans[i][1]
 		var block: PackedByteArray = data.slice(start, start + size)
+		if maps and meta["blocks"][i]["name"] == "param_f64":
+			# The canvas textures' numbers, then the root view's clear colour.
+			var first: int = meta["blocks"][i]["count"]
+			for texture: Dictionary in textures:
+				var canvas_info: Variant = texture["canvas"]
+				if canvas_info != null:
+					canvas_info["f"] += first
+			meta["root_view"] = {"canvas_cull_mask": 4294967295, "snap_2d": [false, false], "f": first + floats.size()}
+			floats.append_array([0.0, 0.0, 0.0, 1.0])
+			block.append_array(floats.to_byte_array())
+			meta["blocks"][i]["count"] += floats.size()
 		if i == 0:
 			block.append_array(PackedFloat32Array([1, 0, 0, 1, 200, 100, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0]).to_byte_array())
 			meta["blocks"][i]["count"] += 18
@@ -161,6 +221,8 @@ func _canvas_transaction(data: PackedByteArray, record: Dictionary, seq: int = 1
 		length.encode_u32(0, block.size())
 		body.append_array(length)
 		body.append_array(block)
+	if maps:
+		meta = _granted(meta, _canvas2d_transaction, {})
 	return _record(meta, body)
 
 
@@ -181,8 +243,11 @@ func _run() -> void:
 			resources.append(data.slice(offset, offset + RsWire.as_int(record["byte_length"])))
 		if meta["type"] == "transaction":
 			transaction_record = record
-			transaction = _canvas_transaction(data, record)
 			break
+	var golden: PackedByteArray = FileAccess.get_file_as_bytes("res://../protocol/golden-24/canvas2d/canvas2d-small.rs24")
+	var golden_records: Array[Dictionary] = RsWire.split_records(golden)["records"]
+	_canvas2d_session = _meta(golden, RsWire.as_int(golden_records[0]["offset"]))
+	_canvas2d_transaction = _meta(golden, RsWire.as_int(golden_records[1]["offset"]))
 	var shader: PackedByteArray = _shader_payload()
 	var shader_body := PackedByteArray()
 	shader_body.resize(8)
@@ -202,7 +267,9 @@ func _run() -> void:
 	for key: String in settings:
 		saved[key] = OS.get_environment(key) if OS.has_environment(key) else null
 		OS.set_environment(key, str(settings[key]))
-	for mode: String in ["normal", "disconnect", "reconnect", "disposed"]:
+	for mode: String in ["normal", "disconnect", "reconnect", "disposed", "maps"]:
+		var maps: bool = mode == "maps"
+		transaction = _canvas_transaction(data, transaction_record, 1, false, maps)
 		var viewport := SubViewport.new()
 		viewport.size = Vector2i(640, 360)
 		viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
@@ -212,10 +279,12 @@ func _run() -> void:
 		await view._ready_live()
 		# Drive the fake transport explicitly, independently of renderer frame scheduling.
 		view.set_process(false)
-		view._receive_binary(session)
+		var applier: RsRustApplier = view.get("_applier")
+		if maps:
+			applier.enable_canvas2d()
+		view._receive_binary(_granted_session(session, RsWire.as_int(records[0]["offset"])) if maps else session)
 		for resource: PackedByteArray in resources:
 			view._receive_binary(resource)
-		var applier: RsRustApplier = view.get("_applier")
 		var accepted: Dictionary = applier.accept(transaction, 0)
 		var errors: PackedStringArray = accepted["errors"]
 		_check(mode + " accepts CanvasTextures", accepted["kind"] == "transaction" and errors.is_empty())
@@ -243,10 +312,10 @@ func _run() -> void:
 				var image: Image = viewport.get_texture().get_image()
 				_check(mode + " applies identity transform %d" % seq, image.get_pixel(508, 308).is_equal_approx(Color.RED))
 				print("[teardown-selftest] %s seq %d pixels %s" % [mode, seq - 1, RsWire.sha256_hex(image.get_data())])
-			accepted = applier.accept(_canvas_transaction(data, transaction_record, seq, seq == 2), 0)
+			accepted = applier.accept(_canvas_transaction(data, transaction_record, seq, seq == 2, maps), 0)
 			errors = accepted["errors"]
 			_check(mode + " accepts replacement %d" % seq, errors.is_empty())
-			applied = view._fetch_and_apply(seq, 1)
+			applied = view._fetch_and_apply(1, seq)
 			_check(mode + " applies replacement %d" % seq, applied["ok"])
 			stats = applied["stats"]
 			var texture_resources: Dictionary = stats["resources"]
@@ -255,10 +324,10 @@ func _run() -> void:
 			await process_frame
 			if DisplayServer.get_name() != "headless":
 				await RenderingServer.frame_post_draw
-			accepted = applier.accept(_canvas_transaction(data, transaction_record, seq), 0)
+			accepted = applier.accept(_canvas_transaction(data, transaction_record, seq, false, maps), 0)
 			errors = accepted["errors"]
 			_check(mode + " accepts kind flip %d" % seq, errors.is_empty())
-			applied = view._fetch_and_apply(seq, 1)
+			applied = view._fetch_and_apply(1, seq)
 			_check(mode + " applies kind flip %d" % seq, applied["ok"])
 			stats = applied["stats"]
 			var changed: Dictionary = stats["resources"]
@@ -284,6 +353,13 @@ func _run() -> void:
 			view._process_live()
 			var report: Dictionary = view.get("_report")
 			_check(mode + " handles live disconnect", report["failure"]["reason"] == "live-disconnected")
+		if maps:
+			var noted: Array = []
+			var report_rows: Array = view.get("_unsupported")
+			for row: Dictionary in report_rows:
+				if row["reason"] == "canvas-map-default":
+					noted.append([row["texture"], row["map"]])
+			_check("a map without a RID is noted once %s" % [noted], noted == [[9, "specular"]])
 		var owned: int = applier.owned_rids()
 		_check(mode + " owns RIDs before tree exit", owned >= 2)
 		if mode == "disposed":

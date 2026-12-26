@@ -27,7 +27,7 @@ project does configuration, I/O, the live client, evidence and shots.
 | `rs_shader_payload.gd`        | GRP1 decode for the operator-local shader library.                                                                                                                                                                                                                                                                                                                       |
 | `rs_perf.gd`, `rs_row_log.gd` | Performance instrumentation and row logs.                                                                                                                                                                                                                                                                                                                                |
 | `ext/`                        | The adapter: `rs_core_ext.cpp` (C++ over the raw `gdextension_interface.h`, no godot-cpp), `rs_core_capi.h`, `rs_core.gdextension`, and a `.gdignore` so the editor never registers it. Built into the ignored `ext/build/`.                                                                                                                                             |
-| `tests/`                      | `receiver_selftest.gd` (every script compiles; golden recordings frame as listed; framing errors fail with their code; runs `canvas2d_globals_checks.gd`), `ws_selftest.gd` and `http_selftest.gd` (interop with the capture's `rs_ws` echo server); `wt_ext_selftest.gd` and `wt_transport_selftest.gd` (the adapter's WebTransport class and the GDScript side of it). |
+| `tests/`                      | `receiver_selftest.gd` (every script compiles; golden recordings frame as listed; framing errors fail with their code; runs `canvas2d_checks.gd`), `ws_selftest.gd` and `http_selftest.gd` (interop with the capture's `rs_ws` echo server); `wt_ext_selftest.gd` and `wt_transport_selftest.gd` (the adapter's WebTransport class and the GDScript side of it). |
 
 ## Applied drawing bounds
 
@@ -42,12 +42,15 @@ empty subtrees are omitted. The receiver also omits the whole row when any inclu
 has unsupported commands, a mesh, multimesh, particles, an active flipbook or a viewport
 or proxy texture. Check that all required rows are present before using the results.
 
-## Canvas 2D globals
+## Canvas 2D
 
 `RsRustApplier.enable_canvas2d()` (the core's `enable_canvas2d`) takes the `canvas2d` grant in the
-sessions that follow, and draws its global shader parameters as Godot globals under a private name
-per receiver. Maps and the root view are not drawn yet, so no receiver option calls it: a receiver
-that does not refuses the grant.
+sessions that follow. It draws the grant's global shader parameters as Godot globals under a private
+name per receiver, and the normal and specular maps and shading of canvas textures. A draw waits
+for its maps as it does for its diffuse. A map that names a viewport's picture or a proxy stays the
+engine's default, and `applied.json`'s `unsupported` lists it once as `canvas-map-default`. The
+root view is not applied yet, so no receiver option calls it: a receiver that does not refuses the
+grant.
 
 ## Build
 

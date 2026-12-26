@@ -1,6 +1,7 @@
 extends RefCounted
-## The `canvas2d` global shader parameters in the real adapter and engine (render-stream.md
-## "Canvas 2D"). receiver_selftest.gd runs it; run(golden_24_dir) returns {checks, failures}.
+## The `canvas2d` global shader parameters and canvas texture maps in the real adapter and engine
+## (render-stream.md "Canvas 2D"). receiver_selftest.gd runs it; run(golden_24_dir) returns
+## {checks, failures}.
 ##
 ## The sessions are the golden canvas2d session record followed by full transactions built here.
 ## Any engine error or warning fails the run.
@@ -11,6 +12,11 @@ extends RefCounted
 ## checked by its presence and type only. The order "shaders first, then the global" is not
 ## visible in Godot either: the adapter's opt-in ledger (RS_RECEIVER_RID_LEDGER) reports a global
 ## removed while a live shader's code still names it.
+##
+## Nor can it see a map: the headless renderer keeps no channel of a canvas texture. The map checks
+## show that Godot takes every call without an error. That the cached uniform sets are cleared
+## before an image is replaced or freed is checked by rs-core-capi's tests and, on RD and GLES3, by
+## teardown_selftest.gd.
 
 ## The golden recording's image payloads: two of 16x16 and one of 8x8.
 const IMAGE_A: String = "e65a0caf1a46175e39e501f3000016c9b56958648fda140874f93c9fcbd03fa9"
@@ -41,6 +47,12 @@ class Peer:
 	var globals: Dictionary = {}
 	## Texture id -> {version, hash, side, bytes}.
 	var textures: Dictionary = {}
+	## Canvas texture id -> {version, diffuse, normal, specular, shading}; one item draws each.
+	var canvas_textures: Dictionary = {}
+	## Proxy texture id -> the texture it stands for.
+	var proxies: Dictionary = {}
+	## Whether the stream holds the shaders that read globals, each with its item.
+	var shaders: bool = true
 
 	func _init() -> void:
 		applier = RsRustApplier.new(viewport, canvas)
@@ -75,6 +87,7 @@ func run(golden_dir: String) -> Dictionary:
 	_check("the adapter loads: " + load_error, load_error == "")
 	if load_error == "" and _read_fixtures():
 		_run_sessions()
+		_run_maps()
 	if ledger == "":
 		OS.unset_environment("RS_RECEIVER_RID_LEDGER")
 	else:
@@ -147,10 +160,64 @@ func _run_sessions() -> void:
 	_check("the list is as before", _listed() == before)
 
 
+## Maps and shading of two canvas textures that items draw: 20 and 21. A new id is above every
+## earlier one.
+func _run_maps() -> void:
+	var peer := Peer.new()
+	peer.shaders = false
+	_open(peer)
+	peer.textures = {1: _image(IMAGE_A, 16, 1135), 2: _image(IMAGE_B, 16, 1135), 3: _image(IMAGE_SMALL, 8, 447)}
+	peer.canvas_textures = {20: _canvas_texture(1), 21: _canvas_texture(3)}
+	_send(peer, "diffuse only", [])
+	# A map that arrives after the diffuse, shared by both, and one that is also a diffuse.
+	peer.textures[30] = _image(IMAGE_B, 16, 1135)
+	_change(peer, 20, {"normal": 30, "specular": 3})
+	_change(peer, 21, {"normal": 30})
+	var stats: Dictionary = _send(peer, "maps arrive", [])
+	_check("the map's image is created", _resource(stats, "created") == 1)
+	_change(peer, 20, {"shading": [0.5, 0.25, 1.0, 0.75]})
+	stats = _send(peer, "only the shading changes", [])
+	_check("a change of the shading creates and replaces nothing", _resource(stats, "created") == 0 and _resource(stats, "replaced") == 0)
+	# The draws still use both canvas textures.
+	peer.textures[30] = _image(IMAGE_SMALL, 8, 447, 2)
+	stats = _send(peer, "replaced map", [])
+	_check("the map's image is replaced", _resource(stats, "replaced") == 1)
+	_change(peer, 20, {"normal": 2})
+	_send(peer, "another map", [])
+	peer.textures.erase(30)
+	_change(peer, 21, {"normal": null})
+	stats = _send(peer, "freed map", [])
+	_check("the map's image is freed", _resource(stats, "freed") == 1)
+	peer.proxies = {31: 2}
+	_change(peer, 20, {"specular": 31})
+	_send(peer, "a proxy as a map", [], [[20, "specular"]])
+	_send(peer, "the same proxy", [])
+	_check("the end of a session frees the maps", peer.applier.dispose() > 0 and peer.applier.owned_rids() == 0)
+	_open(peer)
+	_send(peer, "maps in a second session", [], [[20, "specular"]])
+	peer.free_rids()
+
+
+static func _canvas_texture(diffuse: int) -> Dictionary:
+	return {"version": 1, "diffuse": diffuse, "normal": null, "specular": null, "shading": [1.0, 1.0, 1.0, 1.0]}
+
+
+static func _change(peer: Peer, id: int, what: Dictionary) -> void:
+	var entry: Dictionary = peer.canvas_textures[id]
+	entry.merge(what, true)
+	var version: int = entry["version"]
+	entry["version"] = version + 1
+
+
+static func _resource(stats: Dictionary, counter: String) -> int:
+	var resources: Dictionary = stats.get("resources", {})
+	return RsWire.as_int(resources.get(counter, -1))
+
+
 func _check(label: String, ok: Variant) -> void:
 	_checks += 1
 	if not ok:
-		_failures.append("canvas2d globals: " + label)
+		_failures.append("canvas2d: " + label)
 
 
 static func _listed() -> Array[String]:
@@ -257,27 +324,52 @@ func _open(peer: Peer) -> void:
 	peer.applier.begin_session()
 
 
-## A full transaction of the peer's stream: one item per shader, each with its own material.
+## The golden transaction's texture entry of this kind.
+func _golden_texture(kind: String) -> Dictionary:
+	var golden_textures: Array = _template["textures"]
+	for entry: Dictionary in golden_textures:
+		if entry["kind"] == kind:
+			return entry.duplicate(true)
+	return {}
+
+
+## A full transaction of the peer's stream: one item per shader, each with its own material, and
+## one per canvas texture that draws it.
 func _transaction(peer: Peer) -> PackedByteArray:
 	peer.seq += 1
 	var meta: Dictionary = _template.duplicate(true)
 	meta["seq"] = peer.seq
 	meta["frame"] = peer.seq
-	var textures: Array = []
-	var golden_textures: Array = _template["textures"]
-	var image: Dictionary = golden_textures[0]
+	var table: Dictionary = {}
 	for id: int in peer.textures:
-		var entry: Dictionary = image.duplicate(true)
+		var entry: Dictionary = _golden_texture("image")
 		var from: Dictionary = peer.textures[id]
 		entry.merge({"id": id, "version": from["version"], "hash": from["hash"], "width": from["side"], "height": from["side"], "payload_bytes": from["bytes"]}, true)
-		textures.append(entry)
+		table[id] = entry
+	for id: int in peer.canvas_textures:
+		var entry: Dictionary = _golden_texture("canvas")
+		var from: Dictionary = peer.canvas_textures[id]
+		entry.merge({"id": id, "version": from["version"]}, true)
+		entry["canvas"] = {"diffuse": from["diffuse"], "filter": "default", "repeat": "default", "normal": from["normal"], "specular": from["specular"], "f": 0}
+		table[id] = entry
+	for id: int in peer.proxies:
+		var entry: Dictionary = _golden_texture("proxy")
+		entry.merge({"id": id, "target": peer.proxies[id]}, true)
+		table[id] = entry
+	var ids: Array = table.keys()
+	ids.sort()
+	var textures: Array = []
+	for id: int in ids:
+		textures.append(table[id])
 	meta["textures"] = textures
 	var items: Array = []
 	var shaders: Array = []
 	var materials: Array = []
 	var item_floats := PackedByteArray()
 	var golden_items: Array = _template["items"]
-	for i: int in _shaders.size():
+	var command_floats := PackedFloat32Array()
+	var drawn: Array = []
+	for i: int in _shaders.size() if peer.shaders else 0:
 		var id: int = i + 1
 		var hash: String = RsWire.sha256_hex(_shaders[i])
 		shaders.append({
@@ -292,14 +384,29 @@ func _transaction(peer: Peer) -> PackedByteArray:
 		item["draw_index"] = i
 		item["material"] = id
 		items.append(item)
+		drawn.append(id)
+		item_floats.append_array(_item_floats)
+	for texture: int in ids:
+		if not peer.canvas_textures.has(texture):
+			continue
+		var first_item: Dictionary = golden_items[0]
+		var item: Dictionary = first_item.duplicate(true)
+		item["id"] = 100 + texture
+		item["draw_index"] = items.size()
+		item["material"] = null
+		item["commands"] = [{"op": "add_texture_rect", "tex": texture, "tile": false, "transpose": false, "f": command_floats.size()}]
+		command_floats.append_array([0.0, 0.0, 8.0, 8.0, 1.0, 1.0, 1.0, 1.0])
+		items.append(item)
+		drawn.append(100 + texture)
 		item_floats.append_array(_item_floats)
 	meta["shaders"] = shaders
 	meta["materials"] = materials
 	meta["items"] = items
 	var canvas: Dictionary = meta["canvases"][0]
-	canvas["items"] = range(1, _shaders.size() + 1)
+	canvas["items"] = drawn
 
-	# param_f64 holds the globals' numbers first (a texture takes none), then the root view's.
+	# param_f64 holds the globals' numbers first (a texture takes none), then the canvas textures'
+	# shading in table order, then the root view's.
 	var floats := PackedFloat64Array()
 	var globals: Array = []
 	var names: Array = peer.globals.keys()
@@ -311,7 +418,22 @@ func _transaction(peer: Peer) -> PackedByteArray:
 		var number: float = 0.0 if value is int else value
 		if not value is int:
 			floats.append(number)
-	meta["globals"] = globals
+	# An empty table is the absent key.
+	meta.erase("globals")
+	if not globals.is_empty():
+		var keys: Array = meta.keys()
+		var after: Dictionary = {}
+		for key: String in keys.slice(keys.find("root_view")):
+			after[key] = meta[key]
+			meta.erase(key)
+		meta["globals"] = globals
+		meta.merge(after)
+	for id: int in ids:
+		if peer.canvas_textures.has(id):
+			var from: Dictionary = peer.canvas_textures[id]
+			var shading: Array = from["shading"]
+			table[id]["canvas"]["f"] = floats.size()
+			floats.append_array(shading)
 	var root_view: Dictionary = meta["root_view"]
 	var at: int = root_view["f"]
 	root_view["f"] = floats.size()
@@ -329,6 +451,8 @@ func _transaction(peer: Peer) -> PackedByteArray:
 				bytes = item_floats
 			"canvas_f32":
 				bytes = _canvas_floats
+			"cmd_f32":
+				bytes = command_floats.to_byte_array()
 			"param_f64":
 				bytes = floats.to_byte_array()
 				stride = 8
@@ -350,13 +474,14 @@ func _transaction(peer: Peer) -> PackedByteArray:
 	return record
 
 
-## Accepts and applies the peer's stream. `skipped` is the [shader, note] pairs expected.
-func _send(peer: Peer, label: String, skipped: Array) -> void:
+## Accepts and applies the peer's stream, and returns the statistics. `skipped` is the [shader,
+## note] pairs expected, `defaults` the [canvas texture, map] pairs bound as the engine's default.
+func _send(peer: Peer, label: String, skipped: Array, defaults: Array = []) -> Dictionary:
 	var accepted: Dictionary = peer.applier.accept(_transaction(peer), 0)
 	var errors: PackedStringArray = accepted.get("errors", PackedStringArray())
 	_check("%s: accepted %s" % [label, errors], accepted["kind"] == "transaction" and errors.is_empty())
 	if accepted["kind"] != "transaction" or not errors.is_empty():
-		return
+		return {}
 	var hashes: Array = peer.applier.needed()["hashes"]
 	for hash: String in hashes:
 		var payload: PackedByteArray = _payloads.get(hash, PackedByteArray())
@@ -368,3 +493,8 @@ func _send(peer: Peer, label: String, skipped: Array) -> void:
 	for row: Dictionary in stats.get("skipped_shaders", []):
 		noted.append([RsWire.as_int(row["id"]), row["reason"]])
 	_check("%s: skipped shaders %s" % [label, noted], noted == skipped)
+	var defaulted: Array = []
+	for row: Dictionary in stats.get("default_maps", []):
+		defaulted.append([RsWire.as_int(row["texture"]), row["map"]])
+	_check("%s: default maps %s" % [label, defaulted], defaulted == defaults)
+	return stats
