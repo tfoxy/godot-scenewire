@@ -501,6 +501,18 @@ pub enum TextureOp {
         height: u32,
         bytes: TextureBytes,
     },
+    /// Define the levels below level 0 of texture `id`, whose level 0 is `width × height` texels
+    /// of `format` and was uploaded by an earlier operation. `len` bytes at `bytes` hold level 1
+    /// first and tightly packed ([`LevelFormat::lower_count`] levels); the chain ends at the last
+    /// one. Any operation that redefines or frees `id` drops them.
+    UploadLevels {
+        id: u32,
+        width: u32,
+        height: u32,
+        format: LevelFormat,
+        bytes: TextureBytes,
+        len: u32,
+    },
     /// (Re)define texture `id` as an alias of surface `surface`'s colour texture (the list whose
     /// [`Target::surface`] is `surface`), resolved at every bind: a resized or re-rendered
     /// surface needs no new operation, and a surface that has no contents (never rendered,
@@ -518,6 +530,7 @@ impl TextureOp {
             TextureOp::Upload { id, .. }
             | TextureOp::UploadHalf { id, .. }
             | TextureOp::UploadCompressed { id, .. }
+            | TextureOp::UploadLevels { id, .. }
             | TextureOp::Free { id }
             | TextureOp::Size { id, .. }
             | TextureOp::Surface { id, .. } => id,
@@ -539,7 +552,8 @@ impl TextureOp {
                 bytes,
                 ..
             } => Some((bytes, 8 * width as usize * height as usize)),
-            TextureOp::UploadCompressed { bytes, len, .. } => Some((bytes, len as usize)),
+            TextureOp::UploadCompressed { bytes, len, .. }
+            | TextureOp::UploadLevels { bytes, len, .. } => Some((bytes, len as usize)),
             TextureOp::Free { .. } | TextureOp::Surface { .. } | TextureOp::Size { .. } => None,
         }
     }
@@ -628,6 +642,53 @@ impl CompressedFormat {
         let e = self.block_edge();
         u64::from(width.div_ceil(e)) * u64::from(height.div_ceil(e)) * u64::from(self.block_bytes())
     }
+}
+
+/// The texel layout of a texture's mip levels, the same for level 0 and the levels below it
+/// ([`TextureOp::UploadLevels`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum LevelFormat {
+    Rgba8,
+    Rgba16f,
+    Compressed(CompressedFormat),
+}
+
+impl LevelFormat {
+    /// One `width × height` level's size.
+    pub fn level_bytes(self, width: u32, height: u32) -> u64 {
+        match self {
+            LevelFormat::Rgba8 => 4 * u64::from(width) * u64::from(height),
+            LevelFormat::Rgba16f => 8 * u64::from(width) * u64::from(height),
+            LevelFormat::Compressed(format) => format.level_bytes(width, height),
+        }
+    }
+
+    /// How many levels below level 0 of a `width × height` texture `len` bytes hold, level 1
+    /// first and tightly packed. None unless they are at least one whole level and nothing else.
+    pub fn lower_count(self, width: u32, height: u32, len: u64) -> Option<u32> {
+        let mut at = 0;
+        for (level, w, h) in lower_levels(width, height) {
+            at += self.level_bytes(w, h);
+            if at >= len {
+                return (at == len).then_some(level);
+            }
+        }
+        None
+    }
+}
+
+/// The levels below level 0 of a `width × height` texture as `(level, width, height)`, each side
+/// half the one above and never below 1, down to 1×1 (Godot's and GL's mip chain).
+pub fn lower_levels(width: u32, height: u32) -> impl Iterator<Item = (u32, u32, u32)> {
+    let mut at = (0u32, width, height);
+    std::iter::from_fn(move || {
+        let (level, w, h) = at;
+        if w <= 1 && h <= 1 {
+            return None;
+        }
+        at = (level + 1, (w / 2).max(1), (h / 2).max(1));
+        Some(at)
+    })
 }
 
 /// Half-open ranges of changed elements, coalesced on insert.
@@ -720,6 +781,8 @@ pub struct DrawList {
     /// replace them with Godot's size override without uploading pixels again. Ordered for
     /// deterministic draw-list debug digests. Not in PDL1/PDL2.
     pub texture_sizes: std::collections::BTreeMap<u32, [u32; 2]>,
+    /// The textures whose lower levels are queued or on the GPU, with the bytes they take there.
+    pub texture_levels: std::collections::BTreeMap<u32, u64>,
     /// The byte arena: uploads queued by copy ([`TextureBytes::Arena`]).
     pub texture_bytes: Vec<u8>,
     /// Uploads queued by reference ([`TextureBytes::Shared`]), released by [`Self::consumed`].
@@ -842,7 +905,7 @@ impl DrawList {
     pub fn upload_texture(&mut self, id: u32, width: u32, height: u32, rgba: &[u8]) {
         debug_assert_eq!(rgba.len(), 4 * width as usize * height as usize);
         let bytes = self.arena(rgba);
-        self.texture_sizes.insert(id, [width, height]);
+        self.define_level0(id, width, height);
         self.texture_ops.push(TextureOp::Upload {
             id,
             width,
@@ -855,7 +918,7 @@ impl DrawList {
     pub fn upload_texture_shared(&mut self, id: u32, width: u32, height: u32, rgba: SharedBytes) {
         debug_assert_eq!(rgba.len(), 4 * width as usize * height as usize);
         let bytes = self.share(rgba);
-        self.texture_sizes.insert(id, [width, height]);
+        self.define_level0(id, width, height);
         self.texture_ops.push(TextureOp::Upload {
             id,
             width,
@@ -869,7 +932,7 @@ impl DrawList {
         let offset = self.texture_bytes.len();
         let len = 4 * width as usize * height as usize;
         self.texture_bytes.resize(offset + len, 0);
-        self.texture_sizes.insert(id, [width, height]);
+        self.define_level0(id, width, height);
         self.texture_ops.push(TextureOp::Upload {
             id,
             width,
@@ -886,7 +949,7 @@ impl DrawList {
     pub fn upload_half_texture(&mut self, id: u32, width: u32, height: u32, rgba16f: &[u8]) {
         debug_assert_eq!(rgba16f.len(), 8 * width as usize * height as usize);
         let bytes = self.arena(rgba16f);
-        self.texture_sizes.insert(id, [width, height]);
+        self.define_level0(id, width, height);
         self.texture_ops.push(TextureOp::UploadHalf {
             id,
             width,
@@ -905,7 +968,7 @@ impl DrawList {
     ) {
         debug_assert_eq!(rgba16f.len(), 8 * width as usize * height as usize);
         let bytes = self.share(rgba16f);
-        self.texture_sizes.insert(id, [width, height]);
+        self.define_level0(id, width, height);
         self.texture_ops.push(TextureOp::UploadHalf {
             id,
             width,
@@ -926,7 +989,7 @@ impl DrawList {
         debug_assert_eq!(level0.len() as u64, format.level_bytes(width, height));
         let len = level0.len() as u32;
         let bytes = self.arena(level0);
-        self.texture_sizes.insert(id, [width, height]);
+        self.define_level0(id, width, height);
         self.texture_ops.push(TextureOp::UploadCompressed {
             id,
             width,
@@ -949,7 +1012,7 @@ impl DrawList {
         debug_assert_eq!(level0.len() as u64, format.level_bytes(width, height));
         let len = level0.len() as u32;
         let bytes = self.share(level0);
-        self.texture_sizes.insert(id, [width, height]);
+        self.define_level0(id, width, height);
         self.texture_ops.push(TextureOp::UploadCompressed {
             id,
             width,
@@ -996,13 +1059,53 @@ impl DrawList {
         )
     }
 
+    fn define_level0(&mut self, id: u32, width: u32, height: u32) {
+        self.texture_sizes.insert(id, [width, height]);
+        self.texture_levels.remove(&id);
+    }
+
+    /// Queue the levels below level 0 of texture `id` ([`TextureOp::UploadLevels`]), copied into
+    /// the byte arena when `arena`, else shared. False, with nothing queued, unless `levels` is at
+    /// least one whole level of a `width × height` texture of `format` and nothing else.
+    pub fn upload_levels(
+        &mut self,
+        id: u32,
+        width: u32,
+        height: u32,
+        format: LevelFormat,
+        levels: &SharedBytes,
+        arena: bool,
+    ) -> bool {
+        let len = levels.len() as u64;
+        if format.lower_count(width, height, len).is_none() {
+            return false;
+        }
+        let bytes = if arena {
+            self.arena(levels)
+        } else {
+            self.share(levels.clone())
+        };
+        self.texture_levels.insert(id, len);
+        self.texture_ops.push(TextureOp::UploadLevels {
+            id,
+            width,
+            height,
+            format,
+            bytes,
+            len: len as u32,
+        });
+        true
+    }
+
     pub fn free_texture(&mut self, id: u32) {
         self.texture_sizes.remove(&id);
+        self.texture_levels.remove(&id);
         self.texture_ops.push(TextureOp::Free { id });
     }
 
     /// Queue an alias of texture `id` to surface `surface` ([`TextureOp::Surface`]).
     pub fn alias_surface(&mut self, id: u32, surface: u32) {
+        self.texture_levels.remove(&id);
         self.texture_ops.push(TextureOp::Surface { id, surface });
     }
 
@@ -1278,6 +1381,7 @@ pub mod pdl1 {
             texture_bytes: Vec::new(),
             texture_shared: Vec::new(),
             texture_sizes: Default::default(),
+            texture_levels: Default::default(),
             shader_time: 0.0,
             screen_ops: Vec::new(),
             instances: Vec::new(),
@@ -1634,5 +1738,55 @@ mod tests {
         list.consumed();
         assert_eq!(list.queued_texture_bytes(), (0, 0));
         assert_eq!(std::sync::Arc::strong_count(&px), 1);
+    }
+    #[test]
+    fn lower_levels_halve_each_side_down_to_one_texel() {
+        let chain: Vec<_> = lower_levels(5, 3).collect();
+        assert_eq!(chain, [(1, 2, 1), (2, 1, 1)]);
+        assert_eq!(
+            lower_levels(8, 1).collect::<Vec<_>>(),
+            [(1, 4, 1), (2, 2, 1), (3, 1, 1)]
+        );
+        assert_eq!(lower_levels(1, 1).count(), 0);
+        // Block levels are whole blocks: 20x12 DXT1 is 10x6, 5x3, 2x1 and 1x1 below level 0.
+        let dxt1 = LevelFormat::Compressed(CompressedFormat::Dxt1);
+        assert_eq!(dxt1.lower_count(20, 12, 48 + 16 + 8 + 8), Some(4));
+        assert_eq!(
+            dxt1.lower_count(20, 12, 48 + 16),
+            Some(2),
+            "a chain may end early"
+        );
+        assert_eq!(dxt1.lower_count(20, 12, 48 + 15), None);
+        assert_eq!(dxt1.lower_count(20, 12, 0), None);
+        assert_eq!(LevelFormat::Rgba8.lower_count(5, 3, 12), Some(2));
+        assert_eq!(LevelFormat::Rgba16f.lower_count(5, 3, 24), Some(2));
+        assert_eq!(
+            LevelFormat::Rgba8.lower_count(5, 3, 16),
+            None,
+            "more than the chain"
+        );
+        assert_eq!(LevelFormat::Rgba8.lower_count(1, 1, 4), None);
+    }
+
+    #[test]
+    fn redefining_or_freeing_a_texture_drops_its_lower_levels() {
+        let mut list = DrawList::default();
+        let levels: SharedBytes = vec![0u8; 4].into();
+        list.upload_texture(3, 2, 2, &[0; 16]);
+        assert!(list.upload_levels(3, 2, 2, LevelFormat::Rgba8, &levels, false));
+        assert_eq!(list.texture_levels.get(&3), Some(&4));
+        assert_eq!(list.queued_texture_bytes(), (16, 4));
+        assert!(!list.upload_levels(4, 4, 4, LevelFormat::Rgba8, &levels, false));
+        list.consumed();
+        assert_eq!(list.texture_levels.get(&3), Some(&4), "they stay on the GPU");
+        for drop in [
+            (|l: &mut DrawList| l.upload_texture(3, 2, 2, &[0; 16])) as fn(&mut DrawList),
+            |l| l.free_texture(3),
+            |l| l.alias_surface(3, 9),
+        ] {
+            assert!(list.upload_levels(3, 2, 2, LevelFormat::Rgba8, &levels, true));
+            drop(&mut list);
+            assert!(list.texture_levels.is_empty());
+        }
     }
 }

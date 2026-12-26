@@ -33,7 +33,7 @@ use crate::present::{
 };
 use glow::HasContext;
 use gsw_canvas_draw_list::{
-    ANISOTROPY_TEXTURE, BLACK_TEXTURE, BUILTIN_PROGRAM, Blend, CompressedFormat,
+    ANISOTROPY_TEXTURE, BLACK_TEXTURE, BUILTIN_PROGRAM, Blend, CompressedFormat, LevelFormat, lower_levels,
     DepthTile, DRAW_GROUP_CLIP, DRAW_GROUP_COMPOSITE, DRAW_INSTANCED, DRAW_MSDF, DRAW_SCISSOR,
     DRAW_TO_BACK_BUFFER, DRAW_UNTEXTURED, Draw, DrawList, Format, Instance, Item, NORMAL_TEXTURE,
     ROOT_SURFACE, SCREEN_TEXTURE, Sampler, ScreenOp, ScreenOpKind, TRANSPARENT_TEXTURE, Target, TextureOp,
@@ -1882,6 +1882,8 @@ pub struct CanvasItemsExecutor {
     cache: Cache,
     textures: HashMap<u32, glow::Texture>,
     texture_sizes: IdMap<[u32; 2]>,
+    /// The textures that hold levels below level 0 ([`TextureOp::UploadLevels`]), with how many.
+    texture_levels: IdMap<u32>,
     /// [`TextureOp::Surface`] aliases: texture id to the surface whose colour texture it
     /// samples.
     surface_aliases: IdMap<u32>,
@@ -1968,6 +1970,7 @@ impl CanvasItemsExecutor {
             cache: Cache::default(),
             textures: HashMap::new(),
             texture_sizes: IdMap::default(),
+            texture_levels: IdMap::default(),
             surface_aliases: IdMap::default(),
             surface_copies: std::collections::HashSet::new(),
             target_unit_stale: false,
@@ -2331,6 +2334,7 @@ impl CanvasItemsExecutor {
             // Every handle belongs to the dead context: forget them without calling GL.
             self.textures.clear();
             self.texture_sizes.clear();
+            self.texture_levels.clear();
             self.surface_aliases.clear();
             self.target_unit_stale = false;
             self.fence = None;
@@ -2947,6 +2951,24 @@ impl CanvasItemsExecutor {
                         return Err(ExecError::Invalid("texture id 0 is the white texel".into()));
                     }
                 }
+                TextureOp::UploadLevels {
+                    id,
+                    width,
+                    height,
+                    format,
+                    len,
+                    ..
+                } => {
+                    if id == WHITE_TEXTURE {
+                        return Err(ExecError::Invalid("texture id 0 is the white texel".into()));
+                    }
+                    if format.lower_count(width, height, u64::from(len)).is_none() {
+                        return Err(ExecError::Invalid(format!(
+                            "texture {id}: {len} bytes are not {format:?} levels below {width}x{height}"
+                        )));
+                    }
+                    check_texture_bytes(list, op, id)?;
+                }
                 TextureOp::UploadHalf {
                     id, width, height, ..
                 } => {
@@ -3025,7 +3047,8 @@ impl CanvasItemsExecutor {
             let id = match *op {
                 TextureOp::Upload { id, .. } | TextureOp::UploadHalf { id, .. }
                 | TextureOp::UploadCompressed { id, .. } | TextureOp::Free { id }
-                | TextureOp::Surface { id, .. } | TextureOp::Size { id, .. } => id,
+                | TextureOp::Surface { id, .. } | TextureOp::Size { id, .. }
+                | TextureOp::UploadLevels { id, .. } => id,
             };
             match *op {
                 TextureOp::Upload { width, height, .. }
@@ -3037,6 +3060,10 @@ impl CanvasItemsExecutor {
                 TextureOp::Free { .. } | TextureOp::Surface { .. } => {
                     self.texture_sizes.remove(&id);
                 }
+                TextureOp::UploadLevels { .. } => {}
+            }
+            if !matches!(op, TextureOp::Size { .. } | TextureOp::UploadLevels { .. }) {
+                self.drop_levels(id);
             }
             let revision = self.texture_revisions.entry(id).or_default();
             *revision = revision.wrapping_add(1);
@@ -3194,6 +3221,26 @@ impl CanvasItemsExecutor {
                         stats.texture_frees += 1;
                     }
                 }
+                TextureOp::UploadLevels {
+                    width,
+                    height,
+                    format,
+                    ..
+                } => {
+                    // Level 0 was reduced on upload: these levels would not continue it.
+                    if downscale_factor(width, height, self.max_side) > 1 {
+                        continue;
+                    }
+                    let Some(&texture) = self.textures.get(&id) else {
+                        continue;
+                    };
+                    self.bind_draw_texture(texture, stats);
+                    let bytes = op_bytes(list, op);
+                    self.upload_levels(width, height, format, bytes);
+                    let count = format.lower_count(width, height, bytes.len() as u64);
+                    self.texture_levels.insert(id, count.unwrap_or(0));
+                    stats.texture_upload_bytes += bytes.len() as u32;
+                }
                 TextureOp::Surface { id, surface } => {
                     // An id is one texture: an alias replaces an image of the same id.
                     if let Some(texture) = self.textures.remove(&id) {
@@ -3206,6 +3253,71 @@ impl CanvasItemsExecutor {
                 }
             }
         }
+    }
+
+    /// A texture about to be redefined or freed loses its lower levels. Their GL object goes with
+    /// them, so that a new image holds no memory or incomplete chain of the old one.
+    fn drop_levels(&mut self, id: u32) {
+        if self.texture_levels.remove(&id).is_none() {
+            return;
+        }
+        if let Some(texture) = self.textures.remove(&id) {
+            unsafe { self.gl.c().delete_texture(texture) };
+            if self.cache.draw_texture == Some(texture) {
+                self.cache.draw_texture = None;
+            }
+        }
+    }
+
+    /// Levels 1.. of the bound texture, whose level 0 is `width × height` of `format`, ending at
+    /// the last one `bytes` holds (`TEXTURE_MAX_LEVEL`).
+    fn upload_levels(&self, width: u32, height: u32, format: LevelFormat, bytes: &[u8]) {
+        let gl = self.gl.c();
+        let mut at = 0;
+        let mut last = 0;
+        for (level, w, h) in lower_levels(width, height) {
+            if at == bytes.len() {
+                break;
+            }
+            let len = format.level_bytes(w, h) as usize;
+            let data = &bytes[at..at + len];
+            let (level_i32, w, h) = (level as i32, w as i32, h as i32);
+            unsafe {
+                match format {
+                    LevelFormat::Rgba8 | LevelFormat::Rgba16f => {
+                        let (internal, kind) = if format == LevelFormat::Rgba8 {
+                            (glow::RGBA8, glow::UNSIGNED_BYTE)
+                        } else {
+                            (glow::RGBA16F, glow::HALF_FLOAT)
+                        };
+                        gl.tex_image_2d(
+                            glow::TEXTURE_2D,
+                            level_i32,
+                            internal as i32,
+                            w,
+                            h,
+                            0,
+                            glow::RGBA,
+                            kind,
+                            glow::PixelUnpackData::Slice(Some(data)),
+                        );
+                    }
+                    LevelFormat::Compressed(format) => gl.compressed_tex_image_2d(
+                        glow::TEXTURE_2D,
+                        level_i32,
+                        compressed_internal_format(format) as i32,
+                        w,
+                        h,
+                        0,
+                        len as i32,
+                        data,
+                    ),
+                }
+            }
+            at += len;
+            last = level;
+        }
+        unsafe { gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAX_LEVEL, last as i32) };
     }
 
     /// The active list's target for `target`, (re)allocated on a size or format change. `root`:

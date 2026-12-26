@@ -105,6 +105,7 @@ fn pixels(size: u32) -> payloads::TexturePixels {
         refetchable: false,
         released: false,
         level0_bytes: ((size * size * 4) as usize) as u64,
+        lower: Default::default(),
         compressed: None,
         half: None,
         floats: None,

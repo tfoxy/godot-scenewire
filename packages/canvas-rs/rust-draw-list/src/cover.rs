@@ -1847,6 +1847,7 @@ impl Dirt {
                 crate::TextureOp::Upload { id, .. }
                 | crate::TextureOp::UploadCompressed { id, .. }
                 | crate::TextureOp::UploadHalf { id, .. }
+                | crate::TextureOp::UploadLevels { id, .. }
                 | crate::TextureOp::Free { id }
                 | crate::TextureOp::Surface { id, .. }
                 | crate::TextureOp::Size { id, .. } => id,

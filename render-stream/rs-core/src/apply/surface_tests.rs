@@ -834,6 +834,7 @@ fn image(id: Id, version: i64, byte: u8) -> (Texture, payloads::TexturePixels) {
         refetchable: false,
         released: false,
         level0_bytes: (16) as u64,
+        lower: Default::default(),
         compressed: None,
         half: None,
         floats: None,

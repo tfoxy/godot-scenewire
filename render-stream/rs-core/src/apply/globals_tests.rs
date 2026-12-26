@@ -443,6 +443,7 @@ fn image(s: &mut ResolvedState, store: &mut PayloadStore, id: Id) {
             refetchable: false,
             released: false,
             level0_bytes: 16,
+            lower: Default::default(),
             compressed: None,
             half: None,
             floats: None,

@@ -610,6 +610,7 @@ fn provide_canvas_diffuse(store: &mut PayloadStore) {
             refetchable: false,
             released: false,
             level0_bytes: (16 * 16 * 4) as u64,
+            lower: Default::default(),
             compressed: None,
             half: None,
             floats: None,

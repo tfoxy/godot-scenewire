@@ -24,6 +24,7 @@ fn pixels(seed: u8) -> payloads::TexturePixels {
         refetchable: false,
         released: false,
         level0_bytes: (256) as u64,
+        lower: Default::default(),
         compressed: None,
         half: None,
         floats: None,

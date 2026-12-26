@@ -1,6 +1,8 @@
 //! Verified payloads and record digests reused only during an unmeasured replay prefix.
 
-use render_stream_core::apply::payloads::{verify_decode, Decoded, HashBuild, PayloadStage};
+use render_stream_core::apply::payloads::{
+    verify_decode_levels, Decoded, HashBuild, PayloadStage,
+};
 use render_stream_core::state::Hash;
 use render_stream_core::wire;
 use std::collections::HashMap;
@@ -32,7 +34,7 @@ impl PrefixMemo {
         hash: &Hash,
         version: u8,
     ) -> Result<(), wire::Error> {
-        let decoded = match verify_decode(bytes, hash, version, true) {
+        let decoded = match verify_decode_levels(bytes, hash, version, true, stage.lower_levels) {
             Ok(decoded) => decoded,
             Err(error) => {
                 stage.take(hash);
@@ -146,7 +148,7 @@ pub(crate) mod tests {
         provide(&mut g, hash);
         assert_eq!(g.payload_verify_json(), expected_verify);
         let second = &g.payloads.textures[&hash];
-        let Decoded::Texture(fresh) = verify_decode(bytes, &hash, 8, true).unwrap() else {
+        let Decoded::Texture(fresh) = render_stream_core::apply::payloads::verify_decode(bytes, &hash, 8, true).unwrap() else {
             panic!()
         };
         assert_eq!(second.rgba, fresh.rgba);

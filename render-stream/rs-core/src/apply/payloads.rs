@@ -8,6 +8,7 @@
 //! names (the adapter's `provide`, or the validator's inline resource records): verification
 //! cannot be skipped by drawing from here.
 
+use gsw_canvas_draw_list::{lower_levels, CompressedFormat, LevelFormat};
 use crate::state::{Hash, Primitive};
 use gsw_canvas_draw_list::SharedBytes;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -51,6 +52,18 @@ pub struct TexturePixels {
     pub released: bool,
     /// Level-0 upload bytes, retained even after CPU pixels are released.
     pub level0_bytes: u64,
+    /// `canvas2d`: the levels below level 0.
+    pub lower: LowerLevels,
+}
+
+/// `canvas2d`: a texture's levels below level 0, held as level 0 is (straight RGBA8, RGBA16F or
+/// the source's blocks). Empty without the grant, for a texture with no chain, and after a release.
+#[derive(Clone, Debug, Default)]
+pub struct LowerLevels {
+    /// Level 1 first, tightly packed.
+    pub bytes: Option<SharedBytes>,
+    /// Their length, kept after a release: 0 when none were ever held.
+    pub len: u64,
 }
 
 /// One mesh surface's 2D geometry.
@@ -153,8 +166,55 @@ pub fn texture_rgba8(
     data: &[u8],
 ) -> Result<TexturePixels, String> {
     let n = width as usize * height as usize;
-    // (bytes per channel, channels): 1 byte = unorm8, 2 = half, 4 = f32
-    let (bpc, channels) = match format {
+    let Some((bpc, channels)) = channel_layout(format) else {
+        return Err(format!("texture format {format} has no RGBA8 conversion"));
+    };
+    let px = bpc * channels;
+    if data.len() < n * px {
+        return Err(format!(
+            "texture data {} bytes < {}×{}×{px}",
+            data.len(),
+            width,
+            height
+        ));
+    }
+    let src = &data[..n * px];
+    // PM6b: a curve-sized f32 texture keeps its values too.
+    let floats = (bpc == 4 && height <= 4).then(|| {
+        let mut out = Vec::with_capacity(4 * n);
+        for p in src.chunks_exact(px) {
+            let mut v = [0.0f32, 0.0, 0.0, 1.0];
+            for (i, c) in p.chunks_exact(4).enumerate() {
+                v[i] = f32::from_le_bytes([c[0], c[1], c[2], c[3]]);
+            }
+            out.extend_from_slice(&v);
+        }
+        out
+    });
+    Ok(TexturePixels {
+        width,
+        height,
+        rgba: convert_rgba8(format, bpc, channels, src).into(),
+        format: format.to_string(),
+        mipmaps: false,
+        data_len: data.len(),
+        encoded_len: 0,
+        refetchable: false,
+        released: false,
+        level0_bytes: (4 * n) as u64,
+        compressed: None,
+        half: None,
+        floats,
+        opacity: None,
+        lower: LowerLevels::default(),
+    }
+    .with_opacity())
+}
+
+/// (bytes per channel, channels) of a format with an RGBA8 conversion: 1 byte = unorm8, 2 = half,
+/// 4 = f32.
+fn channel_layout(format: &str) -> Option<(usize, usize)> {
+    Some(match format {
         "L8" | "R8" => (1, 1),
         "LA8" | "RG8" => (1, 2),
         "RGB8" => (1, 3),
@@ -167,32 +227,15 @@ pub fn texture_rgba8(
         "RGH" => (2, 2),
         "RGBH" => (2, 3),
         "RGBAH" => (2, 4),
-        other => return Err(format!("texture format {other} has no RGBA8 conversion")),
-    };
+        _ => return None,
+    })
+}
+
+/// Whole texels of `format` (with `channel_layout` `(bpc, channels)`) as straight RGBA8.
+fn convert_rgba8(format: &str, bpc: usize, channels: usize, src: &[u8]) -> Vec<u8> {
     let px = bpc * channels;
-    if data.len() < n * px {
-        return Err(format!(
-            "texture data {} bytes < {}×{}×{px}",
-            data.len(),
-            width,
-            height
-        ));
-    }
-    let mut rgba = Vec::with_capacity(4 * n);
-    let src = &data[..n * px];
+    let mut rgba = Vec::with_capacity(src.len() / px * 4);
     if bpc > 1 {
-        // PM6b: a curve-sized f32 texture keeps its values too.
-        let floats = (bpc == 4 && height <= 4).then(|| {
-            let mut out = Vec::with_capacity(4 * n);
-            for p in src.chunks_exact(px) {
-                let mut v = [0.0f32, 0.0, 0.0, 1.0];
-                for (i, c) in p.chunks_exact(4).enumerate() {
-                    v[i] = f32::from_le_bytes([c[0], c[1], c[2], c[3]]);
-                }
-                out.extend_from_slice(&v);
-            }
-            out
-        });
         let channel = |c: &[u8]| -> u8 {
             if bpc == 2 {
                 quantize_unorm8(half_to_f32(u16::from_le_bytes([c[0], c[1]])))
@@ -207,23 +250,7 @@ pub fn texture_rgba8(
             }
             rgba.extend_from_slice(&v);
         }
-        return Ok(TexturePixels {
-            width,
-            height,
-            rgba: rgba.into(),
-            format: format.to_string(),
-            mipmaps: false,
-            data_len: data.len(),
-            encoded_len: 0,
-            refetchable: false,
-            released: false,
-            level0_bytes: (4 * n) as u64,
-            compressed: None,
-            half: None,
-            floats,
-            opacity: None,
-        }
-        .with_opacity());
+        return rgba;
     }
     match format {
         "RGBA8" => rgba.extend_from_slice(src),
@@ -253,23 +280,23 @@ pub fn texture_rgba8(
             }
         }
     }
-    Ok(TexturePixels {
-        width,
-        height,
-        rgba: rgba.into(),
-        format: format.to_string(),
-        mipmaps: false,
-        data_len: data.len(),
-        encoded_len: 0,
-        refetchable: false,
-        released: false,
-        level0_bytes: (4 * n) as u64,
-        compressed: None,
-        half: None,
-        floats: None,
-        opacity: None,
+    rgba
+}
+
+/// Whole half-float texels of `channels` channels as RGBA16F.
+fn widen_rgba16f(channels: usize, src: &[u8]) -> Vec<u8> {
+    if channels == 4 {
+        return src.to_vec();
     }
-    .with_opacity())
+    let px = 2 * channels;
+    let mut out = Vec::with_capacity(src.len() / px * 8);
+    for p in src.chunks_exact(px) {
+        // (0, 0, 0, 1.0) in binary16, little-endian; the payload's channels over it
+        let mut v = [0u8, 0, 0, 0, 0, 0, 0x00, 0x3c];
+        v[..px].copy_from_slice(p);
+        out.extend_from_slice(&v);
+    }
+    out
 }
 
 impl TexturePixels {
@@ -302,11 +329,68 @@ impl TexturePixels {
     }
 
     /// The bytes this store holds for the texture (G7k's budget): RGBA8 pixels, or a block
-    /// variant's level 0.
+    /// variant's level 0, and the levels below it.
     pub fn held_bytes(&self) -> u64 {
         self.rgba.len() as u64
             + self.compressed.as_ref().map_or(0, |c| c.len() as u64)
             + self.half.as_ref().map_or(0, |h| h.len() as u64)
+            + self.lower.bytes.as_ref().map_or(0, |l| l.len() as u64)
+    }
+
+    /// The layout of this texture's levels, None for a block format the draw list does not carry.
+    pub fn level_format(&self) -> Option<LevelFormat> {
+        if self.half.is_some() {
+            Some(LevelFormat::Rgba16f)
+        } else if self.compressed.is_some() {
+            CompressedFormat::from_godot(&self.format).map(LevelFormat::Compressed)
+        } else {
+            Some(LevelFormat::Rgba8)
+        }
+    }
+
+    /// `canvas2d`: keep the levels below level 0 that `data`, the source's whole chain from level
+    /// 0 on, holds, converted as level 0 was. Levels are never generated: a chain that ends early
+    /// keeps what it has, and a source with no chain keeps none. Call with the pixels held.
+    pub fn with_lower_levels(mut self, data: &[u8]) -> Self {
+        if !self.mipmaps {
+            return self;
+        }
+        // An uncompressed source is converted, texel for texel; blocks are kept as they are.
+        let layout = channel_layout(&self.format);
+        let blocks = self.compressed.is_some();
+        let level_len = |w: u32, h: u32| -> Option<usize> {
+            if blocks {
+                let format = CompressedFormat::from_godot(&self.format)?;
+                usize::try_from(format.level_bytes(w, h)).ok()
+            } else {
+                layout.map(|(bpc, channels)| w as usize * h as usize * bpc * channels)
+            }
+        };
+        let Some(level0) = level_len(self.width, self.height) else {
+            return self;
+        };
+        let mut end = level0;
+        for (_, w, h) in lower_levels(self.width, self.height) {
+            match level_len(w, h) {
+                Some(n) if end + n <= data.len() => end += n,
+                _ => break,
+            }
+        }
+        if end <= level0 {
+            return self;
+        }
+        let src = &data[level0..end];
+        let bytes: Vec<u8> = match layout {
+            _ if blocks => src.to_vec(),
+            Some((_, channels)) if self.half.is_some() => widen_rgba16f(channels, src),
+            Some((bpc, channels)) => convert_rgba8(&self.format, bpc, channels, src),
+            None => return self,
+        };
+        self.lower = LowerLevels {
+            len: bytes.len() as u64,
+            bytes: Some(bytes.into()),
+        };
+        self
     }
 }
 
@@ -336,18 +420,7 @@ pub fn texture_rgba16f(
             height
         )));
     }
-    let half = if channels == 4 {
-        data[..n * 8].to_vec()
-    } else {
-        let mut out = Vec::with_capacity(8 * n);
-        for p in data[..n * px].chunks_exact(px) {
-            // (0, 0, 0, 1.0) in binary16, little-endian; the payload's channels over it
-            let mut v = [0u8, 0, 0, 0, 0, 0, 0x00, 0x3c];
-            v[..px].copy_from_slice(p);
-            out.extend_from_slice(&v);
-        }
-        out
-    };
+    let half = widen_rgba16f(channels, &data[..n * px]);
     Some(Ok(TexturePixels {
         width,
         height,
@@ -363,6 +436,7 @@ pub fn texture_rgba16f(
         refetchable: false,
         released: false,
         level0_bytes: (8 * n) as u64,
+        lower: LowerLevels::default(),
     }))
 }
 
@@ -398,6 +472,7 @@ pub fn texture_block_level0(
         refetchable: false,
         released: false,
         level0_bytes: len as u64,
+        lower: LowerLevels::default(),
     }))
 }
 
@@ -607,6 +682,7 @@ pub struct PayloadStore {
     pub textures: HashMap<Hash, TexturePixels, HashBuild>,
     pub(super) parameters_only: bool,
     opacity_maps: bool,
+    lower_levels: bool,
     maps: HashMap<Hash, Vec<u8>, HashBuild>,
     map_tables: HashMap<Hash, std::sync::Arc<gsw_canvas_draw_list::opacity::Opacity>, HashBuild>,
     /// Failed block-map bindings since construction; missing bodies and mismatched level 0.
@@ -823,6 +899,7 @@ impl PayloadStore {
         px.rgba = SharedBytes::default();
         px.compressed = None;
         px.half = None;
+        px.lower.bytes = None;
         px.released = true;
         true
     }
@@ -929,6 +1006,25 @@ impl PayloadStore {
         }
     }
 
+    /// `canvas2d`: whether textures keep the levels below level 0 from here on. Turning it off
+    /// drops the ones held.
+    pub fn set_lower_levels(&mut self, on: bool) {
+        self.lower_levels = on;
+        if on {
+            return;
+        }
+        for px in self.textures.values_mut() {
+            let lower = std::mem::take(&mut px.lower);
+            self.bytes = self
+                .bytes
+                .saturating_sub(lower.bytes.map_or(0, |l| l.len() as u64));
+        }
+    }
+
+    pub fn lower_levels(&self) -> bool {
+        self.lower_levels
+    }
+
     /// Verify and ingest one payload (Q14c `provide`): its SHA-256 must equal `expected` (the hash
     /// the wire named; `verify == false` is the `skip-payload-hash` sabotage only), then it is
     /// decoded by its own magic with the decoder's checks (`payload-*` codes) and converted.
@@ -944,14 +1040,19 @@ impl PayloadStore {
         {
             return Ok(());
         }
-        let d = verify_decode(bytes, expected, version, verify)?;
+        let d = verify_decode_levels(bytes, expected, version, verify, self.lower_levels)?;
         self.insert(*expected, d);
         Ok(())
     }
 
     /// A payload [`verify_decode`] already checked against `hash` (G7o2: a staged payload moving
     /// into the store when its transaction is applied).
-    pub fn insert(&mut self, hash: Hash, d: Decoded) {
+    pub fn insert(&mut self, hash: Hash, mut d: Decoded) {
+        if let Decoded::Texture(px) = &mut d {
+            if !self.lower_levels {
+                px.lower = LowerLevels::default();
+            }
+        }
         if self.parameters_only && matches!(&d, Decoded::Shader(_)) {
             return;
         }
@@ -1050,8 +1151,19 @@ pub enum Decoded {
 pub fn verify_decode(
     bytes: &[u8],
     expected: &Hash,
+    version: u8,
+    verify: bool,
+) -> Result<Decoded, crate::wire::Error> {
+    verify_decode_levels(bytes, expected, version, verify, false)
+}
+
+/// [`verify_decode`], keeping a texture's levels below level 0 when `lower` (`canvas2d`).
+pub fn verify_decode_levels(
+    bytes: &[u8],
+    expected: &Hash,
     _version: u8,
     verify: bool,
+    lower: bool,
 ) -> Result<Decoded, crate::wire::Error> {
     use crate::prof;
     let t = prof::start();
@@ -1060,7 +1172,7 @@ pub fn verify_decode(
     }
     prof::add(prof::PAYLOAD_HASH, t);
     let t = prof::start();
-    let d = decode_payload(bytes)?;
+    let d = decode_payload(bytes, lower)?;
     prof::add(prof::PAYLOAD_DECODE, t);
     Ok(d)
 }
@@ -1085,7 +1197,7 @@ fn bad_payload(e: String) -> crate::wire::Error {
 }
 
 /// [`verify_decode`]'s decode by magic, of bytes whose hash was already checked.
-fn decode_payload(bytes: &[u8]) -> Result<Decoded, crate::wire::Error> {
+fn decode_payload(bytes: &[u8], lower: bool) -> Result<Decoded, crate::wire::Error> {
     use crate::payload::{
         classify_payload, decode_mesh, decode_shader, decode_texture, PayloadKind,
     };
@@ -1103,6 +1215,7 @@ fn decode_payload(bytes: &[u8]) -> Result<Decoded, crate::wire::Error> {
                 t.height as u32,
                 t.mipmaps,
                 t.data,
+                lower,
             )?;
             px.encoded_len = bytes.len();
             Decoded::Texture(px)
@@ -1138,13 +1251,14 @@ fn decode_payload(bytes: &[u8]) -> Result<Decoded, crate::wire::Error> {
 }
 
 /// A GRT1 texture's data bytes as the store holds them: block level 0, RGBA16F for a half
-/// format, else straight RGBA8.
+/// format, else straight RGBA8; and with `lower` the levels below it.
 fn texture_pixels(
     format: &str,
     width: u32,
     height: u32,
     mipmaps: bool,
     data: &[u8],
+    lower: bool,
 ) -> Result<TexturePixels, crate::wire::Error> {
     let bad = bad_payload;
 
@@ -1157,7 +1271,7 @@ fn texture_pixels(
         None => texture_rgba8(format, width, height, data).map_err(bad)?,
     };
     px.mipmaps = mipmaps;
-    Ok(px)
+    Ok(if lower { px.with_lower_levels(data) } else { px })
 }
 
 /// The most a size hint reserves up front; a longer body grows its buffer as it arrives.
@@ -1316,6 +1430,11 @@ impl PayloadStream {
     /// The whole payload is in: the SHA-256 check (`resource-hash`, as [`verify_decode`]) and the
     /// decode. Every result and refusal is [`verify_decode`]'s for the same bytes.
     pub fn finish(self) -> Result<(Decoded, usize), crate::wire::Error> {
+        self.finish_levels(false)
+    }
+
+    /// [`Self::finish`], keeping a texture's levels below level 0 when `lower`.
+    fn finish_levels(self, lower: bool) -> Result<(Decoded, usize), crate::wire::Error> {
         use crate::prof;
         use sha2::Digest;
         let t = prof::start();
@@ -1333,11 +1452,11 @@ impl PayloadStream {
         let d = match self.split {
             StreamSplit::Split => {
                 let h = crate::payload::texture_header(&self.header, total)?;
-                let mut px = texture_pixels_owned(h, self.buf)?;
+                let mut px = texture_pixels_owned(h, self.buf, lower)?;
                 px.encoded_len = total;
                 Decoded::Texture(px)
             }
-            _ => decode_payload(&self.buf)?,
+            _ => decode_payload(&self.buf, lower)?,
         };
         prof::add(prof::PAYLOAD_DECODE, t);
         Ok((d, total))
@@ -1349,6 +1468,7 @@ impl PayloadStream {
 fn texture_pixels_owned(
     h: crate::payload::TextureHeader,
     mut data: Vec<u8>,
+    lower: bool,
 ) -> Result<TexturePixels, crate::wire::Error> {
     let level0 = h.width as usize * h.height as usize * 4;
     if h.format == "RGBA8" && !h.mipmaps && data.len() == level0 {
@@ -1370,10 +1490,11 @@ fn texture_pixels_owned(
             half: None,
             floats: None,
             opacity: None,
+            lower: LowerLevels::default(),
         }
         .with_opacity());
     }
-    texture_pixels(&h.format, h.width as u32, h.height as u32, h.mipmaps, &data)
+    texture_pixels(&h.format, h.width as u32, h.height as u32, h.mipmaps, &data, lower)
 }
 
 /// G7o2: payloads verified and decoded when they arrive (a fetch completion, between frames),
@@ -1388,6 +1509,8 @@ pub struct PayloadStage {
     /// Payloads staged (verified) / refused, since the last `clear`.
     pub staged_count: u64,
     pub refused_count: u64,
+    /// `canvas2d`: decode a texture's levels below level 0 too. [`Self::clear`] keeps it.
+    pub lower_levels: bool,
 }
 
 pub struct Staged {
@@ -1421,7 +1544,7 @@ impl PayloadStage {
         version: u8,
         verify: bool,
     ) -> Result<(), crate::wire::Error> {
-        match verify_decode(bytes, expected, version, verify) {
+        match verify_decode_levels(bytes, expected, version, verify, self.lower_levels) {
             Ok(decoded) => {
                 self.staged.insert(
                     *expected,
@@ -1447,7 +1570,7 @@ impl PayloadStage {
     pub fn stage_stream(&mut self, stream: PayloadStream) -> Result<(), crate::wire::Error> {
         let expected = *stream.expected();
         let verify = stream.verify;
-        match stream.finish() {
+        match stream.finish_levels(self.lower_levels) {
             Ok((decoded, bytes)) => {
                 self.staged.insert(
                     expected,

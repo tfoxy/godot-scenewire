@@ -561,6 +561,7 @@ fn static_cache_keeps_texture_sampler_scissor_and_global_uploads() {
             data_len: 1024,
             encoded_len: 0,
             level0_bytes: 1024,
+            lower: Default::default(),
             refetchable: false,
             released: false,
             compressed: None,

@@ -240,6 +240,7 @@ fn synthetic() -> (ResolvedState, Applier, PayloadStore) {
             refetchable: false,
             released: false,
             level0_bytes: (4) as u64,
+            lower: Default::default(),
             compressed: None,
             half: None,
             floats: None,
