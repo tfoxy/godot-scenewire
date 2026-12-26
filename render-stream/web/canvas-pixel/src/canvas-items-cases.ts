@@ -59,9 +59,20 @@ export interface MeshSpec {
    *  `ITEM_UNTEXTURED` when every mesh of the item is untextured. The TypeScript spec draws it as
    *  any white mesh. */
   untextured?: boolean;
+  /** A mipmap filter (`Sampler::MIPMAP` and `DRAW_LOWER_LEVELS`, what the draw list carries for a
+   *  `canvas2d` session). */
+  levels?: MipmapSpec;
   vertices: readonly VertexSpec[];
   /** Triangle list into `vertices`. */
   indices: readonly number[];
+}
+
+/** How a mipmap filter reads the levels below level 0. */
+export interface MipmapSpec {
+  /** Blend the two nearest levels (else take the nearest one). */
+  blend?: boolean;
+  /** A power of two; 1 or absent for an isotropic filter. */
+  anisotropy?: number;
 }
 
 export interface TextureSpec {
@@ -70,6 +81,8 @@ export interface TextureSpec {
   height: number;
   /** Straight RGBA8. */
   rgba: Uint8Array;
+  /** The levels below level 0, straight RGBA8, level 1 first and packed. */
+  lower?: Uint8Array;
 }
 
 export interface ItemsCase {
@@ -115,7 +128,16 @@ const BLEND_CODES: Record<Blend, number> = {
 const WRAP_CODES: Record<Wrap, number> = { clamp: 0, repeat: 1, mirror: 2 };
 
 export function samplerBits(mesh: MeshSpec): number {
-  return (mesh.filter === "linear" ? 1 : 0) | (WRAP_CODES[mesh.wrap] << 1);
+  const bits =
+    (mesh.filter === "linear" ? 1 : 0) | (WRAP_CODES[mesh.wrap] << 1);
+  if (!mesh.levels) return bits;
+  // Sampler::MIPMAP 8, MIPMAP_LINEAR 16, log2 of the anisotropy from bit 5.
+  return (
+    bits |
+    8 |
+    (mesh.levels.blend ? 16 : 0) |
+    (Math.log2(mesh.levels.anisotropy ?? 1) << 5)
+  );
 }
 
 /** The state `gsw_canvas_draw_list::mergeable` compares, as a key (texture and sampler apart). */
@@ -232,9 +254,12 @@ export function encodePdl1(spec: ItemsCase, frame: number): Uint8Array {
     u32(mesh.program ?? 0);
     const scissor = mesh.scissor ?? [0, 0, 0, 0];
     for (const v of scissor) i32(v);
-    // Draw::flags: DRAW_SCISSOR 1, DRAW_MSDF 2, DRAW_UNTEXTURED 4.
+    // Draw::flags: DRAW_SCISSOR 1, DRAW_MSDF 2, DRAW_UNTEXTURED 4, DRAW_LOWER_LEVELS 512.
     u32(
-      (mesh.scissor ? 1 : 0) | (mesh.msdf ? 2 : 0) | (mesh.untextured ? 4 : 0),
+      (mesh.scissor ? 1 : 0) |
+        (mesh.msdf ? 2 : 0) |
+        (mesh.untextured ? 4 : 0) |
+        (mesh.levels ? 512 : 0),
     );
     if (version === 2) {
       fl(mesh.msdf?.[0] ?? 0);
@@ -255,6 +280,7 @@ export interface QuadOptions {
   wrap?: Wrap;
   blend?: Blend;
   scissor?: readonly [number, number, number, number];
+  levels?: MipmapSpec;
   /** Corner colours top-left, top-right, bottom-right, bottom-left (STRAIGHT). */
   colors?: readonly [Rgba, Rgba, Rgba, Rgba];
   /** `[u0, v0, u1, v1]`. */
@@ -286,6 +312,7 @@ export function quad(
     ...(options.program ? { program: options.program } : {}),
     ...(options.msdf ? { msdf: options.msdf } : {}),
     ...(options.untextured ? { untextured: true } : {}),
+    ...(options.levels ? { levels: options.levels } : {}),
     vertices: [
       { pos: [x, y], uv: [u0, v0], color: c[0] },
       { pos: [x + w, y], uv: [u1, v0], color: c[1] },

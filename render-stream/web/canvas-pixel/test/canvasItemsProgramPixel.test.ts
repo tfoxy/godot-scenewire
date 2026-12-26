@@ -181,6 +181,10 @@ describe.skipIf(!ENABLED)(
       for (const id of spec.failing ?? [])
         expect(result.defineErrors[id]).toMatch(/link failed|ERROR/);
       expect(result.stats.drawsSkipped).toBe(spec.skipped ?? 0);
+      if (spec.slotCalls !== undefined)
+        expect(result.stats.slotCalls, `${name}: four-slot calls`).toBe(
+          spec.slotCalls,
+        );
       const problems: string[] = [];
       for (const e of spec.expect) {
         const [x0, y0, w, h] = e.rect;
@@ -296,6 +300,10 @@ describe.skipIf(!ENABLED)(
       );
       // The first frame is always full (FullReason::First).
       expect(result.frames[0].damageMode).toBe(1);
+      const probes = DAMAGE_CASES.find((c) => c.name === name)?.probes ?? [];
+      expect(result.frames.map((f) => f.probes)).toEqual(
+        result.frames.map((_, i) => probes.map((p) => [...p.rgba[i]])),
+      );
       return result;
     }
 
@@ -311,13 +319,51 @@ describe.skipIf(!ENABLED)(
         expect(result.keepsRegistered.every(Boolean)).toBe(true);
         const moved = result.frames.slice(1);
         expect(moved.map((f) => f.damageMode)).toEqual(moved.map(() => 2));
-        for (const f of moved) expect(f.damagePermille).toBeLessThan(500);
+        const bound =
+          DAMAGE_CASES.find((c) => c.name === name)?.maxPermille ?? 500;
+        for (const f of moved) expect(f.damagePermille).toBeLessThan(bound);
       },
       120000,
     );
 
+    it("an anisotropic mipmap filter: the smaller of the wanted value and the device's limit", async ({
+      skip,
+    }) => {
+      const result = await page.evaluate(() =>
+        window.__gswCanvasItemsPrograms.anisotropy(),
+      );
+      skip(
+        !result.supported,
+        "no EXT_texture_filter_anisotropic on this device",
+      );
+      console.log(
+        `canvas-items anisotropy: limit ${result.limit}, set ${result.values.join(", ")}`,
+      );
+      expect(result.glError).toBe(0);
+      expect(result.values).toEqual([
+        Math.min(4, result.limit),
+        Math.min(16, result.limit),
+        1,
+      ]);
+    }, 120000);
+
+    it.each([
+      ["y-down"],
+      ["godot"],
+    ])("levels that arrive (%s) reach a surface that samples a root texture", async (orientation) => {
+      const result = await page.evaluate(
+        (godot) => window.__gswCanvasItemsPrograms.surfaceLevels(godot),
+        orientation === "godot",
+      );
+      expect(result.glError).toBe(0);
+      expect([result.before, result.after]).toEqual([
+        [255, 0, 0, 255],
+        [0, 255, 0, 255],
+      ]);
+    }, 120000);
+
     it.each(
-      DAMAGE_CASES.map((c) => [c.name]),
+      DAMAGE_CASES.filter((c) => c.keeps.length > 0).map((c) => [c.name]),
     )("%s (damage on, vertex stage not proved to keep positions): every moved frame plans full by area", async (name) => {
       const result = await damage(name, "godot", false);
       const moved = result.frames.slice(1);

@@ -5,7 +5,7 @@
 use super::{
     CanvasItemsExecutor, ExecOptions, FenceState, Sabotage, SurfacePass, replace_marking_changes,
 };
-use gsw_canvas_draw_list::{DrawList, TextureOp, pdl1};
+use gsw_canvas_draw_list::{DrawList, LevelFormat, TextureOp, pdl1};
 use wasm_bindgen::prelude::*;
 
 fn js(error: impl std::fmt::Display) -> JsValue {
@@ -230,6 +230,22 @@ impl CanvasItemsTestHarness {
             return Err(js("upload_texture: rgba length is not 4·w·h"));
         }
         self.list.upload_texture(id, width, height, rgba);
+        Ok(())
+    }
+
+    /// Queue the levels below level 0 of an uploaded RGBA8 texture, level 1 first and packed.
+    pub fn upload_texture_levels(
+        &mut self,
+        id: u32,
+        width: u32,
+        height: u32,
+        levels: &[u8],
+    ) -> Result<(), JsValue> {
+        let levels = std::sync::Arc::new(levels.to_vec());
+        let format = LevelFormat::Rgba8;
+        if !self.list.upload_levels(id, width, height, format, &levels, true) {
+            return Err(js("upload_texture_levels: not a chain of lower levels"));
+        }
         Ok(())
     }
 

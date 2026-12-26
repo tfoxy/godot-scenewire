@@ -21,6 +21,7 @@ import {
   type QuadOptions,
   quad,
   type Rgba,
+  type TextureSpec,
   texture,
 } from "./canvas-items-cases";
 
@@ -63,6 +64,8 @@ export interface ProgramCase {
   /** An executor sabotage (`Sabotage::parse`) the case runs under; its expectations are the
    * sabotaged arithmetic, so the honest cases' values cannot pass it. */
   sabotage?: string;
+  /** Draw calls the four-slot program must take (`ExecStats::slot_calls`), once it is linked. */
+  slotCalls?: number;
 }
 
 const server = (text: string): string => text.replace(/[ \t]+/g, " ");
@@ -904,6 +907,225 @@ function lightingOutputsCase(): ProgramCase {
   };
 }
 
+// ---- canvas2d mipmap filters: every level has a colour of its own ---------------------
+
+/** Red, green, blue, yellow, magenta: level 0 and the four below it of a 16² texture. */
+const LEVEL_COLOURS: readonly Rgba[] = [
+  [255, 0, 0, 255],
+  [0, 255, 0, 255],
+  [0, 0, 255, 255],
+  [255, 255, 0, 255],
+  [255, 0, 255, 255],
+];
+
+/** A 16x16 texture with `levels` levels below level 0 (0: level 0 alone), its texel at `x` of the
+ *  `side`-texel level `level` from `colour`. */
+function levelled(
+  id: number,
+  levels = 4,
+  colour = (level: number, _x: number, _side: number) => LEVEL_COLOURS[level],
+): TextureSpec {
+  const image = (level: number): TextureSpec => {
+    const side = 16 >> level;
+    return texture(
+      id,
+      side,
+      side,
+      Array.from({ length: side * side }, (_, i) =>
+        colour(level, i % side, side),
+      ),
+    );
+  };
+  const lower = Array.from({ length: levels }, (_, l) => [
+    ...image(l + 1).rgba,
+  ]).flat();
+  return {
+    ...image(0),
+    ...(levels > 0 ? { lower: Uint8Array.from(lower) } : {}),
+  };
+}
+
+/** [`levelled`], but level 1 is green on its left half and blue on its right: its wrap shows. */
+const halved = (id: number): TextureSpec =>
+  levelled(id, 4, (level, x, side) =>
+    level === 1 ? LEVEL_COLOURS[x < side / 2 ? 1 : 2] : LEVEL_COLOURS[level],
+  );
+
+const RED = px(1, 0, 0);
+const GREEN = px(0, 1, 0);
+const BLUE = px(0, 0, 1);
+
+const exact = (
+  rect: Expectation["rect"],
+  rgba: Rgba,
+  why: string,
+): Expectation => ({ rect, rgba, maxDelta: 0, why });
+
+/** The builtin draw over a 16² texture: `w` pixels across it is level `log2(16 / w)`. */
+function mipmapLevelsCase(): ProgramCase {
+  const sampled = (
+    x: number,
+    y: number,
+    side: number,
+    options: QuadOptions = {},
+  ) => at(x, y, side, side, { texture: 1, levels: {}, ...options });
+  const blend = { levels: { blend: true } };
+  // 16 texels over 6 pixels: level 1.415, so 0.415 of level 2 over level 1.
+  const between = px(0, 1 - 0.415, 0.415);
+  const tolerant = (rect: Expectation["rect"], why: string): Expectation => ({
+    rect,
+    rgba: between,
+    maxDelta: 16,
+    why,
+  });
+  return {
+    name: "mipmapLevels",
+    items: scene(
+      "mipmapLevels",
+      [
+        sampled(0, 0, 8),
+        sampled(10, 0, 4),
+        sampled(16, 0, 8, blend),
+        sampled(26, 0, 4, blend),
+        sampled(32, 0, 6),
+        sampled(40, 0, 6, blend),
+        sampled(48, 0, 6, { ...blend, filter: "linear" }),
+        // No mipmap filter: the one draw here that the four-slot program may take.
+        at(0, 12, 8, 8, { texture: 1 }),
+        // The levels of texture 2 are not there: level 0, never an incomplete texture's black.
+        sampled(10, 12, 8, { texture: 2 }),
+        sampled(20, 12, 4, { texture: 2, filter: "linear", ...blend }),
+        // Twice across level 1 of the halved texture, 16x8 pixels.
+        at(0, 24, 16, 8, {
+          texture: 3,
+          levels: {},
+          wrap: "repeat",
+          uv: [0, 0, 2, 1],
+        }),
+        at(20, 24, 16, 8, { texture: 3, levels: {}, uv: [0, 0, 2, 1] }),
+      ],
+      [levelled(1), levelled(2, 0), halved(3)],
+    ),
+    programs: [],
+    bindings: [],
+    slotCalls: 1,
+    expect: [
+      exact([0, 0, 8, 8], GREEN, "nearest between levels, 1/2: level 1"),
+      exact([10, 0, 4, 4], BLUE, "nearest between levels, 1/4: level 2"),
+      exact([16, 0, 8, 8], GREEN, "blended, 1/2: level 1"),
+      exact([26, 0, 4, 4], BLUE, "blended, 1/4: level 2"),
+      exact([32, 0, 6, 6], GREEN, "nearest between levels, 3/8: level 1"),
+      tolerant([40, 0, 6, 6], "blended, 3/8: between levels 1 and 2"),
+      tolerant([48, 0, 6, 6], "linear and blended, 3/8"),
+      exact([0, 12, 8, 8], RED, "no mipmap filter: level 0"),
+      exact([10, 12, 8, 8], RED, "levels not there yet: level 0"),
+      exact([20, 12, 4, 4], RED, "levels not there yet, linear: level 0"),
+      exact([0, 24, 4, 8], GREEN, "repeat, first half"),
+      exact([4, 24, 4, 8], BLUE, "repeat, second half"),
+      exact([8, 24, 4, 8], GREEN, "repeat, first half again"),
+      exact([12, 24, 4, 8], BLUE, "repeat, second half again"),
+      exact([20, 24, 4, 8], GREEN, "clamp, first half"),
+      exact([24, 24, 4, 8], BLUE, "clamp, second half"),
+      exact([28, 24, 8, 8], BLUE, "clamp: the edge's colour beyond it"),
+    ],
+  };
+}
+
+const LEVEL_MAP = server(`shader_type canvas_item;
+
+uniform sampler2D level_map : filter_nearest_mipmap;
+
+void fragment() {
+	COLOR = texture(level_map, UV);
+}
+`);
+/** `Sampler::MIPMAP` with nearest filtering and clamp. */
+const NEAREST_MIPMAP = 8;
+
+const levelMap = (slot: number, map: number): BindingSpec => ({
+  slot,
+  program: 1,
+  samplers: [{ name: "level_map", texture: map, sampler: NEAREST_MIPMAP }],
+});
+
+/** A shader's own sampler with a mipmap hint, and a canvas texture's specular map. */
+function programMipmapSamplersCase(): ProgramCase {
+  const mapped = (x: number, side: number, program: number) =>
+    at(x, 0, side, side, { program, levels: {} });
+  return {
+    name: "programMipmapSamplers",
+    items: scene(
+      "programMipmapSamplers",
+      [mapped(0, 8, 1), mapped(10, 4, 1), mapped(16, 4, 2), mapped(24, 8, 3)],
+      [levelled(1), levelled(2, 0)],
+    ),
+    programs: [
+      // The transpile a `canvas2d` session takes: it accepts the mipmap hint.
+      { id: 1, code: LEVEL_MAP, canvasMaps: true },
+      { id: 2, code: SPECULAR_RGB, canvasMaps: true },
+    ],
+    bindings: [
+      levelMap(0, 1),
+      {
+        slot: 1,
+        program: 2,
+        uniforms: [{ name: "GSW_SPECULAR_SHININESS", float: [1, 1, 1, 1] }],
+        samplers: [
+          { name: "GSW_SPECULAR_MAP", texture: 1, sampler: NEAREST_MIPMAP },
+        ],
+      },
+      levelMap(2, 2),
+    ],
+    expect: [
+      exact([0, 0, 8, 8], GREEN, "hinted sampler, 1/2: level 1"),
+      exact([10, 0, 4, 4], BLUE, "hinted sampler, 1/4: level 2"),
+      exact([16, 0, 4, 4], BLUE, "specular map, 1/4: level 2"),
+      exact([24, 0, 8, 8], RED, "hinted sampler, no levels yet: level 0"),
+    ],
+  };
+}
+
+/** Three filters whose sampler objects the page reads back: anisotropy 4, 16 and none. Not in
+ *  [`buildProgramCases`]: its expectation is the samplers', not the pixels'. */
+export function anisotropyCase(): ProgramCase {
+  const sampled = (x: number, anisotropy: number) =>
+    at(x, 0, 4, 16, { texture: 1, levels: { blend: true, anisotropy } });
+  return {
+    name: "mipmapAnisotropy",
+    items: scene(
+      "mipmapAnisotropy",
+      [sampled(0, 4), sampled(8, 16), sampled(16, 1)],
+      [levelled(1)],
+    ),
+    programs: [],
+    bindings: [],
+    expect: [],
+  };
+}
+
+/** A surface that samples a root texture whose levels arrive after its first frame: the surface
+ *  quad is half the texture's size, the root draws the surface 1:1. */
+export function surfaceLevelsCase(): {
+  root: ItemsCase;
+  surface: ItemsCase;
+  /** The texture id the root samples the surface by. */
+  alias: number;
+} {
+  const target = (name: string, meshes: ItemsCase["meshes"]): ItemsCase => ({
+    ...scene(name, meshes, [levelled(1)]),
+    width: 8,
+    height: 8,
+    format: "rgba8",
+  });
+  return {
+    root: target("surfaceLevelsRoot", [at(0, 0, 8, 8, { texture: 7 })]),
+    surface: target("surfaceLevels", [
+      at(0, 0, 8, 8, { texture: 1, levels: {} }),
+    ]),
+    alias: 7,
+  };
+}
+
 export function buildProgramCases(): ProgramCase[] {
   return [
     ...msdfCases(),
@@ -1394,11 +1616,15 @@ export function buildProgramCases(): ProgramCase[] {
         },
       ],
     },
+    mipmapLevelsCase(),
+    programMipmapSamplersCase(),
   ];
 }
 
 export function programCaseByName(name: string): ProgramCase {
-  const c = buildProgramCases().find((x) => x.name === name);
+  const c = [...buildProgramCases(), anisotropyCase()].find(
+    (x) => x.name === name,
+  );
   if (!c) throw new Error(`no program case ${name}`);
   return c;
 }
@@ -1417,6 +1643,51 @@ export interface ProgramDamageCase {
   /** Programs whose code keeps positions (a receiver proves it from the code,
    *  `ProgramInfo::vertex_moves`; the test executor is told). */
   keeps: number[];
+  /** Textures whose levels below level 0 arrive before the second frame. */
+  lateLevels?: number[];
+  /** Pixels of the damage-on target: one colour per frame. */
+  probes?: { x: number; y: number; rgba: Rgba[] }[];
+  /** A bound on every moved frame's redrawn area (500 without it). */
+  maxPermille?: number;
+}
+
+/** Levels arrive and nothing else changes: the draws that sample the texture, a builtin one and
+ *  one through a program sampler, are redrawn and show level 1; the large draw of another texture
+ *  is not. */
+function levelsArriveDamageCase(): ProgramDamageCase {
+  const still = () =>
+    Array.from({ length: 4 }, () => ({ xform: IDENTITY, modulate: WHITE }));
+  const items: ItemsCase = {
+    name: "mipmapLevelsArrive",
+    width: 160,
+    height: 128,
+    format: "rgba8",
+    opaque: true,
+    clear: CLEAR,
+    textures: [levelled(1), QUADRANTS],
+    meshes: [
+      at(8, 8, 8, 8, { item: 0, texture: 1, levels: {} }),
+      at(24, 8, 8, 8, { item: 1, program: 1, levels: {} }),
+      // Larger than the bound: a redraw of it would show in the area.
+      at(40, 40, 112, 80, { item: 2, texture: 2 }),
+      at(8, 24, 8, 8, { item: 3, texture: 1 }),
+    ],
+    frames: [still(), still()],
+  };
+  return {
+    name: "mipmapLevelsArrive",
+    items,
+    programs: [{ id: 1, code: LEVEL_MAP, canvasMaps: true }],
+    bindings: [levelMap(0, 1)],
+    keeps: [],
+    lateLevels: [1],
+    probes: [
+      { x: 12, y: 12, rgba: [RED, GREEN] },
+      { x: 28, y: 12, rgba: [RED, GREEN] },
+      { x: 12, y: 28, rgba: [RED, RED] },
+    ],
+    maxPermille: 100,
+  };
 }
 
 /** A tint shader whose `vertex()` only hands the vertex colour on through a varying. */
@@ -1594,7 +1865,7 @@ function vertexKeepsDamageCase(): ProgramDamageCase {
 }
 
 export function buildProgramDamageCases(): ProgramDamageCase[] {
-  return [vertexKeepsDamageCase()];
+  return [vertexKeepsDamageCase(), levelsArriveDamageCase()];
 }
 
 export function programDamageCaseByName(name: string): ProgramDamageCase {
