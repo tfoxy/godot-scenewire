@@ -1751,6 +1751,7 @@ bool Mirror::texture_replace_recover(std::uint64_t t_rid, std::uint64_t b_rid,
   // t names nothing: the copied content brings no diffuse, and a proxy was refused above.
   textures_.emplace(t.id, std::move(t));
   forget_map_rid(b_rid);  // the engine frees `b`; a map naming it falls back to the default
+  global_texture_gone(b_rid);
   for (auto &entry : textures_.unmarked()) {  // VS2: b's proxies now alias t (texture_storage.cpp)
     Texture &proxy = entry.second;
     if (proxy.kind == TextureKind::Proxy && proxy.status == TextureStatus::Ok &&
@@ -1780,6 +1781,7 @@ void Mirror::texture_replace(std::uint64_t t_rid, std::uint64_t b_rid, std::uint
   Texture *t = find_texture(t_rid);
   Texture *b = find_texture(b_rid);
   if (t == nullptr && b == nullptr) {
+    global_texture_gone(b_rid);
     return;
   }
   if ((t != nullptr && t->kind == TextureKind::Proxy) ||
@@ -1787,6 +1789,7 @@ void Mirror::texture_replace(std::uint64_t t_rid, std::uint64_t b_rid, std::uint
     return;  // VS2: GLES3 refuses to replace a proxy or by a proxy (texture_storage.cpp)
   }
   ++epoch_;
+  global_texture_gone(b_rid);  // the engine frees `b`, known here or not
   if (t != nullptr) {
     t->version += 1;
     if (b != nullptr) {

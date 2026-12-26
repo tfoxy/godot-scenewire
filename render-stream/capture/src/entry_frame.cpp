@@ -429,6 +429,10 @@ void stream_publish(uint64_t frame) {
   // P3-TM: this iteration's shader time (a mirror change only while a TIME reader exists).
   rs::mirror_instance().set_shader_time(rs::shader_clock().total);
   read_root_clear_color();  // canvas2d; off, one branch
+  if (g_rearm.canvas2d) {
+    // Before the epoch is read, so that a global's change counts in this frame's.
+    rs::mirror_instance().service_globals();
+  }
   hints_frame(frame);  // off, one branch
   uint64_t epoch = rs::mirror_epoch();
   // With a live server the served set holds the current state's payloads, pinned

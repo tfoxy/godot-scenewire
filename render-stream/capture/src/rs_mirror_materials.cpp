@@ -846,18 +846,92 @@ void Mirror::take_shader_code(Shader *shader, const ShaderCodeInput &code,
 bool Mirror::globals_ready(const ShaderCopy &copy) const {
   if (!copy.globals_parsed || copy.globals.empty()) return false;
   return std::all_of(copy.globals.begin(), copy.globals.end(), [this](const ShaderGlobal &global) {
-    const std::int32_t type = globals_.known_type(global.name);
-    return type >= 0 && global.type == global_shader_datatype(type);
+    const auto it = pub_global_types_.find(global.name);
+    return it != pub_global_types_.end() && global.type == global_shader_datatype(it->second);
   });
 }
 
-void Mirror::global_changed(const std::string &name) {
+void Mirror::global_texture_gone(std::uint64_t rid) {
+  if (globals_.texture_freed(rid)) globals_dirty_ = true;
+}
+
+namespace {
+
+// Whether two published globals are the same on the wire, their numbers bit for bit.
+bool same_global(const rs2::Param &a, const rs2::Param &b) {
+  return a.name == b.name && a.type == b.type && a.n == b.n && a.has_tex == b.has_tex &&
+         a.tex == b.tex && a.floats.size() == b.floats.size() &&
+         (a.floats.empty() ||
+          std::memcmp(a.floats.data(), b.floats.data(), a.floats.size() * sizeof(double)) == 0);
+}
+
+}  // namespace
+
+void Mirror::publish_globals() {
+  const auto id_of = [this](std::uint64_t rid) -> std::uint32_t {
+    const auto it = texture_by_rid_.find(rid);
+    return it == texture_by_rid_.end() ? 0 : it->second;
+  };
+  for (const GlobalSampler &sampler : global_samplers_) {
+    if (id_of(sampler.rid) != sampler.id) globals_dirty_ = true;
+  }
+  if (globals_dirty_) {
+    globals_dirty_ = false;
+    global_samplers_.clear();
+    auto table = std::make_shared<std::vector<rs2::Param>>();
+    std::map<std::string, std::int32_t> types;
+    for (const std::string &name : globals_.declared()) {
+      std::optional<GlobalWire> value = globals_.value(name);
+      if (!value) continue;
+      rs2::Param param;
+      param.name = name;
+      param.type = value->type;
+      param.n = value->n;
+      param.floats = std::move(value->floats);
+      if (value->tex_rid != 0) {
+        param.has_tex = true;
+        param.tex = id_of(value->tex_rid);
+        global_samplers_.push_back({value->tex_rid, param.tex});
+        if (param.tex == 0) continue;  // no texture table holds it: the global is not known
+      }
+      types.emplace(name, globals_.known_type(name));
+      table->push_back(std::move(param));
+    }
+    std::sort(table->begin(), table->end(), [](const rs2::Param &a, const rs2::Param &b) {
+      return rs2::param_name_less(a.name, b.name);
+    });
+    static const std::vector<rs2::Param> kNone;
+    const std::vector<rs2::Param> &published = pub_globals_ ? *pub_globals_ : kNone;
+    if (!std::equal(table->begin(), table->end(), published.begin(), published.end(), same_global)) {
+      ++epoch_;
+      pub_globals_ = table->empty() ? nullptr : std::move(table);
+    }
+    if (types != pub_global_types_) {
+      std::set<std::string> moved;
+      for (const auto &entry : types) {
+        const auto was = pub_global_types_.find(entry.first);
+        if (was == pub_global_types_.end() || was->second != entry.second) moved.insert(entry.first);
+      }
+      for (const auto &entry : pub_global_types_) {
+        if (types.count(entry.first) == 0) moved.insert(entry.first);
+      }
+      pub_global_types_ = std::move(types);
+      rejudge_global_readers(moved);
+    }
+  }
+  for (const GlobalSampler &sampler : global_samplers_) {
+    if (sampler.id != 0) note_proxy_use(sampler.id, 0);  // VS2: an unresolved proxy gains a consumer
+  }
+}
+
+void Mirror::rejudge_global_readers(const std::set<std::string> &names) {
   ResMap<Shader>::Map &map = shaders_.unmarked();
   for (auto &entry : map) {
     Shader &shader = entry.second;
     const auto &globals = shader.copy.globals;
-    if (std::none_of(globals.begin(), globals.end(),
-                     [&name](const ShaderGlobal &global) { return global.name == name; })) {
+    if (std::none_of(globals.begin(), globals.end(), [&names](const ShaderGlobal &global) {
+          return names.count(global.name) != 0;
+        })) {
       continue;
     }
     const std::string before = shader_reason(shader);

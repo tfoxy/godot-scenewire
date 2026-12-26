@@ -1065,7 +1065,7 @@ void hook_free(void *self, RID rid) {
     rs::registry_note_free(rid.id);  // LAR0 (design R5): erased before the call is forwarded
   }
   if (g_canvas2d && !streaming()) {
-    mirror().forget_root_calls(rid.id);  // free_rid() below does it while streaming
+    mirror().forget_freed_rid(rid.id);  // free_rid() below does it while streaming
   }
   if (g_viewports_live.load(std::memory_order_relaxed)) {
     scenario_note(rid.id, 0);  // VS2: a freed instance leaves its scenario
@@ -1224,6 +1224,9 @@ void hook_texture_replace(void *self, RID texture, RID by_texture) {
   std::lock_guard<std::mutex> order(g_texture_order);
   const bool omit = omitted("texture_replace");
   bool registered = false;
+  if (g_canvas2d && !streaming() && texture.id != by_texture.id) {
+    mirror().forget_freed_rid(by_texture.id);  // texture_replace() below does it while streaming
+  }
   if (streaming() && !omit) {
     // A target the mirror does not know takes the replacement content and publishes what named it:
     // a refused one, or, under adoption, one still queued or never seen.

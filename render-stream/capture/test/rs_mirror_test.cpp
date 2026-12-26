@@ -235,7 +235,7 @@ void test_canvas2d_root_view() {
     if (streaming) {
       freed.free_rid(kRootViewport, 1);
     } else {
-      freed.forget_root_calls(kRootViewport);
+      freed.forget_freed_rid(kRootViewport);
     }
     bind_root(&freed);
     freed.set_root_view_start(3, false, false);
@@ -3974,6 +3974,157 @@ void test_material_unresolved_default() {
   check(m.stats().hc_shadow_mismatches == 0, "the cached material equals the full walk");
 }
 
+// canvas2d: the table of globals a snapshot carries: its values and order, the samplers that name
+// the texture table, and that an `ok` shader finds every global it reads in the same snapshot.
+void test_published_globals() {
+  using grc::rs::GlobalShaderCall;
+  using grc::rs::GlobalType;
+  using grc::rs::GlobalValue;
+  using grc::rs2::ShaderStatus;
+  using grc::rs2::VariantType;
+  const auto number = [](double d) {
+    GlobalValue v;
+    v.kind = GlobalValue::Kind::Float;
+    v.d = d;
+    return v;
+  };
+  const auto texture = [](std::uint64_t rid) {
+    GlobalValue v;
+    v.kind = rid != 0 ? GlobalValue::Kind::Rid : GlobalValue::Kind::Nil;
+    v.rid = rid;
+    return v;
+  };
+  const auto add = [](Mirror &m, const char *name, GlobalType type, const GlobalValue &v) {
+    m.global_shader_call({GlobalShaderCall::Remove, name, 0, GlobalValue{}});
+    m.global_shader_call({GlobalShaderCall::Add, name, static_cast<std::int32_t>(type), v});
+  };
+  const auto set = [](Mirror &m, const char *name, const GlobalValue &v,
+                      GlobalShaderCall call = GlobalShaderCall::Set) {
+    m.global_shader_call({call, name, 0, v});
+  };
+  const auto listed = [](const Snapshot &s) {
+    std::string out;
+    if (s.globals) {
+      for (const auto &g : *s.globals) out += g.name + " ";
+    }
+    return out;
+  };
+  const auto find = [](const Snapshot &s, const char *name) -> const grc::rs2::Param * {
+    if (s.globals) {
+      for (const auto &g : *s.globals) {
+        if (g.name == name) return &g;
+      }
+    }
+    return nullptr;
+  };
+  std::uint64_t seq = 0;
+  const auto take = [&seq](Mirror &m) {
+    ++seq;
+    return m.snapshot(seq, seq).state;
+  };
+
+  Mirror m;
+  bind_root(&m);
+  m.set_canvas2d(true);
+  m.set_hc_shadow(true);
+  check(!take(m).globals, "no global: no table");
+  // U+10000 sorts below U+E000 in UTF-16, though its bytes are greater.
+  add(m, "\xee\x80\x80", GlobalType::Float, number(1.0));
+  add(m, "\xf0\x90\x80\x80", GlobalType::Float, number(2.0));
+  add(m, "wind", GlobalType::Float, number(std::numeric_limits<double>::quiet_NaN()));
+  const Snapshot first = take(m);
+  check(listed(first) == "wind \xf0\x90\x80\x80 \xee\x80\x80 ", "the table is in the engine's name order");
+  set(m, "wind", number(std::numeric_limits<double>::quiet_NaN()));
+  check(take(m).globals == first.globals, "a set to the same bits keeps the table");
+  set(m, "wind", number(0.5), GlobalShaderCall::SetOverride);
+  const Snapshot overridden = take(m);
+  check(find(overridden, "wind") && find(overridden, "wind")->floats == std::vector<double>{0.5},
+        "the table holds the value that shaders see");
+  set(m, "wind", number(0.75));
+  check(take(m).globals == overridden.globals, "a set under an override keeps the table");
+  const std::uint64_t settled = m.epoch();
+  set(m, "wind", number(0.75));
+  m.service_globals();
+  check(m.epoch() == settled, "a set that shows nothing new moves no epoch");
+  set(m, "wind", number(0.25), GlobalShaderCall::SetOverride);
+  m.service_globals();
+  const std::uint64_t moved = m.epoch();
+  check(moved > settled, "a new value moves the epoch before any snapshot");
+  take(m);
+  check(m.epoch() == moved, "and the snapshot moves it no further");
+
+  // A sampler over a texture that no table holds is left out, and its shader is refused.
+  grc::rs::ShaderCodeInput code = shader_input(kTint, "unsupported", "shader-global-uniform");
+  code.copy.uses = {"global_uniform"};
+  code.copy.globals = {{"sampler2D", "noise"}};
+  m.shader_create_from_code(0x800, code, 1);
+  // Whether shader 1 is ok, after checking that an ok one finds its global in the same snapshot.
+  const auto judge = [&](bool ok, std::uint32_t tex, const char *what) {
+    const Snapshot s = take(m);
+    const auto *sh = shader(s, 1);
+    const grc::rs2::Param *noise = find(s, "noise");
+    check(sh && (sh->status == ShaderStatus::Ok) == ok, what);
+    check(!ok || noise != nullptr, what);
+    check(tex == 0 ? noise == nullptr || !noise->has_tex
+                   : noise && noise->type == VariantType::Rid && noise->has_tex && noise->tex == tex &&
+                         s.textures.index_of(tex) < s.textures.size(),
+          what);
+    return sh ? sh->version : 0;
+  };
+  add(m, "noise", GlobalType::Sampler2d, texture(0x500));
+  const std::uint64_t refused = judge(false, 0, "a sampler over no texture of the table: left out");
+  m.texture_2d_placeholder_create(0x500, 2);
+  const std::uint64_t arrived = judge(true, 1, "the texture arrives: the global and the shader follow");
+  check(arrived > refused, "the shader takes a new version");
+  set(m, "noise", texture(0));
+  judge(true, 0, "no texture: nil, and the shader stays ok");
+  check(find(take(m), "noise") && find(take(m), "noise")->type == VariantType::Nil,
+        "a sampler without a texture is nil");
+  set(m, "noise", texture(0x500));
+  judge(true, 1, "the texture again");
+  m.free_rid(0x500, 3);
+  judge(false, 0, "a freed texture: the global is left out, not nil");
+  m.texture_2d_placeholder_create(0x500, 3);
+  judge(false, 0, "the engine's global still holds the freed one, whatever the table holds");
+
+  // texture_replace frees the by-texture, with a known target or none.
+  set(m, "noise", texture(0x501));
+  m.texture_2d_placeholder_create(0x501, 4);
+  m.texture_2d_placeholder_create(0x502, 4);
+  judge(true, 3, "a set names another texture");
+  m.texture_replace(0x502, 0x501, 4);
+  judge(false, 0, "a texture consumed by a replace: left out");
+  m.texture_2d_placeholder_create(0x501, 4);
+  judge(false, 0, "and it stays out");
+  set(m, "noise", texture(0x503));
+  m.texture_replace(0x599, 0x503, 5);
+  m.texture_2d_placeholder_create(0x503, 5);
+  judge(false, 0, "consumed by a replace of unknown textures: left out");
+  set(m, "noise", texture(0x502));
+  judge(true, 4, "a replace's target keeps its RID");
+  // A free made while the mirror does not stream.
+  m.forget_freed_rid(0x502);
+  judge(false, 0, "a free made in standby: left out");
+
+  set(m, "noise", texture(0x504));
+  m.texture_2d_placeholder_create(0x504, 6);
+  judge(true, 7, "set again");
+  m.reset();
+  bind_root(&m);
+  m.shader_create_from_code(0x800, code, 7);
+  judge(false, 0, "after a reset the table is judged against the new textures");
+  m.texture_2d_placeholder_create(0x504, 8);
+  judge(true, 1, "and follows them");
+  check(listed(take(m)) == "noise wind \xf0\x90\x80\x80 \xee\x80\x80 ",
+        "the globals outlive a session");
+  check(m.stats().hc_shadow_mismatches == 0, "the cached tables equal the full walk");
+
+  Mirror off;
+  bind_root(&off);
+  add(off, "wind", GlobalType::Float, number(1.0));
+  check(!take(off).globals, "without canvas2d there is no table");
+}
+
 // canvas2d: a shader refused for its global uniforms alone is ok while the host knows every one of
 // them with the declared type, and it and its materials change version when that changes.
 void test_shader_globals() {
@@ -7051,6 +7202,7 @@ int main() {
   test_fresh_session();
   test_canvas2d_root_view();
   test_canvas2d_maps();
+  test_published_globals();
   test_shader_globals();
   test_flipbook_canvas_map_remap();
   test_ids_and_recycled_rid();

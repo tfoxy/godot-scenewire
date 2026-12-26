@@ -640,6 +640,7 @@ void Mirror::free_rid_locked(std::uint64_t rid, std::uint64_t frame) {
   if (!root_calls_.empty()) {
     root_calls_.erase(rid);  // canvas2d: a freed viewport's setter records
   }
+  global_texture_gone(rid);
   forget_map_rid(rid);
   if (Item *item = find_item(rid)) {
     ++epoch_;
@@ -1077,17 +1078,20 @@ void Mirror::note_viewport_snap_vertices(std::uint64_t viewport, bool on) {
 void Mirror::global_shader_call(const GlobalShaderRecord &record) {
   std::lock_guard<std::mutex> lock(mutex_);
   ++global_shader_calls_;
-  // A set per frame moves a value and not the type, so it re-judges nothing.
-  const std::int32_t before = globals_.known_type(record.name);
   globals_.apply(record);
-  if (globals_.known_type(record.name) != before) global_changed(record.name);
+  globals_dirty_ = true;
 }
 
 bool Mirror::state_project_globals(const std::vector<GlobalsTable::Declaration> &declared) {
   std::lock_guard<std::mutex> lock(mutex_);
   if (!globals_.state_project(declared)) return false;
-  for (const auto &d : declared) global_changed(d.name);
+  globals_dirty_ = true;
   return true;
+}
+
+void Mirror::service_globals() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (canvas2d_) publish_globals();
 }
 
 std::uint64_t Mirror::global_shader_call_count() {
@@ -1100,11 +1104,12 @@ std::optional<GlobalWire> Mirror::global_shader_value(const std::string &name) {
   return globals_.value(name);
 }
 
-void Mirror::forget_root_calls(std::uint64_t rid) {
+void Mirror::forget_freed_rid(std::uint64_t rid) {
   std::lock_guard<std::mutex> lock(mutex_);
   if (root_calls_.erase(rid) != 0 && rid == root_viewport_rid_) {
     ++epoch_;
   }
+  global_texture_gone(rid);
 }
 
 void Mirror::viewport_set_canvas_transform(std::uint64_t viewport, std::uint64_t canvas,

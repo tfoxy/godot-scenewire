@@ -407,6 +407,9 @@ Captured Mirror::snapshot(std::uint64_t seq, std::uint64_t frame) {
   out.default_texture_repeat = default_repeat_;
   if (canvas2d_) {
     out.root_view = root_view_locked();
+    // Before anything below reads a shader's status.
+    publish_globals();
+    out.globals = pub_globals_;
   }
 
   // the resource tables are published state too.

@@ -221,6 +221,19 @@ constexpr const char *kGlobalShaderCalls[] = {
     "global_shader_parameter_set_override"};
 
 void cull_original(void *, Rid, std::uint32_t) {}
+void replace_original(void *, Rid, Rid) {}
+
+// Declares the global sampler `name` over the texture `rid`.
+void hold_global_texture(grc::rs::Mirror &mirror, const char *name, std::uint64_t rid) {
+  using grc::rs::GlobalShaderCall;
+  grc::rs::GlobalValue value;
+  value.kind = grc::rs::GlobalValue::Kind::Rid;
+  value.rid = rid;
+  mirror.global_shader_call({GlobalShaderCall::Remove, name, 0, {}});
+  mirror.global_shader_call({GlobalShaderCall::Add, name,
+                             static_cast<std::int32_t>(grc::rs::GlobalType::Sampler2d), value});
+}
+
 void free_original(void *, Rid) {}
 void snap_original(void *, Rid, bool) {}
 
@@ -283,6 +296,26 @@ void test_canvas2d_root_hooks() {
     *freeing.replacements[0].original_out = reinterpret_cast<void *>(&free_original);
     reinterpret_cast<void (*)(void *, Rid)>(freeing.replacements[0].lean_hook)(nullptr, {7});
     expect(mirror.root_view().canvas_cull_mask == 0xFFFFFFFFu, "a lean free drops the root's records");
+    // A global sampler over a texture that the engine frees stops being known.
+    hold_global_texture(mirror, "lean_freed", 9);
+    reinterpret_cast<void (*)(void *, Rid)>(freeing.replacements[0].lean_hook)(nullptr, {9});
+    expect(!mirror.global_shader_value("lean_freed"), "a lean free reaches the global that held it");
+  }
+  // So does a lean texture_replace, which frees the by-texture with no free of its own.
+  calib.slots = {{"texture_replace", 1}};
+  HookPlan replacing;
+  hooks_plan(calib, &replacing);
+  expect(replacing.replacements.size() == 1 && replacing.replacements[0].lean_hook,
+         "texture_replace has a lean thunk");
+  if (replacing.replacements.size() == 1 && replacing.replacements[0].lean_hook) {
+    hold_global_texture(mirror, "lean_replaced", 11);
+    hold_global_texture(mirror, "lean_target", 12);
+    *replacing.replacements[0].original_out = reinterpret_cast<void *>(&replace_original);
+    reinterpret_cast<void (*)(void *, Rid, Rid)>(replacing.replacements[0].lean_hook)(nullptr, {12},
+                                                                                     {11});
+    expect(!mirror.global_shader_value("lean_replaced") &&
+               mirror.global_shader_value("lean_target").has_value(),
+           "a lean replace reaches the global that held the by-texture, and no other");
   }
   hooks_set_canvas2d(false);
   hooks_set_viewports(true, false);
