@@ -421,8 +421,6 @@ GDExtensionBool fake_booleanize(GDExtensionConstVariantPtr ptr) {
   return static_cast<const FakeVariant *>(ptr)->value != 0.0;
 }
 
-// canvas2d: the global shader parameter hooks are planned only with the switch, and the armed
-// thunk, its closed-attachment path and the lean table each record the call after forwarding it.
 // canvas2d is granted only when every hook that reports what it states is there: without one of
 // them the capture would send the engine's default for a value whose setter it never saw.
 void test_canvas2d_grant_hooks() {
@@ -456,6 +454,8 @@ void test_canvas2d_grant_hooks() {
   hooks_set_canvas2d(false);
 }
 
+// canvas2d: the global shader parameter hooks are planned only with the switch, and the armed
+// thunk, its closed-attachment path and the lean table each record the call after forwarding it.
 void test_canvas2d_global_hooks() {
   using namespace grc;
   Calibration calib;
