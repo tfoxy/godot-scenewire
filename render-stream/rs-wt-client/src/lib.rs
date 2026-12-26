@@ -1,14 +1,17 @@
-//! A render-stream/24 session over WebTransport (render-stream.md, "WebTransport"): live
-//! messages on the live stream and each resource GET on its own stream.
+//! render-stream over WebTransport: a view's render-stream/24 session ([`Client`];
+//! render-stream.md, "WebTransport"), with live messages on the live stream and each resource GET
+//! on its own stream, and an audio session ([`AudioClient`]; render-stream-audio-1.md).
 //!
-//! One network thread per [`Client`]. No method blocks on the network: they only use queues, and
+//! One network thread per client. No method blocks on the network: they only use queues, and
 //! dropping the client joins the thread within 500 ms whatever the network does.
 //!
 //! The certificate is checked against the given SHA-256 hashes and nothing else: there is no way
 //! to switch the check off. No error text carries a bearer token.
 
+mod audio;
 mod close;
 mod frame;
+mod media;
 mod net;
 mod queue;
 mod resource;
@@ -21,8 +24,10 @@ use std::time::Duration;
 
 use tokio::sync::{mpsc, Notify};
 
+pub use audio::{AudioClient, AudioEnd, AudioHandle, AudioSink, NotOpen, Wake};
 pub use close::close_info;
 pub use frame::{Message, MAX_MESSAGE_BYTES};
+pub use media::{MediaParser, MediaReset, MediaStream, MediaViolation, MAX_BLOCK_BYTES};
 pub use resource::accept_bits;
 
 use net::Command;
@@ -37,6 +42,7 @@ pub struct Options {
     /// SHA-256 hashes of acceptable server certificates, 64 hex digits each. At least one.
     pub certificate_sha256: Vec<String>,
     /// The most bytes of received messages that wait for the owner. One message is always taken.
+    /// An audio session queues none and ignores it.
     pub inbound_buffer_bytes: usize,
     pub connect_timeout: Duration,
     pub idle_timeout: Duration,

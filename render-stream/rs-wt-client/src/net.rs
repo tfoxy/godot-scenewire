@@ -11,12 +11,12 @@ use std::time::Duration;
 use ring::rand::{SecureRandom, SystemRandom};
 use socket2::{Domain, Protocol, Socket, Type};
 use tokio::sync::{mpsc, Notify, Semaphore};
-use tokio::task::{AbortHandle, JoinSet};
+use tokio::task::{AbortHandle, JoinHandle, JoinSet};
 use tokio::time::timeout;
 use wtransport::config::{DnsLookupFuture, DnsResolver};
 use wtransport::endpoint::endpoint_side;
 use wtransport::error::{ConnectingError, ConnectionError};
-use wtransport::quinn::ConnectionId;
+use wtransport::quinn::{ConnectionId, TransportConfig, VarInt as QuicVarInt};
 use wtransport::tls::Sha256Digest;
 use wtransport::{ClientConfig, Connection, Endpoint, RecvStream, SendStream, VarInt};
 
@@ -26,26 +26,32 @@ use crate::queue::{Shared, SESSION_CLOSED};
 use crate::resource;
 
 const STREAM_LIVE: u8 = 0x00;
-const KEEP_ALIVE: Duration = Duration::from_secs(5);
+pub(crate) const KEEP_ALIVE: Duration = Duration::from_secs(5);
 /// Asked of the kernel, which may give less.
 const RECEIVE_BUFFER_BYTES: usize = 4 << 20;
 /// The wait for the close capsule's acknowledgement.
 const CLOSE_WAIT: Duration = Duration::from_secs(1);
 /// A live stream the host resets this long before its session ends counts as a 1006 close.
-const RESET_WAIT: Duration = Duration::from_secs(1);
+pub(crate) const RESET_WAIT: Duration = Duration::from_secs(1);
 /// The same for a live stream the host stops reading. Longer, as a closing carrier stops it at the
 /// next text and then waits up to two seconds, on data still unread, before its capsule.
-const STOP_WAIT: Duration = Duration::from_secs(3);
+pub(crate) const STOP_WAIT: Duration = Duration::from_secs(3);
 /// What a dropped client gives a close already under way.
-const DROP_WAIT: Duration = Duration::from_millis(300);
+pub(crate) const DROP_WAIT: Duration = Duration::from_millis(300);
 /// And what it gives the last packets to leave.
-const IDLE_WAIT: Duration = Duration::from_millis(100);
+pub(crate) const IDLE_WAIT: Duration = Duration::from_millis(100);
 
 pub(crate) enum Command {
     /// A live text, already validated as UTF-8 by its type.
     Text(String),
-    Close { code: u16, reason: String },
-    Get { id: u64, request: Vec<u8> },
+    Close {
+        code: u16,
+        reason: String,
+    },
+    Get {
+        id: u64,
+        request: Vec<u8>,
+    },
     Cancel(u64),
 }
 
@@ -59,7 +65,7 @@ pub(crate) struct Target {
 }
 
 type Commands = mpsc::UnboundedReceiver<Command>;
-type Client = Endpoint<endpoint_side::Client>;
+pub(crate) type Client = Endpoint<endpoint_side::Client>;
 
 /// Reports the session closed should the thread end any other way.
 struct ClosedOnExit(Arc<Shared>);
@@ -78,7 +84,7 @@ pub(crate) fn run(target: Target, shared: Arc<Shared>, commands: Commands, stop:
         Err(e) => return shared.closed(1006, format!("network runtime: {e}")),
     };
     runtime.block_on(async {
-        let endpoint = match endpoint(&target) {
+        let endpoint = match endpoint(&target, None) {
             Ok(e) => e,
             Err(reason) => return shared.closed(1006, truncate_reason(&reason).to_string()),
         };
@@ -132,7 +138,16 @@ fn connection_id(prefix: [u8; 16]) -> ConnectionId {
     ConnectionId::new(&id)
 }
 
-fn endpoint(target: &Target) -> Result<Client, String> {
+/// What a session that reads streams the host opens sets apart from QUIC's defaults.
+pub(crate) struct Inbound {
+    /// The unidirectional streams the host may have open at once.
+    pub uni_streams: u32,
+    /// The bytes the host may have sent and not yet seen read, over all streams together.
+    pub receive_window: u32,
+}
+
+/// None leaves QUIC's own stream limit and no connection-wide receive window.
+pub(crate) fn endpoint(target: &Target, inbound: Option<Inbound>) -> Result<Client, String> {
     let socket = socket(target.address).map_err(|e| format!("UDP socket: {e}"))?;
     let mut config = ClientConfig::builder()
         .with_bind_socket(socket)
@@ -142,28 +157,47 @@ fn endpoint(target: &Target) -> Result<Client, String> {
         .keep_alive_interval(Some(KEEP_ALIVE))
         .dns_resolver(NoNames)
         .build();
+    if let Some(inbound) = inbound {
+        // A transport configuration is replaced whole: the builder's two settings go in again.
+        let mut transport = TransportConfig::default();
+        transport
+            .max_idle_timeout(Some(target.idle_timeout.try_into().map_err(|_| "idle timeout out of range")?))
+            .keep_alive_interval(Some(KEEP_ALIVE))
+            .max_concurrent_uni_streams(inbound.uni_streams.into())
+            .receive_window(QuicVarInt::from_u32(inbound.receive_window));
+        config.quic_config_mut().transport_config(Arc::new(transport));
+    }
     if let Some(prefix) = target.connection_id_prefix {
         config.quic_config_mut().initial_dst_cid_provider(Arc::new(move || connection_id(prefix)));
     }
     Endpoint::client(config).map_err(|e| format!("endpoint: {e}"))
 }
 
-struct ConnectError {
-    reason: String,
+pub(crate) struct ConnectError {
+    pub reason: String,
     /// Nothing answered before QUIC's idle timeout, which can be the shorter clock.
-    unanswered: bool,
+    pub unanswered: bool,
+    /// The HTTP status of a session the host refused.
+    pub status: Option<u16>,
 }
 
 impl From<String> for ConnectError {
     fn from(reason: String) -> Self {
-        Self { reason, unanswered: false }
+        Self { reason, unanswered: false, status: None }
     }
 }
 
-async fn connect(endpoint: &Client, url: &str) -> Result<(Connection, SendStream, RecvStream), ConnectError> {
+pub(crate) async fn connect(
+    endpoint: &Client,
+    url: &str,
+) -> Result<(Connection, SendStream, RecvStream), ConnectError> {
     let connection = endpoint.connect(url).await.map_err(|e| ConnectError {
         reason: format!("connect: {e}"),
         unanswered: matches!(e, ConnectingError::ConnectionError(ConnectionError::TimedOut)),
+        status: match e {
+            ConnectingError::SessionRejectedStatus(status) => Some(status),
+            _ => None,
+        },
     })?;
     let (mut send, recv) = connection
         .open_bi()
@@ -190,11 +224,16 @@ impl Gets {
             // The semaphore is never closed, and it serves its waiters in order.
             let Ok(_slot) = slots.acquire_owned().await else { return id };
             let result = resource::fetch(&connection, &request).await;
-            shared.answer(id, result.map_err(|e| if connection.quic_connection().close_reason().is_some() {
-                SESSION_CLOSED.into()
-            } else {
-                e
-            }));
+            shared.answer(
+                id,
+                result.map_err(|e| {
+                    if connection.quic_connection().close_reason().is_some() {
+                        SESSION_CLOSED.into()
+                    } else {
+                        e
+                    }
+                }),
+            );
             id
         });
         self.running.insert(id, handle);
@@ -234,7 +273,10 @@ async fn read_live(mut recv: RecvStream, shared: Arc<Shared>) -> Result<(), Read
 
 /// Writes the live texts in order and hands the stream back when there are no more. Fails once
 /// the stream takes no more, whether or not there is a text to write.
-async fn write_live(mut send: SendStream, mut texts: mpsc::UnboundedReceiver<String>) -> Result<SendStream, String> {
+pub(crate) async fn write_live(
+    mut send: SendStream,
+    mut texts: mpsc::UnboundedReceiver<String>,
+) -> Result<SendStream, String> {
     let stopped = send.quic_stream().stopped();
     tokio::pin!(stopped);
     loop {
@@ -251,7 +293,7 @@ async fn write_live(mut send: SendStream, mut texts: mpsc::UnboundedReceiver<Str
 }
 
 /// The capsule's verdict, or the connection's error without one.
-async fn session_end(connection: Arc<Connection>) -> (u16, String) {
+pub(crate) async fn session_end(connection: Arc<Connection>) -> (u16, String) {
     match connection.session_closed().await {
         Some(capsule) => close_info(Some(capsule), ""),
         None => close_info(None, &connection.closed().await.to_string()),
@@ -259,7 +301,7 @@ async fn session_end(connection: Arc<Connection>) -> (u16, String) {
 }
 
 /// CLOSE_WEBTRANSPORT_SESSION(code, reason); the connection closes once it is acknowledged.
-async fn close_session(connection: &Connection, code: u16, reason: &str) {
+pub(crate) async fn close_session(connection: &Connection, code: u16, reason: &str) {
     connection.close_session(u32::from(code), reason.as_bytes());
     if timeout(CLOSE_WAIT, connection.closed()).await.is_err() {
         connection.close(VarInt::from_u32(0), reason.as_bytes());
@@ -267,7 +309,7 @@ async fn close_session(connection: &Connection, code: u16, reason: &str) {
 }
 
 /// Why the open session's loop ended.
-enum End {
+pub(crate) enum End {
     /// The host or the network ended it.
     Peer(u16, String),
     /// This side ends it over what the host sent.
@@ -279,26 +321,52 @@ enum End {
 
 /// A live stream that failed: the session's own end decides the code should it come within
 /// `wait`, else this side ends it as 1006. A wait during which the reader held the host back for
-/// the owner does not count: the host's close comes after what it still has to send.
-async fn live_failed(
+/// the owner does not count: the host's close comes after what it still has to send. `pauses` is
+/// odd while the reader does so and changes with every such wait.
+pub(crate) async fn live_failed(
     ending: impl Future<Output = (u16, String)>,
-    shared: &Shared,
+    pauses: impl Fn() -> u64,
     wait: Duration,
     error: &str,
 ) -> End {
     tokio::pin!(ending);
     loop {
-        let before = shared.reader_pauses();
+        let before = pauses();
         match timeout(wait, ending.as_mut()).await {
             Ok((code, reason)) => return End::Peer(code, reason),
-            Err(_) if before % 2 == 1 || shared.reader_pauses() != before => {}
+            Err(_) if before % 2 == 1 || pauses() != before => {}
             Err(_) => return End::Fault(1006, truncate_reason(error).to_string()),
         }
     }
 }
 
-const READER_STOPPED: &str = "live reader stopped";
-const WRITER_STOPPED: &str = "live writer stopped";
+pub(crate) const READER_STOPPED: &str = "live reader stopped";
+pub(crate) const WRITER_STOPPED: &str = "live writer stopped";
+
+/// The owner's close: the queued texts go first, and are acknowledged, as the capsule travels on
+/// another stream. A host that takes them late is waited for as long as `limit`.
+pub(crate) async fn close_after_texts(
+    writer: &mut JoinHandle<Result<SendStream, String>>,
+    mut ending: Pin<&mut impl Future<Output = (u16, String)>>,
+    pauses: impl Fn() -> u64,
+    limit: Duration,
+    code: u16,
+    reason: String,
+) -> End {
+    let sent = timeout(limit, async {
+        let mut send = writer.await.map_err(|_| WRITER_STOPPED.to_string())??;
+        send.finish().await.map_err(|e| format!("live stream: {e}"))
+    });
+    tokio::select! {
+        biased;
+        sent = sent => match sent {
+            Ok(Ok(())) => End::Close(code, reason),
+            Ok(Err(error)) => live_failed(ending, pauses, STOP_WAIT, &error).await,
+            Err(_) => End::Fault(1006, "close: the live texts could not be sent".into()),
+        },
+        (code, reason) = &mut ending => End::Peer(code, reason),
+    }
+}
 
 async fn session(endpoint: &Client, target: &Target, shared: &Arc<Shared>, mut commands: Commands) {
     let mut waiting: Vec<(u64, Vec<u8>)> = Vec::new();
@@ -351,14 +419,16 @@ async fn session(endpoint: &Client, target: &Target, shared: &Arc<Shared>, mut c
                     Ok(Ok(())) => {}
                     Ok(Err(ReadError::Violation((code, reason)))) => break End::Fault(code, reason.into()),
                     // Usually the session ending.
-                    Ok(Err(ReadError::Failed(error))) => break live_failed(ending.as_mut(), shared, RESET_WAIT, &error).await,
+                    Ok(Err(ReadError::Failed(error))) => {
+                        break live_failed(ending.as_mut(), || shared.reader_pauses(), RESET_WAIT, &error).await
+                    }
                     // It panicked.
                     Err(_) => break End::Fault(1006, READER_STOPPED.into()),
                 }
             }
             // `texts` is still open, so the writer ends here only by failing.
             written = &mut writer => break match written {
-                Ok(Err(error)) => live_failed(ending.as_mut(), shared, STOP_WAIT, &error).await,
+                Ok(Err(error)) => live_failed(ending.as_mut(), || shared.reader_pauses(), STOP_WAIT, &error).await,
                 _ => End::Fault(1006, WRITER_STOPPED.into()),
             },
             Some(done) = gets.tasks.join_next() => {
@@ -378,22 +448,9 @@ async fn session(endpoint: &Client, target: &Target, shared: &Arc<Shared>, mut c
     drop(texts);
 
     let end = match end {
-        // The queued texts go first, and are acknowledged: the capsule travels on another stream.
-        // A host that takes them late is waited for as long as the idle timeout.
         End::Close(code, reason) => {
-            let sent = timeout(target.idle_timeout, async {
-                let mut send = (&mut writer).await.map_err(|_| WRITER_STOPPED.to_string())??;
-                send.finish().await.map_err(|e| format!("live stream: {e}"))
-            });
-            tokio::select! {
-                biased;
-                sent = sent => match sent {
-                    Ok(Ok(())) => End::Close(code, reason),
-                    Ok(Err(error)) => live_failed(ending.as_mut(), shared, STOP_WAIT, &error).await,
-                    Err(_) => End::Fault(1006, "close: the live texts could not be sent".into()),
-                },
-                (code, reason) = &mut ending => End::Peer(code, reason),
-            }
+            let pauses = || shared.reader_pauses();
+            close_after_texts(&mut writer, ending.as_mut(), pauses, target.idle_timeout, code, reason).await
         }
         end => end,
     };

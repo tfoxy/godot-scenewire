@@ -952,6 +952,47 @@ fn a_bracketed_ipv6_host_connects() {
     assert_eq!(close, (4000, "bye".to_string()));
 }
 
+/// A view reads no stream the host opens: it neither stops nor resets one, the stream's bytes
+/// wait unread, live messages go on, and the host has QUIC's default 100 streams, its HTTP/3
+/// control stream among them.
+#[test]
+fn a_view_leaves_the_hosts_media_streams_unread() {
+    let server = bare_server("127.0.0.1:0");
+    let endpoint = server.endpoint.clone();
+    let c = &server.client;
+    let (connection, mut live, _uplink, mut streams) = server.runtime.block_on(async {
+        let (connection, send, recv) = accept_live(&endpoint).await;
+        let open = async {
+            let mut streams = Vec::new();
+            for _ in 0..99 {
+                let mut stream = connection.open_uni().await.unwrap().await.unwrap();
+                stream.write_all(&[0x02; 21]).await.unwrap();
+                streams.push(stream);
+            }
+            streams
+        };
+        let streams = tokio::time::timeout(Duration::from_secs(10), open).await.expect("99 streams");
+        (connection, send, recv, streams)
+    });
+    wait_open(c);
+    server.runtime.block_on(async {
+        let waited = tokio::time::timeout(Duration::from_millis(300), async {
+            connection.open_uni().await.unwrap().await.unwrap()
+        });
+        assert!(waited.await.is_err(), "no 100th stream");
+        // Far more than a stream's receive window: the write waits for a reader.
+        let bytes = vec![7; 4 << 20];
+        let written = tokio::time::timeout(Duration::from_millis(500), streams[0].write_all(&bytes));
+        assert!(written.await.is_err(), "unread");
+        let stopped = tokio::time::timeout(Duration::from_millis(100), streams[1].quic_stream().stopped());
+        assert!(stopped.await.is_err(), "neither stopped nor acknowledged as read");
+        live.write_all(OK).await.unwrap();
+    });
+    let message = until("the live message", || c.take_message());
+    assert_eq!(message, binary(b"ok".to_vec()));
+    assert_eq!((c.state(), c.available()), (State::Open, 0));
+}
+
 #[test]
 fn a_reply_that_breaks_its_header_is_an_error() {
     // (reply header and body, the error)
