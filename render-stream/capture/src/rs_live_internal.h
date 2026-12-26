@@ -435,6 +435,8 @@ struct Hub::Job {
   // since the last submitted job (the callback's first job carries them).
   std::shared_ptr<const rs::item_meta::Request> meta_grant;
   std::vector<std::shared_ptr<const rs::item_meta::Batch>> meta_batches;
+  // Unhints of hints the transaction's state contradicts: ahead of its whole record sequence.
+  std::vector<std::shared_ptr<const std::vector<std::uint8_t>>> withdrawals;
   // hint and unhint records, sent after the transaction (or alone).
   std::vector<std::shared_ptr<const std::vector<std::uint8_t>>> hints;
   std::vector<std::shared_ptr<const std::vector<std::uint8_t>>> previews;

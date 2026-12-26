@@ -213,8 +213,20 @@ class Publisher {
   // Write newly hinted payloads to the store before queuing the hint and unhint records. Both sinks
   // write those records after the next publication's transaction and count them only toward
   // bytes_total and max_record_bytes.
+  //
+  // The publication decides what the files get, so that no hint in force there ever disagrees with
+  // a texture of its state (rs_hint_meta.h): an unhint of each disagreeing hint goes ahead of the
+  // transaction's records, and a queued hint that disagrees, or whose hash is hinted already, is
+  // dropped, as is the unhint of a hash that is not hinted.
   void add_hint_records(rs::hints::Diff diff, std::uint64_t frame,
                         const std::function<void(rs::ResourceStore::Put, const std::string &)> &on_put);
+
+  // Each hint and unhint record that goes to the files, in their order, on the calling thread:
+  // `hint` is null for an unhint; `frame` is the callback that queued it, or the publication's for
+  // one the publication added.
+  using HintEventFn = std::function<void(std::uint64_t frame, const std::string &hash,
+                                         const ResourceHint *hint)>;
+  void set_hint_events(HintEventFn fn) { hint_events_ = std::move(fn); }
 
   // Writes the magic and a session record to each sink (one flush per sink). Each sink's session
   // is `tmpl` (same session_id) with its own fresh stream_id, transport file, connection null,
@@ -296,8 +308,17 @@ class Publisher {
     std::uint64_t frame = 0;
     std::uint64_t snapshot_ns = 0;
     std::vector<std::shared_ptr<const rs::item_meta::Batch>> meta_batches;  // TAG1
+    std::vector<std::shared_ptr<const std::vector<std::uint8_t>>> withdrawals;  // before all
     std::vector<std::shared_ptr<const std::vector<std::uint8_t>>> hints;      // after the tx
   };
+  struct HintRecord {
+    std::shared_ptr<const std::vector<std::uint8_t>> bytes;
+    std::string hash;
+    std::shared_ptr<const ResourceHint> hint;  // what it states; null: an unhint
+    std::uint64_t frame = 0;                   // the callback that queued it
+  };
+  // The hint records of the publication of `target`, previous_ still the one before it.
+  void plan_hints(const rs::Captured &target, std::uint64_t frame, LaneJob *job);
   // Forms and writes the job's records and transaction. `direct`: on the writer thread (the
   // sinks' write_direct); otherwise through write() with the resource events per record.
   bool form_lane(const LaneJob &job, bool direct);
@@ -334,7 +355,10 @@ class Publisher {
   TextureEntry stale_entry_;
   rs::PayloadPtr stale_payload_;
   rs::FileWriter *former_ = nullptr;  // HC5: set_former()
-  std::vector<std::shared_ptr<const std::vector<std::uint8_t>>> pending_hints_;
+  std::vector<HintRecord> pending_hints_;
+  // The hints in force in the files.
+  std::map<std::string, std::shared_ptr<const ResourceHint>> written_hints_;
+  HintEventFn hint_events_;
 };
 
 }  // namespace rs2

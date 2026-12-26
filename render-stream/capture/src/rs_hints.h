@@ -19,6 +19,11 @@
 // A hash stays servable from its hint until its unhint has been sent on every sink that hinted it
 // (pinned()).
 //
+// Agreement (rs_hint_meta.h). No hint is left in force on a sink beside a texture its state holds
+// that states something else. A live connection withdraws such a hint ahead of the transaction that
+// brings the texture (withdraw()) and holds a new one back (diff(), Viewer::textures); the file
+// publisher does both at publication (rs_publish.h). A withdrawn or held-back hash is `spent`.
+//
 // Engine-free and single-threaded: the frame callback owns the table and every Sent set.
 
 #ifndef GRC_RS_HINTS_H
@@ -37,6 +42,7 @@
 #include "rs2_snapshot.h"
 #include "rs_captured.h"
 #include "rs_gate8_policy.h"
+#include "rs_hint_meta.h"
 
 namespace grc {
 namespace rs {
@@ -105,6 +111,9 @@ struct Entry {
   // The record without ASTC, for a viewer whose session has no such variant. The same object as
   // `record` when it lists none.
   std::shared_ptr<const std::vector<std::uint8_t>> passthrough_record;
+  // What `record` and `passthrough_record` state (the same object when they are).
+  std::shared_ptr<const rs2::ResourceHint> described;
+  std::shared_ptr<const rs2::ResourceHint> passthrough_described;
   // The ASTC variants that may still come for this image. A viewer that would use one of them gets no
   // hint: it would fetch the decoded body for nothing.
   GeneratedHold hold;
@@ -174,11 +183,14 @@ class Table {
 struct Sent {
   struct Hinted {
     std::uint64_t frame = 0;  // the frame callback the hint went out in
-    bool spent = false;       // hint-early-unhint: unhinted already, never hinted again
+    // Unhinted (hint-early-unhint, withdraw()) or held back by diff(): not in force, and never
+    // hinted here while the table holds the entry.
+    bool spent = false;
+    std::shared_ptr<const rs2::ResourceHint> described{};  // as sent to this sink
   };
   std::map<std::string, Hinted> hinted;
   // 0 while nothing was ever hinted; otherwise a value no other change of any Sent has, so equal
-  // revisions mean equal hashes. diff(), the only writer of `hinted`, moves it.
+  // revisions mean equal hashes. diff() and withdraw(), the writers of `hinted`, move it.
   std::uint64_t revision = 0;
   bool contains(const std::string &hash) const {
     const auto it = hinted.find(hash);
@@ -196,12 +208,21 @@ struct Diff {
 struct Viewer {
   bool astc = true;           // its session is of mode `astc`, or the host makes no ASTC
   BasisDemand demand;
+  // The textures it holds once this callback's transaction, if any, reached it: a hint that
+  // disagrees with one is held back. Null: not judged here (the file sinks' publisher does).
+  const rs2::SharedTable<rs2::TextureEntry> *textures = nullptr;
 };
 
 // One sink's records for frame callback `frame`: unhints first, then hints in priority order, at
 // most `max` records in all; `sent` is updated as if they were all delivered.
 void diff(const Table &table, Sent *sent, std::uint64_t frame, Sabotage sabotage, std::size_t max,
           Diff *out, Viewer viewer = {});
+
+// Before a sink that holds `previous` (null: judge every texture) gets a transaction to `target`:
+// each hint in force there that a texture of `target` contradicts goes spent and its hash is
+// appended to `out`, once, for the caller to unhint ahead of that transaction's records.
+void withdraw(Sent *sent, const rs2::SharedTable<rs2::TextureEntry> *previous,
+              const rs2::SharedTable<rs2::TextureEntry> &target, std::vector<std::string> *out);
 
 // Every hash a GET must find now: each admitted live entry's hash and variant hashes, and each
 // hash still hinted on one of `sinks` (removed or dropped entries until their unhint goes out),

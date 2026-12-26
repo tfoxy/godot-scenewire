@@ -372,14 +372,14 @@ void hints_file(uint64_t frame) {
     return;
   }
 #if SCENEWIRE_DEV_PATHS
-  for (const rs::hints::Entry *entry : d.hinted) {
-    ++g_hints.file_hints;
-    hints_log(frame, "file", false, entry->hint.hash, entry->hint.cause, entry->hint.priority);
-  }
-  for (const std::string &hash : d.unhinted) {
-    ++g_hints.file_unhints;
-    hints_log(frame, "file", true, hash, rs2::HintCause::Create, 0);
-  }
+  // Counted and logged as the files get them: a publication drops and adds records of its own.
+  g_stream.publisher->set_hint_events(
+      [](uint64_t at, const std::string &hash, const rs2::ResourceHint *hint) {
+        ++(hint != nullptr ? g_hints.file_hints : g_hints.file_unhints);
+        hints_log(at, "file", hint == nullptr, hash,
+                  hint != nullptr ? hint->cause : rs2::HintCause::Create,
+                  hint != nullptr ? hint->priority : 0);
+      });
 #endif
   g_stream.publisher->add_hint_records(std::move(d), frame,
       [](rs::ResourceStore::Put put, const std::string &error) {

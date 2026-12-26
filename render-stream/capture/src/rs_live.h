@@ -920,8 +920,12 @@ class Hub {
   std::unique_ptr<Memo> memo_;
   bool wrong_prefix_done_ = false;
   bool predict_stale_done_ = false;  // W13b: predict-stale acted (once per host)
+  // The hints in force that `target` contradicts, unhinted ahead of this job's transaction.
+  void withdraw_hints(Conn &c, Job &job, const SharedTable<TextureEntry> *previous,
+                      const SharedTable<TextureEntry> &target);
   // the job's hint and unhint records, after its transaction (or alone).
-  void form_hints(Job &job);
+  void form_hints(Job &job,
+                  const std::vector<std::shared_ptr<const std::vector<std::uint8_t>>> &records);
   using PreviewKey = rs::PreviewKey;
   void queue_previews(Conn &c, std::uint64_t frame, std::uint64_t now_ns);
   // The hint names before and after a change, or no value when nothing changed.

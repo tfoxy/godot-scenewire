@@ -305,6 +305,7 @@ void Hub::send_transaction(Conn &c, const std::shared_ptr<const rs::Captured> &t
                       frame >= config_.perturb_seed_frame;
   const bool full = !c.has_base || c.resync;
   job.full = full;
+  withdraw_hints(c, job, full ? nullptr : &c.base->state.textures, snapshot.state.textures);
   if (c.flipbook_grant_epoch && (snapshot.flipbooks || full)) {
     static const rs::flipbooks::Frame empty;
     job.flipbooks = flipbooks_.take(c.s.connection, snapshot.flipbooks ? *snapshot.flipbooks : empty, full);
@@ -387,6 +388,26 @@ void Hub::send_transaction(Conn &c, const std::shared_ptr<const rs::Captured> &t
     c.sent_at[seq] = Conn::Sent{now_ns, frame};
 #endif
     c.s.max_in_flight = std::max<std::uint64_t>(c.s.max_in_flight, c.uncredited.size());
+  }
+}
+
+void Hub::withdraw_hints(Conn &c, Job &job,
+                         const SharedTable<TextureEntry> *previous,
+                         const SharedTable<TextureEntry> &target) {
+  std::vector<std::string> hashes;
+  rs::hints::withdraw(&c.hint_sent, previous, target, &hashes);
+  for (const std::string &hash : hashes) {
+    job.withdrawals.push_back(
+        std::make_shared<const std::vector<std::uint8_t>>(encode_resource_unhint(hash)));
+    ++unhints_sent_;
+#if SCENEWIRE_DEV_PATHS
+    HintEvent e;
+    e.connection = c.s.connection;
+    e.frame = job.frame;
+    e.unhint = true;
+    e.hash = hash;
+    hint_events_.push_back(std::move(e));
+#endif
   }
 }
 
@@ -1183,10 +1204,11 @@ void Hub::form_previews(Job &job) {
   }
 }
 
-void Hub::form_hints(Job &job) {
+void Hub::form_hints(Job &job,
+                     const std::vector<std::shared_ptr<const std::vector<std::uint8_t>>> &records) {
   FormState &f = *job.form;
   Counters &o = job.out;
-  for (const auto &record : job.hints) {
+  for (const auto &record : records) {
     // One record per binary message, as resource records.
     std::shared_ptr<const std::vector<std::uint8_t>> wire;
     if (f.coding != rs::live_coding::Coding::Off) {
@@ -1257,10 +1279,11 @@ void Hub::run_job(Job &job) {
     o.max_record_bytes = std::max<std::uint64_t>(o.max_record_bytes, job.echo_ready->size());
   }
   if (!job.has_tx) {
-    form_hints(job);  // a frame with no transaction still sends its hints
+    form_hints(job, job.hints);  // a frame with no transaction still sends its hints
     form_previews(job);
     return;
   }
+  form_hints(job, job.withdrawals);  // ahead of every record associated with the transaction
   const rs::Captured &snapshot = *job.target;
 #if SCENEWIRE_DEV_PATHS
   const std::uint64_t frame = job.frame;
@@ -1522,7 +1545,7 @@ void Hub::run_job(Job &job) {
   for (const Held &r : held) {
     deliver_record(r);  // reorder: after the transaction that names them
   }
-  form_hints(job);  // never ahead of the frame's transaction
+  form_hints(job, job.hints);  // never ahead of the frame's transaction
   form_previews(job);
   job.tx_formed = true;
   job.tx_bytes = bytes.size();

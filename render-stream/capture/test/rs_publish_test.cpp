@@ -929,6 +929,356 @@ void test_uastc_hint_file_store() {
   publisher.finish(EndReason::Shutdown);
 }
 
+// A stream with hints and no two textures of one hash that disagree keeps its bytes: the digest of
+// every record of a fixed sequence, pinned from the publisher before it judged hints at all. Only
+// the random stream ids and the end record's measured times are left out. Re-pin it only with a
+// deliberate change to what these records say.
+void test_file_hint_bytes_unchanged() {
+  const std::string dir = tmp_dir("hint-bytes");
+  grc::rs::ResourceStore store;
+  std::string error;
+  check(store.open(dir, &error), "open the hint store: " + error);
+  MemoryRecordSink full;
+  MemoryRecordSink patch;
+  full.open("memory://full");
+  patch.open("memory://patch");
+  Publisher publisher(&full, &patch, SabotageConfig(), golden_policy(16), &store);
+  check(publisher.start(make_template()), "start the pinned hint recording");
+  const auto hash = [](int n) { return std::string(64, static_cast<char>('0' + n)); };
+  const auto image = [&hash](int n, const char *source, std::size_t bytes) {
+    TextureEntry entry;
+    entry.id = static_cast<std::uint32_t>(n);
+    entry.has_hash = entry.has_format = true;
+    entry.hash = hash(n);
+    entry.format = "RGBA8";
+    entry.has_source_format = source != nullptr;
+    if (source != nullptr) entry.source_format = source;
+    entry.width = entry.height = 4;
+    entry.payload_bytes = bytes;
+    return entry;
+  };
+  const auto queue = [&](const std::vector<int> &unhinted, const std::vector<TextureEntry> &hinted) {
+    grc::rs::hints::Diff diff;
+    std::vector<grc::rs::hints::Entry> entries(hinted.size());
+    for (const int n : unhinted) {
+      diff.records.push_back(
+          std::make_shared<const std::vector<std::uint8_t>>(encode_resource_unhint(hash(n))));
+      diff.unhinted.push_back(hash(n));
+    }
+    for (std::size_t i = 0; i < hinted.size(); ++i) {
+      ResourceHint &hint = entries[i].hint;
+      hint.hash = hinted[i].hash;
+      hint.format = hinted[i].format;
+      hint.has_source_format = hinted[i].has_source_format;
+      hint.source_format = hinted[i].source_format;
+      hint.width = hinted[i].width;
+      hint.height = hinted[i].height;
+      hint.payload_bytes = hinted[i].payload_bytes;
+      hint.priority = hinted[i].id;
+      diff.records.push_back(
+          std::make_shared<const std::vector<std::uint8_t>>(encode_resource_hint(hint)));
+      diff.hinted.push_back(&entries[i]);
+    }
+    publisher.add_hint_records(std::move(diff), 1,
+                               [](grc::rs::ResourceStore::Put, const std::string &) {});
+  };
+  std::uint64_t n = 0;
+  const auto publish = [&](const std::vector<TextureEntry> &images) {
+    Captured frame;
+    for (const TextureEntry &entry : images) {
+      frame.state.textures.push_back(entry);
+      frame.payloads.set(entry.hash, std::make_shared<grc::rs::PayloadBytes>(
+                                         static_cast<std::size_t>(entry.payload_bytes),
+                                         static_cast<std::uint8_t>(entry.id)));
+    }
+    ++n;
+    check(publisher.publish(std::move(frame), n, 0), "publish pinned frame " + std::to_string(n));
+  };
+  const TextureEntry first = image(1, "DXT5", 64);
+  const TextureEntry second = image(2, nullptr, 64);
+  const TextureEntry inline_one = image(3, nullptr, 8);
+  queue({}, {first, second});
+  publish({});
+  publish({first, inline_one});
+  queue({2}, {});
+  queue({}, {image(4, nullptr, 64)});
+  publish({first, inline_one});
+  queue({1}, {});  // the entry leaves while the state still names it
+  publish({first, second});
+  queue({}, {second});  // and a hint of a texture the state already holds
+  publish({second});
+  check(publisher.finish(EndReason::Shutdown), "finish the pinned hint recording");
+  std::string all;
+  for (const MemoryRecordSink *sink : {&full, &patch}) {
+    for (std::size_t i = 0; i < sink->writes.size(); ++i) {
+      const std::vector<std::uint8_t> bytes = nth_wire_write(*sink, i);
+      std::string record(bytes.begin(), bytes.end());
+      if (const auto at = record.find("\"stream_id\":\""); at != std::string::npos) {
+        record.replace(at + 13, 32, 32, '0');
+      }
+      if (record.find("\"type\":\"end\"") != std::string::npos) {
+        record.erase(0, record.find('{'));
+        for (const char *key :
+             {"\"encode_ns_total\":", "\"snapshot_ns_total\":", "\"diff_ns_total\":"}) {
+          const auto at = record.find(key);
+          check(at != std::string::npos, std::string("the end record has ") + key);
+          if (at == std::string::npos) continue;
+          const auto from = at + std::strlen(key);
+          record.erase(from, record.find_first_not_of("0123456789", from) - from);
+        }
+      }
+      all += std::to_string(record.size()) + ":" + record;
+    }
+  }
+  const std::string digest = sha_of(std::vector<std::uint8_t>(all.begin(), all.end()));
+  check(digest == "976f51fa815e3bdbecc181df8b5289ea4b81595f3e4121e87719b28b9252a3a6", "the pinned hint recording's records: " + digest);
+}
+
+// Textures with equal decoded bytes share a hash and may differ in what a resource_hint states. A
+// recording must never have a hint in force that disagrees with a texture its state holds
+// (render-stream.md "Resource hint and unhint records"; both decoders refuse it, `hint-meta`). The
+// hint records are fed by hand, as the frame callback's diffs are: this test links no rs_hints.cpp.
+struct HintFile {
+  grc::rs::ResourceStore store;
+  MemoryRecordSink full;
+  MemoryRecordSink patch;
+  std::unique_ptr<Publisher> publisher;
+  std::size_t read = 2;  // past the magic and the session
+  std::vector<std::string> events;
+
+  explicit HintFile(const std::string &name) {
+    std::string error;
+    check(store.open(tmp_dir(name), &error), "open the hint store: " + error);
+    full.open("memory://full");
+    patch.open("memory://patch");
+    publisher = std::make_unique<Publisher>(&full, &patch, SabotageConfig(), golden_policy(16),
+                                            &store);
+    publisher->set_hint_events(
+        [this](std::uint64_t frame, const std::string &hash, const ResourceHint *hint) {
+          events.push_back((hint != nullptr ? "h" : "u") +
+                           std::to_string(std::stoul(hash.substr(48), nullptr, 16)) +
+                           (hint != nullptr && hint->has_source_format ? "c" : "") + "@" +
+                           std::to_string(frame));
+        });
+    check(publisher->start(make_template()), "start " + name);
+  }
+
+  std::string logged() {
+    std::string out;
+    for (const std::string &event : events) out += (out.empty() ? "" : " ") + event;
+    events.clear();
+    return out;
+  }
+
+  static std::string hash(int n) {
+    char out[65];
+    std::snprintf(out, sizeof out, "%064x", n);
+    return out;
+  }
+
+  // One callback's diff: the unhints, then a hint of each (n, source_format).
+  void queue(const std::vector<int> &unhinted,
+             const std::vector<std::pair<int, const char *>> &hinted, std::uint64_t frame) {
+    grc::rs::hints::Diff diff;
+    std::vector<grc::rs::hints::Entry> entries(hinted.size());
+    for (const int n : unhinted) {
+      diff.records.push_back(
+          std::make_shared<const std::vector<std::uint8_t>>(encode_resource_unhint(hash(n))));
+      diff.unhinted.push_back(hash(n));
+    }
+    for (std::size_t i = 0; i < hinted.size(); ++i) {
+      ResourceHint &hint = entries[i].hint;
+      hint.hash = hash(hinted[i].first);
+      hint.format = "RGBA8";
+      hint.has_source_format = hinted[i].second != nullptr;
+      if (hint.has_source_format) hint.source_format = hinted[i].second;
+      hint.width = hint.height = 4;
+      hint.payload_bytes = 64;
+      diff.records.push_back(
+          std::make_shared<const std::vector<std::uint8_t>>(encode_resource_hint(hint)));
+      diff.hinted.push_back(&entries[i]);
+    }
+    publisher->add_hint_records(std::move(diff), frame,
+                                [](grc::rs::ResourceStore::Put, const std::string &) {});
+  }
+
+  // A state with one image of `bytes` per (id, n, source_format).
+  struct Image {
+    int id;
+    int n;
+    const char *source;
+    std::size_t bytes = 64;
+  };
+  static Captured state(const std::vector<Image> &images) {
+    Captured frame;
+    for (const Image &image : images) {
+      TextureEntry entry;
+      entry.id = static_cast<std::uint32_t>(image.id);
+      entry.has_hash = entry.has_format = true;
+      entry.hash = hash(image.n);
+      entry.format = "RGBA8";
+      entry.has_source_format = image.source != nullptr;
+      if (entry.has_source_format) entry.source_format = image.source;
+      entry.width = entry.height = 4;
+      entry.payload_bytes = image.bytes;
+      frame.state.textures.push_back(entry);
+      frame.payloads.set(entry.hash,
+                         std::make_shared<grc::rs::PayloadBytes>(image.bytes, std::uint8_t{1}));
+    }
+    return frame;
+  }
+
+  // What the records written since the last call are: h<n> a hint (h<n>c with a source_format),
+  // u<n> an unhint, r a resource record, T a transaction.
+  std::string written() {
+    std::string out;
+    for (; read < full.writes.size(); ++read) {
+      const std::vector<std::uint8_t> bytes = nth_wire_write(full, read);
+      const std::string text(bytes.begin(), bytes.end());
+      std::string token = "T";
+      const bool unhint = contains(bytes, "\"type\":\"resource_unhint\"");
+      if (unhint || contains(bytes, "\"type\":\"resource_hint\"")) {
+        const std::size_t at = text.find("\"hash\":\"") + 8;
+        token = (unhint ? "u" : "h") +
+                std::to_string(std::stoul(text.substr(at + 48, 16), nullptr, 16));
+        if (contains(bytes, "\"source_format\":\"")) token += "c";
+      } else if (contains(bytes, "\"type\":\"resource\"")) {
+        token = "r";
+      }
+      out += (out.empty() ? "" : " ") + token;
+    }
+    return out;
+  }
+
+  std::string publish(const Captured &frame, std::uint64_t n) {
+    check(publisher->publish(frame, n, 0), "publish frame " + std::to_string(n));
+    return written();
+  }
+};
+
+std::string hint_tokens(char prefix, int from, int to) {
+  std::string out;
+  for (int n = from; n <= to; ++n) {
+    out += (out.empty() ? "" : " ") + std::string(1, prefix) + std::to_string(n);
+  }
+  return out;
+}
+
+void expect_records(const std::string &got, const std::string &want, const std::string &what) {
+  check(got == want, what + ": wrote '" + got + "', want '" + want + "'");
+}
+
+void test_file_hint_conflict() {
+  using Image = HintFile::Image;
+  for (const bool compressed_first : {true, false}) {
+    for (const bool first_stays : {true, false}) {
+      const std::string name = std::string("file hint meta ") +
+                               (compressed_first ? "compressed first" : "plain first") +
+                               (first_stays ? "" : ", the hinted texture freed");
+      const char *first = compressed_first ? "DXT5" : nullptr;
+      const char *second = compressed_first ? nullptr : "DXT5";
+      const std::string c = compressed_first ? "c" : "";
+      HintFile file("hint-meta-conflict");
+      file.queue({}, {{1, first}}, 1);
+      expect_records(file.publish(HintFile::state({}), 1), "T h1" + c, name);
+      std::vector<Image> images;
+      if (first_stays) {
+        images.push_back({1, 1, first});
+        expect_records(file.publish(HintFile::state(images), 2), "T", name + ": agreeing");
+      }
+      images.push_back({2, 1, second});
+      images.push_back({3, 2, nullptr, 8});  // a new inline body, so a record precedes this T
+      expect_records(file.publish(HintFile::state(images), 3), "u1 r T",
+                     name + ": the unhint precedes the whole sequence");
+      expect_records(file.publish(HintFile::state(images), 4), "T", name + ": once");
+      expect_records(file.logged(), "h1" + c + "@1 u1@3",
+                     name + ": the events: a mandatory unhint has the publication's frame");
+      file.queue({1}, {}, 5);  // the entry leaves; the diff still holds the hash as hinted
+      expect_records(file.publish(HintFile::state(images), 5), "T",
+                     name + ": the ordinary unhint is dropped");
+      file.queue({}, {{1, second}}, 6);
+      expect_records(file.publish(HintFile::state(images), 6),
+                     first_stays ? "T" : std::string("T h1") + (compressed_first ? "" : "c"),
+                     name + ": a new entry's hint goes out only when the state agrees");
+    }
+  }
+}
+
+// A hint that is only queued when a disagreeing state is published goes out at no time: a
+// publication held back and published later, and the one at the stream's end.
+void test_file_hint_pending() {
+  HintFile file("hint-meta-pending");
+  file.queue({}, {{1, "DXT5"}}, 5);
+  expect_records(file.publish(HintFile::state({{1, 1, nullptr}}), 3), "T",
+                 "file hint meta: queued after the held snapshot");
+  expect_records(file.publish(HintFile::state({}), 6), "T", "file hint meta: dropped, not delayed");
+  file.queue({}, {{2, "DXT5"}}, 7);
+  expect_records(file.publish(HintFile::state({{2, 2, nullptr}}), 4), "T",
+                 "file hint meta: a held snapshot published at the end");
+  expect_records(file.logged(), "", "file hint meta: nothing that was not written is an event");
+  check(file.publisher->finish(EndReason::Shutdown), "finish");
+}
+
+// Several callbacks queue records while a publication is held back: a hint, its removal and a new
+// hint of the same hash, with a full ordinary allowance.
+void test_file_hint_queued() {
+  std::vector<std::pair<int, const char *>> allowance = {{1, nullptr}};
+  for (int n = 2; n <= 64; ++n) allowance.emplace_back(n, nullptr);
+  const std::string others = hint_tokens('h', 2, 64);
+  for (const bool agrees_with_new : {true, false}) {
+    HintFile file("hint-meta-queued");
+    file.queue({}, {{1, "DXT5"}}, 1);
+    file.publish(HintFile::state({}), 1);
+    file.queue({1}, {}, 10);
+    file.queue({}, allowance, 11);
+    file.logged();
+    const char *source = agrees_with_new ? nullptr : "DXT5";
+    expect_records(file.publish(HintFile::state({{1, 1, source}}), 9),
+                   agrees_with_new ? "u1 T h1 " + others : "T u1 " + others,
+                   std::string("file hint meta: queued over a written hint, the state agrees with ") +
+                       (agrees_with_new ? "the new one" : "the written one"));
+    // Queued records keep their callback's frame; the mandatory unhint has the publication's.
+    const std::string log = file.logged();
+    check(log.rfind(agrees_with_new ? "u1@9 h1@11 h2@11" : "u1@10 h2@11", 0) == 0,
+          "file hint meta: the queued events: " + log.substr(0, 30));
+  }
+  for (const bool agrees_with_new : {true, false}) {
+    HintFile file("hint-meta-queued");
+    file.queue({}, {{1, "DXT5"}}, 10);
+    file.queue({1}, {}, 11);
+    file.queue({}, {{1, nullptr}}, 12);
+    const char *source = agrees_with_new ? nullptr : "DXT5";
+    expect_records(file.publish(HintFile::state({{1, 1, source}}), 9),
+                   agrees_with_new ? "T h1" : "T h1c u1",
+                   std::string("file hint meta: all queued, the state agrees with ") +
+                       (agrees_with_new ? "the new hint" : "the removed one"));
+  }
+}
+
+// Withdrawals are extra: no callback's allowance pays for them in a file.
+void test_file_hint_many() {
+  std::vector<std::pair<int, const char *>> first;
+  std::vector<std::pair<int, const char *>> second;
+  std::vector<std::pair<int, const char *>> later;
+  std::vector<HintFile::Image> images;
+  for (int n = 1; n <= 64; ++n) first.emplace_back(n, "DXT5");
+  for (int n = 65; n <= 70; ++n) second.emplace_back(n, "DXT5");
+  for (int n = 101; n <= 164; ++n) later.emplace_back(n, nullptr);
+  for (int n = 1; n <= 70; ++n) images.push_back({n, n, nullptr});
+  HintFile file("hint-meta-many");
+  file.queue({}, first, 1);
+  file.publish(HintFile::state({}), 1);
+  file.queue({}, second, 2);
+  file.publish(HintFile::state({}), 2);
+  file.queue({}, later, 3);
+  std::string want;
+  for (int n = 1; n <= 70; ++n) want += "u" + std::to_string(n) + " ";
+  want += "T";
+  for (int n = 101; n <= 164; ++n) want += " h" + std::to_string(n);
+  expect_records(file.publish(HintFile::state(images), 3), want,
+                 "file hint meta: 70 unhints ahead of the transaction, a full allowance behind it");
+}
+
 // The record types of a sink's writes after magic and session: 'r' resource, 't' transaction.
 std::string record_kinds(const MemoryRecordSink &sink) {
   std::string out;
@@ -2164,6 +2514,11 @@ int main() {
   test_store_directory();
   test_resource_store_reduced_variant();
   test_uastc_hint_file_store();
+  test_file_hint_bytes_unchanged();
+  test_file_hint_conflict();
+  test_file_hint_pending();
+  test_file_hint_queued();
+  test_file_hint_many();
   test_inline_records();
   test_mesh_payloads();
   test_session_presentation_and_shaders();

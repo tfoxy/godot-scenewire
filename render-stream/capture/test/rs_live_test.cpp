@@ -4870,6 +4870,7 @@ void test_live_basis_scheduling() {
 }
 
 #include "rs_live_astc_tests.h"
+#include "rs_live_hint_meta_tests.h"
 
 void test_preview_demand() {
   auto hello = [](const char *grant) {
@@ -7074,6 +7075,7 @@ int main(int argc, char **argv) {
   test_w13_connections();
   test_hint_pins_before_first_frame();
   test_hint_delivery();
+  test_hint_meta();
   std::printf("rs_live_test: %d checks, %d failures\n", g_checks, g_failures);
   return g_failures == 0 ? 0 : 1;
 }

@@ -8,6 +8,7 @@
 #include <cerrno>
 #include <chrono>
 #include <cstdlib>
+#include <unordered_map>
 #include <utility>
 
 #include "report.h"
@@ -413,9 +414,72 @@ void Publisher::add_hint_records(
       }
     }
   }
-  for (auto &record : diff.records) {
-    pending_hints_.push_back(std::move(record));
+  // The diff's records are its unhints, then its hints.
+  for (std::size_t i = 0; i < diff.unhinted.size(); ++i) {
+    pending_hints_.push_back({std::move(diff.records[i]), std::move(diff.unhinted[i]), nullptr, frame});
   }
+  for (std::size_t i = 0; i < diff.hinted.size(); ++i) {
+    // A file sink's record is the entry's full one, with every variant.
+    const ResourceHint &hint = diff.hinted[i]->hint;
+    pending_hints_.push_back({std::move(diff.records[diff.unhinted.size() + i]), hint.hash,
+                              std::make_shared<const ResourceHint>(hint), frame});
+  }
+}
+
+void Publisher::plan_hints(const rs::Captured &target, std::uint64_t frame, LaneJob *job) {
+  const auto event = [this](std::uint64_t at, const std::string &hash, const ResourceHint *hint) {
+    if (hint_events_) {
+      hint_events_(at, hash, hint);
+    }
+  };
+  if (!written_hints_.empty()) {
+    rs::hints::each_new_image(
+        has_previous_ ? &previous_->state.textures : nullptr, target.state.textures,
+        [&](const TextureEntry &texture) {
+          const auto written = written_hints_.find(texture.hash);
+          if (written == written_hints_.end() ||
+              !rs::hints::contradicts(*written->second, texture)) {
+            return;
+          }
+          job->withdrawals.push_back(std::make_shared<const std::vector<std::uint8_t>>(
+              encode_resource_unhint(written->first)));
+          event(frame, written->first, nullptr);
+          written_hints_.erase(written);
+        });
+  }
+  if (pending_hints_.empty()) {
+    return;
+  }
+  // One pass over the state judges every queued hint.
+  std::unordered_multimap<std::string, std::size_t> queued;
+  for (std::size_t i = 0; i < pending_hints_.size(); ++i) {
+    if (pending_hints_[i].hint != nullptr) {
+      queued.emplace(pending_hints_[i].hash, i);
+    }
+  }
+  std::vector<bool> disagrees(pending_hints_.size(), false);
+  if (!queued.empty()) {
+    rs::hints::each_new_image(nullptr, target.state.textures, [&](const TextureEntry &texture) {
+      for (auto [at, end] = queued.equal_range(texture.hash); at != end; ++at) {
+        if (rs::hints::contradicts(*pending_hints_[at->second].hint, texture)) {
+          disagrees[at->second] = true;
+        }
+      }
+    });
+  }
+  for (std::size_t i = 0; i < pending_hints_.size(); ++i) {
+    const HintRecord &record = pending_hints_[i];
+    if (record.hint != nullptr) {
+      if (disagrees[i] || !written_hints_.emplace(record.hash, record.hint).second) {
+        continue;
+      }
+    } else if (written_hints_.erase(record.hash) == 0) {
+      continue;
+    }
+    job->hints.push_back(record.bytes);
+    event(record.frame, record.hash, record.hint.get());
+  }
+  pending_hints_.clear();
 }
 
 bool Publisher::start(const Session &tmpl) {
@@ -509,6 +573,22 @@ bool Publisher::form_lane(const LaneJob &job, bool direct) {
   for (const auto &batch : job.meta_batches) {
     meta_store_.apply(*batch);  // TAG1
   }
+  const auto write_hints =
+      [&](const std::vector<std::shared_ptr<const std::vector<std::uint8_t>>> &records) {
+        for (const auto &record : records) {
+          const bool ok = direct
+                              ? lane->sink->write_direct(*record) && lane->sink->flush_direct()
+                              : lane->sink->write(*record) && lane->sink->flush();
+          if (!ok) {
+            return false;
+          }
+          note_record_bytes(&lane->stats, *record);
+        }
+        return true;
+      };
+  if (!write_hints(job.withdrawals)) {
+    return false;  // ahead of every record associated with the transaction
+  }
   for (const std::string &hash : job.records) {
     const auto payload = published.payloads.find(hash);  // planned: present
     ResourceRecord record;
@@ -580,16 +660,8 @@ bool Publisher::form_lane(const LaneJob &job, bool direct) {
   if (!write_transaction(lane, transaction, form_ns, diff_ns, job.snapshot_ns, direct)) {
     return false;
   }
-  for (const auto &record : job.hints) {
-    // render-stream.md "Resource hint and unhint records": hints follow the frame's transaction.
-    const bool ok = direct ? lane->sink->write_direct(*record) && lane->sink->flush_direct()
-                           : lane->sink->write(*record) && lane->sink->flush();
-    if (!ok) {
-      return false;
-    }
-    note_record_bytes(&lane->stats, *record);
-  }
-  return true;
+  // render-stream.md "Resource hint and unhint records": hints follow the frame's transaction.
+  return write_hints(job.hints);
 }
 
 bool Publisher::store_payloads(const rs::Captured &published, std::uint64_t frame) {
@@ -894,6 +966,8 @@ bool Publisher::publish(rs::Captured captured, std::uint64_t frame, std::uint64_
   // Full sink: its new inline records, then make_full every frame. Patch sink: its new inline
   // records, then make_full the first time and make_patch(previous, published) after it, under
   // patch-drop-item without the highest-id item at exactly the sabotage frame.
+  LaneJob hinted;  // both sinks write the same hint records
+  plan_hints(*target, frame, &hinted);
   for (Lane *lane : {&lanes_[0], &lanes_[1]}) {
     if (lane->sink == nullptr) {
       continue;
@@ -914,7 +988,8 @@ bool Publisher::publish(rs::Captured captured, std::uint64_t frame, std::uint64_
       job.meta_batches = std::move(meta_batches_);  // TAG1: the first lane applies them
       meta_batches_.clear();
     }
-    job.hints = pending_hints_;  // both sinks write the same records
+    job.withdrawals = hinted.withdrawals;
+    job.hints = hinted.hints;
     if (!plan_inline(lane, *target, &job.records)) {
       ok = false;
       continue;
@@ -947,7 +1022,6 @@ bool Publisher::publish(rs::Captured captured, std::uint64_t frame, std::uint64_
     }
     ok = queued && ok;
   }
-  pending_hints_.clear();
   // Kept with or without a patch sink: the patch sink's next base, and the copy the live
   // adapter delivers (last_published()).
   previous_ = target;

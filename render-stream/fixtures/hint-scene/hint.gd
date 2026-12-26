@@ -25,11 +25,15 @@ extends Node
 ##   RS_FIXTURE_SHOT_DIR     absolute dir: step-<k>.png at each settle frame (rendered runs only)
 ##   RS_FIXTURE_QUIT_FRAME   >= the default
 ##   RS_FIXTURE_LATE_PATH    1: create "late" at K+5, name it at K+7 and keep it alive undrawn
+##   RS_FIXTURE_HINT_CONFLICT  1: also make two textures with equal decoded pixels: "twin_dxt" from
+##                             a compressed image at K+5, shown at step 1, and "twin_rgba" from that
+##                             image decompressed, made and shown at step 3
 
 const SETTLE_OFFSET: int = 7
 const SIDE: int = 96
 const SMALL: int = 48
 const MAGNIFY: int = 10
+const TWIN_SIDE: int = 16
 
 
 class Board extends Node2D:
@@ -56,6 +60,7 @@ var _arm_frame: int = 10
 var _quit_frame: int = 0
 var _shot_dir: String = ""
 var _late_path: bool = false
+var _hint_conflict: bool = false
 var _step_log_file: FileAccess
 var _texture_log_file: FileAccess
 var _failed: bool = false
@@ -98,6 +103,8 @@ func _process(_delta: float) -> void:
 		if _late_path:
 			# _textures keeps the undrawn texture alive for the whole leg.
 			_make("late", false)
+		if _hint_conflict:
+			_keep("twin_dxt", ImageTexture.create_from_image(_twin_image()), true)
 		if _load_edge("edge_b", ResourceLoader.CACHE_MODE_IGNORE) == null:
 			_failed = true
 			get_tree().quit(2)
@@ -109,6 +116,8 @@ func _process(_delta: float) -> void:
 	elif _frame == k + 15:
 		for name: String in ["p1", "p2", "a1", "a2"]:
 			_show_small(name)
+		if _hint_conflict:
+			_show_small("twin_dxt")
 		_show_edge("edge_a", Vector2(8, 8))
 		_show_edge("edge_b", Vector2(324, 8))
 		_log_step(1, _frame, _frame + SETTLE_OFFSET)
@@ -121,6 +130,13 @@ func _process(_delta: float) -> void:
 	elif _frame == k + 45:
 		_show_small("p4")
 		_show_small("a4")
+		if _hint_conflict:
+			# Made only now: the state names a texture from its creation, and the hint of the
+			# pair's hash has to be in force by then.
+			var plain: Image = _twin_image()
+			plain.decompress()
+			_keep("twin_rgba", ImageTexture.create_from_image(plain), true)
+			_show_small("twin_rgba")
 		_log_step(3, _frame, _frame + SETTLE_OFFSET)
 	var settle: Dictionary = {k + 2: 0, k + 15 + SETTLE_OFFSET: 1, k + 30 + SETTLE_OFFSET: 2,
 		k + 45 + SETTLE_OFFSET: 3}
@@ -150,7 +166,22 @@ static func _image(name: String, generation: int) -> Image:
 
 
 func _make(name: String, with_path: bool) -> void:
-	var texture: ImageTexture = ImageTexture.create_from_image(_image(name, 0))
+	_keep(name, ImageTexture.create_from_image(_image(name, 0)), with_path)
+
+
+## The compressed image of the pair. Its DXT1 blocks are written here, so no encoder is needed: per
+## 4x4 block two colours (colour 0 the greater: the opaque mode) and the indices.
+static func _twin_image() -> Image:
+	var blocks := PackedByteArray()
+	blocks.resize(TWIN_SIDE * TWIN_SIDE / 2)  # 8 bytes per block, half a byte per pixel
+	for block: int in blocks.size() / 8:
+		blocks.encode_u16(block * 8, 0xF800 | block)
+		blocks.encode_u16(block * 8 + 2, 0x001F)
+		blocks.encode_u32(block * 8 + 4, 0x44444444)
+	return Image.create_from_data(TWIN_SIDE, TWIN_SIDE, false, Image.FORMAT_DXT1, blocks)
+
+
+func _keep(name: String, texture: ImageTexture, with_path: bool) -> void:
 	var path: String = ""
 	if with_path:
 		path = "res://hint/%s.tres" % name
@@ -206,6 +237,7 @@ func _show_edge(name: String, at: Vector2) -> void:
 func _read_environment() -> bool:
 	_arm_frame = _int_env("RS_FIXTURE_ARM_FRAME", 10, 4)
 	_late_path = OS.get_environment("RS_FIXTURE_LATE_PATH") == "1"
+	_hint_conflict = OS.get_environment("RS_FIXTURE_HINT_CONFLICT") == "1"
 	var quit_default: int = _arm_frame + 65
 	_quit_frame = _int_env("RS_FIXTURE_QUIT_FRAME", quit_default, quit_default)
 	var step_log: String = _path_env("RS_FIXTURE_STEP_LOG")

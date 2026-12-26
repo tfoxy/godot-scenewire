@@ -414,10 +414,14 @@ void Hub::on_frame_shared(std::uint64_t frame, std::uint64_t now_ns,
     if (hints_ != nullptr && c.state == State::Streaming &&
         c.s.sent > 0) {
       // render-stream.md "Resource hint and unhint records": after the connection's first transaction,
-      // at most kPerFrame records a callback, behind this callback's transaction.
+      // at most kPerFrame records a callback, behind this callback's transaction. The unhints ahead
+      // of it (withdraw_hints) count towards them.
+      const std::size_t withdrawn = c.job != nullptr ? c.job->withdrawals.size() : 0;
       rs::hints::Diff d;
-      rs::hints::diff(*hints_, &c.hint_sent, frame, hint_sabotage_, rs::hints::kPerFrame, &d,
-                      {c.astc || !astc_host(), c.basis_demand});
+      rs::hints::diff(*hints_, &c.hint_sent, frame, hint_sabotage_,
+                      rs::hints::kPerFrame - std::min(withdrawn, rs::hints::kPerFrame), &d,
+                      {c.astc || !astc_host(), c.basis_demand,
+                       c.base != nullptr ? &c.base->state.textures : nullptr});
       if (!d.records.empty()) {
         Job &job = batch_job(c);
         if (!job.has_tx) {

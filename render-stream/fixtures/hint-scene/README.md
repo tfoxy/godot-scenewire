@@ -47,3 +47,9 @@ sampling agree texel for texel.
 
 All optional: `RS_FIXTURE_ARM_FRAME`, `RS_FIXTURE_STEP_LOG`, `RS_FIXTURE_TEXTURE_LOG`,
 `RS_FIXTURE_SHOT_DIR` (rendered runs: `step-<k>.png` at each settle frame), `RS_FIXTURE_QUIT_FRAME`.
+
+`RS_FIXTURE_HINT_CONFLICT=1` adds two textures with equal decoded pixels: `twin_dxt` (a 16x16
+DXT1 image), made at K+5 and drawn at step 1, and `twin_rgba` (the same image decompressed), made and
+drawn at step 3. They share a payload hash and differ in `source_format`, so the hint of that hash
+describes only the first: the capture has to unhint it before the transaction that states the second.
+It is off by default and no gate leg sets it: the checker expects a hint from every source.

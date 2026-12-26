@@ -125,11 +125,15 @@ void encode_records(Entry *entry) {
     return std::make_shared<const std::vector<std::uint8_t>>(rs2::encode_resource_hint(hint));
   };
   entry->record = encode(entry->hint);
+  entry->described = std::make_shared<const rs2::ResourceHint>(entry->hint);
   rs2::ResourceHint plain = entry->hint;
   const auto dropped = std::erase_if(plain.variants, [](const rs2::TextureVariant &variant) {
     return rs2::is_astc(variant.encoding);
   });
   entry->passthrough_record = dropped != 0 ? encode(plain) : entry->record;
+  entry->passthrough_described = dropped != 0
+                                     ? std::make_shared<const rs2::ResourceHint>(std::move(plain))
+                                     : entry->described;
 }
 
 void touch(Sent *sent) {
@@ -338,8 +342,9 @@ void diff(const Table &table, Sent *sent, std::uint64_t frame, Sabotage sabotage
   for (auto it = sent->hinted.begin(); it != sent->hinted.end();) {
     const Entry *entry = table.find(it->first);
     if (it->second.spent) {
-      // Forget a spent hash once its entry is gone, so a later entry of it may be hinted again.
-      if (entry == nullptr) {
+      // Forget a spent hash once its entry is gone, so a later entry of it may be hinted again. The
+      // cap can hide the absence from this walk; the later entry has another priority.
+      if (entry == nullptr || entry->hint.priority != it->second.described->priority) {
         it = sent->hinted.erase(it);
         touch(sent);
       } else {
@@ -367,20 +372,66 @@ void diff(const Table &table, Sent *sent, std::uint64_t frame, Sabotage sabotage
       it = sent->hinted.erase(it);
     }
   }
+  // The new hints, up to the allowance, then judged in one pass over the viewer's textures.
+  std::vector<const Entry *> fresh;
   for (const Entry *entry : table.live()) {
-    if (out->records.size() >= max) {
-      return;
+    if (out->records.size() + fresh.size() >= max) {
+      break;
     }
     // An entry the captured state already names reaches the sink through its transactions.
     if (!entry->admitted || entry->in_state || sent->hinted.count(entry->hint.hash) != 0) {
       continue;
     }
     if (viewer.astc && viewer.demand.waits_for(entry->hold)) continue;
+    fresh.push_back(entry);
+  }
+  if (fresh.empty()) {
+    return;
+  }
+  const auto described = [&viewer](const Entry &entry) -> const auto & {
+    return viewer.astc ? entry.described : entry.passthrough_described;
+  };
+  std::vector<bool> disagrees(fresh.size(), false);
+  if (viewer.textures != nullptr) {
+    std::unordered_map<std::string, std::size_t> at;
+    for (std::size_t i = 0; i < fresh.size(); ++i) {
+      at.emplace(fresh[i]->hint.hash, i);
+    }
+    each_new_image(nullptr, *viewer.textures, [&](const rs2::TextureEntry &texture) {
+      const auto found = at.find(texture.hash);
+      if (found != at.end() && contradicts(*described(*fresh[found->second]), texture)) {
+        disagrees[found->second] = true;
+      }
+    });
+  }
+  for (std::size_t i = 0; i < fresh.size(); ++i) {
+    const Entry *entry = fresh[i];
+    sent->hinted[entry->hint.hash] = Sent::Hinted{frame, disagrees[i], described(*entry)};
+    touch(sent);
+    if (disagrees[i]) {
+      continue;  // held back
+    }
     out->records.push_back(viewer.astc ? entry->record : entry->passthrough_record);
     out->hinted.push_back(entry);
-    sent->hinted[entry->hint.hash] = Sent::Hinted{frame, false};
-    touch(sent);
   }
+}
+
+void withdraw(Sent *sent, const rs2::SharedTable<rs2::TextureEntry> *previous,
+              const rs2::SharedTable<rs2::TextureEntry> &target, std::vector<std::string> *out) {
+  if (std::all_of(sent->hinted.begin(), sent->hinted.end(),
+                  [](const auto &hinted) { return hinted.second.spent; })) {
+    return;  // nothing in force
+  }
+  each_new_image(previous, target, [&](const rs2::TextureEntry &texture) {
+    const auto found = sent->hinted.find(texture.hash);
+    if (found == sent->hinted.end() || found->second.spent ||
+        !contradicts(*found->second.described, texture)) {
+      return;
+    }
+    found->second.spent = true;
+    out->push_back(found->first);
+    touch(sent);
+  });
 }
 
 void pinned(const Table &table, const std::vector<const Sent *> &sinks,

@@ -1239,6 +1239,9 @@ shader UTF-8 (`payload-utf8`).
 A hint never carries a pending key. A hint describes a ready out-of-band texture with the same field
 rules as an `ok` image entry. The hash, shape and overlapping variants
 must agree if the texture is later named while the hint is active.
+Textures with equal payloads can differ in these fields, so the host
+unhints a hash before the records of a transaction that names a texture
+disagreeing with its hint.
 `path` is a nonempty source path only while the texture is pristine.
 The hash remains the identity. Create and warm hints come from creation
 and late preparation, respectively. Integrator hints come from
