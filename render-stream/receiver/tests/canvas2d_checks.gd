@@ -38,7 +38,8 @@ class Errors extends Logger:
 
 ## One receiver: an applier, its viewport and canvas, and the stream it is sent.
 class Peer:
-	var viewport: RID = RenderingServer.viewport_create()
+	var view := SubViewport.new()
+	var viewport: RID = view.get_viewport_rid()
 	var canvas: RID = RenderingServer.canvas_create()
 	var applier: RsRustApplier
 	var cache := RsResourceCache.new()
@@ -53,15 +54,18 @@ class Peer:
 	var proxies: Dictionary = {}
 	## Whether the stream holds the shaders that read globals, each with its item.
 	var shaders: bool = true
+	## What the stream's root view states instead of the golden session's values.
+	var root_view: Dictionary = {}
+	var clear_color: Variant = null
 
 	func _init() -> void:
 		applier = RsRustApplier.new(viewport, canvas)
-		applier.enable_canvas2d()
+		applier.enable_canvas2d(view)
 		RenderingServer.viewport_attach_canvas(viewport, canvas)
 
 	func free_rids() -> void:
 		applier.dispose()
-		RenderingServer.free_rid(viewport)
+		view.free()
 		RenderingServer.free_rid(canvas)
 
 
@@ -88,6 +92,7 @@ func run(golden_dir: String) -> Dictionary:
 	if load_error == "" and _read_fixtures():
 		_run_sessions()
 		_run_maps()
+		_run_root_view()
 	if ledger == "":
 		OS.unset_environment("RS_RECEIVER_RID_LEDGER")
 	else:
@@ -212,6 +217,37 @@ static func _change(peer: Peer, id: int, what: Dictionary) -> void:
 static func _resource(stats: Dictionary, counter: String) -> int:
 	var resources: Dictionary = stats.get("resources", {})
 	return RsWire.as_int(resources.get(counter, -1))
+
+
+## Each field of the root view alone. Only the clear colour can be read back, so the others are
+## counted: this also loads the snap flags' two methods.
+func _run_root_view() -> void:
+	var before: Color = RenderingServer.get_default_clear_color()
+	var peer := Peer.new()
+	peer.shaders = false
+	_open(peer)
+	_send(peer, "root view first", [])
+	var unchanged: int = _calls(peer, "root view unchanged")
+	peer.clear_color = [0.25, 0.5, 0.75, 1.0]
+	_check("a new clear colour is one call", _calls(peer, "clear colour") - unchanged == 1)
+	_check("the clear colour is set", RenderingServer.get_default_clear_color().is_equal_approx(Color(0.25, 0.5, 0.75, 1.0)))
+	peer.root_view["canvas_cull_mask"] = 3
+	_check("a new cull mask is one call", _calls(peer, "cull mask") - unchanged == 1)
+	peer.root_view["snap_2d"] = [true, false]
+	_check("new snap flags are two calls", _calls(peer, "snap flags") - unchanged == 2)
+	var calls: int = peer.applier.rs_calls
+	peer.applier.dispose()
+	_check("dispose puts back the mask and the snap flags", peer.applier.rs_calls - calls >= 3)
+	_check("dispose leaves the clear colour", RenderingServer.get_default_clear_color().is_equal_approx(Color(0.25, 0.5, 0.75, 1.0)))
+	peer.free_rids()
+	RenderingServer.set_default_clear_color(before)
+
+
+## The RenderingServer calls of one more transaction.
+func _calls(peer: Peer, label: String) -> int:
+	var calls: int = peer.applier.rs_calls
+	_send(peer, label, [])
+	return peer.applier.rs_calls - calls
 
 
 func _check(label: String, ok: Variant) -> void:
@@ -437,7 +473,15 @@ func _transaction(peer: Peer) -> PackedByteArray:
 	var root_view: Dictionary = meta["root_view"]
 	var at: int = root_view["f"]
 	root_view["f"] = floats.size()
-	floats.append_array(_floats.slice(at))
+	root_view.merge(peer.root_view, true)
+	# A transaction with a snap flag declares it.
+	if peer.root_view.has("snap_2d"):
+		meta["unsupported"] = [{"op": "viewport_set_snap_2d_transforms_to_pixel", "item": null, "reason": "snap-2d"}]
+	var rest: PackedFloat64Array = _floats.slice(at)
+	if peer.clear_color != null:
+		for i: int in 4:
+			rest[i] = peer.clear_color[i]
+	floats.append_array(rest)
 
 	var body := PackedByteArray()
 	var metas: Array = meta["blocks"]

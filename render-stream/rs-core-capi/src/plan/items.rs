@@ -760,6 +760,7 @@ impl Planner {
         self.touched.clear();
         if self.skip_readers.is_some() { self.skip_readers = Some(Box::default()); }
         self.synthetic_shaders.clear();
+        self.restore_root_view(ops);
         self.rs_calls += (ops.rs_calls - ops_before) as i64;
         self.disposed_frees = n;
         n

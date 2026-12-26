@@ -35,7 +35,9 @@ mod globals;
 mod image;
 mod materials;
 mod items;
+mod root_view;
 mod stats;
+pub use root_view::FoundRootView;
 use stats::*;
 
 /// `texture_for`'s reason for an image awaiting its ASTC variant.
@@ -922,6 +924,10 @@ pub struct Planner {
     pub skip_viewport: [i32; 4],
     withheld_fills: render_stream_core::apply::occlusion::WithheldFills,
     pub skip_cull_mask: u32,
+    /// `canvas2d`: the root view the receiver's viewport has from this session; `None` without the
+    /// grant.
+    root_view: Option<render_stream_core::state::RootView>,
+    found_root_view: Option<FoundRootView>,
     pub ablation: Option<crate::ablation::NativeAblation>,
     pub ablation_error: Option<String>,
     pub policy: render_stream_core::apply::RenderPolicy,
@@ -1668,6 +1674,10 @@ impl Planner {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "plan/root_view_tests.rs"]
+mod root_view_tests;
 
 #[cfg(test)]
 #[path = "plan/canvas_map_tests.rs"]

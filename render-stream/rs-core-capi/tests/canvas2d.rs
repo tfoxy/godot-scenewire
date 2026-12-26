@@ -1,7 +1,8 @@
 //! The C interface's receiver refuses a session with the `canvas2d` grant (render-stream.md
-//! "Canvas 2D") unless it is told to take it: then it draws the globals, not yet the maps.
+//! "Canvas 2D") unless it is told to take it.
 use render_stream_core::wire;
 use rs_core_capi::core::{Core, KIND_ERROR, KIND_SESSION, KIND_TRANSACTION};
+use rs_core_capi::plan::FoundRootView;
 use std::collections::HashMap;
 
 #[test]
@@ -38,7 +39,10 @@ fn an_enabled_core_replays_the_golden_globals() {
         ))
         .unwrap();
         let mut core = Core::default();
-        core.enable_canvas2d();
+        core.enable_canvas2d(FoundRootView {
+            canvas_cull_mask: u32::MAX,
+            snap_2d: [false, false],
+        });
         let mut noted = false;
         for (i, span) in wire::split_records(&data, 24).unwrap().iter().enumerate() {
             if i == 0 {

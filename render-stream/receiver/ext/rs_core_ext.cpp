@@ -198,6 +198,8 @@ enum Rs : int {
   RS_SET_DEFAULT_CLEAR_COLOR,
   RS_VIEWPORT_SET_CANVAS_TRANSFORM,
   RS_VIEWPORT_SET_CANVAS_CULL_MASK,
+  RS_VIEWPORT_SET_SNAP_2D_TRANSFORMS,
+  RS_VIEWPORT_SET_SNAP_2D_VERTICES,
   RS_FREE_RID,
   RS_TEXTURE_2D_PLACEHOLDER_CREATE,
   RS_TEXTURE_REPLACE,
@@ -322,6 +324,8 @@ constexpr RsBind RS_BINDS[RS_COUNT] = {
     {"set_default_clear_color", 2920490490},
     {"viewport_set_canvas_transform", 3608606053},
     {"viewport_set_canvas_cull_mask", 3411492887},
+    {"viewport_set_snap_2d_transforms_to_pixel", 1265174801},
+    {"viewport_set_snap_2d_vertices_to_pixel", 1265174801},
     {"free_rid", 2722037293},
     {"texture_2d_placeholder_create", 529393457},
     {"texture_replace", 395945892},
@@ -1157,6 +1161,13 @@ int64_t execute(Instance *inst) {
       case rsc::ViewportSetCanvasCullMask: {
         int64_t mask = r.i64();
         rs_call(RS_VIEWPORT_SET_CANVAS_CULL_MASK, {&inst->viewport, &mask});
+        break;
+      }
+      case rsc::ViewportSetSnap2d: {
+        GDExtensionBool transforms = r.i64() != 0;
+        GDExtensionBool vertices = r.i64() != 0;
+        rs_call(RS_VIEWPORT_SET_SNAP_2D_TRANSFORMS, {&inst->viewport, &transforms});
+        rs_call(RS_VIEWPORT_SET_SNAP_2D_VERTICES, {&inst->viewport, &vertices});
         break;
       }
       case rsc::FreeRid: {
@@ -2175,7 +2186,8 @@ constexpr MethodSpec METHODS[M_COUNT] = {
     {"input_echo", 1}, // UTF-8 JSON operation -> String (rs-core input_echo::call)
     {"enable_rigid3d", 0},
     {"rigid3d_submitted", 0},
-    {"enable_canvas2d", 0},  // () -> void: take the canvas2d grant (tests; maps and root view not drawn)
+    // (found cull mask: int, found snap transforms: bool, found snap vertices: bool) -> void
+    {"enable_canvas2d", 3},
 };
 
 void method_call(void *userdata, GDExtensionClassInstancePtr instance, const GDExtensionConstVariantPtr *args,
@@ -2424,7 +2436,8 @@ void method_call(void *userdata, GDExtensionClassInstancePtr instance, const GDE
       rsc_rigid3d_submitted(inst->core);
       return;
     case M_ENABLE_CANVAS2D:
-      rsc_enable_canvas2d(inst->core);
+      rsc_enable_canvas2d(inst->core, static_cast<uint32_t>(arg_int(args[0])), arg_bool(args[1]),
+                          arg_bool(args[2]));
       return;
     case M_SET_DIGEST_POLICY:
       ret_bool(ret, rsc_set_digest_policy(inst->core, static_cast<int32_t>(arg_int(args[0]))) == 1);

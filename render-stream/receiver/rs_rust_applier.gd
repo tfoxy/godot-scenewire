@@ -135,10 +135,12 @@ func enable_rigid3d() -> bool:
 	return _rigid3d_enabled
 
 
-## Takes the `canvas2d` grant in the sessions that follow. Only its global shader parameters are
-## drawn so far, so no receiver option calls this yet.
-func enable_canvas2d() -> void:
-	_core.call("enable_canvas2d")
+## Takes the `canvas2d` grant in the sessions that follow. `found` is the Viewport that owns this
+## applier's viewport RID: the session sets its cull mask and snap flags through RenderingServer,
+## which leaves the node's properties as they were, and dispose() puts those back.
+func enable_canvas2d(found: Viewport) -> void:
+	_core.call("enable_canvas2d", found.canvas_cull_mask,
+			found.snap_2d_transforms_to_pixel, found.snap_2d_vertices_to_pixel)
 
 
 func rigid3d_submitted() -> void:

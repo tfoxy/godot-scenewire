@@ -281,7 +281,7 @@ func _run() -> void:
 		view.set_process(false)
 		var applier: RsRustApplier = view.get("_applier")
 		if maps:
-			applier.enable_canvas2d()
+			applier.enable_canvas2d(viewport)
 		view._receive_binary(_granted_session(session, RsWire.as_int(records[0]["offset"])) if maps else session)
 		for resource: PackedByteArray in resources:
 			view._receive_binary(resource)

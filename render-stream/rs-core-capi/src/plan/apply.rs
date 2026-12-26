@@ -363,6 +363,7 @@ impl Planner {
         let Some(mut ablation) = self.ablation.take() else {
             return self.apply_inner(st, payloads, ops, stats);
         };
+        self.follow_root_view(st, ablation.viewport.as_mut());
         let delta = TxDelta {
             full: self.full_scan,
             canvases_upserted: self.touched.canvases.iter().copied().collect(),
@@ -420,6 +421,7 @@ impl Planner {
         // A failed plan is never executed. Leave both RID ownership and dirty tracking intact
         // on error, including frees/creates that would otherwise precede a later payload read.
         let mut prepared = self.prepare(st, payloads, &tex_cands, &mesh_cands, &shaders_now)?;
+        self.apply_root_view(st, ops);
         // PM2: every multimesh to look at: touched, newly (un)named, or resident (a handful; a
         // resident one's mesh RID may have changed with no multimesh entry moving).
         let mut mm_cands: BTreeSet<Id> = s.mm.keys().copied().collect();
