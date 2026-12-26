@@ -24,6 +24,7 @@
 //                       transactions as A (seq/base_seq aside, un-predicted), and identical raw
 //                       and coded bytes wherever their connection-local seqs also agree
 //   id-late-join        live/d (joins after step 60): its first full table equals A's at that frame
+//                       (gate8-late-join.ts: or A's on both sides of a frame A was not sent)
 //                       and carries the fixture's current filters
 //   id-rearm            live, one: custom callables on property_list_changed are > 0 on every
 //                       resolved Control while armed and 0 on every Control after the disarm (the
@@ -37,6 +38,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { gateJudgeSpawnSync as spawnSync } from "./gate7-judge-child";
 import { type G8aCheck, skipped } from "./gate8-adopt-checks";
+import { firstFullProblems } from "./gate8-late-join";
 import { captureMirrorProblems } from "./gate8-scale-checks";
 import {
   createRecordingValidator,
@@ -862,19 +864,7 @@ function lateJoinProblems(leg: string): { problems: string[]; detail: string } {
       `D's first frame ${f} is not after the recursive disable (frame ${disable})`,
     );
   const mine = d.frames.get(f) ?? new Map<number, Row>();
-  const theirs = a.frames.get(f);
-  if (theirs === undefined) problems.push(`A has no transaction at frame ${f}`);
-  else {
-    for (const [id, row] of theirs) {
-      if (!mine.has(id))
-        problems.push(`frame ${f}: A holds row ${id}, D's full lacks it`);
-      else if (!same(mine.get(id) ?? null, row))
-        problems.push(`frame ${f}: row ${id} differs`);
-    }
-    for (const id of mine.keys())
-      if (!theirs.has(id))
-        problems.push(`frame ${f}: D's full has row ${id}, A does not`);
-  }
+  problems.push(...firstFullProblems("D", f, mine, a.frames));
   // The current filters: the fixture's last dump at or before D's first frame.
   const ridOf = new Map<number, string>();
   for (const l of idsOf(leg)) ridOf.set(l.id, l.rid);

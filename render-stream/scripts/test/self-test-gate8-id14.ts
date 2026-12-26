@@ -1,11 +1,13 @@
 #!/usr/bin/env -S pnpm exec tsx --conditions=development
 
-// Exercise id-shared using predictive records and independently scheduled viewers.
+// Exercise id-shared using predictive records and independently scheduled viewers, and the
+// comparison of a late viewer's first full.
 import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { sharedProblems } from "../lib/gate8-id14-checks";
+import { firstFullProblems } from "../lib/gate8-late-join";
 import { MAGIC_V24, splitRecords } from "../lib/render-stream-2";
 import {
   makeSelfTestTempDir,
@@ -136,6 +138,45 @@ try {
   );
   assert(sharedProblems(root).problems.some((p) => p.includes("memo hits 0")));
   passed++;
+
+  // The first full of a viewer that joined at frame 406 against A's tables.
+  type Rows = Record<number, string | null>;
+  const table = (rows: Rows) =>
+    new Map(Object.entries(rows).map(([id, row]) => [Number(id), row]));
+  const old = { 1: "a", 2: null };
+  const next = { 1: "b", 2: null, 3: "c" };
+  for (const [full, frames, message] of [
+    // A was sent the frame: only its table there counts.
+    [old, { 405: next, 406: old, 407: next }, null],
+    [next, { 405: next, 406: old, 407: next }, "row 1 differs"],
+    [{ 1: "a" }, { 406: old }, "D's full lacks it"],
+    [{ ...old, 9: null }, { 406: old }, "D's full has row 9"],
+    // A was not sent the frame: its tables around it.
+    [old, { 405: old, 408: next }, null],
+    [next, { 405: old, 408: next }, null],
+    [{ 1: "z", 2: null }, { 405: old, 408: next }, "row 1 differs"],
+    [{ 1: "a" }, { 405: old, 408: next }, "holds row 2"],
+    [{ ...old, 9: null }, { 405: old, 408: next }, "D's full has row 9"],
+    // An older or later table does not count.
+    [old, { 404: old, 405: next, 408: next }, "row 1 differs"],
+    [next, { 405: old, 408: old, 409: next }, "row 1 differs"],
+    [old, { 405: old }, "nor on both sides"],
+    [old, { 408: old }, "nor on both sides"],
+  ] as [Rows, Record<number, Rows>, string | null][]) {
+    const problems = firstFullProblems(
+      "D",
+      406,
+      table(full),
+      new Map(Object.entries(frames).map(([f, t]) => [Number(f), table(t)])),
+    );
+    if (message === null) assert.deepEqual(problems, []);
+    else
+      assert(
+        problems.some((p) => p.includes(message)),
+        `${message}: ${problems.join("; ")}`,
+      );
+    passed++;
+  }
   console.log(`self-test-gate8-id14: ${passed} passed, 0 failed`);
 } finally {
   removeSelfTestTempDir(root);

@@ -15,7 +15,8 @@
 //                        and coded, the host counts memo hits, and C (no request) gets the same
 //                        transaction bytes as A, raw and coded, at every transaction
 //   tag-late-join        live/d (joins late): its first full record's table equals the table A
-//                        holds after the transaction of the same frame
+//                        holds after the transaction of the same frame (gate8-late-join.ts: or on
+//                        both sides of a frame A was not sent)
 //   tag-reconnect        reconnect/e closes after 60 transactions, reconnect/f connects later: f's first
 //                        table equals A's at that frame, and e's stream (closed early) validates
 //   tag-rekey            live: a re-key (skip mode) copied an entry (the host's rekey_copies), and
@@ -33,6 +34,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { gateJudgeSpawnSync as spawnSync } from "./gate7-judge-child";
 import { type G8aCheck, skipped } from "./gate8-adopt-checks";
+import { firstFullProblems } from "./gate8-late-join";
 import {
   createRecordingValidator,
   type ItemMetaRequest,
@@ -517,21 +519,7 @@ function lateJoinProblems(
       detail: "",
     };
   const mine = d.frames.get(f) ?? new Map<number, Row>();
-  const theirs = a.frames.get(f);
-  if (theirs === undefined)
-    return {
-      problems: [...problems, `A has no transaction at frame ${f}`],
-      detail: "",
-    };
-  for (const [id, row] of theirs) {
-    if (!mine.has(id))
-      problems.push(`frame ${f}: A holds row ${id}, ${joiner}'s full lacks it`);
-    else if (!sameIdentity(mine.get(id) ?? null, row))
-      problems.push(`frame ${f}: row ${id} differs`);
-  }
-  for (const id of mine.keys())
-    if (!theirs.has(id))
-      problems.push(`frame ${f}: ${joiner}'s full has row ${id}, A does not`);
+  problems.push(...firstFullProblems(joiner, f, mine, a.frames));
   if (mine.size === 0) problems.push(`${joiner}'s first table is empty`);
   return {
     problems: problems.slice(0, 8),
