@@ -35,6 +35,9 @@ pub enum UniformKind {
 #[derive(Clone, PartialEq, Debug)]
 pub struct UniformDecl {
     pub name: Box<str>,
+    /// A global's name in the module (`glslName`), where it differs from `name`: bindings carry it,
+    /// the globals table and the code's proofs go by `name`.
+    pub glsl_name: Option<Box<str>>,
     pub kind: UniformKind,
     /// Components per element, 1 to 4.
     pub components: u32,
@@ -49,6 +52,11 @@ pub struct UniformDecl {
 }
 
 impl UniformDecl {
+    /// The name the module declares it by.
+    pub fn bound_name(&self) -> &str {
+        self.glsl_name.as_deref().unwrap_or(&self.name)
+    }
+
     fn len(&self) -> usize {
         self.components as usize * self.array.unwrap_or(1).max(1) as usize
     }
@@ -60,6 +68,8 @@ impl UniformDecl {
 #[derive(Clone, PartialEq, Debug)]
 pub struct SamplerDecl {
     pub name: Box<str>,
+    /// See [`UniformDecl::glsl_name`].
+    pub glsl_name: Option<Box<str>>,
     pub linear: Option<bool>,
     pub repeat: Option<bool>,
     /// P3-TM: the draw-list default-texture id GLES3 binds when the material sets no texture
@@ -67,6 +77,13 @@ pub struct SamplerDecl {
     pub default: u32,
     /// `global uniform`: the texture is the globals table's.
     pub global: bool,
+}
+
+impl SamplerDecl {
+    /// The name the module declares it by.
+    pub fn bound_name(&self) -> &str {
+        self.glsl_name.as_deref().unwrap_or(&self.name)
+    }
 }
 
 /// A transpiled shader: the executor program id and what its code declares.
@@ -203,6 +220,7 @@ impl ProgramInfo {
                 .collect::<Result<Vec<f64>, _>>()?;
             uniforms.push(UniformDecl {
                 name: str_of(u, "name")?.into(),
+                glsl_name: doc.get(u, "glslName").and_then(|v| doc.as_str(v)).map(Into::into),
                 kind,
                 components,
                 array,
@@ -228,6 +246,7 @@ impl ProgramInfo {
             };
             samplers.push(SamplerDecl {
                 name: str_of(s, "name")?.into(),
+                glsl_name: doc.get(s, "glslName").and_then(|v| doc.as_str(v)).map(Into::into),
                 linear: filter.map(|f| f == "linear"),
                 repeat: doc.get(s, "repeat").and_then(|v| doc.as_bool(v)),
                 default,
@@ -858,6 +877,7 @@ pub fn synthetic_uniforms(code: &str) -> Vec<UniformDecl> {
                 };
                 out.push(UniformDecl {
                     name: (*name).into(),
+                    glsl_name: None,
                     kind,
                     components: n as u32,
                     array: None,
@@ -1471,6 +1491,7 @@ mod tests {
     fn decl(kind: UniformKind, components: u32, array: Option<u32>, unset: &[f64]) -> UniformDecl {
         UniformDecl {
             name: "u".into(),
+            glsl_name: None,
             kind,
             components,
             array,

@@ -290,7 +290,7 @@ impl Applier {
             .map(|d| {
                 if let Some(global) = d.global {
                     return Uniform {
-                        name: d.name.clone(),
+                        name: d.bound_name().into(),
                         value: global.value(programs::param(&self.globals, &d.name)),
                     };
                 }
@@ -305,7 +305,7 @@ impl Applier {
                     host.and_then(|p| self.tweens.materials.effective(key.material, p))
                 };
                 Uniform {
-                    name: d.name.clone(),
+                    name: d.bound_name().into(),
                     value: programs::uniform_value(d, effective.as_ref().or(host)),
                 }
             })
@@ -328,7 +328,7 @@ impl Applier {
                     Sampler::CLAMP
                 };
             let wire = sampler_texture(&by_name, &self.globals, shader, s);
-            (s.name.clone(), wire, s.default, bits)
+            (s.bound_name().into(), wire, s.default, bits)
         });
         let map = specular.map(|(wire, bits, _, _)| {
             (maps::SPECULAR_MAP.into(), wire, WHITE_TEXTURE, bits)

@@ -18,8 +18,9 @@
 //! incrementally (per item, from the transaction's delta), so a transaction that names nothing new
 //! costs nothing here.
 
+use super::maps;
 use crate::state::{
-    EntryStatus, Hash, Id, ParamValue, ResolvedState, ShaderMode, ShaderSource, ShaderUse,
+    EntryStatus, Hash, Id, ParamValue, ResolvedState, ShaderSource, ShaderUse,
     TextureKind, TxDelta,
 };
 use std::collections::BTreeSet;
@@ -438,6 +439,13 @@ impl Names {
         }
     }
 
+    /// Whether a named material's shader may read maps (`may_read` of its code).
+    pub fn reads_maps(&self, state: &ResolvedState, may_read: impl Fn(&Hash) -> bool) -> bool {
+        self.shaders(state)
+            .iter()
+            .any(|&sid| maps::shader_reads(state, sid, &may_read))
+    }
+
     /// Name the specular maps (and a proxy map's target) of the named canvas textures while
     /// `may_read` holds of the code of a named material's canvas_item shader. Without the grant
     /// no canvas texture has maps. Call after [`Names::update`], before [`candidates`].
@@ -447,14 +455,7 @@ impl Names {
             .iter()
             .filter_map(|id| state.textures.get(id)?.canvas.as_ref()?.maps?.specular)
             .collect();
-        let read = |sid: &Id| {
-            state.shaders.get(sid).is_some_and(|s| {
-                s.mode == Some(ShaderMode::CanvasItem)
-                    && s.builtin.as_ref().is_none_or(|b| b.particles_animation)
-                    && s.hash.as_ref().is_some_and(&may_read)
-            })
-        };
-        if !set.is_empty() && !self.shaders(state).iter().any(read) {
+        if !set.is_empty() && !self.reads_maps(state, may_read) {
             set.clear();
         }
         let targets: Vec<Id> = set

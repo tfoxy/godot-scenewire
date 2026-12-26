@@ -692,6 +692,12 @@ impl Applier {
                         (gpu, if preview.is_some() { Filter::Linear } else { f }, r)
                     }
                 };
+                // A draw without a map slot keeps the sampler it has always had.
+                let force_repeat = if program != item_program {
+                    maps::tiling_repeats(state, tex, force_repeat)
+                } else {
+                    force_repeat
+                };
                 let first = self.list.indices.len() as u32;
                 let base = rec.vstart;
                 self.list.indices.extend(

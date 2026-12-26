@@ -87,13 +87,8 @@ impl Applier {
         self.names.diffuse_proxies = self.loading_placeholder == LoadingPlaceholder::Preview;
         self.names.update(state, delta, self.first);
         let (programs, gated) = (&self.programs, &self.global_programs);
-        self.names.update_maps(state, |hash| match programs.get(hash) {
-            // Unknown or linking: `needed` asks before the program is registered.
-            None => true,
-            Some(ProgramEntry::Ready(info)) => info.maps,
-            // Refused for a missing global: the program under it may return in `apply`.
-            Some(ProgramEntry::Refused { .. }) => gated.get(hash).is_some_and(|info| info.maps),
-        });
+        self.names
+            .update_maps(state, |hash| maps::may_read(programs, gated, hash));
         let candidates = residency::candidates(
             &mut self.names,
             state,

@@ -29,6 +29,7 @@ fn uniform(name: &str, global: Option<GlobalType>) -> UniformDecl {
     let ty = global.unwrap_or(GlobalType::Float);
     UniformDecl {
         name: name.into(),
+        glsl_name: None,
         kind: ty.kind(),
         components: ty.components(),
         array: None,
@@ -40,6 +41,7 @@ fn uniform(name: &str, global: Option<GlobalType>) -> UniformDecl {
 fn sampler(name: &str, default: u32) -> SamplerDecl {
     SamplerDecl {
         name: name.into(),
+        glsl_name: None,
         linear: None,
         repeat: None,
         default,
@@ -662,4 +664,80 @@ fn a_global_alpha_of_zero_drops_the_draw_until_it_changes() {
     assert_eq!(a.stats.noop_draws, 0);
     assert!(drawn_programs(&a).contains(&7));
     assert!(!a.list.dirty.is_clean());
+}
+
+/// The reader as the translator describes globals whose names the executor would skip.
+#[test]
+fn a_global_with_a_renderer_prefix_is_bound_under_the_modules_name() {
+    let meta = r#"{"blend":"mix","lightMode":"normal","uniforms":[{"name":"u_gain","glslName":"GSW_GLOBAL_u_gain","type":"float","instance":false,"global":true,"components":1,"integer":false,"unset":[0]}],"samplers":[{"name":"gsw_image","glslName":"GSW_GLOBAL_gsw_image","filter":null,"repeat":null,"default":"black","global":true}]}"#;
+    let code = "shader_type canvas_item;\nglobal uniform float u_gain;\n\
+                global uniform sampler2D gsw_image;\n\
+                void fragment() { COLOR = texture(gsw_image, UV); COLOR.a = u_gain; }";
+    let reader = ProgramInfo::from_meta_json(7, meta).unwrap().with_code(code);
+    let table = |gain| {
+        vec![
+            float("u_gain", gain),
+            param("gsw_image", VariantType::Rid, ParamValue::Tex(30)),
+        ]
+    };
+    let mut s = scene();
+    let mut store = PayloadStore::default();
+    image(&mut s, &mut store, 30);
+    s.globals = table(1.0);
+    let mut a = drawn(&s, &store, [reader, other()]);
+    step(&mut a, &s, &TxDelta::default(), &store);
+    assert_eq!(value(&a, READER, "GSW_GLOBAL_u_gain"), &level(1.0));
+    let samplers = &a.list.bindings[slot(&a, READER)].samplers;
+    assert_eq!(&*samplers[0].name, "GSW_GLOBAL_gsw_image");
+    assert_eq!(samplers[0].texture, 30);
+    // The table and the alpha proof go by the shader's own name.
+    a.set_cover_noops(true);
+    let d = set_globals(&mut s, table(0.0));
+    step(&mut a, &s, &d, &store);
+    assert_eq!(value(&a, READER, "GSW_GLOBAL_u_gain"), &level(0.0));
+    assert_eq!(a.stats.noop_draws, 1);
+}
+
+/// The cull walk stops at a canvas child that uses its parent's material: it draws with its own.
+#[test]
+fn a_global_re_bakes_a_cache_whose_material_owner_is_a_canvas_child() {
+    for use_parent in [false, true] {
+        let mut s = scene();
+        // P moves from under G onto the canvas itself.
+        s.items.get_mut(&override_tests::G).unwrap().children.clear();
+        s.canvases.get_mut(&override_tests::CANVAS).unwrap().items = vec![override_tests::G, P, Q];
+        let p = s.items.get_mut(&P).unwrap();
+        p.parent = Some(Parent {
+            kind: ParentKind::Canvas,
+            id: override_tests::CANVAS,
+        });
+        p.material = Some(READER);
+        p.use_parent_material = use_parent;
+        let c1 = s.items.get_mut(&C1).unwrap();
+        c1.material = None;
+        c1.use_parent_material = true;
+        let store = PayloadStore::default();
+        let mut a = applier();
+        a.set_program(READER_CODE, ProgramEntry::Ready(reader()));
+        a.set_program(OTHER_CODE, ProgramEntry::Ready(other()));
+        let record = [
+            1., 0., 0., 1., 0., 0., 1., 1., 1., 1., 1., 2., 0., 0., 0., 0.,
+        ];
+        a.set_overrides(&[P], &record).unwrap();
+        a.prepare(&s, &scene_delta(&s));
+        a.apply(&s, &scene_delta(&s), &store);
+        step(&mut a, &s, &TxDelta::default(), &store);
+        let stats = a.static_cache.stats(P).unwrap();
+        assert_eq!(stats.state, StaticState::Baked);
+        let bakes = stats.bakes;
+        assert_eq!(value(&a, READER, "g_level"), &level(0.25), "C1 draws with the reader");
+
+        let d = set_globals(&mut s, vec![float("g_level", 0.75)]);
+        step(&mut a, &s, &d, &store);
+        assert_eq!(
+            a.static_cache.stats(P).unwrap().bakes,
+            bakes + 1,
+            "use_parent_material {use_parent}"
+        );
+    }
 }

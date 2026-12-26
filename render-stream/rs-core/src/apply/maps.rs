@@ -13,7 +13,7 @@ use super::lower::TexRef;
 use super::programs::{ProgramEntry, ProgramInfo};
 use super::table_view::sampler_bits;
 use super::*;
-use crate::state::{CanvasMaps, CanvasTexture};
+use crate::state::{CanvasMaps, CanvasTexture, ShaderMode};
 
 /// The module's uniforms (`ITEM_SHADER_PRELUDE_NAMES` of the translator).
 pub(super) const SPECULAR_MAP: &str = "GSW_SPECULAR_MAP";
@@ -34,6 +34,25 @@ pub(super) fn shades(texture: &CanvasTexture) -> bool {
     })
 }
 
+/// The canvas texture behind `tex`, when it has one that draws with it.
+fn canvas_of(state: &ResolvedState, tex: TexRef) -> Option<(Id, &CanvasTexture)> {
+    let id = match tex {
+        TexRef::Wire(id) | TexRef::CanvasWhite(id) | TexRef::Preview { wire: id, .. } => id,
+        TexRef::White => return None,
+    };
+    let texture = state.textures.get(&id)?;
+    if texture.status != EntryStatus::Ok {
+        return None;
+    }
+    Some((id, texture.canvas.as_ref()?))
+}
+
+/// Whether tiling still forces REPEAT on a draw with a map slot: tiling sets the batch's repeat,
+/// which the canvas texture's own overrides (`_bind_canvas_texture`).
+pub(super) fn tiling_repeats(state: &ResolvedState, tex: TexRef, force_repeat: bool) -> bool {
+    force_repeat && canvas_of(state, tex).is_none_or(|(_, c)| c.repeat == Repeat::Default)
+}
+
 /// The canvas texture a draw of `tex` samples and the sampler its maps take: the draw's filter
 /// and repeat, the canvas texture's own where set. `None` for a draw without a canvas texture.
 pub(super) fn map_sampling(
@@ -43,15 +62,7 @@ pub(super) fn map_sampling(
     repeat: Repeat,
     force_repeat: bool,
 ) -> Option<(Id, u32)> {
-    let id = match tex {
-        TexRef::Wire(id) | TexRef::CanvasWhite(id) | TexRef::Preview { wire: id, .. } => id,
-        TexRef::White => return None,
-    };
-    let texture = state.textures.get(&id)?;
-    if texture.status != EntryStatus::Ok {
-        return None;
-    }
-    let canvas = texture.canvas.as_ref()?;
+    let (id, canvas) = canvas_of(state, tex)?;
     let filter = if canvas.filter == Filter::Default {
         filter
     } else {
@@ -62,10 +73,51 @@ pub(super) fn map_sampling(
     } else {
         canvas.repeat
     };
-    Some((id, sampler_bits(filter, repeat, force_repeat)))
+    let forced = tiling_repeats(state, tex, force_repeat);
+    Some((id, sampler_bits(filter, repeat, forced)))
+}
+
+/// Whether the program of the code `hash` may read a draw's maps: a reading one, one unknown or
+/// still linking (`needed` asks before the program is registered), or one refused for a missing
+/// global, which may return in `apply`.
+pub(super) fn may_read(
+    programs: &HashMap<Hash, ProgramEntry, payloads::HashBuild>,
+    gated: &HashMap<Hash, ProgramInfo, payloads::HashBuild>,
+    hash: &Hash,
+) -> bool {
+    match programs.get(hash) {
+        None => true,
+        Some(ProgramEntry::Ready(info)) => info.maps,
+        Some(ProgramEntry::Refused { .. }) => gated.get(hash).is_some_and(|info| info.maps),
+    }
+}
+
+/// Whether the shader `sid` is a canvas_item one whose code `may_read` says reads maps.
+pub(super) fn shader_reads(
+    state: &ResolvedState,
+    sid: Id,
+    may_read: impl Fn(&Hash) -> bool,
+) -> bool {
+    state.shaders.get(&sid).is_some_and(|s| {
+        s.mode == Some(ShaderMode::CanvasItem)
+            && s.builtin.as_ref().is_none_or(|b| b.particles_animation)
+            && s.hash.as_ref().is_some_and(may_read)
+    })
 }
 
 impl Applier {
+    /// Whether `it` draws with a material whose program may read the draw's maps.
+    pub(super) fn item_reads_maps(&self, state: &ResolvedState, it: &Item) -> bool {
+        Self::material_owner(state, it)
+            .material
+            .and_then(|m| state.materials.get(&m)?.shader)
+            .is_some_and(|sid| {
+                shader_reads(state, sid, |hash| {
+                    may_read(&self.programs, &self.global_programs, hash)
+                })
+            })
+    }
+
     /// Before an assembly: give each (canvas texture, sampler) that a reading program draws its
     /// binding slot, with its values, and release the ones nothing draws any more.
     pub(super) fn sync_map_bindings<const MODE: u8>(

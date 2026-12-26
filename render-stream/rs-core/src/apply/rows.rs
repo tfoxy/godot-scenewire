@@ -111,10 +111,14 @@ impl Applier {
         let t = prof::start();
         let spare = std::mem::take(&mut self.spare);
         let selected = self.flipbooks.as_ref().and_then(|books| books.selected(it));
+        // Where the item's program may read it, the frame's specular map is as much its payload as
+        // its image.
+        let map = selected
+            .and_then(|(_, frame)| flipbook::frame_map(tables.state, frame.texture))
+            .filter(|_| self.item_reads_maps(tables.state, it));
+        let resident = |id| flipbook::frame_resident(tables.state, &self.resident, id);
         let mut lowered = match selected {
-            Some((command, frame))
-                if flipbook::frame_resident(tables.state, &self.resident, frame.texture) =>
-            {
+            Some((command, frame)) if resident(frame.texture) && map.is_none_or(resident) => {
                 lower::lower_flipbook(
                     &it.commands,
                     tables,
@@ -127,9 +131,10 @@ impl Applier {
             _ => lower::lower_reusing(&it.commands, tables, self.sabotage.lower, spare.lowered),
         };
         // The selected page is a dependency even when the original command is the fallback.
-        if let Some((_, frame)) = selected {
-            if !lowered.texture_deps.contains(&frame.texture) {
-                lowered.texture_deps.push(frame.texture);
+        let frame = selected.map(|(_, frame)| frame.texture);
+        for texture in frame.into_iter().chain(map) {
+            if !lowered.texture_deps.contains(&texture) {
+                lowered.texture_deps.push(texture);
             }
         }
         // Availability and UV scale depend on a canvas texture's diffuse and a proxy's target.

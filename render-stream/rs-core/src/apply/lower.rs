@@ -837,7 +837,9 @@ fn region(b: &mut Builder<'_>, r: Region) {
     } else {
         TextKind::None
     };
-    if texref.is_white() {
+    // A canvas texture without a diffuse is 1x1: its source, flips and transpose still say which
+    // part of its maps is read.
+    if texref == TexRef::White {
         b.quad(dst, [0.0, 0.0, 1.0, 1.0], false, r.modulate);
     } else {
         let mut src = [s[0] * px[0], s[1] * px[1], s[2] * px[0], s[3] * px[1]];
@@ -1194,7 +1196,7 @@ fn lower_commands<'a>(
                 }
                 b.add_rect_bounds(r);
                 let d = b.begin(texref, *tile);
-                if texref.is_white() {
+                if texref == TexRef::White {
                     b.quad(r, [0.0, 0.0, 1.0, 1.0], false, *modulate);
                 } else {
                     let mut src = if let Some(frame) = frame {
@@ -1323,7 +1325,7 @@ fn lower_commands<'a>(
                 b.add_rect_bounds(*rect);
                 // TYPE_NINEPATCH: src normalized by texpixel_size and the mapping's pixel size
                 // 1/source.size when a source is given, else the whole texture (white: 1×1).
-                let (src, tps) = if texref.is_white() {
+                let (src, tps) = if texref == TexRef::White {
                     ([0.0, 0.0, 1.0, 1.0], [1.0, 1.0])
                 } else if *source != [0.0; 4] {
                     (

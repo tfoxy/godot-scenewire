@@ -105,6 +105,20 @@ impl Applier {
         Some(own_clip)
     }
 
+    /// The item whose material `it` draws with, as the walk's [`Self::cull_material_owner`] has it:
+    /// a canvas child that uses its parent's material keeps its own.
+    pub(super) fn material_owner<'a>(state: &'a ResolvedState, mut it: &'a Item) -> &'a Item {
+        while it.use_parent_material {
+            let parent = it
+                .parent
+                .filter(|p| p.kind == crate::state::ParentKind::Item)
+                .and_then(|p| state.items.get(&p.id));
+            let Some(parent) = parent else { break };
+            it = parent;
+        }
+        it
+    }
+
     pub(super) fn cull_material_owner(
         id: Id,
         it: &Item,

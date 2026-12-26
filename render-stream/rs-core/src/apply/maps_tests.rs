@@ -1,6 +1,9 @@
 //! A canvas texture's specular map and shading in the applier (maps.rs): the binding slot each
 //! draw takes, what it holds, which changes reach it, and the textures the maps name.
 
+use std::sync::Arc;
+
+use super::lower::TexRef;
 use super::override_tests::{applier, base, full_delta, C1, C2, P, Q};
 use super::programs::{ProgramEntry, ProgramInfo};
 use super::static_cache::StaticState;
@@ -678,4 +681,216 @@ fn a_draw_waits_for_its_map_under_a_hidden_loading_placeholder() {
         all_maps(&a.list),
         [vec![Some((MAP_A, PACKED))], others].concat()
     );
+}
+
+/// The white diffuse of a canvas texture without one is 1x1: the command's source, flips and
+/// transpose still say which part of the map is read (rasterizer_canvas_gles3.cpp).
+#[test]
+fn a_canvas_texture_without_a_diffuse_reads_its_map_by_the_commands_uvs() {
+    // C1's UVs by vertex position, drawing `command` with the map.
+    let uvs = |command: Command| {
+        let (mut s, store) = scene([CT_A, CT_B, DIFFUSE]);
+        canvas_texture(&mut s, CT_A, None, Some(MAP_A), SHADING);
+        s.items.get_mut(&C1).unwrap().commands = Commands {
+            list: vec![command],
+            ..Commands::default()
+        };
+        let a = drawn(&s, &store);
+        assert_eq!(a.list.draws[0].texture, WHITE_TEXTURE);
+        assert_eq!(maps_of(&a.list, &a.list.draws[0]), Some((MAP_A, PACKED)));
+        let mut uvs: Vec<([f32; 2], [f32; 2])> = a.items[&C1]
+            .lowered
+            .verts
+            .iter()
+            .map(|v| (v.pos, v.uv))
+            .collect();
+        uvs.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        uvs
+    };
+    let region = |src: [f32; 4], transpose: bool| Command::TextureRectRegion {
+        tex: Some(CT_A),
+        transpose,
+        clip_uv: false,
+        rect: [0.0, 0.0, 16.0, 8.0],
+        src,
+        modulate: [1.0; 4],
+    };
+    assert_eq!(
+        uvs(region([0.0, 0.0, 0.5, 1.0], false)),
+        [
+            ([0.0, 0.0], [0.0, 0.0]),
+            ([0.0, 8.0], [0.0, 1.0]),
+            ([16.0, 0.0], [0.5, 0.0]),
+            ([16.0, 8.0], [0.5, 1.0]),
+        ],
+        "region"
+    );
+    assert_eq!(
+        uvs(region([0.0, 0.0, -0.5, 1.0], false)),
+        [
+            ([0.0, 0.0], [0.5, 0.0]),
+            ([0.0, 8.0], [0.5, 1.0]),
+            ([16.0, 0.0], [0.0, 0.0]),
+            ([16.0, 8.0], [0.0, 1.0]),
+        ],
+        "flip"
+    );
+    assert_eq!(
+        uvs(region([0.0, 0.0, 0.5, 1.0], true)),
+        [
+            ([0.0, 0.0], [0.0, 0.0]),
+            ([0.0, 16.0], [0.5, 0.0]),
+            ([8.0, 0.0], [0.0, 1.0]),
+            ([8.0, 16.0], [0.5, 1.0]),
+        ],
+        "transpose"
+    );
+    assert_eq!(
+        uvs(Command::TextureRect {
+            tex: Some(CT_A),
+            tile: true,
+            transpose: false,
+            rect: [0.0, 0.0, 16.0, 8.0],
+            modulate: [1.0; 4],
+        }),
+        [
+            ([0.0, 0.0], [0.0, 0.0]),
+            ([0.0, 8.0], [0.0, 8.0]),
+            ([16.0, 0.0], [16.0, 0.0]),
+            ([16.0, 8.0], [16.0, 8.0]),
+        ],
+        "tiled"
+    );
+    assert_eq!(
+        uvs(Command::NinePatch {
+            tex: Some(CT_A),
+            rect: [0.0, 0.0, 16.0, 8.0],
+            source: [0.0, 0.0, 0.5, 1.0],
+            margins: [0.0; 4],
+            x_axis: Axis::Stretch,
+            y_axis: Axis::Stretch,
+            draw_center: true,
+            modulate: [1.0; 4],
+        }),
+        [
+            ([0.0, 0.0], [0.0, 0.0]),
+            ([0.0, 8.0], [0.0, 1.0]),
+            ([16.0, 0.0], [0.5, 0.0]),
+            ([16.0, 8.0], [0.5, 1.0]),
+        ],
+        "nine-patch"
+    );
+}
+
+/// The canvas texture's repeat overrides the batch's, which tiling only sets
+/// (`_bind_canvas_texture`, rasterizer_canvas_gles3.cpp).
+#[test]
+fn a_tiled_rect_keeps_the_canvas_textures_own_repeat_for_its_diffuse_and_map() {
+    // The wire sampler bits: clamp 0, repeat 2, mirror 4.
+    for (repeat, bits) in [
+        (Repeat::Mirror, 4),
+        (Repeat::Disabled, 0),
+        (Repeat::Enabled, 2),
+        (Repeat::Default, 2),
+    ] {
+        let (mut s, store) = scene([CT_A, CT_B, DIFFUSE]);
+        s.items.get_mut(&C1).unwrap().commands = rect_of(CT_A, true);
+        let canvas = s.textures.get_mut(&CT_A).unwrap().canvas.as_mut().unwrap();
+        (canvas.filter, canvas.repeat) = (Filter::Nearest, repeat);
+        let a = drawn(&s, &store);
+        let draw = &a.list.draws[0];
+        assert_eq!(maps_of(&a.list, draw), Some((MAP_A, PACKED)));
+        let binding = &a.list.bindings[draw.program as usize - 1];
+        assert_eq!(draw.sampler, bits, "diffuse {repeat:?}");
+        assert_eq!(binding.samplers[0].sampler, bits, "map {repeat:?}");
+    }
+    // A program that reads no maps draws as before: tiling repeats.
+    let (mut s, store) = scene([CT_A, CT_B, DIFFUSE]);
+    let item = s.items.get_mut(&C1).unwrap();
+    item.commands = rect_of(CT_A, true);
+    item.material = Some(PLAIN);
+    let canvas = s.textures.get_mut(&CT_A).unwrap().canvas.as_mut().unwrap();
+    (canvas.filter, canvas.repeat) = (Filter::Nearest, Repeat::Mirror);
+    let a = drawn(&s, &store);
+    assert_eq!(a.list.draws[0].sampler, 2);
+}
+
+/// C1's flip-book: frame A is what the captured command draws, frame B another canvas texture.
+fn book() -> Arc<crate::flipbooks::Begin> {
+    let frame = |texture| crate::flipbooks::Frame {
+        texture,
+        source: [0.0, 0.0, 4.0, 2.0],
+        destination: [0.0, 0.0, 16.0, 8.0],
+    };
+    Arc::new(crate::flipbooks::Begin {
+        id: 1,
+        item: C1,
+        command: 0,
+        begin_us: 1000,
+        fps: 10.,
+        looping: true,
+        frames: vec![frame(CT_A), frame(CT_B)],
+    })
+}
+
+#[test]
+fn a_map_only_a_flipbook_frame_reaches_is_fetched_before_the_frame_is_drawn() {
+    for (material, proxy) in [(MAPPED, false), (MAPPED, true), (PLAIN, false)] {
+        let case = format!("material {material}, proxy {proxy}");
+        // Only C1 draws with a program that could read; nothing else names CT_B.
+        let (mut s, mut store) = scene([CT_A, DIFFUSE, DIFFUSE]);
+        for id in [C1, C2, Q] {
+            s.items.get_mut(&id).unwrap().material = Some(material);
+        }
+        if proxy {
+            s.textures.insert(
+                PROXY,
+                Texture {
+                    target: Some(MAP_B),
+                    ..entry(PROXY, TextureKind::Proxy)
+                },
+            );
+            canvas_texture(&mut s, CT_B, Some(DIFFUSE), Some(PROXY), ONE);
+        }
+        let hash = Hash([MAP_B as u8; 32]);
+        let pixels = store.textures.remove(&hash).unwrap();
+        let begin = book();
+        let delta = scene_delta(&s);
+        let mut a = applier();
+        a.set_program(MAP_CODE, ProgramEntry::Ready(info(7, true)));
+        a.set_program(PLAIN_CODE, ProgramEntry::Ready(info(8, false)));
+        a.prepare(&s, &delta);
+        a.prepare_flipbooks(&s, std::iter::once(&begin));
+        let mut needed = Vec::new();
+        a.needed(&s, &delta, &store, &mut needed);
+        assert!(!needed.contains(&hash), "{case}: the transaction does not wait");
+        let required = needed.len();
+        a.append_flipbook_payloads(&s, &store, &mut needed);
+        if material == PLAIN {
+            assert!(needed[required..].is_empty(), "{case}: no program reads maps");
+        } else {
+            assert_eq!(needed[required..], [hash], "{case}");
+            a.defer_flipbook(hash);
+        }
+        a.apply(&s, &delta, &store);
+        step(&mut a, &s, &TxDelta::default(), &store);
+        assert!(a.flipbook_picture(&s, 101_000, 500., std::iter::once(&begin)));
+        assert!(a.reapply(&s, &store));
+        let drawn_tex = |a: &Applier| a.items[&C1].lowered.draws[0].tex;
+        if material == PLAIN {
+            assert_eq!(drawn_tex(&a), TexRef::Wire(CT_B), "{case}");
+            continue;
+        }
+        assert_eq!(drawn_tex(&a), TexRef::Wire(CT_A), "{case}: the captured command");
+        assert_eq!(maps_of(&a.list, &a.list.draws[0]), Some((MAP_A, PACKED)));
+
+        store.textures.insert(hash, pixels);
+        assert!(a.revisit(&s, &store), "{case}");
+        assert_eq!(drawn_tex(&a), TexRef::Wire(CT_B), "{case}");
+        assert_eq!(
+            maps_of(&a.list, &a.list.draws[0]),
+            Some((MAP_B, ONE)),
+            "{case}"
+        );
+    }
 }

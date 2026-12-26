@@ -348,14 +348,10 @@ impl Applier {
             return out;
         }
         for &id in members {
-            let mut owner = state.items.get(&id);
-            while let Some(it) = owner.filter(|it| it.use_parent_material) {
-                owner = it
-                    .parent
-                    .filter(|p| p.kind == crate::state::ParentKind::Item)
-                    .and_then(|p| state.items.get(&p.id));
-            }
-            let hash = owner
+            let hash = state
+                .items
+                .get(&id)
+                .map(|it| Self::material_owner(state, it))
                 .and_then(|it| state.materials.get(&it.material?))
                 .and_then(|m| state.shaders.get(&m.shader?))
                 .and_then(|s| s.hash);

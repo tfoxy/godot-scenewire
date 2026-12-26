@@ -1160,6 +1160,7 @@ fn restore_limit_uses_baked_program_after_slot_reuse() {
     ).unwrap();
     info.uniforms.push(programs::UniformDecl {
         name: "amount".into(),
+        glsl_name: None,
         kind: programs::UniformKind::Float,
         components: 1,
         array: None,
