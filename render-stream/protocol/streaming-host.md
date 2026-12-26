@@ -324,10 +324,12 @@ the calibration lacks one of the root view's three setters or one of the four ca
 global shader parameter (`global_shader_parameter_add`, `_remove`, `_set` and `_set_override`). The
 capture hooks the four calls only with the switch.
 
-A headless host has no canvas texture to describe: its renderer gives each one the null RID, and
-draws that name it are `canvas-texture-headless`. A canvas texture that predates the load is
-adopted only where its colour and shininess can be read from a cached resource, so
-`GRC_CANVAS_TEXTURE_RESOLVE` does not apply to this stream.
+A headless host's renderer gives every canvas texture the null RID. By default the capture gives
+each one that is created after the load an identity of its own (`GRC_HEADLESS_CANVAS_TEXTURE`), and
+the stream describes it, with its maps and shading, as on any host. With that default off, and for a
+canvas texture that predates the load, draws that name it are `canvas-texture-headless`. On other
+hosts a canvas texture that predates the load is adopted only where its colour and shininess can be
+read from a cached resource, so `GRC_CANVAS_TEXTURE_RESOLVE` does not apply to this stream.
 
 #### Global shader parameters
 
