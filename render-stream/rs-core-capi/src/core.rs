@@ -67,6 +67,7 @@ fn peek_transaction(record: &[u8]) -> Option<(i64, bool)> {
 pub struct Core {
     validator: Option<Validator>,
     rigid3d_enabled: bool,
+    canvas2d_enabled: bool,
     rigid3d_pending: bool,
     /// GUI filters are client-owned; native picking has no drawn-order fallback.
     hit_filters: HashMap<u32, u8>,
@@ -250,6 +251,12 @@ impl Core {
     }
 
     /// Rigid3d uses the locked-down native profile and may only be enabled before negotiation.
+    /// Takes the `canvas2d` grant in the sessions that follow. Its maps and root view are not
+    /// drawn yet, so this is for tests: a receiver that does not call it refuses the grant.
+    pub fn enable_canvas2d(&mut self) {
+        self.canvas2d_enabled = true;
+    }
+
     pub fn enable_rigid3d(&mut self) -> bool {
         if !self.planner.parameters_only || self.validator.is_some() || self.movement.is_some() {
             return false;
@@ -441,8 +448,8 @@ impl Core {
             verify_payload_hashes: true,
             early_prune: false,
             no_predict_reset: self.w11_sab.no_predict_reset,
-            // This consumer has neither the maps nor the globals of `canvas2d`.
-            canvas2d: false,
+            // This consumer draws the globals of `canvas2d`, not yet its maps or root view.
+            canvas2d: self.canvas2d_enabled,
             item_meta: if self.movement.is_some() {
                 use render_stream_core::item_meta::{ItemMetaAsk, ItemMetaRequest, V2_FIELDS};
                 ItemMetaAsk::Asked(ItemMetaRequest {
@@ -474,6 +481,7 @@ impl Core {
             .unwrap_or_default();
         let s = validator.session();
         self.planner.delivery.astc_session = s.resources.astc_delivery();
+        self.planner.set_canvas2d(s.canvas2d.is_some());
         self.echo.begin_session(&s.stream.stream_id, s.input_echo);
         // PFB: whether the host's particles shaders read their colour uniforms linearized.
         self.planner.host_linear_colors =

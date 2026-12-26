@@ -399,6 +399,7 @@ impl Planner {
         let s = self.sync(st);
         let mats_now = self.named_materials(st, &s);
         let shaders_now = Self::named_shaders(st, &mats_now);
+        self.scan_globals(st, payloads, &shaders_now);
         let mattex_now = self.indirect_textures(st, &s, &mats_now, &shaders_now);
         let mm_meshes_now = self.mm_meshes_now(st, &s);
         let (tex_cands, mesh_cands) = self.candidates(st, &s, &mattex_now, &mm_meshes_now);
@@ -808,6 +809,7 @@ impl Planner {
             &shaders_now,
         );
         let mut shaders_moved: BTreeSet<Id> = touched.shaders.clone();
+        shaders_moved.extend(self.globals.take_moved());
         for (id, h) in &handles_before {
             if self.shaders.get(id).map(|s| s.handle) != Some(*h) {
                 shaders_moved.insert(*id);

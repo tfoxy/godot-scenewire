@@ -66,6 +66,7 @@ void rsc_set_summary_uploads(RsCore *h, int32_t on);
 void rsc_set_digest_deferred(RsCore *h, int32_t on);
 // Before session creation, disable source for this handle and all its reconnects.
 int32_t rsc_enable_parameters_only(RsCore *h);
+void rsc_enable_canvas2d(RsCore *h);
 int32_t rsc_enable_rigid3d(RsCore *h);
 void rsc_rigid3d_submitted(RsCore *h);
 // Next session: 0 inline, 1 deferred, 2 never. Returns 0 for an invalid policy.
@@ -292,7 +293,10 @@ enum Op : uint32_t {
   ParticlesEmit = 90,
   AddParticles = 91,
   TextureSetSizeOverride = 92,
-  OP_COUNT = 93,
+  GlobalShaderAdd = 93,
+  GlobalShaderSet = 94,
+  GlobalShaderRemove = 95,
+  OP_COUNT = 96,
 };
 
 // PM6a: the `which` operand of the generic particles setters (ops.rs PT_*).

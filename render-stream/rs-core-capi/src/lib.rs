@@ -342,6 +342,12 @@ pub extern "C" fn rsc_enable_parameters_only(h: *mut RsCore) -> i32 {
     guard(h, 0, |c| i32::from(c.enable_parameters_only()))
 }
 
+/// Take the `canvas2d` grant in the sessions that follow.
+#[no_mangle]
+pub extern "C" fn rsc_enable_canvas2d(h: *mut RsCore) {
+    guard(h, (), |c| c.enable_canvas2d());
+}
+
 /// Select the native rigid3d profile before accepting a session.
 #[no_mangle]
 pub extern "C" fn rsc_enable_rigid3d(h: *mut RsCore) -> i32 {

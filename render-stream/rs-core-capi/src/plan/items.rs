@@ -621,7 +621,11 @@ impl Planner {
     /// Invalidate CanvasTexture caches while the channel image's RD uniform sets are still valid.
     /// Replacing or freeing the image implicitly frees those sets; a later CanvasTexture cache
     /// invalidation would otherwise try to free the stale IDs again. Visit only actual bindings.
-    pub(super) fn clear_channel_caches(&self, image: Id, ops: &mut OpBuf) {
+    pub(super) fn clear_channel_caches(&mut self, image: Id, ops: &mut OpBuf) {
+        // `canvas2d`: a sampler global drops its reference to the image too.
+        if let Some(t) = self.textures.get(&image) {
+            self.globals.release_texture(t.serial, ops);
+        }
         let Some(users) = self.canvas_channel_users.get(&image) else {
             return;
         };
@@ -667,6 +671,9 @@ impl Planner {
             }
         }
         let textures = std::mem::take(&mut self.textures);
+        for m in textures.values() {
+            self.globals.release_texture(m.serial, ops);
+        }
         // RD CanvasTextures own cached uniform sets that reference their channel images.
         // Release those sets before freeing images, whose RD dependencies free the sets too.
         let ordered_textures = textures
@@ -715,6 +722,7 @@ impl Planner {
             ops.rid(RidRef::Shader(m.handle));
             n += 1;
         }
+        self.globals.remove_all(ops);
         if !feq(&self.root_modulate, &WHITE) && !self.sab.ignore_canvas_modulate {
             ops.op(Op::CanvasSetModulate, 1);
             ops.rid(RidRef::RootCanvas);

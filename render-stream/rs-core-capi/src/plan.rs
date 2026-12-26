@@ -31,6 +31,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 mod apply;
 mod geometry;
+mod globals;
 mod image;
 mod materials;
 mod items;
@@ -968,6 +969,8 @@ pub struct Planner {
     /// MRA: the material walk's own bookkeeping (`apply_materials` visits only what can send a
     /// call unless `full_scan`).
     mat_walk: MatWalk,
+    /// `canvas2d`: the global shader parameters and the shaders that read them.
+    globals: globals::Globals,
 }
 
 /// MRA: what `apply_materials` needs to visit only the materials that can send a call. A
@@ -1344,6 +1347,7 @@ impl Planner {
         shaders: &BTreeSet<Id>,
     ) -> BTreeSet<Id> {
         let mut out = Self::material_textures(st, mats, shaders);
+        out.extend(self.globals.textures(st, shaders));
         let diffuses = self.canvas_diffuses(st, s, &out);
         out.extend(diffuses);
         out

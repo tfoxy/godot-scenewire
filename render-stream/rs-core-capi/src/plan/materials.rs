@@ -42,6 +42,13 @@ pub(super) fn canvas_template(b: &Builtin) -> String {
     )
 }
 
+fn set_shader_code(shader: u32, code: &str, ops: &mut OpBuf, c: &mut Counters) {
+    ops.op(Op::ShaderSetCode, 1);
+    ops.rid(RidRef::Shader(shader));
+    ops.bytes(code.as_bytes());
+    c.shader_code_sets += 1;
+}
+
 impl Planner {
     pub(super) fn free_shader(&mut self, id: Id, ops: &mut OpBuf, c: &mut Counters) {
         self.invalidate_process_variants(id, ops, c);
@@ -62,7 +69,7 @@ impl Planner {
         c.process_variants_resident -= 1;
     }
 
-    fn invalidate_process_variants(&mut self, shader: Id, ops: &mut OpBuf, c: &mut Counters) {
+    pub(super) fn invalidate_process_variants(&mut self, shader: Id, ops: &mut OpBuf, c: &mut Counters) {
         let keys: Vec<_> = self
             .process_variants
             .keys()
@@ -92,7 +99,11 @@ impl Planner {
         ops: &mut OpBuf,
         c: &mut Counters,
     ) -> Option<u32> {
-        if self.parameters_only || !self.gl_compatibility || self.sab.no_process_variants {
+        if self.parameters_only
+            || !self.gl_compatibility
+            || self.sab.no_process_variants
+            || self.globals.is_blocked(shader)
+        {
             return None;
         }
         let entry = self.shaders.get(&shader)?;
@@ -185,6 +196,7 @@ impl Planner {
             self.apply_canvas_templates(st, ops, c, named);
             return;
         }
+        self.sync_globals(st, ops, c, named, skipped);
         for &id in named {
             let e = &st.shaders[&id];
             let hash = e.hash;
@@ -243,10 +255,12 @@ impl Planner {
                 c.shaders_created += 1;
             }
             let h = self.shaders[&id].handle;
-            if self.shaders[&id].hash != hash {
+            let changed = self.shaders[&id].hash != hash;
+            if changed {
                 self.invalidate_process_variants(id, ops, c);
-                ops.op(Op::ShaderSetCode, 1);
-                ops.rid(RidRef::Shader(h));
+                // `canvas2d`: a body with globals reads this receiver's private names.
+                let renamed = self.globals.rewritten(id);
+                let code = renamed.as_deref().unwrap_or(code);
                 // P3-TM: a shader whose code reads TIME reads the host's shader time instead,
                 // set per transaction as a material parameter (`apply_materials`).
                 let timed;
@@ -287,9 +301,13 @@ impl Planner {
                 let entry = self.shaders.get_mut(&id).unwrap();
                 entry.process_code = (!switches.is_empty()).then(|| code.to_owned());
                 entry.process_switches = switches;
-                ops.bytes(code.as_bytes());
                 self.shaders.get_mut(&id).unwrap().hash = hash;
-                c.shader_code_sets += 1;
+                if !self.globals.keep(id, code) {
+                    set_shader_code(h, code, ops, c);
+                }
+            }
+            if let Some(code) = self.globals.compile(id, changed) {
+                set_shader_code(h, &code, ops, c);
             }
             let mut wanted: BTreeSet<String> = BTreeSet::new();
             for d in &e.default_textures {
@@ -526,6 +544,7 @@ impl Planner {
             }
             let shader = variant.or_else(|| {
                 e.shader
+                    .filter(|&s| !self.globals.is_blocked(s))
                     .and_then(|s| self.shaders.get(&s))
                     .map(|s| s.handle)
             });
