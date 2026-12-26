@@ -25,11 +25,21 @@ constexpr std::uint8_t kShaderPayloadMagic[8] = {0x47, 0x52, 0x50, 0x31, 0x0D, 0
 
 // D11: the typed shader dependencies a token scan found, and the first reason in precedence
 // order (TIME, SDF, global uniform, mode), if any.
+// One `global uniform` declaration: the type the shader declares it with and the global's name.
+struct ShaderGlobal {
+  std::string type;
+  std::string name;
+};
+
 struct ShaderScan {
   // A fixed subset of {"global_uniform","instance_uniform","light","screen_texture","sdf","time"},
   // in that order -- every category the scan matched, for information (Q3a); never a reason by
   // itself.
   std::vector<std::string> uses;
+  // The `global uniform` declarations in order. `globals_parsed` is false when one could not be
+  // read, and then the list cannot show that every global the shader reads is known.
+  std::vector<ShaderGlobal> globals;
+  bool globals_parsed = true;
   // The first `shader_type <id>;`'s id, or "" when the scan found none.
   std::string mode;
   // "" (supported) | "shader-time" | "shader-sdf" | "shader-global-uniform" | "shader-mode"

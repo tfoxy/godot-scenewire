@@ -1,4 +1,5 @@
 set(GRC_MIRROR_SOURCES
+  src/rs_globals.cpp
   src/rs_mirror.cpp
   src/rs_mirror_textures.cpp
   src/rs_mirror_meshes.cpp

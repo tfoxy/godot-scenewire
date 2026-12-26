@@ -1164,6 +1164,11 @@ target_include_directories(rs_variant_test PRIVATE src vendor)
 target_link_libraries(rs_variant_test PRIVATE grc_warnings)
 grc_add_test(NAME rs_variant COMMAND rs_variant_test)
 
+add_executable(rs_globals_test test/rs_globals_test.cpp src/rs_globals.cpp)
+target_include_directories(rs_globals_test PRIVATE src)
+target_link_libraries(rs_globals_test PRIVATE grc_warnings)
+grc_add_test(NAME rs_globals COMMAND rs_globals_test)
+
 add_executable(rs_shader_clock_test
   test/rs_shader_clock_test.cpp src/rs_shader_clock.cpp src/rs_variant.cpp src/iface.cpp)
 target_include_directories(rs_shader_clock_test PRIVATE src vendor)

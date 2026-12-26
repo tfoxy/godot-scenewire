@@ -155,6 +155,7 @@
 #ifndef GRC_RS_RESOURCE_LOG_H
 #define GRC_RS_RESOURCE_LOG_H
 
+#include "rs_shader_payload.h"
 #include "rs2_snapshot_wire.h"
 #include "rs_dev_paths.h"
 #include "rs_globals.h"
@@ -266,6 +267,9 @@ struct ShaderCopy {
                                        // payload-unavailable
   std::string mode;                    // the first `shader_type <id>;`'s id, "" when none found
   std::vector<std::string> uses;       // D11's informational categories
+  // canvas2d: the `global uniform` declarations (rs_shader_payload.h ShaderScan); never logged.
+  std::vector<ShaderGlobal> globals;
+  bool globals_parsed = true;
   bool builtin = false;                // D7: CanvasItemMaterial-recognized
   std::string builtin_blend_mode;      // valid iff builtin
   std::string builtin_light_mode;      // valid iff builtin

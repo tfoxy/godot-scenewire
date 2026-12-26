@@ -312,8 +312,11 @@ version 1:
   one has a map that cannot be delivered, such as a float texture above the default format
   limit, the transaction lists the session-level `canvas-texture-channel` entry.
 
-No global shader parameter is known to the capture yet, so a shader that reads one stays refused as
-`shader-global-uniform`.
+A shader that reads global uniforms is `ok` once the capture knows each of them with the type the
+shader declares. It knows a global that it has seen removed and then added: Godot refuses an add of
+a declared name without saying so, which leaves an add alone proving nothing. Otherwise the shader
+stays refused as `shader-global-uniform`. A `mat2` given fewer than four numbers is not known,
+because the engine draws whatever its memory held. The stream does not carry global values yet.
 
 A live viewer must offer the grant. One that does not gets the error `canvas2d-required` and a
 close with code 1008, before the session and any resource. Without the switch the offer is

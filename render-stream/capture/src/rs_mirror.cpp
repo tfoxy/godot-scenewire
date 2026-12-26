@@ -1074,10 +1074,20 @@ void Mirror::note_viewport_snap_vertices(std::uint64_t viewport, bool on) {
   note_root_call(viewport, &RootCalls::snap_vertices, on);
 }
 
-void Mirror::note_global_shader_call(GlobalShaderRecord record) {
+void Mirror::global_shader_call(const GlobalShaderRecord &record) {
   std::lock_guard<std::mutex> lock(mutex_);
   ++global_shader_calls_;
-  last_global_shader_call_ = std::move(record);
+  // A set per frame moves a value and not the type, so it re-judges nothing.
+  const std::int32_t before = globals_.known_type(record.name);
+  globals_.apply(record);
+  if (globals_.known_type(record.name) != before) global_changed(record.name);
+}
+
+bool Mirror::state_project_globals(const std::vector<GlobalsTable::Declaration> &declared) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!globals_.state_project(declared)) return false;
+  for (const auto &d : declared) global_changed(d.name);
+  return true;
 }
 
 std::uint64_t Mirror::global_shader_call_count() {
@@ -1085,9 +1095,9 @@ std::uint64_t Mirror::global_shader_call_count() {
   return global_shader_calls_;
 }
 
-GlobalShaderRecord Mirror::last_global_shader_call() {
+std::optional<GlobalWire> Mirror::global_shader_value(const std::string &name) {
   std::lock_guard<std::mutex> lock(mutex_);
-  return last_global_shader_call_;
+  return globals_.value(name);
 }
 
 void Mirror::forget_root_calls(std::uint64_t rid) {

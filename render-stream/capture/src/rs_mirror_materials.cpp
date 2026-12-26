@@ -823,6 +823,7 @@ void Mirror::take_shader_code(Shader *shader, const ShaderCodeInput &code,
                               std::uint64_t frame) const {
   shader->has_code = true;
   shader->copy = code.copy;
+  shader->globals_ready = globals_ready(shader->copy);
   shader->bytes = code.bytes;
   if (perturb_shader_frame_ == 0 || frame < perturb_shader_frame_ || code.copy.builtin ||
       code.bytes == nullptr) {
@@ -842,8 +843,46 @@ void Mirror::take_shader_code(Shader *shader, const ShaderCodeInput &code,
   shader->bytes = std::move(payload);
 }
 
+bool Mirror::globals_ready(const ShaderCopy &copy) const {
+  if (!copy.globals_parsed || copy.globals.empty()) return false;
+  return std::all_of(copy.globals.begin(), copy.globals.end(), [this](const ShaderGlobal &global) {
+    const std::int32_t type = globals_.known_type(global.name);
+    return type >= 0 && global.type == global_shader_datatype(type);
+  });
+}
+
+void Mirror::global_changed(const std::string &name) {
+  ResMap<Shader>::Map &map = shaders_.unmarked();
+  for (auto &entry : map) {
+    Shader &shader = entry.second;
+    const auto &globals = shader.copy.globals;
+    if (std::none_of(globals.begin(), globals.end(),
+                     [&name](const ShaderGlobal &global) { return global.name == name; })) {
+      continue;
+    }
+    const std::string before = shader_reason(shader);
+    shader.globals_ready = globals_ready(shader.copy);
+    if (shader_reason(shader) != before) {
+      ++epoch_;
+      shaders_.mark(entry.first, &shader);
+      ++shader.version;
+      shader_defaults_changed(shader.id);  // its materials change with it
+    }
+  }
+}
+
+std::string Mirror::shader_reason(const Shader &shader) const {
+  const ShaderCopy &copy = shader.copy;
+  if (copy.status == "ok") return std::string();
+  if (!canvas2d_ || !shader.globals_ready || copy.reason != "shader-global-uniform") {
+    return copy.reason.empty() ? std::string("payload-unavailable") : copy.reason;
+  }
+  // The scan's next reason in its order (rs_shader_payload.cpp).
+  return copy.mode.empty() || copy.mode == "canvas_item" ? std::string() : "shader-mode";
+}
+
 bool Mirror::reads_time(const Shader &shader) const {
-  if (shader.refused || !shader.has_code || shader.copy.status != "ok") {
+  if (shader.refused || !shader.has_code || !shader_reason(shader).empty()) {
     return false;
   }
   ShaderMode mode = ShaderMode::CanvasItem;
@@ -916,10 +955,10 @@ ShaderEntry Mirror::wire_shader(const Shader &shader) const {
     return std::string(to_wire(a)) < std::string(to_wire(b));
   });
   out.uses.erase(std::unique(out.uses.begin(), out.uses.end()), out.uses.end());
-  if (copy.status != "ok") {
+  if (const std::string reason = shader_reason(shader); !reason.empty()) {
     out.status = ShaderStatus::Unsupported;
     out.has_reason = true;
-    if (!shader_reason_from_text(copy.reason, &out.reason)) {
+    if (!shader_reason_from_text(reason, &out.reason)) {
       out.reason = ShaderReason::PayloadUnavailable;
     }
   }

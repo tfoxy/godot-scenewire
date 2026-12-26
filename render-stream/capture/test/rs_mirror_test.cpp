@@ -3974,6 +3974,130 @@ void test_material_unresolved_default() {
   check(m.stats().hc_shadow_mismatches == 0, "the cached material equals the full walk");
 }
 
+// canvas2d: a shader refused for its global uniforms alone is ok while the host knows every one of
+// them with the declared type, and it and its materials change version when that changes.
+void test_shader_globals() {
+  using grc::rs::GlobalShaderCall;
+  using grc::rs::GlobalType;
+  using grc::rs2::ShaderReason;
+  using grc::rs2::ShaderStatus;
+  const auto input = [](const std::vector<grc::rs::ShaderGlobal> &globals,
+                        const char *reason = "shader-global-uniform") {
+    grc::rs::ShaderCodeInput code = shader_input(kTint, "unsupported", reason);
+    code.copy.uses = {"global_uniform"};
+    code.copy.globals = globals;
+    return code;
+  };
+  const auto call = [](Mirror &m, GlobalShaderCall kind, const char *name,
+                       GlobalType type = GlobalType::Float) {
+    grc::rs::GlobalValue value;
+    value.kind = grc::rs::GlobalValue::Kind::Float;
+    value.d = 1.0;
+    m.global_shader_call({kind, name, static_cast<std::int32_t>(type), value});
+  };
+  Mirror m;
+  bind_root(&m);
+  m.set_canvas2d(true);
+  m.set_hc_shadow(true);
+  m.shader_create_from_code(0x800, input({{"float", "wind"}, {"vec4", "tint"}}), 1);
+  m.material_create_from_shader(0x700, 0x800, 1);
+  m.canvas_item_create(0x100, 1);
+  m.set_parent(0x100, kRootCanvas, 1);
+  m.set_material(0x100, 0x700, 1);
+  std::uint64_t seq = 1;
+  std::uint64_t shader_version = 0;
+  std::uint64_t material_version = 0;
+  // Whether shader 1 has `status`/`reason` now, and whether both versions moved since last asked.
+  const auto judge = [&](ShaderStatus status, ShaderReason reason, bool moved, const char *what) {
+    const Snapshot s = m.snapshot(seq, seq).state;
+    ++seq;
+    const auto *sh = shader(s, 1);
+    const auto *mat = material(s, 1);
+    const bool refused = status == ShaderStatus::Unsupported;
+    check(sh && sh->status == status && sh->has_reason == refused &&
+              (!refused || sh->reason == reason),
+          what);
+    check(sh && mat && (sh->version > shader_version) == moved &&
+              (mat->version > material_version) == moved,
+          what);
+    check(has_entry(s, 1, "canvas_item_set_material",
+                    UnsupportedReason::UnsupportedMaterial) == refused,
+          what);
+    if (sh && mat) {
+      shader_version = sh->version;
+      material_version = mat->version;
+    }
+  };
+  const auto refused = ShaderStatus::Unsupported;
+  const auto global = ShaderReason::ShaderGlobalUniform;
+  judge(refused, global, true, "no global known: refused");
+  call(m, GlobalShaderCall::Remove, "wind");
+  call(m, GlobalShaderCall::Add, "wind");
+  judge(refused, global, false, "one of two globals known: still refused, unchanged");
+  call(m, GlobalShaderCall::Remove, "tint");
+  call(m, GlobalShaderCall::Add, "tint", GlobalType::Vec3);
+  judge(refused, global, false, "the other with another type than the shader declares");
+  call(m, GlobalShaderCall::Remove, "tint");
+  call(m, GlobalShaderCall::Add, "tint", GlobalType::Color);
+  judge(ShaderStatus::Ok, global, true, "a color global is read as vec4: ok");
+  check(m.global_shader_value("tint").has_value(), "and its value is known");
+  call(m, GlobalShaderCall::Set, "wind");
+  call(m, GlobalShaderCall::SetOverride, "wind");
+  judge(ShaderStatus::Ok, global, false, "a set and an override move no shader");
+  call(m, GlobalShaderCall::Remove, "wind");
+  judge(refused, global, true, "a removed global: refused again");
+  call(m, GlobalShaderCall::Add, "wind");
+  judge(ShaderStatus::Ok, global, true, "added again: ok again");
+
+  // A shader created when its globals are already known, and the refusals that stay.
+  m.shader_create_from_code(0x801, input({{"float", "wind"}}), 2);
+  m.shader_create_from_code(0x802, input({{"float", "wind"}}, "shader-time"), 2);
+  grc::rs::ShaderCodeInput spatial = input({{"float", "wind"}});
+  spatial.copy.mode = "spatial";
+  m.shader_create_from_code(0x803, spatial, 2);
+  grc::rs::ShaderCodeInput unread = input({{"float", "wind"}});
+  unread.copy.globals_parsed = false;
+  m.shader_create_from_code(0x804, unread, 2);
+  const Snapshot later = m.snapshot(seq, seq).state;
+  check(shader(later, 2) && shader(later, 2)->status == ShaderStatus::Ok,
+        "a new shader over known globals is ok");
+  check(shader(later, 3) && shader(later, 3)->reason == ShaderReason::ShaderTime &&
+            shader(later, 3)->status == refused,
+        "a shader refused for TIME keeps that reason");
+  check(shader(later, 4) && shader(later, 4)->reason == ShaderReason::ShaderMode &&
+            shader(later, 4)->status == refused,
+        "a spatial one is refused for its mode");
+  check(shader(later, 5) && shader(later, 5)->reason == global && shader(later, 5)->status == refused,
+        "one with an unread declaration stays refused");
+  check(m.stats().hc_shadow_mismatches == 0, "the cached tables equal the full walk");
+
+  m.reset();
+  bind_root(&m);
+  m.set_canvas2d(true);
+  m.shader_create_from_code(0x800, input({{"float", "wind"}}), 1);
+  check(shader(m.snapshot(1, 1).state, 1)->status == ShaderStatus::Ok, "globals outlive a session");
+
+  Mirror off;
+  bind_root(&off);
+  call(off, GlobalShaderCall::Remove, "wind");
+  call(off, GlobalShaderCall::Add, "wind");
+  off.shader_create_from_code(0x800, input({{"float", "wind"}}), 1);
+  check(shader(off.snapshot(1, 1).state, 1)->reason == global &&
+            shader(off.snapshot(1, 1).state, 1)->status == refused,
+        "without canvas2d the refusal stays");
+
+  Mirror stated;
+  bind_root(&stated);
+  stated.set_canvas2d(true);
+  stated.shader_create_from_code(0x800, input({{"float", "wind"}}), 1);
+  grc::rs::GlobalValue value;
+  value.kind = grc::rs::GlobalValue::Kind::Float;
+  check(stated.state_project_globals(
+            {{"wind", static_cast<std::int32_t>(GlobalType::Float), value}}) &&
+            shader(stated.snapshot(1, 1).state, 1)->status == ShaderStatus::Ok,
+        "the loader's statement makes a project global known");
+}
+
 void test_material_items_and_derived_entries() {
   Mirror m;
   bind_root(&m);
@@ -6927,6 +7051,7 @@ int main() {
   test_fresh_session();
   test_canvas2d_root_view();
   test_canvas2d_maps();
+  test_shader_globals();
   test_flipbook_canvas_map_remap();
   test_ids_and_recycled_rid();
   test_append_on_same_parent();

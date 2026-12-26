@@ -73,6 +73,14 @@ bool iface_load(GDExtensionInterfaceGetProcAddress get_proc_address,
       reinterpret_cast<GDExtensionInterfaceVariantDestroy>(get_proc_address("variant_destroy"));
   g_iface.variant_new_copy =
       reinterpret_cast<GDExtensionInterfaceVariantNewCopy>(get_proc_address("variant_new_copy"));
+  g_iface.variant_booleanize =
+      reinterpret_cast<GDExtensionInterfaceVariantBooleanize>(get_proc_address("variant_booleanize"));
+  g_iface.variant_call =
+      reinterpret_cast<GDExtensionInterfaceVariantCall>(get_proc_address("variant_call"));
+  g_iface.variant_construct =
+      reinterpret_cast<GDExtensionInterfaceVariantConstruct>(get_proc_address("variant_construct"));
+  g_iface.variant_get_indexed = reinterpret_cast<GDExtensionInterfaceVariantGetIndexed>(
+      get_proc_address("variant_get_indexed"));
   g_iface.variant_get_ptr_builtin_method =
       reinterpret_cast<GDExtensionInterfaceVariantGetPtrBuiltinMethod>(
           get_proc_address("variant_get_ptr_builtin_method"));

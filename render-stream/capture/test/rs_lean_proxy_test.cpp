@@ -360,6 +360,9 @@ void fake_float_from(GDExtensionUninitializedTypePtr dest, GDExtensionVariantPtr
 GDExtensionTypeFromVariantConstructorFunc fake_from_variant(GDExtensionVariantType) {
   return &fake_float_from;
 }
+GDExtensionBool fake_booleanize(GDExtensionConstVariantPtr ptr) {
+  return static_cast<const FakeVariant *>(ptr)->value != 0.0;
+}
 
 // canvas2d: the global shader parameter hooks are planned only with the switch, and the armed
 // thunk, its closed-attachment path and the lean table each record the call after forwarding it.
@@ -410,48 +413,52 @@ void test_canvas2d_global_hooks() {
   g_iface.string_to_utf8_chars = &fake_utf8;
   g_iface.variant_get_type = &fake_variant_type;
   g_iface.get_variant_to_type_constructor = &fake_from_variant;
+  g_iface.variant_booleanize = &fake_booleanize;
   rs::Mirror &mirror = rs::mirror_instance();
-  const std::string name = "wind_strength";
-  const FakeVariant value{GDEXTENSION_VARIANT_TYPE_FLOAT, 0.375};
   for (const auto &slot : plan.replacements) {
     expect(slot.hook && slot.standby && slot.lean_hook, "a global call is in all three tables");
   }
-  // 0: the armed thunk with the attachment open; 1: with it closed; 2: the lean table.
+  // 0: the armed thunk with the attachment open; 1: with it closed; 2: the lean table. Each takes a
+  // name of its own through remove, add, set and override, and the table of globals shows each.
+  const char *names[3] = {"wind_open", "wind_closed", "wind_lean"};
   for (int table = 0; table < 3; ++table) {
     if (table == 0) {
       hooks_attachment_open();
     }
-    for (const auto &slot : plan.replacements) {
-      void *thunk = table == 2 ? slot.lean_hook : slot.hook;
-      const std::uint64_t before = mirror.global_shader_call_count();
-      forwarded = GlobalForwarded();
-      rs::GlobalShaderCall call = rs::GlobalShaderCall::Add;
-      if (slot.index == 1) {
-        *slot.original_out = reinterpret_cast<void *>(&global_add);
-        reinterpret_cast<void (*)(void *, const void *, std::int32_t, const void *)>(thunk)(
-            nullptr, &name, 3, &value);
-      } else if (slot.index == 2) {
-        call = rs::GlobalShaderCall::Remove;
-        *slot.original_out = reinterpret_cast<void *>(&global_remove);
-        reinterpret_cast<void (*)(void *, const void *)>(thunk)(nullptr, &name);
-      } else {
-        call = slot.index == 3 ? rs::GlobalShaderCall::Set : rs::GlobalShaderCall::SetOverride;
-        *slot.original_out = reinterpret_cast<void *>(&global_set);
-        reinterpret_cast<void (*)(void *, const void *, const void *)>(thunk)(nullptr, &name,
-                                                                              &value);
+    const std::string name = names[table];
+    for (const int index : {2, 1, 3, 4}) {
+      const FakeVariant value{GDEXTENSION_VARIANT_TYPE_FLOAT, 0.125 * index};
+      for (const auto &slot : plan.replacements) {
+        if (slot.index != static_cast<std::size_t>(index)) continue;
+        void *thunk = table == 2 ? slot.lean_hook : slot.hook;
+        const std::uint64_t before = mirror.global_shader_call_count();
+        forwarded = GlobalForwarded();
+        if (index == 1) {
+          *slot.original_out = reinterpret_cast<void *>(&global_add);
+          reinterpret_cast<void (*)(void *, const void *, std::int32_t, const void *)>(thunk)(
+              nullptr, &name, static_cast<std::int32_t>(rs::GlobalType::Float), &value);
+        } else if (index == 2) {
+          *slot.original_out = reinterpret_cast<void *>(&global_remove);
+          reinterpret_cast<void (*)(void *, const void *)>(thunk)(nullptr, &name);
+        } else {
+          *slot.original_out = reinterpret_cast<void *>(&global_set);
+          reinterpret_cast<void (*)(void *, const void *, const void *)>(thunk)(nullptr, &name,
+                                                                                &value);
+        }
+        const bool removes = index == 2;
+        expect(forwarded.calls == 1 && forwarded.name == &name &&
+                   forwarded.value == (removes ? nullptr : &value) &&
+                   forwarded.type ==
+                       (index == 1 ? static_cast<std::int32_t>(rs::GlobalType::Float) : 0) &&
+                   forwarded.noted_before == before,
+               "the engine gets the call once, unchanged, before it is recorded");
+        const auto seen = mirror.global_shader_value(name);
+        expect(mirror.global_shader_call_count() == before + 1 &&
+                   (removes ? !seen
+                            : seen && seen->type == rs2::VariantType::Float &&
+                                  seen->floats == std::vector<double>{0.125 * index}),
+               "the call reaches the table with its name, declared type and value");
       }
-      const bool removes = call == rs::GlobalShaderCall::Remove;
-      expect(forwarded.calls == 1 && forwarded.name == &name &&
-                 forwarded.value == (removes ? nullptr : &value) &&
-                 forwarded.type == (slot.index == 1 ? 3 : 0) && forwarded.noted_before == before,
-             "the engine gets the call once, unchanged, before it is recorded");
-      const rs::GlobalShaderRecord seen = mirror.last_global_shader_call();
-      expect(mirror.global_shader_call_count() == before + 1 && seen.call == call &&
-                 seen.name == name && seen.type == (slot.index == 1 ? 3 : 0),
-             "the call is recorded with its name and declared type");
-      expect(removes ? seen.value.f.empty()
-                     : seen.value.type == "float" && seen.value.f == std::vector<double>{0.375},
-             "and with its value");
     }
     if (table == 0) {
       hooks_attachment_close();
@@ -459,7 +466,9 @@ void test_canvas2d_global_hooks() {
   }
   const std::uint64_t kept = mirror.global_shader_call_count();
   mirror.reset();
-  expect(mirror.global_shader_call_count() == kept, "a mirror reset keeps the recorded calls");
+  expect(mirror.global_shader_call_count() == kept &&
+             mirror.global_shader_value("wind_lean").has_value(),
+         "a mirror reset keeps the globals");
   g_iface = saved;
   hooks_set_canvas2d(false);
 }

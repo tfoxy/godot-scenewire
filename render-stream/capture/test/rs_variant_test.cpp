@@ -10,6 +10,7 @@
 // pointers, so it cannot tell the difference). Every supported Variant type round-trips
 // through this fake exactly as it would through the real engine's.
 
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -208,6 +209,167 @@ void install_fake_iface() {
   grc::g_iface.variant_get_ptr_destructor = &fake_variant_get_ptr_destructor;
   grc::g_iface.string_to_utf8_chars = &fake_string_to_utf8_chars;
   grc::g_iface.complete = true;
+}
+
+// --- read_global_value: what only the engine can answer about a value --------
+
+// What stands behind a fake String, Array or Object variant.
+struct FakeThing {
+  bool truthy = true;
+  std::int64_t whole = 0;             // String.to_int()
+  double real = 0.0;                  // String.to_float()
+  grc::Color color{};                 // Color(String)
+  std::vector<FakeVariant> elements;  // an array's
+  std::uint64_t rid = 0;              // get_rid(); 0: the object has no such method
+};
+
+FakeVariant make_thing(GDExtensionVariantType type, const FakeThing &thing) {
+  return make_scalar(type, &thing);
+}
+
+const FakeThing &thing_of(const void *variant) {
+  const FakeThing *thing = nullptr;
+  std::memcpy(&thing, static_cast<const FakeVariant *>(variant)->raw, sizeof(thing));
+  return *thing;
+}
+
+// A result goes into the decoder's own storage, which is smaller than a FakeVariant.
+template <typename T>
+void put_result(void *out, GDExtensionVariantType type, const T &value) {
+  static_assert(sizeof(T) <= 16, "fits the decoder's storage");
+  std::memcpy(out, &type, sizeof(type));
+  std::memcpy(static_cast<unsigned char *>(out) + offsetof(FakeVariant, raw), &value, sizeof(T));
+}
+
+GDExtensionBool fake_booleanize(GDExtensionConstVariantPtr p_self) {
+  const auto &v = *static_cast<const FakeVariant *>(p_self);
+  switch (v.type) {
+    case GDEXTENSION_VARIANT_TYPE_STRING:
+    case GDEXTENSION_VARIANT_TYPE_ARRAY:
+    case GDEXTENSION_VARIANT_TYPE_OBJECT:
+      return thing_of(p_self).truthy;
+    default:
+      for (const unsigned char byte : v.raw) {
+        if (byte != 0) return 1;
+      }
+      return 0;
+  }
+}
+
+void fake_latin1_name(GDExtensionUninitializedStringNamePtr dest, const char *chars,
+                      GDExtensionBool) {
+  *static_cast<const char **>(dest) = chars;
+}
+
+void fake_variant_call(GDExtensionVariantPtr p_self, GDExtensionConstStringNamePtr p_method,
+                       const GDExtensionConstVariantPtr *, GDExtensionInt,
+                       GDExtensionUninitializedVariantPtr r_return, GDExtensionCallError *r_error) {
+  const std::string method = *static_cast<const char *const *>(p_method);
+  const FakeThing &thing = thing_of(p_self);
+  r_error->error = GDEXTENSION_CALL_OK;
+  if (method == "to_int") {
+    put_result(r_return, GDEXTENSION_VARIANT_TYPE_INT, thing.whole);
+  } else if (method == "to_float") {
+    put_result(r_return, GDEXTENSION_VARIANT_TYPE_FLOAT, thing.real);
+  } else if (method == "size") {
+    put_result(r_return, GDEXTENSION_VARIANT_TYPE_INT,
+               static_cast<std::int64_t>(thing.elements.size()));
+  } else if (method == "get_rid" && thing.rid != 0) {
+    put_result(r_return, GDEXTENSION_VARIANT_TYPE_RID, grc::RID{thing.rid});
+  } else {
+    const GDExtensionVariantType nil = GDEXTENSION_VARIANT_TYPE_NIL;
+    std::memcpy(r_return, &nil, sizeof(nil));
+    r_error->error = GDEXTENSION_CALL_ERROR_INVALID_METHOD;
+  }
+}
+
+void fake_variant_construct(GDExtensionVariantType type, GDExtensionUninitializedVariantPtr r_base,
+                            const GDExtensionConstVariantPtr *args, int32_t count,
+                            GDExtensionCallError *r_error) {
+  const bool color = type == GDEXTENSION_VARIANT_TYPE_COLOR && count == 1;
+  r_error->error = color ? GDEXTENSION_CALL_OK : GDEXTENSION_CALL_ERROR_INVALID_METHOD;
+  if (color) put_result(r_base, type, thing_of(args[0]).color);
+}
+
+// The element is a copy of the array's, which the decoder's storage holds the head of.
+void fake_variant_get_indexed(GDExtensionConstVariantPtr p_self, GDExtensionInt index,
+                              GDExtensionUninitializedVariantPtr r_ret, GDExtensionBool *r_valid,
+                              GDExtensionBool *r_oob) {
+  const FakeThing &thing = thing_of(p_self);
+  *r_valid = 1;
+  *r_oob = index < 0 || static_cast<std::size_t>(index) >= thing.elements.size();
+  if (*r_oob) return;
+  std::memcpy(r_ret, &thing.elements[static_cast<std::size_t>(index)],
+              offsetof(FakeVariant, raw) + 16);
+}
+
+int g_destroyed = 0;
+void fake_variant_destroy(GDExtensionVariantPtr) { ++g_destroyed; }
+
+void test_global_values() {
+  using Kind = grc::rs::GlobalValue::Kind;
+  grc::g_iface.variant_booleanize = &fake_booleanize;
+  grc::g_iface.variant_call = &fake_variant_call;
+  grc::g_iface.variant_construct = &fake_variant_construct;
+  grc::g_iface.variant_get_indexed = &fake_variant_get_indexed;
+  grc::g_iface.variant_destroy = &fake_variant_destroy;
+  grc::g_iface.string_name_new_with_latin1_chars = &fake_latin1_name;
+  const auto read = [](const FakeVariant &v) { return grc::rs::read_global_value(&v); };
+
+  const auto nil = grc::rs::read_global_value(nullptr);
+  check(nil.kind == Kind::Nil && !nil.truthy, "global nil");
+
+  // Beyond 2^53, where decode_variant answers param-range.
+  const GDExtensionInt large = (1LL << 60) + 5;
+  const auto whole = read(make_scalar(GDEXTENSION_VARIANT_TYPE_INT, large));
+  check(whole.kind == Kind::Int && whole.i == large && whole.truthy && whole.type == "int",
+        "global int keeps every bit");
+  const auto real = read(make_scalar(GDEXTENSION_VARIANT_TYPE_FLOAT, 2.5));
+  check(real.kind == Kind::Float && real.d == 2.5, "global float");
+  const auto vector = read(make_scalar(GDEXTENSION_VARIANT_TYPE_VECTOR2, grc::Vector2{1, 2}));
+  check(vector.kind == Kind::Vector2 && vector.f == std::vector<double>({1, 2}) &&
+            vector.type == "vector2",
+        "global vector2");
+  const auto rid = read(make_scalar(GDEXTENSION_VARIANT_TYPE_RID, grc::RID{77}));
+  check(rid.kind == Kind::Rid && rid.rid == 77, "global rid");
+
+  FakeThing text;
+  text.whole = 3;
+  text.real = 3.5;
+  text.color = {1, 0.5f, 0, 1};
+  const auto string = read(make_thing(GDEXTENSION_VARIANT_TYPE_STRING, text));
+  check(string.kind == Kind::String && string.i == 3 && string.d == 3.5 && string.color[1] == 0.5f &&
+            string.truthy,
+        "global string carries its conversions");
+
+  FakeThing texture;
+  texture.rid = 9;
+  const auto object = read(make_thing(GDEXTENSION_VARIANT_TYPE_OBJECT, texture));
+  check(object.kind == Kind::Object && object.rid == 9 && object.type == "object",
+        "a global Object is asked get_rid()");
+  texture.rid = 0;
+  check(read(make_thing(GDEXTENSION_VARIANT_TYPE_OBJECT, texture)).rid == 0,
+        "an Object without get_rid() has no RID");
+  texture.rid = 9;
+  texture.truthy = false;  // a freed object: get_rid() is not called
+  const auto freed = read(make_thing(GDEXTENSION_VARIANT_TYPE_OBJECT, texture));
+  check(freed.kind == Kind::Object && freed.rid == 0 && !freed.truthy, "a freed Object");
+
+  FakeThing list;
+  for (int i = 1; i <= 6; ++i) {
+    list.elements.push_back(make_scalar(GDEXTENSION_VARIANT_TYPE_FLOAT, i * 1.0));
+  }
+  const auto array = read(make_thing(GDEXTENSION_VARIANT_TYPE_ARRAY, list));
+  check(array.kind == Kind::Array && array.size == 6 && array.elements.size() == 4 &&
+            array.elements[3].kind == Kind::Float && array.elements[3].d == 4.0,
+        "a global array carries its length and first four elements");
+  check(g_destroyed > 0, "and what the engine returned is destroyed");
+
+  const FakeVariant callable = make_scalar(GDEXTENSION_VARIANT_TYPE_CALLABLE, std::int64_t{1});
+  check(read(callable).kind == Kind::Other, "a type no cast reads");
+  grc::g_iface.variant_booleanize = nullptr;
+  check(read(callable).kind == Kind::Unknown, "without the engine's answer nothing is known");
+  install_fake_iface();
 }
 
 // --- tests -------------------------------------------------------------------
@@ -542,6 +704,7 @@ int main() {
   test_decode_unavailable();
   test_decode_string_name_and_string();
   test_string_replaced_mid_decode();
+  test_global_values();
   if (g_failures != 0) {
     std::fprintf(stderr, "%d check(s) failed\n", g_failures);
     return 1;

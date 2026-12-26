@@ -209,6 +209,8 @@ rs::ShaderCopy copy_shader_code_text(const std::string &code, uint64_t t0,
   const uint64_t t_scan = now_ns();
   copy.mode = scan.mode;
   copy.uses = scan.uses;
+  copy.globals = scan.globals;
+  copy.globals_parsed = scan.globals_parsed;
   copy.builtin = builtin.recognized;
   copy.builtin_blend_mode = builtin.blend_mode;
   copy.builtin_light_mode = builtin.light_mode;
@@ -271,13 +273,14 @@ void record_global_shader_call(rs::GlobalShaderCall call, const void *name, int3
   record.name = rs::decode_string_name(name);
   record.type = type;
   if (call != rs::GlobalShaderCall::Remove) {
-    record.value = rs::decode_variant(value);
+    // Before either lock: an Object's get_rid() may call the RenderingServer.
+    record.value = rs::read_global_value(value);
   }
   if (log_active()) {
     std::lock_guard<std::mutex> order(g_texture_order);
     resources().global_shader_parameter(tap_context(), record);
   }
-  mirror().note_global_shader_call(std::move(record));
+  mirror().global_shader_call(record);
 }
 
 // The hook log classifies the value without recording the decoded value itself.

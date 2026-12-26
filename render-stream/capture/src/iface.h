@@ -36,6 +36,12 @@ struct Iface {
   // 2 in STRING's registration order (core/variant/variant_construct.cpp:79-82: no-args, from
   // String, from StringName, from NodePath).
   GDExtensionInterfaceVariantGetType variant_get_type = nullptr;
+  // canvas2d: what a global shader parameter's value is read through (rs_variant.h
+  // read_global_value).
+  GDExtensionInterfaceVariantBooleanize variant_booleanize = nullptr;
+  GDExtensionInterfaceVariantCall variant_call = nullptr;
+  GDExtensionInterfaceVariantConstruct variant_construct = nullptr;
+  GDExtensionInterfaceVariantGetIndexed variant_get_indexed = nullptr;
   GDExtensionInterfaceGetVariantToTypeConstructor get_variant_to_type_constructor = nullptr;
   GDExtensionInterfaceVariantGetPtrConstructor variant_get_ptr_constructor = nullptr;
 
