@@ -90,6 +90,7 @@ void Mirror::reset() {
   global_current_ = kIdentityXform;
   snap_transforms_ = false;
   snap_vertices_ = false;
+  rejudged_.clear();  // a new stream's log never held the old shaders
   root_start_ = rs2::RootView();
   canvas_texture_headless_ = false;
   canvas_texture_created_ = false;

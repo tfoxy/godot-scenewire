@@ -918,6 +918,13 @@ class Mirror {
   // canvas2d: publish_globals() on its own, for the frame callback to call before it reads the
   // epoch. snapshot() publishes too, so this changes only when the epoch moves.
   void service_globals();
+  // canvas2d: the shaders that publish_globals() has judged again, each change handed out once, with
+  // the shader's verdict as it is now. The caller holds the order of the mirror's and the log's
+  // calls, so that the verdict is also the one of the log's entry.
+  std::vector<GlobalShaderVerdict> take_global_shader_verdicts();
+  // canvas2d: replaces the scan's `shader-global-uniform` in `copy`, the code just given for `rid`,
+  // by the verdict the mirror reached with the globals it knows.
+  void judge_shader_copy(std::uint64_t rid, ShaderCopy *copy);
   // The RenderingServer textures that known sampler globals draw, for adoption.
   std::vector<std::uint64_t> global_sampler_textures();
 
@@ -1876,7 +1883,8 @@ class Mirror {
   rs2::MaterialEntry wire_material(const Material &material) const;
   bool unresolved_shader_defaults(const Material &material) const;
   // Called only when a shader enters or leaves the unresolved-default state, under mutex_.
-  void shader_defaults_changed(std::uint32_t shader);
+  // Returns the RIDs of the materials that took a new version.
+  std::vector<std::uint64_t> shader_defaults_changed(std::uint32_t shader);
   // P3-CAP: material.wire, brought up to date with material.version.
   static const Material::WireParams &wire_params(const Material &material);
   // A decoded Variant as a wire Param (`tex` already resolved by the caller for a rid); false
@@ -2049,6 +2057,7 @@ class Mirror {
   std::map<std::string, std::int32_t> pub_global_types_;
   std::vector<GlobalSampler> global_samplers_;
   bool globals_dirty_ = false;
+  std::vector<GlobalShaderVerdict> rejudged_;  // until take_global_shader_verdicts()
   rs2::RootView root_start_;                       // the root query and the clear colour
   bool canvas_texture_headless_ = false;
   // canvas2d: the canvas textures with a map, and every RID named as one (a superset, so that a

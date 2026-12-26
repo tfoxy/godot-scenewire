@@ -64,6 +64,15 @@ struct GlobalWire {
   std::uint64_t tex_rid = 0;
 };
 
+// A shader that a change of the known globals judged again, for the resource log to count the
+// versions the mirror counted.
+struct GlobalShaderVerdict {
+  std::uint64_t shader_rid = 0;
+  std::vector<std::uint64_t> material_rids;  // the materials that took a new version with it
+  bool known = false;                        // the mirror still has the shader
+  std::string reason;                        // its refusal now; "" is ok
+};
+
 // The host's table of globals. A name is in it only when its declaration is known.
 class GlobalsTable {
  public:

@@ -359,6 +359,7 @@ RID hook_shader_create_from_code(void *self, const void *code, const void *path_
     const bool omit = omitted("shader_create_from_code");
     if (streaming()) {
       mirror().shader_create_from_code(result.id, input, current_frame());  // omit-op inside
+      mirror().judge_shader_copy(result.id, &input.copy);  // canvas2d: known globals lift it
     }
     resources().shader_create_from_code(tap_context(), result.id, input.copy, omit);
   }
@@ -382,6 +383,7 @@ void hook_shader_set_code(void *self, RID shader, const void *code) {
     const bool omit = omitted("shader_set_code");
     if (streaming()) {
       mirror().shader_set_code(shader.id, input, current_frame());
+      mirror().judge_shader_copy(shader.id, &input.copy);
     }
     resources().shader_set_code(tap_context(), shader.id, input.copy, omit);
   }

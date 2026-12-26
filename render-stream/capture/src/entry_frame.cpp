@@ -432,6 +432,7 @@ void stream_publish(uint64_t frame) {
   if (g_rearm.canvas2d) {
     // Before the epoch is read, so that a global's change counts in this frame's.
     rs::mirror_instance().service_globals();
+    hooks_log_global_verdicts();
   }
   hints_frame(frame);  // off, one branch
   uint64_t epoch = rs::mirror_epoch();
@@ -480,6 +481,9 @@ void stream_publish(uint64_t frame) {
   }
   const uint64_t t0 = monotonic_ns();
   rs::Captured snapshot = rs::mirror_snapshot(0, frame);
+  if (g_rearm.canvas2d) {
+    hooks_log_global_verdicts();  // a global changed since service_globals()
+  }
   if (g_rearm.rigid3d) {
     snapshot.rigid3d = g_stream.rigid3d.world;
     // Both counters advance monotonically within an arm. Camera-only updates

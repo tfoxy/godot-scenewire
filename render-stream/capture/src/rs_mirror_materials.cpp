@@ -940,9 +940,38 @@ void Mirror::rejudge_global_readers(const std::set<std::string> &names) {
       ++epoch_;
       shaders_.mark(entry.first, &shader);
       ++shader.version;
-      shader_defaults_changed(shader.id);  // its materials change with it
+      GlobalShaderVerdict verdict;
+      verdict.shader_rid = shader.rid;
+      verdict.material_rids = shader_defaults_changed(shader.id);  // its materials change with it
+      rejudged_.push_back(std::move(verdict));
     }
   }
+}
+
+std::vector<GlobalShaderVerdict> Mirror::take_global_shader_verdicts() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  std::vector<GlobalShaderVerdict> out;
+  out.swap(rejudged_);
+  for (GlobalShaderVerdict &verdict : out) {
+    const auto id = shader_by_rid_.find(verdict.shader_rid);
+    if (id == shader_by_rid_.end()) continue;
+    const Shader *shader = shaders_.find(id->second);
+    if (shader == nullptr) continue;
+    verdict.known = true;
+    verdict.reason = shader_reason(*shader);
+  }
+  return out;
+}
+
+void Mirror::judge_shader_copy(std::uint64_t rid, ShaderCopy *copy) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (copy->reason != "shader-global-uniform") return;
+  const auto id = shader_by_rid_.find(rid);
+  if (id == shader_by_rid_.end()) return;
+  const Shader *shader = shaders_.find(id->second);
+  if (shader == nullptr) return;
+  copy->reason = shader_reason(*shader);
+  copy->status = copy->reason.empty() ? "ok" : "unsupported";
 }
 
 std::string Mirror::shader_reason(const Shader &shader) const {
@@ -1065,7 +1094,8 @@ bool Mirror::unresolved_shader_defaults(const Material &material) const {
   return shader != nullptr && !shader->unresolvable_defaults.empty();
 }
 
-void Mirror::shader_defaults_changed(std::uint32_t shader) {
+std::vector<std::uint64_t> Mirror::shader_defaults_changed(std::uint32_t shader) {
+  std::vector<std::uint64_t> changed;
   // A default's resolvability changes the material entry even though no material setter ran.
   // Propagate at the mutation, like shader free, so idle snapshots need no additional walk.
   for (auto &entry : materials_.unmarked()) {
@@ -1073,8 +1103,10 @@ void Mirror::shader_defaults_changed(std::uint32_t shader) {
     if (material.has_shader && material.shader == shader) {
       materials_.mark(entry.first, &material);
       ++material.version;
+      changed.push_back(material.rid);
     }
   }
+  return changed;
 }
 
 MaterialEntry Mirror::wire_material(const Material &material) const {

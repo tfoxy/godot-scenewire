@@ -225,6 +225,8 @@ void hooks_internal_begin(std::string *code_out, uint64_t *rid_out);
 void hooks_internal_end();
 bool hooks_adopt_shader(uint64_t rid, const std::string &code);
 bool hooks_adopt_shader_refused(uint64_t rid, rs2::ShaderReason reason);
+// canvas2d: hands the resource log the shaders that the mirror has judged again since the last call.
+void hooks_log_global_verdicts();
 void hooks_adopt_default_texture(uint64_t shader, const std::string &name, uint64_t texture,
                                  int32_t index, rs::TextureProof proof = rs::TextureProof::Unknown);
 bool hooks_adopt_material(uint64_t material, uint64_t shader,

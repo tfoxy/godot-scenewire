@@ -521,6 +521,11 @@ class ResourceLog {
   // logged with a null id and changes nothing (as an unknown texture's update, Q3).
   void shader_set_code(const TapContext &ctx, std::uint64_t rid, const ShaderCopy &copy,
                        bool omitted = false);
+  // canvas2d: the mirror judged a shader again because the known globals changed
+  // (Mirror::take_global_shader_verdicts): the shader takes that verdict and a new version, and so
+  // do the materials the mirror listed. One line, for the shader; a reader replays it as a free of a
+  // shader, over every material whose last shader was this one.
+  void shader_rejudged(const TapContext &ctx, const GlobalShaderVerdict &verdict);
   // shader_set_default_texture_parameter: the existing shader's version + 1; unknown as above.
   // `name` is the decoded parameter name (`param`); `texture` is resolved against this log's own
   // texture registry for `ref_id` when known.

@@ -12,6 +12,20 @@
 #include "rs_standby.h"
 #include "rs_variant.h"
 
+namespace grc {
+namespace rs {
+struct ResourceLogTestAccess {
+  static const ResourceLog::ShaderEntry *shader(ResourceLog &log, std::uint64_t rid) {
+    return log.find_shader(rid);
+  }
+  static std::uint64_t material_version(ResourceLog &log, std::uint64_t rid) {
+    const auto *material = log.find_material(rid);
+    return material == nullptr ? 0 : material->version;
+  }
+};
+}  // namespace rs
+}  // namespace grc
+
 namespace {
 struct Rid { std::uint64_t id; };
 int failures = 0, checks = 0, creates = 0, updates = 0, sizes = 0, replaces = 0, frees = 0;
@@ -506,6 +520,176 @@ void test_canvas2d_global_hooks() {
   hooks_set_canvas2d(false);
 }
 
+// The hooks' fake engine for the shader and material calls: each create names the next RID.
+std::uint64_t next_rid = 0;
+Rid rid_from_code(void *, const void *, const void *) { return {next_rid}; }
+Rid rid_create(void *) { return {next_rid}; }
+void code_original(void *, Rid, const void *) {}
+void material_shader_original(void *, Rid, Rid) {}
+
+// canvas2d: a global that lifts or refuses a shader moves the resource log as it moves the mirror:
+// the shader's status, reason and version, and the versions of the materials that use it.
+void test_canvas2d_global_shader_log() {
+  using namespace grc;
+  using rs::GlobalShaderCall;
+  Calibration calib;
+  calib.slots = {{"shader_create_from_code", 0}, {"shader_set_code", 1}, {"material_create", 2},
+                 {"material_set_shader", 3}, {"free", 4}};
+  HookPlan plan;
+  hooks_plan(calib, &plan);
+  void *table[] = {nullptr, nullptr, reinterpret_cast<void *>(&rid_from_code),
+                   reinterpret_cast<void *>(&code_original), reinterpret_cast<void *>(&rid_create),
+                   reinterpret_cast<void *>(&material_shader_original),
+                   reinterpret_cast<void *>(&free_original)};
+  struct Server { void **vptr; } server{table + 2};
+  ShadowVtable shadow;
+  std::string error;
+  expect(shadow.build(&server, 5, plan.replacements, &error), "global shader log: vtable builds");
+  expect(shadow.publish(ShadowVtable::Table::Armed), "global shader log: vtable arms");
+  hooks_attachment_open();
+
+  rs::Mirror &mirror = rs::mirror_instance();
+  rs::ResourceLog &log = rs::resource_log();
+  const auto session = [&] {
+    mirror.set_canvas2d(true);
+    mirror.reset();
+    mirror.set_root(7, 8, rs2::kIdentityXform);
+    rs::mirror_enable(true);
+    log.set_canvas2d(true);
+    log.start(0, 0, true);
+  };
+  const std::string wind =
+      "shader_type canvas_item;\nglobal uniform float wind;\nvoid fragment() { COLOR.a = wind; }\n";
+  const std::string windier = wind + "// again\n";
+  const auto create_shader = [&](std::uint64_t rid) {
+    next_rid = rid;
+    reinterpret_cast<Rid (*)(void *, const void *, const void *)>(server.vptr[0])(&server, &wind,
+                                                                                nullptr);
+  };
+  const auto set_code = [&](std::uint64_t rid, const std::string &code) {
+    reinterpret_cast<void (*)(void *, Rid, const void *)>(server.vptr[1])(&server, {rid}, &code);
+  };
+  const auto create_material = [&](std::uint64_t rid, std::uint64_t shader) {
+    next_rid = rid;
+    reinterpret_cast<Rid (*)(void *)>(server.vptr[2])(&server);
+    reinterpret_cast<void (*)(void *, Rid, Rid)>(server.vptr[3])(&server, {rid}, {shader});
+  };
+  const auto declare = [&](bool known) {
+    mirror.global_shader_call({GlobalShaderCall::Remove, "wind", 0, {}});
+    if (!known) return;
+    rs::GlobalValue value;
+    value.kind = rs::GlobalValue::Kind::Float;
+    value.d = 1.0;
+    mirror.global_shader_call({GlobalShaderCall::Add, "wind",
+                               static_cast<std::int32_t>(rs::GlobalType::Float), value});
+  };
+  // The frame callback's two judging calls, each followed by the drain.
+  const auto service = [&] {
+    mirror.service_globals();
+    hooks_log_global_verdicts();
+  };
+  std::uint64_t seq = 0;
+  const auto snapshot = [&] {
+    ++seq;
+    auto state = mirror.snapshot(seq, seq).state;
+    hooks_log_global_verdicts();
+    return state;
+  };
+  // Shader 1 and every material: the log's entries against the mirror's.
+  const auto agree = [&](bool ok, std::uint64_t shader_rid, const char *what) {
+    const auto state = snapshot();
+    const auto *entry = rs::ResourceLogTestAccess::shader(log, shader_rid);
+    bool found = false;
+    for (const auto &shader : state.shaders) {
+      found = true;
+      expect(entry != nullptr && entry->version == shader.version &&
+                 (entry->status == "ok") == (shader.status == rs2::ShaderStatus::Ok) &&
+                 (shader.status == rs2::ShaderStatus::Ok) == ok &&
+                 entry->reason == (ok ? "" : "shader-global-uniform"),
+             what);
+    }
+    expect(found, what);
+    for (const auto &material : state.materials) {
+      // The materials are RIDs 0x701.. in the order of their ids.
+      expect(rs::ResourceLogTestAccess::material_version(log, 0x700 + material.id) ==
+                 material.version,
+             what);
+    }
+  };
+  // The log's lines for re-judged shaders since the last call.
+  const auto rejudged_lines = [&] {
+    const std::string text = log.take_lines();
+    std::size_t count = 0;
+    for (std::size_t at = text.find("\"shader_rejudged\""); at != std::string::npos;
+         at = text.find("\"shader_rejudged\"", at + 1)) {
+      ++count;
+    }
+    return count;
+  };
+
+  session();
+  declare(false);
+  service();
+  create_shader(0x801);
+  create_material(0x701, 0x801);
+  agree(false, 0x801, "a shader reading an unknown global is refused in both");
+  log.take_lines();
+
+  declare(true);
+  service();
+  expect(rejudged_lines() == 1, "a lift is one line, taken after service_globals()");
+  agree(true, 0x801, "a global that lifts a shader lifts it in the log, with its material");
+  expect(rejudged_lines() == 0, "each change is taken once");
+  create_material(0x702, 0x801);
+  agree(true, 0x801, "a new material on a lifted shader");
+  set_code(0x801, windier);
+  agree(true, 0x801, "a lifted shader's new code is lifted in the log too");
+
+  log.take_lines();
+  declare(false);
+  agree(false, 0x801, "a refusal that the snapshot judged reaches the log");
+  expect(rejudged_lines() == 1, "once, whichever call ran first");
+  set_code(0x801, wind);
+  agree(false, 0x801, "a refused shader's new code stays refused in both");
+
+  // Judged, and not taken before the shader goes: the materials still count both changes.
+  declare(true);
+  mirror.service_globals();
+  reinterpret_cast<void (*)(void *, Rid)>(server.vptr[4])(&server, {0x801});
+  hooks_log_global_verdicts();
+  const auto freed = snapshot();
+  expect(freed.materials.size() == 2, "both materials stay");
+  for (const auto &material : freed.materials) {
+    expect(rs::ResourceLogTestAccess::material_version(log, 0x700 + material.id) == material.version,
+           "a shader freed before its verdict is taken leaves the material versions equal");
+  }
+
+  // Judged, and not taken before the next stream: that stream's log never held the change.
+  create_shader(0x802);
+  declare(false);
+  mirror.service_globals();
+  log.stop();
+  session();
+  log.take_lines();
+  hooks_log_global_verdicts();
+  expect(log.take_lines().empty(), "a stream's verdicts do not reach the next one");
+  // The next stream judges a shader against the published table before it publishes again.
+  create_shader(0x803);
+  agree(false, 0x803, "a shader of the next stream agrees from its first entry");
+  declare(true);
+  service();
+  agree(true, 0x803, "and after a change there");
+
+  log.stop();
+  rs::mirror_enable(false);
+  mirror.set_canvas2d(false);
+  log.set_canvas2d(false);
+  bool was_shadow = false, restored = false;
+  expect(shadow.disarm(&was_shadow, &restored) && was_shadow && restored,
+         "global shader log: vtable restores engine");
+  hooks_attachment_close();
+}
+
 }  // namespace
 
 int main() {
@@ -518,6 +702,7 @@ int main() {
   test_internal_shader(true);
   test_shader_text_replaced_mid_hook();
   registry_configure(false, RegistryFault::None);
+  test_canvas2d_global_shader_log();
   test_late_version_plans();
   test_canvas2d_root_hooks();
   test_lean_canvas_shading();

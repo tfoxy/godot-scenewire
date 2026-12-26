@@ -1903,6 +1903,35 @@ void ResourceLog::shader_set_code(const TapContext &ctx, std::uint64_t rid, cons
   emit(line);
 }
 
+void ResourceLog::shader_rejudged(const TapContext &ctx, const GlobalShaderVerdict &verdict) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!active_) {
+    return;
+  }
+  // A shader or a material that is gone from the mirror by now is gone here too, or follows.
+  for (const std::uint64_t rid : verdict.material_rids) {
+    if (MaterialEntry *material = find_material(rid)) material->version += 1;
+  }
+  ShaderEntry *entry = find_shader(verdict.shader_rid);
+  if (entry == nullptr) {
+    return;
+  }
+  entry->version += 1;
+  if (verdict.known) {
+    entry->reason = verdict.reason;
+    entry->status = verdict.reason.empty() ? "ok" : "unsupported";
+  }
+  Line line = base_line(ctx, "shader_rejudged");
+  line.rid = verdict.shader_rid;
+  line.kind = "shader";
+  line.id = entry->id;
+  line.version = entry->version;
+  line.status = entry->status;
+  line.reason = entry->reason;
+  line.outcome = "applied";
+  emit(line);
+}
+
 void ResourceLog::shader_set_default_texture_parameter(const TapContext &ctx, std::uint64_t shader,
                                                         const std::string &name,
                                                         std::uint64_t texture, std::int32_t index,
