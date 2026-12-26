@@ -505,9 +505,10 @@ struct VariantStorage {
   alignas(8) unsigned char bytes[40] = {};
 };
 
-// `variant.method()` with no arguments, into `out` (which the caller destroys). False when the
-// call could not be made or the engine refused it; `out` is then nil or untouched.
-bool call_variant(const void *variant_ptr, const char *method, VariantStorage *out) {
+// `variant.method(args)`, into `out` (which the caller destroys). False when the call could not be
+// made or the engine refused it; `out` is then nil or untouched.
+bool call_variant(const void *variant_ptr, const char *method, VariantStorage *out,
+                  const GDExtensionConstVariantPtr *args = nullptr, GDExtensionInt count = 0) {
   if (g_iface.variant_call == nullptr || g_iface.string_name_new_with_latin1_chars == nullptr) {
     return false;
   }
@@ -515,7 +516,7 @@ bool call_variant(const void *variant_ptr, const char *method, VariantStorage *o
   g_iface.string_name_new_with_latin1_chars(name, method, 1);
   GDExtensionCallError error{};
   // None of the methods called here changes its receiver.
-  g_iface.variant_call(const_cast<void *>(variant_ptr), name, nullptr, 0, out->bytes, &error);
+  g_iface.variant_call(const_cast<void *>(variant_ptr), name, args, count, out->bytes, &error);
   return error.error == GDEXTENSION_CALL_OK;
 }
 
@@ -548,7 +549,9 @@ GlobalValue::Kind global_kind(GDExtensionVariantType type) {
 
 GlobalValue read_value(const void *variant_ptr, bool elements);
 
-// String's to_int() and to_float(), and Color(String).
+// String's to_int() and to_float(), and Color(String). The colour comes from Color.from_string with
+// Color() as its default, which gives the constructor's value for every string and, unlike the
+// constructor, logs no engine error for one that names no colour, such as a sampler's path.
 bool read_string(const void *variant_ptr, GlobalValue *out) {
   VariantStorage whole;
   VariantStorage real;
@@ -559,14 +562,17 @@ bool read_string(const void *variant_ptr, GlobalValue *out) {
   destroy_variant(&whole);
   destroy_variant(&real);
   if (!called || g_iface.variant_construct == nullptr) return false;
+  VariantStorage fallback;
   VariantStorage color;
-  const GDExtensionConstVariantPtr args[1] = {variant_ptr};
   GDExtensionCallError error{};
-  g_iface.variant_construct(GDEXTENSION_VARIANT_TYPE_COLOR, color.bytes, args, 1, &error);
+  g_iface.variant_construct(GDEXTENSION_VARIANT_TYPE_COLOR, fallback.bytes, nullptr, 0, &error);
+  const GDExtensionConstVariantPtr args[2] = {variant_ptr, fallback.bytes};
   Color value{};
   const bool ok = error.error == GDEXTENSION_CALL_OK &&
+                  call_variant(fallback.bytes, "from_string", &color, args, 2) &&
                   construct_concrete(GDEXTENSION_VARIANT_TYPE_COLOR, color.bytes, &value);
   destroy_variant(&color);
+  destroy_variant(&fallback);
   out->color = {value.r, value.g, value.b, value.a};
   return ok;
 }

@@ -262,11 +262,16 @@ void fake_latin1_name(GDExtensionUninitializedStringNamePtr dest, const char *ch
 }
 
 void fake_variant_call(GDExtensionVariantPtr p_self, GDExtensionConstStringNamePtr p_method,
-                       const GDExtensionConstVariantPtr *, GDExtensionInt,
+                       const GDExtensionConstVariantPtr *args, GDExtensionInt count,
                        GDExtensionUninitializedVariantPtr r_return, GDExtensionCallError *r_error) {
   const std::string method = *static_cast<const char *const *>(p_method);
-  const FakeThing &thing = thing_of(p_self);
   r_error->error = GDEXTENSION_CALL_OK;
+  // Color.from_string(text, default) is static: its receiver is a Color, not the String.
+  if (method == "from_string" && count == 2) {
+    put_result(r_return, GDEXTENSION_VARIANT_TYPE_COLOR, thing_of(args[0]).color);
+    return;
+  }
+  const FakeThing &thing = thing_of(p_self);
   if (method == "to_int") {
     put_result(r_return, GDEXTENSION_VARIANT_TYPE_INT, thing.whole);
   } else if (method == "to_float") {
@@ -283,12 +288,14 @@ void fake_variant_call(GDExtensionVariantPtr p_self, GDExtensionConstStringNameP
   }
 }
 
+// Only Color(): Color(String) logs an engine error for a string that names no colour, so the reader
+// does not use it.
 void fake_variant_construct(GDExtensionVariantType type, GDExtensionUninitializedVariantPtr r_base,
-                            const GDExtensionConstVariantPtr *args, int32_t count,
+                            const GDExtensionConstVariantPtr *, int32_t count,
                             GDExtensionCallError *r_error) {
-  const bool color = type == GDEXTENSION_VARIANT_TYPE_COLOR && count == 1;
+  const bool color = type == GDEXTENSION_VARIANT_TYPE_COLOR && count == 0;
   r_error->error = color ? GDEXTENSION_CALL_OK : GDEXTENSION_CALL_ERROR_INVALID_METHOD;
-  if (color) put_result(r_base, type, thing_of(args[0]).color);
+  if (color) put_result(r_base, type, grc::Color{0, 0, 0, 1});
 }
 
 // The element is a copy of the array's, which the decoder's storage holds the head of.
