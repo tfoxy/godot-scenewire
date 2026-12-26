@@ -85,6 +85,11 @@ func _granted(meta: Dictionary, like: Dictionary, added: Dictionary) -> Dictiona
 	return out
 
 
+func _mipmap_notes(view: Node) -> int:
+	var notes: Array = view.get("_unsupported")
+	return notes.filter(func(note: Dictionary) -> bool: return note["reason"] == "canvas-mipmap-sampling").size()
+
+
 # `data` is a file's header and its session record, which starts at `offset`.
 func _granted_session(data: PackedByteArray, offset: int) -> PackedByteArray:
 	var meta: Dictionary = _granted(_meta(data, offset), _canvas2d_session, {"canvas2d": _canvas2d_session["canvas2d"]})
@@ -282,7 +287,23 @@ func _run() -> void:
 		var applier: RsRustApplier = view.get("_applier")
 		if maps:
 			applier.enable_canvas2d(viewport)
+		var nearest_key := "rendering/textures/default_filters/use_nearest_mipmap_filter"
+		var nearest: bool = ProjectSettings.get_setting(nearest_key)
+		var grant: Dictionary = _canvas2d_session["canvas2d"]
+		# A project that blends mipmap levels otherwise than the host does.
+		if maps:
+			ProjectSettings.set_setting(nearest_key, grant["mipmap_blend"] != "nearest")
 		view._receive_binary(_granted_session(session, RsWire.as_int(records[0]["offset"])) if maps else session)
+		_check(mode + " notes differing mipmap sampling once", _mipmap_notes(view) == (1 if maps else 0))
+		if maps:
+			view._note_mipmap_sampling(_canvas2d_session)
+			_check("a second session adds no mipmap note", _mipmap_notes(view) == 1)
+			var reported: Dictionary = view.get("_withheld_reported")
+			reported.erase("mipmap-sampling")
+			ProjectSettings.set_setting(nearest_key, grant["mipmap_blend"] == "nearest")
+			view._note_mipmap_sampling(_canvas2d_session)
+			_check("matching mipmap sampling is not noted", _mipmap_notes(view) == 1)
+			ProjectSettings.set_setting(nearest_key, nearest)
 		for resource: PackedByteArray in resources:
 			view._receive_binary(resource)
 		var accepted: Dictionary = applier.accept(transaction, 0)

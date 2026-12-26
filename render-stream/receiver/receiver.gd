@@ -1240,11 +1240,35 @@ func _begin_session(accepted: Dictionary) -> bool:
 	var blocks: Array = record["blocks"]
 	_applier.sabotage = _sabotage + (";ablate=" + _ablate if _ablate != "" else "")
 	_applier.begin_session()
+	_note_mipmap_sampling(meta)
 	_log("session %s stream %s (%s, %s) applied (%d RS calls)" % [meta["session_id"], stream_meta["stream_id"], stream_meta["transport"], stream_meta["encoding"], _applier.rs_calls])
 	return true
 
 
 ## Use the same integer target size for fitted presentation checks, including headless tests.
+## `canvas2d`: Godot reads the mipmap blending, and on GL Compatibility the anisotropy, from the
+## project's settings at start, so a host that samples otherwise is noted once rather than followed.
+func _note_mipmap_sampling(session_meta: Dictionary) -> void:
+	if not session_meta.has("canvas2d") or _withheld_reported.has("mipmap-sampling"):
+		return
+	var host: Dictionary = session_meta["canvas2d"]
+	var filters := "rendering/textures/default_filters/"
+	var nearest: bool = ProjectSettings.get_setting_with_override(filters + "use_nearest_mipmap_filter")
+	# The RD renderers limit canvas anisotropy to 4; GL Compatibility takes the setting.
+	var anisotropy: int = 4
+	if RenderingServer.get_current_rendering_method() == "gl_compatibility":
+		var level: int = ProjectSettings.get_setting_with_override(filters + "anisotropic_filtering_level")
+		anisotropy = 1 << level
+	var blend: String = "nearest" if nearest else "linear"
+	var host_blend: String = host["mipmap_blend"]
+	var host_anisotropy: int = RsWire.as_int(host["anisotropy"])
+	if host_blend == blend and host_anisotropy == anisotropy:
+		return
+	_withheld_reported["mipmap-sampling"] = true
+	_unsupported.append({"seq": null, "item": null, "name": "project_settings", "reason": "canvas-mipmap-sampling"})
+	_log("session: the host blends mipmaps %s with anisotropy %d, this project %s with %d" % [host_blend, host_anisotropy, blend, anisotropy])
+
+
 func _expected_visible_size(session_viewport: Dictionary, blocks: Array) -> Vector2:
 	if _presentation_space_viewport:
 		return Vector2(_host_content_size)
