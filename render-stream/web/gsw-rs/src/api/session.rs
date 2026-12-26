@@ -355,6 +355,7 @@ impl GswRs {
         if !lower_levels {
             applier.drop_inherited_levels();
         }
+        applier.set_canvas2d(s.canvas2d.as_ref());
         // A fresh applier will upload from the payload store during the first apply.
         if let Some(watch) = &self.draw_loss {
             watch.take_restored();

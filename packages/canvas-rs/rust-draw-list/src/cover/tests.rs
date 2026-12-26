@@ -1,6 +1,9 @@
 use super::oracle::provenance;
 use super::*;
-use crate::{Binding, Item, Sampler, Target, Uniform, UniformValue, Vertex, DRAW_SCREEN_OPS};
+use crate::{
+    Binding, Item, Sampler, Target, Uniform, UniformValue, Vertex, DRAW_LOWER_LEVELS,
+    DRAW_SCREEN_OPS,
+};
 use std::collections::HashMap;
 
 #[derive(Default)]
@@ -447,6 +450,25 @@ fn an_atlas_region_covers_when_every_sampled_texel_is_opaque() {
     let mut l = build(uv);
     l.list.draws[1].texture = 8;
     assert_eq!(walk(&l, &facts).0, [true, true]);
+}
+
+/// A minified draw shows levels its texture's opacity proof says nothing about.
+#[test]
+fn a_draw_that_samples_lower_levels_covers_nothing() {
+    let mut facts = Facts::default();
+    facts.opacity.insert(7, atlas(None));
+    for blend in [Blend::Mix, Blend::Disabled] {
+        for flags in [0, DRAW_LOWER_LEVELS] {
+            let mut l = L::new(false);
+            l.rect([10.0, 10.0, 30.0, 30.0], Blend::Mix, 0.5);
+            l.rect([0.0, 0.0, 100.0, 50.0], blend, 1.0);
+            let top = &mut l.list.draws[1];
+            (top.texture, top.flags) = (7, top.flags | flags);
+            let covers = flags == 0;
+            assert_eq!(draw_claim(&l.list, 1, &facts, 0).is_some(), covers, "{blend:?} {flags}");
+            assert_eq!(walk(&l, &facts).0, [covers, false], "{blend:?} {flags}");
+        }
+    }
 }
 
 #[test]

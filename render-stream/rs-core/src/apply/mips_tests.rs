@@ -7,9 +7,19 @@ use crate::state::*;
 use gsw_canvas_draw_list::{lower_levels, CompressedFormat, LevelFormat, TextureOp};
 
 /// A GRT1 body and its name.
-fn body(format: &str, width: u32, height: u32, data: &[u8]) -> (Hash, Vec<u8>) {
+pub(super) fn body(format: &str, width: u32, height: u32, data: &[u8]) -> (Hash, Vec<u8>) {
+    flagged_body(format, width, height, true, data)
+}
+
+pub(super) fn flagged_body(
+    format: &str,
+    width: u32,
+    height: u32,
+    mipmaps: bool,
+    data: &[u8],
+) -> (Hash, Vec<u8>) {
     let meta = format!(
-        r#"{{"type":"texture-2d","format":"{format}","width":{width},"height":{height},"mipmaps":true,"data_bytes":{}}}"#,
+        r#"{{"type":"texture-2d","format":"{format}","width":{width},"height":{height},"mipmaps":{mipmaps},"data_bytes":{}}}"#,
         data.len()
     );
     let mut out = crate::payload::GRT1_MAGIC.to_vec();
@@ -21,12 +31,12 @@ fn body(format: &str, width: u32, height: u32, data: &[u8]) -> (Hash, Vec<u8>) {
 }
 
 /// Bytes that differ along the whole chain, so that a wrong offset shows.
-fn pattern(len: usize, seed: u8) -> Vec<u8> {
+pub(super) fn pattern(len: usize, seed: u8) -> Vec<u8> {
     (0..len).map(|i| seed.wrapping_add((i * 7) as u8)).collect()
 }
 
 /// The chain length of an uncompressed `width × height` source of `texel` bytes per texel.
-fn chain_len(width: u32, height: u32, texel: usize) -> usize {
+pub(super) fn chain_len(width: u32, height: u32, texel: usize) -> usize {
     std::iter::once((0, width, height))
         .chain(lower_levels(width, height))
         .map(|(_, w, h)| w as usize * h as usize * texel)

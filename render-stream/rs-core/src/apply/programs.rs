@@ -72,6 +72,10 @@ pub struct SamplerDecl {
     pub glsl_name: Option<Box<str>>,
     pub linear: Option<bool>,
     pub repeat: Option<bool>,
+    /// `canvas2d`: the filter hint is a mipmap one, and an anisotropic one. Without a hint a
+    /// canvas sampler has neither (`filter_from_uniform_canvas`, material_storage.cpp:707-715).
+    pub mipmaps: bool,
+    pub anisotropic: bool,
     /// P3-TM: the draw-list default-texture id GLES3 binds when the material sets no texture
     /// (`default`: white, black, transparent, normal, anisotropy; material_storage.cpp:928-953).
     pub default: u32,
@@ -249,6 +253,8 @@ impl ProgramInfo {
                 glsl_name: doc.get(s, "glslName").and_then(|v| doc.as_str(v)).map(Into::into),
                 linear: filter.map(|f| f == "linear"),
                 repeat: doc.get(s, "repeat").and_then(|v| doc.as_bool(v)),
+                mipmaps: doc.get(s, "mipmaps").and_then(|v| doc.as_bool(v)) == Some(true),
+                anisotropic: doc.get(s, "anisotropic").and_then(|v| doc.as_bool(v)) == Some(true),
                 default,
                 global: doc.get(s, "global").and_then(|v| doc.as_bool(v)) == Some(true),
             });

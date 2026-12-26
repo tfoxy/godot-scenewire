@@ -61,6 +61,7 @@ pub(super) fn map_sampling(
     filter: Filter,
     repeat: Repeat,
     force_repeat: bool,
+    mips: Option<super::mips::MipSampling>,
 ) -> Option<(Id, u32)> {
     let (id, canvas) = canvas_of(state, tex)?;
     let filter = if canvas.filter == Filter::Default {
@@ -74,7 +75,7 @@ pub(super) fn map_sampling(
         canvas.repeat
     };
     let forced = tiling_repeats(state, tex, force_repeat);
-    Some((id, sampler_bits(filter, repeat, forced)))
+    Some((id, sampler_bits(filter, repeat, forced, mips)))
 }
 
 /// Whether the program of the code `hash` may read a draw's maps: a reading one, one unknown or
@@ -142,7 +143,7 @@ impl Applier {
                 continue;
             };
             wanted.extend(rec.lowered.draws.iter().filter_map(|ld| {
-                map_sampling(state, ld.tex, a.filter, a.repeat, ld.force_repeat).map(|map| {
+                map_sampling(state, ld.tex, a.filter, a.repeat, ld.force_repeat, self.mips).map(|map| {
                     BindingKey {
                         map: Some(map),
                         ..base

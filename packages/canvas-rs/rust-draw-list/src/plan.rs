@@ -1,7 +1,7 @@
 //! Pure, paint-ordered draw-call planning shared by executors and offline tools.
 use crate::{
-    BUILTIN_PROGRAM, Blend, DRAW_GROUP_CLIP, DRAW_GROUP_COMPOSITE, DRAW_INSTANCED, DRAW_MSDF,
-    DRAW_SCISSOR, DRAW_SCREEN_OPS, DRAW_TO_BACK_BUFFER, DRAW_UNTEXTURED, Draw, DrawList,
+    BUILTIN_PROGRAM, Blend, DRAW_GROUP_CLIP, DRAW_GROUP_COMPOSITE, DRAW_INSTANCED, DRAW_LOWER_LEVELS,
+    DRAW_MSDF, DRAW_SCISSOR, DRAW_SCREEN_OPS, DRAW_TO_BACK_BUFFER, DRAW_UNTEXTURED, Draw, DrawList,
     WHITE_TEXTURE, mergeable, merged,
 };
 
@@ -111,7 +111,7 @@ fn count_break(
         h.scissor_rect += 1;
     } else if xor & group_flags != 0 {
         h.back_buffer_group_flags += 1;
-    } else if xor & !known_flags != 0 {
+    } else if xor & !known_flags != 0 || (a.flags | b.flags) & DRAW_LOWER_LEVELS != 0 {
         h.other_flags += 1;
     } else if (a.flags | b.flags) & DRAW_INSTANCED != 0 {
         h.instanced += 1;
@@ -251,7 +251,9 @@ pub fn plan_calls_with_slots(
 
 fn eligible(d: &Draw) -> bool {
     d.program == BUILTIN_PROGRAM
-        && d.flags & (DRAW_GROUP_CLIP | DRAW_GROUP_COMPOSITE | DRAW_INSTANCED) == 0
+        && d.flags
+            & (DRAW_GROUP_CLIP | DRAW_GROUP_COMPOSITE | DRAW_INSTANCED | DRAW_LOWER_LEVELS)
+            == 0
 }
 
 fn slot_for(d: &Draw, slots: &[(u32, u32); 4], used: &[bool; 4]) -> Option<usize> {

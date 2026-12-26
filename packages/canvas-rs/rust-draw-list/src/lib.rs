@@ -144,6 +144,10 @@ pub const DRAW_INSTANCED: u32 = 128;
 /// Census-only bitmap glyph identity. Producers leave this off on normal paths;
 /// it carries no new executor behaviour.
 pub const DRAW_TEXT_GLYPH: u32 = 256;
+/// [`Draw::flags`]: the draw samples levels below level 0 ([`Sampler::MIPMAP`]), through its own
+/// texture or a sampler of its program. It joins no other draw into one call, and it covers
+/// nothing: an opacity proof holds for level 0 alone.
+pub const DRAW_LOWER_LEVELS: u32 = 512;
 
 /// One instance of a [`DRAW_INSTANCED`] draw: 64 bytes, Godot's `MULTIMESH_TRANSFORM_2D` instance
 /// as its GLES3 storage hands it to `canvas.glsl` (`instance_xform0`, `instance_xform1`, then the
@@ -258,6 +262,18 @@ impl Sampler {
     pub const CLAMP: u32 = 0;
     pub const REPEAT: u32 = 1 << 1;
     pub const MIRROR: u32 = 2 << 1;
+    /// Sample the levels below level 0 too ([`TextureOp::UploadLevels`]); [`Self::LINEAR`] stays
+    /// the filter within a level. A producer sets it only for a texture that has such levels;
+    /// until they are uploaded the draw shows level 0.
+    pub const MIPMAP: u32 = 1 << 3;
+    /// With [`Self::MIPMAP`]: blend the two nearest levels (else take the nearest one).
+    pub const MIPMAP_LINEAR: u32 = 1 << 4;
+    /// With [`Self::MIPMAP`]: log2 of the anisotropy in bits 5..8, 0 for none. An executor takes
+    /// the smaller of it and the device's limit, and none without the extension.
+    pub const ANISOTROPY_SHIFT: u32 = 5;
+    pub const ANISOTROPY_MASK: u32 = 7 << 5;
+    /// Every bit that concerns the levels below level 0.
+    pub const LEVELS: u32 = Self::MIPMAP | Self::MIPMAP_LINEAR | Self::ANISOTROPY_MASK;
 }
 
 /// Godot `CanvasItemMaterial.BlendMode`.
@@ -1157,8 +1173,8 @@ impl DrawList {
 /// Whether `next` can extend the run `prev` (one draw, or a run's state from [`merged`]) into one
 /// draw call: touching index ranges and equal state, where a [`DRAW_UNTEXTURED`] side's texture and
 /// sampler match anything, and a [`DRAW_SCREEN_OPS`] `next` never joins (its operations run before
-/// it), nor does a [`DRAW_INSTANCED`] draw on either side. Without untextured, instanced draws
-/// or screen operations this is plain equality of adjacent draws.
+/// it), nor does a [`DRAW_INSTANCED`] or a [`DRAW_LOWER_LEVELS`] draw on either side. Without such
+/// draws, untextured ones and screen operations this is plain equality of adjacent draws.
 pub fn mergeable(prev: &Draw, next: &Draw) -> bool {
     let untextured = (prev.flags | next.flags) & DRAW_UNTEXTURED != 0;
     prev.first_index + prev.index_count == next.first_index
@@ -1168,7 +1184,7 @@ pub fn mergeable(prev: &Draw, next: &Draw) -> bool {
         && (prev.flags & !(DRAW_UNTEXTURED | DRAW_SCREEN_OPS))
             == (next.flags & !(DRAW_UNTEXTURED | DRAW_SCREEN_OPS))
         && next.flags & DRAW_SCREEN_OPS == 0
-        && (prev.flags | next.flags) & DRAW_INSTANCED == 0
+        && (prev.flags | next.flags) & (DRAW_INSTANCED | DRAW_LOWER_LEVELS) == 0
         && (prev.flags & DRAW_SCISSOR == 0 || prev.scissor == next.scissor)
         && (prev.flags & DRAW_MSDF == 0 || prev.msdf == next.msdf)
 }
@@ -1654,6 +1670,38 @@ mod tests {
             !mergeable(&ops, &bb),
             "the target and the back buffer never share a call"
         );
+    }
+
+    #[test]
+    fn a_draw_that_samples_lower_levels_joins_no_other() {
+        let at = |first: u32, flags: u32| Draw {
+            first_index: first,
+            index_count: 6,
+            texture: 3,
+            sampler: Sampler::LINEAR | Sampler::MIPMAP,
+            flags,
+            ..Draw::default()
+        };
+        let low = DRAW_LOWER_LEVELS;
+        for (a, b) in [(low, low), (low, 0), (0, low), (low, low | DRAW_UNTEXTURED)] {
+            assert!(!mergeable(&at(0, a), &at(6, b)), "{a} {b}");
+        }
+        assert!(mergeable(&at(0, 0), &at(6, 0)));
+        let list = DrawList {
+            indices: vec![0; 18],
+            draws: vec![at(0, low), at(6, low), at(12, low)],
+            ..DrawList::default()
+        };
+        assert_eq!(list.merged_draw_count(), 3);
+        // The four-slot batcher gives such a draw a call of its own, with the plain program.
+        for texture_slots in [1, 4] {
+            let mut calls = Vec::new();
+            let options = plan::PlanOptions { texture_slots, ..plan::PlanOptions::default() };
+            let counts =
+                plan::plan_calls_with_options(&list, options, |_| true, |_| true, &mut calls);
+            assert_eq!(calls.len(), 3, "{texture_slots} slots");
+            assert_eq!(counts.breaks.other_flags, 2, "{texture_slots} slots");
+        }
     }
 
     #[test]

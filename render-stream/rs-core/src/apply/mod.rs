@@ -229,6 +229,8 @@ pub enum ApplyShortcut {
     /// `canvas2d`: a texture reduced on upload is sampled with a mipmap filter: it gets no lower
     /// levels and draws with the plain filter.
     TextureLevelsReduced,
+    /// `canvas2d`: the grant states a nonzero `mipmap_bias`, which is not applied.
+    MipmapBiasIgnored,
 }
 
 impl ApplyShortcut {
@@ -246,6 +248,7 @@ impl ApplyShortcut {
             ApplyShortcut::ViewportTooLarge => "viewport-too-large",
             ApplyShortcut::ViewportOrder => "viewport-order",
             ApplyShortcut::TextureLevelsReduced => "texture-levels-reduced",
+            ApplyShortcut::MipmapBiasIgnored => "mipmap-bias-ignored",
         }
     }
 }
@@ -858,6 +861,11 @@ pub struct Applier {
     pub uploaded_hashes: HashSet<Hash, payloads::HashBuild>,
     /// `canvas2d`: the lower levels wanted and being fetched ([`mips`]).
     levels: mips::LevelState,
+    /// `canvas2d`: the grant's mipmap sampling; `None` draws level 0 alone.
+    mips: Option<mips::MipSampling>,
+    /// `canvas2d`: a program's samplers started or stopped sampling lower levels: its draws are
+    /// assembled again.
+    lower_changed: bool,
     names: residency::Names,
     /// The texture ids `prepare` chose for this transaction (G7q: for every transaction prepared
     /// since the last apply).
@@ -1171,6 +1179,8 @@ impl Applier {
             resident: IdMap::default(),
             uploaded_hashes: HashSet::default(),
             levels: mips::LevelState::default(),
+            mips: None,
+            lower_changed: false,
             names: residency::Names::default(),
             pending: Default::default(),
             prepared: false,
@@ -1782,6 +1792,8 @@ mod globals_tests;
 mod maps_tests;
 #[cfg(test)]
 mod mips_tests;
+#[cfg(test)]
+mod mips_sampling_tests;
 #[cfg(test)]
 mod root_view_tests;
 

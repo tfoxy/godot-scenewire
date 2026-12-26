@@ -85,7 +85,7 @@
 use crate::opacity::Opacity;
 use crate::{
     Blend, Draw, DrawList, InstancedDraw, ScreenOp, ScreenOpKind, BUILTIN_PROGRAM, DRAW_GROUP_CLIP,
-    DRAW_GROUP_COMPOSITE, DRAW_INSTANCED, DRAW_MSDF, DRAW_SCISSOR, DRAW_SCREEN_OPS,
+    DRAW_GROUP_COMPOSITE, DRAW_INSTANCED, DRAW_LOWER_LEVELS, DRAW_MSDF, DRAW_SCISSOR, DRAW_SCREEN_OPS,
     DRAW_TO_BACK_BUFFER, DRAW_UNTEXTURED, WHITE_TEXTURE,
 };
 
@@ -723,7 +723,8 @@ fn cover_state_of<'a>(
                 | DRAW_MSDF
                 | DRAW_INSTANCED
                 | DRAW_GROUP_CLIP
-                | DRAW_GROUP_COMPOSITE)
+                | DRAW_GROUP_COMPOSITE
+                | DRAW_LOWER_LEVELS)
             != 0
     {
         return None;

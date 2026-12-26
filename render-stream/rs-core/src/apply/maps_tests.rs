@@ -27,7 +27,7 @@ const SHADING: [f32; 4] = [0.5, 0.2, 1.0, 0.999];
 const PACKED: [f32; 4] = [127.0 / 255.0, 51.0 / 255.0, 1.0, 254.0 / 255.0];
 const ONE: [f32; 4] = [1.0; 4];
 
-fn info(program: u32, maps: bool) -> ProgramInfo {
+pub(super) fn info(program: u32, maps: bool) -> ProgramInfo {
     ProgramInfo {
         program,
         blend: BlendMode::Mix,
@@ -43,7 +43,7 @@ fn info(program: u32, maps: bool) -> ProgramInfo {
     }
 }
 
-fn material(s: &mut ResolvedState, id: Id, hash: Hash) {
+pub(super) fn material(s: &mut ResolvedState, id: Id, hash: Hash) {
     s.shaders.insert(
         id + 1,
         Shader {
@@ -76,7 +76,7 @@ fn material(s: &mut ResolvedState, id: Id, hash: Hash) {
     );
 }
 
-fn entry(id: Id, kind: TextureKind) -> Texture {
+pub(super) fn entry(id: Id, kind: TextureKind) -> Texture {
     Texture {
         id,
         origin: Origin::Created,
@@ -137,7 +137,7 @@ fn image(s: &mut ResolvedState, store: &mut PayloadStore, id: Id) {
     );
 }
 
-fn canvas_texture(
+pub(super) fn canvas_texture(
     s: &mut ResolvedState,
     id: Id,
     diffuse: Option<Id>,
@@ -164,7 +164,7 @@ fn canvas_texture(
     );
 }
 
-fn rect_of(tex: Id, tile: bool) -> Commands {
+pub(super) fn rect_of(tex: Id, tile: bool) -> Commands {
     Commands {
         list: vec![Command::TextureRect {
             tex: Some(tex),
@@ -198,7 +198,7 @@ fn scene(textures: [Id; 3]) -> (ResolvedState, PayloadStore) {
     (s, store)
 }
 
-fn scene_delta(s: &ResolvedState) -> TxDelta {
+pub(super) fn scene_delta(s: &ResolvedState) -> TxDelta {
     TxDelta {
         shaders_upserted: s.shaders.keys().copied().collect(),
         materials_upserted: s.materials.keys().copied().collect(),
@@ -207,7 +207,7 @@ fn scene_delta(s: &ResolvedState) -> TxDelta {
     }
 }
 
-fn step(a: &mut Applier, s: &ResolvedState, d: &TxDelta, store: &PayloadStore) {
+pub(super) fn step(a: &mut Applier, s: &ResolvedState, d: &TxDelta, store: &PayloadStore) {
     a.list.consumed();
     if let Some(set) = a.surfaces.as_mut() {
         set.consumed();
@@ -217,7 +217,7 @@ fn step(a: &mut Applier, s: &ResolvedState, d: &TxDelta, store: &PayloadStore) {
 }
 
 /// A transaction that upserts `textures` and nothing else.
-fn textures_tx(s: &mut ResolvedState, textures: &[Id]) -> TxDelta {
+pub(super) fn textures_tx(s: &mut ResolvedState, textures: &[Id]) -> TxDelta {
     s.seq += 1;
     TxDelta {
         seq: s.seq,

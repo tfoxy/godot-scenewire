@@ -7,7 +7,7 @@ use super::*;
 use crate::state::*;
 use gsw_canvas_draw_list::{TextureOp, ROOT_SURFACE};
 
-fn item(id: Id, parent: Parent, commands: Commands) -> Item {
+pub(super) fn item(id: Id, parent: Parent, commands: Commands) -> Item {
     Item {
         id,
         origin: Origin::Created,
@@ -49,7 +49,7 @@ fn rect(r: [f32; 4]) -> Commands {
     }
 }
 
-fn tex_rect(tex: Id, r: [f32; 4]) -> Commands {
+pub(super) fn tex_rect(tex: Id, r: [f32; 4]) -> Commands {
     Commands {
         list: vec![Command::TextureRect {
             tex: Some(tex),
@@ -62,7 +62,7 @@ fn tex_rect(tex: Id, r: [f32; 4]) -> Commands {
     }
 }
 
-fn texture(id: Id, kind: TextureKind, viewport: Option<Id>, target: Option<Id>) -> Texture {
+pub(super) fn texture(id: Id, kind: TextureKind, viewport: Option<Id>, target: Option<Id>) -> Texture {
     Texture {
         id,
         origin: Origin::Created,
@@ -87,7 +87,7 @@ fn texture(id: Id, kind: TextureKind, viewport: Option<Id>, target: Option<Id>) 
     }
 }
 
-fn canvas(id: Id, root: bool, items: Vec<Id>) -> Canvas {
+pub(super) fn canvas(id: Id, root: bool, items: Vec<Id>) -> Canvas {
     Canvas {
         id,
         origin: Origin::Created,
@@ -101,7 +101,7 @@ fn canvas(id: Id, root: bool, items: Vec<Id>) -> Canvas {
     }
 }
 
-fn surface(id: Id, parent: Id, canvases: &[Id], size: [i64; 2]) -> ViewportSurface {
+pub(super) fn surface(id: Id, parent: Id, canvases: &[Id], size: [i64; 2]) -> ViewportSurface {
     ViewportSurface {
         id,
         origin: Origin::Created,
@@ -135,7 +135,7 @@ fn surface(id: Id, parent: Id, canvases: &[Id], size: [i64; 2]) -> ViewportSurfa
     }
 }
 
-const fn on(canvas: Id) -> Parent {
+pub(super) const fn on(canvas: Id) -> Parent {
     Parent {
         kind: ParentKind::Canvas,
         id: canvas,

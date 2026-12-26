@@ -188,21 +188,21 @@ impl Applier {
         match self.loading_placeholder {
             LoadingPlaceholder::White => {
                 self.sync_map_bindings::<0>(state, payloads);
-                self.assemble_with::<0>(state);
+                self.assemble_with::<0>(state, payloads);
             }
             LoadingPlaceholder::None => {
                 self.sync_map_bindings::<1>(state, payloads);
-                self.assemble_with::<1>(state);
+                self.assemble_with::<1>(state, payloads);
             }
             LoadingPlaceholder::Preview => {
                 self.sync_map_bindings::<2>(state, payloads);
-                self.assemble_with::<2>(state);
+                self.assemble_with::<2>(state, payloads);
             }
         }
     }
 
     // White has the standard assembly loop, without a pending-slot lookup per draw.
-    fn assemble_with<const MODE: u8>(&mut self, state: &ResolvedState) {
+    fn assemble_with<const MODE: u8>(&mut self, state: &ResolvedState, payloads: &PayloadStore) {
         if MODE != 0 {
             debug_assert!(
                 self.binding_pending.len() == self.binding_keys.len()
@@ -571,7 +571,7 @@ impl Applier {
                             first_index: first,
                             index_count: 6,
                             texture: WHITE_TEXTURE,
-                            sampler: sampler_bits(item_filter, item_repeat, false),
+                            sampler: sampler_bits(item_filter, item_repeat, false, None),
                             blend: blend as u32,
                             program,
                             scissor: scissor.unwrap_or([0; 4]),
@@ -601,7 +601,14 @@ impl Applier {
                 } = *ld;
                 let program = map_base
                     .and_then(|base| {
-                        let map = maps::map_sampling(state, tex, item_filter, item_repeat, force_repeat);
+                        let map = maps::map_sampling(
+                            state,
+                            tex,
+                            item_filter,
+                            item_repeat,
+                            force_repeat,
+                            self.mips,
+                        );
                         let key = BindingKey { map: Some(map?), ..base };
                         let slot = self.binding_slots.get(&key);
                         // A miss would draw with the item's slot: the maps silently missing.
@@ -705,6 +712,22 @@ impl Applier {
                         .iter()
                         .map(|i| base + i),
                 );
+                let sampler = mips::sampled_levels(
+                    &self.resident,
+                    &mut self.levels.wanted,
+                    payloads,
+                    self.max_texture_side,
+                    texture,
+                    sampler_bits(filter, repeat, force_repeat, self.mips),
+                );
+                let lower = sampler & Sampler::MIPMAP != 0
+                    || (self.mips.is_some()
+                        && program != BUILTIN_PROGRAM
+                        && self
+                            .list
+                            .bindings
+                            .get((program - 1) as usize)
+                            .is_some_and(mips::samples_lower));
                 let scissor = if clip_ignored { None } else { a.scissor };
                 push(
                     &mut self.list,
@@ -712,7 +735,7 @@ impl Applier {
                         first_index: first,
                         index_count,
                         texture,
-                        sampler: sampler_bits(filter, repeat, force_repeat),
+                        sampler,
                         blend: blend as u32,
                         program,
                         scissor: scissor.unwrap_or([0; 4]),
@@ -729,6 +752,7 @@ impl Applier {
                                 0
                             }
                             | untextured
+                            | if lower { gsw_canvas_draw_list::DRAW_LOWER_LEVELS } else { 0 }
                             | extra,
                         msdf: msdf.unwrap_or([0.0; 2]),
                     },

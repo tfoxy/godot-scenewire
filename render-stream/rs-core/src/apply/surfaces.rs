@@ -45,7 +45,7 @@ use super::{Applier, ApplyShortcut, IdMap, Viewport};
 use crate::state::{
     Filter, Id, Repeat, ResolvedState, TxDelta, ViewportClear, ViewportSurface, ViewportUpdate,
 };
-use gsw_canvas_draw_list::{DrawList, Format, Target, DRAW_UNTEXTURED};
+use gsw_canvas_draw_list::{DrawList, Format, Sampler, Target, DRAW_UNTEXTURED};
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::hash::BuildHasherDefault;
 
@@ -117,6 +117,8 @@ struct Pass {
     /// Something it samples (a surface, an image) changed since its last render: the skip rule
     /// may not keep it. Persists across frames it is not reached or not due.
     stale: bool,
+    /// Its renders add to the earlier ones (a clear mode other than `Always`).
+    accumulates: bool,
 }
 
 /// Surface identity is independent of the wire viewport id namespace.
@@ -165,6 +167,69 @@ impl SurfaceSet {
             }
             .map(|list| (list, *clear))
         })
+    }
+
+    /// `canvas2d`: the lower levels of `textures` were queued after the apply that ordered this
+    /// draw's passes. Every surface that samples them there renders with this draw, from the list
+    /// it holds, as does every surface that samples such a surface; an accumulating one waits
+    /// until it is next due, or it would draw over itself. `aliases` are the root's.
+    pub(super) fn render_again(&mut self, textures: &IdSet, aliases: &IdMap<Id>) {
+        fn minified(list: &DrawList, textures: &IdSet) -> bool {
+            list.draws.iter().any(|d| {
+                d.sampler & Sampler::MIPMAP != 0
+                    && d.flags & DRAW_UNTEXTURED == 0
+                    && textures.contains(&(d.texture as Id))
+            }) || list.bindings.iter().flat_map(|b| &b.samplers).any(|s| {
+                s.sampler & Sampler::MIPMAP != 0 && textures.contains(&(s.texture as Id))
+            })
+        }
+        let keys: Vec<PassKey> = (self.last_order.iter().map(|&id| PassKey::Viewport(id)))
+            .chain(self.static_order.iter().map(|&id| PassKey::Static(id)))
+            .collect();
+        let mut ordered: BTreeMap<PassKey, bool> = self.order.iter().copied().collect();
+        let (mut done, mut changed) = (HashSet::new(), IdSet::default());
+        let mut scratch = Vec::new();
+        // A surface may sample one that comes later in the order: repeat until none is added.
+        let mut more = true;
+        while more {
+            more = false;
+            for &key in &keys {
+                let (list, aliases, surface) = match key {
+                    PassKey::Viewport(id) => match self.passes.get(&id) {
+                        Some(p) if p.rendered && p.allocated.is_some() => {
+                            (&p.applier.list, &p.applier.surface_aliases, id)
+                        }
+                        _ => continue,
+                    },
+                    PassKey::Static(id) => match self.static_passes.get(&id) {
+                        Some((list, _)) => (list, aliases, list.target.surface as Id),
+                        None => continue,
+                    },
+                };
+                if done.contains(&key) {
+                    continue;
+                }
+                sampled(list, aliases, &mut scratch);
+                if !minified(list, textures) && !scratch.iter().any(|s| changed.contains(s)) {
+                    continue;
+                }
+                done.insert(key);
+                if let (PassKey::Viewport(id), false) = (key, ordered.contains_key(&key)) {
+                    let pass = self.passes.get_mut(&id).unwrap();
+                    if pass.accumulates {
+                        pass.stale = true;
+                        continue;
+                    }
+                }
+                ordered.entry(key).or_insert(true);
+                changed.insert(surface);
+                more = true;
+            }
+        }
+        self.order = keys
+            .iter()
+            .filter_map(|key| ordered.get(key).map(|&clear| (*key, clear)))
+            .collect();
     }
 
     /// Move the lower levels the passes' draws want to the root, which owns their textures.
@@ -579,6 +644,7 @@ impl Applier {
             .display
             .clone_from(&root.tweens.materials.display);
         self.sabotage = root.sabotage;
+        self.mips = root.mips;
         self.pinned_shader_time = root.pinned_shader_time;
         self.policy = root.policy;
         self.delivery = root.delivery.clone();
@@ -925,6 +991,7 @@ impl SurfaceSet {
                 rendered: false,
                 time: 0,
                 stale: false,
+                accumulates: false,
             });
             pass.applier.inherit_options(root);
             pass.applier.configure_surface(e, root.viewport.clear);
@@ -1043,6 +1110,7 @@ impl SurfaceSet {
                 && (tween_tick || pass.time == time || !a.reads_time());
             pass.once_seq = pass.once_seq.max(e.once_seq);
             pass.clear_seq = pass.clear_seq.max(e.clear_seq);
+            pass.accumulates = e.clear != ViewportClear::Always;
             if unchanged {
                 self.stats.unchanged += 1;
                 continue;

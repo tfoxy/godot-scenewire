@@ -5,7 +5,71 @@
 //! session turns on.
 
 use super::*;
-use gsw_canvas_draw_list::{downscale_factor, LevelFormat};
+use crate::state::{Canvas2dGrant, MipmapBlend};
+use gsw_canvas_draw_list::{downscale_factor, LevelFormat, Sampler};
+
+/// The session's `canvas2d` sampling of mipmapped canvas textures (Godot's
+/// `use_nearest_mipmap_filter` and `anisotropic_filtering_level`, which `gl_set_filter` reads).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) struct MipSampling {
+    blend: bool,
+    anisotropy_log2: u32,
+}
+
+impl MipSampling {
+    fn of(grant: &Canvas2dGrant) -> Self {
+        MipSampling {
+            blend: grant.mipmap_blend == MipmapBlend::Linear,
+            anisotropy_log2: u32::from(grant.anisotropy.max(1)).ilog2(),
+        }
+    }
+
+    /// The [`Sampler`] bits of a mipmap filter.
+    pub(super) fn bits(self, anisotropic: bool) -> u32 {
+        Sampler::MIPMAP
+            | if self.blend { Sampler::MIPMAP_LINEAR } else { 0 }
+            | if anisotropic { self.anisotropy_log2 << Sampler::ANISOTROPY_SHIFT } else { 0 }
+    }
+}
+
+/// `bits` as texture `gpu` is sampled. The mipmap bits stay only where it has levels below level
+/// 0 to sample, and then its levels are wanted. A texture without them, a viewport's picture and
+/// a texture reduced on upload take the plain filter (the last one is counted as it settles).
+pub(super) fn sampled_levels(
+    resident: &IdMap<residency::Resident>,
+    wanted: &mut IntegerIdSet,
+    store: &PayloadStore,
+    max_texture_side: u32,
+    gpu: Id,
+    bits: u32,
+) -> u32 {
+    if bits & Sampler::MIPMAP == 0 {
+        return bits;
+    }
+    let plain = bits & !Sampler::LEVELS;
+    let Some(r) = resident.get(&gpu).filter(|r| {
+        r.kind == TextureKind::Image
+            && r.mipmaps
+            && (r.width > 1 || r.height > 1)
+            // The source has no level below level 0.
+            && !r
+                .hash
+                .and_then(|h| store.textures.get(&h))
+                .is_some_and(|px| px.lower.looked && px.lower.len == 0)
+    }) else {
+        return plain;
+    };
+    wanted.insert(gpu);
+    if downscale_factor(r.width, r.height, max_texture_side) > 1 {
+        return plain;
+    }
+    bits
+}
+
+/// Whether a sampler of `binding` samples levels below level 0.
+pub(super) fn samples_lower(binding: &Binding) -> bool {
+    binding.samplers.iter().any(|s| s.sampler & Sampler::MIPMAP != 0)
+}
 
 /// The textures whose lower levels are wanted, and the bodies being fetched again for them.
 #[derive(Default)]
@@ -34,6 +98,16 @@ enum LevelStep<'s> {
 }
 
 impl Applier {
+    /// `canvas2d`: the session's grant, or `None` without it. With it a mipmap filter samples
+    /// the levels below level 0 as the grant states. Call before the first apply. The grant's
+    /// `mipmap_bias` is counted and not applied: Godot's canvas renderers apply none.
+    pub fn set_canvas2d(&mut self, grant: Option<&Canvas2dGrant>) {
+        self.mips = grant.map(MipSampling::of);
+        if grant.is_some_and(|g| g.mipmap_bias != 0.0) {
+            self.note(ApplyShortcut::MipmapBiasIgnored.as_str(), 1);
+        }
+    }
+
     /// A draw samples texture `id` with a mipmap filter.
     pub fn want_levels(&mut self, id: Id) {
         self.levels.wanted.insert(id);
@@ -110,6 +184,7 @@ impl Applier {
         self.levels.reduced.retain(image);
         let mut wanted: Vec<Id> = self.levels.wanted.iter().copied().collect();
         wanted.sort_unstable();
+        let mut queued = surfaces::IdSet::default();
         for &id in &wanted {
             match self.level_step(id, store) {
                 LevelStep::Settled => {
@@ -129,6 +204,7 @@ impl Applier {
                     let arena = self.sabotage.arena_upload;
                     if self.list.upload_levels(id, width, height, format, bytes, arena) {
                         self.stats.texture_upload_bytes += bytes.len() as u64;
+                        queued.insert(id);
                         // The pixels are released again after the draw, as after any upload.
                         self.uploaded_hashes.insert(hash);
                         self.levels.requested.remove(&hash);
@@ -144,6 +220,10 @@ impl Applier {
                     }
                 }
             }
+        }
+        // The screen follows from the executor's texture revision; a surface has to be ordered.
+        if let Some(set) = self.surfaces.as_mut().filter(|_| !queued.is_empty()) {
+            set.render_again(&queued, &self.surface_aliases);
         }
         if !self.levels.requested.is_empty() {
             let held: HashSet<Hash, payloads::HashBuild> = wanted

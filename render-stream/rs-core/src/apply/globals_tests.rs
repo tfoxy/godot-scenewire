@@ -44,6 +44,8 @@ fn sampler(name: &str, default: u32) -> SamplerDecl {
         glsl_name: None,
         linear: None,
         repeat: None,
+        mipmaps: false,
+        anisotropic: false,
         default,
         global: true,
     }

@@ -1007,8 +1007,12 @@ impl Applier {
                             "replace"
                         }
                     };
+                    // `canvas2d`: the flag decides the samplers of its draws.
+                    let mipmaps_changed =
+                        self.mips.is_some() && old.as_ref().is_some_and(|o| o.mipmaps != px.mipmaps);
                     if old.as_ref().map(|o| (o.kind, o.width, o.height))
                         != Some((TextureKind::Image, px.width, px.height))
+                        || mipmaps_changed
                     {
                         resized.push(id);
                         // A full and a reduced body can share one proof, which then covers
