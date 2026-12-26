@@ -2104,8 +2104,24 @@ void test_flipbook_canvas_map_remap() {
         }, [](const books::Source &) { return true; });
     return host.project(captured);
   };
+  // A sampler global: its texture ID moves with the table's, in the flip-book view alone.
+  const auto bind_global = [&](std::uint64_t rid) {
+    grc::rs::GlobalValue value;
+    value.kind = grc::rs::GlobalValue::Kind::Rid;
+    value.rid = rid;
+    m.global_shader_call({grc::rs::GlobalShaderCall::Remove, "map", 0, grc::rs::GlobalValue{}});
+    m.global_shader_call({grc::rs::GlobalShaderCall::Add, "map",
+                          static_cast<std::int32_t>(grc::rs::GlobalType::Sampler2d), value});
+  };
+  const auto global_tex = [](const std::shared_ptr<const std::vector<grc::rs2::Param>> &globals) {
+    return globals && globals->size() == 1 && globals->front().has_tex ? globals->front().tex : 0;
+  };
+  bind_global(200);
   const auto first = publish(1);
   check(first && first->state.textures.size() == 2, "flip-book maps: the extra texture takes id 2");
+  check(first && global_tex(first->state.globals) == 1 &&
+            first->state.globals == first->flipbook_unprojected_state->globals,
+        "flip-book maps: a global whose texture keeps its id keeps the shared table");
 
   m.texture_2d_placeholder_create(210, 2);  // mirror 2, wire 3
   m.canvas_texture_create(300, 2);          // mirror 3, wire 4
@@ -2114,11 +2130,19 @@ void test_flipbook_canvas_map_remap() {
   m.canvas_item_create(101, 2);
   m.set_parent(101, kRootCanvas, 2);
   m.add_texture_rect(101, kRect, 300, false, kRed, false, 2);
+  bind_global(210);
   const auto second = publish(2);
   const auto *canvas_texture = second ? second->state.textures.find(4) : nullptr;
   check(canvas_texture && canvas_texture->has_canvas && canvas_texture->canvas.normal == 3 &&
             canvas_texture->canvas.specular == 3,
         "flip-book maps: the maps carry the moved wire id");
+  check(second && global_tex(second->state.globals) == 3,
+        "flip-book maps: a global carries the moved wire id");
+  check(second && global_tex(second->flipbook_unprojected_state->globals) == 2,
+        "flip-book maps: the ordinary view's global keeps the mirror id");
+  const auto third = publish(3);
+  check(third && second && third->state.globals == second->state.globals,
+        "flip-book maps: an unchanged global table is projected once, so a patch compares nothing");
 }
 
 void test_flipbook_supplemental_update() {
