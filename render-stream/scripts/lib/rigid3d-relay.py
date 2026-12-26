@@ -6,7 +6,9 @@ import hashlib
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
+import signal
 import socket
 import struct
 import threading
@@ -258,6 +260,19 @@ class Relay:
             slot.resolved = True
             while self.pending and self.pending[0].resolved:
                 print(json.dumps(self.pending.popleft().row), file=self.log, flush=True)
+
+    def terminate(self, number, _frame):
+        """End on a signal with every resolved row written, also those behind an unresolved one.
+
+        That one is left out, so a row behind it shows its ordinal as missing.
+        """
+        signal.signal(number, signal.SIG_IGN)
+        self.lock.acquire()  # held to the end, so no row can follow these
+        for slot in self.pending:
+            if slot.resolved:
+                print(json.dumps(slot.row), file=self.log, flush=True)
+        signal.signal(number, signal.SIG_DFL)
+        os.kill(os.getpid(), number)
 
     def note(self, event, **fields):
         self.resolve(self.reserve(event, **fields))
@@ -546,7 +561,9 @@ def main():
     if sum(bool(v) for v in (args.fault, args.cut_file, args.late_ack)) > 1:
         parser.error("select at most one control")
     with args.out.open("x") as log:
-        Relay(args, log).serve()
+        relay = Relay(args, log)
+        signal.signal(signal.SIGTERM, relay.terminate)
+        relay.serve()
 
 
 if __name__ == "__main__":

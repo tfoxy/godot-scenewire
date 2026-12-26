@@ -27,7 +27,14 @@ import types
 
 HERE = Path(__file__).parent
 # Only ends a hung case: right ones take many times longer when a loaded machine runs them together.
-TIMEOUT = 30
+# A limit that a case is about, and one that a case expects to expire, is a number at its place.
+TIMEOUT = 60
+# How long a process stands in for one that never ends: as long as a suite may last, so that none
+# ends by itself while a case looks.
+STAND_IN = 300
+os.environ["RIGID3D_TEST_TIMEOUT"], os.environ["RIGID3D_TEST_STAND_IN"] = str(TIMEOUT), str(STAND_IN)
+# The case of each thread that runs one, for the report of a suite that is stopped.
+RUNNING = {}
 PR_SET_CHILD_SUBREAPER = 36
 PTRACE_SYSCALL, PTRACE_DETACH, PTRACE_SEIZE, PTRACE_INTERRUPT = 24, 17, 0x4206, 0x4207
 PTRACE_GET_SYSCALL_INFO, PTRACE_O_TRACESYSGOOD, PTRACE_EVENT_STOP = 0x420E, 1, 128
@@ -41,6 +48,62 @@ class SyscallInfo(ctypes.Structure):
                 ("instruction", ctypes.c_uint64), ("stack", ctypes.c_uint64), ("data", ctypes.c_int64 * 7)]
 
 
+def begin(name):
+    """Name a case as it starts: a stopped suite has no other word of it."""
+    RUNNING[threading.get_ident()] = name
+    print(f"case {name} started", flush=True)
+
+
+def pooled(name, case, *arguments, **settings):
+    """A case in a pool's thread, which runs nothing once it has ended."""
+    begin(name)
+    try:
+        return case(*arguments, **settings)
+    finally:
+        RUNNING.pop(threading.get_ident(), None)
+
+
+def descendants():
+    parents = {}
+    for path in Path("/proc").glob("[0-9]*"):
+        try:
+            # As bytes: a process name need not be text.
+            parents[int(path.name)] = int((path / "stat").read_bytes().rpartition(b")")[2].split()[1])
+        except OSError:
+            pass
+    found, added = set(), {os.getpid()}
+    while added:
+        added = {pid for pid, parent in parents.items() if parent in added} - found
+        found |= added
+    return found
+
+
+def stop_suite(*_):
+    """The run stops a suite at its limit: name what runs, leave no process behind and exit.
+
+    This process is a subreaper, so what a launcher left behind is still below it.
+    """
+    subprocess.Popen = None  # No case thread starts another process.
+    try:
+        sys.stdout.flush()
+    except (OSError, RuntimeError):  # The reader is gone, or the signal interrupted a print.
+        pass
+    os.write(1, f"\nstopped while running: {', '.join(list(RUNNING.values()))}\n".encode())
+    deadline = time.monotonic() + 10
+    while (found := descendants()) and time.monotonic() < deadline:
+        for pid in found:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        try:
+            while os.waitpid(-1, os.WNOHANG)[0]:
+                pass
+        except ChildProcessError:
+            pass
+    os._exit(124)
+
+
 def waiter(directory, pid):
     observations = directory / "observations.jsonl"
     observations.write_text('{"event":"ready","seq":1}\n')
@@ -48,11 +111,12 @@ def waiter(directory, pid):
     try:
         result = subprocess.run(
             [sys.executable, "-B", str(HERE / "rigid3d-wait.py"), str(observations),
-             "--end-after-ready", "--pid", str(pid), "--timeout", "1"],
-            capture_output=True, text=True, timeout=2,
+             "--end-after-ready", "--pid", str(pid), "--timeout", "10"],
+            capture_output=True, text=True, timeout=30,
         )
     except subprocess.TimeoutExpired:
-        raise AssertionError("receiver-stop waiter exceeded its one-second deadline") from None
+        # The limit covers the start of the interpreter and the waiter's own deadline of 10 s.
+        raise AssertionError("receiver-stop waiter did not end within 30 s") from None
     print(f"waiter exit {result.returncode} in {time.monotonic() - started:.3f} s: "
           f"{result.stdout}{result.stderr}", end="")
     return result
@@ -60,6 +124,7 @@ def waiter(directory, pid):
 
 def wait_cases(directory):
     directory.mkdir()
+    begin("waiter-exited-child")
     # WNOWAIT observes exit without reaping the child, leaving a genuine zombie.
     child = subprocess.Popen([sys.executable, "-c", "pass"])
     try:
@@ -73,13 +138,15 @@ def wait_cases(directory):
         child.wait()
     print("pass receiver-stop waiter reports exited unreaped child")
 
+    begin("waiter-live-child")
     child = subprocess.Popen([sys.executable, "-c", "import signal; signal.pause()"])
     try:
         result = waiter(directory, child.pid)
         assert result.returncode == 0 and json.loads(result.stdout)["event"] == "ready", (
             "receiver-stop waiter did not return the complete picture"
         )
-        assert child.wait(timeout=TIMEOUT) == -signal.SIGTERM, "waiter did not terminate the stopped child"
+        # 30 s: the TERM that the waiter sent ends the child in time.
+        assert child.wait(timeout=30) == -signal.SIGTERM, "waiter did not terminate the stopped child"
     finally:
         if child.returncode is None:
             child.kill()
@@ -102,6 +169,7 @@ def deadline_cases(directory):
         ("exit-late", 60, (0, 61), 2, True, False),
         ("exit-in-time", 60, (0, 59), 2, True, True),
     ):
+        begin(f"deadline-{name}")
         watched = directory / name
         watched.mkdir(parents=True)
         now = [0]
@@ -140,6 +208,7 @@ def interrupt_case(directory):
     libc = ctypes.CDLL(None, use_errno=True)
     assert libc.prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) == 0, "cannot become a child subreaper"
     directory.mkdir()
+    begin("interrupt")
     # A file, so the runner's log cannot fill a pipe nor satisfy the wait for the stub leg's line.
     errors = directory / "stderr.log"
     with errors.open("w") as stderr:
@@ -157,7 +226,7 @@ def interrupt_case(directory):
         assert started == "running"
         children = [(int(pid), os.pidfd_open(int(pid))) for pid in (body, child)]
         runner.terminate()
-        status = runner.wait(timeout=TIMEOUT)
+        status = runner.wait(timeout=30)
         cleaned = (directory / "cleaned").is_file()
         remaining = [pid for pid, _ in children if Path(f"/proc/{pid}").exists()]
         print(f"runner exit {status}; cleanup complete={cleaned}; remaining children={remaining}")
@@ -190,6 +259,7 @@ def interrupt_case(directory):
 def retry_cases(directory):
     for mode, status, retries in (("hard", 1, False), ("retry", 0, True),
                                   ("invalid", 1, False), ("success", 0, False)):
+        begin(f"retry-{mode}")
         out = directory / mode
         result = subprocess.run(
             ["bash", str(HERE / "rigid3d-legs-selftest.sh"), mode, str(out)],
@@ -210,6 +280,7 @@ def start_cases(directory):
                                   ("usual-high", "3776528", 3678176), ("high", "8388608", 8290256),
                                   ("start-below", "98485", None), ("stall-above", "8388609", None),
                                   ("no-figure", "unreadable", None)):
+        begin(f"start-{name}")
         out = directory / name
         result = subprocess.run(
             ["bash", str(HERE / "rigid3d-legs-selftest.sh"), "success", str(out), measured],
@@ -261,12 +332,17 @@ def cleanup_runner(runner):
             break
 
 
-def await_line(runner, prefix):
-    assert select.select([runner.stdout], [], [], TIMEOUT)[0], f"runner did not reach {prefix}"
+def await_line(runner, prefix, limit=TIMEOUT):
+    assert select.select([runner.stdout], [], [], limit)[0], f"runner did not reach {prefix}"
     line = runner.stdout.readline().strip()
     assert line.startswith(prefix), f"expected {prefix}, got {line}"
     print(line)
     return line
+
+
+def release_teardown(out):
+    """Let a held first teardown go on. A case that signals there does so after the signal is sent."""
+    (out / "teardown-release").touch()
 
 
 def assert_cleanup(out, leg_name, runner, displays, require_record=True, require_children=True):
@@ -304,6 +380,7 @@ def assert_cleanup(out, leg_name, runner, displays, require_record=True, require
 
 def real_runner_case(out, mode, expected_status, expected_leg_status, displays,
                      first_signal=None, group=False, teardown_signal=None):
+    begin(out.name)
     runner = start_runner(mode, out)
     try:
         if first_signal:
@@ -313,12 +390,15 @@ def real_runner_case(out, mode, expected_status, expected_leg_status, displays,
             else:
                 runner.send_signal(first_signal)
         if teardown_signal:
-            await_line(runner, "first teardown ")
+            # After a first signal, 30 s: the runner reaches its teardown in time.
+            await_line(runner, "first teardown ", 30 if first_signal else TIMEOUT)
             if mode == "double":
                 os.killpg(runner.pid, teardown_signal)
             else:
                 runner.send_signal(teardown_signal)
-        output, _ = runner.communicate(timeout=5)
+            release_teardown(out)
+        # After a signal the limit is the case's: the runner ends in time.
+        output, _ = runner.communicate(timeout=5 if first_signal or teardown_signal else TIMEOUT)
         print(f"{out.name}: {output}runner exit {runner.returncode}")
         record = assert_cleanup(out, "pose", runner, displays)
         assert runner.returncode == expected_status, "unexpected runner exit"
@@ -353,9 +433,10 @@ def staged_cases(directory):
     adopt_children()
     directory.mkdir()
     out = directory / "pose"
+    begin("staged")
     runner = start_runner("commands", out, "pose", env={**os.environ, "RIGID3D_TEST_SOURCE": "1"})
     try:
-        output, _ = runner.communicate(timeout=10)
+        output, _ = runner.communicate(timeout=TIMEOUT)
         print(f"staged: {output}runner exit {runner.returncode}")
         assert_cleanup(out, "pose", runner, ("host", "receiver"))
         assert runner.returncode == 0, "the leg failed"
@@ -378,6 +459,7 @@ def repeated_cases(directory):
     # Missing binaries end with status 2 as well, so only the message tells the two refusals apart.
     for legs, message in ((("pose", "direct", "pose"), "repeated rigid3d leg: pose"),
                           (("pose", "direct"), f"missing executable: {missing}")):
+        begin(f"repeated-{'-'.join(legs)}")
         result = subprocess.run(
             ["bash", "-c", 'source "$1"; shift; prepare_run "$@"', "bash", str(HERE.parent / "run-rigid3d.sh"),
              missing, missing, str(out), *legs],
@@ -415,6 +497,7 @@ def camera_cases(directory):
     cases += [(value, ("direct", "live"), passed) for value in (None, "", "0,0,0,0,0,0", "not a camera")]
     failures = []
     for value, legs, message in cases:
+        begin(f"camera {value!r} {' '.join(legs) or 'default'}")
         env = {key: text for key, text in os.environ.items() if key != "RIGID3D_CAMERA_POSE"}
         if value is not None:
             env["RIGID3D_CAMERA_POSE"] = value
@@ -462,11 +545,14 @@ def hangup_case(out, mode, target, at, runner_status, leg_status):
         if mode == "double":
             runner.terminate()
         if at == "cleanup":
-            leg_pid = int(await_line(runner, "first teardown ").split()[-1])
+            # In "double" after a TERM, 30 s: the runner reaches its teardown in time.
+            leg_pid = int(await_line(runner, "first teardown ", 30 if mode == "double" else TIMEOUT).split()[-1])
         if target == "group":
             os.killpg(runner.pid, signal.SIGHUP)
         else:
             os.kill(runner.pid if target == "runner" else leg_pid, signal.SIGHUP)
+        if at == "cleanup":
+            release_teardown(out)
         output, _ = runner.communicate(timeout=5)
         print(f"{out.name}: {output}runner exit {runner.returncode}")
         record = assert_cleanup(out, "pose", runner, ("host", "receiver"))
@@ -510,6 +596,8 @@ def hangup_judge_case(out, target):
 
 def hangup_terminal_case(out, kind):
     """The output is gone when the HUP arrives, and cleanup still writes to it."""
+    out.mkdir(parents=True)
+    release_teardown(out)  # No signal is sent inside the teardown.
     if kind == "pipe":
         runner = start_runner("double", out)
         try:
@@ -577,7 +665,7 @@ def lost_stderr_case(out, fault):
     env = {**os.environ, "RIGID3D_TEST_FAULT": fault}
     survivor = None
     if fault:
-        survivor = subprocess.Popen(["sleep", "60"])
+        survivor = subprocess.Popen(["sleep", str(STAND_IN)])
         env["RIGID3D_TEST_SURVIVOR_PID"] = str(survivor.pid)
     reader, writer = os.pipe()
     os.close(reader)
@@ -621,6 +709,7 @@ def hangup_cases(directory):
               ("lost-stderr-survivor", lost_stderr_case, ("teardown-receiver",))]
     failures = []
     for name, case, arguments in cases:
+        begin(name)
         try:
             case(directory / name, *arguments)
         except (AssertionError, subprocess.TimeoutExpired) as error:
@@ -712,7 +801,8 @@ def identity_leg_case(out, change, legs, mode="commands", env=None, runner_statu
         if mode == "term":
             await_line(runner, "ready for TERM")
             runner.terminate()
-        output, _ = runner.communicate(timeout=10)
+        # After the TERM of mode "term", 10 s: the runner ends in time.
+        output, _ = runner.communicate(timeout=10 if mode == "term" else TIMEOUT)
         print(f"{out.name}: {output}runner exit {runner.returncode}")
         start = (out / "start-identity").read_text().split()
         assert runner.returncode == runner_status, f"runner exit {runner.returncode}, expected {runner_status}"
@@ -740,7 +830,19 @@ def identity_judge_case(out, legs, judged, kept, runner_status=1, messages=(), e
     env = {**os.environ, "RIGID3D_TEST_JUDGE": legs, **(env or {})}
     runner = start_runner("commands", out, "pose", env=env)
     try:
-        output, _ = runner.communicate(timeout=10)
+        interrupted, seen = "RIGID3D_TEST_INTERRUPT" in env, b""
+        if interrupted:
+            # Read the descriptor itself, so that communicate() misses nothing of what follows.
+            limit = time.monotonic() + TIMEOUT
+            while b"judge sends TERM\n" not in seen:
+                assert select.select([runner.stdout], [], [], max(0, limit - time.monotonic()))[0], (
+                    "the judge did not send TERM")
+                chunk = os.read(runner.stdout.fileno(), 65536)
+                assert chunk, f"runner ended before the judge sent TERM: {seen.decode()}"
+                seen += chunk
+        # A judge that sends the runner TERM: 10 s from then, the runner stops it and ends in time.
+        output, _ = runner.communicate(timeout=10 if interrupted else TIMEOUT)
+        output = seen.decode() + output
         print(f"{out.name}: {output}runner exit {runner.returncode}")
         assert runner.returncode == runner_status, f"runner exit {runner.returncode}, expected {runner_status}"
         path = out / "judged"
@@ -770,7 +872,7 @@ def identity_gone_case(out, judged, kept, runner_status, env=None):
             raise AssertionError("runner ended without reaching the judge")
         runner.stdout.close()
         (out / "resume").touch()
-        status = runner.wait(timeout=10)
+        status = runner.wait(timeout=TIMEOUT)
         print(f"{out.name}: runner exit {status}")
         assert status == runner_status, f"runner exit {status}, expected {runner_status}"
         ran = (out / "judged").read_text().split()
@@ -787,7 +889,7 @@ def identity_waited_case(out):
     """No process that takes the hashes is left when the runner ends."""
     runner = start_runner("commands", out, "pose", env={**os.environ, "RIGID3D_TEST_SLOW_IDENTITY": "1"})
     try:
-        output, _ = runner.communicate(timeout=10)
+        output, _ = runner.communicate(timeout=TIMEOUT)
         print(f"{out.name}: {output}runner exit {runner.returncode}")
         assert_cleanup(out, "pose", runner, ("host", "receiver"))
         assert runner.returncode == 0, "the leg failed"
@@ -848,6 +950,7 @@ def identity_cases(directory):
         judged=["live", "pose"], kept=["live", "pose"], runner_status=0)))
     failures = []
     for name, case, arguments in cases:
+        begin(name)
         try:
             if case is identity_record_case:
                 (directory / name).mkdir()
@@ -865,6 +968,13 @@ def process_state(pid, ticks):
     except (FileNotFoundError, ProcessLookupError):
         return None
     return fields[0] if fields[19] == ticks else None
+
+
+def process_ticks(pid):
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[19]
+    except FileNotFoundError:
+        return None
 
 
 def shell_survivors(out):
@@ -910,6 +1020,7 @@ def cleanup_failure_case(directory, fault, attempt, helper="", child="", stuck_m
     shell_job = fault.startswith(("survivor-", "late-", "stubborn-"))
     name = "-".join(filter(None, (fault or "clean", attempt, helper and f"helper-{helper}", child,
                                   "stuck-marker" if stuck_marker else "")))
+    begin(name)
     out = directory / name
     leg_name = "late-ack-end" if attempt == "inconclusive" else "pose"
     env = dict(os.environ, RIGID3D_TEST_FAULT=fault)
@@ -920,7 +1031,7 @@ def cleanup_failure_case(directory, fault, attempt, helper="", child="", stuck_m
         env["RIGID3D_TEST_INCONCLUSIVE"] = "1"
     survivor = None
     if fault.startswith("teardown-"):
-        survivor = subprocess.Popen(["sleep", "60"])
+        survivor = subprocess.Popen(["sleep", str(STAND_IN)])
         env["RIGID3D_TEST_SURVIVOR_PID"] = str(survivor.pid)
     runner = (start_runner("term", out, env=env) if attempt == "signal"
               else start_runner("earlier", out, env=env) if attempt == "earlier"
@@ -932,7 +1043,9 @@ def cleanup_failure_case(directory, fault, attempt, helper="", child="", stuck_m
             runner.send_signal(signal.SIGTERM)
         # A surviving compositor is waited for through the whole of gs_teardown's deadline,
         # and a job the shell cannot end through both of stop_child's waits. No other case waits.
-        limit = TIMEOUT + (40 if shell_job or helper else 30 if fault.startswith("teardown-") else 0)
+        # After the signal the base is 30 s: the runner ends in time.
+        base = 30 if attempt == "signal" else TIMEOUT
+        limit = base + (40 if shell_job or helper else 30 if fault.startswith("teardown-") else 0)
         output, _ = runner.communicate(timeout=limit)
         expected_runner, expected_leg = {"signal": (130, 143), "earlier": (1, 3)}.get(
             attempt, (1, 1) if fault else (0, 0))
@@ -984,7 +1097,8 @@ def cleanup_failure_case(directory, fault, attempt, helper="", child="", stuck_m
         if survivor:
             message = f"gamescope.sh: gamescope pid {survivor.pid} survived teardown"
             assert message in output, "the surviving compositor was not reported"
-            code = survivor.wait(timeout=TIMEOUT)
+            # 30 s: the TERM that the runner's teardown sent ends it in time.
+            code = survivor.wait(timeout=30)
             assert code == -signal.SIGTERM, f"synthetic compositor exit {code}"
         reports = re.findall(r"rigid3d: cleanup failed: (\S+) child (\d+) survived SIGKILL", output)
         unverified = re.findall(
@@ -1063,21 +1177,23 @@ def cleanup_failure_case(directory, fault, attempt, helper="", child="", stuck_m
         for locked in out.glob("staging/.local/*/locked"):
             locked.chmod(0o700)
         shutil.rmtree(out, ignore_errors=True)
+        RUNNING.pop(threading.get_ident(), None)
 
 
 def helper_status_cases():
     """A deadline has the requested status whether or not its message can be written."""
     script = 'source "$1"; wait_python=/usr/bin/python3; pidfd_wait "$2" 0.2 "${@:3}"'
     failures = []
-    child = subprocess.Popen(["sleep", "60"])
+    child = subprocess.Popen(["sleep", str(STAND_IN)])
     try:
         for requested, expected in ((["75"], 75), ([], 1)):
             for stderr, redirect in (("writable", ""), ("/dev/full", " 2>/dev/full"),
                                      ("closed", " 2>&-")):
+                # 30 s: the helper's own deadline of 0.2 s ends the wait in time.
                 result = subprocess.run(
                     ["bash", "-c", script + redirect, "bash", str(HERE.parent / "run-rigid3d.sh"),
                      str(child.pid), *requested],
-                    capture_output=True, text=True, timeout=TIMEOUT)
+                    capture_output=True, text=True, timeout=30)
                 name = f"helper deadline, requested {expected}, stderr {stderr}"
                 wrong = []
                 if result.returncode != expected:
@@ -1118,7 +1234,7 @@ def cleanup_failure_cases(directory):
     with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
         # Control of the marker check: a marker that a retried attempt leaves behind fails the case.
         control = pool.submit(cleanup_failure_case, directory, "", "inconclusive", stuck_marker=True)
-        statuses = pool.submit(helper_status_cases)
+        statuses = pool.submit(pooled, "helper-status", helper_status_cases)
         failures = [failure for failure in
                     pool.map(lambda case: cleanup_failure_case(directory, *case), cases) if failure]
         failures += statuses.result()
@@ -1131,9 +1247,374 @@ def cleanup_failure_cases(directory):
     assert not failures, "\n".join(failures)
 
 
+def import_leftover_case(out, kind, runner_status, says, sweep="", survives=True):
+    """What the host's import leaves running: ended by the leg's mark, named, or left alone."""
+    env = {**os.environ, "RIGID3D_TEST_IMPORT": kind, "RIGID3D_TEST_SWEEP": sweep}
+    runner = start_runner("commands", out, "pose", env=env)
+    try:
+        output, _ = runner.communicate(timeout=TIMEOUT)
+        reap_ended(runner.pid)
+        stays = int((out / "stays").read_text())
+        print(f"{out.name}: {output}runner exit {runner.returncode}")
+        assert runner.returncode == runner_status, f"runner exit {runner.returncode}, expected {runner_status}"
+        recorded = json.loads((out / "pose/leg.json").read_text())["exit_codes"]["runner"]
+        assert recorded == runner_status, f"leg exit {recorded}, expected {runner_status}"
+        # An ended one can be a zombie that this test has yet to collect.
+        running = process_state(stays, process_ticks(stays)) not in (None, "Z")
+        assert running == survives, f"left running: {running}"
+        if not says:
+            assert "cleanup failed" not in output and "ended process" not in output, "unexpected report"
+        for text in says:
+            assert text.format(stays) in output, f"missing message: {text.format(stays)}"
+        if sweep == "watched":
+            note = (out / "search-args").read_text().split()[2:]
+            assert note and (str(stays) in note) == (kind == "before"), f"the leg's note: {len(note)} processes"
+        print(f"pass {out.name}")
+    finally:
+        if (out / "stays").exists():
+            try:
+                os.kill(int((out / "stays").read_text()), signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        cleanup_runner(runner)
+
+
+def gone_stderr_runner(out, legs, env):
+    """A whole synthetic run whose stderr has no reader: its status, output and records."""
+    reader, writer = os.pipe()
+    os.close(reader)
+    runner = start_runner("commands", out, legs, env={**env, "RIGID3D_TEST_MESSAGES": "1"}, stderr=writer)
+    os.close(writer)
+    try:
+        output, _ = runner.communicate(timeout=TIMEOUT)
+        reap_ended(runner.pid)
+        print(f"{out.name}: {output}runner exit {runner.returncode}")
+        records = {}
+        for leg in legs.split():
+            record = out / leg / "leg.json"
+            records[leg] = json.loads(record.read_text())["exit_codes"]["runner"] if record.is_file() else None
+        private = list((out / "staging/.local").iterdir())
+        # A run that ended before its first launch has none.
+        launched = out / "launched-ignores"
+        lines = launched.read_text().splitlines() if launched.is_file() else []
+        ignored = [int(line.split()[1], 16) >> (signal.SIGPIPE - 1) & 1 for line in lines]
+        return runner.returncode, output, records, private, ignored
+    finally:
+        cleanup_runner(runner)
+
+
+def gone_stderr_legs_case(out):
+    """Every leg runs and reports as with a reader, and what it starts does not ignore PIPE."""
+    env = {**os.environ, "RIGID3D_TEST_INCONCLUSIVE": "1"}
+    status, output, records, private, ignored = gone_stderr_runner(out, "late-ack-end pose", env)
+    assert status == 0, f"runner exit {status}, expected 0"
+    assert records == {"late-ack-end": 0, "pose": 0}, f"leg exits {records}"
+    assert "late-ack-end: runner exit 0" in output and "pose: runner exit 0" in output, "a leg was not reported"
+    assert (out / "attempts/late-ack-end-1").is_dir(), "the measured retry did not happen"
+    assert not private and not (out / "quiet-held").exists(), "cleanup missing"
+    assert ignored and not any(ignored), f"started programs ignore PIPE: {ignored}"
+    print(f"pass {out.name}")
+
+
+def gone_stderr_late_child_case(out):
+    """A child that outlives the last deadline and then ends does not stop cleanup."""
+    env = {**os.environ, "RIGID3D_TEST_FAULT": "survivor-child", "RIGID3D_TEST_CHILD": "lingering",
+           "RIGID3D_TEST_INCONCLUSIVE": "1"}
+    try:
+        status, output, records, private, _ = gone_stderr_runner(out, "late-ack-end", env)
+        assert status == 1 and records == {"late-ack-end": 1}, f"runner exit {status}, leg exits {records}"
+        assert "late-ack-end: runner exit 1" in output, "the leg was not reported"
+        assert not private and not (out / "quiet-held").exists(), "cleanup missing"
+        assert (out / "late-ack-end/manifest.sha256").is_file(), "no manifest"
+        for display in ("host-display", "receiver-display"):
+            assert (out / "late-ack-end" / display / "cleaned").is_file(), f"{display} not torn down"
+        print(f"pass {out.name}")
+    finally:
+        for pid, ticks in shell_survivors(out):
+            end_survivor(pid, ticks)
+
+
+def gone_stderr_loop_case(out, settings, status, lines):
+    """The leg loop's own messages decide no status, here with legs that do nothing."""
+    out.mkdir(parents=True)
+    script = ('set -euo pipefail; source "$1"; out="$2"; legs=(late-ack-end pose); '
+              'run_leg() { :; }; manifest() { :; }; ' + settings + '; run_rigid3d_legs; exit "$result"')
+    reader, writer = os.pipe()
+    os.close(reader)
+    try:
+        result = subprocess.run(["bash", "-c", script, "bash", str(HERE / "rigid3d-legs.sh"), str(out)],
+                                stdout=subprocess.PIPE, stderr=writer, text=True, timeout=TIMEOUT)
+    finally:
+        os.close(writer)
+    assert result.returncode == status, f"status {result.returncode}, expected {status}"
+    assert result.stdout.splitlines() == lines, f"reported {result.stdout!r}"
+    print(f"pass {out.name}")
+
+
+def tie_case(out, order):
+    """An unreadable process of the leg shell's own start tick is the leg's unless it was there before."""
+    out.mkdir(parents=True)
+    ready = out / "ready"
+    unreadable = [sys.executable, "-B", "-c", "import ctypes, pathlib, sys, time\n"
+                  "assert ctypes.CDLL(None).prctl(4, 0, 0, 0, 0) == 0  # PR_SET_DUMPABLE\n"
+                  "pathlib.Path(sys.argv[1]).touch()\ntime.sleep(int(sys.argv[2]))", str(ready), str(STAND_IN)]
+    roles = ("unreadable", "leg") if order == "before" else ("leg", "unreadable")
+    started = {}
+
+    def end_started():
+        for process in started.values():
+            process.kill()
+            process.wait()
+        started.clear()
+
+    try:
+        # A tick is 10 ms, so a few attempts give two processes the same one.
+        for _ in range(200):
+            end_started()
+            ready.unlink(missing_ok=True)
+            for role in roles:
+                started[role] = subprocess.Popen(unreadable if role == "unreadable" else ["sleep", str(STAND_IN)])
+                if role == "leg":
+                    # What run_leg notes at its entry: the processes there once the leg's shell is.
+                    note = [name for name in os.listdir("/proc") if name.isdigit()]
+            if process_ticks(started["leg"].pid) == process_ticks(started["unreadable"].pid):
+                break
+        else:
+            raise AssertionError("no two processes started in the same tick")
+        stub_wait(ready)
+        pid = started["unreadable"].pid
+        assert (str(pid) in note) == (order == "before"), "the note does not show the order"
+        result = subprocess.run(
+            ["bash", "-c", 'source "$1"; shift; status=0; end_marked "$@"; exit "$status"', "bash",
+             str(HERE.parent / "run-rigid3d.sh"), f"tie-{os.getpid()}-{order}", str(started["leg"].pid), *note],
+            capture_output=True, text=True, timeout=TIMEOUT)
+        print(f"{out.name}: {result.stderr}status {result.returncode}")
+        named = f"cleanup failed: process {pid} of the leg's session cannot be read" in result.stderr
+        expected = order == "after"
+        assert named == expected and result.returncode == expected, f"named: {named}, status {result.returncode}"
+        assert started["unreadable"].poll() is None, "an unreadable process was ended"
+        print(f"pass {out.name}")
+    finally:
+        end_started()
+
+
+def tie_cases(out):
+    """One after the other: both use this session, so each search would find the other's process."""
+    for order in ("before", "after"):
+        tie_case(out.with_name(f"tie-{order}"), order)
+
+
+def gone_stderr_reap_case(out):
+    """reap has a killed child's status when the message about it is still to be written."""
+    out.mkdir(parents=True)
+    # A command substitution writes no message, so the child's is left for the wait in reap. All of
+    # it is in one function, as in a leg: between top-level commands Bash would write it first.
+    script = """source "$1"; trap ':' PIPE
+    killed() {
+        sleep "$RIGID3D_TEST_STAND_IN" & killed_pid=$!
+        ignored="$(kill -KILL "$killed_pid"; sleep 0.3)"
+        reap killed_pid killed_status
+        echo "$killed_status"
+    }
+    killed"""
+    reader, writer = os.pipe()
+    os.close(reader)
+    try:
+        result = subprocess.run(["bash", "-c", script, "bash", str(HERE.parent / "run-rigid3d.sh")],
+                                stdout=subprocess.PIPE, stderr=writer, text=True, timeout=TIMEOUT)
+    finally:
+        os.close(writer)
+    assert result.returncode == 0 and result.stdout == "137\n", f"status {result.returncode}: {result.stdout!r}"
+    print(f"pass {out.name}")
+
+
+def relay_end_case(out, leg, relay, relay_status, retried=False, inconclusive=True, gone=False):
+    """A relay ended by a signal fails the leg, also after it asked for a retry.
+
+    With gone, stderr is a pipe without a reader.
+    """
+    env = {**os.environ, "RIGID3D_TEST_RELAY": relay}
+    env.pop("RIGID3D_TEST_INCONCLUSIVE", None)
+    if inconclusive:
+        env["RIGID3D_TEST_INCONCLUSIVE"] = "1"
+    if gone:
+        reader, writer = os.pipe()
+        os.close(reader)
+        runner = start_runner("commands", out, leg, env=env, stderr=writer)
+        os.close(writer)
+    else:
+        runner = start_runner("commands", out, leg, env=env)
+    try:
+        output, _ = runner.communicate(timeout=TIMEOUT)
+        reap_ended(runner.pid)
+        print(f"{out.name}: {output}runner exit {runner.returncode}")
+        status = 0 if retried else 1
+        assert runner.returncode == status, f"runner exit {runner.returncode}, expected {status}"
+        assert (out / "attempts").exists() == retried, f"retried: {not retried}"
+        first = out / "attempts" / f"{leg}-1" if retried else out / leg
+        codes = json.loads((first / "leg.json").read_text())["exit_codes"]
+        assert codes["relay"] == relay_status, f"relay exit {codes['relay']}, expected {relay_status}"
+        assert codes["runner"] == (2 if retried else 1), f"leg exit {codes['runner']}"
+        print(f"pass {out.name}")
+    finally:
+        cleanup_runner(runner)
+
+
+def exponent_camera_case(out):
+    """An exponent above 511 is refused: from 2^31 the host's integer reads another number."""
+    missing = str(out / "no-binary")
+    target = HERE.parents[2] / "artifacts" / f"rigid3d-selftest-exponent-{os.getpid()}"
+    for value, accepted in (("1,1e-511,0,0,0,0", True), ("1,1e-512,0,0,0,0", False),
+                            # The host reads 10 from the second number.
+                            ("1,1e-4294967295,0,0,0,0", False), ("1,0e-4294967296,0,0,0,0", False)):
+        result = subprocess.run(
+            ["bash", "-c", 'source "$1"; shift; prepare_run "$@"', "bash", str(HERE.parent / "run-rigid3d.sh"),
+             missing, missing, str(target), "pose"],
+            capture_output=True, text=True, timeout=TIMEOUT, env={**os.environ, "RIGID3D_CAMERA_POSE": value})
+        passed = f"missing executable: {missing}\n" == result.stderr
+        assert result.returncode == 2 and passed == accepted and not target.exists(), (
+            f"camera {value}: status {result.returncode}, {result.stderr!r}")
+    print("pass camera exponent above 511 is refused")
+
+
+def end_stand_in(record):
+    """End the stand-in compositor of the recorded PID, which has a session of its own, if it is left."""
+    if not record.exists():
+        return
+    pid = int(record.read_text())
+    try:
+        # Its whole command line, so that a PID that was taken again is left alone.
+        if Path(f"/proc/{pid}/cmdline").read_bytes() != f"gamescope\0{STAND_IN}\0".encode():
+            return
+        os.kill(pid, signal.SIGKILL)
+        os.waitpid(pid, 0)
+    except (FileNotFoundError, ProcessLookupError, ChildProcessError):
+        pass
+
+
+def teardown_message_case(out):
+    """The real gs_teardown's status is that of the teardown, whether its message can be written.
+
+    "gone" calls it in the caller's own shell, with the default PIPE and a stderr without a reader.
+    """
+    script = """
+    set -uo pipefail
+    source "$1"
+    [ "$3" != survivor ] || kill() { :; }
+    setsid bash -c 'exec -a gamescope sleep "$RIGID3D_TEST_STAND_IN"' </dev/null >/dev/null 2>&1 &
+    echo "$!" >"$2/gamescope.pid"
+    echo "$!" >"$2/stand-in"
+    until gs_proc_cmdline "$!" | grep -q '^gamescope'; do sleep 0.02; done
+    gs_proc_start_ticks "$!" >"$2/gamescope.start-ticks"
+    echo "$!"
+    if [ "$4" = - ]; then
+        gs_teardown "$2"
+    else
+        (gs_teardown "$2") 2>"$4"
+    fi
+    echo "$?"
+    builtin kill -KILL "$!" 2>/dev/null || true
+    """
+    cases = [("unwritten", "success", "/dev/full", 0), ("written", "success", None, 0),
+             ("survivor-unwritten", "survivor", "/dev/full", 1), ("survivor-written", "survivor", None, 1),
+             ("gone", "success", "-", 0)]
+    for name, kind, sink, expected in cases:
+        folder = out / name
+        folder.mkdir(parents=True)
+        message = folder / "stderr"
+        reader, writer = os.pipe()
+        os.close(reader)
+        try:
+            result = subprocess.run(
+                ["bash", "-c", script, "bash", str(HERE / "gamescope.sh"), str(folder), kind, sink or str(message)],
+                stdout=subprocess.PIPE, stderr=writer, text=True, timeout=TIMEOUT)
+        finally:
+            os.close(writer)
+            end_stand_in(folder / "stand-in")
+        words = result.stdout.split()
+        assert len(words) == 2, f"{name}: the caller ended with {result.returncode}"
+        pid, status = words
+        assert int(status) == expected, f"{name}: gs_teardown status {status}, expected {expected}"
+        assert (folder / "gamescope.pid").exists() == (kind == "survivor"), f"{name}: record"
+        if not sink:
+            wanted = "torn down compositor" if kind == "success" else "survived teardown"
+            assert wanted in message.read_text(), f"{name}: {message.read_text()!r}"
+    print("pass teardown status does not depend on its message")
+
+
+def leftover_cases(directory):
+    """Old faults of the runner: the camera's exponent, a gone stderr, what an import leaves and a
+    relay that a signal ends."""
+    adopt_children()
+    ended = "ended process {}, which outlived its launcher"
+    unreadable = "cleanup failed: process {} of the leg's session cannot be read"
+    cases = [(f"import-{name}", import_leftover_case, settings) for name, settings in (
+        ("left", ("left", 0, (ended,), "", False)),
+        ("survivor", ("left", 1, ("cleanup failed: process {} of a launch survived SIGKILL",), "stuck")),
+        ("unreadable", ("unreadable", 1, (unreadable,))),
+        ("other-session", ("other-session", 0, ())),
+        ("before-leg", ("before", 0, ())),
+        ("zombie", ("zombie", 0, (ended,), "", False)),
+    )]
+    cases += [(f"relay-{name}", relay_end_case, arguments) for name, arguments in (
+        ("killed-after-retry", ("late-ack-end", "SIGKILL:after-retry", 137)),
+        ("termed-after-retry", ("late-ack-end", "SIGTERM:after-retry", 143)),
+        ("own-retry", ("late-ack-end", "error:after-retry", 1, True)),
+        ("killed-late-at-end", ("late-ack-end", "SIGKILL:at-end", 137, False, False)),
+        ("killed-at-end", ("delay", "SIGKILL:at-end", 137, False, False)),
+        ("gone-reader-in-wait", ("late-ack-end", "SIGKILL:in-wait", 137, False, True, True)),
+    )]
+    cases += [(f"note-{name}", import_leftover_case, (kind, status, says, "watched")) for name, kind, status, says in (
+        ("before-leg", "before", 0, ()),
+        ("of-leg", "unreadable", 1, (unreadable,)),
+    )]
+    cases += [("tie", tie_cases, ())]
+    loop = ["late-ack-end: runner exit 2", "pose: runner exit 0"]
+    # The first leg is killed while the loop waits for it, which the wait channel shows.
+    killed = ("legs=(delay pose); RIGID3D_MIN_FREE_GB=0; run_leg() { [[ \"$1\" == delay ]] || return 0; "
+              f"local limit=$((SECONDS + {TIMEOUT})); "
+              "until [[ \"$(</proc/$$/wchan)\" == do_wait ]]; do ((SECONDS < limit)) || exit 3; "
+              "sleep 0.01; done; kill -KILL \"$BASHPID\"; }")
+    cases += [
+        ("gone-stderr-legs", gone_stderr_legs_case, ()),
+        ("gone-stderr-late-child", gone_stderr_late_child_case, ()),
+        ("gone-stderr-no-probe", gone_stderr_loop_case, ("rigid3d_stall_probe=(false)", 1, loop)),
+        ("gone-stderr-no-space", gone_stderr_loop_case, ("RIGID3D_MIN_FREE_GB=999999999", 2, [])),
+        ("gone-stderr-killed-leg", gone_stderr_loop_case,
+         (killed, 1, ["delay: runner exit 137", "pose: runner exit 0"])),
+        ("gone-stderr-reap", gone_stderr_reap_case, ()),
+        ("exponent", exponent_camera_case, ()),
+        ("teardown-message", teardown_message_case, ()),
+    ]
+    directory.mkdir(parents=True, exist_ok=True)
+    failures = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+        running = {pool.submit(pooled, name, case, directory / name, *arguments): name
+                   for name, case, arguments in cases}
+        for future in concurrent.futures.as_completed(running):
+            try:
+                future.result()
+            except (AssertionError, OSError, ValueError, subprocess.TimeoutExpired) as error:
+                failures.append(f"{running[future]}: {error}")
+                print(f"fail {failures[-1]}")
+    assert not failures, "\n".join(failures)
+
+
+def hang_case(directory):
+    """The control of a stopped suite, outside its groups: a case that never ends, with a child in a
+    session of its own and with a process whose launcher has ended."""
+    begin("never-ends")
+    quiet = dict(stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    child = subprocess.Popen(["sleep", str(STAND_IN)], start_new_session=True, **quiet)
+    left = subprocess.run(["bash", "-c", 'setsid sleep "$1" >/dev/null 2>&1 & echo "$!"', "bash", str(STAND_IN)],
+                          capture_output=True, text=True, timeout=TIMEOUT, check=True).stdout.strip()
+    print(f"hang processes {child.pid} {left}", flush=True)
+    signal.pause()
+
+
 def stub_wait(marker):
     wait_for = runpy.run_path(str(HERE / "rigid3d-wait.py"))["wait_for"]
-    wait_for(marker.parent, marker.exists, 10)
+    wait_for(marker.parent, marker.exists, TIMEOUT)
 
 
 def stub_record(name, argv):
@@ -1153,9 +1634,41 @@ def stub_relay(args):
         if os.environ.get("RIGID3D_TEST_INCONCLUSIVE") and not (out / "attempts").exists():
             observations = Path(args[args.index("--observations") + 1])
             (observations / "retry-fill-wire-bytes.txt").write_text("16392\n")
+        if os.environ.get("RIGID3D_TEST_RELAY", "").endswith(":in-wait"):
+            await_leg_wait()
+            end_relay("in-wait")
+        end_relay("after-retry")
         Path(args[args.index("--finish-file") + 1]).touch()
     else:
         stub_wait(start.parent / "finish")
+    end_relay("at-end")
+
+
+def await_leg_wait():
+    """Until the leg's shell, the relay's parent, is in the wait for the helper that waits for the relay."""
+    leg = os.getppid()
+    wanted = [b"-", str(os.getpid()).encode(), b"60", b"1", b""]
+    deadline = time.monotonic() + TIMEOUT
+    while time.monotonic() < deadline:
+        for child in Path(f"/proc/{leg}/task/{leg}/children").read_text().split():
+            try:
+                arguments = Path(f"/proc/{child}/cmdline").read_bytes().split(b"\0")
+            except (FileNotFoundError, ProcessLookupError):
+                continue
+            if arguments[-5:] == wanted and Path(f"/proc/{leg}/wchan").read_text() == "do_wait":
+                return
+        time.sleep(0.01)
+    raise AssertionError("the leg never waited for its relay")
+
+
+def end_relay(at):
+    """RIGID3D_TEST_RELAY, <how>:<at>: a signal or an error of its own ends the first relay there."""
+    how, _, when = os.environ.get("RIGID3D_TEST_RELAY", "").partition(":")
+    if when != at or (Path(os.environ["RIGID3D_TEST_OUT"]) / "attempts").exists():
+        return
+    if how == "error":
+        sys.exit(1)
+    os.kill(os.getpid(), getattr(signal, how))
 
 
 def stub_left_child(folder, kind, credential):
@@ -1171,7 +1684,7 @@ def stub_left_child(folder, kind, credential):
 
         signal.signal(signal.SIGTERM, write_and_end)
     (folder / f"left-{os.getpid()}").touch()
-    time.sleep(60)
+    time.sleep(STAND_IN)
 
 
 def stub_launcher(kind, folder, credential):
@@ -1189,10 +1702,10 @@ def stub_launcher(kind, folder, credential):
     (test_out / "launched").write_text(f"{os.getpid()} {child.pid}\n")
     os.write(9, b"launched\n")
     if kind != "leaves":
-        time.sleep(60)
+        time.sleep(STAND_IN)
 
 
-def stub_search(mark):
+def stub_search(*arguments):
     """The real search over a /proc where processes vanish, noting each listing."""
     listdir, opened, pidfd_open = os.listdir, builtins.open, os.pidfd_open
     shell, held = f"/proc/{os.getppid()}/environ", set()
@@ -1216,8 +1729,9 @@ def stub_search(mark):
         return opened(file, *args, **kwargs)
 
     program = sys.stdin.read()
+    (Path(os.environ["RIGID3D_TEST_OUT"]) / "search-args").write_text(" ".join(arguments))
     os.listdir, os.pidfd_open, builtins.open = listing, hold, environ
-    sys.argv = ["-", mark]
+    sys.argv = ["-", *arguments]
     exec(compile(program, "<search>", "exec"), {"__name__": "__main__"})
 
 
@@ -1249,7 +1763,8 @@ def sweep_case(out, leg="pose", launcher=None, left="plain", sweep=None, act=Non
                 runner.terminate()
             elif act == "kill-launcher":
                 os.kill(launched, signal.SIGKILL)
-        output, _ = runner.communicate(timeout=20)
+        # After a signal (act), 20 s: the runner ends in time.
+        output, _ = runner.communicate(timeout=20 if act else TIMEOUT)
         output = early + output
         reap_ended(runner.pid)
         print(f"{out.name}: {output}runner exit {runner.returncode}")
@@ -1301,6 +1816,7 @@ def sweep_judge_case(out, number, runner_status):
             runner.send_signal(number)
         else:
             os.kill(judge, signal.SIGKILL)
+        # 20 s after the signal: the runner ends in time, also a judge that ignores signals.
         output, _ = runner.communicate(timeout=20)
         output = early + output
         reap_ended(runner.pid)
@@ -1335,6 +1851,7 @@ def sweep_judge_gone_case(out, killed=False):
             os.kill(int((out / "children").read_text().split()[0]), signal.SIGKILL)
         else:
             runner.send_signal(signal.SIGHUP)
+        # 20 s after the signal: the runner ends in time.
         status = runner.wait(timeout=20)
         print(f"{out.name}: runner exit {status}")
         expected = 1 if killed else 129
@@ -1363,7 +1880,8 @@ def sweep_cases(directory):
         ("no-search", dict(sweep="broken", runner_status=1, leg_status=1,
                            says=("cleanup failed: search for processes that outlived their launcher",))),
         ("one-search", dict(sweep="watched")),
-        ("no-driver", dict(leg="unarmed-peer", sweep="broken", driver=None)),
+        ("no-driver", dict(leg="unarmed-peer", sweep="broken", driver=None, runner_status=1, leg_status=1,
+                           says=("cleanup failed: search for processes that outlived their launcher",))),
     )]
     cases += [(f"judge-{name}", sweep_judge_case, dict(number=number, runner_status=status))
               for name, number, status in (("int", signal.SIGINT, 130), ("term", signal.SIGTERM, 130),
@@ -1373,7 +1891,7 @@ def sweep_cases(directory):
     directory.mkdir(parents=True, exist_ok=True)
     failures = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
-        running = {pool.submit(case, directory / name, **settings): name
+        running = {pool.submit(pooled, name, case, directory / name, **settings): name
                    for name, case, settings in cases}
         for future in concurrent.futures.as_completed(running):
             try:
@@ -1411,13 +1929,14 @@ def command_cases(directory):
                 "invalid-geometry", "late-ack-close", "late-ack-end", "center-stuck", "pose", "unarmed-peer",
                 "direct-observer-failure"):
         leg_name = "direct" if leg == "direct-observer-failure" else leg
+        begin(f"commands-{leg}")
         out = directory / leg
         if leg != leg_name:
             os.environ["RIGID3D_TEST_OBSERVER_FAILURE"] = "1"
         runner = start_runner("commands", out, leg_name)
         os.environ.pop("RIGID3D_TEST_OBSERVER_FAILURE", None)
         try:
-            output, _ = runner.communicate(timeout=10)
+            output, _ = runner.communicate(timeout=TIMEOUT)
             print(f"{leg}: {output}runner exit {runner.returncode}")
             record = assert_cleanup(out, leg_name, runner, ("host", "receiver"))
             actual = {path.name.removeprefix("actual-"): os.fsdecode(path.read_bytes()).rstrip("\0").split("\0")
@@ -1528,6 +2047,7 @@ def active_cleanup_cases(directory):
     adopt_children()
     failures = []
     for leg, driver, group in (("live", "driver", True), ("direct", "driver2", False)):
+        begin(f"active-{leg}")
         out = directory / leg
         os.environ["RIGID3D_TEST_INTERRUPT_DRIVER"] = driver
         runner = start_runner("commands", out, leg)
@@ -1570,6 +2090,7 @@ def held_wait_cases(directory):
         ("value", "live", ("host",)), ("end", "no-send", ("host", "receiver")),
         ("stopped", "live", ("host", "receiver")), ("import", "live", ()), ("judge", "live", ()),
     ):
+        begin(f"held-{hold}")
         out = directory / hold
         os.environ.update(RIGID3D_TEST_HOLD=hold)
         runner = start_runner("commands", out, leg)
@@ -1679,9 +2200,11 @@ def session_processes(session):
     found = {}
     for path in Path("/proc").glob("[0-9]*"):
         try:
-            fields = (path / "stat").read_text().rpartition(")")[2].split()
+            # As bytes: a process name or argument need not be text.
+            fields = (path / "stat").read_bytes().rpartition(b")")[2].split()
             if int(fields[3]) == session:
-                found[int(path.name)] = (int(fields[1]), (path / "cmdline").read_bytes().replace(b"\0", b" ").decode())
+                command = (path / "cmdline").read_bytes().replace(b"\0", b" ")
+                found[int(path.name)] = (int(fields[1]), command.decode(errors="replace"))
         except OSError:
             pass
     return found
@@ -1703,7 +2226,8 @@ def pending_term(pid):
 def terminate_runner_for_leg(runner, leg_pid):
     runner.terminate()
     # The leg is stopped, so the signal the parent forwards stays pending until it is let go.
-    deadline = time.monotonic() + TIMEOUT
+    # 30 s after the TERM: the parent forwards it in time.
+    deadline = time.monotonic() + 30
     while not pending_term(leg_pid):
         assert time.monotonic() < deadline, "parent did not forward TERM to the leg"
         time.sleep(0.005)
@@ -1716,12 +2240,13 @@ def lost_wait_cases(directory):
     # (case, held wait, child, its command line, leg.json name)
     for case, hold, marker, name in (
         ("lost-helper", "row", '"event":"closed"', None),
-        ("lost-receiver", "row", "sleep 60", "receiver"),
+        ("lost-receiver", "row", f"sleep {STAND_IN}", "receiver"),
         ("lost-relay", "row", "--port", "relay"),
         ("lost-host", "row", "--stub-wait", "host"),
         ("lost-leg", "row", "rigid3d-runner-selftest.sh", None),
-        ("lost-judge", "judge", "sleep 60", None),
+        ("lost-judge", "judge", f"sleep {STAND_IN}", None),
     ):
+        begin(case)
         out = directory / case
         os.environ["RIGID3D_TEST_HOLD"] = hold
         runner = start_runner("commands", out, "live")
@@ -1808,6 +2333,7 @@ def window_cases(directory):
             for group in (False, True):
                 name = f"{window}-{sig.name}-{'group' if group else 'main'}"
                 out = directory / name
+                begin(name)
                 os.environ["RIGID3D_TEST_WINDOW"] = window
                 runner = start_runner("commands", out, leg)
                 os.environ.pop("RIGID3D_TEST_WINDOW", None)
@@ -1818,6 +2344,8 @@ def window_cases(directory):
                     else:
                         runner.send_signal(sig)
                     runner.wait(timeout=5)
+                    # A window that closed at its own limit let the leg go on before the signal.
+                    assert not (out / "window-expired").exists(), "the window did not wait for the signal"
                     record = assert_cleanup(out, leg, runner, displays, require_children=bool(displays))
                     assert runner.returncode == 130, "wrong interrupted parent status"
                     allowed = (130, 143) if group and sig == signal.SIGINT else (143,)
@@ -1842,7 +2370,7 @@ def offset_cases(directory):
         started = time.monotonic()
         runner = start_runner("commands", baseline, leg_name)
         try:
-            runner.communicate(timeout=10)
+            runner.communicate(timeout=TIMEOUT)
             duration = time.monotonic() - started
             assert runner.returncode == 0, "normal stub run failed"
             assert_cleanup(baseline, leg_name, runner, ("host", "receiver"))
@@ -1853,6 +2381,7 @@ def offset_cases(directory):
             # One signal per run, evenly spaced across the reference run's duration.
             offset = duration * index / 40
             name = f"{leg_name}-{index:02d}"
+            begin(name)
             out = directory / name
             started = time.monotonic()
             runner = start_runner("commands", out, leg_name)
@@ -1913,7 +2442,7 @@ if __name__ == "__main__":
         stub_left_child(*sys.argv[2:])
         sys.exit(0)
     if sys.argv[1] == "--stub-search":
-        stub_search(sys.argv[2])
+        stub_search(*sys.argv[2:])
         sys.exit(0)
     directory = Path(sys.argv[1])
     cases = {"wait": wait_cases, "interrupt": interrupt_case, "retry": retry_cases, "start": start_cases, "real": real_runner_cases,
@@ -1922,6 +2451,13 @@ if __name__ == "__main__":
              "offsets": offset_cases, "cleanup": cleanup_failure_cases,
              "deadline": deadline_cases, "staged": staged_cases, "repeated": repeated_cases,
              "camera": camera_cases, "hangup": hangup_cases,
-             "identity": identity_cases, "sweep": sweep_cases}
-    for name in sys.argv[2:] or (name for name in cases if name != "offsets"):
+             "identity": identity_cases, "sweep": sweep_cases, "leftover": leftover_cases, "hang": hang_case}
+    groups = [name for name in cases if name not in ("offsets", "hang")]
+    if sys.argv[1] == "--groups":
+        print("\n".join(groups))
+        sys.exit(0)
+    adopt_children()
+    signal.signal(signal.SIGTERM, stop_suite)
+    for name in sys.argv[2:] or groups:
         cases[name](directory / name)
+        print(f"group {name} ended", flush=True)

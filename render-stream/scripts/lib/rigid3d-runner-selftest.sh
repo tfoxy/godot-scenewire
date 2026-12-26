@@ -4,6 +4,9 @@ set -euo pipefail
 source "$(dirname -- "${BASH_SOURCE[0]}")/../run-rigid3d.sh"
 mode="$1"
 out="$2"
+# From rigid3d-process-selftest.py, which alone runs this: the limit that only ends a hang, and how
+# long a process stands in for one that never ends. The stubs below read them too.
+: "${RIGID3D_TEST_TIMEOUT:?}" "${RIGID3D_TEST_STAND_IN:?}"
 mkdir -p "$out/staging/.local"
 # RIGID3D_TEST_CHANGE is <part>:<when> and RIGID3D_TEST_JUDGE runs the judge stage: both need the
 # real identity of a source tree and of libraries that they can change.
@@ -103,7 +106,7 @@ SH
 #!/usr/bin/env bash
 echo "$$" >>"$RIGID3D_TEST_OUT/children"
 echo "holding $RIGID3D_TEST_HOLD" >&9
-exec sleep 60
+exec sleep "$RIGID3D_TEST_STAND_IN"
 SH
 	chmod +x "$out/wait-python" "$out/held-command"
 	wait_python="$out/wait-python"
@@ -147,11 +150,23 @@ SH
 	chmod +x "$out/failing-helper"
 	wait_python="$out/failing-helper"
 fi
+# The waits of a window end by the test's signal. Their limit only ends a hang, so that the window
+# stays open until the signal is sent. One that reaches it says so, and its case fails.
+window_wait() {
+	local status=0
+	read -r -t "$RIGID3D_TEST_TIMEOUT" -u "$1" || status=$?
+	if ((status == 142)); then : >"$out/window-expired"; fi
+}
 pause_window() {
 	echo "window $window $BASHPID" >&9
-	read -r -t 2 -u 8 || true
+	window_wait 8
 }
-quiet_acquire() { touch "$out/quiet-held"; }
+# RIGID3D_TEST_MESSAGES makes the lock and the display say what the real ones do, the lock from a
+# program of its own, which holds after it has spoken.
+quiet_acquire() {
+	if [[ -z "${RIGID3D_TEST_MESSAGES:-}" ]]; then touch "$out/quiet-held"; return; fi
+	bash -c 'echo "quiet.sh: waits" >&2; touch "$1"' _ "$out/quiet-held"
+}
 # A release that fails keeps its hold.
 quiet_release() {
 	change_at release
@@ -176,6 +191,60 @@ if [[ -n "${RIGID3D_TEST_STUCK_MARKER:-}" ]]; then
 	}
 fi
 gs_strip_env_args() { GS_STRIP_ARGS=(); }
+# RIGID3D_TEST_IMPORT: what the host's import leaves running. "left" is a child that only the
+# leg's mark finds, "zombie" one with an ended child that it never collects, and "unreadable" one
+# whose environment cannot be read. "other-session" is such a process in a session of its own,
+# and "before" one that the runner started before the leg.
+if [[ -n "${RIGID3D_TEST_IMPORT:-}" ]]; then
+	cat >"$out/leaving-editor" <<'SH'
+#!/usr/bin/env bash
+# <editor> --headless --path <project> --import
+# Start what stays and name it in "stays", once it is as the case needs it.
+leave() {
+	rm -f -- "$RIGID3D_TEST_OUT/ready"
+	"$@" </dev/null >/dev/null 2>&1 9>&- &
+	echo "$!" >"$RIGID3D_TEST_OUT/stays"
+	local limit=$((SECONDS + RIGID3D_TEST_TIMEOUT))
+	until [[ -e "$RIGID3D_TEST_OUT/ready" ]]; do
+		((SECONDS < limit)) || exit 1
+		sleep 0.05
+	done
+}
+unreadable=(python3 -B -c 'import ctypes, pathlib, sys, time
+assert ctypes.CDLL(None).prctl(4, 0, 0, 0, 0) == 0  # PR_SET_DUMPABLE
+pathlib.Path(sys.argv[1]).touch()
+time.sleep(int(sys.argv[2]))' "$RIGID3D_TEST_OUT/ready" "$RIGID3D_TEST_STAND_IN")
+if [[ "$RIGID3D_TEST_IMPORT" == before && "${1:-}" == now ]]; then leave "${unreadable[@]}"; exit 0; fi
+[[ "${3:-}" == */host ]] || exit 0
+case "$RIGID3D_TEST_IMPORT" in
+	left) leave bash -c 'touch "$RIGID3D_TEST_OUT/ready"; exec sleep "$RIGID3D_TEST_STAND_IN"' ;;
+	zombie) leave python3 -B -c 'import os, pathlib, sys, time
+child = os.fork()
+if not child:
+    os._exit(0)
+os.waitid(os.P_PID, child, os.WEXITED | os.WNOWAIT)
+pathlib.Path(sys.argv[1]).touch()
+time.sleep(int(sys.argv[2]))' "$RIGID3D_TEST_OUT/ready" "$RIGID3D_TEST_STAND_IN" ;;
+	unreadable) leave "${unreadable[@]}" ;;
+	other-session) leave setsid "${unreadable[@]}" ;;
+esac
+SH
+	chmod +x "$out/leaving-editor"
+	editor="$out/leaving-editor"
+	if [[ "$RIGID3D_TEST_IMPORT" == before ]]; then "$editor" now; fi
+fi
+# The lingering receiver counts its own end from the end of the wait after KILL, the one that asks
+# for the status 75, so that the file says when that wait is over.
+if [[ "${RIGID3D_TEST_CHILD:-}" == lingering ]]; then
+	eval "real_$(declare -f pidfd_wait)"
+	pidfd_wait() {
+		if [[ "${3:-}" != 75 ]]; then real_pidfd_wait "$@"; fi
+		local status=0
+		(real_pidfd_wait "$@") || status=$?
+		if ((status == 75)); then : >"$out/last-deadline"; fi
+		exit "$status"
+	}
+fi
 # A process that only the test ends, named with its start ticks for the test to find.
 survivor_pid=""
 record_survivor() {
@@ -183,12 +252,13 @@ record_survivor() {
 	echo "$1 $(gs_proc_start_ticks "$1")" >>"$out/survivor"
 }
 gs_start() {
+	if [[ -n "${RIGID3D_TEST_MESSAGES:-}" ]]; then echo "gamescope.sh: compositor ready" >&2; fi
 	mkdir -p "$3"
 	touch "$3/started"
 	local side="${3##*/}"
 	if [[ "$fault" == "survivor-${side%-display}" || "$fault" == "late-${side%-display}" ]]; then
 		# As the real gs_start launches it: a job of this shell in its own session.
-		setsid bash -c 'exec -a gamescope sleep 120' </dev/null >/dev/null 2>&1 9>&- &
+		setsid bash -c 'exec -a gamescope sleep "$RIGID3D_TEST_STAND_IN"' </dev/null >/dev/null 2>&1 9>&- &
 		record_survivor "$!"
 		echo "$survivor_pid" >"$3/gamescope.pid"
 		gs_proc_start_ticks "$survivor_pid" >"$3/gamescope.start-ticks"
@@ -232,7 +302,12 @@ gs_teardown() {
 	fi
 	if [[ "$1" == "$dir/receiver-display" && ( "$mode" == teardown || "$mode" == double ) ]]; then
 		echo "first teardown $BASHPID"
-		sleep 0.4
+		# Held until the test has sent what it sends here, or has said that it sends nothing.
+		local held_limit=$((SECONDS + RIGID3D_TEST_TIMEOUT))
+		until [[ -e "$out/teardown-release" ]]; do
+			((SECONDS < held_limit)) || exit 1
+			sleep 0.02 || true
+		done
 	fi
 	rm -- "$1/started"; touch "$1/cleaned"
 	# The real one ends with a message too.
@@ -245,7 +320,7 @@ gs_launch_godot() {
 		if [[ "$mode" == commands ]]; then
 			python3 -B "$process_test" --stub-wait "$secret/control/finish" &
 		else
-			sleep 60 </dev/null >/dev/null 2>&1 &
+			sleep "$RIGID3D_TEST_STAND_IN" </dev/null >/dev/null 2>&1 &
 		fi
 		GS_LAST_GODOT_PID=$!
 		if [[ "$mode" == substitution ]]; then
@@ -287,23 +362,29 @@ gs_launch_godot() {
 			if [[ "$hold" == end ]]; then echo '{"event":"policies"}'; fi
 		} >"$observation/observations.jsonl"
 		local stub="$leg/$hold"
-		# Only the first attempt's receiver lingers: it ends 12 s after cleanup begins to stop it,
-		# which is 2 s after the deadline of the wait after KILL.
+		# Only the first attempt's receiver lingers: once cleanup has begun to stop it, it ends 2 s
+		# after the deadline of the wait after KILL.
 		if [[ "${RIGID3D_TEST_CHILD:-}" == lingering && ! -e "$out/attempts" ]]; then stub=lingering; fi
 		case "$stub" in
 			lingering)
 				python3 -B -c 'import pathlib, signal, sys, time
-signal.signal(signal.SIGTERM, lambda *_: (time.sleep(12), sys.exit(0)))
+def end(*_):
+    limit = time.monotonic() + int(sys.argv[3])
+    while not pathlib.Path(sys.argv[2]).exists() and time.monotonic() < limit:
+        time.sleep(0.05)
+    time.sleep(2)
+    sys.exit(0)
+signal.signal(signal.SIGTERM, end)
 pathlib.Path(sys.argv[1]).touch()
-signal.pause()' "$out/lingering-ready" </dev/null >/dev/null 2>&1 9>&- & ;;
-			unarmed-peer/exit) sleep 60 </dev/null >/dev/null 2>&1 & ;;
+signal.pause()' "$out/lingering-ready" "$out/last-deadline" "$RIGID3D_TEST_STAND_IN" </dev/null >/dev/null 2>&1 9>&- & ;;
+			unarmed-peer/exit) sleep "$RIGID3D_TEST_STAND_IN" </dev/null >/dev/null 2>&1 & ;;
 			fault-submit/*|fault-draw/*|fault-malformed/*|fault-disconnect/*|late-ack-*|unarmed-peer/*) (exit 3) & ;;
-			*) sleep 60 </dev/null >/dev/null 2>&1 & ;;
+			*) sleep "$RIGID3D_TEST_STAND_IN" </dev/null >/dev/null 2>&1 & ;;
 		esac
 		GS_LAST_GODOT_PID=$!
 		if [[ "$stub" == lingering ]]; then
 			# A TERM before the handler is installed would end it at once.
-			local ready_limit=$((SECONDS + 5))
+			local ready_limit=$((SECONDS + RIGID3D_TEST_TIMEOUT))
 			until [[ -e "$out/lingering-ready" ]]; do
 				((SECONDS < ready_limit)) || exit 1
 				sleep 0.05
@@ -316,18 +397,18 @@ signal.pause()' "$out/lingering-ready" </dev/null >/dev/null 2>&1 9>&- & ;;
 		if [[ "${RIGID3D_TEST_CHILD:-}" == threaded ]]; then
 			# The main thread leaves by the exit system call of one thread while another
 			# sleeps: /proc shows Z, but the process has not ended.
-			python3 -B -c 'import ctypes, platform, threading, time
-threading.Thread(target=time.sleep, args=(120,)).start()
+			python3 -B -c 'import ctypes, platform, sys, threading, time
+threading.Thread(target=time.sleep, args=(int(sys.argv[1]),)).start()
 ctypes.CDLL(None).syscall({"x86_64": 60, "aarch64": 93}[platform.machine()], 0)' \
-				</dev/null >/dev/null 2>&1 9>&- &
+				"$RIGID3D_TEST_STAND_IN" </dev/null >/dev/null 2>&1 9>&- &
 			GS_LAST_GODOT_PID=$!
-			local state_limit=$((SECONDS + 5))
+			local state_limit=$((SECONDS + RIGID3D_TEST_TIMEOUT))
 			until grep -q ') Z ' "/proc/$GS_LAST_GODOT_PID/stat"; do
 				((SECONDS < state_limit)) || exit 1
 				sleep 0.05
 			done
 		else
-			sleep 60 </dev/null >/dev/null 2>&1 &
+			sleep "$RIGID3D_TEST_STAND_IN" </dev/null >/dev/null 2>&1 &
 			GS_LAST_GODOT_PID=$!
 		fi
 		if [[ "$fault" == *-child ]]; then record_survivor "$GS_LAST_GODOT_PID"; fi
@@ -342,10 +423,12 @@ ctypes.CDLL(None).syscall({"x86_64": 60, "aarch64": 93}[platform.machine()], 0)'
 		printf '%s\0' "$2" --path "$3" --rendering-driver opengl3 --display-driver x11 "${@:5}" >"$out/actual-$name"
 	fi
 	echo "$GS_LAST_GODOT_PID" >>"$out/children"
+	# The signals that a program started by the leg ignores, which grep reads about itself.
+	grep SigIgn /proc/self/status >>"$out/launched-ignores" || true
 	if [[ "$mode" == commands && "$window" == "$name" ]]; then pause_window; fi
 	if [[ "$window" == parent && "$name" == host ]]; then
 		echo ready >&7
-		read -r -t 2 -u 8 || true
+		window_wait 8
 	fi
 }
 gs_verify_display_ownership() {
@@ -371,7 +454,7 @@ if [[ -n "$window" ]]; then
 		if [[ "$BASHPID" == "$parent_pid" ]]; then
 			if [[ "$window" == parent && "$1" == 'leg_pid=$!' ]]; then
 				window_reached=true
-				read -r -t 2 -u 7
+				window_wait 7
 				pause_window
 			fi
 			return
@@ -416,7 +499,7 @@ echo "pass records: stub"
 if [[ "$3" == "${RIGID3D_TEST_DURING:-}" ]]; then echo '#' >>"$1"; fi
 if [[ "$3" == "${RIGID3D_TEST_AWAIT:-}" ]]; then
 	echo "holding judge" >&9
-	limit=$((SECONDS + 5))
+	limit=$((SECONDS + RIGID3D_TEST_TIMEOUT))
 	until [[ -e "$RIGID3D_TEST_OUT/resume" ]]; do
 		((SECONDS < limit)) || exit 1
 		sleep 0.05
@@ -425,15 +508,17 @@ fi
 # A judge that stays, with a child of its own. RIGID3D_TEST_DEAF makes both ignore signals.
 if [[ "$3" == "${RIGID3D_TEST_HANG:-}" ]]; then
 	if [[ -n "${RIGID3D_TEST_DEAF:-}" ]]; then trap '' HUP INT TERM; fi
-	sleep 60 </dev/null >/dev/null 2>&1 9>&- &
+	sleep "$RIGID3D_TEST_STAND_IN" </dev/null >/dev/null 2>&1 9>&- &
 	echo "$$ $!" >>"$RIGID3D_TEST_OUT/children"
 	echo "holding judge" >&9
 	wait
 fi
 if [[ "$3" == "${RIGID3D_TEST_INTERRUPT:-}" ]]; then
 	echo '#' >>"$1"
+	# The case's time for the runner starts here, however long the run took to get this far.
+	echo "judge sends TERM" >&9
 	kill -TERM "$PPID"
-	exec sleep 5
+	exec sleep "$RIGID3D_TEST_STAND_IN"
 fi
 SH
 	chmod +x "$out/stub-judge"

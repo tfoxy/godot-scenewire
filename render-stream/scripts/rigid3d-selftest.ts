@@ -51,6 +51,12 @@ import {
   judgeGatePicture,
 } from "./lib/rigid3d-driver";
 
+// Limits that only end a hang, also on a loaded machine. A limit that a case is about, and one that
+// a case expects to expire, is a number at its place.
+const HANG_MS = 60_000;
+/** A right suite takes under a minute on an idle machine. */
+const SUITE_MS = 300_000;
+
 const focus = process.argv[2];
 // A focus that selects no case must not look like a passing run.
 let matched = false;
@@ -11649,6 +11655,9 @@ class ScriptJournal implements Journal {
   resumed() {
     return this.resume;
   }
+  unfinished() {
+    return false;
+  }
   append(event: string, details: Partial<ReceiverRecord> = {}) {
     const row: ReceiverRecord = {
       event,
@@ -11834,7 +11843,7 @@ async function terminalSubmitCases(pictures: Pictures) {
         if (when === "before-track") abort();
         const result = await recordDrive(
           journal,
-          { plan: "clicks", transitionMs: 100 },
+          { plan: "clicks", transitionMs: HANG_MS },
           {
             sent(payload) {
               if (
@@ -11872,7 +11881,10 @@ async function terminalSubmitCases(pictures: Pictures) {
         journal.publish(0);
         journal.append(event);
         journal.resume = true;
-        const result = await recordDrive(journal, { plan, transitionMs: 100 });
+        const result = await recordDrive(journal, {
+          plan,
+          transitionMs: HANG_MS,
+        });
         console.log(
           `${label}: ${result.result} ${result.records.at(-1)?.reason}`,
         );
@@ -12226,12 +12238,42 @@ async function fileJournalCases(pictures: Pictures) {
         `${script.rows.map((r) => JSON.stringify(r)).join("\n")}\n`,
       );
       const journal = new FileJournal(directory);
+      const now = performance.now.bind(performance);
       try {
         const afterHello = mutation === "stale-ready-after-hello";
         const afterMove = mutation === "stale-ready-after-move";
+        const licensed = mutation === "absolute" || mutation === "relative";
+        // These need gestures before their deadline expires, which a slow
+        // picture read must not prevent; the others need none.
+        const gestures = licensed || afterHello || afterMove;
+        if (!gestures) {
+          // The first read of the journal and of the picture take no time: they
+          // must not use up the deadline before the picture is judged. The clock
+          // runs on after each, however the driver waits.
+          let last = now();
+          let excluded = 0;
+          performance.now = () => {
+            last = now() - excluded;
+            return last;
+          };
+          const read = journal.read.bind(journal);
+          journal.read = () => {
+            journal.read = read;
+            const rows = read();
+            excluded = now() - last;
+            return rows;
+          };
+          const picture = journal.picture.bind(journal);
+          journal.picture = async (...args) => {
+            journal.picture = picture;
+            const result = await picture(...args);
+            excluded = now() - last;
+            return result;
+          };
+        }
         const result = await recordDrive(
           journal,
-          { plan: "clicks", transitionMs: 200 },
+          { plan: "clicks", transitionMs: gestures ? 2_000 : 200 },
           {
             sent(payload) {
               if (
@@ -12276,7 +12318,6 @@ async function fileJournalCases(pictures: Pictures) {
         console.log(
           `${label}: ${result.payloads.map(payloadKind).join(",") || "zero payloads"}; ${considered.verdict} ${considered.reason ?? ""}; ${result.records.at(-1)?.reason}`,
         );
-        const licensed = mutation === "absolute" || mutation === "relative";
         assert.deepEqual(
           result.payloads.map(payloadKind),
           licensed
@@ -12307,10 +12348,138 @@ async function fileJournalCases(pictures: Pictures) {
         );
         console.log(`pass ${label}`);
       } finally {
+        performance.now = now;
         journal.close();
       }
     });
   }
+}
+
+// A journal line is in the file before it is whole. These drive the real reader
+// with a file that ends inside a line.
+async function cutJournalCases(pictures: Pictures) {
+  const picture = await pictures.image(expectedWorld(0));
+  type Edit = {
+    append(text: string): void;
+    // Appends from a timer, as another program would while the driver waits.
+    later(text: string, after?: () => void): void;
+    line(event: string): string;
+  };
+  async function cut(
+    name: string,
+    options: Partial<DriverOptions>,
+    sent: (kind: string, edit: Edit) => void,
+    check: (result: Awaited<ReturnType<typeof recordDrive>>) => void,
+  ) {
+    const label = `cut journal: ${name}`;
+    if (!selected(label)) return;
+    await focusedCheck(label, async () => {
+      const folder = await mkdtemp(join(pictures.directory, "cut-journal-"));
+      const file = join(folder, "observations.jsonl");
+      await copyFile(picture, join(folder, "draw-1-1.png"));
+      const script = new ScriptJournal(pictures, [picture]);
+      const id = { seq: 1, frame: 1 };
+      script.append("accepted", id);
+      script.append("draw", { ...id, png: "draw-1-1.png" });
+      script.append("ack_sent", { ...id, stage: "submitted" });
+      script.append("ready", { ...id, png: "draw-1-1.png" });
+      await writeFile(
+        file,
+        script.rows.map((r) => `${JSON.stringify(r)}\n`).join(""),
+      );
+      const journal = new FileJournal(folder);
+      let timer: NodeJS.Timeout | undefined;
+      const append = (text: string) => appendFileSync(file, text);
+      try {
+        check(
+          await recordDrive(
+            journal,
+            { plan: "clicks", transitionMs: 2_000, ...options },
+            {
+              sent: (payload) =>
+                sent(payloadKind(payload), {
+                  append,
+                  later: (text, after) => {
+                    timer = setTimeout(() => {
+                      after?.();
+                      append(text);
+                    }, 50);
+                  },
+                  line: (event) =>
+                    `${JSON.stringify(script.append(event, { ...id, reason: event }))}\n`,
+                }),
+            },
+          ),
+        );
+      } finally {
+        clearTimeout(timer);
+        journal.close();
+        await rm(folder, { recursive: true });
+      }
+      console.log(`pass ${label}`);
+    });
+  }
+
+  // The writer ends here: nothing completes the line.
+  await cut(
+    "a revocation cut short licenses no press",
+    {},
+    (kind, edit) => {
+      if (kind === "move") edit.append(edit.line("invalidated").slice(0, -20));
+    },
+    ({ result, payloads, records }) => {
+      assert.deepEqual(payloads.map(payloadKind), ["hello", "move"]);
+      assert.equal(result, "inconclusive");
+      assert.equal(records.at(-1)?.reason, "transition deadline");
+      // The cut line does not tell yet that the picture is gone.
+      assert(!records.some((r) => r.event === "skipped"));
+    },
+  );
+  let completed = false;
+  await cut(
+    "a line completed later only delays the press",
+    { transitionMs: HANG_MS },
+    (kind, edit) => {
+      if (kind === "move") {
+        const row = edit.line("draw_done");
+        edit.append(row.slice(0, -20));
+        edit.later(row.slice(-20), () => {
+          completed = true;
+        });
+      }
+      if (kind === "down") {
+        assert(completed, "pressed before the line ended");
+        edit.append(edit.line("disconnect"));
+      }
+    },
+    ({ result, payloads, records }) => {
+      assert.deepEqual(payloads.map(payloadKind), ["hello", "move", "down"]);
+      assert.equal(result, "stopped");
+      // The pressed picture was never skipped.
+      assert(!records.some((r) => r.event === "skipped"));
+    },
+  );
+  await cut(
+    "a held press is released",
+    { transitionMs: HANG_MS },
+    (kind, edit) => {
+      if (kind === "down") {
+        const row = edit.line("disconnect");
+        edit.append(row.slice(0, -20));
+        edit.later(row.slice(-20));
+      }
+    },
+    ({ result, payloads, records }) => {
+      assert.deepEqual(payloads.map(payloadKind), [
+        "hello",
+        "move",
+        "down",
+        "up",
+      ]);
+      assert.equal(result, "stopped");
+      assert(!records.some((r) => r.event === "superseded"));
+    },
+  );
 }
 
 async function driverCases(pictures: Pictures, timeoutMs: number) {
@@ -12318,7 +12487,7 @@ async function driverCases(pictures: Pictures, timeoutMs: number) {
   for (let step = 0; step <= 3; step++)
     paths.push(await pictures.image(expectedWorld(step)));
   const script = () => new ScriptJournal(pictures, paths);
-  const options: DriverOptions = { plan: "clicks", transitionMs: 5_000 };
+  const options: DriverOptions = { plan: "clicks", transitionMs: HANG_MS };
   let cases = 0;
   const pass = (label: string) => {
     cases++;
@@ -12333,7 +12502,12 @@ async function driverCases(pictures: Pictures, timeoutMs: number) {
     journal.publish(0);
     const result = await recordDrive(
       journal,
-      { ...options, transitionMs: 200 },
+      // Only a replacement ends at its deadline, after a move that a slow
+      // picture read must not prevent.
+      {
+        ...options,
+        transitionMs: replacement === undefined ? HANG_MS : 2_000,
+      },
       {
         sent(payload) {
           if (payloadKind(payload) !== "move") return;
@@ -12376,7 +12550,9 @@ async function driverCases(pictures: Pictures, timeoutMs: number) {
     };
     const result = await recordDrive(
       journal,
-      { ...options, transitionMs: timeoutMs },
+      // It ends at its deadline, after gestures that a slow picture read must
+      // not prevent.
+      { ...options, transitionMs: 2_000 },
       {
         sent(payload) {
           if (payloadKind(payload) === "hello") reads = 0;
@@ -12427,7 +12603,7 @@ async function driverCases(pictures: Pictures, timeoutMs: number) {
     let alive = true;
     const result = await recordDrive(
       journal,
-      { ...options, transitionMs: timeoutMs },
+      { ...options, transitionMs: HANG_MS },
       {
         alive: () => alive,
         sent(payload) {
@@ -12460,11 +12636,14 @@ async function driverCases(pictures: Pictures, timeoutMs: number) {
   {
     const journal = script();
     journal.publish(0);
+    const began = performance.now();
     const result = await recordDrive(journal, {
       ...options,
       firstSeq: 2,
       transitionMs: timeoutMs,
     });
+    // 30 s: the driver ends at this deadline, not at its own of 60 s.
+    assert(performance.now() - began < 30_000, "the deadline was ignored");
     assert.equal(result.result, "inconclusive");
     assert.equal(result.opened, 0);
     assert.deepEqual(result.payloads, []);
@@ -12474,11 +12653,15 @@ async function driverCases(pictures: Pictures, timeoutMs: number) {
   // The driver reads performance.now, so these two cases move that clock.
   const now = performance.now.bind(performance);
   let skew = 0;
-  performance.now = () => now() + skew;
   try {
     {
-      // The leg has five minutes, however long one transition may take.
+      // The leg has five minutes, however long one transition may take. The
+      // clock stands between the steps: only they count, not what the run takes.
+      const start = now();
+      performance.now = () => start + skew;
       const journal = script();
+      // The clock stands, so a wait would never end. A right driver needs none.
+      journal.changed = async () => assert.fail("the driver waited");
       journal.publish(0);
       const result = await recordDrive(
         journal,
@@ -12502,6 +12685,7 @@ async function driverCases(pictures: Pictures, timeoutMs: number) {
       // Three gestures of 40 s each pass the 60 s limit only if each
       // transition starts it again.
       skew = 0;
+      performance.now = () => now() + skew;
       const journal = script();
       journal.publish(0);
       let gestures = 0;
@@ -12570,9 +12754,11 @@ async function driverCases(pictures: Pictures, timeoutMs: number) {
     journal.publish(0);
     const result = await recordDrive(
       journal,
+      // It ends at its deadline, after gestures that a slow picture read must
+      // not prevent.
       {
         ...options,
-        transitionMs: timeoutMs,
+        transitionMs: 2_000,
         pauseAfter: pause ? 1 : undefined,
       },
       {
@@ -12760,6 +12946,103 @@ async function driverCases(pictures: Pictures, timeoutMs: number) {
   console.log(`${cases} driver gate cases passed`);
 }
 
+type Suite = {
+  error: Error | null;
+  stopped: boolean;
+  seconds: string;
+  stdout: string;
+  stderr: string;
+};
+
+/**
+ * One Python self-test suite. At its limit it is told to stop: it names what ran, ends its processes
+ * and exits. With `from`, the limit counts from the output that holds it.
+ */
+function runSuite(
+  command: string,
+  script: string,
+  folder: string,
+  cases: string[],
+  limit = SUITE_MS,
+  from?: string,
+) {
+  return new Promise<Suite>((resolve) => {
+    const began = performance.now();
+    let stopped = false;
+    let timer: NodeJS.Timeout;
+    const stop = () => {
+      stopped = true;
+      child.kill("SIGTERM");
+      // A suite that does not exit, or a process that still holds its output.
+      timer = setTimeout(() => {
+        child.kill("SIGKILL");
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+      }, HANG_MS);
+    };
+    const child = execFile(
+      command,
+      ["-B", join(import.meta.dirname, "lib", script), folder, ...cases],
+      { encoding: "utf8" },
+      (error, stdout, stderr) => {
+        clearTimeout(timer);
+        const seconds = ((performance.now() - began) / 1000).toFixed(1);
+        const last = [...stdout.matchAll(/case (.+) started$/gm)].at(-1)?.[1];
+        const running = /^stopped while running: (.+)$/m.exec(stdout)?.[1];
+        resolve({
+          error: stopped
+            ? new Error(
+                `suite ${script} ${cases.join(" ")} was stopped after ${seconds} s; last case started: ${last ?? "none"}; running then: ${running ?? "not reported"}`,
+                { cause: error },
+              )
+            : error,
+          stopped,
+          seconds,
+          stdout,
+          stderr,
+        });
+      },
+    );
+    timer = setTimeout(stop, from === undefined ? limit : SUITE_MS);
+    if (from === undefined) return;
+    let seen = "";
+    const arm = (chunk: string) => {
+      seen += chunk;
+      if (!seen.includes(from)) return;
+      child.stdout?.off("data", arm);
+      clearTimeout(timer);
+      timer = setTimeout(stop, limit);
+    };
+    child.stdout?.on("data", arm);
+  });
+}
+
+/** The control of a stopped suite: a case that never ends is named and leaves no process. */
+async function stoppedSuiteCase(directory: string) {
+  const result = await runSuite(
+    "/usr/bin/python3",
+    "rigid3d-process-selftest.py",
+    await mkdtemp(join(directory, "hang-")),
+    ["hang"],
+    2_000,
+    "hang processes ",
+  );
+  assert(result.stopped, `the hung case ended by itself: ${result.stderr}`);
+  const left = /^hang processes (\d+) (\d+)$/m.exec(result.stdout);
+  assert(left, "the hung case started no processes");
+  for (const pid of left.slice(1))
+    assert.throws(
+      () => process.kill(Number(pid), 0),
+      { code: "ESRCH" },
+      `process ${pid} of the stopped suite is left`,
+    );
+  assert.match(
+    result.error?.message ?? "",
+    /stopped after [\d.]+ s; last case started: never-ends; running then: never-ends$/,
+  );
+  console.log(`pass a stopped suite: ${result.error?.message}`);
+}
+
 /** A child of this self-test, so that a focused run never starts another. */
 async function unknownFocusCase() {
   const name = "no-such-case";
@@ -12786,6 +13069,8 @@ try {
   await terminalSubmitCases(pictures);
   await fileJournalCases(pictures);
   await journalReaderCases(pictures);
+  await cutJournalCases(pictures);
+  if (selected("stopped suite")) await stoppedSuiteCase(directory);
   if (focus && !matched) throw new Error(`no case matches focus ${focus}`);
   if (focusedFailures.length)
     throw new Error(
@@ -12812,7 +13097,10 @@ try {
         ["hangup"],
         ["identity"],
         ["sweep"],
-        ["commands", "active", "windows"],
+        ["leftover"],
+        ["commands"],
+        ["active"],
+        ["windows"],
         ["held", "lost"],
         ["cleanup"],
       ].map((cases) => ({
@@ -12825,33 +13113,63 @@ try {
     const directories = await Promise.all(
       suites.map((_, index) => mkdtemp(join(directory, `python-${index}-`))),
     );
-    const results = await Promise.all(
-      suites.map(
-        ({ command, script, cases }, index) =>
-          new Promise<{ error: Error | null; stdout: string; stderr: string }>(
-            (resolve) => {
-              execFile(
-                command,
-                [
-                  "-B",
-                  join(import.meta.dirname, "lib", script),
-                  directories[index],
-                  ...cases,
-                ],
-                { encoding: "utf8", timeout: 60_000 },
-                (error, stdout, stderr) => resolve({ error, stdout, stderr }),
-              );
-            },
-          ),
-      ),
-    );
+    const results: Suite[] = [];
+    // A few at a time: a suite's time limit is for its own work, not for waiting
+    // on a processor that all the others hold.
+    let next = 0;
+    const worker = async () => {
+      while (next < suites.length) {
+        const index = next++;
+        const { command, script, cases } = suites[index];
+        const suite = await runSuite(
+          command,
+          script,
+          directories[index],
+          cases,
+        );
+        console.log(
+          `suite ${script} ${cases.join(" ")}: ${suite.error ? "failed" : "passed"} in ${suite.seconds} s`,
+        );
+        results[index] = suite;
+      }
+    };
+    await Promise.all(Array.from({ length: 4 }, worker));
     for (const { stdout, stderr } of results) {
       process.stdout.write(stdout);
       process.stderr.write(stderr);
     }
+    const stopped = results.filter((result) => result.stopped);
+    if (stopped.length)
+      throw new Error(
+        stopped.map((result) => result.error?.message).join("\n"),
+      );
     const failed = results.find((result) => result.error);
     if (failed) throw failed.error;
+    // A group that no suite names, or that did not reach its end, must not pass.
+    const { stdout: groups } = await promisify(execFile)(
+      "/usr/bin/python3",
+      [
+        "-B",
+        join(import.meta.dirname, "lib/rigid3d-process-selftest.py"),
+        "--groups",
+      ],
+      { encoding: "utf8" },
+    );
+    assert.deepEqual(
+      results
+        .flatMap(({ stdout }) => [...stdout.matchAll(/^group (\S+) ended$/gm)])
+        .map(([, name]) => name)
+        .sort(),
+      groups.trim().split("\n").sort(),
+      "the groups that ended are not all groups of the process self-test",
+    );
   }
 } finally {
-  await rm(directory, { recursive: true, force: true });
+  try {
+    await rm(directory, { recursive: true, force: true });
+  } catch (error) {
+    // A suite that was cut off can still write here. Its own error comes first.
+    console.error(`cannot remove ${directory}: ${error}`);
+    process.exitCode = 1;
+  }
 }

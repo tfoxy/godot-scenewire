@@ -5,8 +5,10 @@ from contextlib import contextmanager
 import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
 import select
+import signal
 import socket
 import struct
 import subprocess
@@ -16,7 +18,9 @@ import time
 from types import SimpleNamespace
 
 
-TIMEOUT = 3
+# Only ends a hung case, also on a loaded machine. A limit that a case is about, and one that a case
+# expects to expire, is a number at its place.
+TIMEOUT = 60
 RELAY = Path(__file__).with_name("rigid3d-relay.py")
 REQUEST = b"GET /live HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\n\r\n"
 RESPONSE = b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n\r\n"
@@ -87,7 +91,24 @@ class Peers:
                 yield client, host
 
 
+def begin(name):
+    """Name a case as it starts: a stopped suite has no other word of it."""
+    print(f"case {name} started", flush=True)
+
+
+def stop_suite(*_):
+    """The run stops a suite at its limit: end and reap its relay, the only child it starts, and exit."""
+    for pid in Path(f"/proc/self/task/{os.getpid()}/children").read_text().split():
+        try:
+            os.kill(int(pid), signal.SIGKILL)
+            os.waitpid(int(pid), 0)
+        except (ProcessLookupError, ChildProcessError):
+            pass
+    os._exit(124)
+
+
 def run_case(directory, name, test, *args, failure=None):
+    begin(f"relay {name}")
     log = directory / f"relay-{name}.jsonl"
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
@@ -257,7 +278,7 @@ def early_end(directory, second_watched):
         return [thread for thread in threading.enumerate() if thread not in earlier]
 
     with log_path.open("x") as log:
-        relay = NotedRelay(SimpleNamespace(cut_file=cut_file, cut_wait=0.5, late_ack=None, fault=None), log)
+        relay = NotedRelay(SimpleNamespace(cut_file=cut_file, cut_wait=TIMEOUT, late_ack=None, fault=None), log)
         with bridged(relay) as (client, host):
             transfer(host, client, transaction(1))
             client.shutdown(socket.SHUT_WR)
@@ -645,6 +666,9 @@ def stopped_while_waiting(directory):
     def note(event, fields):
         if event == "cut-armed":
             armed.set()
+            # The cut wait starts when this returns: after the relay has read the acknowledgement,
+            # however late the case sends it.
+            assert read.wait(TIMEOUT), "relay did not read the acknowledgement"
         if fields.get("side") == "received" and fields.get("stage") == "submitted":
             read.set()
 
@@ -658,6 +682,7 @@ def stopped_while_waiting(directory):
             assert armed.wait(TIMEOUT), "relay did not arm the cut"
             client.sendall(ack(1))
             assert read.wait(TIMEOUT), "relay did not read the acknowledgement"
+            host.settimeout(3)  # 3 s: the relay's cut wait of 1 s ends the connection in time.
             ended(host)
             release.set()
             ended(client)
@@ -666,6 +691,33 @@ def stopped_while_waiting(directory):
     assert lost == [(DOWN, "BrokenPipeError"), (UP, "discarded")], rows
     assert relay.errors == ["no submitted acknowledgement arrived to cut after"], relay.errors
     print("pass relay acknowledgement waiting at the stop is undelivered")
+
+
+def idle_wait(directory):
+    """An idle cut is not made before the cut wait, both ends of it taken on the relay's own thread."""
+    module = load()
+    armed, stopped = [], []
+
+    class Stops(list):
+        def append(self, error):
+            stopped.append(time.monotonic())
+            super().append(error)
+
+    def note(event, fields):
+        if event == "cut-armed":
+            armed.append(time.monotonic())  # the cut wait starts when this returns
+
+    cut_file = directory / "idle-wait"
+    with journalled(directory, "idle-wait", module, note=note, cut_file=cut_file, cut_wait=0.5) as (relay, _):
+        relay.errors = Stops()
+        with bridged(relay) as (client, host):
+            transfer(host, client, transaction(1))
+            cut_file.touch()
+            ended(host)
+            ended(client)
+    assert relay.errors == ["no submitted acknowledgement arrived to cut after"], relay.errors
+    waited = stopped[0] - armed[0]
+    assert waited >= 0.5, f"relay cut mid-picture, {waited:.3f} s after arming"
 
 
 def stray_filler(directory):
@@ -778,6 +830,60 @@ def abandoned_hold(directory):
     print("pass relay abandoned submit hold journals what it read")
 
 
+def ended_by_signal(directory):
+    """On SIGTERM the rows behind a delivery that is under way are written; its own is not."""
+    held = frame(2, b"x" * (16 << 20))  # more than the sockets buffer while nothing reads it
+    log = directory / "relay-ended-by-signal.jsonl"
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        listener.settimeout(TIMEOUT)
+        process = subprocess.Popen(
+            [sys.executable, "-B", str(RELAY), "--port", str(listener.getsockname()[1]), "--out", str(log)],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        try:
+            assert select.select([process.stdout], [], [], TIMEOUT)[0], "relay port timeout"
+            with Peers(listener, int(process.stdout.readline())).connect() as (client, host):
+                host.sendall(held)
+                assert select.select([client], [], [], TIMEOUT)[0], "relay did not begin the delivery"
+                # When the third arrives, the rows of the first two are resolved.
+                for seq in (1, 2, 3):
+                    transfer(client, host, ack(seq))
+                process.send_signal(signal.SIGTERM)
+                # 3 s: the relay writes its rows and ends in time. The runner sends KILL after 5 s.
+                _, stderr = process.communicate(timeout=3)
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.communicate(timeout=TIMEOUT)
+    assert process.returncode == -signal.SIGTERM, (process.returncode, stderr)
+    rows = [json.loads(line) for line in log.read_text().splitlines()]
+    assert outline(rows)[:5] == [("frame", DOWN, "received", None), ("frame", UP, "received", 1),
+                                 ("frame", UP, "forwarded", 1), ("frame", UP, "received", 2),
+                                 ("frame", UP, "forwarded", 2)], outline(rows)
+    ordinals = [row["ordinal"] for row in rows]
+    # Ordinal 2 is the delivery under way.
+    assert ordinals[:5] == [1, 3, 4, 5, 6] and ordinals == sorted(set(ordinals)), ordinals
+    print("pass relay SIGTERM writes the rows behind a delivery under way")
+
+
+def cut_waits(directory):
+    """The cut waits the relay takes from its command line: not given, and a fraction of a second."""
+    module, waits = load(), []
+    module.Relay.serve = lambda relay: waits.append(relay.args.cut_wait)
+    argv, term = sys.argv, signal.getsignal(signal.SIGTERM)
+    try:
+        for index, given in enumerate(([], ["--cut-wait", "0.5"])):
+            sys.argv = [str(RELAY), "--port", "1", "--out", str(directory / f"relay-cut-waits-{index}.jsonl"),
+                        "--cut-file", str(directory / "never"), *given]
+            module.main()
+    finally:
+        sys.argv = argv
+        signal.signal(signal.SIGTERM, term)
+    assert waits == [10, 0.5], f"cut waits {waits}"
+
+
 def main(directory):
     secret = b"fixture-test-credential"
     hello_payload = b'{"type":"hello","credential":"' + secret + b'"}'
@@ -867,7 +973,7 @@ def main(directory):
             transfer(host, client, transaction(1))
             transfer(client, host, ack(1))
 
-    rows = run_case(directory, cut_name, cut, "--cut-file", str(cut_file))
+    rows = run_case(directory, cut_name, cut, "--cut-file", str(cut_file), "--cut-wait", str(TIMEOUT))
     cuts = [i for i, row in enumerate(rows) if row["event"] == "cut"]
     assert len(cuts) == 1
     before = rows[cuts[0] - 1]
@@ -882,33 +988,57 @@ def main(directory):
     def idle(peers):
         with peers.connect() as (client, host):
             transfer(host, client, transaction(1))
-            request_cut(idle_name, idle_file, client, host)
+            # 3 s: the relay's cut wait of 0.5 s ends the connection in time.
+            host.settimeout(3)
+            client.settimeout(3)
+            idle_file.touch()
             ended(host)
             ended(client)
 
     rows = run_case(directory, idle_name, idle, "--cut-file", str(idle_file), "--cut-wait", "0.5",
                     failure="no submitted acknowledgement arrived to cut after")
-    assert not any(row["event"] == "cut" for row in rows)
+    events = [row["event"] for row in rows]
+    assert (events.count("cut-armed"), events.count("cut")) == (1, 0), events
+    cut_waits(directory)
+    idle_wait(directory)
     print(f"pass relay {idle_name}")
+    begin("relay cut_race")
     cut_race(directory)
+    begin("relay cut_race drop 1")
     cut_race(directory, "drop", 1)
+    begin("relay cut_race drop 2")
     cut_race(directory, "drop", 2)
+    begin("relay early_end True")
     early_end(directory, True)
+    begin("relay early_end False")
     early_end(directory, False)
+    begin("relay send_failure")
     send_failure(directory)
+    begin("relay blocked_delivery")
     blocked_delivery(directory)
+    begin("relay cut_off")
     cut_off(directory)
+    begin("relay private_frames")
     private_frames(directory)
+    begin("relay cut_partial")
     cut_partial(directory)
+    begin("relay read_after_marker")
     read_after_marker(directory)
+    begin("relay stopped_while_waiting")
     stopped_while_waiting(directory)
+    begin("relay stray_filler")
     stray_filler(directory)
+    begin("relay measured_prefix")
     measured_prefix(directory)
+    begin("relay abandoned_hold")
     abandoned_hold(directory)
-    print("20 relay cases passed")
+    begin("relay ended_by_signal")
+    ended_by_signal(directory)
+    print("21 relay cases passed")
 
 
 if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, stop_suite)
     if len(sys.argv) == 2:
         main(Path(sys.argv[1]))
     else:

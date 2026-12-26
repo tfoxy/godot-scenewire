@@ -52,6 +52,10 @@ def to_float(match):
     # An exponent without digits also leaves out the scaling for the point and the dropped digits.
     if exponent_digits != "":
         exponent = int(exponent_digits or "0")
+        # From 2^31 the host's integer overflows and it reads another number, so no exponent
+        # past its largest power of ten is taken.
+        if exponent > 511:
+            return math.nan
         exponent = len(whole) - len(kept) + (-exponent if exponent_sign == "-" else exponent)
         # It builds the power of ten by squares, at most 511 of them, so the power can be
         # infinite and zero times it not a number.
@@ -180,7 +184,12 @@ await() {
 	shift
 	"$@" >"$stdout_file" &
 	helper_pid=$!
+	# wait writes Bash's message about a killed job. With stderr's reader gone, a caught PIPE would
+	# make 141 its result, so here, in reap and in the leg loop PIPE is ignored for the wait alone
+	# and caught again before anything is started. run_leg, the only user of await and reap, catches it.
+	trap '' PIPE
 	wait "$helper_pid" || result=$?
+	trap ':' PIPE
 	helper_pid=""
 	return "$result"
 }
@@ -196,7 +205,9 @@ status_lost() {
 reap() {
 	local -n reap_pid="$1" reap_status="$2"
 	local code=0
+	trap '' PIPE
 	wait "$reap_pid" || code=$?
+	trap ':' PIPE
 	reap_status=$code reap_pid=""
 }
 
@@ -287,8 +298,10 @@ cleanup_failed() {
 run_leg() {
 	# The leg owns its process. EXIT must see this state even after errexit unwinds the function.
 	leg="$1" filler_bytes="$2" dir="$out/$1"
+	# The processes there before the leg starts any, by a glob that starts none, for cleanup's search.
+	before_leg=(/proc/[0-9]*)
 	secret="" host_pid="" receiver_pid="" relay_pid="" driver_pid="" receiver2_pid="" driver2_pid=""
-	helper_pid="" helper_status=null driver_mark=""
+	helper_pid="" helper_status=null launch_mark=""
 	host_status=null receiver_status=null receiver2_status=null relay_status=null driver_status=null driver2_status=null
 	command_args=()
 	changed=""
@@ -398,7 +411,7 @@ PY
 		done
 		# Every launcher is collected, so what one left behind is found by its mark, before
 		# it can write into the evidence or the record.
-		if [[ -n "$driver_mark" ]]; then end_marked "$driver_mark"; fi
+		if [[ -n "$launch_mark" ]]; then end_marked "$launch_mark" "$BASHPID" "${before_leg[@]#/proc/}"; fi
 		if [[ -n "$secret" ]]; then
 			if [[ -f "$secret/evidence/live-summary.json" ]]; then
 				cp -- "$secret/evidence/live-summary.json" "$dir/tap/"
@@ -427,7 +440,10 @@ PY
 	trap 'cleanup 129' HUP
 	trap 'cleanup 130' INT
 	trap 'cleanup 143' TERM
-
+	# A message that cannot be written must not decide the leg's status. A caught PIPE, unlike an
+	# ignored one, is the default again in every program the leg starts.
+	trap ':' PIPE
+	echo() { builtin echo "$@" || [[ /dev/fd/1 -ef /dev/fd/2 ]]; }
 	mkdir -- "$dir"
 	local start_changes
 	start_changes="$(identity_changes)"
@@ -466,7 +482,11 @@ PY
 		unarmed-peer) plan=none ;;
 	esac
 	quiet_held=true
+	# The lock's holder says when it waits. It ignores PIPE, or that message would end it and the
+	# leg would run without the lock.
+	trap '' PIPE
 	quiet_acquire shared "run-rigid3d:$leg"
+	trap ':' PIPE
 	# Copy tracked fixture files only. The import below builds the project's cache.
 	git ls-files -z render-stream/fixtures/rigid3d | tar -c --null -T - | tar -x -C "$secret/host" --strip-components=3
 	cp -- "$root/render-stream/fixtures/rigid3d-adapter/adapter.gd" "$secret/host/"
@@ -482,9 +502,11 @@ PY
 	import_project() {
 		exec env -u DISPLAY -u WAYLAND_DISPLAY "${GS_STRIP_ARGS[@]}" \
 			XDG_CONFIG_HOME="$secret/$1-xdg/config" XDG_DATA_HOME="$secret/$1-xdg/data" \
-			XDG_CACHE_HOME="$secret/$1-xdg/cache" \
+			XDG_CACHE_HOME="$secret/$1-xdg/cache" RIGID3D_PROCESS_MARK="$launch_mark" \
 			timeout --kill-after=5s 60s "$editor" --headless --path "$secret/$1" --import 2>&1
 	}
+	# The import editors and the drivers carry this mark, by which cleanup finds what they leave.
+	launch_mark="${secret##*/}"
 	for project in host receiver; do
 		GS_GODOT_ENV=()
 		gs_strip_env_args
@@ -568,8 +590,7 @@ PY
 		if [[ "$mode" != clicks ]]; then driver_args+=(--resume-file "$secret/control/observed"); fi
 		if [[ "$pause_after" != 0 ]]; then driver_args+=(--pause-after "$pause_after" --resume-file "$secret/control/resume"); fi
 		local command=("${tsx[@]}" "$driver_script" "${driver_args[@]}")
-		driver_mark="${secret##*/}"
-		RIGID3D_PROCESS_MARK="$driver_mark" "${command[@]}" >"$observation/driver.log" 2>&1 &
+		RIGID3D_PROCESS_MARK="$launch_mark" "${command[@]}" >"$observation/driver.log" 2>&1 &
 		printf -v "${name}_pid" '%s' "$!"
 		record_command "$name" "${command[@]}"
 	}
@@ -611,7 +632,8 @@ PY
 			# A failed measurement exits the relay and leaves its requested retry size.
 			wait_exit "$relay_pid" 60
 			reap relay_pid relay_status
-			if [[ -f "$dir/receiver/retry-fill-wire-bytes.txt" ]]; then exit 2; fi
+			# A relay that a signal ended measured nothing, whatever it wrote before.
+			if ((relay_status <= 128)) && [[ -f "$dir/receiver/retry-fill-wire-bytes.txt" ]]; then exit 2; fi
 			[[ "$relay_status" == 0 ]]
 			;;
 		fault-submit|fault-draw|fault-malformed|fault-disconnect)

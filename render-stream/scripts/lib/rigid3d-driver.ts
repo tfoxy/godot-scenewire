@@ -35,6 +35,8 @@ export interface Journal {
   revision(): number;
   changed(revision: number, timeoutMs: number): Promise<void>;
   resumed(): boolean;
+  // The last read ended inside a line. That line can revoke the current picture.
+  unfinished(): boolean;
   picture(
     row: ReceiverRecord,
     cache: Map<string, boolean>,
@@ -162,6 +164,7 @@ export async function drive(
       const row = currentReady(rows);
       if (
         row &&
+        !journal.unfinished() &&
         (row.seq ?? 0) >= (options.firstSeq ?? 1) &&
         (row.end_offset ?? 0) > after &&
         !used.has(identity(row)) &&
@@ -200,9 +203,10 @@ export async function drive(
     if (!track?.alive()) throw new Stop("inconclusive", "input track closed");
     const now = currentReady(rows);
     const same = now && row && identity(now) === identity(row);
+    // A release is always due; a move or a press waits for a whole journal.
     if (
       (kind === "move" || kind === "down") &&
-      (!same || now.end_offset !== row.end_offset)
+      (!same || now.end_offset !== row.end_offset || journal.unfinished())
     )
       return false;
     if (kind === "down" && row) used.add(identity(row));
@@ -292,11 +296,13 @@ export async function drive(
       // Re-read synchronously before the press. A revoked picture cannot license it,
       // so a press that lost its picture waits for the next correct one.
       while (!send("down", row, point)) {
-        note("skipped", {
-          ready: ref(row),
-          step,
-          reason: "revoked before down",
-        });
+        // An unfinished line may leave the picture ready, so it is not skipped yet.
+        if (!journal.unfinished())
+          note("skipped", {
+            ready: ref(row),
+            step,
+            reason: "revoked before down",
+          });
         row = await ready();
       }
       held = row;
@@ -359,6 +365,7 @@ export class FileJournal implements Journal {
   private rows: ReceiverRecord[] = [];
   private offset = 0;
   private origin?: string;
+  private tail = false;
   constructor(
     readonly directory: string,
     readonly resumeFile?: string,
@@ -417,6 +424,7 @@ export class FileJournal implements Journal {
         this.rows.push(row);
       }
       this.offset += end;
+      this.tail = end < filled;
       return this.rows.slice();
     } finally {
       closeSync(fd);
@@ -426,6 +434,10 @@ export class FileJournal implements Journal {
     this.rows = [];
     this.offset = 0;
     this.origin = undefined;
+    this.tail = false;
+  }
+  unfinished() {
+    return this.tail;
   }
   resumed() {
     return !!this.resumeFile && existsSync(this.resumeFile);
