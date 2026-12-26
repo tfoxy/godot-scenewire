@@ -321,6 +321,21 @@ std::uint64_t rid_of(const GlobalValue &v) {
 
 }  // namespace
 
+bool global_name_less(const std::string &a, const std::string &b) {
+  // UTF-8 bytes order as code points do, and UTF-16 units differ from that in one place only: a
+  // supplementary code point (a lead byte from 0xf0) is a surrogate pair, which sorts below
+  // U+E000..U+FFFF (lead bytes 0xee and 0xef).
+  const std::size_t n = std::min(a.size(), b.size());
+  std::size_t i = 0;
+  while (i < n && a[i] == b[i]) ++i;
+  if (i == n) return a.size() < b.size();
+  const auto x = static_cast<unsigned char>(a[i]);
+  const auto y = static_cast<unsigned char>(b[i]);
+  if (x >= 0xf0 && (y == 0xee || y == 0xef)) return true;
+  if (y >= 0xf0 && (x == 0xee || x == 0xef)) return false;
+  return x < y;
+}
+
 std::int32_t global_type_from_name(const std::string &text) {
   for (std::int32_t i = 0; i < kTypeCount; ++i) {
     if (text == kTypes[i].declared) return i;
@@ -346,8 +361,51 @@ void GlobalsTable::declare(const std::string &name, std::int32_t type, const Glo
 bool GlobalsTable::state_project(const std::vector<Declaration> &declared) {
   if (applied_) return false;
   stated_ = true;
-  for (const Declaration &d : declared) declare(d.name, d.type, d.value);
+  for (const Declaration &d : declared) {
+    declare(d.name, d.type, d.value);
+    globals_[d.name].stated = true;
+  }
   return true;
+}
+
+bool GlobalsTable::resolve_stated(const std::string &name, const GlobalValue &value) {
+  const auto found = globals_.find(name);
+  if (found == globals_.end() || !found->second.stated ||
+      found->second.value.kind != Kind::Unknown) {
+    return false;
+  }
+  found->second.value = value;
+  return true;
+}
+
+bool GlobalsTable::texture_freed(std::uint64_t rid) {
+  if (rid == 0) return false;
+  bool held = false;
+  for (auto &entry : globals_) {
+    Global &global = entry.second;
+    if (global.type != static_cast<std::int32_t>(GlobalType::Sampler2d)) continue;
+    for (GlobalValue *value : {&global.value, &global.override_value}) {
+      if (rid_of(*value) == rid) {
+        value->kind = Kind::Unknown;
+        held = true;
+      }
+    }
+  }
+  return held;
+}
+
+std::vector<std::uint64_t> GlobalsTable::sampler_textures() const {
+  std::vector<std::uint64_t> out;
+  for (const auto &entry : globals_) {
+    if (entry.second.type != static_cast<std::int32_t>(GlobalType::Sampler2d) ||
+        known_type(entry.first) < 0) {
+      continue;
+    }
+    std::uint64_t rid = rid_of(entry.second.override_value);
+    if (rid == 0) rid = rid_of(entry.second.value);
+    if (rid != 0) out.push_back(rid);
+  }
+  return out;
 }
 
 void GlobalsTable::apply(const GlobalShaderRecord &record) {
@@ -366,7 +424,10 @@ void GlobalsTable::apply(const GlobalShaderRecord &record) {
       if (!stated_) absent_.insert(record.name);
       break;
     case GlobalShaderCall::Set:
-      if (found != globals_.end()) found->second.value = record.value;
+      if (found != globals_.end()) {
+        found->second.value = record.value;
+        found->second.stated = false;
+      }
       break;
     case GlobalShaderCall::SetOverride:
       // The engine refuses an Object here and keeps the override it had.

@@ -47,6 +47,10 @@ enum class GlobalType : std::int32_t {
 // The declared type that ProjectSettings `shader_globals/<name>` spells `text`; -1 for no type.
 std::int32_t global_type_from_name(const std::string &text);
 
+// The order the stream lists global names in: that of their UTF-16 code units, which is how the
+// receivers compare names.
+bool global_name_less(const std::string &a, const std::string &b);
+
 // The type a shader has to declare `global uniform` with to read a global of type `type`
 // (RenderingServer::global_shader_uniform_type_get_shader_datatype); "" for no type.
 const char *global_shader_datatype(std::int32_t type);
@@ -77,6 +81,19 @@ class GlobalsTable {
   // One call, by the engine's rules (material_storage.cpp global_shader_parameter_*).
   void apply(const GlobalShaderRecord &record);
 
+  // A stated declaration's value, found after the statement: a sampler whose resource the engine
+  // had not loaded yet. False, changing nothing, when the value is known already, or a call has
+  // set, removed or added the name since.
+  bool resolve_stated(const std::string &name, const GlobalValue &value);
+
+  // The engine has freed the texture `rid`. A sampler that holds it draws plain white from then
+  // on, whatever its hint (material_storage.cpp update_textures), and no value says that, so the
+  // value that holds it is unknown. True when a global held it.
+  bool texture_freed(std::uint64_t rid);
+
+  // The textures that known sampler globals draw.
+  std::vector<std::uint64_t> sampler_textures() const;
+
   // The declared type of `name` when the host knows its declaration and the value shaders see; -1
   // otherwise, and then the global is left out of the stream.
   std::int32_t known_type(const std::string &name) const;
@@ -92,6 +109,7 @@ class GlobalsTable {
     std::int32_t type = 0;
     GlobalValue value;
     GlobalValue override_value;
+    bool stated = false;  // the statement's value: no call has set, removed or added the name
   };
   static GlobalValue nil();
   void declare(const std::string &name, std::int32_t type, const GlobalValue &value);
