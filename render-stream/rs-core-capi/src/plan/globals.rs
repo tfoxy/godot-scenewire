@@ -5,7 +5,8 @@
 //! - A shader is compiled only while every global it declares is in the stream's table, with a
 //!   type that fits. Otherwise Godot's shader holds no code and its materials have no shader.
 //! - A global is added when a shader first needs it, set when its value changes, and removed when
-//!   the stream removes it or the session ends, never while a compiled shader of ours names it.
+//!   the stream removes it or the session ends. At the end of an apply no compiled shader of ours
+//!   names a removed global.
 //! - Godot keeps one type per name. The first declared type holds while a shader compiled with it
 //!   lives; after that the next shader takes the name with its own type.
 //!

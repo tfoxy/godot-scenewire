@@ -228,8 +228,8 @@ Set `RS_RECEIVER_RID_LEDGER=1` before creating a receiver to track executor Canv
 After dispose frees its RIDs, `ct-ledger` reports creation/free counts, live RIDs (up to 32, with
 handle and apply count), texture slot overwrites, and replace calls targeting a CanvasTexture.
 The setting is read once per instance; disabled instances keep no ledger and print no line.
-The same setting reports an engine error when a `canvas2d` global shader parameter is removed while
-the code of a live shader still names it, which Godot itself does not report.
+The same setting reports an engine error when a `canvas2d` global shader parameter is removed and
+the code of a live shader still names it at the end of an apply, which Godot itself does not report.
 Run `bash render-stream/receiver/tests/run-ct-ledger-test.sh` for the Godot-free
 missing-free/overwrite/replace diagnostic test. To check actual teardown with the ledger enabled:
 

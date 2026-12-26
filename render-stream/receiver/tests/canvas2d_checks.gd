@@ -9,9 +9,9 @@ extends RefCounted
 ## What it cannot see, headless and outside the editor: a global's value (the headless renderer
 ## keeps none, and a rendered one refuses to read it) and what a shader draws. So the values sent
 ## are checked by rs-core-capi's tests, and that the embedding project's global is left alone is
-## checked by its presence and type only. The order "shaders first, then the global" is not
-## visible in Godot either: the adapter's opt-in ledger (RS_RECEIVER_RID_LEDGER) reports a global
-## removed while a live shader's code still names it.
+## checked by its presence and type only. A global removed while a live shader's code still names it
+## is not visible in Godot either: the adapter's opt-in ledger (RS_RECEIVER_RID_LEDGER) reports one
+## that is still named at the end of an apply.
 ##
 ## Nor can it see a map: the headless renderer keeps no channel of a canvas texture. The map checks
 ## show that Godot takes every call without an error. That the cached uniform sets are cleared
@@ -57,6 +57,9 @@ class Peer:
 	var proxies: Dictionary = {}
 	## Whether the stream holds the shaders that read globals, each with its item.
 	var shaders: bool = true
+	## Shader bodies in place of the two that read globals, and the version the shaders state.
+	var bodies: Array[String] = []
+	var shader_version: int = 1
 	## What the stream's root view states instead of the golden session's values.
 	var root_view: Dictionary = {}
 	var clear_color: Variant = null
@@ -95,6 +98,7 @@ func run(golden_dir: String) -> Dictionary:
 	if load_error == "" and _read_fixtures():
 		_run_sessions()
 		_run_taken_names()
+		_run_removals_within_an_apply()
 		_run_maps()
 		_run_root_view()
 		_run_hello()
@@ -207,6 +211,32 @@ func _run_taken_names() -> void:
 		RenderingServer.global_shader_parameter_remove(name)
 		ProjectSettings.set_setting("shader_globals/" + name, null)
 	_check("the list is as it was before the taken names", _listed() == before)
+
+
+## A global that leaves Godot in the apply that also drops the code naming it, or adds the name
+## again, is no error for the ledger: the planner removes it before the new code or the new add.
+func _run_removals_within_an_apply() -> void:
+	var before: Array[String] = _listed()
+	var peer := Peer.new()
+	_open(peer)
+	peer.bodies = ["shader_type canvas_item;\nglobal uniform float gl_level;\nvoid fragment() { COLOR.r = gl_level; }\n"]
+	peer.globals = {"gl_level": 0.25}
+	_send(peer, "a shader with a global", [])
+	peer.bodies = ["shader_type canvas_item;\nvoid fragment() { COLOR.r = 1.0; }\n"]
+	peer.shader_version = 2
+	peer.globals = {}
+	_send(peer, "the global goes with the code that named it", [])
+	_check("the unlisted global leaves Godot", _listed() == before)
+	peer.bodies = ["shader_type canvas_item;\nglobal uniform vec4 gl_tint;\nvoid fragment() { COLOR = gl_tint; }\n"]
+	peer.shader_version = 3
+	peer.globals = {"gl_tint": {"type": "color", "values": [0.0, 0.25, 0.5, 1.0]}}
+	_send(peer, "a shader with a vec4 global", [])
+	var name: Array[String] = _new_names(before)
+	peer.globals = {"gl_tint": {"type": "vector4", "values": [0.0, 0.25, 0.5, 1.0]}}
+	_send(peer, "another value type under the same code", [])
+	_check("the global is added again under its name %s" % [name], name.size() == 1 and _new_names(before) == name)
+	peer.free_rids()
+	_check("the list is as it was", _listed() == before)
 
 
 ## Maps and shading of two canvas textures that items draw: 20 and 21. A new id is above every
@@ -477,13 +507,19 @@ func _transaction(peer: Peer) -> PackedByteArray:
 	var golden_items: Array = _template["items"]
 	var command_floats := PackedFloat32Array()
 	var drawn: Array = []
-	for i: int in _shaders.size() if peer.shaders else 0:
+	var sources: Array[PackedByteArray] = _shaders
+	if not peer.bodies.is_empty():
+		sources = []
+		for code: String in peer.bodies:
+			sources.append(_shader_payload(code))
+			_payloads[RsWire.sha256_hex(sources[-1])] = sources[-1]
+	for i: int in sources.size() if peer.shaders else 0:
 		var id: int = i + 1
-		var hash: String = RsWire.sha256_hex(_shaders[i])
+		var hash: String = RsWire.sha256_hex(sources[i])
 		shaders.append({
-			"id": id, "origin": "created", "status": "ok", "reason": null, "version": 1,
+			"id": id, "origin": "created", "status": "ok", "reason": null, "version": peer.shader_version,
 			"mode": "canvas_item", "source": "payload", "hash": hash,
-			"payload_bytes": _shaders[i].size(), "builtin": null, "uses": ["global_uniform"], "default_textures": [],
+			"payload_bytes": sources[i].size(), "builtin": null, "uses": ["global_uniform"] if peer.bodies.is_empty() or peer.bodies[i].contains("global ") else [], "default_textures": [],
 		})
 		materials.append({"id": id, "origin": "created", "status": "ok", "reason": null, "version": 1, "shader": id, "params": []})
 		var first_item: Dictionary = golden_items[0]
@@ -522,10 +558,13 @@ func _transaction(peer: Peer) -> PackedByteArray:
 	for name: String in names:
 		var value: Variant = peer.globals[name]
 		var texture: Variant = value if value is int else null
-		globals.append({"name": name, "type": "rid" if value is int else "float", "n": 1, "tex": texture, "f": floats.size()})
-		var number: float = 0.0 if value is int else value
-		if not value is int:
-			floats.append(number)
+		var type: String = "rid" if value is int else "float"
+		var numbers: Array = [value] if value is float else []
+		if value is Dictionary:
+			type = value["type"]
+			numbers = value["values"]
+		globals.append({"name": name, "type": type, "n": 1, "tex": texture, "f": floats.size()})
+		floats.append_array(numbers)
 	# An empty table is the absent key.
 	meta.erase("globals")
 	if not globals.is_empty():

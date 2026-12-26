@@ -1416,6 +1416,9 @@ int64_t execute(Instance *inst) {
         StringName sn(name.first, name.second);
         Variant v;
         variant_from_bytes(inst, value, &v);
+        if (inst->shader_ledger) {
+          inst->shader_ledger->global_added({reinterpret_cast<const char *>(name.first), name.second});
+        }
         rs_call(RS_GLOBAL_SHADER_PARAMETER_ADD, {sn.ptr(), &type, &v});
         gd.variant_destroy(&v);
         break;
@@ -1433,11 +1436,8 @@ int64_t execute(Instance *inst) {
       case rsc::GlobalShaderRemove: {
         auto name = r.bytes();
         StringName sn(name.first, name.second);
-        std::string_view gone{reinterpret_cast<const char *>(name.first), name.second};
-        if (inst->shader_ledger && inst->shader_ledger->names(gone)) {
-          std::string text = "rs_core_ext: global shader parameter " + std::string(gone) +
-                             " is removed while a shader still names it";
-          gd.print_error(text.c_str(), "execute", __FILE__, __LINE__, 0);
+        if (inst->shader_ledger) {
+          inst->shader_ledger->global_removed({reinterpret_cast<const char *>(name.first), name.second});
         }
         rs_call(RS_GLOBAL_SHADER_PARAMETER_REMOVE, {sn.ptr()});
         break;
@@ -1924,6 +1924,12 @@ int64_t execute(Instance *inst) {
         gd.print_error(text.c_str(), "execute", __FILE__, __LINE__, 0);
         return ops;
       }
+    }
+  }
+  if (inst->shader_ledger) {
+    for (const std::string &gone : inst->shader_ledger->end_batch()) {
+      std::string text = "rs_core_ext: global shader parameter " + gone + " is removed while a shader still names it";
+      gd.print_error(text.c_str(), "execute", __FILE__, __LINE__, 0);
     }
   }
   inst->executed += ops;

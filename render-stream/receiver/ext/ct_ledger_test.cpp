@@ -28,5 +28,15 @@ int main() {
   assert(!shaders.names("g_level"));
   shaders.free(1);
   assert(!shaders.names("g_level_2"));
-  std::puts("ct-ledger-test: 10 checks passed");
+  // A removal is judged at the end of its batch.
+  shaders.set(2, "global uniform float g_gone; global uniform float g_back;");
+  shaders.set(3, "global uniform float g_dropped;");
+  shaders.global_removed("g_gone");
+  shaders.global_removed("g_back");
+  shaders.global_removed("g_dropped");
+  shaders.global_added("g_back");
+  shaders.set(3, "uniform float other;");
+  assert(shaders.end_batch() == std::vector<std::string>{"g_gone"});
+  assert(shaders.end_batch().empty());
+  std::puts("ct-ledger-test: 12 checks passed");
 }
