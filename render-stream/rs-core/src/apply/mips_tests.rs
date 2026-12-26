@@ -278,6 +278,87 @@ fn a_body_that_returns_with_no_chain_is_not_asked_for_again() {
     assert!(a.take_level_fetches().is_empty() && queued_levels(&a).is_empty());
 }
 
+/// A transcoded body that says it has mipmaps and holds no level below 0 (a GRT1 body cannot:
+/// its length must be the whole chain's), under the name `scene` gave; `looked` as decoded
+/// under the grant.
+fn put_chain_less(store: &mut PayloadStore, hash: Hash, looked: bool) {
+    let data = pattern(8 * 8 * 4, 7);
+    let mut px = payloads::texture_rgba8("RGBA8", 8, 8, &data).unwrap();
+    (px.mipmaps, px.refetchable) = (true, true);
+    if looked {
+        px = px.with_lower_levels(&data);
+    }
+    store.insert(hash, payloads::Decoded::Texture(px));
+}
+
+/// `scene`'s 8×8 texture applied from such a body.
+fn chain_less(granted: bool) -> (ResolvedState, PayloadStore, Hash, Applier) {
+    let (s, h, _) = scene("RGBA8", 8, 8, &pattern(chain_len(8, 8, 4), 7));
+    let mut store = PayloadStore::default();
+    store.set_lower_levels(granted);
+    put_chain_less(&mut store, h, granted);
+    let mut a = applier();
+    a.apply(&s, &full_delta_tex(&s), &store);
+    a.list.consumed();
+    a.uploaded_hashes.clear();
+    (s, store, h, a)
+}
+
+#[test]
+fn a_body_with_no_level_below_0_is_never_fetched_for_levels() {
+    let (_, mut store, h, mut a) = chain_less(true);
+    assert!(store.release_pixels(&h));
+    a.want_levels(5);
+    a.settle_levels(&store);
+    a.context_restored(&store);
+    a.settle_levels(&store);
+    assert!(a.take_level_fetches().is_empty());
+    assert!(queued_levels(&a).is_empty());
+}
+
+#[test]
+fn a_chain_less_body_decoded_without_the_grant_is_fetched_once() {
+    let (_, mut store, h, mut a) = chain_less(false);
+    store.set_lower_levels(true);
+    a.want_levels(5);
+    a.settle_levels(&store);
+    assert_eq!(a.take_level_fetches(), [h]);
+    put_chain_less(&mut store, h, true);
+    a.settle_levels(&store);
+    // Nothing to queue: the fetched body is released as any other.
+    assert!(a.uploaded_hashes.contains(&h));
+    assert!(store.release_pixels(&h));
+    a.context_restored(&store);
+    a.settle_levels(&store);
+    assert!(a.take_level_fetches().is_empty() && queued_levels(&a).is_empty());
+}
+
+#[test]
+fn a_session_without_the_grant_drops_the_inherited_levels() {
+    for released in [false, true] {
+        let (s, mut store, h, _, mut a) = drawn(true);
+        a.want_levels(5);
+        a.settle_levels(&store);
+        a.list.consumed();
+        assert_eq!(a.gpu_level_bytes(), 84);
+        if released {
+            assert!(store.release_pixels(&h));
+        }
+        store.set_lower_levels(false);
+        let mut fresh = applier();
+        fresh.inherit_residency(a);
+        fresh.drop_inherited_levels();
+        assert_eq!(fresh.gpu_level_bytes(), 0);
+        assert!(matches!(fresh.list.texture_ops[..], [TextureOp::Free { id: 5 }]));
+        assert_eq!(fresh.resident_texture_hashes().count(), 0);
+        // The next apply uploads level 0 alone, or asks for a body the store released.
+        fresh.prepare(&s, &full_delta_tex(&s));
+        let mut needed = Vec::new();
+        fresh.needed(&s, &full_delta_tex(&s), &store, &mut needed);
+        assert_eq!(needed.contains(&h), released);
+    }
+}
+
 #[test]
 fn an_inline_body_keeps_its_levels_and_uploads_them_late() {
     let (_, mut store, h, _, mut a) = drawn(false);

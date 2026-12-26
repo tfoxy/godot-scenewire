@@ -623,7 +623,7 @@ impl Applier {
         self.drop_residents(ids)
     }
 
-    fn drop_residents(&mut self, ids: Vec<Id>) -> usize {
+    pub(super) fn drop_residents(&mut self, ids: Vec<Id>) -> usize {
         for &id in &ids {
             if let Some(r) = self.resident.remove(&id) {
                 if matches!(r.kind, TextureKind::Image | TextureKind::Placeholder) {

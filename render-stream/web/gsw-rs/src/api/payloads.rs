@@ -432,6 +432,10 @@ impl GswRs {
                 Ok(mut px) => {
                     px.encoded_len = ktx2_len;
                     px.refetchable = arrival != TranscodeArrival::Replay;
+                    // `canvas2d`: the worker sends every level of the KTX2.
+                    if self.payloads.lower_levels() {
+                        px = px.with_lower_levels(&self.payload_buf[..len]);
+                    }
                     let decoded = Decoded::Texture(px);
                     if restore {
                         self.insert_restored(hash, decoded, ktx2_len);
@@ -542,12 +546,7 @@ impl GswRs {
         for &hash in &refused {
             self.remove_needed(hash);
         }
-        let encode = |hashes: Vec<Hash>| -> String {
-            hashes.into_iter().map(|hash| hash.to_hex()).collect()
-        };
-        let earlier = std::mem::take(&mut self.upload_fallback);
-        let (r, p) = earlier.split_once('\n').unwrap_or_default();
-        self.upload_fallback = format!("{r}{}\n{p}{}", encode(refused), encode(replacements));
+        append_fallback(&mut self.upload_fallback, refused, replacements);
         1
     }
 
@@ -759,6 +758,13 @@ impl GswRs {
             decoded_bytes += px.rgba.len() as u64;
             block_bytes += px.compressed.as_ref().map_or(0, |b| b.len() as u64);
             half_bytes += px.half.as_ref().map_or(0, |b| b.len() as u64);
+            // `canvas2d`: the lower levels count with their level 0's kind.
+            let lower = px.lower.bytes.as_ref().map_or(0, |b| b.len() as u64);
+            *match (&px.half, &px.compressed) {
+                (Some(_), _) => &mut half_bytes,
+                (None, Some(_)) => &mut block_bytes,
+                (None, None) => &mut decoded_bytes,
+            } += lower;
         }
         let released: Vec<_> = self.payloads.textures.values().filter(|px| px.released).collect();
         let pending_px: u64 = self.opacity_resolve.iter().filter_map(|(h, id, _)| {
@@ -788,7 +794,7 @@ impl GswRs {
             self.opacity_resolve.len(),
             pending_px,
             released.len(),
-            released.iter().map(|px| px.level0_bytes).sum::<u64>(),
+            released.iter().map(|px| px.level0_bytes + px.lower.len).sum::<u64>(),
             self.data.capacity(),
             self.payload_buf.capacity(),
             self.rx.capacity(),
@@ -837,7 +843,8 @@ impl GswRs {
     }
 
     /// G7k: (GL texture bytes, pinned bytes). GL texture bytes are the resident textures' level-0
-    /// RGBA8 (what the page holds as texture objects, each resident texture once). Pinned bytes
+    /// RGBA8 (what the page holds as texture objects, each resident texture once) and, under
+    /// `canvas2d`, the lower levels their objects hold. Pinned bytes
     /// are the store's referenced entries -- the floor [`PayloadStore::evict_unreferenced`]
     /// cannot go below.
     fn pinned_and_gl_bytes(&self) -> (u64, u64) {
@@ -846,7 +853,7 @@ impl GswRs {
         };
         let gl: std::collections::HashSet<_> = a.resident_texture_hashes().collect();
         let gl_bytes = gl.iter().filter_map(|h| self.payloads.textures.get(h))
-            .map(|px| px.level0_bytes).sum();
+            .map(|px| px.level0_bytes).sum::<u64>() + a.gpu_level_bytes();
         let mut referenced = a.referenced_payload_hashes();
         self.held.protect_payloads(&mut referenced);
         if let Some(v) = self.validator.as_ref() {

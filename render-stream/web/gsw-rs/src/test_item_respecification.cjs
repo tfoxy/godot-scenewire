@@ -31,3 +31,17 @@ tests.damage_limits_reach_executor(new Canvas());
 console.log("PASS damage_limits_reach_executor");
 tests.protocol15_and_24_open_live_sessions(new Canvas());
 console.log("PASS protocol15_and_24_open_live_sessions");
+tests.canvas2d_the_session_grant_sets_the_store_and_a_later_session_without_it_drops_the_levels(
+  new Canvas(),
+);
+console.log(
+  "PASS canvas2d_the_session_grant_sets_the_store_and_a_later_session_without_it_drops_the_levels",
+);
+tests.canvas2d_a_body_the_newest_state_no_longer_names_is_not_fetched(
+  new Canvas(),
+);
+console.log(
+  "PASS canvas2d_a_body_the_newest_state_no_longer_names_is_not_fetched",
+);
+tests.canvas2d_the_memory_budget_counts_the_levels_on_the_gpu(new Canvas());
+console.log("PASS canvas2d_the_memory_budget_counts_the_levels_on_the_gpu");

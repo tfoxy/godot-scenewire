@@ -64,6 +64,8 @@ pub struct LowerLevels {
     pub bytes: Option<SharedBytes>,
     /// Their length, kept after a release: 0 when none were ever held.
     pub len: u64,
+    /// The decode looked for them, so a `len` of 0 says the source has none.
+    pub looked: bool,
 }
 
 /// One mesh surface's 2D geometry.
@@ -352,6 +354,7 @@ impl TexturePixels {
     /// 0 on, holds, converted as level 0 was. Levels are never generated: a chain that ends early
     /// keeps what it has, and a source with no chain keeps none. Call with the pixels held.
     pub fn with_lower_levels(mut self, data: &[u8]) -> Self {
+        self.lower.looked = true;
         if !self.mipmaps {
             return self;
         }
@@ -386,10 +389,8 @@ impl TexturePixels {
             Some((bpc, channels)) => convert_rgba8(&self.format, bpc, channels, src),
             None => return self,
         };
-        self.lower = LowerLevels {
-            len: bytes.len() as u64,
-            bytes: Some(bytes.into()),
-        };
+        self.lower.len = bytes.len() as u64;
+        self.lower.bytes = Some(bytes.into());
         self
     }
 }

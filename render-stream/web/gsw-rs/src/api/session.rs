@@ -348,6 +348,13 @@ impl GswRs {
                 applier.inherit_session_residency(old);
             }
         }
+        // `canvas2d`: textures keep their lower levels under the grant alone.
+        let lower_levels = s.canvas2d.is_some();
+        self.payloads.set_lower_levels(lower_levels);
+        self.stage.lower_levels = lower_levels;
+        if !lower_levels {
+            applier.drop_inherited_levels();
+        }
         // A fresh applier will upload from the payload store during the first apply.
         if let Some(watch) = &self.draw_loss {
             watch.take_restored();

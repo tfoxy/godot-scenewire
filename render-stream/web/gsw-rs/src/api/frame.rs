@@ -117,7 +117,7 @@ impl GswRs {
                 );
                 let gl: std::collections::HashSet<_> = a.resident_texture_hashes().collect();
                 let store_budget = budget.saturating_sub(gl.iter().filter_map(|h| self.payloads.textures.get(h))
-                    .map(|px| px.level0_bytes).sum());
+                    .map(|px| px.level0_bytes).sum::<u64>() + a.gpu_level_bytes());
                 let evicted = self.payloads.evict_unreferenced(&referenced, store_budget);
                 self.totals.residency_evictions += evicted as u64;
             }
@@ -291,6 +291,8 @@ impl GswRs {
             return 0;
         }
         let deferred_surface_frees: Vec<u32> = self.deferred_frees.surfaces.iter().copied().collect();
+        // `canvas2d`: only a draw that executes takes the queued lower levels.
+        settle_levels(a, &self.payloads, self.validator.as_ref(), &mut self.upload_fallback);
         let mut expected = expected_calls(a);
         if LAT {
             if let Some((begin, _)) = &self.lat_gpu {
@@ -344,6 +346,8 @@ impl GswRs {
                 self.totals.restores += 1;
                 self.last_restore_draw = true;
                 self.astc_checked = false;
+                // The new context holds no levels: queue them with this execute.
+                settle_levels(a, &self.payloads, self.validator.as_ref(), &mut self.upload_fallback);
                 expected = expected_calls(a);
                 let result =
                     execute_lists::<LAT>(x, a, self.opts.transparent_clear, &deferred_surface_frees);
@@ -376,6 +380,7 @@ impl GswRs {
             self.stats.set_expected(a);
             self.stats.emitted_draws = a.stats.emitted_draws;
             self.stats.draws = a.stats.emitted_draws;
+            settle_levels(a, &self.payloads, self.validator.as_ref(), &mut self.upload_fallback);
             self.last_upload_bytes = a.list.queued_texture_bytes();
             expected = expected_calls(a);
             result = execute_lists::<LAT>(x, a, self.opts.transparent_clear, &deferred_surface_frees);

@@ -58,9 +58,16 @@ impl Applier {
         let Some(hash) = r.hash else {
             return LevelStep::Settled;
         };
-        let Some(px) = store.textures.get(&hash).filter(|px| !px.released) else {
+        let Some(px) = store.textures.get(&hash) else {
             return LevelStep::Fetch(hash);
         };
+        // The source has no level below level 0: nothing a fetch could bring.
+        if px.lower.looked && px.lower.len == 0 {
+            return LevelStep::Settled;
+        }
+        if px.released {
+            return LevelStep::Fetch(hash);
+        }
         match (&px.lower.bytes, px.level_format()) {
             // The levels continue the level 0 on the GPU only when the body is the one it is from.
             (Some(bytes), Some(format))
@@ -68,8 +75,7 @@ impl Applier {
             {
                 LevelStep::Upload(hash, px.width, px.height, format, bytes)
             }
-            // Held without them: a fetch brings them only if the body was decoded without the
-            // grant. An inline body cannot be fetched.
+            // Decoded without the grant: a fetch brings them. An inline body cannot be fetched.
             (None, _) if px.refetchable => LevelStep::Fetch(hash),
             _ => LevelStep::Settled,
         }
@@ -106,7 +112,14 @@ impl Applier {
         wanted.sort_unstable();
         for &id in &wanted {
             match self.level_step(id, store) {
-                LevelStep::Settled => {}
+                LevelStep::Settled => {
+                    // A body fetched again that queues nothing is released as any fetched body.
+                    if let Some(hash) = self.resident.get(&id).and_then(|r| r.hash) {
+                        if store.has_pixels(&hash) && self.levels.requested.remove(&hash) {
+                            self.uploaded_hashes.insert(hash);
+                        }
+                    }
+                }
                 LevelStep::Reduced => {
                     if self.levels.reduced.insert(id) {
                         self.note(ApplyShortcut::TextureLevelsReduced.as_str(), 1);
@@ -125,7 +138,8 @@ impl Applier {
                     if self.levels.requested.insert(hash) {
                         self.levels.fetches.push(hash);
                     } else if store.has_pixels(&hash) {
-                        // It came back with no chain: release it as any fetched body.
+                        // It came back still unlooked (transcoded before the grant was set):
+                        // release it as any fetched body.
                         self.uploaded_hashes.insert(hash);
                     }
                 }
@@ -139,6 +153,20 @@ impl Applier {
             self.levels.requested.retain(|h| held.contains(h));
             self.levels.fetches.retain(|h| held.contains(h));
         }
+    }
+
+    /// A session without the grant keeps no levels: a texture inherited with them leaves
+    /// residency, so that the first apply uploads its level 0 alone. Call after the
+    /// inheritance, before that apply.
+    pub fn drop_inherited_levels(&mut self) {
+        let ids: Vec<Id> = self.list.texture_levels.keys().copied().collect();
+        self.levels = LevelState::default();
+        self.drop_residents(ids);
+    }
+
+    /// The GPU bytes of the levels below level 0, queued or uploaded.
+    pub fn gpu_level_bytes(&self) -> u64 {
+        self.list.texture_levels.values().sum()
     }
 
     /// A lost context holds no levels, and a fetch asked before it may never be answered.
