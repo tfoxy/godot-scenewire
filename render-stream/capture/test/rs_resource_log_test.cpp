@@ -244,6 +244,39 @@ void canvas2d_ids_match_mirror() {
   channel(1, 0x200);
   expect_line(8, 9);
 
+  // An adopted canvas texture: the log replays the calls, then states the mirror's one entry.
+  Mirror adopting;
+  adopting.set_canvas2d(true);
+  adopting.reset();
+  adopting.set_root(0x1000, 0x2000, {1, 0, 0, 1, 0, 0});
+  ResourceLog replay;
+  replay.set_canvas2d(true);
+  replay.start(1000000, 0x1000);
+  adopting.texture_2d_placeholder_create(0x200, 1);
+  replay.texture_2d_placeholder_create(ctx, 0x200);
+  adopting.canvas_texture_adopt(0x300, 0x200, 0x200, 0, 0, 0, 1, {});
+  replay.canvas_texture_create(ctx, 0x300);
+  replay.canvas_texture_set_channel(ctx, 0x300, 0, 0x200);
+  replay.canvas_texture_set_channel(ctx, 0x300, 1, 0x200);
+  replay.take_lines();
+  replay.canvas_texture_adopted(ctx, 0x300);
+  const auto adopted = split_lines(replay.take_lines());
+  EXPECT(adopted.size() == 1);
+  if (adopted.size() == 1) {
+    EXPECT(str_field(adopted[0], "op") == "adopt");
+    EXPECT(str_field(adopted[0], "kind") == "canvas");
+    EXPECT(num_field(adopted[0], "version") == 1);
+  }
+  adopting.canvas_texture_set_shading(0x300, {0.5f, 0.5f, 0.5f, 1.0f}, 0.5f, 2);
+  replay.canvas_texture_set_shading(ctx, 0x300, {0.5f, 0.5f, 0.5f, 1.0f}, 0.5f);
+  const auto shaded = split_lines(replay.take_lines());
+  EXPECT(shaded.size() == 1 && num_field(shaded[0], "version") == 2);
+  long long published = -1;
+  for (const auto &entry : adopting.snapshot(1, 2).state.textures) {
+    if (entry.id == 2) published = static_cast<long long>(entry.version);
+  }
+  EXPECT(published == 2);
+
   // Without the switch: no shading line, and a normal map refuses the texture as before.
   ResourceLog plain;
   plain.start(1000000, 0x1000);

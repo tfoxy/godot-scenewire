@@ -1218,6 +1218,26 @@ void ResourceLog::canvas_texture_set_shading(const TapContext &ctx, std::uint64_
   emit(line);
 }
 
+void ResourceLog::canvas_texture_adopted(const TapContext &ctx, std::uint64_t canvas_texture) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!active_ || !canvas2d_) {
+    return;
+  }
+  Entry *ct = find(canvas_texture);
+  if (ct == nullptr) {
+    return;
+  }
+  ct->version = 1;
+  Line line = base_line(ctx, "adopt");
+  line.rid = canvas_texture;
+  line.id = ct->id;
+  line.version = ct->version;
+  line.kind = ct->kind;
+  line.status = ct->status;
+  line.reason = ct->reason;
+  emit(line);
+}
+
 void ResourceLog::canvas_texture_set_filter(const TapContext &ctx, std::uint64_t canvas_texture,
                                             std::int32_t filter, bool omitted) {
 #if !SCENEWIRE_DEV_PATHS

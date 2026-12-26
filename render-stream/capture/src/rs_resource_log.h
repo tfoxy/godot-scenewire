@@ -441,6 +441,9 @@ class ResourceLog {
   void set_canvas2d(bool on);
   void canvas_texture_set_shading(const TapContext &ctx, std::uint64_t canvas_texture,
                                   const rs2::Color4 &color, float shininess, bool omitted = false);
+  // canvas2d, after the calls that replay an adopted canvas texture: the mirror publishes it as
+  // one entry at version 1, so the log states that entry in an `adopt` line.
+  void canvas_texture_adopted(const TapContext &ctx, std::uint64_t canvas_texture);
 #if SCENEWIRE_DEV_PATHS
   void canvas_item_set_default_texture_filter(const TapContext &ctx, std::uint64_t item,
                                               std::int32_t filter);

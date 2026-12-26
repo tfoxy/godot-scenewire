@@ -534,6 +534,7 @@ bool hooks_adopt_canvas_texture(uint64_t rid, uint64_t diffuse, uint64_t normal,
   if (g_canvas2d) {
     resources().canvas_texture_set_shading(tap_context(), rid, shading.color, shading.shininess,
                                            false);
+    resources().canvas_texture_adopted(tap_context(), rid);
   }
   return true;
 }
