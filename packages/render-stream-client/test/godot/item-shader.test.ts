@@ -978,6 +978,47 @@ void vertex() { VERTEX.y += a_lift; }`,
     expect(t.vertexGlsl).toContain("VERTEX.y += GSW_GLOBAL_a_lift;");
   });
 
+  it("declares material and instance uniforms the executor would skip under another name", () => {
+    const t = item(
+      `uniform vec4 u_tint : source_color = vec4(0.5, 0.25, 1.0, 1.0);
+uniform int gsw_count = 3;
+uniform float u_steps[2];
+instance uniform float a_lift = 0.5;
+uniform sampler2D gsw_image : filter_nearest, hint_default_black;
+uniform sampler2D u_screen : hint_screen_texture;
+uniform float plain = 1.0;
+void vertex() { VERTEX.y += a_lift; }`,
+      "COLOR = texture(gsw_image, UV) * u_tint * u_steps[1] * plain + texture(u_screen, SCREEN_UV) * float(gsw_count % 2);",
+    );
+    expect(t.uniforms.map((u) => [u.name, u.glslName, u.instance])).toEqual([
+      ["u_tint", "GSW_UNIFORM_u_tint", false],
+      ["gsw_count", "GSW_UNIFORM_gsw_count", false],
+      ["u_steps", "GSW_UNIFORM_u_steps", false],
+      ["a_lift", "GSW_UNIFORM_a_lift", true],
+      ["plain", undefined, false],
+    ]);
+    expect(t.uniforms[1].unset).toEqual([3]);
+    expect(t.samplers).toMatchObject([
+      { name: "gsw_image", glslName: "GSW_UNIFORM_gsw_image" },
+    ]);
+    expect(t.screenTexture?.names).toEqual(["u_screen"]);
+    expect(t.glsl).toContain("uniform float GSW_UNIFORM_u_steps[2];");
+    expect(t.glsl).toContain(
+      "texture(GSW_UNIFORM_gsw_image, UV) * GSW_UNIFORM_u_tint * GSW_UNIFORM_u_steps[1] * plain",
+    );
+    // An int uniform stays an int context under its new name.
+    expect(t.glsl).toContain("GSW_UNIFORM_gsw_count % 2)");
+    expect(t.vertexGlsl).toContain("VERTEX.y += GSW_UNIFORM_a_lift;");
+    for (const glsl of [t.glsl, t.vertexGlsl])
+      expect(glsl).not.toMatch(/(?<!\w)(u_tint|u_steps|a_lift|gsw_\w+)(?!\w)/);
+  });
+
+  it("names a refused uniform as the shader does", () => {
+    expect(() =>
+      item("uniform mat4 u_basis;", "COLOR.r = u_basis[0][0];"),
+    ).toThrow('uniform "u_basis": matrix uniforms are not supported');
+  });
+
   it("renames a global past a name the shader already uses", () => {
     const t = item(
       "global uniform float u_gain;\nuniform float GSW_GLOBAL_u_gain;",

@@ -164,7 +164,7 @@ export type ItemUniformType =
 
 export interface ItemShaderUniform {
   name: string;
-  /** A global's name in the module, where it differs from `name` (the renderer's prefixes). */
+  /** Its name in the module, where it differs from `name` (the renderer's prefixes). */
   glslName?: string;
   type: ItemUniformType;
   /** Element count for `name[N]`, absent for a non-array. */
@@ -293,9 +293,9 @@ const GLOBAL_ONLY = /^(bvec[234]|uint|uvec[234]|mat[234])$/;
 /** A `global uniform` named by the word `sanitizeReservedIdentifiers` renames. */
 const RENAMED_GLOBAL =
   /\bglobal\s+uniform\s+(?:(?:lowp|mediump|highp)\s+)?\w+\s+input\b/;
-/** A `global uniform` declaration, capturing the name. */
-const GLOBAL_DECLARATION =
-  /\bglobal\s+uniform\s+(?:(?:lowp|mediump|highp)\s+)?\w+\s+([A-Za-z_]\w*)/g;
+/** A uniform declaration: its `global`, its name, and the array length, hints and default. */
+const UNIFORM_DECLARATION =
+  /(?:\b(global)\s+)?\buniform\s+(?:(?:lowp|mediump|highp)\s+)?\w+\s+([A-Za-z_]\w*)([^;]*)/g;
 /** The unsigned and boolean-vector types, which only a global brings into the code. */
 const UNSIGNED_OR_BVEC = /^(uint|uvec[234]|bvec[234])$/;
 
@@ -654,24 +654,28 @@ export function transpileGodotItemShader(
     withoutLight = renameIdentifier(withoutLight, v.name, to);
     v.name = to;
   }
-  // Globals: the executor leaves uniforms named like the renderer's own alone, so one so named is
-  // declared under another name. The table still goes by the shader's name (`glslName`).
+  // Uniforms: the executor leaves those named like the renderer's own alone, so one so named is
+  // declared under another name. Its values still go by the shader's name (`glslName`). A screen
+  // sampler is no uniform of the module: every use of it becomes SCREEN_TEXTURE.
   const sourceNames = new Map<string, string>();
-  const declaredGlobals = [...withoutLight.matchAll(GLOBAL_DECLARATION)].map(
-    (m) => m[1],
-  );
-  for (const name of declaredGlobals) {
-    if (!RENDERER_NAME.test(name)) continue;
-    let to = `GSW_GLOBAL_${name}`;
+  let hasGlobal = false;
+  for (const m of [...withoutLight.matchAll(UNIFORM_DECLARATION)]) {
+    const [, global, name, rest] = m;
+    if (global !== undefined) hasGlobal = true;
+    if (!RENDERER_NAME.test(name) || /\bhint_screen_texture\b/.test(rest))
+      continue;
+    const prefix = global !== undefined ? "GSW_GLOBAL" : "GSW_UNIFORM";
+    let to = `${prefix}_${name}`;
     for (let n = 1; hasToken(withoutLight, to); n++)
-      to = `GSW_GLOBAL${n}_${name}`;
+      to = `${prefix}${n}_${name}`;
     withoutLight = renameIdentifier(withoutLight, name, to);
     sourceNames.set(to, name);
   }
-  const named = (name: string) => {
-    const source = sourceNames.get(name);
-    return source === undefined ? { name } : { name: source, glslName: name };
-  };
+  const sourceName = (name: string) => sourceNames.get(name) ?? name;
+  const named = (name: string) =>
+    sourceNames.has(name)
+      ? { name: sourceName(name), glslName: name }
+      : { name };
   // Godot runs a missing fragment() as an empty one (COLOR stays the texture × colour).
   if (!/void\s+fragment\s*\(\s*\)\s*\{/.test(withoutLight))
     withoutLight = `${withoutLight}\nvoid fragment() {}\n`;
@@ -762,30 +766,30 @@ export function transpileGodotItemShader(
       // A matrix parameter arrives as a Transform2D/Basis/Projection whose std140 layout this
       // subset does not port (material_storage.cpp:263-349).
       throw new UnsupportedShaderError(
-        `uniform "${u.name}": matrix uniforms are not supported`,
+        `uniform "${sourceName(u.name)}": matrix uniforms are not supported`,
       );
     }
     if (!(u.type in COMPONENTS) || (!global && GLOBAL_ONLY.test(u.type))) {
       throw new UnsupportedShaderError(
-        `uniform "${u.name}": type ${u.type} is not supported`,
+        `uniform "${sourceName(u.name)}": type ${u.type} is not supported`,
       );
     }
     const type = u.type as ItemUniformType;
     for (const hint of d.hints) {
       if (!ALLOWED_UNIFORM_HINTS.test(hint)) {
         throw new UnsupportedShaderError(
-          `uniform "${u.name}": hint "${hint}" is not supported`,
+          `uniform "${sourceName(u.name)}": hint "${hint}" is not supported`,
         );
       }
     }
     if (global && u.arrayLength !== undefined) {
       throw new UnsupportedShaderError(
-        `global uniform "${u.name}": arrays are not supported`,
+        `global uniform "${sourceName(u.name)}": arrays are not supported`,
       );
     }
     if (d.defaultText !== null && u.arrayLength !== undefined) {
       throw new UnsupportedShaderError(
-        `uniform "${u.name}": array defaults are not supported`,
+        `uniform "${sourceName(u.name)}": array defaults are not supported`,
       );
     }
     if (global && unread(u.name)) continue;
@@ -793,7 +797,7 @@ export function transpileGodotItemShader(
     const def =
       global || d.defaultText === null
         ? null
-        : expandDefault(d.defaultText, type, u.name);
+        : expandDefault(d.defaultText, type, sourceName(u.name));
     uniforms.push({
       ...named(u.name),
       type,
@@ -810,19 +814,19 @@ export function transpileGodotItemShader(
     const d = declOf(s.name);
     if (d.qualifier === "instance") {
       throw new UnsupportedShaderError(
-        `${d.qualifier} sampler "${s.name}" is not supported`,
+        `${d.qualifier} sampler "${sourceName(s.name)}" is not supported`,
       );
     }
     for (const hint of d.hints) {
       if (!ALLOWED_SAMPLER_HINTS.test(hint)) {
         throw new UnsupportedShaderError(
-          `sampler "${s.name}": hint "${hint}" is not supported`,
+          `sampler "${sourceName(s.name)}": hint "${hint}" is not supported`,
         );
       }
     }
     if (/^\s*\[/.test(declarationTail(withoutLight, s.name))) {
       throw new UnsupportedShaderError(
-        `sampler "${s.name}": sampler arrays are not supported`,
+        `sampler "${sourceName(s.name)}": sampler arrays are not supported`,
       );
     }
     if (d.qualifier === "global" && unread(s.name)) continue;
@@ -892,7 +896,7 @@ export function transpileGodotItemShader(
   for (const u of uniforms)
     if (u.integer && u.type !== "bool") intNames.add(u.glslName ?? u.name);
   // Without a global the output stays as it was.
-  const bitwise = declaredGlobals.length > 0;
+  const bitwise = hasGlobal;
   const promote = (text: string) =>
     promoteIntLiterals(text, intNames, { arithmetic: true, bitwise });
 
