@@ -486,6 +486,14 @@ impl Planner {
                     && (e.kind == TextureKind::Canvas)
                         != (self.textures[&id].kind == TexKind::Canvas)
             });
+            // Under `canvas2d` a resident texture that turns into a viewport's picture or a proxy,
+            // which have no RID here, goes too: a map would otherwise keep drawing its old image.
+            let lost_picture = self.globals.granted()
+                && st.textures.get(&id).is_some_and(|e| {
+                    e.status == EntryStatus::Ok
+                        && matches!(e.kind, TextureKind::Viewport | TextureKind::Proxy)
+                });
+            let cross_kind = cross_kind || lost_picture;
             // Content superseded by an image still awaiting its ASTC variant must not keep drawing.
             let superseded = st.textures.get(&id).is_some_and(|e| {
                 let t = &self.textures[&id];

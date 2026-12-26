@@ -520,6 +520,44 @@ fn default_maps(stats: &Vt) -> Vec<(Id, String)> {
 }
 
 #[test]
+fn a_map_that_loses_its_picture_to_another_kind_drops_the_old_image() {
+    for kind in [TextureKind::Viewport, TextureKind::Proxy] {
+        let mut r = lit();
+        apply(&mut r);
+        let (ct, normal) = (texture_word(&r, 6), texture_word(&r, 7));
+        // The canvas texture's own version does not change.
+        entry(&mut r, 7, kind);
+        let (ops, stats) = r.apply_ops();
+        let calls = decode(&ops);
+        assert!(calls.contains(&Call::Free(normal)), "{kind:?}: {calls:?}");
+        assert!(calls.contains(&Call::Channel(ct, NORMAL, NO_RID)));
+        assert!(calls.contains(&Call::Draw(item_word(&r, 1), ct)));
+        assert_eq!(default_maps(&stats), [(6, "normal".into())]);
+        assert_eq!(apply(&mut r), []);
+    }
+}
+
+#[test]
+fn without_the_grant_an_image_that_turns_into_another_kind_changes_nothing() {
+    for kind in [TextureKind::Viewport, TextureKind::Proxy] {
+        let mut r = Receiver::with_grant(false);
+        r.image(5, 4);
+        canvas(&mut r, 6, Some(5), None, None, PLAIN);
+        r.st.textures
+            .get_mut(&6)
+            .unwrap()
+            .canvas
+            .as_mut()
+            .unwrap()
+            .maps = None;
+        item(&mut r, 1, 6);
+        apply(&mut r);
+        entry(&mut r, 5, kind);
+        assert_eq!(apply(&mut r), [], "{kind:?}");
+    }
+}
+
+#[test]
 fn a_map_without_a_rid_takes_the_default_and_is_noted_once() {
     for kind in [TextureKind::Viewport, TextureKind::Proxy] {
         let mut r = lit();

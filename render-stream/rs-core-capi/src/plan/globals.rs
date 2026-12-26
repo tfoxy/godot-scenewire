@@ -90,6 +90,10 @@ struct Added {
 }
 
 impl Globals {
+    pub(super) fn granted(&self) -> bool {
+        self.granted
+    }
+
     pub(super) fn set_granted(&mut self, granted: bool) {
         self.granted = granted;
         if granted && self.instance.is_none() {
