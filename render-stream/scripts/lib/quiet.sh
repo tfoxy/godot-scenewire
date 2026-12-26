@@ -1141,6 +1141,14 @@ quiet_acquire() {
 	QUIET__DEPTH=1
 }
 
+# quiet__rig_hold_gone <id>: rig answers and lists no such hold. No answer is not "gone".
+quiet__rig_hold_gone() {
+	local status
+	status="$(rig status --json)" || return 1
+	python3 -c 'import json, sys
+sys.exit(any(h["id"] == sys.argv[1] for h in json.load(sys.stdin)["holders"]))' "$1" <<<"$status"
+}
+
 quiet_release() {
 	[ "$QUIET__DEPTH" -gt 0 ] || return 0
 	QUIET__DEPTH=$((QUIET__DEPTH - 1))
@@ -1148,7 +1156,8 @@ quiet_release() {
 	if [ -n "$QUIET__RIG_HOLD" ]; then
 		local rc=0
 		rig release --hold "$QUIET__RIG_HOLD" || rc=$?
-		if [ "$rc" != 0 ]; then QUIET__DEPTH=1; return "$rc"; fi
+		# rig can report a failure after the hold has ended, or find that it already has.
+		if [ "$rc" != 0 ] && ! quiet__rig_hold_gone "$QUIET__RIG_HOLD"; then QUIET__DEPTH=1; return "$rc"; fi
 		QUIET__RIG_HOLD=""
 		quiet__rig_log_release
 	else

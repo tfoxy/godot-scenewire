@@ -26,6 +26,59 @@ check() {
 		echo "FAIL $name"
 	fi
 }
+# quiet_release when `rig release` fails: success only if rig answers that the hold is gone.
+quiet_rig_release_cases() {
+	local mode want real_rig
+	real_rig="$(command -v rig)"
+	mkdir -p "$OUT/rig-release-bin"
+	cat >"$OUT/rig-release-bin/rig" <<'SH'
+#!/usr/bin/env bash
+case "$GSW_TEST_RELEASE:$1" in
+reported:release) "$GSW_TEST_REAL_RIG" "$@" && exit 9 ;;
+kept:release | blind:release) exit 9 ;;
+blind:status) echo '{"holders":[]}' && exit 1 ;;
+esac
+exec "$GSW_TEST_REAL_RIG" "$@"
+SH
+	chmod +x "$OUT/rig-release-bin/rig"
+	cat >"$OUT/rig-release.sh" <<'SH'
+source "$1"
+out="$2" mode="$3"
+export QUIET_LOG="$out/rig-release-$mode.jsonl"
+quiet_acquire exclusive "release-$mode"
+hold="$QUIET__RIG_HOLD"
+[ "$mode" != dropped ] || rig release --hold "$hold"
+export PATH="$out/rig-release-bin:$PATH" GSW_TEST_RELEASE="$mode"
+rc=0
+quiet_release || rc=$?
+printf '%s %s %s\n' "$rc" "$QUIET__DEPTH" "${QUIET__RIG_HOLD:-none}" >"$out/rig-release-$mode.result"
+GSW_TEST_RELEASE=normal
+rig status --json >"$out/rig-release-$mode.status"
+[ -z "$QUIET__RIG_HOLD" ] || rig release --hold "$hold"
+SH
+	for mode in normal reported dropped kept blind; do
+		GSW_TEST_REAL_RIG="$real_rig" GSW_TEST_RELEASE=normal timeout 20 \
+			bash "$OUT/rig-release.sh" "$Q" "$OUT" "$mode" >"$OUT/rig-release-$mode.log" 2>&1
+		case "$mode" in kept | blind) want=held ;; *) want=released ;; esac
+		check "rig release: $mode leaves the hold $want and reports it" python3 - "$OUT" "$mode" "$want" <<'PY'
+from pathlib import Path
+import json, sys
+p, mode, want = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+rc, depth, hold = (p / f'rig-release-{mode}.result').read_text().split()
+owners = [h['owner'] for h in json.loads((p / f'rig-release-{mode}.status').read_text())['holders']]
+events = [e['event'] for e in map(json.loads, (p / f'rig-release-{mode}.jsonl').read_text().splitlines())]
+if want == 'released':
+    assert (rc, depth, hold) == ('0', '0', 'none'), (rc, depth, hold)
+    assert f'gsw:release-{mode}' not in owners, owners
+    assert events == ['acquire', 'release'], events
+else:
+    # rig's own status is kept, and the hold stays this shell's to release.
+    assert (rc, depth) == ('9', '1') and hold != 'none', (rc, depth, hold)
+    assert f'gsw:release-{mode}' in owners, owners
+    assert events == ['acquire'], events
+PY
+	done
+}
 quiet_rig_pool_cases() (
 	unset GSW_QUIET_DIR GSW_QUIET_LOCK RS_QUIET_LOCK_DIR GSW_QUIET_WAIT_BUDGET_S GSW_QUIET_WAIT_LEDGER
 	export XDG_RUNTIME_DIR="$OUT/rig-pool-runtime" GSW_QUIET_VIA_RIG=1 GSW_QUIET_SHARE_MAX_S=0
@@ -467,6 +520,7 @@ assert s['modes']['exclusive']['holds'] >= 2
 assert s['modes']['shared']['holds'] >= 3
 assert not s['open_holds'], s
 PY
+	quiet_rig_release_cases
 	# The shim catches recursion. The approval check is the one call allowed: it reads files only and
 	# takes no registry lock, so it cannot wait for the rig process that runs the adapter.
 	cat >"$OUT/rig-pool-bin/rig" <<SH

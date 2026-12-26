@@ -551,5 +551,7 @@ gs_teardown() {
 		fi
 	fi
 	rm -f "$pidfile" "$ticksfile"
-	echo "gamescope.sh: torn down compositor (was pid ${pid:-?})" >&2
+	# The status is the teardown's: the terminal can be gone by the time of this message. The
+	# subshell ignores PIPE, so that a stderr without a reader does not end the caller either.
+	(trap '' PIPE; echo "gamescope.sh: torn down compositor (was pid ${pid:-?})" >&2) || true
 }
