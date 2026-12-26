@@ -296,7 +296,8 @@ enum Op : uint32_t {
   GlobalShaderAdd = 93,
   GlobalShaderSet = 94,
   GlobalShaderRemove = 95,
-  OP_COUNT = 96,
+  CanvasTextureSetShading = 96,
+  OP_COUNT = 97,
 };
 
 // PM6a: the `which` operand of the generic particles setters (ops.rs PT_*).

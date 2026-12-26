@@ -390,7 +390,7 @@ fn session_abi_accepts_only_current_version() {
 #[test]
 fn op_table_matches_the_shim() {
     // receiver/ext/rs_core_capi.h's OP_COUNT.
-    assert_eq!(rs_core_capi::ops::OP_COUNT, 96);
+    assert_eq!(rs_core_capi::ops::OP_COUNT, 97);
 }
 
 /// The /24 scene recordings re-issue the canvas-group

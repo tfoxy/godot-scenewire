@@ -621,20 +621,27 @@ impl Planner {
     /// Invalidate CanvasTexture caches while the channel image's RD uniform sets are still valid.
     /// Replacing or freeing the image implicitly frees those sets; a later CanvasTexture cache
     /// invalidation would otherwise try to free the stale IDs again. Visit only actual bindings.
-    pub(super) fn clear_channel_caches(&mut self, image: Id, ops: &mut OpBuf) {
+    pub(super) fn clear_channel_caches(&mut self, id: Id, ops: &mut OpBuf) {
         // `canvas2d`: a sampler global drops its reference to the image too.
-        if let Some(t) = self.textures.get(&image) {
+        if let Some(t) = self.textures.get(&id) {
             self.globals.release_texture(t.serial, ops);
         }
-        let Some(users) = self.canvas_channel_users.get(&image) else {
+        let Some(users) = self.canvas_channel_users.get(&id) else {
             return;
         };
-        let image = &self.textures[&image];
+        let image = &self.textures[&id];
+        // Setting one channel to what it holds drops every cached set of the CanvasTexture.
         for canvas in users {
             let canvas = &self.textures[canvas];
+            let channel = canvas
+                .bound
+                .images
+                .iter()
+                .position(|&x| x == Some(id))
+                .expect("a channel user binds the image");
             ops.op(Op::CanvasTextureSetChannel, 1);
             ops.rid(RidRef::Texture(canvas.handle));
-            ops.u(0); // CANVAS_TEXTURE_CHANNEL_DIFFUSE
+            ops.u(channel as u32);
             ops.rid(RidRef::Texture(image.handle));
         }
     }
@@ -746,7 +753,7 @@ impl Planner {
         self.mattex.clear();
         self.canvas_ids.clear();
         self.canvas_channel_users.clear();
-        self.awaited_diffuses.clear();
+        self.awaited_channels.clear();
         self.failed_uploads.clear();
         self.skipped_items.clear();
         self.tex_skips.borrow_mut().clear();

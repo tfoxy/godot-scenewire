@@ -10,7 +10,7 @@ const ON_ROOT: Parent = Parent {
 
 /// The operations these tests read. Every other one the sessions here emit is only skipped.
 #[derive(Clone, PartialEq, Debug)]
-enum Call {
+pub(in crate::plan) enum Call {
     Add(String, u32, Vec<u8>),
     Set(String, Vec<u8>),
     Remove(String),
@@ -111,23 +111,23 @@ fn decode(ops: &OpBuf) -> Vec<Call> {
 }
 
 /// One receiver with a stream state, applying what changed as the validator would report it.
-struct Receiver {
-    p: Planner,
-    st: ResolvedState,
+pub(in crate::plan) struct Receiver {
+    pub(in crate::plan) p: Planner,
+    pub(in crate::plan) st: ResolvedState,
     last: ResolvedState,
     library: HashMap<String, Library>,
-    provided: HashMap<Hash, Vec<u8>>,
+    pub(in crate::plan) provided: HashMap<Hash, Vec<u8>>,
     notes: Vec<(Id, String)>,
     adds: usize,
     removes: usize,
 }
 
 impl Receiver {
-    fn new() -> Receiver {
+    pub(in crate::plan) fn new() -> Receiver {
         Receiver::with_grant(true)
     }
 
-    fn with_grant(granted: bool) -> Receiver {
+    pub(in crate::plan) fn with_grant(granted: bool) -> Receiver {
         let mut p = Planner::new();
         p.set_canvas2d(granted);
         let mut st = ResolvedState::empty(render_stream_core::wire::LATEST);
@@ -165,7 +165,7 @@ impl Receiver {
     }
 
     /// A shader, a material of it and an item that names the material, all with this id.
-    fn draw(&mut self, id: Id, code: &str) {
+    pub(in crate::plan) fn draw(&mut self, id: Id, code: &str) {
         self.shader(id, code);
         self.st.materials.insert(
             id,
@@ -276,7 +276,7 @@ impl Receiver {
     }
 
     /// An image of `side` pixels square.
-    fn image(&mut self, id: Id, side: u32) {
+    pub(in crate::plan) fn image(&mut self, id: Id, side: u32) {
         let data = vec![255; (side * side * 4) as usize];
         let meta = format!(
             r#"{{"type":"texture-2d","format":"RGBA8","width":{side},"height":{side},"mipmaps":false,"data_bytes":{}}}"#,
@@ -341,6 +341,13 @@ impl Receiver {
     }
 
     fn apply(&mut self) -> Vec<Call> {
+        let (ops, stats) = self.apply_ops();
+        self.notes = skipped_notes(&stats);
+        self.count(decode(&ops))
+    }
+
+    /// One apply's operations and statistics.
+    pub(in crate::plan) fn apply_ops(&mut self) -> (OpBuf, Vt) {
         self.accept();
         let payloads = Payloads {
             provided: &self.provided,
@@ -354,11 +361,10 @@ impl Receiver {
         self.p
             .apply(&self.st, &payloads, &mut ops, &mut stats)
             .unwrap();
-        self.notes = skipped_notes(&stats);
-        self.count(decode(&ops))
+        (ops, stats)
     }
 
-    fn end(&mut self) -> Vec<Call> {
+    pub(in crate::plan) fn end(&mut self) -> Vec<Call> {
         let mut ops = OpBuf::default();
         self.p.dispose(&mut ops);
         self.last = ResolvedState::empty(render_stream_core::wire::LATEST);

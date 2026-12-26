@@ -452,6 +452,41 @@ enum TexKind {
     Canvas,
 }
 
+/// A CanvasTexture's channels, at Godot's `CanvasTextureChannel` numbers: diffuse, normal, specular.
+const CHANNELS: usize = 3;
+
+/// The texture ids a canvas texture's channels name. Maps exist only under `canvas2d`.
+fn canvas_channels(ct: &CanvasTexture) -> [Option<Id>; CHANNELS] {
+    let maps = ct.maps.unwrap_or(CanvasMaps {
+        normal: None,
+        specular: None,
+        specular_shininess: [1.0; 4],
+    });
+    [ct.diffuse, maps.normal, maps.specular]
+}
+
+/// What the last binding of a CanvasTexture set.
+#[derive(Clone, Copy, Debug)]
+struct CanvasBound {
+    /// Per channel, the serial of the texture RID bound (0: none, or `RID()`).
+    serials: [u64; CHANNELS],
+    /// Per channel, the texture id bound, mirrored in `canvas_channel_users`.
+    images: [Option<Id>; CHANNELS],
+    /// The bits of the specular red, green, blue and shininess.
+    shading: [u32; 4],
+}
+
+/// What Godot creates a CanvasTexture with.
+impl Default for CanvasBound {
+    fn default() -> CanvasBound {
+        CanvasBound {
+            serials: [0; CHANNELS],
+            images: [None; CHANNELS],
+            shading: [1.0f32.to_bits(); 4],
+        }
+    }
+}
+
 #[derive(Debug)]
 struct TexM {
     handle: u32,
@@ -463,11 +498,8 @@ struct TexM {
     height: i64,
     mipmaps: bool,
     canvas_version: i64,
-    /// P3-CT: the serial of the diffuse texture RID the last `canvas_texture_set_channel` bound
-    /// (0: none, or `RID()`).
-    canvas_diffuse_serial: u64,
-    /// The image id actually bound to this CanvasTexture, mirrored in `canvas_channel_users`.
-    canvas_diffuse: Option<Id>,
+    /// P3-CT: what a CanvasTexture was last bound to.
+    bound: CanvasBound,
     /// G8ku (D6 `keep`): the entry version the resident image was uploaded for.
     version: i64,
     /// The size the Godot texture draws at: its image's after a create or replace (Godot starts
@@ -871,6 +903,14 @@ struct SkippedShader {
     detail: String,
 }
 
+/// `canvas2d`: a map bound as the engine's default because this receiver has no RID for it.
+struct DefaultMap {
+    /// The canvas texture.
+    texture: Id,
+    /// `normal` or `specular`.
+    map: &'static str,
+}
+
 // ----------------------------------------------------------------------------------- planner
 
 #[derive(Default)]
@@ -951,13 +991,14 @@ pub struct Planner {
     mattex: BTreeSet<Id>,
     /// P3-CT: the texture ids whose entry was a canvas texture as of the last apply.
     canvas_ids: BTreeSet<Id>,
-    /// CanvasTexture -> the diffuse its draws wait for (`awaited_image`), as of the last apply.
-    /// Its own RID stays valid throughout, so a change here is what replays the items naming it.
-    awaited_diffuses: BTreeMap<Id, Id>,
+    /// CanvasTexture -> the channel image its draws wait for (`awaited_image`), as of the last
+    /// apply. Its own RID stays valid throughout, so a change here is what replays the items
+    /// naming it.
+    awaited_channels: BTreeMap<Id, Id>,
     /// Images whose upload Godot refused with nothing resident before it: loading, like an awaited
     /// one, until the fallback uploads.
     failed_uploads: BTreeSet<Id>,
-    /// Resident image -> live CanvasTextures currently binding it (diffuse is the supported channel).
+    /// Resident image -> live CanvasTextures currently binding it, on any channel.
     canvas_channel_users: BTreeMap<Id, BTreeSet<Id>>,
     /// G8kf (render-stream.md "Textures and variants"): texture id -> the items whose last replay
     /// skipped a command naming it as undrawable. When an apply uploads that texture (a
@@ -1307,11 +1348,12 @@ impl Planner {
         out
     }
 
-    /// P3-CT: the diffuses of the named `ok` canvas textures (named by an item, or through
-    /// `named_now`, the named materials' textures). A canvas texture draws its diffuse, so the
-    /// diffuse is named through it although no command names it (render-stream.md "Textures and variants").
-    /// LAR8 retired GAP2-RX's adopted shortcut: an adopted canvas texture is named like any other.
-    fn canvas_diffuses(
+    /// P3-CT: the channel textures (diffuse, normal and specular) of the named `ok` canvas
+    /// textures (named by an item, or through `named_now`, the named materials' textures). A
+    /// canvas texture draws them, so they are named through it although no command names them
+    /// (render-stream.md "Textures and variants"). LAR8 retired GAP2-RX's adopted shortcut: an
+    /// adopted canvas texture is named like any other.
+    fn canvas_images(
         &self,
         st: &ResolvedState,
         s: &Sync,
@@ -1330,15 +1372,15 @@ impl Planner {
             if !named(c) {
                 continue;
             }
-            if let Some(d) = e.canvas.as_ref().and_then(|ct| ct.diffuse) {
-                out.insert(d);
+            if let Some(ct) = &e.canvas {
+                out.extend(canvas_channels(ct).into_iter().flatten());
             }
         }
         out
     }
 
     /// The textures an apply of `st` names besides the items' own commands: the named materials'
-    /// (`material_textures`) and the named canvas textures' diffuses (`canvas_diffuses`).
+    /// (`material_textures`) and the named canvas textures' channels (`canvas_images`).
     fn indirect_textures(
         &self,
         st: &ResolvedState,
@@ -1348,8 +1390,8 @@ impl Planner {
     ) -> BTreeSet<Id> {
         let mut out = Self::material_textures(st, mats, shaders);
         out.extend(self.globals.textures(st, shaders));
-        let diffuses = self.canvas_diffuses(st, s, &out);
-        out.extend(diffuses);
+        let images = self.canvas_images(st, s, &out);
+        out.extend(images);
         out
     }
 
@@ -1626,6 +1668,10 @@ impl Planner {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "plan/canvas_map_tests.rs"]
+mod canvas_map_tests;
 
 #[cfg(test)]
 #[path = "plan_psv_tests.rs"]

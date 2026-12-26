@@ -84,7 +84,7 @@ impl Planner {
         let answer = self.texture_for_inner(st, tex);
         if !answer.0 {
             if let Some(id) = tex {
-                // An awaited CanvasTexture diffuse is what a later upload names.
+                // An awaited CanvasTexture channel is what a later upload names.
                 self.tex_skips.borrow_mut().push(self.awaited_image(st, id).unwrap_or(id));
             }
         }
@@ -96,21 +96,29 @@ impl Planner {
         self.texture_for_inner(st, Some(id)).0
     }
 
-    /// The image a draw of `id` still waits for: `id` itself or its CanvasTexture diffuse, when
-    /// the host is preparing the ASTC variant this receiver takes, or Godot refused the upload and
-    /// its fallback has not arrived, and nothing is resident.
+    /// The image a draw of `id` still waits for: `id` itself or the first channel of its
+    /// CanvasTexture, when the host is preparing the ASTC variant this receiver takes, or Godot
+    /// refused the upload and its fallback has not arrived, and nothing is resident. A draw waits
+    /// for the maps too: a map bound after the first draw would change what that draw sampled.
     fn awaited_image(&self, st: &ResolvedState, id: Id) -> Option<Id> {
         let e = st.textures.get(&id)?;
-        let image = match (e.kind, e.status) {
-            (TextureKind::Canvas, EntryStatus::Ok) => e.canvas.as_ref()?.diffuse?,
-            _ => id,
+        match (e.kind, e.status) {
+            (TextureKind::Canvas, EntryStatus::Ok) => canvas_channels(e.canvas.as_ref()?)
+                .into_iter()
+                .flatten()
+                .find(|&image| self.image_awaited(st, image)),
+            _ => self.image_awaited(st, id).then_some(id),
+        }
+    }
+
+    fn image_awaited(&self, st: &ResolvedState, image: Id) -> bool {
+        let Some(t) = st.textures.get(&image) else {
+            return false;
         };
-        let t = st.textures.get(&image)?;
         let failed = self.failed_uploads.contains(&image)
             && t.kind == TextureKind::Image
             && t.status == EntryStatus::Ok;
-        (!self.textures.contains_key(&image) && (failed || self.delivery.awaits(t)))
-            .then_some(image)
+        !self.textures.contains_key(&image) && (failed || self.delivery.awaits(t))
     }
 
     /// Whether `bytes` can be uploaded as the compressed variant `h` of `st`: a whole body with the
@@ -194,8 +202,12 @@ impl Planner {
             lost.insert(id);
             for canvas in self.canvas_channel_users.remove(&id).into_iter().flatten() {
                 if let Some(c) = self.textures.get_mut(&canvas) {
-                    c.canvas_diffuse = None;
-                    c.canvas_diffuse_serial = 0;
+                    for k in 0..CHANNELS {
+                        if c.bound.images[k] == Some(id) {
+                            c.bound.images[k] = None;
+                            c.bound.serials[k] = 0;
+                        }
+                    }
                 }
             }
         }
@@ -205,7 +217,7 @@ impl Planner {
             self.delivery.refuse(hash);
         }
         if !lost.is_empty() {
-            lost.extend(self.changed_awaited_diffuses(st));
+            lost.extend(self.changed_awaited_channels(st));
             let items: Vec<Id> = self
                 .named
                 .iter()
@@ -225,16 +237,17 @@ impl Planner {
         refused
     }
 
-    /// The canvas textures whose draws wait for another diffuse, or for none, than at the last
-    /// call. Neither their entry's items nor their own RID changed, so the caller replays them.
-    fn changed_awaited_diffuses(&mut self, st: &ResolvedState) -> Vec<Id> {
+    /// The canvas textures whose draws wait for another channel image, or for none, than at the
+    /// last call. Neither their entry's items nor their own RID changed, so the caller replays
+    /// them.
+    fn changed_awaited_channels(&mut self, st: &ResolvedState) -> Vec<Id> {
         let now: BTreeMap<Id, Id> = self
             .canvas_ids
             .iter()
             .filter_map(|id| Some((*id, self.awaited_image(st, *id)?)))
             .collect();
-        let before = std::mem::replace(&mut self.awaited_diffuses, now);
-        let now = &self.awaited_diffuses;
+        let before = std::mem::replace(&mut self.awaited_channels, now);
+        let now = &self.awaited_channels;
         before
             .iter()
             .filter(|(id, image)| now.get(id) != Some(image))
@@ -395,6 +408,7 @@ impl Planner {
         let mut mesh_uploads = MeshUploadRows::new(self.summary_uploads);
         let mut unsupported: Vec<UnsupportedCommand> = Vec::new();
         let mut skipped_shaders: Vec<SkippedShader> = Vec::new();
+        let mut default_maps: Vec<DefaultMap> = Vec::new();
 
         let s = self.sync(st);
         let mats_now = self.named_materials(st, &s);
@@ -436,7 +450,7 @@ impl Planner {
         let mut extra_items: BTreeSet<Id> = s.items.iter().map(|(id, _)| *id).collect();
         self.commit(s, mattex_now, mm_meshes_now);
         let mut tex_rid_changed = false;
-        // Textures whose RID goes away, or whose awaited diffuse changes, while item commands
+        // Textures whose RID goes away, or whose awaited channel changes, while item commands
         // still name them.
         let mut texture_rid_lost = BTreeSet::new();
         let mut canvas_bind: BTreeSet<Id> = BTreeSet::new();
@@ -482,12 +496,14 @@ impl Planner {
             }
             if cross_kind || superseded {
                 texture_rid_lost.insert(id);
-                // Without its diffuse a CanvasTexture would draw white.
+                // Without a channel a CanvasTexture would draw the engine's default for it.
                 texture_rid_lost.extend(self.canvas_channel_users.get(&id).into_iter().flatten());
             }
             self.clear_channel_caches(id, ops);
             let t = self.textures.remove(&id).unwrap();
-            self.remove_channel_user(id, t.canvas_diffuse);
+            for image in t.bound.images {
+                self.remove_channel_user(id, image);
+            }
             ops.op(Op::FreeRid, 1);
             ops.rid(RidRef::Texture(t.handle));
             self.freed_by_apply += 1;
@@ -539,8 +555,7 @@ impl Planner {
                                 height: 0,
                                 mipmaps: false,
                                 canvas_version: -1,
-                                canvas_diffuse_serial: 0,
-                                canvas_diffuse: None,
+                                bound: CanvasBound::default(),
                                 version: -1,
                                 logical: [0, 0],
                             },
@@ -575,8 +590,7 @@ impl Planner {
                                 height: 0,
                                 mipmaps: false,
                                 canvas_version: -1,
-                                canvas_diffuse_serial: 0,
-                                canvas_diffuse: None,
+                                bound: CanvasBound::default(),
                                 version: -1,
                                 logical: [0, 0],
                             },
@@ -655,8 +669,7 @@ impl Planner {
                                     height: 0,
                                     mipmaps: false,
                                     canvas_version: -1,
-                                    canvas_diffuse_serial: 0,
-                                    canvas_diffuse: None,
+                                    bound: CanvasBound::default(),
                                     version: -1,
                                     logical: [0, 0],
                                 },
@@ -734,47 +747,83 @@ impl Planner {
                 .canvas
                 .as_ref()
                 .expect("a canvas texture carries `canvas`");
-            let (diffuse, serial) = info
-                .diffuse
-                .and_then(|d| self.textures.get(&d))
-                .map(|d| (RidRef::Texture(d.handle), d.serial))
-                .unwrap_or((RidRef::None, 0));
+            let wanted = canvas_channels(info);
+            let mut rids = [RidRef::None; CHANNELS];
+            let mut serials = [0; CHANNELS];
+            for k in 0..CHANNELS {
+                if let Some(d) = wanted[k].and_then(|d| self.textures.get(&d)) {
+                    rids[k] = RidRef::Texture(d.handle);
+                    serials[k] = d.serial;
+                }
+            }
             // A channel whose image was freed must be cleared even without an entry-version change.
-            let rebind = serial != t.canvas_diffuse_serial;
-            if t.canvas_version == e.version && !rebind {
+            let previous = t.bound;
+            if t.canvas_version == e.version && serials == previous.serials {
                 continue;
             }
             let h = t.handle;
-            let previous_diffuse = t.canvas_diffuse;
-            self.remove_channel_user(id, previous_diffuse);
-            let bound_diffuse = info.diffuse.filter(|_| serial != 0);
-            if let Some(diffuse_id) = bound_diffuse {
+            for image in previous.images {
+                self.remove_channel_user(id, image);
+            }
+            let images: [Option<Id>; CHANNELS] =
+                std::array::from_fn(|k| wanted[k].filter(|_| serials[k] != 0));
+            for image in images.into_iter().flatten() {
                 self.canvas_channel_users
-                    .entry(diffuse_id)
+                    .entry(image)
                     .or_default()
                     .insert(id);
             }
             ops.op(Op::CanvasTextureSetChannel, 1);
             ops.rid(RidRef::Texture(h));
             ops.u(0); // CANVAS_TEXTURE_CHANNEL_DIFFUSE
-            ops.rid(diffuse);
+            ops.rid(rids[0]);
             ops.op(Op::CanvasTextureSetFilter, 1);
             ops.rid(RidRef::Texture(h));
             ops.u(filter_index(info.filter));
             ops.op(Op::CanvasTextureSetRepeat, 1);
             ops.rid(RidRef::Texture(h));
             ops.u(repeat_index(info.repeat));
+            // The maps and the shading are sent only when they differ from what is bound.
+            for k in 1..CHANNELS {
+                if serials[k] != previous.serials[k] {
+                    ops.op(Op::CanvasTextureSetChannel, 1);
+                    ops.rid(RidRef::Texture(h));
+                    ops.u(k as u32);
+                    ops.rid(rids[k]);
+                }
+            }
+            let mut shading = previous.shading;
+            if let Some(maps) = info.maps {
+                shading = maps.specular_shininess.map(f32::to_bits);
+                if shading != previous.shading {
+                    ops.op(Op::CanvasTextureSetShading, 1);
+                    ops.rid(RidRef::Texture(h));
+                    ops.fs(&maps.specular_shininess);
+                }
+            }
+            // A viewport's picture or a proxy has no RID here: the engine's default stays.
+            for (k, map) in [(1, "normal"), (2, "specular")] {
+                let undrawable = wanted[k]
+                    .and_then(|d| st.textures.get(&d))
+                    .is_some_and(|x| matches!(x.kind, TextureKind::Viewport | TextureKind::Proxy));
+                if serials[k] == 0 && undrawable {
+                    default_maps.push(DefaultMap { texture: id, map });
+                }
+            }
             let t = self.textures.get_mut(&id).unwrap();
             t.canvas_version = e.version;
-            t.canvas_diffuse_serial = serial;
-            t.canvas_diffuse = bound_diffuse;
+            t.bound = CanvasBound {
+                serials,
+                images,
+                shading,
+            };
         }
         if textures_moved
             && (self.delivery.has_family("astc")
                 || !self.failed_uploads.is_empty()
-                || !self.awaited_diffuses.is_empty())
+                || !self.awaited_channels.is_empty())
         {
-            texture_rid_lost.extend(self.changed_awaited_diffuses(st));
+            texture_rid_lost.extend(self.changed_awaited_channels(st));
         }
 
         // Meshes.
@@ -1223,6 +1272,7 @@ impl Planner {
             &uploads,
             &mesh_uploads,
             &skipped_shaders,
+            &default_maps,
             self.summary_uploads,
         );
         if let Some(skip) = &self.skip_readers {

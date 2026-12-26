@@ -544,4 +544,4 @@ impl Planner {
 
 #[cfg(test)]
 #[path = "globals_tests.rs"]
-mod tests;
+pub(super) mod tests;

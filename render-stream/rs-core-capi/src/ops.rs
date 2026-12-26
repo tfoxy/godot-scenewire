@@ -409,6 +409,8 @@ opcodes! {
     GlobalShaderSet = 94,
     // bytes name
     GlobalShaderRemove = 95,
+    // rid canvas texture, 4 f32 (specular red, green, blue, shininess)
+    CanvasTextureSetShading = 96,
 }
 
 // PM6a: the `which` operand of the generic particles setters (mirrored in rs_core_capi.h).
