@@ -693,6 +693,97 @@ void test_canvas2d_global_texture_hook() {
   hooks_set_viewports(true, false);
 }
 
+// canvas2d: the lean table runs with no OffmainGuard, so nothing counts it against a disarm. Its
+// thunks record only in state that lives from load to exit: no hook log, no adoption.
+void test_canvas2d_lean_state() {
+  using namespace grc;
+  Calibration calib;
+  calib.slots = {{"viewport_set_canvas_cull_mask", 1},
+                 {"viewport_set_snap_2d_transforms_to_pixel", 2},
+                 {"viewport_set_snap_2d_vertices_to_pixel", 3},
+                 {"free", 4},
+                 {"texture_replace", 5}};
+  for (const char *name : kGlobalShaderCalls) calib.slots.emplace_back(name, calib.slots.size() + 1);
+  hooks_set_viewports(false, false);
+  hooks_set_canvas2d(true);
+  HookPlan plan;
+  hooks_plan(calib, &plan);
+  const Iface saved = g_iface;
+  g_iface.variant_get_ptr_constructor = &fake_ptr_constructor;
+  g_iface.variant_get_ptr_destructor = nullptr;
+  g_iface.string_to_utf8_chars = &fake_utf8;
+  g_iface.variant_get_type = &fake_variant_type;
+  g_iface.get_variant_to_type_constructor = &fake_from_variant;
+  g_iface.variant_booleanize = &fake_booleanize;
+  std::vector<std::uint64_t> reads;
+  fake::World &world = fake::world();
+  world.overrides["RenderingServer.texture_2d_get"] =
+      [&reads](fake::Object *, const GDExtensionConstTypePtr *args, void *) {
+        reads.push_back(fake::arg_u64(args, 0));
+      };
+  rs::Mirror &mirror = rs::mirror_instance();
+  mirror.set_canvas2d(true);
+  rs::mirror_enable(true);  // resets the mirror, so the root comes after
+  mirror.set_root(7, 8, rs2::kIdentityXform);
+  const std::string name = "lean_sampler";
+  mirror.global_shader_call({rs::GlobalShaderCall::Remove, name, 0, {}});
+  rs::resource_log().start(0, 0, true);
+  rs::adopt_resources_begin(rs::AdoptFault::None, /*dummy_host=*/true);
+  hooks_set_main_thread();
+  hooks_set_test_inflight_delay_ms(1, false, true);
+  rs::resource_log().take_lines();
+  const std::uint64_t uncounted = hooks_test_uncounted_accesses();
+  const FakeVariant sampled{GDEXTENSION_VARIANT_TYPE_RID, static_cast<double>(0xabe101)};
+  std::thread([&] {
+    for (const std::size_t index : {1u, 2u, 3u, 6u, 8u, 9u, 5u, 4u}) {
+      for (const auto &slot : plan.replacements) {
+        if (slot.index != index || slot.lean_hook == nullptr) continue;
+        void *hook = slot.lean_hook;
+        void *&original = *slot.original_out;
+        if (index == 1) {
+          original = reinterpret_cast<void *>(&cull_original);
+          reinterpret_cast<void (*)(void *, Rid, std::uint32_t)>(hook)(nullptr, {7}, 5);
+        } else if (index <= 3) {
+          original = reinterpret_cast<void *>(&snap_original);
+          reinterpret_cast<void (*)(void *, Rid, bool)>(hook)(nullptr, {7}, true);
+        } else if (index == 4) {
+          original = reinterpret_cast<void *>(&free_original);
+          reinterpret_cast<void (*)(void *, Rid)>(hook)(nullptr, {0xabe102});
+        } else if (index == 5) {
+          original = reinterpret_cast<void *>(&replace_original);
+          reinterpret_cast<void (*)(void *, Rid, Rid)>(hook)(nullptr, {77}, {0xabe103});
+        } else if (index == 6) {
+          original = reinterpret_cast<void *>(&global_add);
+          reinterpret_cast<void (*)(void *, const void *, std::int32_t, const void *)>(hook)(
+              nullptr, &name, static_cast<std::int32_t>(rs::GlobalType::Sampler2d), &sampled);
+        } else {
+          original = reinterpret_cast<void *>(&global_set);
+          reinterpret_cast<void (*)(void *, const void *, const void *)>(hook)(nullptr, &name,
+                                                                              &sampled);
+        }
+      }
+    }
+  }).join();
+  expect(hooks_test_uncounted_accesses() == uncounted,
+         "a lean thunk reaches nothing of an arm off the main thread");
+  expect(rs::resource_log().take_lines().empty(), "a lean thunk writes no hook log line");
+  expect(reads.empty(), "a lean global call adopts nothing");
+  const auto seen = mirror.global_shader_value(name);
+  expect(seen && seen->tex_rid == 0xabe101, "a lean global call is still recorded");
+  const rs2::RootView view = mirror.root_view();
+  expect(view.canvas_cull_mask == 5 && view.snap_2d_transforms && view.snap_2d_vertices,
+         "and so are the lean root setters");
+  hooks_set_test_inflight_delay_ms(0);
+  rs::adopt_resources_end();
+  rs::resource_log().stop();
+  rs::mirror_enable(false);
+  mirror.set_canvas2d(false);
+  world.overrides.erase("RenderingServer.texture_2d_get");
+  g_iface = saved;
+  hooks_set_canvas2d(false);
+  hooks_set_viewports(true, false);
+}
+
 // The hooks' fake engine for the shader and material calls: each create names the next RID.
 std::uint64_t next_rid = 0;
 Rid rid_from_code(void *, const void *, const void *) { return {next_rid}; }
@@ -892,6 +983,7 @@ int main() {
   test_canvas2d_global_hooks();
   test_canvas2d_global_proof_free();
   test_canvas2d_global_texture_hook();
+  test_canvas2d_lean_state();
 #ifdef _WIN32
   _putenv_s("GRC_STREAM_VERSION", "24");
 #else
