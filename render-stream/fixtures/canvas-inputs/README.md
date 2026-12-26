@@ -36,6 +36,8 @@ shininess, a specular map for one that cannot be delivered, and that map back.
 | `c2d-off`         | none                           | no `canvas2d` key anywhere                                    |
 | `refuse-value`    | `GRC_CANVAS2D=2`               | refused, no recording (headless)                              |
 | `refuse-rigid3d`  | `GRC_CANVAS2D=1 GRC_RIGID3D=1` | refused, no recording (headless)                              |
+| `refuse-globals`  | and `GRC_GLOBALS=off`          | refused, no recording (headless)                              |
+| `globals-unread`  | `GRC_GLOBALS=off` alone        | armed: the variable is not read without the switch (headless) |
 
 `c2d-off` leaves out the texture version check: for an adopted canvas texture the hook log counts
 the calls that replay it, while the stream publishes it at version 1. With `canvas2d` the log

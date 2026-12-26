@@ -844,6 +844,15 @@ async function canvasChecks(out: string, rsCore: string): Promise<Verdict[]> {
       "refuse-rigid3d",
       "GRC_CANVAS2D cannot be combined with GRC_RIGID3D",
     ),
+    await checkRefused(
+      out,
+      "refuse-globals",
+      "invalid GRC_GLOBALS (expected project)",
+    ),
+    await checkSwitchedOn(
+      "globals-unread",
+      await loadCapture(out, "globals-unread", "globals-unread", 0),
+    ),
   ];
   for (const leg of ["c2d", "c2d-noviewports", "c2d-off"]) {
     const run = await loadCapture(out, leg, leg, 0);

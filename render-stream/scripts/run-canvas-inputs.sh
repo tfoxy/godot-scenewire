@@ -2,7 +2,8 @@
 # Canvas inputs runner: records fixtures/canvas-inputs and judges the recordings and the hook log
 # (check-canvas-inputs.ts). No leg measures time.
 #
-#   capture, refuse-*  headless
+#   capture, refuse-*, globals-unread
+#                      headless
 #   globals-headless, globals-rendered
 #                      early-globals/, its own project, which loads the capture before any script
 #                      changes a global; the rendered one in the session below
@@ -214,6 +215,9 @@ canvas2d_leg() {
 headless_leg capture
 headless_leg refuse-value GRC_CANVAS2D=2
 headless_leg refuse-rigid3d GRC_CANVAS2D=1 GRC_RIGID3D=1
+# GRC_GLOBALS is read only with the switch: another value refuses the load there alone.
+headless_leg refuse-globals GRC_CANVAS2D=1 GRC_GLOBALS=off
+headless_leg globals-unread GRC_GLOBALS=off
 # Arming inside the autoload's _enter_tree finds no tree yet, so these arm two frames later.
 globals_leg globals-headless "$EARLY_PROJECT" GRC_ARM_DEFER_FRAMES=2
 globals_leg globals-listed "$OUT/projects/early-listed" GRC_ARM_DEFER_FRAMES=2 RS_FIXTURE_LISTED=1
