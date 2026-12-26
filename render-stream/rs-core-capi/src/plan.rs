@@ -76,6 +76,8 @@ pub struct Sabotage {
     pub full_backbuffer_copy: bool,
     /// P3-TM: the host's shader time is ignored: every `TIME` reads 0.
     pub shader_time_frozen: bool,
+    /// `canvas2d`: a global that changes keeps its first value in Godot.
+    pub skip_global_set: bool,
     /// PM2: the pre-PM2 planner -- every `add_multimesh` is counted undrawn
     /// (`multimesh_commands_undrawn`, `multimesh-undrawn`) and no multimesh is made.
     pub undrawn_multimesh: bool,
@@ -129,6 +131,7 @@ impl Sabotage {
             "drop-canvas-group" => s.drop_canvas_group = true,
             "full-backbuffer-copy" => s.full_backbuffer_copy = true,
             "shader-time-frozen" => s.shader_time_frozen = true,
+            "skip-global-set" => s.skip_global_set = true,
             "undrawn-multimesh" => s.undrawn_multimesh = true,
             "ignore-identity-transform" => s.ignore_identity_transform = true,
             "undrawn-particles" => s.undrawn_particles = true,

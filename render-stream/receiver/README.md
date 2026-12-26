@@ -64,6 +64,10 @@ When the host's differ, `unsupported` lists `canvas-mipmap-sampling` once and no
 A library user of `RsRustApplier` calls `enable_canvas2d(viewport)` with the Viewport that owns the
 applier's viewport RID.
 
+`render-stream/scripts/run-native-globals.sh <recording dir>` replays a recording of the early-load
+globals scene (`fixtures/canvas-inputs/early-globals`) on RD and GLES3 in a private gamescope and
+checks its colours; `--sabotage` must make it fail.
+
 ## Build
 
 ```bash

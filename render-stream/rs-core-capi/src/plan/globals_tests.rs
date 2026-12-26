@@ -678,6 +678,14 @@ fn a_global_follows_the_stream_from_missing_to_removed_and_back() {
     r.float("g", 5.0);
     assert_eq!(r.apply(), [Call::Set(name.clone(), float_value(5.0))]);
 
+    // The rendered replay's sabotage keeps a changed global's earlier value.
+    r.p.sab.skip_global_set = true;
+    r.float("g", 6.0);
+    assert_eq!(r.apply(), []);
+    r.p.sab.skip_global_set = false;
+    r.float("g", 5.0);
+    assert_eq!(r.apply(), [Call::Set(name.clone(), float_value(5.0))]);
+
     // Removed: the code that names it goes first, then the global.
     r.unlist("g");
     let calls = r.apply();

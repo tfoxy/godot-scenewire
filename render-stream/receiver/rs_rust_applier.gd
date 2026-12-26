@@ -36,6 +36,7 @@ const CORE_SABOTAGES: Array[String] = [
 	"refuse-canvas-texture", "ignore-material", "ignore-canvas-modulate", "stale-param",
 	"stale-texture", "ignore-canvas-stacking", "screen-copy-per-reader", "vertex-flat-varyings",
 	"drop-canvas-group", "full-backbuffer-copy", "shader-time-frozen",
+	"skip-global-set",
 	# PM2: the pre-PM2 planner (every add_multimesh undrawn).
 	"undrawn-multimesh",
 	# UIT: every /11 use_identity_transform ignored (the pre-UIT receiver).

@@ -501,9 +501,11 @@ impl Planner {
             })
             .collect();
         for (name, value, key) in sets {
-            ops.op(Op::GlobalShaderSet, 1);
-            ops.bytes(self.globals.private(&name).as_bytes());
-            ops.bytes(&value.out);
+            if !self.sab.skip_global_set {
+                ops.op(Op::GlobalShaderSet, 1);
+                ops.bytes(self.globals.private(&name).as_bytes());
+                ops.bytes(&value.out);
+            }
             self.globals.added.get_mut(&name).expect("added").sent = key;
         }
 

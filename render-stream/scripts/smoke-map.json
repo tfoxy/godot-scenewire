@@ -128,13 +128,17 @@
       "reach": ["pure"]
     },
     {
-      "why": "run-canvas-inputs.sh, its checker and its fixture: a recording runner that no validation target runs",
+      "why": "run-canvas-inputs.sh, run-native-globals.sh, their checkers and fixture: runners that no validation target runs",
       "paths": [
         "render-stream/scripts/run-canvas-inputs.sh",
         "render-stream/scripts/check-canvas-inputs.ts",
         "render-stream/scripts/lib/canvas-mips-checks.ts",
         "render-stream/scripts/lib/canvas-mips-replay.ts",
         "render-stream/scripts/test/canvas-mips-checks.test.ts",
+        "render-stream/scripts/lib/early-globals.ts",
+        "render-stream/scripts/test/early-globals.test.ts",
+        "render-stream/scripts/native-globals-check.ts",
+        "render-stream/scripts/run-native-globals.sh",
         "render-stream/fixtures/canvas-inputs/**"
       ],
       "reach": ["pure"]
