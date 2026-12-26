@@ -2192,7 +2192,8 @@ constexpr MethodSpec METHODS[M_COUNT] = {
     {"input_echo", 1}, // UTF-8 JSON operation -> String (rs-core input_echo::call)
     {"enable_rigid3d", 0},
     {"rigid3d_submitted", 0},
-    // (found cull mask: int, found snap transforms: bool, found snap vertices: bool) -> void
+    // (found cull mask: int, found snap transforms: bool, found snap vertices: bool,
+    //  highest n of the project's own gsw_g<n>_ globals: int) -> void
     {"enable_canvas2d", 4},
 };
 
