@@ -3,6 +3,11 @@
 # (check-canvas-inputs.ts). No leg measures time.
 #
 #   capture, refuse-*  headless
+#   globals-headless, globals-rendered
+#                      early-globals/, its own project, which loads the capture before any script
+#                      changes a global; the rendered one in the session below
+#   globals-listed     that project with the capture as a listed extension, headless
+#   globals-late       canvas_inputs.tscn with GRC_GLOBALS=project, headless
 #   c2d, c2d-noviewports, c2d-off
 #                      canvas2d.tscn, rendered: a headless engine gives every canvas texture the
 #                      null RID, so their maps and shading need a renderer. A private gamescope
@@ -111,13 +116,15 @@ if [ -n "$EDITOR_BIN" ]; then
 fi
 IMPORT_ENV=(${LEG_ENV[@]+"${LEG_ENV[@]}"})
 
-# make_project <name> <main scene>: a private, imported copy of the fixture that runs that scene.
-# The scene is set in the copy because official 4.7.2 release templates take no scene argument.
+# make_project <name> <main scene> [folder]: a private, imported copy of the fixture, or of the
+# project in its <folder>, that runs that scene. The scene is set in the copy because official 4.7.2
+# release templates take no scene argument.
 make_project() {
 	local project="$OUT/projects/$1"
 	mkdir -p "$project"
 	# The copy starts without what an import wrote into the checkout.
-	tar -C "$FIXTURE_DIR" --exclude=./.godot --exclude='*.import' --exclude='*.uid' -cf - . | tar -C "$project" -xf -
+	tar -C "$FIXTURE_DIR/${3:-}" --exclude=./.godot --exclude='*.import' --exclude='*.uid' \
+		--exclude=./early-globals -cf - . | tar -C "$project" -xf -
 	sed -i "s|^run/main_scene=.*|run/main_scene=\"res://$2\"|" "$project/project.godot"
 	LEG_ENV=(${IMPORT_ENV[@]+"${IMPORT_ENV[@]}"})
 	run_headless "$OUT/import-$1" none -- "${editor[@]}" --headless --path "$project" --import
@@ -130,8 +137,24 @@ make_project() {
 
 make_project canvas-inputs canvas_inputs.tscn
 make_project canvas2d canvas2d.tscn
+make_project early-globals globals.tscn early-globals
+make_project early-listed globals.tscn early-globals
+make_project late-globals canvas_inputs.tscn
 PROJECT="$OUT/projects/canvas-inputs"
 CANVAS2D_PROJECT="$OUT/projects/canvas2d"
+EARLY_PROJECT="$OUT/projects/early-globals"
+# Listed only after the import, so that the editor does not load the capture.
+cp "$EXTENSION" "$OUT/projects/early-listed/capture.gdextension"
+echo "res://capture.gdextension" >"$OUT/projects/early-listed/.godot/extension_list.cfg"
+cat >>"$OUT/projects/late-globals/project.godot" <<'EOF'
+
+[shader_globals]
+
+rs_color={
+"type": "color",
+"value": Color(1, 0, 0, 1)
+}
+EOF
 if [ -n "$EDITOR_BIN" ]; then
 	record_without_path
 	# As gs_launch_godot, without --path and from the copy inside the project.
@@ -160,8 +183,18 @@ headless_leg() {
 	run_capture "$dir" "" none
 }
 
-# canvas2d_leg <name> <env word...>: canvas2d.tscn, rendered, armed after the fixture's standby
-# frame (GRC_ARM_DEFER_FRAMES counts from the load).
+# globals_leg <name> <project> <env word...>: a headless leg with GRC_GLOBALS=project and a
+# resource store.
+globals_leg() {
+	local dir="$OUT/$1" project="$2"
+	shift 2
+	CAPTURE_EXTRA_ENV=("${ARM_ENV[@]}" GRC_CANVAS2D=1 GRC_GLOBALS=project "$@")
+	CAPTURE_FIXTURE_DIR="$project"
+	run_capture "$dir" "" ""
+}
+
+# canvas2d_leg <name> <env word...>: rendered, canvas2d.tscn or the RENDERED_PROJECT, armed after
+# canvas2d.tscn's standby frame (GRC_ARM_DEFER_FRAMES counts from the load).
 canvas2d_leg() {
 	local dir="$OUT/$1"
 	shift
@@ -175,19 +208,25 @@ canvas2d_leg() {
 		"${ARM_ENV[@]}" "$@"
 	)
 	[ -z "$ABI_TABLE" ] || LEG_ENV+=(GRC_ABI_TABLE="$ABI_TABLE")
-	run_rendered "$dir" "$CANVAS2D_PROJECT"
+	run_rendered "$dir" "${RENDERED_PROJECT:-$CANVAS2D_PROJECT}"
 }
 
 headless_leg capture
 headless_leg refuse-value GRC_CANVAS2D=2
 headless_leg refuse-rigid3d GRC_CANVAS2D=1 GRC_RIGID3D=1
+# Arming inside the autoload's _enter_tree finds no tree yet, so these arm two frames later.
+globals_leg globals-headless "$EARLY_PROJECT" GRC_ARM_DEFER_FRAMES=2
+globals_leg globals-listed "$OUT/projects/early-listed" GRC_ARM_DEFER_FRAMES=2 RS_FIXTURE_LISTED=1
+globals_leg globals-late "$OUT/projects/late-globals"
 
 gs_start 640 360 "$OUT/display"
 canvas2d_leg c2d GRC_CANVAS2D=1
 canvas2d_leg c2d-noviewports GRC_CANVAS2D=1 GRC_VIEWPORTS=off
 canvas2d_leg c2d-off
+RENDERED_PROJECT="$EARLY_PROJECT" canvas2d_leg globals-rendered GRC_CANVAS2D=1 GRC_GLOBALS=project \
+	GRC_ARM_DEFER_FRAMES=2 RS_FIXTURE_STEP_LOG="$OUT/globals-rendered/steps.jsonl"
 gs_teardown "$OUT/display"
-[ -z "$EDITOR_BIN" ] || rm -f "$PROJECT/${BINARY##*/}" "$CANVAS2D_PROJECT/${BINARY##*/}"
+[ -z "$EDITOR_BIN" ] || rm -f "$OUT"/projects/*/"${BINARY##*/}"
 
 echo "run-canvas-inputs: checking the recording"
 cd "$REPO_ROOT"

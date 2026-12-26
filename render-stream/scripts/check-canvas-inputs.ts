@@ -4,7 +4,8 @@
 // <out>/result.json (render-stream-canvas-inputs/1).
 //
 //   mise exec -- pnpm exec tsx --conditions=development \
-//     render-stream/scripts/check-canvas-inputs.ts --out <evidence dir> [--rs-core-check <bin>]
+//     render-stream/scripts/check-canvas-inputs.ts --out <evidence dir> [--rs-core-check <bin>] \
+//     [--only globals]
 
 // node:crypto behind the decoders' hash seam (lib/node-hash.ts), before anything decodes.
 import "./lib/node-hash";
@@ -507,11 +508,325 @@ async function checkRefused(
   return verdict(leg, problems, `refused: ${reason}`);
 }
 
-async function main(): Promise<void> {
-  const outArg = argument("--out");
-  if (!outArg) throw new Error("check-canvas-inputs: --out is required");
-  const out = resolve(outArg);
-  const rsCore = argument("--rs-core-check") ?? RS_CORE_CHECK;
+// --- globals (README.md, "Global shader parameters") ----------------------------------------
+
+/** The globals that the shader of each area of early-globals/globals.gd reads. */
+const AREA_GLOBALS: Record<string, string[]> = {
+  color: ["rs_color"],
+  scalars: ["rs_float", "rs_int", "rs_vec2", "rs_bool"],
+  matrix: ["rs_transform", "rs_mat2"],
+  sampler: ["rs_sampler"],
+  held: ["rs_empty"],
+  loaded: ["rs_by_loaded"],
+  added: ["rs_added"],
+  volume: ["rs_volume"],
+  specular: [],
+  shininess: [],
+};
+/** The frame globals.gd makes the one area that is not there from the start. */
+const ADDED_FRAME = 18;
+
+/** expected.json of the project copy the leg ran. */
+interface Expected {
+  start: Record<string, unknown>;
+  tolerance: number;
+  areas: Array<{ name: string; rgb: number[] }>;
+}
+
+/** A line of globals.gd's step log: a RID under a name, a change to what shaders see (value null:
+ * no longer known), or the colour the engine drew. */
+interface SceneLine {
+  name?: string;
+  rid?: string;
+  frame?: number;
+  global?: string;
+  value?: unknown;
+  pixel?: string;
+  rgb?: number[];
+}
+
+interface Scene {
+  expected: Expected;
+  lines: SceneLine[];
+}
+
+async function jsonLines<T>(path: string): Promise<T[]> {
+  const text = await readFile(path, "utf8").catch(() => "");
+  return text
+    .split("\n")
+    .filter((l) => l !== "")
+    .map((l) => JSON.parse(l) as T);
+}
+
+async function scene(out: string, dir: string): Promise<Scene> {
+  const expected = JSON.parse(
+    await readFile(
+      join(out, "projects", "early-globals", "expected.json"),
+      "utf8",
+    ),
+  ) as Expected;
+  return { expected, lines: await jsonLines(join(dir, "steps.jsonl")) };
+}
+
+/** The stream id the hook log gave a RID. */
+function streamId(
+  capture: CaptureEvidence,
+  rid: string | undefined,
+): number | undefined {
+  return (
+    capture.hook.lines.find((l) => l.rid === rid && l.id !== null)?.id ??
+    undefined
+  );
+}
+
+/** The stream id of the RID that the scene noted under `name`. */
+function sceneId(capture: CaptureEvidence, { lines }: Scene, name: string) {
+  return streamId(capture, lines.find((l) => l.name === name)?.rid);
+}
+
+/** The globals that the scene's frame `frame` shows: the start values, then every change up to it.
+ * A headless engine does not load the project's sampler, so there it is unknown until a change. */
+function expectedGlobals(
+  capture: CaptureEvidence,
+  source: Scene,
+  frame: number,
+  rendered: boolean,
+): Map<string, unknown> {
+  const wire = (value: unknown): unknown => {
+    if (typeof value === "boolean") return Number(value);
+    const texture = (value as { texture?: string | null }).texture;
+    if (texture === undefined) return value;
+    return texture === null
+      ? null
+      : { tex: sceneId(capture, source, texture) ?? `no id for ${texture}` };
+  };
+  const table = new Map<string, unknown>();
+  for (const [name, value] of Object.entries(source.expected.start))
+    if (rendered || name !== "rs_sampler") table.set(name, wire(value));
+  for (const line of source.lines) {
+    if (line.global === undefined || (line.frame ?? 0) > frame) continue;
+    if (line.value === null) table.delete(line.global);
+    else table.set(line.global, wire(line.value));
+  }
+  // set on every frame
+  table.set("rs_float", frame / 64);
+  return table;
+}
+
+/** Every transaction holds the globals as the scene left them on its frame, a sampler by the id of
+ * the RID the scene noted. */
+function checkGlobalValues(
+  capture: CaptureEvidence,
+  source: Scene,
+  rendered: boolean,
+): Verdict {
+  const problems: string[] = [];
+  const transactions = capture.patch.recording?.transactions ?? [];
+  for (const t of transactions) {
+    const expected = expectedGlobals(capture, source, t.frame, rendered);
+    const actual = new Map<string, unknown>(
+      (t.state.globals ?? []).map((g) => [g.name, g.value]),
+    );
+    for (const name of new Set([...expected.keys(), ...actual.keys()])) {
+      const want = JSON.stringify(expected.get(name));
+      const got = JSON.stringify(actual.get(name));
+      if (want !== got)
+        problems.push(`frame ${t.frame}: ${name} is ${got}, expected ${want}`);
+    }
+    if (problems.length > 0) break;
+  }
+  const changes = source.lines.filter((l) => l.global !== undefined);
+  const first = transactions[0]?.frame ?? Number.NaN;
+  const last = transactions.at(-1)?.frame ?? Number.NaN;
+  if (
+    !(first < (changes[0]?.frame ?? 0) && last >= (changes.at(-1)?.frame ?? 0))
+  )
+    problems.push(`frames ${first}..${last} do not span the scene's changes`);
+  return verdict(
+    "globals-values",
+    problems,
+    `${changes.length} changes, ${transactions.length} frames`,
+  );
+}
+
+/** A patch lists the globals whose value changed and names those no longer known, and nothing
+ * else: a set to the same value or under an override sends nothing. */
+function checkGlobalsSent(
+  capture: CaptureEvidence,
+  source: Scene,
+  rendered: boolean,
+): Verdict {
+  const problems: string[] = [];
+  let previous: Map<string, unknown> | undefined;
+  let patches = 0;
+  for (const meta of capture.patch.metas) {
+    if (meta.type !== "transaction") continue;
+    const frame = meta.frame as number;
+    const table = expectedGlobals(capture, source, frame, rendered);
+    if (previous && meta.encoding === "patch") {
+      ++patches;
+      const before = previous;
+      const changed = [...table.keys()].filter(
+        (n) => JSON.stringify(table.get(n)) !== JSON.stringify(before.get(n)),
+      );
+      const gone = [...before.keys()].filter((n) => !table.has(n));
+      const sent = (meta.globals ?? []) as Array<{ name: string }>;
+      const got = JSON.stringify([
+        sent.map((g) => g.name),
+        meta.removed_globals ?? [],
+      ]);
+      const want = JSON.stringify([changed.sort(), gone.sort()]);
+      if (got !== want)
+        problems.push(
+          `frame ${frame}: sent and removed ${got}, expected ${want}`,
+        );
+    }
+    previous = table;
+  }
+  if (patches === 0) problems.push("no patch");
+  return verdict("globals-sent", problems, `${patches} patches`);
+}
+
+/** Each area's shader is ok on exactly the frames the capture knows every global it reads. */
+function checkGlobalShaders(
+  capture: CaptureEvidence,
+  source: Scene,
+  rendered: boolean,
+): Verdict {
+  const problems: string[] = [];
+  const transactions = capture.patch.recording?.transactions ?? [];
+  for (const [area, reads] of Object.entries(AREA_GLOBALS)) {
+    const id = sceneId(capture, source, `shader_${area}`);
+    for (const t of transactions) {
+      if (area === "added" && t.frame < ADDED_FRAME) continue;
+      const table = expectedGlobals(capture, source, t.frame, rendered);
+      const want = reads.every((n) => table.has(n))
+        ? "ok"
+        : "shader-global-uniform";
+      const shader = t.state.shaders?.find((s) => s.id === id);
+      const got = shader?.status === "ok" ? "ok" : shader?.reason;
+      if (got !== want) {
+        problems.push(
+          `frame ${t.frame}: the ${area} shader is ${got}, expected ${want}`,
+        );
+        break;
+      }
+    }
+  }
+  return verdict(
+    "globals-shaders",
+    problems,
+    `${Object.keys(AREA_GLOBALS).length} shaders over ${transactions.length} frames`,
+  );
+}
+
+/** expected.json's colours are the engine's, so that a later replay can be held to them. */
+function checkGlobalPixels({ expected, lines }: Scene): Verdict {
+  const problems: string[] = [];
+  for (const area of expected.areas) {
+    const drawn = lines.find((l) => l.pixel === area.name)?.rgb;
+    if (
+      !drawn ||
+      area.rgb.some(
+        (v, i) => Math.abs(v - (drawn[i] ?? -256)) > expected.tolerance,
+      )
+    )
+      problems.push(
+        `${area.name}: the engine drew ${JSON.stringify(drawn)}, expected ${JSON.stringify(area.rgb)}`,
+      );
+  }
+  if (expected.areas.length === 0) problems.push("no area");
+  return verdict("globals-pixels", problems, `${expected.areas.length} areas`);
+}
+
+/** A start the statement cannot be true of: the log says why, no global is known, and the shader
+ * whose RID the scene logged under `shader`, which reads a project global, stays refused. */
+async function checkStatementRefused(
+  capture: CaptureEvidence,
+  { reason, shader }: { reason: string; shader: string },
+): Promise<Verdict> {
+  const problems: string[] = [];
+  const log = (
+    await readFile(join(capture.dir, "stdout.log"), "utf8").catch(() => "")
+  ).split("\n");
+  if (!log.includes(`[grc] globals: GRC_GLOBALS=project refused (${reason})`))
+    problems.push(
+      `the log has ${log.find((l) => l.startsWith("[grc] globals:")) ?? "no globals line"}`,
+    );
+  const lines = await jsonLines<Record<string, string>>(
+    join(capture.dir, "steps.jsonl"),
+  );
+  // canvas_inputs.gd logs one object, globals.gd a line for each name.
+  const rid = lines
+    .map((l) => (l.name === shader ? l.rid : l[shader]))
+    .find((r) => r !== undefined);
+  const id = streamId(capture, rid);
+  let seen = 0;
+  for (const t of capture.patch.recording?.transactions ?? []) {
+    const known = (t.state.globals ?? []).map((g) => g.name);
+    if (known.length > 0) problems.push(`frame ${t.frame}: ${known} known`);
+    const entry = t.state.shaders?.find((s) => s.id === id);
+    if (entry) {
+      ++seen;
+      if (entry.reason !== "shader-global-uniform")
+        problems.push(
+          `frame ${t.frame}: the shader is ${JSON.stringify(entry)}`,
+        );
+    }
+    if (problems.length > 1) break;
+  }
+  if (seen === 0) problems.push("no transaction holds the shader");
+  return verdict(
+    "statement-refused",
+    problems,
+    `no global known, the shader refused on ${seen} frames`,
+  );
+}
+
+async function globalsChecks(out: string, rsCore: string): Promise<Verdict[]> {
+  const checks: Verdict[] = [];
+  for (const [leg, refused] of [
+    ["globals-headless", undefined],
+    ["globals-rendered", undefined],
+    [
+      "globals-listed",
+      {
+        reason: "the global shader hooks were not installed at load",
+        shader: "shader_color",
+      },
+    ],
+    [
+      "globals-late",
+      { reason: "a process frame has run", shader: "global_shader" },
+    ],
+  ] as const) {
+    const run = await loadCapture(out, leg, leg, 0);
+    const own = [
+      await checkSwitchedOn("switched-on", run),
+      ...(await checkRecordings(run, rsCore)),
+    ];
+    if (refused !== undefined) {
+      own.push(await checkStatementRefused(run, refused));
+    } else {
+      const rendered = leg === "globals-rendered";
+      const source = await scene(out, run.dir);
+      own.push(
+        checkGlobalValues(run, source, rendered),
+        checkGlobalsSent(run, source, rendered),
+        checkGlobalShaders(run, source, rendered),
+      );
+      if (rendered)
+        own.push(
+          await checkSoftwareRendered(run.dir),
+          checkGlobalPixels(source),
+        );
+    }
+    checks.push(...own.map((c) => ({ ...c, id: `${leg}/${c.id}` })));
+  }
+  return checks;
+}
+
+async function canvasChecks(out: string, rsCore: string): Promise<Verdict[]> {
   const dir = join(out, "capture");
   const capture = await loadCapture(out, "capture", "capture", 0);
   const checks: Verdict[] = [
@@ -542,6 +857,20 @@ async function main(): Promise<void> {
     ];
     checks.push(...own.map((c) => ({ ...c, id: `${leg}/${c.id}` })));
   }
+  return checks;
+}
+
+async function main(): Promise<void> {
+  const outArg = argument("--out");
+  if (!outArg) throw new Error("check-canvas-inputs: --out is required");
+  const out = resolve(outArg);
+  const rsCore = argument("--rs-core-check") ?? RS_CORE_CHECK;
+  const checks = [
+    ...(argument("--only") === "globals"
+      ? []
+      : await canvasChecks(out, rsCore)),
+    ...(await globalsChecks(out, rsCore)),
+  ];
   const passed = checks.filter((c) => c.passed).length;
   const ok = passed === checks.length;
   const path = join(out, "result.json");
