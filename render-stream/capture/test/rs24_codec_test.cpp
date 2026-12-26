@@ -2295,6 +2295,33 @@ void test_canvas2d() {
           "root_view precedes shader_time and points at its own four numbers");
   }
 
+  // The globals: after the instance parameters, before the map shading; their keys before
+  // root_view, and both absent when there is nothing to list.
+  check(metadata(rooted).find("globals") == std::string::npos, "no globals key without a global");
+  Param tint;
+  tint.name = "tint";
+  tint.type = VariantType::Float;
+  tint.floats = {0.375};
+  Transaction with_globals = make_full(state);
+  with_globals.globals = {tint};
+  with_globals.removed_globals = {"gone", "old"};
+  with_globals.encoding = Encoding::Patch;
+  with_globals.base_seq = with_globals.seq - 1;
+  const Bytes global_bytes = encode_transaction(with_globals);
+  const std::vector<double> listed = f64_block(global_bytes, 5);
+  if (shaped && listed.size() == after.size() + 1) {
+    std::vector<double> expected = after;
+    expected.insert(expected.begin() + static_cast<std::ptrdiff_t>(before.size() - 1), 0.375);
+    check(listed == expected, "a global's floats come before the map shading");
+    check(metadata(global_bytes).find(
+              R"("globals":[{"name":"tint","type":"float","n":1,"tex":null,"f":)" +
+              std::to_string(before.size() - 1) + R"(}],"removed_globals":["gone","old"],"root_view":)") !=
+              std::string::npos,
+          "globals and removed_globals come before root_view");
+  } else {
+    check(false, "a listed global adds its numbers");
+  }
+
   const char *path = std::getenv("GRC_CANVAS2D_RECORDING");
   if (path == nullptr) return;
   session.input_echo = false;

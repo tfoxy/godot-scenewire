@@ -258,6 +258,74 @@ void test_root_view_carried() {
         "resolving a patch takes its root view");
 }
 
+Param global(const char *name, double value) {
+  Param p;
+  p.name = name;
+  p.type = VariantType::Float;
+  p.floats = {value};
+  return p;
+}
+
+std::shared_ptr<const std::vector<Param>> globals(std::vector<Param> entries) {
+  return std::make_shared<const std::vector<Param>>(std::move(entries));
+}
+
+std::string names_of(const std::vector<Param> &entries) {
+  std::string out;
+  for (const Param &entry : entries) out += entry.name + " ";
+  return out;
+}
+
+// canvas2d: globals are a state table keyed by name. A full lists them all, a patch the new and
+// changed ones by their bits, and removed_globals the names that left.
+void test_globals_table() {
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  // U+10000 sorts below U+E000 in UTF-16, though its bytes are greater.
+  const char *astral = "\xf0\x90\x80\x80";
+  const char *private_use = "\xee\x80\x80";
+  Snapshot base = draw_state(1);
+  Snapshot cur = base;
+  cur.seq = base.seq + 1;
+  cur.frame = base.frame + 1;
+  base.globals = globals({global("gone", 1), global("kept", nan), global("moved", 0.0),
+                          global(astral, 2)});
+  cur.globals = globals({global("added", 3), global("kept", nan), global("moved", -0.0),
+                         global(private_use, 4)});
+
+  const Transaction full = make_full(cur);
+  check(full.globals.size() == 4 && full.removed_globals.empty(), "a full lists every global");
+
+  const Transaction patch = make_patch(base, cur);
+  check(names_of(patch.globals) == std::string("added moved ") + private_use + " ",
+        "a patch lists the new and changed globals, and none that kept its bits");
+  check(patch.removed_globals == std::vector<std::string>{"gone", astral},
+        "removed_globals lists the names that left, in the engine's name order");
+
+  const Snapshot resolved = resolve(base, patch);
+  check(resolved.globals && make_patch(resolved, cur).globals.empty() &&
+            make_patch(resolved, cur).removed_globals.empty() &&
+            names_of(*resolved.globals) == names_of(*cur.globals),
+        "resolving a patch gives the target's globals");
+  const Snapshot late = resolve(Snapshot{}, full);
+  check(late.globals && names_of(*late.globals) == names_of(*cur.globals),
+        "resolving a full gives the target's globals");
+
+  Snapshot copy = base;
+  copy.globals = globals(*base.globals);
+  check(make_patch(base, copy).globals.empty() && make_patch(base, copy).removed_globals.empty(),
+        "an equal table sends nothing");
+  check(resolve(base, make_patch(base, copy)).globals == base.globals,
+        "an unchanged table is shared with the base");
+
+  Snapshot none = cur;
+  none.globals = nullptr;
+  const Transaction cleared = make_patch(base, none);
+  check(cleared.globals.empty() && cleared.removed_globals.size() == 4 &&
+            !resolve(base, cleared).globals,
+        "a state without globals removes every name");
+  check(!resolve(base, make_full(none)).globals, "a full without globals keeps none of the base's");
+}
+
 }  // namespace
 
 // -------------------------------------------------------------------------
@@ -494,6 +562,7 @@ void test_shared_command_lists() {
 
 int main() {
   test_root_view_carried();
+  test_globals_table();
   test_make_patch_table_order();
   test_shared_table();
   test_shared_command_lists();

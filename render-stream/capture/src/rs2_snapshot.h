@@ -523,6 +523,10 @@ struct Snapshot {
   // when the session carries it and the state holds an `ok` shader whose `uses` names `time`.
   std::optional<double> shader_time;
   std::optional<RootView> root_view;  // set exactly under the canvas2d grant
+  // canvas2d: the global shader parameters whose value the host knows, strictly ascending by
+  // param_name_less, a sampler's `tex` naming an entry of `textures`; null when there is none.
+  // Shared and immutable: a patch from a base that holds the same table compares nothing.
+  std::shared_ptr<const std::vector<Param>> globals;
   Filter default_texture_filter = Filter::Nearest;    // new at /2: never Default on the wire
   Repeat default_texture_repeat = Repeat::Disabled;   // new at /2: never Default on the wire
   // shared, immutable entries; a copy shares every chunk.
@@ -574,6 +578,10 @@ struct Transaction {
   UnknownItems unknown_items;  // complete, never patched
   std::optional<double> shader_time;  // P3-TM: /10 on; complete, never patched
   std::optional<RootView> root_view;  // canvas2d only; complete, never patched
+  // canvas2d, a state table keyed by name: every global in a full, the new and changed ones in a
+  // patch, and the names that left it. Both in the order of Snapshot::globals.
+  std::vector<Param> globals;
+  std::vector<std::string> removed_globals;
   // true in a /11 patch whose `unsupported` equals
   // the base's, which then encodes as null. `unsupported` still holds the (equal) list.
   bool unsupported_as_base = false;

@@ -1679,6 +1679,20 @@ static std::vector<std::uint8_t> encode_transaction_impl(
   }
   m += "]";
 
+  // render-stream.md "Canvas 2D": the globals' floats follow the instance parameters' and come
+  // before the map shading of the textures below; their keys are after particle_emits.
+  std::string globals_json;
+  if (!transaction.globals.empty()) {
+    globals_json += ",\"globals\":[";
+    for (std::size_t i = 0; i < transaction.globals.size(); ++i) {
+      if (i != 0) {
+        globals_json += ",";
+      }
+      append_param_entry(globals_json, transaction.globals[i], param_f64);
+    }
+    globals_json += "]";
+  }
+
   m += ",\"textures\":[";
   for (std::size_t i = 0; i < transaction.textures.size(); ++i) {
     if (i != 0) {
@@ -1729,6 +1743,11 @@ static std::vector<std::uint8_t> encode_transaction_impl(
   append_multimesh_tables(m, transaction, mm_f32);
   std::vector<float> pt_f32;
   append_particle_tables(m, transaction, pt_f32);
+  m += globals_json;
+  if (!transaction.removed_globals.empty()) {
+    m += ",\"removed_globals\":";
+    append_json_string_array(m, transaction.removed_globals);
+  }
   // render-stream.md "Canvas 2D": root_view is before shader_time, and its clear colour is after
   // every other param_f64 value except the time.
   if (transaction.root_view.has_value()) {

@@ -321,20 +321,7 @@ std::uint64_t rid_of(const GlobalValue &v) {
 
 }  // namespace
 
-bool global_name_less(const std::string &a, const std::string &b) {
-  // UTF-8 bytes order as code points do, and UTF-16 units differ from that in one place only: a
-  // supplementary code point (a lead byte from 0xf0) is a surrogate pair, which sorts below
-  // U+E000..U+FFFF (lead bytes 0xee and 0xef).
-  const std::size_t n = std::min(a.size(), b.size());
-  std::size_t i = 0;
-  while (i < n && a[i] == b[i]) ++i;
-  if (i == n) return a.size() < b.size();
-  const auto x = static_cast<unsigned char>(a[i]);
-  const auto y = static_cast<unsigned char>(b[i]);
-  if (x >= 0xf0 && (y == 0xee || y == 0xef)) return true;
-  if (y >= 0xf0 && (x == 0xee || x == 0xef)) return false;
-  return x < y;
-}
+bool global_name_less(const std::string &a, const std::string &b) { return rs2::param_name_less(a, b); }
 
 std::int32_t global_type_from_name(const std::string &text) {
   for (std::int32_t i = 0; i < kTypeCount; ++i) {
