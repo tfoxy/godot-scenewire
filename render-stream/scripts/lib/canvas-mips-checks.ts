@@ -543,3 +543,46 @@ export async function mipEvidence(
     lines,
   };
 }
+
+/** What each fixture texture must be uploaded as, under the formats the context offers. */
+export function expectedUploads(
+  layout: MipLayout,
+  delivery: Delivery,
+  gpuFormats: string,
+): { uploads: Record<string, string>; notCovered: string[] } {
+  const families = gpuFormats.split(",");
+  const uploads: Record<string, string> = {};
+  const notCovered: string[] = [];
+  const want = (name: string, encoding: string, offered: boolean) => {
+    uploads[name] = offered ? encoding : "decoded";
+    if (!offered)
+      notCovered.push(`${name}: no ${encoding} in "${gpuFormats}", decoded`);
+  };
+  for (const { name } of layout.textures) uploads[name] = "decoded";
+  want("block", "block", families.includes("s3tc"));
+  if (delivery === "astc") want("encoded", "astc", families.includes("astc"));
+  else if (delivery === "basis-uastc")
+    want(
+      "encoded",
+      "uastc",
+      families.includes("astc") || families.includes("bptc"),
+    );
+  return { uploads, notCovered };
+}
+
+/** Whether a replay succeeds, and the last line it prints when a wanted format is missing. A
+ * format that was not covered fails the replay on either renderer, since the decoded fallback was
+ * checked in its place; the line says so, so that the failure is not read as a wrong picture.
+ * `passed` is false when a check failed or a leg did not run. */
+export function replayVerdict(
+  legs: Array<{ not_covered: string[] }>,
+  passed: boolean,
+): { success: boolean; line: string | null } {
+  if (!legs.some((leg) => leg.not_covered.length > 0))
+    return { success: passed, line: null };
+  const rest = passed ? "every check that ran passed" : "checks failed too";
+  return {
+    success: false,
+    line: `canvas-mips-replay: FAIL: missing format (see NOT COVERED above); ${rest}`,
+  };
+}

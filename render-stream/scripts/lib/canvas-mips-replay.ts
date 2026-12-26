@@ -23,11 +23,13 @@ import {
 } from "./browser-harness";
 import {
   type Delivery,
+  expectedUploads,
   levelColour,
   type MipEvidence,
   type MipLayout,
   mipEvidence,
   type Rgb,
+  replayVerdict,
 } from "./canvas-mips-checks";
 import { loadCapture } from "./gate2b-checks";
 import { decodeRecording } from "./render-stream-2";
@@ -439,32 +441,6 @@ async function failed(page: Page): Promise<string[]> {
   );
 }
 
-/** What each fixture texture must be uploaded as, under the formats the context offers. */
-function expectedUploads(
-  layout: MipLayout,
-  delivery: Delivery,
-  gpuFormats: string,
-): { uploads: Record<string, string>; notCovered: string[] } {
-  const families = gpuFormats.split(",");
-  const uploads: Record<string, string> = {};
-  const notCovered: string[] = [];
-  const want = (name: string, encoding: string, offered: boolean) => {
-    uploads[name] = offered ? encoding : "decoded";
-    if (!offered)
-      notCovered.push(`${name}: no ${encoding} in "${gpuFormats}", decoded`);
-  };
-  for (const { name } of layout.textures) uploads[name] = "decoded";
-  want("block", "block", families.includes("s3tc"));
-  if (delivery === "astc") want("encoded", "astc", families.includes("astc"));
-  else if (delivery === "basis-uastc")
-    want(
-      "encoded",
-      "uastc",
-      families.includes("astc") || families.includes("bptc"),
-    );
-  return { uploads, notCovered };
-}
-
 interface Applied {
   uploads: Array<{ id: number; hash: string | null; encoding?: string }>;
 }
@@ -694,8 +670,8 @@ async function globalsLeg(session: Session, run: string): Promise<LegResult> {
   }
 }
 
-/** Replays every leg of `run`, side by side. False when a check failed, or, on SwiftShader, when a
- * wanted format was not covered. */
+/** Replays every leg of `run`, side by side. False when a check failed or a wanted format was not
+ * covered. */
 export async function replayCanvasMips(options: {
   run: string;
   out: string;
@@ -760,17 +736,17 @@ export async function replayCanvasMips(options: {
       }
       for (const missing of result.not_covered)
         console.log(`canvas-mips-replay: ${name} NOT COVERED ${missing}`);
-      if (result.not_covered.length > 0 && renderer === "swiftshader")
-        ok = false;
     }
   } finally {
     await launched.browser.close();
   }
+  const { success, line } = replayVerdict(results, ok);
   await writeFile(
     join(out, "result.json"),
-    `${JSON.stringify({ success: ok, renderer, legs: results }, null, 2)}\n`,
+    `${JSON.stringify({ success, renderer, legs: results }, null, 2)}\n`,
   );
   for (const { leg, stats: s } of results)
     if (s) console.log(`canvas-mips-replay: ${leg} ${JSON.stringify(s)}`);
-  return ok;
+  if (line) console.log(line);
+  return success;
 }

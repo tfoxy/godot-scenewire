@@ -8,6 +8,7 @@ import {
   bodyKindProblems,
   type Delivery,
   drawProblems,
+  expectedUploads,
   levelColour,
   type MipItem,
   type MipLayout,
@@ -17,6 +18,7 @@ import {
   offProblems,
   pixelProblems,
   type Rgb,
+  replayVerdict,
   sameBodyProblems,
   sessionProblems,
 } from "../lib/canvas-mips-checks";
@@ -431,5 +433,41 @@ describe("canvas mip level checks", () => {
     expect(offProblems([{ type: "session", canvas2d: {} }])).toEqual([
       'a session record has "canvas2d"',
     ]);
+  });
+});
+
+describe("canvas mip level replay verdict", () => {
+  // The formats the NVIDIA desktop renderer offers: no ASTC.
+  const astc = expectedUploads(layout, "astc", "s3tc,bptc,rgtc");
+  const covered = expectedUploads(layout, "astc", "s3tc,astc");
+  const leg = (not_covered: string[], problems: string[] = []) => ({
+    checks: { colours: problems },
+    not_covered,
+  });
+
+  // The verdict takes no renderer: the GPU and SwiftShader end alike.
+  it("is unsuccessful when a wanted format is missing", () => {
+    expect(astc.uploads.encoded).toBe("decoded");
+    expect(astc.notCovered).toHaveLength(1);
+    const verdict = replayVerdict([leg(astc.notCovered)], true);
+    expect(verdict.success).toBe(false);
+    expect(verdict.line).toContain("missing format");
+    expect(verdict.line).toContain("every check that ran passed");
+  });
+
+  it("is successful when every format was covered", () => {
+    expect(covered.notCovered).toEqual([]);
+    expect(replayVerdict([leg(covered.notCovered)], true)).toEqual({
+      success: true,
+      line: null,
+    });
+  });
+
+  it("does not excuse a failed check with the missing format", () => {
+    const failed = [leg(astc.notCovered, ["a wrong colour"])];
+    const verdict = replayVerdict(failed, false);
+    expect(verdict.success).toBe(false);
+    expect(verdict.line).toContain("missing format");
+    expect(verdict.line).toContain("checks failed too");
   });
 });
