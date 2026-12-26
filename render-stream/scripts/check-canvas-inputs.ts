@@ -5,7 +5,7 @@
 //
 //   mise exec -- pnpm exec tsx --conditions=development \
 //     render-stream/scripts/check-canvas-inputs.ts --out <evidence dir> [--rs-core-check <bin>] \
-//     [--only globals]
+//     [--only globals|mips]
 
 // node:crypto behind the decoders' hash seam (lib/node-hash.ts), before anything decodes.
 import "./lib/node-hash";
@@ -14,6 +14,18 @@ import { createHash } from "node:crypto";
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 
+import {
+  bodyKindProblems,
+  type Delivery,
+  drawProblems,
+  type MipEvidence,
+  type MipLayout,
+  mipEvidence,
+  offProblems,
+  pixelProblems,
+  sameBodyProblems,
+  sessionProblems,
+} from "./lib/canvas-mips-checks";
 import { loadRecording, readExitCode } from "./lib/gate0-checks";
 import {
   type CaptureEvidence,
@@ -860,16 +872,99 @@ async function canvasChecks(out: string, rsCore: string): Promise<Verdict[]> {
   return checks;
 }
 
+// --- mips.tscn (README.md, "Mip levels") -----------------------------------------------------
+
+/** One capture generates one encoding: each delivery is its own pair of recordings. */
+const DELIVERIES: Delivery[] = ["passthrough", "astc", "basis-uastc"];
+
+async function mipChecks(out: string, rsCore: string): Promise<Verdict[]> {
+  const layout = JSON.parse(
+    await readFile(join(out, "projects", "mips", "mips.json"), "utf8"),
+  ) as MipLayout;
+  const checks: Verdict[] = [];
+  const leg = async (
+    name: string,
+    delivery: Delivery,
+    { rendered = false, granted = true } = {},
+  ): Promise<MipEvidence> => {
+    const run = await loadCapture(out, name, name, 0);
+    const found = await mipEvidence(run, layout);
+    const own = [
+      await checkSwitchedOn("switched-on", run),
+      ...(await checkRecordings(run, rsCore)),
+      verdict(
+        "mips-session",
+        sessionProblems(found.session, delivery, granted),
+        `${delivery}${granted ? ", granted" : ""}`,
+      ),
+      verdict(
+        "mips-bodies",
+        bodyKindProblems(layout, delivery, found.textures, found.bodies),
+        `${found.bodies.size} bodies with every level`,
+      ),
+      verdict(
+        "mips-draws",
+        drawProblems(
+          layout,
+          found.ids,
+          found.items,
+          found.materials,
+          found.first,
+        ),
+        `${layout.draws.length} draws`,
+      ),
+      ...(granted
+        ? []
+        : [
+            verdict(
+              "no-canvas2d",
+              offProblems(run.full.metas),
+              "no canvas2d key",
+            ),
+          ]),
+      ...(rendered
+        ? [
+            await checkSoftwareRendered(run.dir),
+            verdict(
+              "mips-pixels",
+              pixelProblems(layout, found.lines),
+              `the engine drew each of ${layout.draws.length} draws from its level`,
+            ),
+          ]
+        : []),
+    ];
+    checks.push(...own.map((c) => ({ ...c, id: `${name}/${c.id}` })));
+    return found;
+  };
+  for (const delivery of DELIVERIES) {
+    const headless = await leg(`mips-${delivery}`, delivery);
+    const rendered = await leg(`mips-${delivery}-rendered`, delivery, {
+      rendered: true,
+    });
+    checks.push(
+      verdict(
+        `mips-${delivery}/same-bodies`,
+        sameBodyProblems(headless.textures, rendered.textures),
+        "the headless engine records the rendered one's bodies",
+      ),
+    );
+  }
+  await leg("mips-off", "passthrough", { granted: false });
+  return checks;
+}
+
 async function main(): Promise<void> {
   const outArg = argument("--out");
   if (!outArg) throw new Error("check-canvas-inputs: --out is required");
   const out = resolve(outArg);
   const rsCore = argument("--rs-core-check") ?? RS_CORE_CHECK;
+  const only = argument("--only");
+  if (only !== undefined && only !== "globals" && only !== "mips")
+    throw new Error(`check-canvas-inputs: unknown --only ${only}`);
   const checks = [
-    ...(argument("--only") === "globals"
-      ? []
-      : await canvasChecks(out, rsCore)),
-    ...(await globalsChecks(out, rsCore)),
+    ...(only === undefined ? await canvasChecks(out, rsCore) : []),
+    ...(only === "mips" ? [] : await globalsChecks(out, rsCore)),
+    ...(only === "globals" ? [] : await mipChecks(out, rsCore)),
   ];
   const passed = checks.filter((c) => c.passed).length;
   const ok = passed === checks.length;

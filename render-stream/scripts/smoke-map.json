@@ -132,6 +132,8 @@
       "paths": [
         "render-stream/scripts/run-canvas-inputs.sh",
         "render-stream/scripts/check-canvas-inputs.ts",
+        "render-stream/scripts/lib/canvas-mips-checks.ts",
+        "render-stream/scripts/test/canvas-mips-checks.test.ts",
         "render-stream/fixtures/canvas-inputs/**"
       ],
       "reach": ["pure"]

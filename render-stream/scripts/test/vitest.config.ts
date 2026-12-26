@@ -11,6 +11,7 @@ export default defineConfig({
       "render-stream/web/bench/bench-rs.test.ts",
       "render-stream/scripts/test/rig-legs-gate7.test.ts",
       "render-stream/scripts/test/smoke-map.test.ts",
+      "render-stream/scripts/test/canvas-mips-checks.test.ts",
     ],
   },
   resolve: { conditions: ["development"] },

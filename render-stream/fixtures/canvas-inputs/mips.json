@@ -1,0 +1,106 @@
+{
+  "tolerance": 2,
+  "levels": [
+    [
+      255,
+      0,
+      0
+    ],
+    [
+      0,
+      255,
+      0
+    ],
+    [
+      0,
+      0,
+      255
+    ],
+    [
+      255,
+      255,
+      0
+    ],
+    [
+      255,
+      0,
+      255
+    ],
+    [
+      0,
+      255,
+      255
+    ],
+    [
+      255,
+      255,
+      255
+    ],
+    [
+      0,
+      0,
+      0
+    ]
+  ],
+  "textures": [
+    {
+      "name": "decoded",
+      "size": 64,
+      "format": "rgba8",
+      "shift": 0
+    },
+    {
+      "name": "block",
+      "size": 64,
+      "format": "dxt1",
+      "shift": 1
+    },
+    {
+      "name": "encoded",
+      "size": 128,
+      "format": "rgba8",
+      "shift": 2
+    },
+    {
+      "name": "late",
+      "size": 32,
+      "format": "rgba8",
+      "shift": 3
+    }
+  ],
+  "draws": [
+    {"name": "decoded-nearest_mipmaps-16", "texture": "decoded", "via": "sprite", "filter": "nearest_mipmaps", "rect": [16, 16, 16, 16], "level": 2},
+    {"name": "decoded-linear_mipmaps-16", "texture": "decoded", "via": "sprite", "filter": "linear_mipmaps", "rect": [56, 16, 16, 16], "level": 2},
+    {"name": "decoded-nearest_mipmaps_anisotropic-16", "texture": "decoded", "via": "sprite", "filter": "nearest_mipmaps_anisotropic", "rect": [96, 16, 16, 16], "level": 2},
+    {"name": "decoded-linear_mipmaps_anisotropic-16", "texture": "decoded", "via": "sprite", "filter": "linear_mipmaps_anisotropic", "rect": [136, 16, 16, 16], "level": 2},
+    {"name": "decoded-nearest-16", "texture": "decoded", "via": "sprite", "filter": "nearest", "rect": [176, 16, 16, 16], "level": 0},
+    {"name": "decoded-nearest_mipmaps-8", "texture": "decoded", "via": "sprite", "filter": "nearest_mipmaps", "rect": [16, 56, 8, 8], "level": 3},
+    {"name": "decoded-linear_mipmaps-8", "texture": "decoded", "via": "sprite", "filter": "linear_mipmaps", "rect": [56, 56, 8, 8], "level": 3},
+    {"name": "decoded-nearest_mipmaps_anisotropic-8", "texture": "decoded", "via": "sprite", "filter": "nearest_mipmaps_anisotropic", "rect": [96, 56, 8, 8], "level": 3},
+    {"name": "decoded-linear_mipmaps_anisotropic-8", "texture": "decoded", "via": "sprite", "filter": "linear_mipmaps_anisotropic", "rect": [136, 56, 8, 8], "level": 3},
+    {"name": "decoded-nearest-8", "texture": "decoded", "via": "sprite", "filter": "nearest", "rect": [176, 56, 8, 8], "level": 0},
+    {"name": "block-nearest_mipmaps-16", "texture": "block", "via": "sprite", "filter": "nearest_mipmaps", "rect": [16, 96, 16, 16], "level": 2},
+    {"name": "block-linear_mipmaps-16", "texture": "block", "via": "sprite", "filter": "linear_mipmaps", "rect": [56, 96, 16, 16], "level": 2},
+    {"name": "block-nearest_mipmaps_anisotropic-16", "texture": "block", "via": "sprite", "filter": "nearest_mipmaps_anisotropic", "rect": [96, 96, 16, 16], "level": 2},
+    {"name": "block-linear_mipmaps_anisotropic-16", "texture": "block", "via": "sprite", "filter": "linear_mipmaps_anisotropic", "rect": [136, 96, 16, 16], "level": 2},
+    {"name": "block-nearest-16", "texture": "block", "via": "sprite", "filter": "nearest", "rect": [176, 96, 16, 16], "level": 0},
+    {"name": "block-nearest_mipmaps-8", "texture": "block", "via": "sprite", "filter": "nearest_mipmaps", "rect": [16, 136, 8, 8], "level": 3},
+    {"name": "block-linear_mipmaps-8", "texture": "block", "via": "sprite", "filter": "linear_mipmaps", "rect": [56, 136, 8, 8], "level": 3},
+    {"name": "block-nearest_mipmaps_anisotropic-8", "texture": "block", "via": "sprite", "filter": "nearest_mipmaps_anisotropic", "rect": [96, 136, 8, 8], "level": 3},
+    {"name": "block-linear_mipmaps_anisotropic-8", "texture": "block", "via": "sprite", "filter": "linear_mipmaps_anisotropic", "rect": [136, 136, 8, 8], "level": 3},
+    {"name": "block-nearest-8", "texture": "block", "via": "sprite", "filter": "nearest", "rect": [176, 136, 8, 8], "level": 0},
+    {"name": "encoded-nearest_mipmaps-16", "texture": "encoded", "via": "sprite", "filter": "nearest_mipmaps", "rect": [16, 176, 16, 16], "level": 3},
+    {"name": "encoded-linear_mipmaps-16", "texture": "encoded", "via": "sprite", "filter": "linear_mipmaps", "rect": [56, 176, 16, 16], "level": 3},
+    {"name": "encoded-nearest_mipmaps_anisotropic-16", "texture": "encoded", "via": "sprite", "filter": "nearest_mipmaps_anisotropic", "rect": [96, 176, 16, 16], "level": 3},
+    {"name": "encoded-linear_mipmaps_anisotropic-16", "texture": "encoded", "via": "sprite", "filter": "linear_mipmaps_anisotropic", "rect": [136, 176, 16, 16], "level": 3},
+    {"name": "encoded-nearest-16", "texture": "encoded", "via": "sprite", "filter": "nearest", "rect": [176, 176, 16, 16], "level": 0},
+    {"name": "encoded-nearest_mipmaps-8", "texture": "encoded", "via": "sprite", "filter": "nearest_mipmaps", "rect": [16, 216, 8, 8], "level": 4},
+    {"name": "encoded-linear_mipmaps-8", "texture": "encoded", "via": "sprite", "filter": "linear_mipmaps", "rect": [56, 216, 8, 8], "level": 4},
+    {"name": "encoded-nearest_mipmaps_anisotropic-8", "texture": "encoded", "via": "sprite", "filter": "nearest_mipmaps_anisotropic", "rect": [96, 216, 8, 8], "level": 4},
+    {"name": "encoded-linear_mipmaps_anisotropic-8", "texture": "encoded", "via": "sprite", "filter": "linear_mipmaps_anisotropic", "rect": [136, 216, 8, 8], "level": 4},
+    {"name": "encoded-nearest-8", "texture": "encoded", "via": "sprite", "filter": "nearest", "rect": [176, 216, 8, 8], "level": 0},
+    {"name": "encoded-sampler-linear_mipmaps-16", "texture": "encoded", "via": "sampler", "filter": "linear_mipmaps", "rect": [16, 256, 16, 16], "level": 3},
+    {"name": "decoded-surface-linear_mipmaps-16", "texture": "decoded", "via": "surface", "filter": "linear_mipmaps", "rect": [56, 256, 16, 16], "level": 2},
+    {"name": "late-linear_mipmaps-8", "texture": "late", "via": "sprite", "filter": "linear_mipmaps", "rect": [96, 256, 8, 8], "level": 2, "late": true}
+  ]
+}

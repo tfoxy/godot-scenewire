@@ -12,6 +12,10 @@
 #                      canvas2d.tscn, rendered: a headless engine gives every canvas texture the
 #                      null RID, so their maps and shading need a renderer. A private gamescope
 #                      session (lib/gamescope.sh) and Mesa llvmpipe; the GPU draws nothing.
+#   mips-<delivery>, mips-<delivery>-rendered
+#                      mips.tscn under GRC_TEXTURE_DELIVERY passthrough, astc and basis-uastc,
+#                      headless and in the session above (Godot's own picture of it)
+#   mips-off           mips.tscn without GRC_CANVAS2D, headless
 #
 #   bash run-canvas-inputs.sh (--calibration record.json | --abi-table table.json) \
 #     [--extension FILE] [--binary linux_release.x86_64] [--editor FILE] [--out DIR]
@@ -140,9 +144,11 @@ make_project canvas2d canvas2d.tscn
 make_project early-globals globals.tscn early-globals
 make_project early-listed globals.tscn early-globals
 make_project late-globals canvas_inputs.tscn
+make_project mips mips.tscn
 PROJECT="$OUT/projects/canvas-inputs"
 CANVAS2D_PROJECT="$OUT/projects/canvas2d"
 EARLY_PROJECT="$OUT/projects/early-globals"
+MIPS_PROJECT="$OUT/projects/mips"
 # Listed only after the import, so that the editor does not load the capture.
 cp "$EXTENSION" "$OUT/projects/early-listed/capture.gdextension"
 echo "res://capture.gdextension" >"$OUT/projects/early-listed/.godot/extension_list.cfg"
@@ -211,6 +217,20 @@ canvas2d_leg() {
 	run_rendered "$dir" "${RENDERED_PROJECT:-$CANVAS2D_PROJECT}"
 }
 
+# mips_leg <name> <env word...>: mips.tscn headless, with its resource store.
+mips_leg() {
+	local dir="$OUT/$1"
+	shift
+	CAPTURE_EXTRA_ENV=("${ARM_ENV[@]}" "$@")
+	CAPTURE_FIXTURE_DIR="$MIPS_PROJECT"
+	run_capture "$dir" "" ""
+}
+
+# The frame at which a recording's ASTC and Basis variants are attached: after mips.gd builds its
+# textures and before it quits. The publish waits for the encodes, so no variant is left out.
+MIPS_DELIVERIES=(passthrough astc basis-uastc)
+MIPS_ENV=(GRC_TEXTURE_ENCODE_WAIT_FRAME=24)
+
 headless_leg capture
 headless_leg refuse-value GRC_CANVAS2D=2
 headless_leg refuse-rigid3d GRC_CANVAS2D=1 GRC_RIGID3D=1
@@ -218,6 +238,10 @@ headless_leg refuse-rigid3d GRC_CANVAS2D=1 GRC_RIGID3D=1
 globals_leg globals-headless "$EARLY_PROJECT" GRC_ARM_DEFER_FRAMES=2
 globals_leg globals-listed "$OUT/projects/early-listed" GRC_ARM_DEFER_FRAMES=2 RS_FIXTURE_LISTED=1
 globals_leg globals-late "$OUT/projects/late-globals"
+for delivery in "${MIPS_DELIVERIES[@]}"; do
+	mips_leg "mips-$delivery" GRC_CANVAS2D=1 GRC_TEXTURE_DELIVERY="$delivery" "${MIPS_ENV[@]}"
+done
+mips_leg mips-off GRC_TEXTURE_DELIVERY=passthrough
 
 gs_start 640 360 "$OUT/display"
 canvas2d_leg c2d GRC_CANVAS2D=1
@@ -225,6 +249,11 @@ canvas2d_leg c2d-noviewports GRC_CANVAS2D=1 GRC_VIEWPORTS=off
 canvas2d_leg c2d-off
 RENDERED_PROJECT="$EARLY_PROJECT" canvas2d_leg globals-rendered GRC_CANVAS2D=1 GRC_GLOBALS=project \
 	GRC_ARM_DEFER_FRAMES=2 RS_FIXTURE_STEP_LOG="$OUT/globals-rendered/steps.jsonl"
+for delivery in "${MIPS_DELIVERIES[@]}"; do
+	RENDERED_PROJECT="$MIPS_PROJECT" canvas2d_leg "mips-$delivery-rendered" GRC_CANVAS2D=1 \
+		GRC_TEXTURE_DELIVERY="$delivery" "${MIPS_ENV[@]}" \
+		RS_FIXTURE_STEP_LOG="$OUT/mips-$delivery-rendered/steps.jsonl"
+done
 gs_teardown "$OUT/display"
 [ -z "$EDITOR_BIN" ] || rm -f "$OUT"/projects/*/"${BINARY##*/}"
 
