@@ -151,7 +151,10 @@ void lean_shader_set_default_texture_parameter(void *self, RID shader, const voi
 void lean_free(void *self, RID rid) {
   bump(kFree);
   if (rs::registry_on()) rs::registry_note_free(rid.id);
-  if (g_canvas2d) mirror().forget_freed_rid(rid.id);  // the lean setters record too
+  if (g_canvas2d) {
+    rs::drop_global_texture_proof(rid.id);
+    mirror().forget_freed_rid(rid.id);  // the lean setters record too
+  }
   original<FnFree>(kFree)(self, rid);
 }
 
@@ -492,7 +495,10 @@ void lean_texture_set_size_override(void *self, RID texture, int width, int heig
 void lean_texture_replace(void *self, RID texture, RID by_texture) {
   bump(kTextureReplace);
   if (rs::registry_on()) rs::registry_note_replace(texture.id, by_texture.id);
-  if (g_canvas2d && texture.id != by_texture.id) mirror().forget_freed_rid(by_texture.id);
+  if (g_canvas2d && texture.id != by_texture.id) {
+    rs::drop_global_texture_proof(by_texture.id);
+    mirror().forget_freed_rid(by_texture.id);
+  }
   original<FnSetMaterial>(kTextureReplace)(self, texture, by_texture);
 }
 

@@ -1157,9 +1157,11 @@ void adopt_materials_test_clock(std::uint64_t (*clock)()) {
 
 namespace {
 // canvas2d: the textures that a global's resource proved 2D. The statement that finds them comes
-// before the first stream, which resets the per-stream proofs; RIDs are not used again.
+// before the first stream, which resets the per-stream proofs; a free drops an entry.
 std::mutex g_global_proof_mutex;
 std::unordered_set<std::uint64_t> g_global_proofs;
+// The set's size, so that a free takes no lock while no global has proved a texture.
+std::atomic<std::size_t> g_global_proof_count{0};
 
 bool materialize_global(std::uint64_t rid) {
   TextureProof proof = TextureProof::Unknown;
@@ -1263,6 +1265,18 @@ void prove_global_texture(void *resource, std::uint64_t rid) {
   if (texture_resource_proof(resource, rid) != TextureProof::Proven) return;
   std::lock_guard<std::mutex> lock(g_global_proof_mutex);
   g_global_proofs.insert(rid);
+  g_global_proof_count.store(g_global_proofs.size(), std::memory_order_release);
+}
+
+void drop_global_texture_proof(std::uint64_t rid) {
+  if (g_global_proof_count.load(std::memory_order_acquire) == 0) return;
+  std::lock_guard<std::mutex> lock(g_global_proof_mutex);
+  g_global_proofs.erase(rid);
+  g_global_proof_count.store(g_global_proofs.size(), std::memory_order_release);
+}
+
+std::size_t global_texture_proof_count() {
+  return g_global_proof_count.load(std::memory_order_acquire);
 }
 
 void materialize_global_texture(const std::string &name) {

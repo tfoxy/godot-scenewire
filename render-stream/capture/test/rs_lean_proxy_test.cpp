@@ -528,6 +528,51 @@ void test_canvas2d_global_hooks() {
 
 // canvas2d: the armed global hook adopts the texture that its call leaves a sampler showing, while
 // adoption runs.
+// canvas2d: the proof of a global's texture goes when the engine frees the texture, by each of the
+// four hooks that hear of it, with no stream.
+void test_canvas2d_global_proof_free() {
+  using namespace grc;
+  // A GL host: only a texture's class proves it 2D, so only there is a proof kept.
+  rs::adopt_resources_begin(rs::AdoptFault::None, /*dummy_host=*/false);
+  rs::adopt_resources_end();
+  fake::World &world = fake::world();
+  const std::size_t before = rs::global_texture_proof_count();
+  for (const std::uint64_t rid : {0xabf001, 0xabf002, 0xabf003, 0xabf004}) {
+    auto &texture = world.make({"Object", "Resource", "Texture", "ImageTexture", "Texture2D"}, rid);
+    rs::prove_global_texture(&texture, rid);
+  }
+  expect(rs::global_texture_proof_count() == before + 4, "a 2D resource proves its texture");
+  Calibration calib;
+  calib.slots = {{"free", 1}, {"texture_replace", 2}};
+  hooks_set_viewports(false, false);
+  hooks_set_canvas2d(true);
+  HookPlan plan;
+  hooks_plan(calib, &plan);
+  hooks_attachment_open();
+  for (const auto &slot : plan.replacements) {
+    if (slot.lean_hook == nullptr) continue;
+    const bool freeing = slot.index == 1;
+    *slot.original_out = freeing ? reinterpret_cast<void *>(&free_original)
+                                 : reinterpret_cast<void *>(&replace_original);
+    for (const bool lean : {true, false}) {
+      void *hook = lean ? slot.lean_hook : slot.hook;
+      const std::uint64_t rid = (freeing ? 0xabf001 : 0xabf003) + (lean ? 0 : 1);
+      const std::size_t held = rs::global_texture_proof_count();
+      if (freeing) {
+        reinterpret_cast<void (*)(void *, Rid)>(hook)(nullptr, {rid});
+      } else {
+        reinterpret_cast<void (*)(void *, Rid, Rid)>(hook)(nullptr, {77}, {rid});
+      }
+      const std::string what = std::string(lean ? "a lean " : "a ") +
+                               (freeing ? "free" : "texture_replace") + " drops the proof";
+      expect(rs::global_texture_proof_count() == held - 1, what.c_str());
+    }
+  }
+  expect(rs::global_texture_proof_count() == before, "no proof outlives its texture");
+  hooks_attachment_close();
+  hooks_set_canvas2d(false);
+}
+
 void test_canvas2d_global_texture_hook() {
   using namespace grc;
   Calibration calib;
@@ -807,6 +852,7 @@ int main() {
   test_canvas2d_root_hooks();
   test_lean_canvas_shading();
   test_canvas2d_global_hooks();
+  test_canvas2d_global_proof_free();
   test_canvas2d_global_texture_hook();
 #ifdef _WIN32
   _putenv_s("GRC_STREAM_VERSION", "24");
