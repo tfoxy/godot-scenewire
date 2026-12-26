@@ -127,10 +127,8 @@ impl Applier {
         if let Some(books) = &mut self.flipbooks {
             books.textures.clear();
         }
-        // A frame's specular map is fetched like its image, where a program may read it.
-        let reads = self.names.reads_maps(state, |hash| {
-            maps::may_read(&self.programs, &self.global_programs, hash)
-        });
+        // Asked only once a frame has a specular map, which needs the grant.
+        let mut reads = None;
         for frame in begins.flat_map(|begin| &begin.frames) {
             let books = self.flipbooks.get_or_insert_with(Default::default);
             books.textures_dirty = true;
@@ -138,7 +136,15 @@ impl Applier {
             if let Some(source) = frame_source(state, frame.texture) {
                 books.textures.insert(source.id);
             }
-            if let Some(map) = reads.then(|| frame_map(state, frame.texture)).flatten() {
+            // The map is fetched like the image, where a program may read it.
+            let map = frame_map(state, frame.texture).filter(|_| {
+                *reads.get_or_insert_with(|| {
+                    self.names.reads_maps(state, |hash| {
+                        maps::may_read(&self.programs, &self.global_programs, hash)
+                    })
+                })
+            });
+            if let Some(map) = map {
                 books.textures.insert(map);
                 // A proxy map's target.
                 books
