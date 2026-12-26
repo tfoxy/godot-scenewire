@@ -253,6 +253,12 @@ WANTED_SLOTS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("viewport_set_snap_2d_vertices_to_pixel", ("viewport_set_snap_2d_vertices_to_pixel",)),
     ("viewport_set_msaa_2d", ("viewport_set_msaa_2d",)),
     ("instance_set_scenario", ("instance_set_scenario",)),
+    # canvas2d: the calls that declare, remove, set and override a global shader parameter.
+    # Hooked only with GRC_CANVAS2D.
+    ("global_shader_parameter_add", ("global_shader_parameter_add",)),
+    ("global_shader_parameter_remove", ("global_shader_parameter_remove",)),
+    ("global_shader_parameter_set", ("global_shader_parameter_set",)),
+    ("global_shader_parameter_set_override", ("global_shader_parameter_set_override",)),
 )
 
 # Every wanted slot belongs to one indivisible capture family.
@@ -411,6 +417,10 @@ FAMILIES = {
     "viewport_set_snap_2d_vertices_to_pixel": "viewport",
     "viewport_set_msaa_2d": "viewport",
     "instance_set_scenario": "viewport",
+    "global_shader_parameter_add": "global_shader",
+    "global_shader_parameter_remove": "global_shader",
+    "global_shader_parameter_set": "global_shader",
+    "global_shader_parameter_set_override": "global_shader",
 }
 
 

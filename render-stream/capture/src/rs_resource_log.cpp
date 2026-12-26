@@ -2,6 +2,7 @@
 
 #include "rs_texture_worker.h"
 
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <string_view>
@@ -476,6 +477,7 @@ void ResourceLog::start(std::uint64_t t0_ns, std::uint64_t root_viewport_rid,
   root_viewport_ = root_viewport_rid;
   next_id_ = 1;
   by_rid_.clear();
+  map_users_.clear();
   next_mesh_id_ = 1;
   mesh_by_rid_.clear();
   next_shader_id_ = 1;
@@ -803,7 +805,10 @@ void ResourceLog::texture_replace(const TapContext &ctx, std::uint64_t texture,
       t->job = b->job;  // G8kw: still pending: the line below waits for it
       t->filter = b->filter;
       t->repeat = b->repeat;
+      drop_maps_locked(texture, *t);
       t->channels = b->channels;
+      use_maps_locked(texture, *t);
+      t->shading = b->shading;
       line.payload = &t->payload;
       replaced_job = t->job;
     } else {
@@ -820,6 +825,8 @@ void ResourceLog::texture_replace(const TapContext &ctx, std::uint64_t texture,
   // The engine frees the by-texture itself, without a free call
   // (texture_storage.cpp:1434): its id leaves the registry here.
   if (b != nullptr) {
+    drop_maps_locked(by_texture, *b);
+    map_users_.erase(by_texture);
     by_rid_.erase(by_texture);
   }
   emit(line, replaced_job);
@@ -852,7 +859,23 @@ void ResourceLog::free_rid(const TapContext &ctx, std::uint64_t rid, bool omitte
     }
     line.status = "freed";
     emit(line);
+    drop_maps_locked(rid, *entry);
     by_rid_.erase(rid);
+    // A freed map leaves its channel, so a later set_channel versions the canvas texture as the
+    // mirror's does. No version moves here: the mirror moves one only when a snapshot resolves the
+    // map to another id, which the log cannot see. (Empty without canvas2d.)
+    const auto users = map_users_.find(rid);
+    if (users != map_users_.end()) {
+      for (const std::uint64_t user : users->second) {
+        const auto other = by_rid_.find(user);
+        if (other == by_rid_.end()) continue;
+        for (const std::int32_t channel : {1, 2}) {
+          const auto found = other->second.channels.find(channel);
+          if (found != other->second.channels.end() && found->second == rid) found->second = 0;
+        }
+      }
+      map_users_.erase(users);
+    }
     return;
   }
   // VS2: a viewport whose `viewport` texture the log holds (kept under the viewport RID).
@@ -1087,6 +1110,23 @@ void ResourceLog::canvas_texture_create(const TapContext &ctx, std::uint64_t rid
   emit(line);
 }
 
+void ResourceLog::use_maps_locked(std::uint64_t rid, const Entry &entry) {
+  if (!canvas2d_) return;
+  for (const auto &[channel, map] : entry.channels) {
+    if (channel != 0 && map != 0) map_users_[map].insert(rid);
+  }
+}
+
+void ResourceLog::drop_maps_locked(std::uint64_t rid, const Entry &entry) {
+  if (map_users_.empty()) return;
+  for (const auto &[channel, map] : entry.channels) {
+    const auto users = map_users_.find(map);
+    if (users == map_users_.end()) continue;
+    users->second.erase(rid);
+    if (users->second.empty()) map_users_.erase(users);
+  }
+}
+
 void ResourceLog::canvas_texture_set_channel(const TapContext &ctx, std::uint64_t canvas_texture,
                                              std::int32_t channel, std::uint64_t texture,
                                              bool omitted) {
@@ -1131,17 +1171,19 @@ void ResourceLog::canvas_texture_set_channel(const TapContext &ctx, std::uint64_
     auto it = ct->channels.find(channel);
     const std::uint64_t old = it == ct->channels.end() ? 0 : it->second;
     if (old != texture) {
+      drop_maps_locked(canvas_texture, *ct);
       ct->channels[channel] = texture;
+      use_maps_locked(canvas_texture, *ct);
       ct->version += 1;
     }
     // A non-null normal (1) or specular (2) channel makes the entry unsupported
     // (canvas-texture-channel); clearing both back to null makes it ok again
-    // (mirrored from Mirror::canvas_texture_set_channel).
+    // (mirrored from Mirror::canvas_texture_set_channel). canvas2d carries the maps instead.
     const auto channel_set = [&](std::int32_t c) {
       const auto found = ct->channels.find(c);
       return found != ct->channels.end() && found->second != 0;
     };
-    if (channel_set(1) || channel_set(2)) {
+    if (!canvas2d_ && (channel_set(1) || channel_set(2))) {
       ct->status = "unsupported";
       ct->reason = "canvas-texture-channel";
     } else {
@@ -1154,6 +1196,74 @@ void ResourceLog::canvas_texture_set_channel(const TapContext &ctx, std::uint64_
     line.status = ct->status;
     line.reason = ct->reason;
   }
+  emit(line);
+}
+
+void ResourceLog::set_canvas2d(bool on) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  canvas2d_ = on;
+}
+
+void ResourceLog::canvas_texture_set_shading(const TapContext &ctx, std::uint64_t canvas_texture,
+                                             const rs2::Color4 &color, float shininess,
+                                             bool omitted) {
+#if !SCENEWIRE_DEV_PATHS
+  if (canvas_texture == 0) {
+    return;  // as canvas_texture_set_channel
+  }
+#endif
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!active_ || !canvas2d_) {
+    return;
+  }
+  Line line = base_line(ctx, "canvas_texture_set_shading_parameters");
+  line.rid = canvas_texture;
+  if (canvas_texture == 0 && !omitted) {
+    null_canvas_texture(&line);
+    return;
+  }
+  if (Entry *ct = find(canvas_texture)) {
+    if (!omitted) {
+      // As Mirror::wire_shading: the colour's alpha is unused, a non-finite number is 0.
+      std::array<float, 4> value = {color[0], color[1], color[2], shininess};
+      for (float &number : value) {
+        if (!std::isfinite(number)) number = 0.0f;
+      }
+      if (std::memcmp(value.data(), ct->shading.data(), sizeof(float) * value.size()) != 0) {
+        ct->shading = value;
+        ct->version += 1;
+      }
+    }
+    line.id = ct->id;
+    line.version = ct->version;
+    line.kind = ct->kind;
+    line.status = ct->status;
+    line.reason = ct->reason;
+  }
+  if (omitted) {
+    line.sabotage = true;
+    line.omitted = true;
+  }
+  emit(line);
+}
+
+void ResourceLog::canvas_texture_adopted(const TapContext &ctx, std::uint64_t canvas_texture) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!active_ || !canvas2d_) {
+    return;
+  }
+  Entry *ct = find(canvas_texture);
+  if (ct == nullptr) {
+    return;
+  }
+  ct->version = 1;
+  Line line = base_line(ctx, "adopt");
+  line.rid = canvas_texture;
+  line.id = ct->id;
+  line.version = ct->version;
+  line.kind = ct->kind;
+  line.status = ct->status;
+  line.reason = ct->reason;
   emit(line);
 }
 
@@ -1822,6 +1932,35 @@ void ResourceLog::shader_set_code(const TapContext &ctx, std::uint64_t rid, cons
   emit(line);
 }
 
+void ResourceLog::shader_rejudged(const TapContext &ctx, const GlobalShaderVerdict &verdict) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!active_) {
+    return;
+  }
+  // A shader or a material that is gone from the mirror by now is gone here too, or follows.
+  for (const std::uint64_t rid : verdict.material_rids) {
+    if (MaterialEntry *material = find_material(rid)) material->version += 1;
+  }
+  ShaderEntry *entry = find_shader(verdict.shader_rid);
+  if (entry == nullptr) {
+    return;
+  }
+  entry->version += 1;
+  if (verdict.known) {
+    entry->reason = verdict.reason;
+    entry->status = verdict.reason.empty() ? "ok" : "unsupported";
+  }
+  Line line = base_line(ctx, "shader_rejudged");
+  line.rid = verdict.shader_rid;
+  line.kind = "shader";
+  line.id = entry->id;
+  line.version = entry->version;
+  line.status = entry->status;
+  line.reason = entry->reason;
+  line.outcome = "applied";
+  emit(line);
+}
+
 void ResourceLog::shader_set_default_texture_parameter(const TapContext &ctx, std::uint64_t shader,
                                                         const std::string &name,
                                                         std::uint64_t texture, std::int32_t index,
@@ -2086,6 +2225,20 @@ void ResourceLog::canvas_set_modulate(const TapContext &ctx, std::uint64_t canva
   Line line = base_line(ctx, "canvas_set_modulate");
   line.rid = canvas;
   line.kind = "item-material";
+  line.outcome = "applied";
+  emit(line);
+}
+
+void ResourceLog::global_shader_parameter(const TapContext &ctx,
+                                          const GlobalShaderRecord &record) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!active_) {
+    return;
+  }
+  Line line = base_line(ctx, global_shader_call_name(record.call));
+  line.kind = "global";
+  line.param = record.name;
+  line.param_type = record.value.type;
   line.outcome = "applied";
   emit(line);
 }

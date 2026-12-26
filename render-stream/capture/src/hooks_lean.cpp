@@ -53,10 +53,21 @@ using FnCanvasTextureShading = void (*)(void *, RID, const Color *, float);
 
 void hook_canvas_texture_set_shading_parameters(void *self, RID rid, const Color *color,
                                                   float shininess) {
+  OffmainGuard inflight;
   bump(kCanvasTextureSetShadingParameters);
   original<FnCanvasTextureShading>(kCanvasTextureSetShadingParameters)(self, rid, color, shininess);
   if (rs::registry_on() && color)
     rs::registry_note_canvas_shading(rid.id, {color->r, color->g, color->b, color->a}, shininess);
+  if (!g_canvas2d || color == nullptr || !(streaming() || log_active())) {
+    return;  // only canvas2d carries the shading
+  }
+  const rs2::Color4 specular = {color->r, color->g, color->b, color->a};
+  std::lock_guard<std::mutex> order(g_texture_order);
+  const bool omit = omitted("canvas_texture_set_shading_parameters");
+  if (streaming() && !omit) {
+    mirror().canvas_texture_set_shading(rid.id, specular, shininess, current_frame());
+  }
+  resources().canvas_texture_set_shading(tap_context(), rid.id, specular, shininess, omit);
 }
 
 void hook_material_set_next_pass(void *self, RID rid, RID next) {
@@ -140,6 +151,10 @@ void lean_shader_set_default_texture_parameter(void *self, RID shader, const voi
 void lean_free(void *self, RID rid) {
   bump(kFree);
   if (rs::registry_on()) rs::registry_note_free(rid.id);
+  if (g_canvas2d) {
+    rs::drop_global_texture_proof(rid.id);
+    rs::mirror_instance().forget_freed_rid(rid.id);  // the lean setters record too
+  }
   original<FnFree>(kFree)(self, rid);
 }
 
@@ -149,6 +164,14 @@ void lean_canvas_texture_set_channel(void *self, RID canvas_texture, int32_t cha
   original<FnCanvasTextureSetChannel>(kCanvasTextureSetChannel)(self, canvas_texture, channel,
                                                                 texture);
   if (rs::registry_on()) rs::registry_note_canvas_channel(canvas_texture.id, channel, texture.id);
+}
+
+void lean_canvas_texture_set_shading_parameters(void *self, RID rid, const Color *color,
+                                                float shininess) {
+  bump(kCanvasTextureSetShadingParameters);
+  original<FnCanvasTextureShading>(kCanvasTextureSetShadingParameters)(self, rid, color, shininess);
+  if (rs::registry_on() && color)
+    rs::registry_note_canvas_shading(rid.id, {color->r, color->g, color->b, color->a}, shininess);
 }
 
 void lean_canvas_texture_set_texture_filter(void *self, RID canvas_texture, int32_t filter) {
@@ -472,7 +495,50 @@ void lean_texture_set_size_override(void *self, RID texture, int width, int heig
 void lean_texture_replace(void *self, RID texture, RID by_texture) {
   bump(kTextureReplace);
   if (rs::registry_on()) rs::registry_note_replace(texture.id, by_texture.id);
+  if (g_canvas2d && texture.id != by_texture.id) {
+    rs::drop_global_texture_proof(by_texture.id);
+    rs::mirror_instance().forget_freed_rid(by_texture.id);
+  }
   original<FnSetMaterial>(kTextureReplace)(self, texture, by_texture);
+}
+
+// canvas2d: the root view's setters cannot be read back from the server, so the lean table records
+// them too.
+void lean_viewport_set_canvas_cull_mask(void *self, RID viewport, uint32_t mask) {
+  original<FnRidU32>(kViewportSetCanvasCullMask)(self, viewport, mask);
+  rs::mirror_instance().note_viewport_cull_mask(viewport.id, mask);
+}
+
+void lean_viewport_set_snap_2d_transforms_to_pixel(void *self, RID viewport, bool enabled) {
+  original<FnRidBool>(kViewportSetSnap2dTransformsToPixel)(self, viewport, enabled);
+  rs::mirror_instance().note_viewport_snap_transforms(viewport.id, enabled);
+}
+
+void lean_viewport_set_snap_2d_vertices_to_pixel(void *self, RID viewport, bool enabled) {
+  original<FnRidBool>(kViewportSetSnap2dVerticesToPixel)(self, viewport, enabled);
+  rs::mirror_instance().note_viewport_snap_vertices(viewport.id, enabled);
+}
+
+// canvas2d: global shader parameters cannot be read back from the server either.
+void lean_global_shader_parameter_add(void *self, const void *name, int32_t type,
+                                      const void *value) {
+  original<FnGlobalShaderAdd>(kGlobalShaderParameterAdd)(self, name, type, value);
+  record_global_shader_call(rs::GlobalShaderCall::Add, name, type, value, false);
+}
+
+void lean_global_shader_parameter_remove(void *self, const void *name) {
+  original<FnGlobalShaderRemove>(kGlobalShaderParameterRemove)(self, name);
+  record_global_shader_call(rs::GlobalShaderCall::Remove, name, 0, nullptr, false);
+}
+
+void lean_global_shader_parameter_set(void *self, const void *name, const void *value) {
+  original<FnGlobalShaderSet>(kGlobalShaderParameterSet)(self, name, value);
+  record_global_shader_call(rs::GlobalShaderCall::Set, name, 0, value, false);
+}
+
+void lean_global_shader_parameter_set_override(void *self, const void *name, const void *value) {
+  original<FnGlobalShaderSet>(kGlobalShaderParameterSetOverride)(self, name, value);
+  record_global_shader_call(rs::GlobalShaderCall::SetOverride, name, 0, value, false);
 }
 
 template <HookId Id, auto Hook> struct LeanThunk;
@@ -492,6 +558,20 @@ namespace hooks_impl {
 
 void *lean_hook(HookId id) {
   switch (id) {
+  case kViewportSetCanvasCullMask:
+    return g_canvas2d ? as_ptr(&LeanThunk<kViewportSetCanvasCullMask, &lean_viewport_set_canvas_cull_mask>::call) : nullptr;
+  case kViewportSetSnap2dTransformsToPixel:
+    return g_canvas2d ? as_ptr(&LeanThunk<kViewportSetSnap2dTransformsToPixel, &lean_viewport_set_snap_2d_transforms_to_pixel>::call) : nullptr;
+  case kViewportSetSnap2dVerticesToPixel:
+    return g_canvas2d ? as_ptr(&LeanThunk<kViewportSetSnap2dVerticesToPixel, &lean_viewport_set_snap_2d_vertices_to_pixel>::call) : nullptr;
+  case kGlobalShaderParameterAdd:
+    return g_canvas2d ? as_ptr(&LeanThunk<kGlobalShaderParameterAdd, &lean_global_shader_parameter_add>::call) : nullptr;
+  case kGlobalShaderParameterRemove:
+    return g_canvas2d ? as_ptr(&LeanThunk<kGlobalShaderParameterRemove, &lean_global_shader_parameter_remove>::call) : nullptr;
+  case kGlobalShaderParameterSet:
+    return g_canvas2d ? as_ptr(&LeanThunk<kGlobalShaderParameterSet, &lean_global_shader_parameter_set>::call) : nullptr;
+  case kGlobalShaderParameterSetOverride:
+    return g_canvas2d ? as_ptr(&LeanThunk<kGlobalShaderParameterSetOverride, &lean_global_shader_parameter_set_override>::call) : nullptr;
   case kTextureSetSizeOverride: return as_ptr(&LeanThunk<kTextureSetSizeOverride, &lean_texture_set_size_override>::call);
   case kTextureReplace: return as_ptr(&LeanThunk<kTextureReplace, &lean_texture_replace>::call);
   case kTextureProxyCreate: return as_ptr(&LeanThunk<kTextureProxyCreate, &lean_texture_proxy_create>::call);
@@ -504,7 +584,7 @@ void *lean_hook(HookId id) {
   case kMaterialSetShader: return as_ptr(&LeanThunk<kMaterialSetShader, &lean_material_set_shader>::call);
   case kMaterialSetNextPass: return as_ptr(&LeanThunk<kMaterialSetNextPass, &hook_material_set_next_pass>::call);
   case kMaterialSetRenderPriority: return as_ptr(&LeanThunk<kMaterialSetRenderPriority, &hook_material_set_render_priority>::call);
-  case kCanvasTextureSetShadingParameters: return as_ptr(&LeanThunk<kCanvasTextureSetShadingParameters, &hook_canvas_texture_set_shading_parameters>::call);
+  case kCanvasTextureSetShadingParameters: return as_ptr(&LeanThunk<kCanvasTextureSetShadingParameters, &lean_canvas_texture_set_shading_parameters>::call);
   case kShaderSetDefaultTextureParameter: return as_ptr(&LeanThunk<kShaderSetDefaultTextureParameter, &lean_shader_set_default_texture_parameter>::call);
   case kFree: return as_ptr(&LeanThunk<kFree, &lean_free>::call);
   case kCanvasTextureSetChannel: return as_ptr(&LeanThunk<kCanvasTextureSetChannel, &lean_canvas_texture_set_channel>::call);

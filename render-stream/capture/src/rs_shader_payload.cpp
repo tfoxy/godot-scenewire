@@ -34,6 +34,19 @@ ShaderScan scan_shader_code(const std::string &code, bool time_carried) {
   std::string pending;
   bool after_dot = false;
 
+  // After "global uniform": an optional precision, the type, the name.
+  enum class Declaration { None, Type, Name };
+  Declaration declaration = Declaration::None;
+  ShaderGlobal global;
+  std::vector<ShaderGlobal> globals;
+  bool globals_parsed = true;
+  const auto abandon_declaration = [&] {
+    if (declaration != Declaration::None) {
+      declaration = Declaration::None;
+      globals_parsed = false;
+    }
+  };
+
   const std::size_t n = code.size();
   std::size_t i = 0;
   while (i < n) {
@@ -62,6 +75,18 @@ ShaderScan scan_shader_code(const std::string &code, bool time_carried) {
       const std::string ident = code.substr(start, i - start);
       const bool ignored = after_dot;
       after_dot = false;
+      if (ignored) {
+        abandon_declaration();
+      } else if (declaration == Declaration::Type) {
+        if (ident != "lowp" && ident != "mediump" && ident != "highp") {
+          global.type = ident;
+          declaration = Declaration::Name;
+        }
+      } else if (declaration == Declaration::Name) {
+        global.name = ident;
+        globals.push_back(global);
+        declaration = Declaration::None;
+      }
       if (!ignored) {
         if (ident == "TIME") {
           time_used = true;
@@ -74,6 +99,7 @@ ShaderScan scan_shader_code(const std::string &code, bool time_carried) {
           light_used = true;
         } else if (ident == "uniform" && pending == "global") {
           global_uniform_used = true;
+          declaration = Declaration::Type;
         } else if (ident == "uniform" && pending == "instance") {
           instance_uniform_used = true;
         } else if (!have_mode && pending == "shader_type") {
@@ -89,6 +115,7 @@ ShaderScan scan_shader_code(const std::string &code, bool time_carried) {
     if (c == '.') {
       after_dot = true;
       pending.clear();
+      abandon_declaration();
       ++i;
       continue;
     }
@@ -97,9 +124,11 @@ ShaderScan scan_shader_code(const std::string &code, bool time_carried) {
       // is never itself a dotted member access.
       after_dot = false;
       pending.clear();
+      abandon_declaration();
     }
     ++i;
   }
+  abandon_declaration();
 
   ShaderScan scan;
   if (global_uniform_used) {
@@ -121,6 +150,8 @@ ShaderScan scan_shader_code(const std::string &code, bool time_carried) {
     scan.uses.push_back("time");
   }
   scan.mode = mode;
+  scan.globals = std::move(globals);
+  scan.globals_parsed = globals_parsed;
   // Precedence order. `hint_screen_texture` is
   // no longer a reason -- receivers mirror GLES3's back-buffer copies -- so it stays in `uses`
   // only; `shader-screen-texture` remains wire vocabulary that this capture no longer produces.

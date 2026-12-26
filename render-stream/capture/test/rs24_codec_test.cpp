@@ -5,6 +5,7 @@
 #include <array>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <iterator>
@@ -16,6 +17,7 @@
 #include <vector>
 
 #include "rs13_predict.h"
+#include "rs_globals.h"
 #include "rs2_codec.h"
 #include "rs2_diff.h"
 #include "rs2_golden_states.h"
@@ -2225,9 +2227,281 @@ void test_emit_windows() {
         "perturb-seed adds 1 to the first entry's seed only");
 }
 
+
+// The doubles of a plain record's block `index` (param_f64 is block 5).
+std::vector<double> f64_block(const Bytes &record, std::size_t index) {
+  std::size_t at = 8 + u32(record.data() + 4) + 4;
+  for (std::size_t i = 0; i < index; ++i) at += 4 + u32(record.data() + at);
+  std::vector<double> out(u32(record.data() + at) / sizeof(double));
+  if (!out.empty()) std::memcpy(out.data(), record.data() + at + 4, out.size() * sizeof(double));
+  return out;
+}
+
+// A global of every declared type as the host's table converts it (rs_globals.h), under names that
+// sort in declaration order, and two samplers: one over texture `tex`, one over none.
+std::vector<Param> typed_globals(std::uint32_t tex) {
+  using grc::rs::GlobalType;
+  using grc::rs::GlobalValue;
+  using Kind = GlobalValue::Kind;
+  const auto of = [](Kind kind, std::vector<double> f) {
+    GlobalValue v;
+    v.kind = kind;
+    v.f = std::move(f);
+    v.truthy = true;
+    return v;
+  };
+  const auto number = [](Kind kind, std::int64_t i, double d, std::uint64_t rid = 0) {
+    GlobalValue v;
+    v.kind = kind;
+    v.i = i;
+    v.d = d;
+    v.rid = rid;
+    v.truthy = true;
+    return v;
+  };
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  const double inf = std::numeric_limits<double>::infinity();
+  GlobalValue four = of(Kind::Array, {});
+  for (int i = 1; i <= 4; ++i) four.elements.push_back(number(Kind::Float, 0, i));
+  four.size = 4;
+  const GlobalValue minus = number(Kind::Int, -1, -1);
+  const std::vector<double> nine = {1, 2, 3, 4, 5, 6, 7, 8, 9};
+  const std::vector<double> twelve = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12};
+  const std::vector<std::pair<GlobalType, GlobalValue>> declared = {
+      {GlobalType::Bool, minus}, {GlobalType::Bvec2, minus}, {GlobalType::Bvec3, minus},
+      {GlobalType::Bvec4, minus}, {GlobalType::Int, minus},
+      {GlobalType::Ivec2, of(Kind::Vector2i, {-1, 2})},
+      {GlobalType::Ivec3, of(Kind::Vector3i, {-1, 2, 3})},
+      {GlobalType::Ivec4, of(Kind::Vector4i, {-1, 2, 3, 4})},
+      {GlobalType::Rect2i, of(Kind::Rect2i, {1, 2, 3, 4})}, {GlobalType::Uint, minus},
+      {GlobalType::Uvec2, of(Kind::Vector2i, {-1, 2})},
+      {GlobalType::Uvec3, of(Kind::Vector3i, {-1, 2, 3})},
+      {GlobalType::Uvec4, of(Kind::Vector4i, {-1, 2, 3, 4})},
+      {GlobalType::Float, number(Kind::Float, 0, nan)},
+      {GlobalType::Vec2, of(Kind::Vector2, {0.5, -0.0})},
+      {GlobalType::Vec3, of(Kind::Vector3, {0.5, 1.5, 2.5})},
+      {GlobalType::Vec4, of(Kind::Vector4, {inf, -inf, nan, 1})},
+      {GlobalType::Color, of(Kind::Color, {0.25, 0.5, 0.75, 1})},
+      {GlobalType::Rect2, of(Kind::Rect2, {1, 2, 3, 4})}, {GlobalType::Mat2, four},
+      {GlobalType::Mat3, of(Kind::Basis, nine)},
+      {GlobalType::Mat4, of(Kind::Transform3D, twelve)},
+      {GlobalType::Transform2d, of(Kind::Transform2D, {1, 2, 3, 4, 5, 6})},
+      {GlobalType::Transform, of(Kind::Transform3D, twelve)},
+      {GlobalType::Sampler2d, number(Kind::Rid, 0, 0, 77)},
+      {GlobalType::Sampler2d, GlobalValue{}},
+  };
+  std::vector<grc::rs::GlobalsTable::Declaration> stated;
+  for (std::size_t i = 0; i < declared.size(); ++i) {
+    GlobalValue value = declared[i].second;
+    if (value.kind == Kind::Unknown) value.kind = Kind::Nil;  // the sampler over no texture
+    stated.push_back({std::string("g") + static_cast<char>('a' + i),
+                      static_cast<std::int32_t>(declared[i].first), value});
+  }
+  grc::rs::GlobalsTable table;
+  table.state_project(stated);
+  std::vector<Param> out;
+  for (const std::string &name : table.declared()) {
+    const auto wire = table.value(name);
+    if (!wire) continue;
+    Param p;
+    p.name = name;
+    p.type = wire->type;
+    p.n = wire->n;
+    p.floats = wire->floats;
+    p.has_tex = wire->tex_rid != 0;
+    p.tex = p.has_tex ? tex : 0;
+    out.push_back(std::move(p));
+  }
+  check(out.size() == declared.size(), "a global of every declared type has a wire value");
+  return out;
+}
+
+// canvas2d (render-stream.md "Canvas 2D"): the session grant, root_view's place and the param_f64
+// order. GRC_CANVAS2D_RECORDING=<path> also writes its states as a canvas2d recording without canvas
+// textures, for `rs-core-check validate`.
+void test_canvas2d() {
+  Session session = draw_session(Encoding::Patch, std::string(32, 'a'), std::string(32, 'b'),
+                                 Delivery::OutOfBand);
+  const std::string without = metadata(encode_session(session));
+  check(without.find("canvas2d") == std::string::npos, "no grant without the switch");
+  session.input_echo = true;
+  session.canvas2d = Canvas2dInfo{true, 8, -0.5f};
+  check(metadata(encode_session(session))
+                .find(R"("input_echo":true,"canvas2d":{"version":1,"mipmap_blend":"nearest",)"
+                      R"("anisotropy":8,"mipmap_bias":-0.5})") != std::string::npos,
+        "the grant follows input_echo with its ordered keys");
+
+  // Material parameters, instance parameters, map shading, the clear colour, then the shader time.
+  const auto canvas_texture = [](std::uint32_t id, std::uint32_t normal, std::uint32_t specular,
+                                 const std::array<float, 4> &shading, std::uint64_t version) {
+    TextureEntry t;
+    t.id = id;
+    t.kind = TextureKind::Canvas;
+    t.version = version;
+    t.has_canvas = true;
+    t.canvas.has_maps = true;
+    t.canvas.normal = normal;
+    t.canvas.specular = specular;
+    t.canvas.shading = shading;
+    return t;
+  };
+  Snapshot state = golden::draw_state(15);
+  const Bytes plain = encode_transaction(make_full(state));
+  {
+    std::vector<TextureEntry> textures(state.textures.begin(), state.textures.end());
+    textures.push_back(canvas_texture(1000, 1, 0, {0.5f, 0.125f, 0.0f, 8.0f}, 1));
+    state.textures = SharedTable<TextureEntry>(textures);
+  }
+  state.root_view = RootView{19, false, true, {0.25f, 0.5f, 0.75f, 1.0f}};
+  const Bytes rooted = encode_transaction(make_full(state));
+  const std::vector<double> before = f64_block(plain, 5);
+  const std::vector<double> after = f64_block(rooted, 5);
+  const bool shaped = state.shader_time && before.size() > 1 && after.size() == before.size() + 8 &&
+                      metadata(plain).find(R"("instance_params":[{"name":"glow")") != std::string::npos;
+  check(shaped, "a state with instance parameters and shader time gains eight numbers");
+  if (shaped) {
+    const std::size_t shading_at = before.size() - 1;
+    const std::size_t root_at = shading_at + 4;
+    std::vector<double> expected(before.begin(), before.end() - 1);
+    expected.insert(expected.end(), {0.5, 0.125, 0.0, 8.0, 0.25, 0.5, 0.75, 1.0, *state.shader_time});
+    check(after == expected, "map shading, then the clear colour, then the shader time");
+    check(metadata(rooted).find(R"("canvas":{"diffuse":null,"filter":"default","repeat":"default",)"
+                                R"("normal":1,"specular":null,"f":)" + std::to_string(shading_at) + "}") !=
+              std::string::npos,
+          "the canvas object carries its maps and points at its own four numbers");
+    check(metadata(rooted).find(R"("root_view":{"canvas_cull_mask":19,"snap_2d":[false,true],"f":)" +
+                                std::to_string(root_at) + R"(},"shader_time":{"f":)" +
+                                std::to_string(root_at + 4) + "}") != std::string::npos,
+          "root_view precedes shader_time and points at its own four numbers");
+  }
+
+  // The globals: after the instance parameters, before the map shading; their keys before
+  // root_view, and both absent when there is nothing to list.
+  check(metadata(rooted).find("globals") == std::string::npos, "no globals key without a global");
+  Param tint;
+  tint.name = "tint";
+  tint.type = VariantType::Float;
+  tint.floats = {0.375};
+  Transaction with_globals = make_full(state);
+  with_globals.globals = {tint};
+  with_globals.removed_globals = {"gone", "old"};
+  with_globals.encoding = Encoding::Patch;
+  with_globals.base_seq = with_globals.seq - 1;
+  const Bytes global_bytes = encode_transaction(with_globals);
+  const std::vector<double> listed = f64_block(global_bytes, 5);
+  if (shaped && listed.size() == after.size() + 1) {
+    std::vector<double> expected = after;
+    expected.insert(expected.begin() + static_cast<std::ptrdiff_t>(before.size() - 1), 0.375);
+    check(listed == expected, "a global's floats come before the map shading");
+    check(metadata(global_bytes).find(
+              R"("globals":[{"name":"tint","type":"float","n":1,"tex":null,"f":)" +
+              std::to_string(before.size() - 1) + R"(}],"removed_globals":["gone","old"],"root_view":)") !=
+              std::string::npos,
+          "globals and removed_globals come before root_view");
+  } else {
+    check(false, "a listed global adds its numbers");
+  }
+
+  session.input_echo = false;
+  std::vector<Snapshot> states(5, mini_state());
+  for (std::size_t i = 0; i < states.size(); ++i) {
+    states[i].seq = states[i].frame = i + 1;
+    states[i].root_view = RootView{};
+  }
+  states[1].root_view->canvas_cull_mask = 3;
+  states[2].root_view = states[1].root_view;
+  states[2].root_view->snap_2d_transforms = true;
+  states[2].unsupported = {{"viewport_set_snap_2d_transforms_to_pixel", false, 0,
+                            UnsupportedReason::Snap2d}};
+  states[3].root_view = states[1].root_view;
+  states[3].root_view->clear_color = {0.25f, 0.5f, 0.75f, 1.0f};
+  states[4].root_view = states[3].root_view;
+  // Two images and a canvas texture whose normal map, shading and specular map change in turn; the
+  // last state has a map that cannot be delivered.
+  const std::array<float, 4> white = {1.0f, 1.0f, 1.0f, 1.0f};
+  const std::array<float, 4> shaded = {0.5f, 0.25f, 0.0f, 0.125f};
+  const TextureEntry entries[] = {canvas_texture(3, 0, 0, white, 1), canvas_texture(3, 1, 0, white, 2),
+                                  canvas_texture(3, 1, 0, shaded, 3), canvas_texture(3, 1, 2, shaded, 4),
+                                  canvas_texture(3, 0, 2, shaded, 5)};
+  for (std::size_t i = 0; i < states.size(); ++i) {
+    states[i].textures = SharedTable<TextureEntry>(std::vector<TextureEntry>{
+        image(1, std::string(64, 'a'), "RGBA8", 2, 2, false, 33),
+        image(2, std::string(64, 'b'), "RGBA8", 2, 2, false, 33), entries[i]});
+  }
+  states[4].unsupported = {{"canvas_texture_set_channel", false, 0,
+                            UnsupportedReason::CanvasTextureChannel}};
+  // The globals: every declared type; a changed and an added one, which lifts a shader; that one
+  // and another removed, which refuses it again; then the other back.
+  const std::vector<Param> typed = typed_globals(1);
+  std::vector<Param> changed = typed;
+  changed[13].floats = {0.5};
+  Param late = changed[13];
+  late.name = "late";
+  changed.push_back(late);
+  std::vector<Param> removed = changed;
+  removed.pop_back();
+  removed.erase(removed.begin() + 13);
+  std::vector<Param> returned = removed;
+  returned.insert(returned.begin() + 13, changed[13]);
+  const auto shader = [](bool ok, std::uint64_t version) {
+    ShaderEntry s = golden::shader_entry(ok ? ShaderStatus::Ok : ShaderStatus::Unsupported, version,
+                                         std::string(64, 'c'), 157, !ok,
+                                         ShaderReason::ShaderGlobalUniform, false, {},
+                                         {ShaderUse::GlobalUniform});
+    s.id = 1;
+    return s;
+  };
+  const std::pair<std::vector<Param>, ShaderEntry> turns[] = {
+      {typed, shader(false, 1)}, {changed, shader(true, 2)}, {removed, shader(false, 3)},
+      {returned, shader(true, 4)}};
+  for (const auto &turn : turns) {
+    Snapshot next = states.back();
+    next.seq = next.frame = states.size() + 1;
+    next.globals = std::make_shared<const std::vector<Param>>(turn.first);
+    next.shaders = SharedTable<ShaderEntry>(std::vector<ShaderEntry>{turn.second});
+    states.push_back(next);
+  }
+  {
+    const Transaction patch = make_patch(states[states.size() - 4], states[states.size() - 3]);
+    check(patch.globals.size() == 2 && patch.removed_globals.empty() && patch.shaders.size() == 1,
+          "the vector's second patch changes one global, adds one and lifts the shader");
+    const Transaction gone = make_patch(states[states.size() - 3], states[states.size() - 2]);
+    check(gone.globals.empty() && gone.removed_globals.size() == 2, "the third removes two");
+  }
+  std::vector<Bytes> records{magic(ProtocolVersion::V24), encode_session(session)};
+  End end;
+  end.transactions = states.size();
+  end.reason = EndReason::Shutdown;
+  rs13::Predictor writer;
+  for (std::size_t i = 0; i < states.size(); ++i) {
+    const Transaction tx = i == 0 ? make_full(states[i]) : make_patch(states[i - 1], states[i]);
+    Bytes wire;
+    check(writer.encode(tx, encode_transaction(tx), &wire) == rs13::Status::Ok, "canvas2d predict");
+    records.push_back(std::move(wire));
+  }
+  end.stats.full_transactions = 1;
+  end.stats.patch_transactions = states.size() - 1;
+  for (const Bytes &record : records) {
+    end.stats.bytes_total += record.size();
+    if (&record != &records.front()) {
+      end.stats.max_record_bytes = std::max<std::uint64_t>(end.stats.max_record_bytes, record.size());
+    }
+  }
+  records.push_back(encode_end(end));
+  const char *path = std::getenv("GRC_CANVAS2D_RECORDING");
+  if (path == nullptr) return;
+  std::ofstream out(path, std::ios::binary);
+  for (const Bytes &record : records) {
+    out.write(reinterpret_cast<const char *>(record.data()),
+              static_cast<std::streamsize>(record.size()));
+  }
+  check(out.good(), "the canvas2d recording is written");
+}
+
 }  // namespace
 
 int main() {
+  test_canvas2d();
   test_draw_and_scene();
   test_hand_built_draw_patches();
   test_uastc_opacity();

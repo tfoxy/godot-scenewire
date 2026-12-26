@@ -565,6 +565,27 @@ void test_proxy_binding_and_node_route() {
   (void)epoch;
 }
 
+// canvas2d: a sampler global is a consumer of the texture it names, so an unresolved proxy that
+// only a global names is queued for the node route.
+void test_global_sampler_is_a_proxy_consumer() {
+  Mirror m;
+  bind_root(&m, true);
+  m.set_canvas2d(true);
+  m.texture_proxy_create(0x6005, 0, 0, 1);
+  m.snapshot(1, 1);
+  check(m.unresolved_proxy_uses().empty(), "globals: nothing names the proxy yet");
+  grc::rs::GlobalValue value;
+  value.kind = grc::rs::GlobalValue::Kind::Rid;
+  value.rid = 0x6005;
+  m.global_shader_call({grc::rs::GlobalShaderCall::Remove, "screen", 0, {}});
+  m.global_shader_call({grc::rs::GlobalShaderCall::Add, "screen",
+                        static_cast<std::int32_t>(grc::rs::GlobalType::Sampler2d), value});
+  m.snapshot(2, 2);
+  const std::vector<Mirror::UnresolvedProxyUse> uses = m.unresolved_proxy_uses();
+  check(uses.size() == 1 && uses[0].proxy == 0x6005 && uses[0].item == 0,
+        "globals: a sampler that names a proxy queues its use");
+}
+
 // The node route learns uses from events (a command, a parameter or a canvas texture diffuse
 // naming an unresolved proxy, or a proxy turning unresolved under existing consumers), never by
 // walking every item on each call: an unresolved proxy nothing names costs nothing per frame.
@@ -990,6 +1011,41 @@ void test_wire_roundtrip(const char *out_path) {
 
 }  // namespace
 
+// canvas2d (render-stream.md "Canvas texture maps"): a viewport's picture is a map through its
+// proxy; a proxy without a target is not, and a map reaching a freed viewport is reported.
+void test_canvas2d_viewport_maps() {
+  Mirror m;
+  m.set_canvas2d(true);
+  bind_root(&m, true);
+  const auto missing = [](const Snapshot &s) {
+    int count = 0;
+    for (const auto &entry : s.unsupported) count += entry.reason == UnsupportedReason::CanvasTextureChannel;
+    return count;
+  };
+  m.viewport_create(kVpA, 1);                  // viewport 1, texture 1
+  m.texture_proxy_create(0x6001, 0, kVpA, 1);  // texture 2, the viewport's picture
+  m.texture_proxy_create(0x6002, 0, 0, 1);     // texture 3, no target
+  m.canvas_texture_create(0x8001, 1);          // texture 4
+  m.canvas_texture_set_channel(0x8001, 1, 0x6001, 1);
+  m.canvas_texture_set_channel(0x8001, 2, 0x6002, 1);
+  const Snapshot a = m.snapshot(1, 1).state;
+  const auto *entry = [](const Snapshot &s) -> const grc::rs2::TextureEntry * {
+    for (const auto &t : s.textures) {
+      if (t.id == 4) return &t;
+    }
+    return nullptr;
+  }(a);
+  check(entry != nullptr && entry->canvas.normal == 2 && entry->canvas.specular == 0 &&
+            missing(a) == 1,
+        "an ok proxy of a viewport is a map, a proxy without a target is not");
+  m.free_rid(kVpA, 2);
+  m.canvas_texture_set_channel(0x8001, 2, 0, 2);
+  const Snapshot b = m.snapshot(2, 2).state;
+  bool null_map = false;
+  for (const auto &t : b.textures) null_map = null_map || (t.id == 4 && t.canvas.normal == 0);
+  check(null_map && missing(b) == 1, "the proxy of a freed viewport cannot be delivered");
+}
+
 int main() {
   const char *shadow = std::getenv("RS_MIRROR_TEST_SHADOW");
   if (shadow != nullptr && std::string(shadow) == "1") {
@@ -1002,10 +1058,12 @@ int main() {
   test_3d_adopted_late_equals_born();
   test_proxy_binding_and_node_route();
   test_node_route_uses_are_events();
+  test_global_sampler_is_a_proxy_consumer();
   test_proxy_tombstones_and_replace();
   test_viewport_free();
   test_derived_unsupported_through_proxy();
   test_adoption();
+  test_canvas2d_viewport_maps();
   test_wire_roundtrip(std::getenv("RS_MIRROR_VP_OUT"));
   const std::uint64_t mismatches = Mirror::hc_shadow_mismatches_total();
   check(mismatches == 0, "the shadow oracle found no mismatch (" + std::to_string(mismatches) + ")");

@@ -441,6 +441,7 @@ function replayLog(lines: readonly HookLine[]): LogSnapshot[] {
       case "canvas_texture_set_channel":
       case "canvas_texture_set_texture_filter":
       case "canvas_texture_set_texture_repeat":
+      case "canvas_texture_set_shading_parameters":
         // Only an update to an id this replica already has live (created with a real rid).
         if (l.id !== null && state.has(l.id)) set(l.id);
         break;
@@ -490,7 +491,9 @@ function replayLog(lines: readonly HookLine[]): LogSnapshot[] {
 
 /** Every transaction's texture table against the hook log's state at or before its frame:
  * each entry's version, kind, status (and hash when ok) equal the log's latest; every texture
- * the log holds live is in the table; a table entry the log does not know is a divergence. */
+ * the log holds live is in the table; a table entry the log does not know is a divergence. Under
+ * the `canvas2d` grant a canvas texture's version may be ahead of the log's: it also moves when a
+ * map it names leaves, which no hook call on the canvas texture reports. */
 export function textureLogDivergence(
   lines: readonly HookLine[],
   recording: ResolvedRecording,
@@ -510,15 +513,20 @@ export function textureLogDivergence(
         );
         continue;
       }
+      // The grant puts `root_view` on every transaction.
+      const ahead = t.state.root_view !== undefined && e.kind === "canvas";
+      const versionAgrees = ahead
+        ? l.version !== null && e.version >= l.version
+        : e.version === l.version;
       if (e.status === "freed") {
-        if (l.status !== "freed" || l.version !== e.version)
+        if (l.status !== "freed" || !versionAgrees)
           problems.push(
             `seq ${t.seq}: tombstone ${e.id} v${e.version}, the log says ${l.status} v${l.version}`,
           );
         continue;
       }
       if (
-        l.version !== e.version ||
+        !versionAgrees ||
         l.kind !== e.kind ||
         l.status !== e.status ||
         (e.status === "ok" && e.kind === "image" && l.hash !== e.hash)

@@ -498,6 +498,180 @@ DecodedParam decode_variant(const void *variant_ptr) {
   }
 }
 
+namespace {
+
+// Room for any Variant, in either float precision.
+struct VariantStorage {
+  alignas(8) unsigned char bytes[40] = {};
+};
+
+// `variant.method(args)`, into `out` (which the caller destroys). False when the call could not be
+// made or the engine refused it; `out` is then nil or untouched.
+bool call_variant(const void *variant_ptr, const char *method, VariantStorage *out,
+                  const GDExtensionConstVariantPtr *args = nullptr, GDExtensionInt count = 0) {
+  if (g_iface.variant_call == nullptr || g_iface.string_name_new_with_latin1_chars == nullptr) {
+    return false;
+  }
+  alignas(8) unsigned char name[8] = {};
+  g_iface.string_name_new_with_latin1_chars(name, method, 1);
+  GDExtensionCallError error{};
+  // None of the methods called here changes its receiver.
+  g_iface.variant_call(const_cast<void *>(variant_ptr), name, args, count, out->bytes, &error);
+  return error.error == GDEXTENSION_CALL_OK;
+}
+
+void destroy_variant(VariantStorage *v) {
+  if (g_iface.variant_destroy != nullptr) g_iface.variant_destroy(v->bytes);
+}
+
+GlobalValue::Kind global_kind(GDExtensionVariantType type) {
+  using Kind = GlobalValue::Kind;
+  switch (type) {
+    case GDEXTENSION_VARIANT_TYPE_VECTOR2: return Kind::Vector2;
+    case GDEXTENSION_VARIANT_TYPE_VECTOR2I: return Kind::Vector2i;
+    case GDEXTENSION_VARIANT_TYPE_RECT2: return Kind::Rect2;
+    case GDEXTENSION_VARIANT_TYPE_RECT2I: return Kind::Rect2i;
+    case GDEXTENSION_VARIANT_TYPE_VECTOR3: return Kind::Vector3;
+    case GDEXTENSION_VARIANT_TYPE_VECTOR3I: return Kind::Vector3i;
+    case GDEXTENSION_VARIANT_TYPE_TRANSFORM2D: return Kind::Transform2D;
+    case GDEXTENSION_VARIANT_TYPE_VECTOR4: return Kind::Vector4;
+    case GDEXTENSION_VARIANT_TYPE_VECTOR4I: return Kind::Vector4i;
+    case GDEXTENSION_VARIANT_TYPE_PLANE: return Kind::Plane;
+    case GDEXTENSION_VARIANT_TYPE_QUATERNION: return Kind::Quaternion;
+    case GDEXTENSION_VARIANT_TYPE_AABB: return Kind::Aabb;
+    case GDEXTENSION_VARIANT_TYPE_BASIS: return Kind::Basis;
+    case GDEXTENSION_VARIANT_TYPE_TRANSFORM3D: return Kind::Transform3D;
+    case GDEXTENSION_VARIANT_TYPE_PROJECTION: return Kind::Projection;
+    case GDEXTENSION_VARIANT_TYPE_COLOR: return Kind::Color;
+    default: return Kind::Other;
+  }
+}
+
+GlobalValue read_value(const void *variant_ptr, bool elements);
+
+// String's to_int() and to_float(), and Color(String). The colour comes from Color.from_string with
+// Color() as its default, which gives the constructor's value for every string and, unlike the
+// constructor, logs no engine error for one that names no colour, such as a sampler's path.
+bool read_string(const void *variant_ptr, GlobalValue *out) {
+  VariantStorage whole;
+  VariantStorage real;
+  const bool called = call_variant(variant_ptr, "to_int", &whole) &&
+                      call_variant(variant_ptr, "to_float", &real) &&
+                      construct_concrete(GDEXTENSION_VARIANT_TYPE_INT, whole.bytes, &out->i) &&
+                      construct_concrete(GDEXTENSION_VARIANT_TYPE_FLOAT, real.bytes, &out->d);
+  destroy_variant(&whole);
+  destroy_variant(&real);
+  if (!called || g_iface.variant_construct == nullptr) return false;
+  VariantStorage fallback;
+  VariantStorage color;
+  GDExtensionCallError error{};
+  g_iface.variant_construct(GDEXTENSION_VARIANT_TYPE_COLOR, fallback.bytes, nullptr, 0, &error);
+  const GDExtensionConstVariantPtr args[2] = {variant_ptr, fallback.bytes};
+  Color value{};
+  const bool ok = error.error == GDEXTENSION_CALL_OK &&
+                  call_variant(fallback.bytes, "from_string", &color, args, 2) &&
+                  construct_concrete(GDEXTENSION_VARIANT_TYPE_COLOR, color.bytes, &value);
+  destroy_variant(&color);
+  destroy_variant(&fallback);
+  out->color = {value.r, value.g, value.b, value.a};
+  return ok;
+}
+
+bool read_array(const void *variant_ptr, bool elements, GlobalValue *out) {
+  VariantStorage size;
+  const bool sized = call_variant(variant_ptr, "size", &size) &&
+                     construct_concrete(GDEXTENSION_VARIANT_TYPE_INT, size.bytes, &out->size);
+  destroy_variant(&size);
+  if (!sized) return false;
+  // An element that is itself an array casts to zero, so its elements are never read.
+  if (!elements) return true;
+  if (g_iface.variant_get_indexed == nullptr) return false;
+  for (std::int64_t i = 0; i < std::min<std::int64_t>(out->size, 4); ++i) {
+    VariantStorage element;
+    GDExtensionBool valid = 0;
+    GDExtensionBool out_of_bounds = 0;
+    g_iface.variant_get_indexed(variant_ptr, i, element.bytes, &valid, &out_of_bounds);
+    if (!valid || out_of_bounds) return false;
+    out->elements.push_back(read_value(element.bytes, false));
+    destroy_variant(&element);
+    if (out->elements.back().kind == GlobalValue::Kind::Unknown) return false;
+  }
+  return true;
+}
+
+GlobalValue read_value(const void *variant_ptr, bool elements) {
+  using Kind = GlobalValue::Kind;
+  GlobalValue out;
+  if (variant_ptr == nullptr || g_iface.variant_get_type == nullptr) {
+    out.kind = Kind::Nil;
+    out.type = "nil";
+    return out;
+  }
+  const GDExtensionVariantType type = g_iface.variant_get_type(variant_ptr);
+  if (type == GDEXTENSION_VARIANT_TYPE_NIL) {
+    out.kind = Kind::Nil;
+    out.type = "nil";
+    return out;
+  }
+  if (g_iface.variant_booleanize == nullptr) return out;
+  out.truthy = g_iface.variant_booleanize(variant_ptr) != 0;
+  bool read = true;
+  Kind kind = Kind::Other;
+  if (type == GDEXTENSION_VARIANT_TYPE_BOOL) {
+    kind = Kind::Bool;
+    out.type = "bool";
+    out.i = out.truthy ? 1 : 0;
+  } else if (type == GDEXTENSION_VARIANT_TYPE_INT) {
+    kind = Kind::Int;
+    out.type = "int";
+    // Every int64, which decode_variant's double cannot hold.
+    read = construct_concrete(type, variant_ptr, &out.i);
+  } else if (type == GDEXTENSION_VARIANT_TYPE_FLOAT) {
+    kind = Kind::Float;
+    out.type = "float";
+    read = construct_concrete(type, variant_ptr, &out.d);
+  } else if (type == GDEXTENSION_VARIANT_TYPE_STRING) {
+    kind = Kind::String;
+    out.type = "string";
+    read = read_string(variant_ptr, &out);
+  } else if (type == GDEXTENSION_VARIANT_TYPE_OBJECT) {
+    kind = Kind::Object;
+    out.type = "object";
+    // Godot's Variant -> RID cast calls get_rid() on a live object, and so does this.
+    VariantStorage rid;
+    if (out.truthy && call_variant(variant_ptr, "get_rid", &rid) &&
+        g_iface.variant_get_type(rid.bytes) == GDEXTENSION_VARIANT_TYPE_RID) {
+      RID value{};
+      read = construct_concrete(GDEXTENSION_VARIANT_TYPE_RID, rid.bytes, &value);
+      out.rid = value.id;
+    } else if (out.truthy && g_iface.variant_call == nullptr) {
+      read = false;
+    }
+    destroy_variant(&rid);
+  } else if (type == GDEXTENSION_VARIANT_TYPE_ARRAY ||
+             (type >= GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY &&
+              type <= GDEXTENSION_VARIANT_TYPE_PACKED_VECTOR4_ARRAY)) {
+    kind = Kind::Array;
+    out.type = type == GDEXTENSION_VARIANT_TYPE_ARRAY ? "array" : "packed_array";
+    read = read_array(variant_ptr, elements, &out);
+  } else if (global_kind(type) != Kind::Other || type == GDEXTENSION_VARIANT_TYPE_RID) {
+    DecodedParam decoded = decode_variant(variant_ptr);
+    kind = type == GDEXTENSION_VARIANT_TYPE_RID ? Kind::Rid : global_kind(type);
+    out.type = decoded.type;
+    out.rid = decoded.tex_rid;
+    out.f = std::move(decoded.f);
+    read = decoded.status == "ok";
+  } else {
+    out.type = unsupported_type_name(type);
+  }
+  out.kind = read ? kind : Kind::Unknown;
+  return out;
+}
+
+}  // namespace
+
+GlobalValue read_global_value(const void *variant_ptr) { return read_value(variant_ptr, true); }
+
 std::string decode_string_name(const void *string_name_ptr) {
   if (string_name_ptr == nullptr || g_iface.variant_get_ptr_constructor == nullptr) {
     return std::string();

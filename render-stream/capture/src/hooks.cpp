@@ -46,6 +46,9 @@ namespace grc {
 
 namespace {
 bool is_viewport_hook(size_t id) { return id >= kFirstViewportHook && id <= kLastViewportHook; }
+bool is_global_shader_hook(size_t id) {
+  return id >= kFirstGlobalShaderHook && id <= kLastGlobalShaderHook;
+}
 
 size_t g_hooks_total = kHookCount;
 // The registry tracks viewports and proxies when all viewport hooks are available, including in
@@ -245,6 +248,26 @@ void hooks_set_viewports(bool enabled, bool no_adjacency) {
 }
 
 bool hooks_viewports_planned() { return g_viewports_hooked; }
+
+void hooks_set_canvas2d(bool enabled) {
+  g_canvas2d = enabled;
+  rs::mirror_instance().set_canvas2d(enabled);
+  rs::resource_log().set_canvas2d(enabled);
+  rs::registry_set_canvas2d(enabled);
+}
+
+bool hooks_canvas2d_planned() {
+  if (!g_canvas2d) return false;
+  for (const HookId id : {kViewportSetCanvasCullMask, kViewportSetSnap2dTransformsToPixel,
+                          kViewportSetSnap2dVerticesToPixel, kCanvasTextureCreate,
+                          kCanvasTextureSetChannel, kCanvasTextureSetShadingParameters,
+                          kCanvasTextureSetTextureFilter, kCanvasTextureSetTextureRepeat,
+                          kGlobalShaderParameterAdd, kGlobalShaderParameterRemove,
+                          kGlobalShaderParameterSet, kGlobalShaderParameterSetOverride}) {
+    if (g_skipped[id] || g_omitted[id]) return false;
+  }
+  return true;
+}
 
 void hooks_set_viewports_live() {
   g_viewports_live.store(g_viewports_hooked, std::memory_order_relaxed);
@@ -495,7 +518,7 @@ bool hooks_adopt_multimesh(uint64_t rid, rs::Mirror::MultimeshAdopt adopt) {
 }
 
 bool hooks_adopt_canvas_texture(uint64_t rid, uint64_t diffuse, uint64_t normal, uint64_t specular,
-                                int32_t filter, int32_t repeat) {
+                                int32_t filter, int32_t repeat, const rs::CanvasShading &shading) {
   OffmainGuard inflight;
   if (inflight.standby()) return false;
   if (rid == 0 || !streaming() || !log_active()) {
@@ -505,7 +528,8 @@ bool hooks_adopt_canvas_texture(uint64_t rid, uint64_t diffuse, uint64_t normal,
   if (mirror().knows_texture(rid)) {
     return false;
   }
-  mirror().canvas_texture_adopt(rid, diffuse, normal, specular, filter, repeat, current_frame());
+  mirror().canvas_texture_adopt(rid, diffuse, normal, specular, filter, repeat, current_frame(),
+                                shading);
   resources().canvas_texture_create(tap_context(), rid, false);
   resources().canvas_texture_set_channel(tap_context(), rid, 0, diffuse, false);
   if (normal != 0) resources().canvas_texture_set_channel(tap_context(), rid, 1, normal, false);
@@ -514,6 +538,11 @@ bool hooks_adopt_canvas_texture(uint64_t rid, uint64_t diffuse, uint64_t normal,
   // resource log now, for a non-default value (a fresh CanvasTexture is DEFAULT for both).
   if (filter != 0) resources().canvas_texture_set_filter(tap_context(), rid, filter, false);
   if (repeat != 0) resources().canvas_texture_set_repeat(tap_context(), rid, repeat, false);
+  if (g_canvas2d) {
+    resources().canvas_texture_set_shading(tap_context(), rid, shading.color, shading.shininess,
+                                           false);
+    resources().canvas_texture_adopted(tap_context(), rid);
+  }
   return true;
 }
 
@@ -573,6 +602,7 @@ bool hooks_adopt_shader(uint64_t rid, const std::string &code) {
     return false;
   }
   mirror().shader_adopt(rid, input, current_frame());
+  mirror().judge_shader_copy(rid, &input.copy);
 #if SCENEWIRE_DEV_PATHS
   if (g_test_admission_delay_ms.load(std::memory_order_relaxed) != 0) {
     const char *dir = grc::rs::env("GRC_EVIDENCE_DIR");
@@ -581,6 +611,15 @@ bool hooks_adopt_shader(uint64_t rid, const std::string &code) {
 #endif
   resources().shader_create_from_code(tap_context(), rid, input.copy, false);
   return true;
+}
+
+void hooks_log_global_verdicts() {
+  // The shader hooks hold this order across their mirror and log calls, so each verdict taken here
+  // names entries that the log holds.
+  std::lock_guard<std::mutex> order(g_texture_order);
+  for (const rs::GlobalShaderVerdict &verdict : mirror().take_global_shader_verdicts()) {
+    resources().shader_rejudged(tap_context(), verdict);
+  }
 }
 
 bool hooks_adopt_shader_refused(uint64_t rid, rs2::ShaderReason reason) {
@@ -740,9 +779,17 @@ bool hooks_plan(const Calibration &calib, HookPlan *plan) {
     const bool required = spec.id < kRequiredHookCount;
     g_omitted[spec.id] = false;
     g_skipped[spec.id] = false;
-    if (is_viewport_hook(spec.id) && !g_viewports_enabled) {
+    if (is_global_shader_hook(spec.id) && !g_canvas2d) {
+      // Without GRC_CANVAS2D these are neither planned nor omitted.
+      g_skipped[spec.id] = true;
+      --g_hooks_total;
+      continue;
+    }
+    if (is_viewport_hook(spec.id) && !g_viewports_enabled &&
+        !(g_canvas2d && rs::root_view_hook(spec.name))) {
       // VS2 (viewport-surfaces-design.md D3, D6): planned by capability at every version;
-      // GRC_VIEWPORTS=off leaves the family neither planned nor omitted.
+      // GRC_VIEWPORTS=off leaves the family neither planned nor omitted. canvas2d keeps the
+      // root view's setters.
       g_skipped[spec.id] = true;
       --g_hooks_total;
       continue;
@@ -763,7 +810,7 @@ bool hooks_plan(const Calibration &calib, HookPlan *plan) {
     replacement.hook = hook_for_engine(spec);
     replacement.original_out = &g_original[spec.id];
     // LS1 (rs_standby.h): also installed in the standby table.
-    replacement.standby = rs::standby_hook(spec.name);
+    replacement.standby = rs::standby_hook(spec.name, g_canvas2d);
     replacement.lean_hook = lean_hook(spec.id);
     plan->replacements.push_back(replacement);
     plan->planned.push_back(spec.name);
@@ -915,7 +962,10 @@ void hooks_attachment_reset() {
 
 std::map<std::string, uint64_t> hooks_method_counts() {
   std::map<std::string, uint64_t> out;
-  for (const auto &spec : kSpecs) out[spec.name] = g_count[spec.id].load(std::memory_order_relaxed);
+  for (const auto &spec : kSpecs) {
+    if (is_global_shader_hook(spec.id) && !g_canvas2d) continue;  // no such hook in this run
+    out[spec.name] = g_count[spec.id].load(std::memory_order_relaxed);
+  }
   return out;
 }
 

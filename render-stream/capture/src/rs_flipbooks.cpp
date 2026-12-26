@@ -430,6 +430,8 @@ std::shared_ptr<const Captured> Host::project(const Captured &capture) {
                 [&](rs2::TextureEntry &row) {
     if (row.has_target) row.target = id(row.target);
     if (row.has_canvas && row.canvas.has_diffuse) row.canvas.diffuse = id(row.canvas.diffuse);
+    if (row.has_canvas && row.canvas.normal != 0) row.canvas.normal = id(row.canvas.normal);
+    if (row.has_canvas && row.canvas.specular != 0) row.canvas.specular = id(row.canvas.specular);
   });
   project_table(projection_source_.items, projection_tables_.items, state.items, same,
                 [&](rs2::ItemState &row) {
@@ -457,12 +459,26 @@ std::shared_ptr<const Captured> Host::project(const Captured &capture) {
                 [&](rs2::ShaderEntry &row) {
     for (auto &ref : row.default_textures) ref.tex = id(ref.tex);
   });
+  // The globals are one shared vector, which ordinary viewers hold too: a copy only when an ID in
+  // it moves, so that a patch from a base with the same table still compares nothing.
+  if (projection_source_.globals != state.globals) {
+    projection_source_.globals = state.globals;
+    projection_tables_.globals = state.globals;
+    if (state.globals && std::any_of(state.globals->begin(), state.globals->end(), [&](const auto &param) {
+          return param.has_tex && param.tex != id(param.tex);
+        })) {
+      auto globals = std::make_shared<std::vector<rs2::Param>>(*state.globals);
+      for (auto &param : *globals) map_param(param);
+      projection_tables_.globals = std::move(globals);
+    }
+  }
   auto view = std::make_shared<Captured>(capture);
   view->flipbook_unprojected_state = std::make_shared<const rs2::Snapshot>(state);
   view->state.textures = projection_tables_.textures;
   view->state.items = projection_tables_.items;
   view->state.materials = projection_tables_.materials;
   view->state.shaders = projection_tables_.shaders;
+  view->state.globals = projection_tables_.globals;
   if (!frame) return view;
   auto wire_frame = std::make_shared<Frame>();
   wire_frame->serial = frame->serial;

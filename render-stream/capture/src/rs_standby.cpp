@@ -109,7 +109,21 @@ const std::vector<std::string> &standby_hook_names() {
   return names;
 }
 
-bool standby_hook(const std::string &name) {
+bool root_view_hook(const std::string &name) {
+  return name == "viewport_set_canvas_cull_mask" ||
+         name == "viewport_set_snap_2d_transforms_to_pixel" ||
+         name == "viewport_set_snap_2d_vertices_to_pixel";
+}
+
+bool global_shader_hook(const std::string &name) {
+  return name == "global_shader_parameter_add" || name == "global_shader_parameter_remove" ||
+         name == "global_shader_parameter_set" || name == "global_shader_parameter_set_override";
+}
+
+bool standby_hook(const std::string &name, bool canvas2d) {
+  if (canvas2d && (root_view_hook(name) || global_shader_hook(name))) {
+    return true;
+  }
   const std::vector<std::string> &names = standby_hook_names();
   return std::binary_search(names.begin(), names.end(), name);
 }
@@ -149,15 +163,15 @@ const char *standby_fault_name(StandbyFault fault) {
   return "none";
 }
 
-bool standby_hook_under(const std::string &name, StandbyFault fault) {
+bool standby_hook_under(const std::string &name, StandbyFault fault, bool canvas2d) {
   switch (fault) {
     case StandbyFault::FullTable: return true;
     case StandbyFault::DropTracked:
-      return name != kStandbyDropTrackedHook && standby_hook(name);
-    case StandbyFault::NoDraw: return name != "draw" && standby_hook(name);
+      return name != kStandbyDropTrackedHook && standby_hook(name, canvas2d);
+    case StandbyFault::NoDraw: return name != "draw" && standby_hook(name, canvas2d);
     case StandbyFault::None: break;
   }
-  return standby_hook(name);
+  return standby_hook(name, canvas2d);
 }
 
 }  // namespace rs

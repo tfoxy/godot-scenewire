@@ -5,6 +5,7 @@
 // exact line shape, and a fresh session restarting ids.
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
 #include <map>
 #include <string>
 #include <vector>
@@ -161,7 +162,183 @@ void viewport_ids_match_mirror() {
 
 }  // namespace
 
+// canvas2d (render-stream.md "Canvas texture maps"): maps and shading version the log's canvas
+// texture as they do the mirror's, and a normal or specular channel is no refusal.
+void canvas2d_ids_match_mirror() {
+  using grc::rs::Mirror;
+  using grc::rs::ResourceLog;
+  using grc::rs::TapContext;
+  Mirror m;
+  m.set_canvas2d(true);
+  m.reset();
+  m.set_root(0x1000, 0x2000, {1, 0, 0, 1, 0, 0});
+  ResourceLog log;
+  log.set_canvas2d(true);
+  log.start(1000000, 0x1000);
+  const TapContext ctx{3, 2000000, true};
+  const float nan = std::numeric_limits<float>::quiet_NaN();
+
+  std::uint64_t seq = 0;
+  const auto mirror_version = [&] {
+    ++seq;
+    const auto snapshot = m.snapshot(seq, seq).state;
+    for (const auto &entry : snapshot.textures) {
+      if (entry.id == 3) return static_cast<long long>(entry.version);
+    }
+    return -1LL;
+  };
+  // One call on both sides: the log's line, then the two versions.
+  const auto expect_line = [&](long long log_version, long long version) {
+    const auto lines = split_lines(log.take_lines());
+    EXPECT(lines.size() == 1);
+    if (lines.size() != 1) return;
+    EXPECT(num_field(lines[0], "id") == 3);
+    EXPECT(num_field(lines[0], "version") == log_version);
+    EXPECT(str_field(lines[0], "status") == "ok");
+    EXPECT(!has(lines[0], "canvas-texture-channel"));
+    EXPECT(mirror_version() == version);
+  };
+  const auto channel = [&](std::int32_t c, std::uint64_t rid) {
+    m.canvas_texture_set_channel(0x300, c, rid, 1);
+    log.canvas_texture_set_channel(ctx, 0x300, c, rid);
+  };
+  const auto shading = [&](const grc::rs2::Color4 &color, float shininess) {
+    m.canvas_texture_set_shading(0x300, color, shininess, 1);
+    log.canvas_texture_set_shading(ctx, 0x300, color, shininess);
+  };
+
+  m.texture_2d_placeholder_create(0x200, 1);
+  log.texture_2d_placeholder_create(ctx, 0x200);
+  m.texture_2d_placeholder_create(0x201, 1);
+  log.texture_2d_placeholder_create(ctx, 0x201);
+  m.canvas_texture_create(0x300, 1);
+  log.canvas_texture_create(ctx, 0x300);
+  log.take_lines();
+
+  channel(0, 0x200);
+  expect_line(2, 2);
+  channel(1, 0x201);
+  expect_line(3, 3);
+  channel(2, 0x200);
+  expect_line(4, 4);
+  shading({1.0f, 1.0f, 1.0f, 1.0f}, 1.0f);  // Godot's defaults: no change
+  expect_line(4, 4);
+  shading({0.5f, 0.25f, 0.0f, 1.0f}, 1.0f);
+  expect_line(5, 5);
+  shading({0.5f, 0.25f, 0.0f, 0.125f}, 1.0f);  // the colour's alpha is unused
+  expect_line(5, 5);
+  shading({0.5f, 0.25f, 0.0f, 1.0f}, 0.25f);
+  expect_line(6, 6);
+  shading({nan, 0.25f, 0.0f, 1.0f}, 0.25f);  // carried as 0
+  expect_line(7, 7);
+  shading({nan, 0.25f, 0.0f, 1.0f}, 0.25f);
+  expect_line(7, 7);
+
+  // A freed map: only the mirror moves, at the snapshot that resolves it to nothing.
+  m.free_rid(0x201, 2);
+  log.free_rid(ctx, 0x201);
+  log.take_lines();
+  EXPECT(mirror_version() == 8);
+  channel(1, 0);  // already empty on both sides
+  expect_line(7, 8);
+  channel(1, 0x200);
+  expect_line(8, 9);
+
+  // An adopted canvas texture: the log replays the calls, then states the mirror's one entry.
+  Mirror adopting;
+  adopting.set_canvas2d(true);
+  adopting.reset();
+  adopting.set_root(0x1000, 0x2000, {1, 0, 0, 1, 0, 0});
+  ResourceLog replay;
+  replay.set_canvas2d(true);
+  replay.start(1000000, 0x1000);
+  adopting.texture_2d_placeholder_create(0x200, 1);
+  replay.texture_2d_placeholder_create(ctx, 0x200);
+  adopting.canvas_texture_adopt(0x300, 0x200, 0x200, 0, 0, 0, 1, {});
+  replay.canvas_texture_create(ctx, 0x300);
+  replay.canvas_texture_set_channel(ctx, 0x300, 0, 0x200);
+  replay.canvas_texture_set_channel(ctx, 0x300, 1, 0x200);
+  replay.take_lines();
+  replay.canvas_texture_adopted(ctx, 0x300);
+  const auto adopted = split_lines(replay.take_lines());
+  EXPECT(adopted.size() == 1);
+  if (adopted.size() == 1) {
+    EXPECT(str_field(adopted[0], "op") == "adopt");
+    EXPECT(str_field(adopted[0], "kind") == "canvas");
+    EXPECT(num_field(adopted[0], "version") == 1);
+  }
+  adopting.canvas_texture_set_shading(0x300, {0.5f, 0.5f, 0.5f, 1.0f}, 0.5f, 2);
+  replay.canvas_texture_set_shading(ctx, 0x300, {0.5f, 0.5f, 0.5f, 1.0f}, 0.5f);
+  const auto shaded = split_lines(replay.take_lines());
+  EXPECT(shaded.size() == 1 && num_field(shaded[0], "version") == 2);
+  long long published = -1;
+  for (const auto &entry : adopting.snapshot(1, 2).state.textures) {
+    if (entry.id == 2) published = static_cast<long long>(entry.version);
+  }
+  EXPECT(published == 2);
+
+  // A freed map leaves every canvas texture that draws with it, on both channels, and only those.
+  const auto version_of = [&]() {
+    const auto lines = split_lines(replay.take_lines());
+    return lines.size() == 1 ? num_field(lines[0], "version") : -1LL;
+  };
+  const auto set = [&](std::uint64_t canvas, std::int32_t c, std::uint64_t rid) {
+    replay.canvas_texture_set_channel(ctx, canvas, c, rid);
+    return version_of();
+  };
+  for (const std::uint64_t rid : {0x202, 0x203}) replay.texture_2d_placeholder_create(ctx, rid);
+  for (const std::uint64_t canvas : {0x301, 0x302, 0x303}) replay.canvas_texture_create(ctx, canvas);
+  replay.take_lines();
+  EXPECT(set(0x301, 1, 0x202) == 2);
+  EXPECT(set(0x301, 2, 0x202) == 3);
+  EXPECT(set(0x302, 2, 0x202) == 2);
+  EXPECT(set(0x303, 1, 0x202) == 2);
+  EXPECT(set(0x303, 1, 0x203) == 3);  // no longer draws with 0x202
+  replay.free_rid(ctx, 0x302);        // and a canvas texture goes before its map
+  replay.free_rid(ctx, 0x202);
+  replay.take_lines();
+  EXPECT(set(0x301, 1, 0) == 3);  // both channels are empty already
+  EXPECT(set(0x301, 2, 0) == 3);
+  EXPECT(set(0x303, 1, 0x203) == 3);  // the other map stays
+  replay.free_rid(ctx, 0x203);
+  replay.take_lines();
+  EXPECT(set(0x303, 1, 0) == 3);
+
+  // Without the switch: no shading line, and a normal map refuses the texture as before.
+  ResourceLog plain;
+  plain.start(1000000, 0x1000);
+  plain.canvas_texture_create(ctx, 0x300);
+  plain.take_lines();
+  plain.canvas_texture_set_shading(ctx, 0x300, {0.5f, 0.5f, 0.5f, 1.0f}, 0.5f);
+  EXPECT(plain.take_lines().empty());
+  plain.canvas_texture_set_channel(ctx, 0x300, 1, 0x201);
+  const auto lines = split_lines(plain.take_lines());
+  EXPECT(lines.size() == 1 && has(lines[0], "\"reason\":\"canvas-texture-channel\""));
+}
+
+// canvas2d: a global shader parameter call is one line naming the global and its value's type.
+void global_shader_lines() {
+  using grc::rs::GlobalShaderCall;
+  grc::rs::ResourceLog log;
+  const grc::rs::TapContext ctx{7, 5000000, true};
+  log.start(1000000, 0x1000);
+  log.take_lines();
+  grc::rs::GlobalShaderRecord record;
+  record.name = "wind_strength";
+  record.value.type = "float";
+  for (const GlobalShaderCall call : {GlobalShaderCall::Add, GlobalShaderCall::Remove,
+                                      GlobalShaderCall::Set, GlobalShaderCall::SetOverride}) {
+    record.call = call;
+    log.global_shader_parameter(ctx, record);
+    const auto lines = split_lines(log.take_lines());
+    EXPECT(lines.size() == 1 && has(lines[0], "\"kind\":\"global\"") &&
+           has(lines[0], "\"param\":\"wind_strength\"") &&
+           has(lines[0], std::string("\"op\":\"") + grc::rs::global_shader_call_name(call) + "\""));
+  }
+}
+
 int main() {
+  global_shader_lines();
   using grc::rs::PayloadCopy;
   using grc::rs::ResourceLog;
   using grc::rs::TapContext;
@@ -764,6 +941,7 @@ int main() {
   }
 
   viewport_ids_match_mirror();
+  canvas2d_ids_match_mirror();
 
   if (g_failures != 0) {
     std::fprintf(stderr, "rs_resource_log_test: %d failure(s)\n", g_failures);

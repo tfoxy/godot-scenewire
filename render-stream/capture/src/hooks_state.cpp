@@ -76,6 +76,7 @@ std::vector<std::string> g_planned_names;
 std::vector<std::string> g_omitted_names;
 std::atomic<bool> g_viewports_live{false};
 bool g_viewport_no_adjacency = false;
+bool g_canvas2d = false;
 
 std::atomic<uint64_t> g_frame{1};
 // VS5: hooks_set_log_frame's override of the hook log's main-thread frame (0: none).
@@ -438,6 +439,10 @@ const HookSpec kSpecs[] = {
     {kViewportSetSnap2dVerticesToPixel, "viewport_set_snap_2d_vertices_to_pixel", thunk_ptr<kViewportSetSnap2dVerticesToPixel>()},
     {kViewportSetMsaa2d, "viewport_set_msaa_2d", thunk_ptr<kViewportSetMsaa2d>()},
     {kInstanceSetScenario, "instance_set_scenario", thunk_ptr<kInstanceSetScenario>()},
+    {kGlobalShaderParameterAdd, "global_shader_parameter_add", thunk_ptr<kGlobalShaderParameterAdd>()},
+    {kGlobalShaderParameterRemove, "global_shader_parameter_remove", thunk_ptr<kGlobalShaderParameterRemove>()},
+    {kGlobalShaderParameterSet, "global_shader_parameter_set", thunk_ptr<kGlobalShaderParameterSet>()},
+    {kGlobalShaderParameterSetOverride, "global_shader_parameter_set_override", thunk_ptr<kGlobalShaderParameterSetOverride>()},
 };
 }  // namespace hooks_impl
 
