@@ -277,6 +277,33 @@ void canvas2d_ids_match_mirror() {
   }
   EXPECT(published == 2);
 
+  // A freed map leaves every canvas texture that draws with it, on both channels, and only those.
+  const auto version_of = [&]() {
+    const auto lines = split_lines(replay.take_lines());
+    return lines.size() == 1 ? num_field(lines[0], "version") : -1LL;
+  };
+  const auto set = [&](std::uint64_t canvas, std::int32_t c, std::uint64_t rid) {
+    replay.canvas_texture_set_channel(ctx, canvas, c, rid);
+    return version_of();
+  };
+  for (const std::uint64_t rid : {0x202, 0x203}) replay.texture_2d_placeholder_create(ctx, rid);
+  for (const std::uint64_t canvas : {0x301, 0x302, 0x303}) replay.canvas_texture_create(ctx, canvas);
+  replay.take_lines();
+  EXPECT(set(0x301, 1, 0x202) == 2);
+  EXPECT(set(0x301, 2, 0x202) == 3);
+  EXPECT(set(0x302, 2, 0x202) == 2);
+  EXPECT(set(0x303, 1, 0x202) == 2);
+  EXPECT(set(0x303, 1, 0x203) == 3);  // no longer draws with 0x202
+  replay.free_rid(ctx, 0x302);        // and a canvas texture goes before its map
+  replay.free_rid(ctx, 0x202);
+  replay.take_lines();
+  EXPECT(set(0x301, 1, 0) == 3);  // both channels are empty already
+  EXPECT(set(0x301, 2, 0) == 3);
+  EXPECT(set(0x303, 1, 0x203) == 3);  // the other map stays
+  replay.free_rid(ctx, 0x203);
+  replay.take_lines();
+  EXPECT(set(0x303, 1, 0) == 3);
+
   // Without the switch: no shading line, and a normal map refuses the texture as before.
   ResourceLog plain;
   plain.start(1000000, 0x1000);

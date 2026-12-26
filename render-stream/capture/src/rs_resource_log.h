@@ -163,6 +163,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <set>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -775,6 +776,12 @@ class ResourceLog {
   bool canvas2d_ = false;  // under mutex_
   std::uint64_t next_id_ = 1;
   std::map<std::uint64_t, Entry> by_rid_;
+  // canvas2d: a normal or specular map's RID, to the canvas textures that draw with it, so that a
+  // free visits those and not every entry.
+  std::unordered_map<std::uint64_t, std::set<std::uint64_t>> map_users_;
+  // `rid`'s entry takes (`use`) or leaves (`drop`) its places in map_users_; under mutex_.
+  void use_maps_locked(std::uint64_t rid, const Entry &entry);
+  void drop_maps_locked(std::uint64_t rid, const Entry &entry);
   // VS2: viewport RID -> its `viewport` texture (id, version); render-target RID -> viewport RID.
   std::map<std::uint64_t, Entry> viewport_by_rid_;
   std::map<std::uint64_t, std::uint64_t> rt_viewport_;

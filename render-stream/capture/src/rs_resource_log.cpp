@@ -477,6 +477,7 @@ void ResourceLog::start(std::uint64_t t0_ns, std::uint64_t root_viewport_rid,
   root_viewport_ = root_viewport_rid;
   next_id_ = 1;
   by_rid_.clear();
+  map_users_.clear();
   next_mesh_id_ = 1;
   mesh_by_rid_.clear();
   next_shader_id_ = 1;
@@ -804,7 +805,9 @@ void ResourceLog::texture_replace(const TapContext &ctx, std::uint64_t texture,
       t->job = b->job;  // G8kw: still pending: the line below waits for it
       t->filter = b->filter;
       t->repeat = b->repeat;
+      drop_maps_locked(texture, *t);
       t->channels = b->channels;
+      use_maps_locked(texture, *t);
       t->shading = b->shading;
       line.payload = &t->payload;
       replaced_job = t->job;
@@ -822,6 +825,8 @@ void ResourceLog::texture_replace(const TapContext &ctx, std::uint64_t texture,
   // The engine frees the by-texture itself, without a free call
   // (texture_storage.cpp:1434): its id leaves the registry here.
   if (b != nullptr) {
+    drop_maps_locked(by_texture, *b);
+    map_users_.erase(by_texture);
     by_rid_.erase(by_texture);
   }
   emit(line, replaced_job);
@@ -854,17 +859,22 @@ void ResourceLog::free_rid(const TapContext &ctx, std::uint64_t rid, bool omitte
     }
     line.status = "freed";
     emit(line);
+    drop_maps_locked(rid, *entry);
     by_rid_.erase(rid);
-    if (canvas2d_) {
-      // A freed map leaves its channel, so a later set_channel versions the canvas texture as the
-      // mirror's does. No version moves here: the mirror moves one only when a snapshot resolves
-      // the map to another id, which the log cannot see.
-      for (auto &other : by_rid_) {
+    // A freed map leaves its channel, so a later set_channel versions the canvas texture as the
+    // mirror's does. No version moves here: the mirror moves one only when a snapshot resolves the
+    // map to another id, which the log cannot see. (Empty without canvas2d.)
+    const auto users = map_users_.find(rid);
+    if (users != map_users_.end()) {
+      for (const std::uint64_t user : users->second) {
+        const auto other = by_rid_.find(user);
+        if (other == by_rid_.end()) continue;
         for (const std::int32_t channel : {1, 2}) {
-          const auto found = other.second.channels.find(channel);
-          if (found != other.second.channels.end() && found->second == rid) found->second = 0;
+          const auto found = other->second.channels.find(channel);
+          if (found != other->second.channels.end() && found->second == rid) found->second = 0;
         }
       }
+      map_users_.erase(users);
     }
     return;
   }
@@ -1100,6 +1110,23 @@ void ResourceLog::canvas_texture_create(const TapContext &ctx, std::uint64_t rid
   emit(line);
 }
 
+void ResourceLog::use_maps_locked(std::uint64_t rid, const Entry &entry) {
+  if (!canvas2d_) return;
+  for (const auto &[channel, map] : entry.channels) {
+    if (channel != 0 && map != 0) map_users_[map].insert(rid);
+  }
+}
+
+void ResourceLog::drop_maps_locked(std::uint64_t rid, const Entry &entry) {
+  if (map_users_.empty()) return;
+  for (const auto &[channel, map] : entry.channels) {
+    const auto users = map_users_.find(map);
+    if (users == map_users_.end()) continue;
+    users->second.erase(rid);
+    if (users->second.empty()) map_users_.erase(users);
+  }
+}
+
 void ResourceLog::canvas_texture_set_channel(const TapContext &ctx, std::uint64_t canvas_texture,
                                              std::int32_t channel, std::uint64_t texture,
                                              bool omitted) {
@@ -1144,7 +1171,9 @@ void ResourceLog::canvas_texture_set_channel(const TapContext &ctx, std::uint64_
     auto it = ct->channels.find(channel);
     const std::uint64_t old = it == ct->channels.end() ? 0 : it->second;
     if (old != texture) {
+      drop_maps_locked(canvas_texture, *ct);
       ct->channels[channel] = texture;
+      use_maps_locked(canvas_texture, *ct);
       ct->version += 1;
     }
     // A non-null normal (1) or specular (2) channel makes the entry unsupported
