@@ -135,6 +135,12 @@ func enable_rigid3d() -> bool:
 	return _rigid3d_enabled
 
 
+## Takes the `canvas2d` grant in the sessions that follow. Only its global shader parameters are
+## drawn so far, so no receiver option calls this yet.
+func enable_canvas2d() -> void:
+	_core.call("enable_canvas2d")
+
+
 func rigid3d_submitted() -> void:
 	_core.call("rigid3d_submitted")
 

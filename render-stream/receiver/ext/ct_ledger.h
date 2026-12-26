@@ -5,6 +5,7 @@
 #include <map>
 #include <sstream>
 #include <string>
+#include <string_view>
 
 struct CtLedger {
   struct Creation {
@@ -45,5 +46,26 @@ struct CtLedger {
     }
     out << ']';
     return out.str();
+  }
+};
+
+// The code of the live shaders, to catch a global shader parameter removed while one of them still
+// names it. Godot reports nothing then, headless or not.
+struct ShaderCodeLedger {
+  std::map<uint64_t, std::string> code;
+
+  void set(uint64_t shader, std::string_view text) { code[shader] = text; }
+  void free(uint64_t rid) { code.erase(rid); }
+  bool names(std::string_view identifier) const {
+    auto part = [](char c) {
+      return c == '_' || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+    };
+    for (const auto &[rid, text] : code) {
+      for (size_t at = text.find(identifier); at != std::string::npos; at = text.find(identifier, at + 1)) {
+        size_t end = at + identifier.size();
+        if ((at == 0 || !part(text[at - 1])) && (end == text.size() || !part(text[end]))) return true;
+      }
+    }
+    return false;
   }
 };

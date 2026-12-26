@@ -65,6 +65,7 @@ struct Gd {
   GDExtensionInterfaceVariantNewNil variant_new_nil = nullptr;
   GDExtensionInterfaceVariantNewCopy variant_new_copy = nullptr;
   GDExtensionInterfaceVariantDestroy variant_destroy = nullptr;
+  GDExtensionInterfacePrintError print_error = nullptr;
   GDExtensionInterfaceVariantGetType variant_get_type = nullptr;
   GDExtensionInterfaceGetVariantFromTypeConstructor get_from_type = nullptr;
   GDExtensionInterfaceGetVariantToTypeConstructor get_to_type = nullptr;
@@ -305,6 +306,9 @@ enum Rs : int {
   RS_PARTICLES_EMIT,
   RS_CANVAS_ITEM_ADD_PARTICLES,
   RS_TEXTURE_SET_SIZE_OVERRIDE,
+  RS_GLOBAL_SHADER_PARAMETER_ADD,
+  RS_GLOBAL_SHADER_PARAMETER_SET,
+  RS_GLOBAL_SHADER_PARAMETER_REMOVE,
   RS_COUNT,
 };
 
@@ -423,6 +427,9 @@ constexpr RsBind RS_BINDS[RS_COUNT] = {
     {"particles_emit", 4043136117},
     {"canvas_item_add_particles", 2575754278},
     {"texture_set_size_override", 4288446313},
+    {"global_shader_parameter_add", 463390080},
+    {"global_shader_parameter_set", 3776071444},
+    {"global_shader_parameter_remove", 3304788590},
 };
 
 // PM6a: the generic particles setters' binds, by `which`.
@@ -624,6 +631,7 @@ void particles_set_seed(uint64_t particles, uint32_t seed) {
 struct Instance {
   RsCore *core = nullptr;
   std::unique_ptr<CtLedger> ct_ledger;
+  std::unique_ptr<ShaderCodeLedger> shader_ledger;  // with ct_ledger
   uint64_t viewport = 0;
   uint64_t root_canvas = 0;
   std::vector<uint64_t> rids[6];
@@ -1154,6 +1162,7 @@ int64_t execute(Instance *inst) {
         uint64_t rid = inst->rid(word);
         rs_call(RS_FREE_RID, {&rid});
         if (inst->ct_ledger) inst->ct_ledger->free(rid);
+        if (inst->shader_ledger) inst->shader_ledger->free(rid);
         uint32_t kind = word >> 29;
         if (kind < 6) inst->slot(kind, word & ((1u << 29) - 1)) = 0;
         break;
@@ -1339,6 +1348,7 @@ int64_t execute(Instance *inst) {
         auto b = r.bytes();
         String code(b.first, b.second);
         rs_call(RS_SHADER_SET_CODE, {&shader, &code.s});
+        if (inst->shader_ledger) inst->shader_ledger->set(shader, {reinterpret_cast<const char *>(b.first), b.second});
         break;
       }
       case rsc::ShaderSetDefaultTexture: {
@@ -1374,6 +1384,39 @@ int64_t execute(Instance *inst) {
         rs_call(op == rsc::MaterialSetParam ? RS_MATERIAL_SET_PARAM : RS_CANVAS_ITEM_SET_INSTANCE_SHADER_PARAMETER,
                 {&target, sn.ptr(), &v});
         gd.variant_destroy(&v);
+        break;
+      }
+      case rsc::GlobalShaderAdd: {
+        auto name = r.bytes();
+        int64_t type = r.u();
+        auto value = r.bytes();
+        StringName sn(name.first, name.second);
+        Variant v;
+        variant_from_bytes(inst, value, &v);
+        rs_call(RS_GLOBAL_SHADER_PARAMETER_ADD, {sn.ptr(), &type, &v});
+        gd.variant_destroy(&v);
+        break;
+      }
+      case rsc::GlobalShaderSet: {
+        auto name = r.bytes();
+        auto value = r.bytes();
+        StringName sn(name.first, name.second);
+        Variant v;
+        variant_from_bytes(inst, value, &v);
+        rs_call(RS_GLOBAL_SHADER_PARAMETER_SET, {sn.ptr(), &v});
+        gd.variant_destroy(&v);
+        break;
+      }
+      case rsc::GlobalShaderRemove: {
+        auto name = r.bytes();
+        StringName sn(name.first, name.second);
+        std::string_view gone{reinterpret_cast<const char *>(name.first), name.second};
+        if (inst->shader_ledger && inst->shader_ledger->names(gone)) {
+          std::string text = "rs_core_ext: global shader parameter " + std::string(gone) +
+                             " is removed while a shader still names it";
+          gd.print_error(text.c_str(), "execute", __FILE__, __LINE__, 0);
+        }
+        rs_call(RS_GLOBAL_SHADER_PARAMETER_REMOVE, {sn.ptr()});
         break;
       }
       case rsc::CanvasCreate: {
@@ -2052,6 +2095,7 @@ enum Method : int {
   M_INPUT_ECHO,
   M_ENABLE_RIGID3D,
   M_RIGID3D_SUBMITTED,
+  M_ENABLE_CANVAS2D,
   M_COUNT,
 };
 
@@ -2116,6 +2160,7 @@ constexpr MethodSpec METHODS[M_COUNT] = {
     {"input_echo", 1}, // UTF-8 JSON operation -> String (rs-core input_echo::call)
     {"enable_rigid3d", 0},
     {"rigid3d_submitted", 0},
+    {"enable_canvas2d", 0},  // () -> void: take the canvas2d grant (tests; maps and root view not drawn)
 };
 
 void method_call(void *userdata, GDExtensionClassInstancePtr instance, const GDExtensionConstVariantPtr *args,
@@ -2362,6 +2407,9 @@ void method_call(void *userdata, GDExtensionClassInstancePtr instance, const GDE
       return;
     case M_RIGID3D_SUBMITTED:
       rsc_rigid3d_submitted(inst->core);
+      return;
+    case M_ENABLE_CANVAS2D:
+      rsc_enable_canvas2d(inst->core);
       return;
     case M_SET_DIGEST_POLICY:
       ret_bool(ret, rsc_set_digest_policy(inst->core, static_cast<int32_t>(arg_int(args[0]))) == 1);
@@ -2738,6 +2786,7 @@ GDExtensionObjectPtr create_instance(void *, GDExtensionBool) {
   const char *ledger = std::getenv("RS_RECEIVER_RID_LEDGER");
   if (ledger != nullptr && std::strcmp(ledger, "1") == 0) {
     inst->ct_ledger = std::make_unique<CtLedger>();
+    inst->shader_ledger = std::make_unique<ShaderCodeLedger>();
   }
   inst->core = rsc_new();
   rsc_set_gl_compatibility(inst->core, rendering_is_gl_compatibility() ? 1 : 0);  // PFB
@@ -2840,6 +2889,7 @@ bool load(GDExtensionInterfaceGetProcAddress get, GDExtensionClassLibraryPtr lib
   ok &= bind(get, "variant_new_nil", &gd.variant_new_nil);
   ok &= bind(get, "variant_new_copy", &gd.variant_new_copy);
   ok &= bind(get, "variant_destroy", &gd.variant_destroy);
+  ok &= bind(get, "print_error", &gd.print_error);
   ok &= bind(get, "variant_get_type", &gd.variant_get_type);
   ok &= bind(get, "get_variant_from_type_constructor", &gd.get_from_type);
   ok &= bind(get, "get_variant_to_type_constructor", &gd.get_to_type);

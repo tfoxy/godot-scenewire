@@ -250,13 +250,13 @@ impl Core {
         true
     }
 
-    /// Rigid3d uses the locked-down native profile and may only be enabled before negotiation.
     /// Takes the `canvas2d` grant in the sessions that follow. Its maps and root view are not
     /// drawn yet, so this is for tests: a receiver that does not call it refuses the grant.
     pub fn enable_canvas2d(&mut self) {
         self.canvas2d_enabled = true;
     }
 
+    /// Rigid3d uses the locked-down native profile and may only be enabled before negotiation.
     pub fn enable_rigid3d(&mut self) -> bool {
         if !self.planner.parameters_only || self.validator.is_some() || self.movement.is_some() {
             return false;

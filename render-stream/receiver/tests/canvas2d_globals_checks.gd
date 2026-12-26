@@ -1,0 +1,370 @@
+extends RefCounted
+## The `canvas2d` global shader parameters in the real adapter and engine (render-stream.md
+## "Canvas 2D"). receiver_selftest.gd runs it; run(golden_24_dir) returns {checks, failures}.
+##
+## The sessions are the golden canvas2d session record followed by full transactions built here.
+## Any engine error or warning fails the run.
+##
+## What it cannot see, headless and outside the editor: a global's value (the headless renderer
+## keeps none, and a rendered one refuses to read it) and what a shader draws. So the values sent
+## are checked by rs-core-capi's tests, and that the embedding project's global is left alone is
+## checked by its presence and type only. The order "shaders first, then the global" is not
+## visible in Godot either: the adapter's opt-in ledger (RS_RECEIVER_RID_LEDGER) reports a global
+## removed while a live shader's code still names it.
+
+## The golden recording's image payloads: two of 16x16 and one of 8x8.
+const IMAGE_A: String = "e65a0caf1a46175e39e501f3000016c9b56958648fda140874f93c9fcbd03fa9"
+const IMAGE_B: String = "2caeb3ac168881aa04708631b7cc1427c452c1a0393d096451a9eef6841bc740"
+const IMAGE_SMALL: String = "f6627c820b3e0bce58471b2441627478709cf7d6f4886776d91f01ced28d48f3"
+const LEVEL_SHADER: String = "shader_type canvas_item;\nglobal uniform float gl_level;\nvoid fragment() { COLOR.r = gl_level; }\n"
+const MAP_SHADER: String = "shader_type canvas_item;\nglobal uniform sampler2D gl_map;\nvoid fragment() { COLOR = texture(gl_map, UV); }\n"
+
+
+class Errors extends Logger:
+	var seen: Array[String] = []
+	var mutex := Mutex.new()
+
+	func _log_error(_function: String, file: String, line: int, code: String, rationale: String, _editor_notify: bool, _error_type: int, _script_backtraces: Array[ScriptBacktrace]) -> void:
+		mutex.lock()
+		seen.append("%s %s (%s:%d)" % [code, rationale, file, line])
+		mutex.unlock()
+
+
+## One receiver: an applier, its viewport and canvas, and the stream it is sent.
+class Peer:
+	var viewport: RID = RenderingServer.viewport_create()
+	var canvas: RID = RenderingServer.canvas_create()
+	var applier: RsRustApplier
+	var cache := RsResourceCache.new()
+	var seq: int = 0
+	## The stream's globals: name -> a float, or a texture id.
+	var globals: Dictionary = {}
+	## Texture id -> {version, hash, side, bytes}.
+	var textures: Dictionary = {}
+
+	func _init() -> void:
+		applier = RsRustApplier.new(viewport, canvas)
+		applier.enable_canvas2d()
+		RenderingServer.viewport_attach_canvas(viewport, canvas)
+
+	func free_rids() -> void:
+		applier.dispose()
+		RenderingServer.free_rid(viewport)
+		RenderingServer.free_rid(canvas)
+
+
+var _golden: String
+var _checks: int = 0
+var _failures: Array[String] = []
+var _session: PackedByteArray
+var _template: Dictionary
+var _floats := PackedFloat64Array()
+var _item_floats := PackedByteArray()
+var _canvas_floats := PackedByteArray()
+var _payloads: Dictionary = {}
+var _shaders: Array[PackedByteArray] = []
+
+
+func run(golden_dir: String) -> Dictionary:
+	_golden = golden_dir
+	var errors := Errors.new()
+	OS.add_logger(errors)
+	var ledger: String = OS.get_environment("RS_RECEIVER_RID_LEDGER")
+	OS.set_environment("RS_RECEIVER_RID_LEDGER", "1")
+	var load_error: String = RsRustApplier.load_core(RsRustApplier.DEFAULT_EXTENSION)
+	_check("the adapter loads: " + load_error, load_error == "")
+	if load_error == "" and _read_fixtures():
+		_run_sessions()
+	if ledger == "":
+		OS.unset_environment("RS_RECEIVER_RID_LEDGER")
+	else:
+		OS.set_environment("RS_RECEIVER_RID_LEDGER", ledger)
+	RenderingServer.force_sync()
+	OS.remove_logger(errors)
+	for text: String in errors.seen:
+		_check("engine error or warning: " + text, false)
+	return {"checks": _checks, "failures": _failures}
+
+
+func _run_sessions() -> void:
+	var before: Array[String] = _listed()
+	# The embedding project's own global, under a name the stream uses with another type.
+	RenderingServer.global_shader_parameter_add("gl_level", RenderingServer.GLOBAL_VAR_TYPE_VEC4, Vector4(1, 2, 3, 4))
+	var host: Array[String] = _listed()
+
+	var first := Peer.new()
+	var second := Peer.new()
+	for peer: Peer in [first, second]:
+		_open(peer)
+		peer.textures = {1: _image(IMAGE_A, 16, 1135), 12: _image(IMAGE_B, 16, 1135)}
+		peer.globals = {"gl_map": 12}
+	first.globals["gl_level"] = 0.25
+	second.globals["gl_level"] = 0.75
+	_send(first, "first receiver", [])
+	var mine: Array[String] = _new_names(host)
+	var prefix: String = _prefix(mine)
+	_check("first receiver adds its two private names %s" % [mine], mine == _sorted([prefix + "gl_level", prefix + "gl_map"]))
+	_send(second, "second receiver", [])
+	var both: Array[String] = _new_names(host)
+	var theirs: Array[String] = _without(both, mine)
+	var other: String = _prefix(theirs)
+	_check("the second receiver has its own prefix %s" % [theirs], other != prefix and theirs == _sorted([other + "gl_level", other + "gl_map"]))
+	_check("a float global is a float", _type(prefix + "gl_level") == RenderingServer.GLOBAL_VAR_TYPE_FLOAT and _type(other + "gl_level") == RenderingServer.GLOBAL_VAR_TYPE_FLOAT)
+	_check("a sampler global is a sampler2D", _type(prefix + "gl_map") == RenderingServer.GLOBAL_VAR_TYPE_SAMPLER2D)
+
+	first.globals["gl_level"] = 0.5
+	_send(first, "change", [])
+	_check("a change keeps the names", _new_names(host) == both)
+
+	# A sampler global's texture: its content replaced, then the global pointed at another, then
+	# the first one freed.
+	first.textures[12] = _image(IMAGE_SMALL, 8, 447, 2)
+	_send(first, "replaced sampler texture", [])
+	first.globals["gl_map"] = 1
+	_send(first, "another sampler texture", [])
+	first.textures.erase(12)
+	_send(first, "freed former sampler texture", [])
+	_check("texture changes keep the names", _new_names(host) == both)
+
+	first.globals.erase("gl_level")
+	_send(first, "removal", [[1, "shader-global-missing"]])
+	_check("a removed global leaves Godot, the other receiver's stays", _new_names(host) == _without(both, [prefix + "gl_level"]))
+	first.globals["gl_level"] = 0.125
+	_send(first, "return", [])
+	_check("a returned global is added again", _new_names(host) == both)
+
+	first.applier.dispose()
+	_check("the end of a session removes its globals only", _new_names(host) == theirs)
+	_open(first)
+	_send(first, "second session", [])
+	_check("a second session of a receiver adds the same names", _new_names(host) == both)
+
+	first.free_rids()
+	second.free_rids()
+	_check("no private name is left", _listed() == host)
+	_check("the embedding project's global keeps its type", _type("gl_level") == RenderingServer.GLOBAL_VAR_TYPE_VEC4)
+	RenderingServer.global_shader_parameter_remove("gl_level")
+	_check("the list is as before", _listed() == before)
+
+
+func _check(label: String, ok: Variant) -> void:
+	_checks += 1
+	if not ok:
+		_failures.append("canvas2d globals: " + label)
+
+
+static func _listed() -> Array[String]:
+	var out: Array[String] = []
+	for name: StringName in RenderingServer.global_shader_parameter_get_list():
+		out.append(String(name))
+	return _sorted(out)
+
+
+static func _sorted(names: Array[String]) -> Array[String]:
+	names.sort()
+	return names
+
+
+static func _without(names: Array[String], gone: Array[String]) -> Array[String]:
+	return names.filter(func(name: String) -> bool: return not gone.has(name))
+
+
+func _new_names(host: Array[String]) -> Array[String]:
+	return _without(_listed(), host)
+
+
+## "gsw_g<instance>_" of a private name, or "" when the first name is not one.
+static func _prefix(names: Array[String]) -> String:
+	if names.is_empty() or not names[0].begins_with("gsw_g"):
+		return ""
+	return names[0].substr(0, names[0].find("_", 5) + 1)
+
+
+## Asked only for a listed name: the headless renderer prints for another.
+func _type(name: String) -> int:
+	return RenderingServer.global_shader_parameter_get_type(name) if _listed().has(name) else -1
+
+
+func _read_fixtures() -> bool:
+	var data: PackedByteArray = FileAccess.get_file_as_bytes(_golden.path_join("canvas2d/canvas2d-small.rs24"))
+	var records: Array[Dictionary] = RsWire.split_records(data)["records"]
+	_check("the golden session reads", records.size() > 1)
+	if records.size() <= 1:
+		return false
+	_session = data.slice(0, 8 + RsWire.as_int(records[0]["byte_length"]))
+	var offset: int = RsWire.as_int(records[1]["offset"])
+	var meta_end: int = offset + 8 + data.decode_u32(offset + 4)
+	_template = _integers(JSON.parse_string(data.slice(offset + 8, meta_end).get_string_from_utf8()))
+	var blocks: Array = RsWire._frame(data, offset)["blocks"]
+	var metas: Array = _template["blocks"]
+	for i: int in metas.size():
+		var start: int = blocks[i][0]
+		var size: int = blocks[i][1]
+		match metas[i]["name"]:
+			"item_f32":
+				_item_floats = data.slice(start, start + size)
+			"canvas_f32":
+				_canvas_floats = data.slice(start, start + size)
+			"param_f64":
+				_floats = data.slice(start, start + size).to_float64_array()
+	var store: String = _golden.path_join("sha256")
+	for file: String in DirAccess.get_files_at(store):
+		var body: PackedByteArray = FileAccess.get_file_as_bytes(store.path_join(file))
+		_payloads[RsWire.sha256_hex(body)] = body
+	for code: String in [LEVEL_SHADER, MAP_SHADER]:
+		var bytes: PackedByteArray = _shader_payload(code)
+		_shaders.append(bytes)
+		_payloads[RsWire.sha256_hex(bytes)] = bytes
+	var have: bool = _payloads.has(IMAGE_A) and _payloads.has(IMAGE_B) and _payloads.has(IMAGE_SMALL)
+	_check("the golden image payloads are there", have)
+	return have
+
+
+# JSON numbers must retain the wire's integer spelling when re-encoding metadata.
+static func _integers(value: Variant) -> Variant:
+	if value is Dictionary:
+		var dict: Dictionary = value
+		for key: String in dict:
+			dict[key] = _integers(dict[key])
+	elif value is Array:
+		var array: Array = value
+		for i: int in array.size():
+			array[i] = _integers(array[i])
+	elif RsWire.is_int(value):
+		return RsWire.as_int(value)
+	return value
+
+
+static func _shader_payload(code: String) -> PackedByteArray:
+	var text: PackedByteArray = code.to_utf8_buffer()
+	var meta: PackedByteArray = JSON.stringify({"type": "shader-code", "code_bytes": text.size()}, "", false).to_utf8_buffer()
+	var bytes := PackedByteArray([71, 82, 80, 49, 13, 10, 26, 10])
+	bytes.resize(12)
+	bytes.encode_u32(8, meta.size())
+	bytes.append_array(meta)
+	bytes.append_array(text)
+	return bytes
+
+
+static func _image(hash: String, side: int, bytes: int, version: int = 1) -> Dictionary:
+	return {"version": version, "hash": hash, "side": side, "bytes": bytes}
+
+
+func _open(peer: Peer) -> void:
+	peer.seq = 0
+	var accepted: Dictionary = peer.applier.accept_session(_session, 8)
+	_check("the session is accepted %s" % [accepted.get("errors", [])], accepted["kind"] == "session")
+	peer.applier.begin_session()
+
+
+## A full transaction of the peer's stream: one item per shader, each with its own material.
+func _transaction(peer: Peer) -> PackedByteArray:
+	peer.seq += 1
+	var meta: Dictionary = _template.duplicate(true)
+	meta["seq"] = peer.seq
+	meta["frame"] = peer.seq
+	var textures: Array = []
+	var golden_textures: Array = _template["textures"]
+	var image: Dictionary = golden_textures[0]
+	for id: int in peer.textures:
+		var entry: Dictionary = image.duplicate(true)
+		var from: Dictionary = peer.textures[id]
+		entry.merge({"id": id, "version": from["version"], "hash": from["hash"], "width": from["side"], "height": from["side"], "payload_bytes": from["bytes"]}, true)
+		textures.append(entry)
+	meta["textures"] = textures
+	var items: Array = []
+	var shaders: Array = []
+	var materials: Array = []
+	var item_floats := PackedByteArray()
+	var golden_items: Array = _template["items"]
+	for i: int in _shaders.size():
+		var id: int = i + 1
+		var hash: String = RsWire.sha256_hex(_shaders[i])
+		shaders.append({
+			"id": id, "origin": "created", "status": "ok", "reason": null, "version": 1,
+			"mode": "canvas_item", "source": "payload", "hash": hash,
+			"payload_bytes": _shaders[i].size(), "builtin": null, "uses": ["global_uniform"], "default_textures": [],
+		})
+		materials.append({"id": id, "origin": "created", "status": "ok", "reason": null, "version": 1, "shader": id, "params": []})
+		var first_item: Dictionary = golden_items[0]
+		var item: Dictionary = first_item.duplicate(true)
+		item["id"] = id
+		item["draw_index"] = i
+		item["material"] = id
+		items.append(item)
+		item_floats.append_array(_item_floats)
+	meta["shaders"] = shaders
+	meta["materials"] = materials
+	meta["items"] = items
+	var canvas: Dictionary = meta["canvases"][0]
+	canvas["items"] = range(1, _shaders.size() + 1)
+
+	# param_f64 holds the globals' numbers first (a texture takes none), then the root view's.
+	var floats := PackedFloat64Array()
+	var globals: Array = []
+	var names: Array = peer.globals.keys()
+	names.sort()
+	for name: String in names:
+		var value: Variant = peer.globals[name]
+		var texture: Variant = value if value is int else null
+		globals.append({"name": name, "type": "rid" if value is int else "float", "n": 1, "tex": texture, "f": floats.size()})
+		var number: float = 0.0 if value is int else value
+		if not value is int:
+			floats.append(number)
+	meta["globals"] = globals
+	var root_view: Dictionary = meta["root_view"]
+	var at: int = root_view["f"]
+	root_view["f"] = floats.size()
+	floats.append_array(_floats.slice(at))
+
+	var body := PackedByteArray()
+	var metas: Array = meta["blocks"]
+	body.resize(4)
+	body.encode_u32(0, metas.size())
+	for block: Dictionary in metas:
+		var bytes := PackedByteArray()
+		var stride: int = 4
+		match block["name"]:
+			"item_f32":
+				bytes = item_floats
+			"canvas_f32":
+				bytes = _canvas_floats
+			"param_f64":
+				bytes = floats.to_byte_array()
+				stride = 8
+		@warning_ignore("integer_division")
+		block["count"] = bytes.size() / stride
+		var length := PackedByteArray()
+		length.resize(4)
+		length.encode_u32(0, bytes.size())
+		body.append_array(length)
+		body.append_array(bytes)
+
+	var text: PackedByteArray = JSON.stringify(meta, "", false).to_utf8_buffer()
+	var record := PackedByteArray()
+	record.resize(8)
+	record.encode_u32(4, text.size())
+	record.append_array(text)
+	record.append_array(body)
+	record.encode_u32(0, record.size() - 4)
+	return record
+
+
+## Accepts and applies the peer's stream. `skipped` is the [shader, note] pairs expected.
+func _send(peer: Peer, label: String, skipped: Array) -> void:
+	var accepted: Dictionary = peer.applier.accept(_transaction(peer), 0)
+	var errors: PackedStringArray = accepted.get("errors", PackedStringArray())
+	_check("%s: accepted %s" % [label, errors], accepted["kind"] == "transaction" and errors.is_empty())
+	if accepted["kind"] != "transaction" or not errors.is_empty():
+		return
+	var hashes: Array = peer.applier.needed()["hashes"]
+	for hash: String in hashes:
+		var payload: PackedByteArray = _payloads.get(hash, PackedByteArray())
+		var added: String = peer.cache.add_inline(hash, payload)
+		_check("%s: payload %s" % [label, added], added == "")
+	var stats: Dictionary = peer.applier.apply_state(peer.cache)
+	_check("%s: applied %s" % [label, stats.get("error", "")], not stats.has("error"))
+	var noted: Array = []
+	for row: Dictionary in stats.get("skipped_shaders", []):
+		noted.append([RsWire.as_int(row["id"]), row["reason"]])
+	_check("%s: skipped shaders %s" % [label, noted], noted == skipped)

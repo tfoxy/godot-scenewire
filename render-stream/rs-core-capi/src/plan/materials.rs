@@ -69,7 +69,12 @@ impl Planner {
         c.process_variants_resident -= 1;
     }
 
-    pub(super) fn invalidate_process_variants(&mut self, shader: Id, ops: &mut OpBuf, c: &mut Counters) {
+    pub(super) fn invalidate_process_variants(
+        &mut self,
+        shader: Id,
+        ops: &mut OpBuf,
+        c: &mut Counters,
+    ) {
         let keys: Vec<_> = self
             .process_variants
             .keys()

@@ -20,5 +20,13 @@ int main() {
   for (uint32_t h = 1; h <= 33; ++h) ledger.write(0, h, h, true);
   assert(ledger.summary().find("h32@apply3:rid32 ...]") != std::string::npos);
   assert(ledger.summary().find("h33@") == std::string::npos);
-  std::puts("ct-ledger-test: 6 checks passed");
+  ShaderCodeLedger shaders;
+  shaders.set(1, "global uniform float g_level; void fragment() { COLOR.r = g_level; }");
+  assert(shaders.names("g_level"));
+  assert(!shaders.names("g_lev") && !shaders.names("level"));  // Only a whole identifier counts.
+  shaders.set(1, "uniform float g_level_2;");
+  assert(!shaders.names("g_level"));
+  shaders.free(1);
+  assert(!shaders.names("g_level_2"));
+  std::puts("ct-ledger-test: 10 checks passed");
 }

@@ -24,6 +24,7 @@ extends SceneTree
 ##      eviction that never drops a needed hash, a re-touched hash moving to the back.
 ##   7. The connect timeout counts only time the receiver ran (a long gap is one step), and a
 ##      reconnect's refused retries share one total.
+##   8. canvas2d global shader parameters in the adapter and engine (canvas2d_globals_checks.gd).
 ##
 ## Decoding, validation and resolution of the golden vectors are the Rust core's (rs-core's cargo
 ## tests) and the TypeScript checker decoder's (scripts/test/self-test-rs*.ts); G7gd removed the
@@ -32,6 +33,7 @@ extends SceneTree
 ## RS_SELFTEST_GOLDEN_DIR overrides the golden-24 root. Prints "[receiver-selftest] ok"
 ## and quits 0 on success, or prints each failure and quits 1.
 
+const Canvas2dGlobals := preload("res://tests/canvas2d_globals_checks.gd")
 const FRAMING_CODES: Array[String] = ["bad-magic", "truncated", "record-length"]
 
 var _failures: Array[String] = []
@@ -87,6 +89,7 @@ func _run_checks() -> void:
 	if golden_dir == "":
 		golden_dir = ProjectSettings.globalize_path("res://../protocol/golden-24").simplify_path()
 	_check_golden(golden_dir)
+	_check_canvas2d_globals(golden_dir)
 	if _failures.is_empty():
 		print("[receiver-selftest] ok (%d checks)" % _checked)
 		quit(0)
@@ -532,6 +535,15 @@ func _check_golden(dir: String) -> void:
 
 
 ## Exercise the dynamic GDExtension boundary, including packed array argument/return types.
+func _check_canvas2d_globals(golden_dir: String) -> void:
+	var result: Dictionary = Canvas2dGlobals.new().run(golden_dir)
+	var count: int = result["checks"]
+	var failures: Array[String] = result["failures"]
+	_checked += count
+	for failure: String in failures:
+		_fail(failure)
+
+
 func _check_native_queries() -> void:
 	_checked += 1
 	var load_error: String = RsRustApplier.load_core(RsRustApplier.DEFAULT_EXTENSION)
