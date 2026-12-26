@@ -29,6 +29,7 @@ mod flipbook;
 pub mod geom;
 pub mod lower;
 mod maps;
+mod mips;
 mod loading_previews;
 pub mod material_residency;
 pub mod meshes;
@@ -225,6 +226,9 @@ pub enum ApplyShortcut {
     /// A due surface Godot's order cannot place (an inactive parent, or an endless parent
     /// chain): not drawn.
     ViewportOrder,
+    /// `canvas2d`: a texture reduced on upload is sampled with a mipmap filter: it gets no lower
+    /// levels and draws with the plain filter.
+    TextureLevelsReduced,
 }
 
 impl ApplyShortcut {
@@ -241,6 +245,7 @@ impl ApplyShortcut {
             ApplyShortcut::ViewportFeedback => "viewport-feedback",
             ApplyShortcut::ViewportTooLarge => "viewport-too-large",
             ApplyShortcut::ViewportOrder => "viewport-order",
+            ApplyShortcut::TextureLevelsReduced => "texture-levels-reduced",
         }
     }
 }
@@ -851,6 +856,8 @@ pub struct Applier {
     resident: IdMap<residency::Resident>,
     /// Uploads awaiting a successful draw (including context restoration).
     pub uploaded_hashes: HashSet<Hash, payloads::HashBuild>,
+    /// `canvas2d`: the lower levels wanted and being fetched ([`mips`]).
+    levels: mips::LevelState,
     names: residency::Names,
     /// The texture ids `prepare` chose for this transaction (G7q: for every transaction prepared
     /// since the last apply).
@@ -1163,6 +1170,7 @@ impl Applier {
             free_rows: Vec::new(),
             resident: IdMap::default(),
             uploaded_hashes: HashSet::default(),
+            levels: mips::LevelState::default(),
             names: residency::Names::default(),
             pending: Default::default(),
             prepared: false,
@@ -1611,6 +1619,7 @@ impl Applier {
             self.invalidate_all_static(static_cache::InvalidationReason::ContextRestored);
         }
         let logical_sizes = self.list.texture_sizes.clone();
+        self.forget_levels_on_gpu();
         self.list.dirty.all = true;
         self.list.dirty.draws = true;
         for (id, r) in &self.resident {
@@ -1771,6 +1780,8 @@ mod accept_names_tests;
 mod globals_tests;
 #[cfg(test)]
 mod maps_tests;
+#[cfg(test)]
+mod mips_tests;
 #[cfg(test)]
 mod root_view_tests;
 

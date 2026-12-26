@@ -3062,8 +3062,13 @@ impl CanvasItemsExecutor {
                 }
                 TextureOp::UploadLevels { .. } => {}
             }
-            if !matches!(op, TextureOp::Size { .. } | TextureOp::UploadLevels { .. }) {
-                self.drop_levels(id);
+            match op {
+                TextureOp::Size { .. } | TextureOp::UploadLevels { .. } => {}
+                // Its own arm deletes the object, and counts the free.
+                TextureOp::Free { .. } => {
+                    self.texture_levels.remove(&id);
+                }
+                _ => self.drop_levels(id),
             }
             let revision = self.texture_revisions.entry(id).or_default();
             *revision = revision.wrapping_add(1);
@@ -3255,7 +3260,7 @@ impl CanvasItemsExecutor {
         }
     }
 
-    /// A texture about to be redefined or freed loses its lower levels. Their GL object goes with
+    /// A texture about to be redefined loses its lower levels. Their GL object goes with
     /// them, so that a new image holds no memory or incomplete chain of the old one.
     fn drop_levels(&mut self, id: u32) {
         if self.texture_levels.remove(&id).is_none() {

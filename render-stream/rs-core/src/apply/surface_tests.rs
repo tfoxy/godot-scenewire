@@ -1671,3 +1671,23 @@ fn restore_limit_rechecks_once_coverage_without_advancing_snapshot() {
     a.apply(&s, &TxDelta::default(), &store);
     assert_eq!(a.surfaces.as_ref().unwrap().passes().count(), 0);
 }
+
+#[test]
+fn a_pass_draw_that_wants_lower_levels_gets_them_from_the_root() {
+    let mut s = scene();
+    let hash = Hash([7; 32]);
+    let mut t = texture(101, TextureKind::Image, None, None);
+    (t.hash, t.width, t.height, t.mipmaps) = (Some(hash), 8, 8, true);
+    s.textures.insert(101, t);
+    s.items.insert(20, item(20, on(2), tex_rect(101, [2.0, 2.0, 8.0, 8.0])));
+    let mut px = payloads::texture_rgba8("RGBA8", 8, 8, &[255; 256]).unwrap();
+    px.mipmaps = true;
+    let mut store = PayloadStore::default();
+    store.set_lower_levels(true);
+    store.insert(hash, payloads::Decoded::Texture(px.with_lower_levels(&[255; 340])));
+    let mut a = applier();
+    a.apply(&s, &full_delta(&s), &store);
+    a.surfaces.as_mut().unwrap().applier_mut(5).unwrap().want_levels(101);
+    a.settle_levels(&store);
+    assert_eq!(a.list.texture_levels.get(&101), Some(&84));
+}

@@ -14,6 +14,8 @@ impl Applier {
     pub fn inherit_residency(&mut self, mut old: Applier) {
         self.inherit_pending_texture_ops(&mut old);
         self.list.texture_sizes = old.list.texture_sizes;
+        self.list.texture_levels = old.list.texture_levels;
+        self.levels.wanted = old.levels.wanted;
         self.resident = old.resident;
         self.uploaded_hashes = old.uploaded_hashes;
         self.kept = old.kept;
@@ -262,9 +264,17 @@ impl Applier {
     ) -> (Vec<Hash>, Vec<Hash>) {
         let oversized = |width, height| width > max_side || height > max_side;
         let in_use = self.textures_in_use(state);
+        let levels = &mut self.list.texture_levels;
         self.list.texture_ops.retain(|op| {
-            !matches!(op, gsw_canvas_draw_list::TextureOp::UploadCompressed { width, height, .. }
-                if oversized(*width, *height))
+            use gsw_canvas_draw_list::TextureOp;
+            match op {
+                TextureOp::UploadCompressed { width, height, .. } => !oversized(*width, *height),
+                TextureOp::UploadLevels { id, width, height, .. } if oversized(*width, *height) => {
+                    levels.remove(id);
+                    false
+                }
+                _ => true,
+            }
         });
         let dropped: IntegerIdSet = self
             .resident
@@ -379,15 +389,25 @@ impl Applier {
         refused.extend(staged);
 
         // An apply whose draw was skipped leaves its uploads queued: none may reach the executor.
+        let levels = &mut self.list.texture_levels;
         self.list.texture_ops.retain(|op| {
-            use gsw_canvas_draw_list::{CompressedFormat, TextureOp};
-            !matches!(
-                op,
+            use gsw_canvas_draw_list::{CompressedFormat, LevelFormat, TextureOp};
+            match op {
                 TextureOp::UploadCompressed {
                     format: CompressedFormat::Astc4x4 | CompressedFormat::Astc8x8,
                     ..
+                } => false,
+                TextureOp::UploadLevels {
+                    id,
+                    format:
+                        LevelFormat::Compressed(CompressedFormat::Astc4x4 | CompressedFormat::Astc8x8),
+                    ..
+                } => {
+                    levels.remove(id);
+                    false
                 }
-            )
+                _ => true,
+            }
         });
         for hash in uploaded {
             self.restore_unavailable(hash);
@@ -684,6 +704,7 @@ impl Applier {
             && self.preview_applied_revision != self.loading_preview_revision)
             || !self.restore_resized.is_empty()
             || self.programs_dirty
+            || self.levels_ready(store)
             || match self.flipbooks.as_ref().filter(|b| !b.deferred.is_empty()) {
                 None => self.deferred.iter().any(|h| store.has_body(h)),
                 Some(books) => {
@@ -1016,7 +1037,7 @@ impl Applier {
                     self.uploaded_hashes.insert(hash);
                     upload_pixels(&mut self.list, id, px, self.sabotage.arena_upload);
                     self.stats.texture_uploads += 1;
-                    self.stats.texture_upload_bytes += px.held_bytes();
+                    self.stats.texture_upload_bytes += px.level0_bytes;
                     self.account.upload_bytes += px.data_len as u64;
                     self.account.uploads.push(Upload {
                         id,

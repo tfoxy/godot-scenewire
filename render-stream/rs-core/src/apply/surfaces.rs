@@ -167,6 +167,13 @@ impl SurfaceSet {
         })
     }
 
+    /// Move the lower levels the passes' draws want to the root, which owns their textures.
+    pub(super) fn drain_level_wants(&mut self, into: &mut super::IntegerIdSet) {
+        for pass in self.passes.values_mut() {
+            into.extend(pass.applier.levels.wanted.drain());
+        }
+    }
+
     /// All surface-pass residents, including passes not scheduled for this draw.
     pub fn resident_texture_hashes(&self) -> impl Iterator<Item = crate::state::Hash> + '_ {
         self.passes.values().flat_map(|pass| pass.applier.resident_texture_hashes())
@@ -324,6 +331,11 @@ impl SurfaceSet {
     /// The surface's applier (diagnostics and tests).
     pub fn applier(&self, id: Id) -> Option<&Applier> {
         self.passes.get(&id).map(|p| &*p.applier)
+    }
+
+    #[cfg(test)]
+    pub(super) fn applier_mut(&mut self, id: Id) -> Option<&mut Applier> {
+        self.passes.get_mut(&id).map(|p| &mut *p.applier)
     }
 
     /// The viewports with a pass.
