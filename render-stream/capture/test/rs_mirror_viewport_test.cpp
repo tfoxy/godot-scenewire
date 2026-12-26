@@ -565,6 +565,27 @@ void test_proxy_binding_and_node_route() {
   (void)epoch;
 }
 
+// canvas2d: a sampler global is a consumer of the texture it names, so an unresolved proxy that
+// only a global names is queued for the node route.
+void test_global_sampler_is_a_proxy_consumer() {
+  Mirror m;
+  bind_root(&m, true);
+  m.set_canvas2d(true);
+  m.texture_proxy_create(0x6005, 0, 0, 1);
+  m.snapshot(1, 1);
+  check(m.unresolved_proxy_uses().empty(), "globals: nothing names the proxy yet");
+  grc::rs::GlobalValue value;
+  value.kind = grc::rs::GlobalValue::Kind::Rid;
+  value.rid = 0x6005;
+  m.global_shader_call({grc::rs::GlobalShaderCall::Remove, "screen", 0, {}});
+  m.global_shader_call({grc::rs::GlobalShaderCall::Add, "screen",
+                        static_cast<std::int32_t>(grc::rs::GlobalType::Sampler2d), value});
+  m.snapshot(2, 2);
+  const std::vector<Mirror::UnresolvedProxyUse> uses = m.unresolved_proxy_uses();
+  check(uses.size() == 1 && uses[0].proxy == 0x6005 && uses[0].item == 0,
+        "globals: a sampler that names a proxy queues its use");
+}
+
 // The node route learns uses from events (a command, a parameter or a canvas texture diffuse
 // naming an unresolved proxy, or a proxy turning unresolved under existing consumers), never by
 // walking every item on each call: an unresolved proxy nothing names costs nothing per frame.
@@ -1037,6 +1058,7 @@ int main() {
   test_3d_adopted_late_equals_born();
   test_proxy_binding_and_node_route();
   test_node_route_uses_are_events();
+  test_global_sampler_is_a_proxy_consumer();
   test_proxy_tombstones_and_replace();
   test_viewport_free();
   test_derived_unsupported_through_proxy();

@@ -1171,6 +1171,11 @@ void adopt_materials_at_arm() {
   node_map_connect();
   arm_phase(&AdoptMaterialStats::arm_resolve_pending_ns);
   resolve_pending(true);
+  // canvas2d: a texture that only a global names is adopted like one a material names (none
+  // without the grant, whose hooks alone record globals).
+  for (std::uint64_t rid : mirror_instance().global_sampler_textures()) {
+    materialize_param_texture(rid);
+  }
   arm_phase(&AdoptMaterialStats::arm_instance_params_ns);
   if (mat_sabotage() != AdoptMaterialSabotage::SkipParams) {
     for (std::uint64_t item : g_walk_material_items) {
@@ -1236,6 +1241,13 @@ bool materialize_param_texture(std::uint64_t rid, bool shader_default, TexturePr
     g_arm_profile->arm_default_textures_ns += g_arm_clock() - start;
   }
   return result;
+}
+
+void materialize_global_texture(const std::string &name) {
+  const std::optional<GlobalWire> shown = mirror_instance().global_shader_value(name);
+  if (shown && shown->tex_rid != 0) {
+    materialize_param_texture(shown->tex_rid);
+  }
 }
 
 void adopt_materials_resolve() {

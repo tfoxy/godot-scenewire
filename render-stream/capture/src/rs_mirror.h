@@ -918,6 +918,8 @@ class Mirror {
   // canvas2d: publish_globals() on its own, for the frame callback to call before it reads the
   // epoch. snapshot() publishes too, so this changes only when the epoch moves.
   void service_globals();
+  // The RenderingServer textures that known sampler globals draw, for adoption.
+  std::vector<std::uint64_t> global_sampler_textures();
 
   // canvas_item_set_default_texture_filter / _repeat: the item's own fields
   // (RenderingServer enums; an out-of-range value is ignored, as the server's

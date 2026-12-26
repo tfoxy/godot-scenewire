@@ -714,6 +714,9 @@ void adopt_materials_at_arm();
 // Same materialization contract, with arm-only timing for parameter/default texture references.
 bool materialize_param_texture(std::uint64_t rid, bool shader_default = false,
                                TextureProof proof = TextureProof::Unknown);
+// canvas2d: after a global shader parameter call, the texture that the sampler global `name` now
+// draws is adopted like one a material names. Nothing for any other global.
+void materialize_global_texture(const std::string &name);
 
 // item identity through the node map, which is
 // reference-counted between adoption and TAG. node_map_acquire_tag() connects SceneTree.node_added

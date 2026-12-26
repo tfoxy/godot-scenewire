@@ -1094,6 +1094,11 @@ void Mirror::service_globals() {
   if (canvas2d_) publish_globals();
 }
 
+std::vector<std::uint64_t> Mirror::global_sampler_textures() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return globals_.sampler_textures();
+}
+
 std::uint64_t Mirror::global_shader_call_count() {
   std::lock_guard<std::mutex> lock(mutex_);
   return global_shader_calls_;

@@ -232,6 +232,45 @@ void test_names() {
         "no type");
 }
 
+// What the wire needs from the table: the engine's name order, a stated value found later, a freed
+// texture, and the textures that samplers draw.
+void test_wire_needs() {
+  using grc::rs::global_name_less;
+  // U+10000 sorts below U+E000 in UTF-16, though its bytes are greater.
+  check(global_name_less("\xf0\x90\x80\x80", "\xee\x80\x80") &&
+            !global_name_less("\xee\x80\x80", "\xf0\x90\x80\x80") &&
+            global_name_less("a", "ab") && !global_name_less("ab", "a") && !global_name_less("a", "a"),
+        "names order by their UTF-16 code units");
+
+  GlobalsTable t;
+  t.state_project({{"late", T(GlobalType::Sampler2d), GlobalValue()},
+                   {"known", T(GlobalType::Float), real(1)},
+                   {"written", T(GlobalType::Sampler2d), GlobalValue()}});
+  check(t.sampler_textures().empty(), "an unloaded sampler names no texture");
+  check(t.resolve_stated("late", rid(Kind::Rid, 5)) && t.value("late")->tex_rid == 5,
+        "a stated value that was not loaded is found later");
+  check(!t.resolve_stated("late", rid(Kind::Rid, 6)) && t.value("late")->tex_rid == 5 &&
+            !t.resolve_stated("known", real(2)) && !t.resolve_stated("absent", real(2)),
+        "only an unknown stated value is");
+  set(t, "written", rid(Kind::Rid, 7));
+  check(!t.resolve_stated("written", rid(Kind::Rid, 8)) && t.value("written")->tex_rid == 7,
+        "a call since the statement wins");
+
+  override_(t, "written", rid(Kind::Rid, 9));
+  check(t.sampler_textures() == std::vector<std::uint64_t>({5, 9}),
+        "samplers draw the override's texture, else the value's");
+  check(!t.texture_freed(0) && !t.texture_freed(123) && t.value("written")->tex_rid == 9,
+        "a texture that no global holds changes nothing");
+  check(t.texture_freed(9) && !t.value("written") && t.known_type("written") < 0,
+        "a freed override texture draws white, which no value says");
+  override_(t, "written", nil());
+  check(t.value("written") && t.value("written")->tex_rid == 7, "the value under it is still known");
+  check(t.texture_freed(7) && !t.value("written"), "a freed value texture too");
+  check(t.sampler_textures() == std::vector<std::uint64_t>({5}), "and neither is listed");
+  set(t, "written", rid(Kind::Rid, 10));
+  check(t.value("written") && t.value("written")->tex_rid == 10, "a later set is known again");
+}
+
 // Every declared type of render-stream.md's table.
 void test_every_type() {
   const double nan = std::numeric_limits<double>::quiet_NaN();
@@ -395,6 +434,7 @@ int main() {
   test_samplers();
   test_names();
   test_every_type();
+  test_wire_needs();
   if (g_failures != 0) {
     std::fprintf(stderr, "%d failure(s)\n", g_failures);
     return 1;

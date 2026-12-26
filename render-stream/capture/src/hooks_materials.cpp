@@ -281,6 +281,11 @@ void record_global_shader_call(rs::GlobalShaderCall call, const void *name, int3
     resources().global_shader_parameter(tap_context(), record);
   }
   mirror().global_shader_call(record);
+  // canvas2d: a sampler global's texture is adopted like one a material names (G8r). A call on the
+  // override can show the value under it.
+  if (record.value.rid != 0 || call == rs::GlobalShaderCall::SetOverride) {
+    rs::materialize_global_texture(record.name);
+  }
 }
 
 // The hook log classifies the value without recording the decoded value itself.
