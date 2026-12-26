@@ -1,0 +1,2379 @@
+{
+  "files": {
+    "noise-mono-48000": {
+      "rate": 48000,
+      "channels": 1,
+      "frames": 4800,
+      "signal": "noise",
+      "seed": 48007
+    },
+    "noise-stereo-48000": {
+      "rate": 48000,
+      "channels": 2,
+      "frames": 5760,
+      "signal": "noise",
+      "seed": 48014
+    },
+    "noise-forward-48000": {
+      "rate": 48000,
+      "channels": 1,
+      "frames": 3840,
+      "signal": "noise",
+      "seed": 48021
+    },
+    "noise-backward-48000": {
+      "rate": 48000,
+      "channels": 1,
+      "frames": 2880,
+      "signal": "noise",
+      "seed": 48028
+    },
+    "noise-pingpong-48000": {
+      "rate": 48000,
+      "channels": 2,
+      "frames": 2400,
+      "signal": "noise",
+      "seed": 48035
+    },
+    "noise-mono-44100": {
+      "rate": 44100,
+      "channels": 1,
+      "frames": 4410,
+      "signal": "noise",
+      "seed": 44107
+    },
+    "noise-stereo-44100": {
+      "rate": 44100,
+      "channels": 2,
+      "frames": 5292,
+      "signal": "noise",
+      "seed": 44114
+    },
+    "noise-forward-44100": {
+      "rate": 44100,
+      "channels": 1,
+      "frames": 3528,
+      "signal": "noise",
+      "seed": 44121
+    },
+    "noise-backward-44100": {
+      "rate": 44100,
+      "channels": 1,
+      "frames": 2646,
+      "signal": "noise",
+      "seed": 44128
+    },
+    "noise-pingpong-44100": {
+      "rate": 44100,
+      "channels": 2,
+      "frames": 2205,
+      "signal": "noise",
+      "seed": 44135
+    },
+    "smooth-mono-22050": {
+      "rate": 22050,
+      "channels": 1,
+      "frames": 2205,
+      "signal": "ramp-sine",
+      "hz": 220
+    },
+    "smooth-stereo-22050": {
+      "rate": 22050,
+      "channels": 2,
+      "frames": 2646,
+      "signal": "ramp-sine",
+      "hz": 220
+    },
+    "smooth-forward-22050": {
+      "rate": 22050,
+      "channels": 1,
+      "frames": 1764,
+      "signal": "ramp-sine",
+      "hz": 220
+    },
+    "smooth-backward-22050": {
+      "rate": 22050,
+      "channels": 1,
+      "frames": 1323,
+      "signal": "ramp-sine",
+      "hz": 220
+    },
+    "smooth-pingpong-22050": {
+      "rate": 22050,
+      "channels": 2,
+      "frames": 1102,
+      "signal": "ramp-sine",
+      "hz": 220
+    },
+    "sine-220-22050": {
+      "rate": 22050,
+      "channels": 1,
+      "frames": 1764,
+      "signal": "sine",
+      "hz": 220
+    },
+    "sine-220-44100": {
+      "rate": 44100,
+      "channels": 1,
+      "frames": 3528,
+      "signal": "sine",
+      "hz": 220
+    },
+    "sine-1000-22050": {
+      "rate": 22050,
+      "channels": 1,
+      "frames": 1764,
+      "signal": "sine",
+      "hz": 1000
+    },
+    "sine-1000-44100": {
+      "rate": 44100,
+      "channels": 1,
+      "frames": 3528,
+      "signal": "sine",
+      "hz": 1000
+    },
+    "sine-4000-22050": {
+      "rate": 22050,
+      "channels": 1,
+      "frames": 1764,
+      "signal": "sine",
+      "hz": 4000
+    },
+    "sine-4000-44100": {
+      "rate": 44100,
+      "channels": 1,
+      "frames": 3528,
+      "signal": "sine",
+      "hz": 4000
+    }
+  },
+  "cases": [
+    {
+      "name": "exact-48000",
+      "rate": 48000,
+      "compare": "exact",
+      "duration_ms": 800,
+      "hashes": {
+        "0101010101010101010101010101010101010101010101010101010101010101": "noise-mono-48000",
+        "0202020202020202020202020202020202020202020202020202020202020202": "noise-stereo-48000",
+        "0303030303030303030303030303030303030303030303030303030303030303": "noise-forward-48000",
+        "0404040404040404040404040404040404040404040404040404040404040404": "noise-backward-48000",
+        "0505050505050505050505050505050505050505050505050505050505050505": "noise-pingpong-48000"
+      },
+      "steps": [
+        {
+          "ms": 0,
+          "text": {
+            "type": "audio-state",
+            "t": 0,
+            "s": 0,
+            "fmod": null,
+            "godot": {
+              "buses": [
+                {
+                  "name": "Master",
+                  "volume_db": -6,
+                  "send": -1,
+                  "solo": false,
+                  "mute": false
+                },
+                {
+                  "name": "sfx",
+                  "volume_db": 0,
+                  "send": 0,
+                  "solo": false,
+                  "mute": false
+                },
+                {
+                  "name": "music",
+                  "volume_db": -3,
+                  "send": 0,
+                  "solo": false,
+                  "mute": false
+                }
+              ],
+              "voices": [
+                {
+                  "voice": 9,
+                  "sample": 3,
+                  "bus": 2,
+                  "offset_s": 0,
+                  "pitch": 1,
+                  "volumes": [0.4, 0.5, 0, 0, 0, 0, 0, 0],
+                  "position_s": 0.03,
+                  "paused": true
+                }
+              ]
+            }
+          }
+        },
+        {
+          "ms": 0,
+          "text": {
+            "type": "sample",
+            "t": 0,
+            "s": 0,
+            "id": 1,
+            "variants": [
+              {
+                "codec": "wav",
+                "hash": "0101010101010101010101010101010101010101010101010101010101010101",
+                "bytes": 9644
+              }
+            ],
+            "channels": 1,
+            "rate": 48000,
+            "length_ms": 100.0,
+            "loop": { "mode": "disabled", "begin": 0, "end": 0 },
+            "store": true
+          }
+        },
+        {
+          "ms": 0,
+          "text": {
+            "type": "sample",
+            "t": 0,
+            "s": 0,
+            "id": 2,
+            "variants": [
+              {
+                "codec": "wav",
+                "hash": "0202020202020202020202020202020202020202020202020202020202020202",
+                "bytes": 23084
+              }
+            ],
+            "channels": 2,
+            "rate": 48000,
+            "length_ms": 120.0,
+            "loop": { "mode": "disabled", "begin": 0, "end": 0 },
+            "store": true
+          }
+        },
+        {
+          "ms": 0,
+          "text": {
+            "type": "sample",
+            "t": 0,
+            "s": 0,
+            "id": 3,
+            "variants": [
+              {
+                "codec": "wav",
+                "hash": "0303030303030303030303030303030303030303030303030303030303030303",
+                "bytes": 7724
+              }
+            ],
+            "channels": 1,
+            "rate": 48000,
+            "length_ms": 80.0,
+            "loop": { "mode": "forward", "begin": 960, "end": 3408 },
+            "store": true
+          }
+        },
+        {
+          "ms": 0,
+          "text": {
+            "type": "sample",
+            "t": 0,
+            "s": 0,
+            "id": 4,
+            "variants": [
+              {
+                "codec": "wav",
+                "hash": "0404040404040404040404040404040404040404040404040404040404040404",
+                "bytes": 5804
+              }
+            ],
+            "channels": 1,
+            "rate": 48000,
+            "length_ms": 60.0,
+            "loop": { "mode": "backward", "begin": 480, "end": 0 },
+            "store": false
+          }
+        },
+        {
+          "ms": 0,
+          "text": {
+            "type": "sample",
+            "t": 0,
+            "s": 0,
+            "id": 5,
+            "variants": [
+              {
+                "codec": "wav",
+                "hash": "0505050505050505050505050505050505050505050505050505050505050505",
+                "bytes": 9644
+              }
+            ],
+            "channels": 2,
+            "rate": 48000,
+            "length_ms": 50.0,
+            "loop": { "mode": "pingpong", "begin": 480, "end": 1968 },
+            "store": true
+          }
+        },
+        { "ms": 0, "data": "noise-mono-48000" },
+        { "ms": 0, "data": "noise-stereo-48000" },
+        { "ms": 0, "data": "noise-forward-48000" },
+        {
+          "ms": 20,
+          "text": {
+            "type": "start",
+            "t": 20000,
+            "s": 0,
+            "voice": 1,
+            "sample": 1,
+            "bus": 1,
+            "offset_s": 0.02,
+            "pitch": 1,
+            "volumes": [0.8, 0.6, 0.5, 0.4, 0.3, 0.2, 0.1, 0.05]
+          }
+        },
+        {
+          "ms": 50,
+          "text": {
+            "type": "start",
+            "t": 40000,
+            "s": 0,
+            "voice": 2,
+            "sample": 3,
+            "bus": 2,
+            "offset_s": 0.01,
+            "pitch": 1,
+            "volumes": [0.8, 0.6, 0.5, 0.4, 0.3, 0.2, 0.1, 0.05]
+          }
+        },
+        {
+          "ms": 80,
+          "text": {
+            "type": "voice-volumes",
+            "t": 140000,
+            "s": 0,
+            "voice": 2,
+            "buses": [
+              { "bus": 1, "v": [0.3, 0.9, 1, 1, 1, 1, 1, 1] },
+              { "bus": 2, "v": [0.5, 0.1, 0, 0, 0, 0, 0, 0] },
+              { "bus": 1, "v": [0.4, 0.7, 1, 1, 1, 1, 1, 1] }
+            ]
+          }
+        },
+        {
+          "ms": 100,
+          "text": {
+            "type": "pause",
+            "t": 170000,
+            "s": 0,
+            "voice": 2,
+            "paused": true
+          }
+        },
+        {
+          "ms": 100,
+          "text": {
+            "type": "pause",
+            "t": 200000,
+            "s": 0,
+            "voice": 2,
+            "paused": false
+          }
+        },
+        {
+          "ms": 120,
+          "text": {
+            "type": "start",
+            "t": 110000,
+            "s": 0,
+            "voice": 3,
+            "sample": 4,
+            "bus": 0,
+            "offset_s": 0,
+            "pitch": 1,
+            "volumes": [0.8, 0.6, 0.5, 0.4, 0.3, 0.2, 0.1, 0.05]
+          }
+        },
+        {
+          "ms": 130,
+          "text": {
+            "type": "voice-volumes",
+            "t": 150000,
+            "s": 0,
+            "voice": 3,
+            "buses": [
+              { "bus": 2, "v": [0.8, 0.6, 0.5, 0.4, 0.3, 0.2, 0.1, 0.05] }
+            ]
+          }
+        },
+        {
+          "ms": 150,
+          "text": {
+            "type": "start",
+            "t": 150000,
+            "s": 0,
+            "voice": 4,
+            "sample": 5,
+            "bus": 1,
+            "offset_s": 0.02,
+            "pitch": 1,
+            "volumes": [0.8, 0.6, 0.5, 0.4, 0.3, 0.2, 0.1, 0.05]
+          }
+        },
+        { "ms": 200, "data": "noise-backward-48000" },
+        { "ms": 250, "data": "noise-pingpong-48000" },
+        {
+          "ms": 260,
+          "text": {
+            "type": "stop",
+            "t": 500000,
+            "s": 0,
+            "voice": 3,
+            "reason": "stop"
+          }
+        },
+        {
+          "ms": 300,
+          "text": {
+            "type": "bus",
+            "t": 300000,
+            "s": 0,
+            "op": "mute",
+            "bus": 2,
+            "value": true
+          }
+        },
+        {
+          "ms": 340,
+          "text": {
+            "type": "bus",
+            "t": 340000,
+            "s": 0,
+            "op": "mute",
+            "bus": 2,
+            "value": false
+          }
+        },
+        {
+          "ms": 360,
+          "text": {
+            "type": "bus",
+            "t": 360000,
+            "s": 0,
+            "op": "solo",
+            "bus": 1,
+            "value": true
+          }
+        },
+        {
+          "ms": 380,
+          "text": {
+            "type": "bus",
+            "t": 380000,
+            "s": 0,
+            "op": "solo",
+            "bus": 1,
+            "value": false
+          }
+        },
+        {
+          "ms": 400,
+          "text": {
+            "type": "bus",
+            "t": 400000,
+            "s": 0,
+            "op": "send",
+            "bus": 2,
+            "value": 1
+          }
+        },
+        {
+          "ms": 420,
+          "text": {
+            "type": "bus",
+            "t": 420000,
+            "s": 0,
+            "op": "volume_db",
+            "bus": 1,
+            "value": -12
+          }
+        },
+        {
+          "ms": 440,
+          "text": { "type": "bus", "t": 440000, "s": 0, "op": "add", "bus": 1 }
+        },
+        {
+          "ms": 445,
+          "text": {
+            "type": "bus",
+            "t": 445000,
+            "s": 0,
+            "op": "volume_db",
+            "bus": 2,
+            "value": -6
+          }
+        },
+        {
+          "ms": 450,
+          "text": {
+            "type": "start",
+            "t": 450000,
+            "s": 0,
+            "voice": 6,
+            "sample": 2,
+            "bus": 3,
+            "offset_s": 0,
+            "pitch": 1,
+            "volumes": [0.8, 0.6, 0.5, 0.4, 0.3, 0.2, 0.1, 0.05]
+          }
+        },
+        {
+          "ms": 460,
+          "text": {
+            "type": "bus",
+            "t": 460000,
+            "s": 0,
+            "op": "move",
+            "bus": 3,
+            "value": 1
+          }
+        },
+        {
+          "ms": 470,
+          "text": {
+            "type": "bus",
+            "t": 470000,
+            "s": 0,
+            "op": "volume_db",
+            "bus": 1,
+            "value": -9
+          }
+        },
+        {
+          "ms": 490,
+          "text": {
+            "type": "bus",
+            "t": 490000,
+            "s": 0,
+            "op": "send",
+            "bus": 1,
+            "value": -1
+          }
+        },
+        {
+          "ms": 510,
+          "text": {
+            "type": "bus",
+            "t": 510000,
+            "s": 0,
+            "op": "move",
+            "bus": 1,
+            "value": -1
+          }
+        },
+        {
+          "ms": 520,
+          "text": {
+            "type": "bus",
+            "t": 520000,
+            "s": 0,
+            "op": "remove",
+            "bus": 3
+          }
+        },
+        {
+          "ms": 530,
+          "text": {
+            "type": "start",
+            "t": 530000,
+            "s": 0,
+            "voice": 5,
+            "sample": 1,
+            "bus": -1,
+            "offset_s": 0,
+            "pitch": 1,
+            "volumes": [0.8, 0.6, 0.5, 0.4, 0.3, 0.2, 0.1, 0.05]
+          }
+        },
+        {
+          "ms": 540,
+          "text": {
+            "type": "pause",
+            "t": 600000,
+            "s": 0,
+            "voice": 9,
+            "paused": false
+          }
+        },
+        {
+          "ms": 580,
+          "text": {
+            "type": "bus",
+            "t": 580000,
+            "s": 0,
+            "op": "count",
+            "bus": 0,
+            "value": 2
+          }
+        },
+        {
+          "ms": 600,
+          "text": {
+            "type": "bus",
+            "t": 600000,
+            "s": 0,
+            "op": "volume_db",
+            "bus": 0,
+            "value": -3
+          }
+        },
+        {
+          "ms": 620,
+          "text": {
+            "type": "start",
+            "t": 560000,
+            "s": 0,
+            "voice": 7,
+            "sample": 3,
+            "bus": 0,
+            "offset_s": 0.075,
+            "pitch": 1,
+            "volumes": [0.8, 0.6, 0.5, 0.4, 0.3, 0.2, 0.1, 0.05]
+          }
+        },
+        {
+          "ms": 700,
+          "text": {
+            "type": "stop",
+            "t": 700000,
+            "s": 0,
+            "voice": 2,
+            "reason": "stop"
+          }
+        },
+        {
+          "ms": 710,
+          "text": {
+            "type": "stop",
+            "t": 720000,
+            "s": 0,
+            "voice": 4,
+            "reason": "stop"
+          }
+        },
+        {
+          "ms": 730,
+          "text": {
+            "type": "stop",
+            "t": 650000,
+            "s": 0,
+            "voice": 9,
+            "reason": "stop"
+          }
+        },
+        {
+          "ms": 750,
+          "text": {
+            "type": "stop",
+            "t": 700000,
+            "s": 0,
+            "voice": 7,
+            "reason": "stop"
+          }
+        },
+        {
+          "ms": 760,
+          "text": { "type": "sample-drop", "t": 760000, "s": 0, "id": 1 }
+        }
+      ]
+    },
+    {
+      "name": "exact-44100",
+      "rate": 44100,
+      "compare": "exact",
+      "duration_ms": 800,
+      "hashes": {
+        "0101010101010101010101010101010101010101010101010101010101010101": "noise-mono-44100",
+        "0202020202020202020202020202020202020202020202020202020202020202": "noise-stereo-44100",
+        "0303030303030303030303030303030303030303030303030303030303030303": "noise-forward-44100",
+        "0404040404040404040404040404040404040404040404040404040404040404": "noise-backward-44100",
+        "0505050505050505050505050505050505050505050505050505050505050505": "noise-pingpong-44100"
+      },
+      "steps": [
+        {
+          "ms": 0,
+          "text": {
+            "type": "audio-state",
+            "t": 0,
+            "s": 0,
+            "fmod": null,
+            "godot": {
+              "buses": [
+                {
+                  "name": "Master",
+                  "volume_db": -6,
+                  "send": -1,
+                  "solo": false,
+                  "mute": false
+                },
+                {
+                  "name": "sfx",
+                  "volume_db": 0,
+                  "send": 0,
+                  "solo": false,
+                  "mute": false
+                },
+                {
+                  "name": "music",
+                  "volume_db": -3,
+                  "send": 0,
+                  "solo": false,
+                  "mute": false
+                }
+              ],
+              "voices": [
+                {
+                  "voice": 9,
+                  "sample": 3,
+                  "bus": 2,
+                  "offset_s": 0,
+                  "pitch": 1,
+                  "volumes": [0.4, 0.5, 0, 0, 0, 0, 0, 0],
+                  "position_s": 0.03,
+                  "paused": true
+                }
+              ]
+            }
+          }
+        },
+        {
+          "ms": 0,
+          "text": {
+            "type": "sample",
+            "t": 0,
+            "s": 0,
+            "id": 1,
+            "variants": [
+              {
+                "codec": "wav",
+                "hash": "0101010101010101010101010101010101010101010101010101010101010101",
+                "bytes": 8864
+              }
+            ],
+            "channels": 1,
+            "rate": 44100,
+            "length_ms": 100.0,
+            "loop": { "mode": "disabled", "begin": 0, "end": 0 },
+            "store": true
+          }
+        },
+        {
+          "ms": 0,
+          "text": {
+            "type": "sample",
+            "t": 0,
+            "s": 0,
+            "id": 2,
+            "variants": [
+              {
+                "codec": "wav",
+                "hash": "0202020202020202020202020202020202020202020202020202020202020202",
+                "bytes": 21212
+              }
+            ],
+            "channels": 2,
+            "rate": 44100,
+            "length_ms": 120.0,
+            "loop": { "mode": "disabled", "begin": 0, "end": 0 },
+            "store": true
+          }
+        },
+        {
+          "ms": 0,
+          "text": {
+            "type": "sample",
+            "t": 0,
+            "s": 0,
+            "id": 3,
+            "variants": [
+              {
+                "codec": "wav",
+                "hash": "0303030303030303030303030303030303030303030303030303030303030303",
+                "bytes": 7100
+              }
+            ],
+            "channels": 1,
+            "rate": 44100,
+            "length_ms": 80.0,
+            "loop": { "mode": "forward", "begin": 882, "end": 3131 },
+            "store": true
+          }
+        },
+        {
+          "ms": 0,
+          "text": {
+            "type": "sample",
+            "t": 0,
+            "s": 0,
+            "id": 4,
+            "variants": [
+              {
+                "codec": "wav",
+                "hash": "0404040404040404040404040404040404040404040404040404040404040404",
+                "bytes": 5336
+              }
+            ],
+            "channels": 1,
+            "rate": 44100,
+            "length_ms": 60.0,
+            "loop": { "mode": "backward", "begin": 441, "end": 0 },
+            "store": false
+          }
+        },
+        {
+          "ms": 0,
+          "text": {
+            "type": "sample",
+            "t": 0,
+            "s": 0,
+            "id": 5,
+            "variants": [
+              {
+                "codec": "wav",
+                "hash": "0505050505050505050505050505050505050505050505050505050505050505",
+                "bytes": 8864
+              }
+            ],
+            "channels": 2,
+            "rate": 44100,
+            "length_ms": 50.0,
+            "loop": { "mode": "pingpong", "begin": 441, "end": 1808 },
+            "store": true
+          }
+        },
+        { "ms": 0, "data": "noise-mono-44100" },
+        { "ms": 0, "data": "noise-stereo-44100" },
+        { "ms": 0, "data": "noise-forward-44100" },
+        {
+          "ms": 20,
+          "text": {
+            "type": "start",
+            "t": 20000,
+            "s": 0,
+            "voice": 1,
+            "sample": 1,
+            "bus": 1,
+            "offset_s": 0.02,
+            "pitch": 1,
+            "volumes": [0.8, 0.6, 0.5, 0.4, 0.3, 0.2, 0.1, 0.05]
+          }
+        },
+        {
+          "ms": 50,
+          "text": {
+            "type": "start",
+            "t": 40000,
+            "s": 0,
+            "voice": 2,
+            "sample": 3,
+            "bus": 2,
+            "offset_s": 0.01,
+            "pitch": 1,
+            "volumes": [0.8, 0.6, 0.5, 0.4, 0.3, 0.2, 0.1, 0.05]
+          }
+        },
+        {
+          "ms": 80,
+          "text": {
+            "type": "voice-volumes",
+            "t": 140000,
+            "s": 0,
+            "voice": 2,
+            "buses": [
+              { "bus": 1, "v": [0.3, 0.9, 1, 1, 1, 1, 1, 1] },
+              { "bus": 2, "v": [0.5, 0.1, 0, 0, 0, 0, 0, 0] },
+              { "bus": 1, "v": [0.4, 0.7, 1, 1, 1, 1, 1, 1] }
+            ]
+          }
+        },
+        {
+          "ms": 100,
+          "text": {
+            "type": "pause",
+            "t": 170000,
+            "s": 0,
+            "voice": 2,
+            "paused": true
+          }
+        },
+        {
+          "ms": 100,
+          "text": {
+            "type": "pause",
+            "t": 200000,
+            "s": 0,
+            "voice": 2,
+            "paused": false
+          }
+        },
+        {
+          "ms": 120,
+          "text": {
+            "type": "start",
+            "t": 110000,
+            "s": 0,
+            "voice": 3,
+            "sample": 4,
+            "bus": 0,
+            "offset_s": 0,
+            "pitch": 1,
+            "volumes": [0.8, 0.6, 0.5, 0.4, 0.3, 0.2, 0.1, 0.05]
+          }
+        },
+        {
+          "ms": 130,
+          "text": {
+            "type": "voice-volumes",
+            "t": 150000,
+            "s": 0,
+            "voice": 3,
+            "buses": [
+              { "bus": 2, "v": [0.8, 0.6, 0.5, 0.4, 0.3, 0.2, 0.1, 0.05] }
+            ]
+          }
+        },
+        {
+          "ms": 150,
+          "text": {
+            "type": "start",
+            "t": 150000,
+            "s": 0,
+            "voice": 4,
+            "sample": 5,
+            "bus": 1,
+            "offset_s": 0.02,
+            "pitch": 1,
+            "volumes": [0.8, 0.6, 0.5, 0.4, 0.3, 0.2, 0.1, 0.05]
+          }
+        },
+        { "ms": 200, "data": "noise-backward-44100" },
+        { "ms": 250, "data": "noise-pingpong-44100" },
+        {
+          "ms": 260,
+          "text": {
+            "type": "stop",
+            "t": 500000,
+            "s": 0,
+            "voice": 3,
+            "reason": "stop"
+          }
+        },
+        {
+          "ms": 300,
+          "text": {
+            "type": "bus",
+            "t": 300000,
+            "s": 0,
+            "op": "mute",
+            "bus": 2,
+            "value": true
+          }
+        },
+        {
+          "ms": 340,
+          "text": {
+            "type": "bus",
+            "t": 340000,
+            "s": 0,
+            "op": "mute",
+            "bus": 2,
+            "value": false
+          }
+        },
+        {
+          "ms": 360,
+          "text": {
+            "type": "bus",
+            "t": 360000,
+            "s": 0,
+            "op": "solo",
+            "bus": 1,
+            "value": true
+          }
+        },
+        {
+          "ms": 380,
+          "text": {
+            "type": "bus",
+            "t": 380000,
+            "s": 0,
+            "op": "solo",
+            "bus": 1,
+            "value": false
+          }
+        },
+        {
+          "ms": 400,
+          "text": {
+            "type": "bus",
+            "t": 400000,
+            "s": 0,
+            "op": "send",
+            "bus": 2,
+            "value": 1
+          }
+        },
+        {
+          "ms": 420,
+          "text": {
+            "type": "bus",
+            "t": 420000,
+            "s": 0,
+            "op": "volume_db",
+            "bus": 1,
+            "value": -12
+          }
+        },
+        {
+          "ms": 440,
+          "text": { "type": "bus", "t": 440000, "s": 0, "op": "add", "bus": 1 }
+        },
+        {
+          "ms": 445,
+          "text": {
+            "type": "bus",
+            "t": 445000,
+            "s": 0,
+            "op": "volume_db",
+            "bus": 2,
+            "value": -6
+          }
+        },
+        {
+          "ms": 450,
+          "text": {
+            "type": "start",
+            "t": 450000,
+            "s": 0,
+            "voice": 6,
+            "sample": 2,
+            "bus": 3,
+            "offset_s": 0,
+            "pitch": 1,
+            "volumes": [0.8, 0.6, 0.5, 0.4, 0.3, 0.2, 0.1, 0.05]
+          }
+        },
+        {
+          "ms": 460,
+          "text": {
+            "type": "bus",
+            "t": 460000,
+            "s": 0,
+            "op": "move",
+            "bus": 3,
+            "value": 1
+          }
+        },
+        {
+          "ms": 470,
+          "text": {
+            "type": "bus",
+            "t": 470000,
+            "s": 0,
+            "op": "volume_db",
+            "bus": 1,
+            "value": -9
+          }
+        },
+        {
+          "ms": 490,
+          "text": {
+            "type": "bus",
+            "t": 490000,
+            "s": 0,
+            "op": "send",
+            "bus": 1,
+            "value": -1
+          }
+        },
+        {
+          "ms": 510,
+          "text": {
+            "type": "bus",
+            "t": 510000,
+            "s": 0,
+            "op": "move",
+            "bus": 1,
+            "value": -1
+          }
+        },
+        {
+          "ms": 520,
+          "text": {
+            "type": "bus",
+            "t": 520000,
+            "s": 0,
+            "op": "remove",
+            "bus": 3
+          }
+        },
+        {
+          "ms": 530,
+          "text": {
+            "type": "start",
+            "t": 530000,
+            "s": 0,
+            "voice": 5,
+            "sample": 1,
+            "bus": -1,
+            "offset_s": 0,
+            "pitch": 1,
+            "volumes": [0.8, 0.6, 0.5, 0.4, 0.3, 0.2, 0.1, 0.05]
+          }
+        },
+        {
+          "ms": 540,
+          "text": {
+            "type": "pause",
+            "t": 600000,
+            "s": 0,
+            "voice": 9,
+            "paused": false
+          }
+        },
+        {
+          "ms": 580,
+          "text": {
+            "type": "bus",
+            "t": 580000,
+            "s": 0,
+            "op": "count",
+            "bus": 0,
+            "value": 2
+          }
+        },
+        {
+          "ms": 600,
+          "text": {
+            "type": "bus",
+            "t": 600000,
+            "s": 0,
+            "op": "volume_db",
+            "bus": 0,
+            "value": -3
+          }
+        },
+        {
+          "ms": 620,
+          "text": {
+            "type": "start",
+            "t": 560000,
+            "s": 0,
+            "voice": 7,
+            "sample": 3,
+            "bus": 0,
+            "offset_s": 0.075,
+            "pitch": 1,
+            "volumes": [0.8, 0.6, 0.5, 0.4, 0.3, 0.2, 0.1, 0.05]
+          }
+        },
+        {
+          "ms": 700,
+          "text": {
+            "type": "stop",
+            "t": 700000,
+            "s": 0,
+            "voice": 2,
+            "reason": "stop"
+          }
+        },
+        {
+          "ms": 710,
+          "text": {
+            "type": "stop",
+            "t": 720000,
+            "s": 0,
+            "voice": 4,
+            "reason": "stop"
+          }
+        },
+        {
+          "ms": 730,
+          "text": {
+            "type": "stop",
+            "t": 650000,
+            "s": 0,
+            "voice": 9,
+            "reason": "stop"
+          }
+        },
+        {
+          "ms": 750,
+          "text": {
+            "type": "stop",
+            "t": 700000,
+            "s": 0,
+            "voice": 7,
+            "reason": "stop"
+          }
+        },
+        {
+          "ms": 760,
+          "text": { "type": "sample-drop", "t": 760000, "s": 0, "id": 1 }
+        }
+      ]
+    },
+    {
+      "name": "pitched-48000",
+      "rate": 48000,
+      "compare": "noise",
+      "duration_ms": 500,
+      "hashes": {
+        "0101010101010101010101010101010101010101010101010101010101010101": "noise-mono-48000",
+        "0202020202020202020202020202020202020202020202020202020202020202": "noise-stereo-48000",
+        "0303030303030303030303030303030303030303030303030303030303030303": "noise-forward-48000",
+        "0404040404040404040404040404040404040404040404040404040404040404": "noise-backward-48000",
+        "0505050505050505050505050505050505050505050505050505050505050505": "noise-pingpong-48000"
+      },
+      "steps": [
+        {
+          "ms": 0,
+          "text": {
+            "type": "audio-state",
+            "t": 0,
+            "s": 0,
+            "fmod": null,
+            "godot": {
+              "buses": [
+                {
+                  "name": "Master",
+                  "volume_db": 0,
+                  "send": -1,
+                  "solo": false,
+                  "mute": false
+                }
+              ],
+              "voices": []
+            }
+          }
+        },
+        {
+          "ms": 0,
+          "text": {
+            "type": "sample",
+            "t": 0,
+            "s": 0,
+            "id": 1,
+            "variants": [
+              {
+                "codec": "wav",
+                "hash": "0101010101010101010101010101010101010101010101010101010101010101",
+                "bytes": 9644
+              }
+            ],
+            "channels": 1,
+            "rate": 48000,
+            "length_ms": 100.0,
+            "loop": { "mode": "disabled", "begin": 0, "end": 0 },
+            "store": true
+          }
+        },
+        {
+          "ms": 0,
+          "text": {
+            "type": "sample",
+            "t": 0,
+            "s": 0,
+            "id": 2,
+            "variants": [
+              {
+                "codec": "wav",
+                "hash": "0202020202020202020202020202020202020202020202020202020202020202",
+                "bytes": 23084
+              }
+            ],
+            "channels": 2,
+            "rate": 48000,
+            "length_ms": 120.0,
+            "loop": { "mode": "disabled", "begin": 0, "end": 0 },
+            "store": true
+          }
+        },
+        {
+          "ms": 0,
+          "text": {
+            "type": "sample",
+            "t": 0,
+            "s": 0,
+            "id": 3,
+            "variants": [
+              {
+                "codec": "wav",
+                "hash": "0303030303030303030303030303030303030303030303030303030303030303",
+                "bytes": 7724
+              }
+            ],
+            "channels": 1,
+            "rate": 48000,
+            "length_ms": 80.0,
+            "loop": { "mode": "forward", "begin": 960, "end": 3408 },
+            "store": true
+          }
+        },
+        {
+          "ms": 0,
+          "text": {
+            "type": "sample",
+            "t": 0,
+            "s": 0,
+            "id": 4,
+            "variants": [
+              {
+                "codec": "wav",
+                "hash": "0404040404040404040404040404040404040404040404040404040404040404",
+                "bytes": 5804
+              }
+            ],
+            "channels": 1,
+            "rate": 48000,
+            "length_ms": 60.0,
+            "loop": { "mode": "backward", "begin": 480, "end": 0 },
+            "store": false
+          }
+        },
+        {
+          "ms": 0,
+          "text": {
+            "type": "sample",
+            "t": 0,
+            "s": 0,
+            "id": 5,
+            "variants": [
+              {
+                "codec": "wav",
+                "hash": "0505050505050505050505050505050505050505050505050505050505050505",
+                "bytes": 9644
+              }
+            ],
+            "channels": 2,
+            "rate": 48000,
+            "length_ms": 50.0,
+            "loop": { "mode": "pingpong", "begin": 480, "end": 1968 },
+            "store": true
+          }
+        },
+        { "ms": 0, "data": "noise-mono-48000" },
+        { "ms": 0, "data": "noise-stereo-48000" },
+        { "ms": 0, "data": "noise-forward-48000" },
+        { "ms": 0, "data": "noise-backward-48000" },
+        { "ms": 0, "data": "noise-pingpong-48000" },
+        {
+          "ms": 10,
+          "text": {
+            "type": "start",
+            "t": 10000,
+            "s": 0,
+            "voice": 1,
+            "sample": 3,
+            "bus": 0,
+            "offset_s": 0,
+            "pitch": 1.5,
+            "volumes": [0.3, 0.3, 0, 0, 0, 0, 0, 0]
+          }
+        },
+        {
+          "ms": 30,
+          "text": {
+            "type": "start",
+            "t": 30000,
+            "s": 0,
+            "voice": 2,
+            "sample": 4,
+            "bus": 0,
+            "offset_s": 0.015,
+            "pitch": 0.5,
+            "volumes": [0.3, 0.3, 0, 0, 0, 0, 0, 0]
+          }
+        },
+        {
+          "ms": 50,
+          "text": {
+            "type": "pitch",
+            "t": 80000,
+            "s": 0,
+            "voice": 1,
+            "pitch": 0.75
+          }
+        },
+        {
+          "ms": 70,
+          "text": {
+            "type": "start",
+            "t": 70000,
+            "s": 0,
+            "voice": 3,
+            "sample": 5,
+            "bus": 0,
+            "offset_s": 0,
+            "pitch": 1.25,
+            "volumes": [0.3, 0.3, 0, 0, 0, 0, 0, 0]
+          }
+        },
+        {
+          "ms": 100,
+          "text": {
+            "type": "pause",
+            "t": 150000,
+            "s": 0,
+            "voice": 1,
+            "paused": true
+          }
+        },
+        {
+          "ms": 110,
+          "text": {
+            "type": "pause",
+            "t": 194000,
+            "s": 0,
+            "voice": 1,
+            "paused": false
+          }
+        },
+        {
+          "ms": 140,
+          "text": {
+            "type": "start",
+            "t": 140000,
+            "s": 0,
+            "voice": 4,
+            "sample": 2,
+            "bus": 0,
+            "offset_s": 0,
+            "pitch": 2,
+            "volumes": [0.3, 0.3, 0, 0, 0, 0, 0, 0]
+          }
+        },
+        {
+          "ms": 200,
+          "text": {
+            "type": "pitch",
+            "t": 250000,
+            "s": 0,
+            "voice": 3,
+            "pitch": 0.8
+          }
+        },
+        {
+          "ms": 230,
+          "text": {
+            "type": "voice-volumes",
+            "t": 300000,
+            "s": 0,
+            "voice": 2,
+            "buses": [{ "bus": 0, "v": [0.3, 0.3, 0, 0, 0, 0, 0, 0] }]
+          }
+        },
+        {
+          "ms": 260,
+          "text": {
+            "type": "start",
+            "t": 200000,
+            "s": 0,
+            "voice": 5,
+            "sample": 3,
+            "bus": 0,
+            "offset_s": 0,
+            "pitch": 1.3,
+            "volumes": [0.3, 0.3, 0, 0, 0, 0, 0, 0]
+          }
+        },
+        {
+          "ms": 380,
+          "text": {
+            "type": "stop",
+            "t": 400000,
+            "s": 0,
+            "voice": 1,
+            "reason": "stop"
+          }
+        },
+        {
+          "ms": 400,
+          "text": {
+            "type": "stop",
+            "t": 420000,
+            "s": 0,
+            "voice": 2,
+            "reason": "stop"
+          }
+        },
+        {
+          "ms": 420,
+          "text": {
+            "type": "stop",
+            "t": 450000,
+            "s": 0,
+            "voice": 3,
+            "reason": "stop"
+          }
+        },
+        {
+          "ms": 440,
+          "text": {
+            "type": "stop",
+            "t": 470000,
+            "s": 0,
+            "voice": 5,
+            "reason": "stop"
+          }
+        }
+      ]
+    },
+    {
+      "name": "resampled-48000",
+      "rate": 48000,
+      "compare": "smooth",
+      "duration_ms": 700,
+      "hashes": {
+        "0101010101010101010101010101010101010101010101010101010101010101": "smooth-mono-22050",
+        "0202020202020202020202020202020202020202020202020202020202020202": "smooth-stereo-22050",
+        "0303030303030303030303030303030303030303030303030303030303030303": "smooth-forward-22050",
+        "0404040404040404040404040404040404040404040404040404040404040404": "smooth-backward-22050",
+        "0505050505050505050505050505050505050505050505050505050505050505": "smooth-pingpong-22050"
+      },
+      "steps": [
+        {
+          "ms": 0,
+          "text": {
+            "type": "audio-state",
+            "t": 0,
+            "s": 0,
+            "fmod": null,
+            "godot": {
+              "buses": [
+                {
+                  "name": "Master",
+                  "volume_db": 0,
+                  "send": -1,
+                  "solo": false,
+                  "mute": false
+                },
+                {
+                  "name": "sfx",
+                  "volume_db": -2,
+                  "send": 0,
+                  "solo": false,
+                  "mute": false
+                }
+              ],
+              "voices": []
+            }
+          }
+        },
+        {
+          "ms": 0,
+          "text": {
+            "type": "sample",
+            "t": 0,
+            "s": 0,
+            "id": 1,
+            "variants": [
+              {
+                "codec": "wav",
+                "hash": "0101010101010101010101010101010101010101010101010101010101010101",
+                "bytes": 4454
+              }
+            ],
+            "channels": 1,
+            "rate": 22050,
+            "length_ms": 100.0,
+            "loop": { "mode": "disabled", "begin": 0, "end": 0 },
+            "store": true
+          }
+        },
+        {
+          "ms": 0,
+          "text": {
+            "type": "sample",
+            "t": 0,
+            "s": 0,
+            "id": 2,
+            "variants": [
+              {
+                "codec": "wav",
+                "hash": "0202020202020202020202020202020202020202020202020202020202020202",
+                "bytes": 10628
+              }
+            ],
+            "channels": 2,
+            "rate": 22050,
+            "length_ms": 120.0,
+            "loop": { "mode": "disabled", "begin": 0, "end": 0 },
+            "store": true
+          }
+        },
+        {
+          "ms": 0,
+          "text": {
+            "type": "sample",
+            "t": 0,
+            "s": 0,
+            "id": 3,
+            "variants": [
+              {
+                "codec": "wav",
+                "hash": "0303030303030303030303030303030303030303030303030303030303030303",
+                "bytes": 3572
+              }
+            ],
+            "channels": 1,
+            "rate": 22050,
+            "length_ms": 80.0,
+            "loop": { "mode": "forward", "begin": 441, "end": 1566 },
+            "store": true
+          }
+        },
+        {
+          "ms": 0,
+          "text": {
+            "type": "sample",
+            "t": 0,
+            "s": 0,
+            "id": 4,
+            "variants": [
+              {
+                "codec": "wav",
+                "hash": "0404040404040404040404040404040404040404040404040404040404040404",
+                "bytes": 2690
+              }
+            ],
+            "channels": 1,
+            "rate": 22050,
+            "length_ms": 60.0,
+            "loop": { "mode": "backward", "begin": 220, "end": 0 },
+            "store": false
+          }
+        },
+        {
+          "ms": 0,
+          "text": {
+            "type": "sample",
+            "t": 0,
+            "s": 0,
+            "id": 5,
+            "variants": [
+              {
+                "codec": "wav",
+                "hash": "0505050505050505050505050505050505050505050505050505050505050505",
+                "bytes": 4452
+              }
+            ],
+            "channels": 2,
+            "rate": 22050,
+            "length_ms": 49.97732426303855,
+            "loop": { "mode": "pingpong", "begin": 220, "end": 904 },
+            "store": true
+          }
+        },
+        { "ms": 0, "data": "smooth-mono-22050" },
+        { "ms": 0, "data": "smooth-stereo-22050" },
+        { "ms": 0, "data": "smooth-forward-22050" },
+        { "ms": 0, "data": "smooth-backward-22050" },
+        { "ms": 0, "data": "smooth-pingpong-22050" },
+        {
+          "ms": 20,
+          "text": {
+            "type": "start",
+            "t": 20000,
+            "s": 0,
+            "voice": 1,
+            "sample": 1,
+            "bus": 0,
+            "offset_s": 0,
+            "pitch": 1,
+            "volumes": [0.9, 0.7, 0, 0, 0, 0, 0, 0]
+          }
+        },
+        {
+          "ms": 60,
+          "text": {
+            "type": "start",
+            "t": 60000,
+            "s": 0,
+            "voice": 2,
+            "sample": 3,
+            "bus": 1,
+            "offset_s": 0,
+            "pitch": 1,
+            "volumes": [0.9, 0.7, 0, 0, 0, 0, 0, 0]
+          }
+        },
+        {
+          "ms": 290,
+          "text": {
+            "type": "stop",
+            "t": 330000,
+            "s": 0,
+            "voice": 2,
+            "reason": "stop"
+          }
+        },
+        {
+          "ms": 350,
+          "text": {
+            "type": "start",
+            "t": 350000,
+            "s": 0,
+            "voice": 3,
+            "sample": 4,
+            "bus": 0,
+            "offset_s": 0.01,
+            "pitch": 1,
+            "volumes": [0.9, 0.7, 0, 0, 0, 0, 0, 0]
+          }
+        },
+        {
+          "ms": 400,
+          "text": {
+            "type": "pause",
+            "t": 400000,
+            "s": 0,
+            "voice": 3,
+            "paused": true
+          }
+        },
+        {
+          "ms": 420,
+          "text": {
+            "type": "pause",
+            "t": 420000,
+            "s": 0,
+            "voice": 3,
+            "paused": false
+          }
+        },
+        {
+          "ms": 480,
+          "text": {
+            "type": "stop",
+            "t": 480000,
+            "s": 0,
+            "voice": 3,
+            "reason": "stop"
+          }
+        },
+        {
+          "ms": 500,
+          "text": {
+            "type": "start",
+            "t": 500000,
+            "s": 0,
+            "voice": 4,
+            "sample": 5,
+            "bus": 0,
+            "offset_s": 0,
+            "pitch": 1,
+            "volumes": [0.9, 0.7, 0, 0, 0, 0, 0, 0]
+          }
+        },
+        {
+          "ms": 580,
+          "text": {
+            "type": "stop",
+            "t": 580000,
+            "s": 0,
+            "voice": 4,
+            "reason": "stop"
+          }
+        },
+        {
+          "ms": 600,
+          "text": {
+            "type": "start",
+            "t": 600000,
+            "s": 0,
+            "voice": 5,
+            "sample": 3,
+            "bus": 0,
+            "offset_s": 0,
+            "pitch": 1.2,
+            "volumes": [0.9, 0.7, 0, 0, 0, 0, 0, 0]
+          }
+        },
+        {
+          "ms": 680,
+          "text": {
+            "type": "stop",
+            "t": 680000,
+            "s": 0,
+            "voice": 5,
+            "reason": "stop"
+          }
+        }
+      ]
+    },
+    {
+      "name": "resampled-44100",
+      "rate": 44100,
+      "compare": "smooth",
+      "duration_ms": 700,
+      "hashes": {
+        "0101010101010101010101010101010101010101010101010101010101010101": "smooth-mono-22050",
+        "0202020202020202020202020202020202020202020202020202020202020202": "smooth-stereo-22050",
+        "0303030303030303030303030303030303030303030303030303030303030303": "smooth-forward-22050",
+        "0404040404040404040404040404040404040404040404040404040404040404": "smooth-backward-22050",
+        "0505050505050505050505050505050505050505050505050505050505050505": "smooth-pingpong-22050"
+      },
+      "steps": [
+        {
+          "ms": 0,
+          "text": {
+            "type": "audio-state",
+            "t": 0,
+            "s": 0,
+            "fmod": null,
+            "godot": {
+              "buses": [
+                {
+                  "name": "Master",
+                  "volume_db": 0,
+                  "send": -1,
+                  "solo": false,
+                  "mute": false
+                },
+                {
+                  "name": "sfx",
+                  "volume_db": -2,
+                  "send": 0,
+                  "solo": false,
+                  "mute": false
+                }
+              ],
+              "voices": []
+            }
+          }
+        },
+        {
+          "ms": 0,
+          "text": {
+            "type": "sample",
+            "t": 0,
+            "s": 0,
+            "id": 1,
+            "variants": [
+              {
+                "codec": "wav",
+                "hash": "0101010101010101010101010101010101010101010101010101010101010101",
+                "bytes": 4454
+              }
+            ],
+            "channels": 1,
+            "rate": 22050,
+            "length_ms": 100.0,
+            "loop": { "mode": "disabled", "begin": 0, "end": 0 },
+            "store": true
+          }
+        },
+        {
+          "ms": 0,
+          "text": {
+            "type": "sample",
+            "t": 0,
+            "s": 0,
+            "id": 2,
+            "variants": [
+              {
+                "codec": "wav",
+                "hash": "0202020202020202020202020202020202020202020202020202020202020202",
+                "bytes": 10628
+              }
+            ],
+            "channels": 2,
+            "rate": 22050,
+            "length_ms": 120.0,
+            "loop": { "mode": "disabled", "begin": 0, "end": 0 },
+            "store": true
+          }
+        },
+        {
+          "ms": 0,
+          "text": {
+            "type": "sample",
+            "t": 0,
+            "s": 0,
+            "id": 3,
+            "variants": [
+              {
+                "codec": "wav",
+                "hash": "0303030303030303030303030303030303030303030303030303030303030303",
+                "bytes": 3572
+              }
+            ],
+            "channels": 1,
+            "rate": 22050,
+            "length_ms": 80.0,
+            "loop": { "mode": "forward", "begin": 441, "end": 1566 },
+            "store": true
+          }
+        },
+        {
+          "ms": 0,
+          "text": {
+            "type": "sample",
+            "t": 0,
+            "s": 0,
+            "id": 4,
+            "variants": [
+              {
+                "codec": "wav",
+                "hash": "0404040404040404040404040404040404040404040404040404040404040404",
+                "bytes": 2690
+              }
+            ],
+            "channels": 1,
+            "rate": 22050,
+            "length_ms": 60.0,
+            "loop": { "mode": "backward", "begin": 220, "end": 0 },
+            "store": false
+          }
+        },
+        {
+          "ms": 0,
+          "text": {
+            "type": "sample",
+            "t": 0,
+            "s": 0,
+            "id": 5,
+            "variants": [
+              {
+                "codec": "wav",
+                "hash": "0505050505050505050505050505050505050505050505050505050505050505",
+                "bytes": 4452
+              }
+            ],
+            "channels": 2,
+            "rate": 22050,
+            "length_ms": 49.97732426303855,
+            "loop": { "mode": "pingpong", "begin": 220, "end": 904 },
+            "store": true
+          }
+        },
+        { "ms": 0, "data": "smooth-mono-22050" },
+        { "ms": 0, "data": "smooth-stereo-22050" },
+        { "ms": 0, "data": "smooth-forward-22050" },
+        { "ms": 0, "data": "smooth-backward-22050" },
+        { "ms": 0, "data": "smooth-pingpong-22050" },
+        {
+          "ms": 20,
+          "text": {
+            "type": "start",
+            "t": 20000,
+            "s": 0,
+            "voice": 1,
+            "sample": 1,
+            "bus": 0,
+            "offset_s": 0,
+            "pitch": 1,
+            "volumes": [0.9, 0.7, 0, 0, 0, 0, 0, 0]
+          }
+        },
+        {
+          "ms": 60,
+          "text": {
+            "type": "start",
+            "t": 60000,
+            "s": 0,
+            "voice": 2,
+            "sample": 3,
+            "bus": 1,
+            "offset_s": 0,
+            "pitch": 1,
+            "volumes": [0.9, 0.7, 0, 0, 0, 0, 0, 0]
+          }
+        },
+        {
+          "ms": 290,
+          "text": {
+            "type": "stop",
+            "t": 330000,
+            "s": 0,
+            "voice": 2,
+            "reason": "stop"
+          }
+        },
+        {
+          "ms": 350,
+          "text": {
+            "type": "start",
+            "t": 350000,
+            "s": 0,
+            "voice": 3,
+            "sample": 4,
+            "bus": 0,
+            "offset_s": 0.01,
+            "pitch": 1,
+            "volumes": [0.9, 0.7, 0, 0, 0, 0, 0, 0]
+          }
+        },
+        {
+          "ms": 400,
+          "text": {
+            "type": "pause",
+            "t": 400000,
+            "s": 0,
+            "voice": 3,
+            "paused": true
+          }
+        },
+        {
+          "ms": 420,
+          "text": {
+            "type": "pause",
+            "t": 420000,
+            "s": 0,
+            "voice": 3,
+            "paused": false
+          }
+        },
+        {
+          "ms": 480,
+          "text": {
+            "type": "stop",
+            "t": 480000,
+            "s": 0,
+            "voice": 3,
+            "reason": "stop"
+          }
+        },
+        {
+          "ms": 500,
+          "text": {
+            "type": "start",
+            "t": 500000,
+            "s": 0,
+            "voice": 4,
+            "sample": 5,
+            "bus": 0,
+            "offset_s": 0,
+            "pitch": 1,
+            "volumes": [0.9, 0.7, 0, 0, 0, 0, 0, 0]
+          }
+        },
+        {
+          "ms": 580,
+          "text": {
+            "type": "stop",
+            "t": 580000,
+            "s": 0,
+            "voice": 4,
+            "reason": "stop"
+          }
+        },
+        {
+          "ms": 600,
+          "text": {
+            "type": "start",
+            "t": 600000,
+            "s": 0,
+            "voice": 5,
+            "sample": 3,
+            "bus": 0,
+            "offset_s": 0,
+            "pitch": 1.2,
+            "volumes": [0.9, 0.7, 0, 0, 0, 0, 0, 0]
+          }
+        },
+        {
+          "ms": 680,
+          "text": {
+            "type": "stop",
+            "t": 680000,
+            "s": 0,
+            "voice": 5,
+            "reason": "stop"
+          }
+        }
+      ]
+    },
+    {
+      "name": "tone-220hz-22050",
+      "rate": 48000,
+      "compare": "tone",
+      "duration_ms": 120,
+      "hashes": {
+        "0101010101010101010101010101010101010101010101010101010101010101": "sine-220-22050"
+      },
+      "steps": [
+        {
+          "ms": 0,
+          "text": {
+            "type": "sample",
+            "t": 0,
+            "s": 0,
+            "id": 1,
+            "variants": [
+              {
+                "codec": "wav",
+                "hash": "0101010101010101010101010101010101010101010101010101010101010101",
+                "bytes": 3572
+              }
+            ],
+            "channels": 1,
+            "rate": 22050,
+            "length_ms": 80.0,
+            "loop": { "mode": "disabled", "begin": 0, "end": 0 },
+            "store": true
+          }
+        },
+        { "ms": 0, "data": "sine-220-22050" },
+        {
+          "ms": 20,
+          "text": {
+            "type": "start",
+            "t": 20000,
+            "s": 0,
+            "voice": 1,
+            "sample": 1,
+            "bus": 0,
+            "offset_s": 0,
+            "pitch": 1,
+            "volumes": [1, 1, 0, 0, 0, 0, 0, 0]
+          }
+        }
+      ]
+    },
+    {
+      "name": "tone-220hz-44100",
+      "rate": 48000,
+      "compare": "tone",
+      "duration_ms": 120,
+      "hashes": {
+        "0101010101010101010101010101010101010101010101010101010101010101": "sine-220-44100"
+      },
+      "steps": [
+        {
+          "ms": 0,
+          "text": {
+            "type": "sample",
+            "t": 0,
+            "s": 0,
+            "id": 1,
+            "variants": [
+              {
+                "codec": "wav",
+                "hash": "0101010101010101010101010101010101010101010101010101010101010101",
+                "bytes": 7100
+              }
+            ],
+            "channels": 1,
+            "rate": 44100,
+            "length_ms": 80.0,
+            "loop": { "mode": "disabled", "begin": 0, "end": 0 },
+            "store": true
+          }
+        },
+        { "ms": 0, "data": "sine-220-44100" },
+        {
+          "ms": 20,
+          "text": {
+            "type": "start",
+            "t": 20000,
+            "s": 0,
+            "voice": 1,
+            "sample": 1,
+            "bus": 0,
+            "offset_s": 0,
+            "pitch": 1,
+            "volumes": [1, 1, 0, 0, 0, 0, 0, 0]
+          }
+        }
+      ]
+    },
+    {
+      "name": "tone-1000hz-22050",
+      "rate": 48000,
+      "compare": "tone",
+      "duration_ms": 120,
+      "hashes": {
+        "0101010101010101010101010101010101010101010101010101010101010101": "sine-1000-22050"
+      },
+      "steps": [
+        {
+          "ms": 0,
+          "text": {
+            "type": "sample",
+            "t": 0,
+            "s": 0,
+            "id": 1,
+            "variants": [
+              {
+                "codec": "wav",
+                "hash": "0101010101010101010101010101010101010101010101010101010101010101",
+                "bytes": 3572
+              }
+            ],
+            "channels": 1,
+            "rate": 22050,
+            "length_ms": 80.0,
+            "loop": { "mode": "disabled", "begin": 0, "end": 0 },
+            "store": true
+          }
+        },
+        { "ms": 0, "data": "sine-1000-22050" },
+        {
+          "ms": 20,
+          "text": {
+            "type": "start",
+            "t": 20000,
+            "s": 0,
+            "voice": 1,
+            "sample": 1,
+            "bus": 0,
+            "offset_s": 0,
+            "pitch": 1,
+            "volumes": [1, 1, 0, 0, 0, 0, 0, 0]
+          }
+        }
+      ]
+    },
+    {
+      "name": "tone-1000hz-44100",
+      "rate": 48000,
+      "compare": "tone",
+      "duration_ms": 120,
+      "hashes": {
+        "0101010101010101010101010101010101010101010101010101010101010101": "sine-1000-44100"
+      },
+      "steps": [
+        {
+          "ms": 0,
+          "text": {
+            "type": "sample",
+            "t": 0,
+            "s": 0,
+            "id": 1,
+            "variants": [
+              {
+                "codec": "wav",
+                "hash": "0101010101010101010101010101010101010101010101010101010101010101",
+                "bytes": 7100
+              }
+            ],
+            "channels": 1,
+            "rate": 44100,
+            "length_ms": 80.0,
+            "loop": { "mode": "disabled", "begin": 0, "end": 0 },
+            "store": true
+          }
+        },
+        { "ms": 0, "data": "sine-1000-44100" },
+        {
+          "ms": 20,
+          "text": {
+            "type": "start",
+            "t": 20000,
+            "s": 0,
+            "voice": 1,
+            "sample": 1,
+            "bus": 0,
+            "offset_s": 0,
+            "pitch": 1,
+            "volumes": [1, 1, 0, 0, 0, 0, 0, 0]
+          }
+        }
+      ]
+    },
+    {
+      "name": "tone-4000hz-22050",
+      "rate": 48000,
+      "compare": "tone",
+      "duration_ms": 120,
+      "hashes": {
+        "0101010101010101010101010101010101010101010101010101010101010101": "sine-4000-22050"
+      },
+      "steps": [
+        {
+          "ms": 0,
+          "text": {
+            "type": "sample",
+            "t": 0,
+            "s": 0,
+            "id": 1,
+            "variants": [
+              {
+                "codec": "wav",
+                "hash": "0101010101010101010101010101010101010101010101010101010101010101",
+                "bytes": 3572
+              }
+            ],
+            "channels": 1,
+            "rate": 22050,
+            "length_ms": 80.0,
+            "loop": { "mode": "disabled", "begin": 0, "end": 0 },
+            "store": true
+          }
+        },
+        { "ms": 0, "data": "sine-4000-22050" },
+        {
+          "ms": 20,
+          "text": {
+            "type": "start",
+            "t": 20000,
+            "s": 0,
+            "voice": 1,
+            "sample": 1,
+            "bus": 0,
+            "offset_s": 0,
+            "pitch": 1,
+            "volumes": [1, 1, 0, 0, 0, 0, 0, 0]
+          }
+        }
+      ]
+    },
+    {
+      "name": "tone-4000hz-44100",
+      "rate": 48000,
+      "compare": "tone",
+      "duration_ms": 120,
+      "hashes": {
+        "0101010101010101010101010101010101010101010101010101010101010101": "sine-4000-44100"
+      },
+      "steps": [
+        {
+          "ms": 0,
+          "text": {
+            "type": "sample",
+            "t": 0,
+            "s": 0,
+            "id": 1,
+            "variants": [
+              {
+                "codec": "wav",
+                "hash": "0101010101010101010101010101010101010101010101010101010101010101",
+                "bytes": 7100
+              }
+            ],
+            "channels": 1,
+            "rate": 44100,
+            "length_ms": 80.0,
+            "loop": { "mode": "disabled", "begin": 0, "end": 0 },
+            "store": true
+          }
+        },
+        { "ms": 0, "data": "sine-4000-44100" },
+        {
+          "ms": 20,
+          "text": {
+            "type": "start",
+            "t": 20000,
+            "s": 0,
+            "voice": 1,
+            "sample": 1,
+            "bus": 0,
+            "offset_s": 0,
+            "pitch": 1,
+            "volumes": [1, 1, 0, 0, 0, 0, 0, 0]
+          }
+        }
+      ]
+    }
+  ]
+}

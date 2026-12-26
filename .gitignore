@@ -35,6 +35,7 @@ artifacts/
 .sts2/
 packages/canvas-rs/rust-prototype/target/
 packages/canvas-rs/rust-draw-list/target/
+render-stream/rs-audio/target/
 render-stream/rs-core/target/
 render-stream/rs-core-capi/target/
 render-stream/rs-net/target/

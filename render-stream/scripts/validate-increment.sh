@@ -334,7 +334,7 @@ run_one() {
 		# The standalone crates are held strict-clippy clean (every target, warnings denied), so lint drift
 		# fails the leg that already builds them. rs-core, gsw-rs and rust-prototype are not in this list yet.
 		case "$crate" in
-		*/rs-net | */rs-wt-client | */rs-core-capi | */decode-proto-rs | */rust-draw-list)
+		*/rs-net | */rs-wt-client | */rs-audio | */rs-core-capi | */decode-proto-rs | */rust-draw-list)
 			cmd="cargo clippy --offline --all-targets -- -D warnings && $cmd"
 			;;
 		esac

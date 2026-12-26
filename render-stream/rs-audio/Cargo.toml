@@ -1,0 +1,17 @@
+[package]
+name = "render-stream-audio"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "render-stream-audio/1: the audio track's wire, session and mixer"
+
+[lib]
+name = "render_stream_audio"
+crate-type = ["rlib"]
+
+# Every name here is already in rs-core's lockfile, which this crate's was seeded from.
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+# float_roundtrip: parse numbers to the value the web client's JSON.parse gets.
+serde_json = { version = "1", features = ["float_roundtrip"] }
+sha2 = { version = "0.11", default-features = false }

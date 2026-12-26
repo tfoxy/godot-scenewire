@@ -32,6 +32,7 @@
     "g7live_receivers": ["native"],
     "g7x": ["g7-dev", "g7-bench"],
     "cargo": [
+      "render-stream/rs-audio",
       "render-stream/rs-core",
       "render-stream/rs-core-capi",
       "render-stream/web/gsw-rs",
@@ -883,6 +884,21 @@
       ]
     },
     {
+      "why": "The audio track's Rust core: a pure crate that no receiver or script links yet, so only its own tests reach it",
+      "paths": ["render-stream/rs-audio/**"],
+      "reach": ["pure", "cargo:render-stream/rs-audio"],
+      "exclusive": true
+    },
+    {
+      "why": "The mixer and sample scripts and references the web client and rs-audio are both compared with: the web client's tests write and check them, rs-audio's read them",
+      "paths": [
+        "packages/render-stream-client/test/fixtures/audio-mixer/**",
+        "packages/render-stream-client/test/fixtures/audio-samples/**"
+      ],
+      "reach": ["pure", "pnpm-test", "cargo:render-stream/rs-audio"],
+      "exclusive": true
+    },
+    {
       "why": "The native receiver's WebTransport client: its unit tests, the adapter that links it unconditionally (every native receiver leg loads that library), rs-net's integration tests of it against the real `wt` carrier (also in the Windows and macOS net tests) and the two-receiver run",
       "paths": ["render-stream/rs-wt-client/**"],
       "reach": [
@@ -1667,9 +1683,14 @@
       "exclusive": true
     },
     {
-      "why": "AUD1 audio wire vectors: protocol/audio-vectors.json is judged by the rs_audio_wire ctest (capture build) and the render-stream-client audio wire vitest (pnpm test); nothing live reads it yet",
+      "why": "AUD1 audio wire vectors: protocol/audio-vectors.json is judged by the rs_audio_wire ctest (capture build), the render-stream-client audio wire vitest (pnpm test) and rs-audio's tests; nothing live reads it yet",
       "paths": ["render-stream/protocol/audio-vectors.json"],
-      "reach": ["pure", "capture-build", "pnpm-test"],
+      "reach": [
+        "pure",
+        "capture-build",
+        "pnpm-test",
+        "cargo:render-stream/rs-audio"
+      ],
       "exclusive": true
     }
   ]

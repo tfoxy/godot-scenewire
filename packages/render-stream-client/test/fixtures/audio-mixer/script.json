@@ -1,0 +1,468 @@
+{
+  "doc": "One timeline for the web client's MixerCore (../../audio-mixer.test.ts) and the Rust mixer (render-stream/rs-audio/tests/mixer_reference.rs). A step runs before the 128-frame quantum that holds its `ms`. The reference-<rate>.s16le files are MixerCore's interleaved stereo output; regenerate them with UPDATE_AUDIO_MIXER_REFERENCE=1.",
+  "rates": [48000, 44100],
+  "duration_ms": 520,
+  "bankset": "000102030405060708090a0b0c0d0e0f",
+  "signal": {
+    "doc": "Frame n of source s is left = 1500 + (n * s[0]) % 3000, right = -((1500 + (n * s[1]) % 3000) >> 1), in PCM16. A take counts n from its first frame, a lane from block 0 of its stream.",
+    "A": [37, 53],
+    "B": [101, 29],
+    "C": [211, 17],
+    "D": [71, 89],
+    "lane1": [43, 97],
+    "lane2": [151, 61]
+  },
+  "lanes": [{ "id": 1, "group": "music" }, { "id": 2, "group": "amb" }],
+  "expect": {
+    "doc": "lane_drops: block 4 repeated, block 8 past the largest lead, block 11 of an old epoch. lane_leads: the two raises.",
+    "lane_drops": 3,
+    "lane_leads": 2,
+    "nan_samples": 0
+  },
+  "steps": [
+    { "ms": 0, "op": "clock-reset", "capture_us": 1000000, "received_ms": 0 },
+    { "ms": 0, "op": "clock-request", "c": 10 },
+    { "ms": 0, "op": "clock-reply", "c": 10, "h": 1015000, "received_ms": 20 },
+    { "ms": 0, "op": "clock-request", "c": 30 },
+    { "ms": 0, "op": "clock-reply", "c": 30, "h": 2000000, "received_ms": 80 },
+    { "ms": 0, "op": "stamp", "output_s": 1, "time_ms": 1000 },
+    {
+      "ms": 0,
+      "op": "groups",
+      "snapshot": true,
+      "gains": { "sfx": 0.8, "music": 0.5, "ui": 0 }
+    },
+
+    {
+      "ms": 0,
+      "op": "take-start",
+      "stream": 1,
+      "key": "A",
+      "frames": 2880,
+      "cues": [
+        { "group": "sfx", "volume": 0.5, "pitch": 1 },
+        { "group": "sfx", "volume": 0.4, "pitch": 1.5 },
+        { "group": "sfx", "volume": 0.3, "pitch": 0.8 }
+      ]
+    },
+    { "ms": 0, "op": "take-block", "stream": 1, "block": 0, "frames": 960 },
+    {
+      "ms": 0,
+      "op": "take-start",
+      "stream": 6,
+      "key": "D",
+      "frames": 1968,
+      "cues": [{ "group": "sfx", "volume": 0.6, "pitch": 1 }]
+    },
+    { "ms": 0, "op": "take-block", "stream": 6, "block": 0, "frames": 984 },
+    { "ms": 5, "op": "take-block", "stream": 1, "block": 1, "frames": 960 },
+    {
+      "ms": 24,
+      "op": "take-block",
+      "stream": 6,
+      "block": 1,
+      "frames": 984,
+      "last": true
+    },
+    {
+      "ms": 60,
+      "op": "take-block",
+      "stream": 1,
+      "block": 2,
+      "frames": 960,
+      "last": true
+    },
+    {
+      "ms": 80,
+      "op": "take-ready",
+      "stream": 1,
+      "cues": [{ "group": "music", "volume": 0.3, "pitch": 1.25 }]
+    },
+
+    {
+      "ms": 90,
+      "op": "cue",
+      "key": "A",
+      "group": "sfx",
+      "volume": 0.6,
+      "pitch": 1
+    },
+    {
+      "ms": 90,
+      "op": "cue",
+      "key": "A",
+      "group": "ui",
+      "volume": 0.9,
+      "pitch": 1
+    },
+    {
+      "ms": 90,
+      "op": "lane-block",
+      "lane": 1,
+      "stream": 1,
+      "block": 0,
+      "due_ms": 100
+    },
+    {
+      "ms": 90,
+      "op": "lane-block",
+      "lane": 1,
+      "stream": 1,
+      "block": 1,
+      "due_ms": 110.667
+    },
+    {
+      "ms": 90,
+      "op": "lane-block",
+      "lane": 1,
+      "stream": 1,
+      "block": 2,
+      "due_ms": 121.333
+    },
+    {
+      "ms": 93,
+      "op": "cue",
+      "key": "A",
+      "group": "music",
+      "volume": 0.5,
+      "pitch": 0.75
+    },
+
+    {
+      "ms": 100,
+      "op": "take-start",
+      "stream": 2,
+      "key": "B",
+      "frames": 4000,
+      "cues": [{ "group": "sfx", "volume": 0.7, "pitch": 1.25 }]
+    },
+    { "ms": 100, "op": "take-block", "stream": 2, "block": 0, "frames": 1000 },
+    {
+      "ms": 100,
+      "op": "take-block",
+      "stream": 2,
+      "block": 1,
+      "frames": 500,
+      "silent": true
+    },
+    {
+      "ms": 100,
+      "op": "take-start",
+      "stream": 3,
+      "key": "B",
+      "frames": 960,
+      "cues": [{ "group": "sfx", "volume": 1, "pitch": 1 }]
+    },
+    { "ms": 102, "op": "take-abort", "stream": 3 },
+    { "ms": 110, "op": "take-block", "stream": 2, "block": 2, "frames": 1000 },
+    { "ms": 115, "op": "take-abort", "stream": 2 },
+
+    { "ms": 130, "op": "groups", "snapshot": false, "gains": { "sfx": 0.2 } },
+    {
+      "ms": 130,
+      "op": "gate",
+      "group": "music",
+      "kind": "loop-start",
+      "key": "loop-a"
+    },
+
+    {
+      "ms": 140,
+      "op": "lane-block",
+      "lane": 1,
+      "stream": 1,
+      "block": 4,
+      "due_ms": 142.667
+    },
+    {
+      "ms": 140,
+      "op": "lane-block",
+      "lane": 1,
+      "stream": 1,
+      "block": 5,
+      "due_ms": 153.333,
+      "gap": true
+    },
+    {
+      "ms": 145,
+      "op": "lane-block",
+      "lane": 1,
+      "stream": 1,
+      "block": 4,
+      "due_ms": 142.667
+    },
+    {
+      "ms": 150,
+      "op": "lane-block",
+      "lane": 2,
+      "stream": 1,
+      "block": 0,
+      "due_ms": 150
+    },
+    {
+      "ms": 170,
+      "op": "gate",
+      "group": "music",
+      "kind": "loop-stop",
+      "key": "loop-a"
+    },
+
+    {
+      "ms": 200,
+      "op": "lane-block",
+      "lane": 1,
+      "stream": 1,
+      "block": 6,
+      "due_ms": 130
+    },
+    {
+      "ms": 200,
+      "op": "lane-block",
+      "lane": 1,
+      "stream": 1,
+      "block": 7,
+      "due_ms": 140.667
+    },
+    {
+      "ms": 200,
+      "op": "lane-block",
+      "lane": 2,
+      "stream": 1,
+      "block": 1,
+      "due_ms": 160.667
+    },
+    {
+      "ms": 205,
+      "op": "lane-block",
+      "lane": 1,
+      "stream": 1,
+      "block": 8,
+      "due_ms": 70
+    },
+    {
+      "ms": 210,
+      "op": "lane-block",
+      "lane": 1,
+      "stream": 1,
+      "block": 9,
+      "due_ms": 155
+    },
+    {
+      "ms": 215,
+      "op": "lane-block",
+      "lane": 1,
+      "stream": 1,
+      "block": 10,
+      "due_ms": 117
+    },
+    {
+      "ms": 216,
+      "op": "lane-block",
+      "lane": 2,
+      "stream": 1,
+      "block": 2,
+      "due_ms": 111
+    },
+
+    {
+      "ms": 225,
+      "op": "gate",
+      "group": "music",
+      "kind": "loop-start",
+      "key": "loop-a"
+    },
+    {
+      "ms": 230,
+      "op": "lane-block",
+      "lane": 1,
+      "stream": 2,
+      "block": 0,
+      "due_ms": 200
+    },
+    {
+      "ms": 232,
+      "op": "lane-block",
+      "lane": 1,
+      "stream": 1,
+      "block": 11,
+      "due_ms": 232
+    },
+    {
+      "ms": 232,
+      "op": "lane-block",
+      "lane": 1,
+      "stream": 2,
+      "block": 1,
+      "due_ms": 210.667
+    },
+    {
+      "ms": 232,
+      "op": "lane-block",
+      "lane": 2,
+      "stream": 1,
+      "block": 3,
+      "due_ms": 190
+    },
+    {
+      "ms": 245,
+      "op": "gate",
+      "group": "music",
+      "kind": "loop-start",
+      "key": "loop-b"
+    },
+    {
+      "ms": 250,
+      "op": "groups",
+      "snapshot": true,
+      "gains": { "music": 1, "amb": 0.7 }
+    },
+    {
+      "ms": 260,
+      "op": "lane-block",
+      "lane": 2,
+      "stream": 1,
+      "block": 4,
+      "due_ms": 200
+    },
+    {
+      "ms": 260,
+      "op": "lane-block",
+      "lane": 2,
+      "stream": 1,
+      "block": 5,
+      "due_ms": 210.667
+    },
+    {
+      "ms": 265,
+      "op": "gate",
+      "group": "music",
+      "kind": "loop-stop",
+      "key": "loop-a"
+    },
+    {
+      "ms": 300,
+      "op": "lane-block",
+      "lane": 1,
+      "stream": 2,
+      "block": 2,
+      "due_ms": 290
+    },
+    {
+      "ms": 300,
+      "op": "lane-block",
+      "lane": 1,
+      "stream": 2,
+      "block": 3,
+      "due_ms": 300.667
+    },
+    {
+      "ms": 310,
+      "op": "lane-block",
+      "lane": 2,
+      "stream": 1,
+      "block": 6,
+      "due_ms": 250
+    },
+    {
+      "ms": 320,
+      "op": "gate",
+      "group": "music",
+      "kind": "loop-stop-all",
+      "key": ""
+    },
+    { "ms": 325, "op": "lane-stop", "lane": 2 },
+    {
+      "ms": 340,
+      "op": "gate",
+      "group": "music",
+      "kind": "loop-start",
+      "key": "loop-b"
+    },
+
+    {
+      "ms": 360,
+      "op": "lane-block",
+      "lane": 1,
+      "stream": 3,
+      "block": 0,
+      "due_ms": 360
+    },
+    {
+      "ms": 360,
+      "op": "lane-block",
+      "lane": 1,
+      "stream": 3,
+      "block": 1,
+      "due_ms": 370.667
+    },
+    {
+      "ms": 380,
+      "op": "lane-block",
+      "lane": 1,
+      "stream": 3,
+      "block": 2,
+      "due_ms": 381.333
+    },
+    {
+      "ms": 380,
+      "op": "cue",
+      "key": "A",
+      "group": "sfx",
+      "volume": 0.5,
+      "pitch": 1
+    },
+
+    { "ms": 400, "op": "reset" },
+    {
+      "ms": 400,
+      "op": "cue",
+      "key": "A",
+      "group": "sfx",
+      "volume": 0.5,
+      "pitch": 1
+    },
+    {
+      "ms": 400,
+      "op": "cue",
+      "key": "A",
+      "group": "ui",
+      "volume": 0.4,
+      "pitch": 2
+    },
+    { "ms": 405, "op": "stamp" },
+    {
+      "ms": 405,
+      "op": "lane-block",
+      "lane": 1,
+      "stream": 3,
+      "block": 3,
+      "due_ms": 405
+    },
+    { "ms": 420, "op": "groups", "snapshot": false, "gains": { "ui": 0.5 } },
+    {
+      "ms": 430,
+      "op": "take-start",
+      "stream": 5,
+      "key": "C",
+      "frames": 960,
+      "cues": [{ "group": "ui", "volume": 0.5, "pitch": 2 }]
+    },
+    {
+      "ms": 430,
+      "op": "take-block",
+      "stream": 5,
+      "block": 0,
+      "frames": 960,
+      "last": true
+    },
+    { "ms": 440, "op": "take-ready", "stream": 5, "cues": [] },
+    {
+      "ms": 450,
+      "op": "cue",
+      "key": "C",
+      "group": "ui",
+      "volume": 0.6,
+      "pitch": 1.1
+    }
+  ]
+}
