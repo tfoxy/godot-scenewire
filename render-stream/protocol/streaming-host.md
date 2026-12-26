@@ -352,18 +352,22 @@ The capture knows a global when it knows both its declaration and its value:
 
 Godot loads the `shader_globals/` project settings straight into its storage, so no call shows the
 capture what a project declares. `GRC_GLOBALS=project` makes the capture read those settings. The
-loader that sets it guarantees that the capture is loaded before any script sets, adds, removes or
-overrides a global shader parameter: as a listed extension, or from the `_enter_tree` of an autoload
-before any other script runs. The capture cannot check this. After a call that it did not see, it
-goes on sending the project's value.
+loader that sets it guarantees that it loads the capture with `GDExtensionManager.load_extension`
+from the `_enter_tree` of an autoload, before any other script sets, adds, removes or overrides a
+global shader parameter. The capture cannot check this. After a call that it did not see, it goes on
+sending the project's value.
+
+A listed extension is refused: the engine has no `RenderingServer` singleton at its scene level, so
+the hooks would go in only at startup, after scripts' static initialisers and `_init` had run unseen.
 
 The capture refuses the statement, logs `[grc] globals: GRC_GLOBALS=project refused` with the reason
 and goes on as without it when a process frame has run, when it has seen a global call, when it
 installs its hooks after the load, or when the engine cannot be asked.
 
-The capture loads no resource. It looks a sampler's resource up in the engine's cache at load and,
-for a listed extension, again at startup, after Godot has loaded the settings' textures. A sampler
-whose resource is not cached is unknown until a call sets it.
+The capture loads no resource. It looks a sampler's resource up in the engine's cache once, at load.
+A sampler whose resource is not cached then is unknown until a call sets it. A headless engine does
+not load the settings' textures, so there a project sampler is unknown unless something else has
+loaded its resource.
 
 ### Textures
 

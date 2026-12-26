@@ -30,8 +30,6 @@ void log_line(const std::string &text) {
 }
 
 bool g_decided = false;  // the statement is about the load, so a later arm does not repeat it
-// The stated samplers whose resource was not loaded at the statement.
-std::vector<ProjectSampler> g_unresolved;
 
 // A Variant the engine writes into (24 bytes of 40, all zero is NIL), destroyed with the scope.
 struct OwnedVariant {
@@ -176,26 +174,10 @@ void project_globals_state(bool at_load) {
     log_line(std::string("GRC_GLOBALS=project refused (") + refusal + ")");
     return;
   }
-  ProjectGlobals project = read_project_globals(settings, cached_resource);
-  if (!mirror.state_project_globals(project.declared)) return;
-  log_line("project declares " + std::to_string(project.declared.size()) + " (" +
-           std::to_string(project.unresolved.size()) + " samplers not loaded yet)");
-  g_unresolved = std::move(project.unresolved);
-}
-
-void project_globals_resolve() {
-  if (g_unresolved.empty()) return;
-  Mirror &mirror = mirror_instance();
-  const std::vector<std::string> resolved = resolve_project_samplers(
-      &g_unresolved, cached_resource, [&mirror](const std::string &name, const GlobalValue &value) {
-        return mirror.resolve_project_global(name, value);
-      });
-  for (const std::string &name : resolved) {
-    materialize_global_texture(name);  // as a call that names it does
-  }
-  if (!resolved.empty()) {
-    log_line(std::to_string(resolved.size()) + " project samplers found at startup");
-  }
+  const std::vector<GlobalsTable::Declaration> declared =
+      read_project_globals(settings, cached_resource);
+  if (!mirror.state_project_globals(declared)) return;
+  log_line("project declares " + std::to_string(declared.size()));
 }
 
 }  // namespace rs

@@ -91,11 +91,6 @@ class GlobalsTable {
   // One call, by the engine's rules (material_storage.cpp global_shader_parameter_*).
   void apply(const GlobalShaderRecord &record);
 
-  // A stated declaration's value, found after the statement: a sampler whose resource the engine
-  // had not loaded yet. False, changing nothing, when the value is known already, or a call has
-  // set, removed or added the name since.
-  bool resolve_stated(const std::string &name, const GlobalValue &value);
-
   // The engine has freed the texture `rid`. A sampler that holds it draws plain white from then
   // on, whatever its hint (material_storage.cpp update_textures), and no value says that, so the
   // value that holds it is unknown. True when a global held it.
@@ -119,7 +114,6 @@ class GlobalsTable {
     std::int32_t type = 0;
     GlobalValue value;
     GlobalValue override_value;
-    bool stated = false;  // the statement's value: no call has set, removed or added the name
   };
   static GlobalValue nil();
   void declare(const std::string &name, std::int32_t type, const GlobalValue &value);
@@ -159,28 +153,11 @@ bool is_project_global(const std::string &property);
 // The value of the resource that `path` names when the engine holds it loaded; nothing otherwise.
 using CachedResource = std::function<std::optional<GlobalValue>(const std::string &path)>;
 
-struct ProjectSampler {
-  std::string name;
-  std::string path;
-};
-
-struct ProjectGlobals {
-  std::vector<GlobalsTable::Declaration> declared;
-  std::vector<ProjectSampler> unresolved;  // declared, the value unknown until the resource is found
-};
-
 // The declarations that the engine's loader makes of `settings`, which are in the order of the
 // project's property list. It leaves out what the engine leaves out: a setting without a type or a
-// value, and a type it does not know.
-ProjectGlobals read_project_globals(const std::vector<ProjectGlobalSetting> &settings,
-                                    const CachedResource &cached);
-
-// Looks up each unresolved sampler again and gives those found to `resolve`
-// (GlobalsTable::resolve_stated). A found one is not looked up again, whether or not `resolve` took
-// it. Returns the names it took.
-std::vector<std::string> resolve_project_samplers(
-    std::vector<ProjectSampler> *unresolved, const CachedResource &cached,
-    const std::function<bool(const std::string &name, const GlobalValue &value)> &resolve);
+// value, and a type it does not know. A sampler whose resource is not loaded has an unknown value.
+std::vector<GlobalsTable::Declaration> read_project_globals(
+    const std::vector<ProjectGlobalSetting> &settings, const CachedResource &cached);
 
 }  // namespace rs
 }  // namespace grc

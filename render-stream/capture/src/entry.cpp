@@ -305,10 +305,7 @@ void swap_cycle_configure() {
 
 namespace entry_impl {
 
-void on_startup() {
-  rs::project_globals_resolve();  // the engine has loaded the samplers' resources by now
-  attempt("startup");
-}
+void on_startup() { attempt("startup"); }
 
 // LS3: what a GRC_REARM_FAULT sabotage kept alive goes at shutdown, hubs first (their Former
 // threads), then the carrier sets that served them.

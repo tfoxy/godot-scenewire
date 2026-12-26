@@ -1090,13 +1090,6 @@ bool Mirror::state_project_globals(const std::vector<GlobalsTable::Declaration> 
   return true;
 }
 
-bool Mirror::resolve_project_global(const std::string &name, const GlobalValue &value) {
-  std::lock_guard<std::mutex> lock(mutex_);
-  if (!globals_.resolve_stated(name, value)) return false;
-  globals_dirty_ = true;
-  return true;
-}
-
 void Mirror::service_globals() {
   std::lock_guard<std::mutex> lock(mutex_);
   if (canvas2d_) publish_globals();

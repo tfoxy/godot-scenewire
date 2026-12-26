@@ -14,9 +14,5 @@ namespace rs {
 // engine cannot be asked.
 void project_globals_state(bool at_load);
 
-// Looks up the stated samplers' resources again, which the engine loads after a listed extension's
-// scene level. Cheap when nothing is left to find.
-void project_globals_resolve();
-
 }  // namespace rs
 }  // namespace grc

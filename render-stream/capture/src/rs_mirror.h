@@ -918,8 +918,6 @@ class Mirror {
   // canvas2d: publish_globals() on its own, for the frame callback to call before it reads the
   // epoch. snapshot() publishes too, so this changes only when the epoch moves.
   void service_globals();
-  // canvas2d: GlobalsTable::resolve_stated, for a project sampler found after the statement.
-  bool resolve_project_global(const std::string &name, const GlobalValue &value);
   // canvas2d: the shaders that publish_globals() has judged again, each change handed out once, with
   // the shader's verdict as it is now. The caller holds the order of the mirror's and the log's
   // calls, so that the verdict is also the one of the log's entry.

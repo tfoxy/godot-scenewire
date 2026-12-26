@@ -350,18 +350,7 @@ bool GlobalsTable::state_project(const std::vector<Declaration> &declared) {
   stated_ = true;
   for (const Declaration &d : declared) {
     declare(d.name, d.type, d.value);
-    globals_[d.name].stated = true;
   }
-  return true;
-}
-
-bool GlobalsTable::resolve_stated(const std::string &name, const GlobalValue &value) {
-  const auto found = globals_.find(name);
-  if (found == globals_.end() || !found->second.stated ||
-      found->second.value.kind != Kind::Unknown) {
-    return false;
-  }
-  found->second.value = value;
   return true;
 }
 
@@ -413,7 +402,6 @@ void GlobalsTable::apply(const GlobalShaderRecord &record) {
     case GlobalShaderCall::Set:
       if (found != globals_.end()) {
         found->second.value = record.value;
-        found->second.stated = false;
       }
       break;
     case GlobalShaderCall::SetOverride:
@@ -495,9 +483,9 @@ bool is_project_global(const std::string &property) {
   return property.rfind(kProjectGlobalPrefix, 0) == 0;
 }
 
-ProjectGlobals read_project_globals(const std::vector<ProjectGlobalSetting> &settings,
-                                    const CachedResource &cached) {
-  ProjectGlobals out;
+std::vector<GlobalsTable::Declaration> read_project_globals(
+    const std::vector<ProjectGlobalSetting> &settings, const CachedResource &cached) {
+  std::vector<GlobalsTable::Declaration> out;
   for (const ProjectGlobalSetting &setting : settings) {
     if (!is_project_global(setting.property) || !setting.has_type || !setting.has_value) continue;
     // The engine's name is the part up to the next slash (String::get_slicec('/', 1)). An empty
@@ -509,7 +497,6 @@ ProjectGlobals read_project_globals(const std::vector<ProjectGlobalSetting> &set
     const std::int32_t type = global_type_from_name(setting.type);
     if (name.empty() || type < 0) continue;
     GlobalValue value = setting.value;
-    std::string path;
     if (type >= static_cast<std::int32_t>(GlobalType::Sampler2d)) {
       // The engine loads String(value): nothing for an empty path, and for nil, which it spells
       // "<null>".
@@ -519,42 +506,19 @@ ProjectGlobals read_project_globals(const std::vector<ProjectGlobalSetting> &set
         value = *found;
       } else {
         value = GlobalValue();
-        path = setting.path;
       }
     }
     const auto declared =
-        std::find_if(out.declared.begin(), out.declared.end(),
+        std::find_if(out.begin(), out.end(),
                      [&name](const GlobalsTable::Declaration &d) { return d.name == name; });
     // A name set twice keeps its first type and takes the later value, as the engine's loader.
-    if (declared == out.declared.end()) {
-      out.declared.push_back({name, type, value});
+    if (declared == out.end()) {
+      out.push_back({name, type, value});
     } else {
       declared->value = value;
     }
-    out.unresolved.erase(
-        std::remove_if(out.unresolved.begin(), out.unresolved.end(),
-                       [&name](const ProjectSampler &s) { return s.name == name; }),
-        out.unresolved.end());
-    if (!path.empty()) out.unresolved.push_back({name, path});
   }
   return out;
-}
-
-std::vector<std::string> resolve_project_samplers(
-    std::vector<ProjectSampler> *unresolved, const CachedResource &cached,
-    const std::function<bool(const std::string &name, const GlobalValue &value)> &resolve) {
-  std::vector<std::string> taken;
-  std::vector<ProjectSampler> left;
-  for (ProjectSampler &sampler : *unresolved) {
-    const std::optional<GlobalValue> found = cached(sampler.path);
-    if (!found) {
-      left.push_back(std::move(sampler));
-    } else if (resolve(sampler.name, *found)) {
-      taken.push_back(sampler.name);
-    }
-  }
-  *unresolved = std::move(left);
-  return taken;
 }
 
 }  // namespace rs

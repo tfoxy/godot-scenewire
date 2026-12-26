@@ -4124,7 +4124,7 @@ void test_published_globals() {
   add(off, "wind", GlobalType::Float, number(1.0));
   check(!take(off).globals, "without canvas2d there is no table");
 
-  // A project sampler that the engine loads after the statement is published once it is found.
+  // A project sampler that was not loaded at the statement is unknown until a call sets it.
   Mirror late;
   bind_root(&late);
   late.set_canvas2d(true);
@@ -4135,13 +4135,12 @@ void test_published_globals() {
   late.texture_2d_placeholder_create(0x500, 1);
   const Snapshot before = take(late);
   check(!before.globals && shader(before, 1)->status == ShaderStatus::Unsupported,
-        "a sampler not found yet is left out, and its shader refused");
-  check(late.resolve_project_global("noise", texture(0x500)), "found");
+        "a sampler not loaded is left out, and its shader refused");
+  set(late, "noise", texture(0x500));
   const Snapshot found = take(late);
   check(find(found, "noise") && find(found, "noise")->tex == 1 &&
             shader(found, 1)->status == ShaderStatus::Ok,
-        "found: published, and the shader follows");
-  check(!late.resolve_project_global("noise", texture(0)), "a known value is not replaced");
+        "set: published, and the shader follows");
 }
 
 // canvas2d: a shader refused for its global uniforms alone is ok while the host knows every one of
