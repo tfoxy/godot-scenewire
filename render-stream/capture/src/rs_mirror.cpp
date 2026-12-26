@@ -1074,6 +1074,22 @@ void Mirror::note_viewport_snap_vertices(std::uint64_t viewport, bool on) {
   note_root_call(viewport, &RootCalls::snap_vertices, on);
 }
 
+void Mirror::note_global_shader_call(GlobalShaderRecord record) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  ++global_shader_calls_;
+  last_global_shader_call_ = std::move(record);
+}
+
+std::uint64_t Mirror::global_shader_call_count() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return global_shader_calls_;
+}
+
+GlobalShaderRecord Mirror::last_global_shader_call() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return last_global_shader_call_;
+}
+
 void Mirror::forget_root_calls(std::uint64_t rid) {
   std::lock_guard<std::mutex> lock(mutex_);
   if (root_calls_.erase(rid) != 0 && rid == root_viewport_rid_) {

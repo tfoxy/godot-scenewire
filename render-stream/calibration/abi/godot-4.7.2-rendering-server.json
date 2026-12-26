@@ -4234,7 +4234,11 @@
     "viewport_set_snap_2d_transforms_to_pixel": 308,
     "viewport_set_snap_2d_vertices_to_pixel": 309,
     "viewport_set_msaa_2d": 318,
-    "instance_set_scenario": 396
+    "instance_set_scenario": 396,
+    "global_shader_parameter_add": 533,
+    "global_shader_parameter_remove": 534,
+    "global_shader_parameter_set": 536,
+    "global_shader_parameter_set_override": 537
   },
   "wanted_slot_aliases": {
     "canvas_item_add_rect": ["canvas_item_add_rect"],
@@ -4438,7 +4442,13 @@
       "viewport_set_snap_2d_vertices_to_pixel"
     ],
     "viewport_set_msaa_2d": ["viewport_set_msaa_2d"],
-    "instance_set_scenario": ["instance_set_scenario"]
+    "instance_set_scenario": ["instance_set_scenario"],
+    "global_shader_parameter_add": ["global_shader_parameter_add"],
+    "global_shader_parameter_remove": ["global_shader_parameter_remove"],
+    "global_shader_parameter_set": ["global_shader_parameter_set"],
+    "global_shader_parameter_set_override": [
+      "global_shader_parameter_set_override"
+    ]
   },
   "anchor_selection": "all-non-pure-new-virtuals"
 }

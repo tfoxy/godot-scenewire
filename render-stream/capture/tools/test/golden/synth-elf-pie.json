@@ -3,7 +3,7 @@
   "engine": {
     "version_string": "Godot Engine v4.5.1.stable.synthetic",
     "build_id": null,
-    "sha256": "20d1a3a3b04a7bd7eb6430061482604175bdac21329832de85610837608e2a95",
+    "sha256": "2fd882e395e619ea1d6f9ae5f0610bf4e0bcba6876df5b82e0512109a81b292f",
     "platform": "linux-x86_64",
     "flavor": "template_release",
     "pie": true
@@ -11,9 +11,9 @@
   "rendering_server": {
     "abstract_vtable_vaddr": "0x4180",
     "concrete_class": "RenderingServerDefault",
-    "concrete_vtable_vaddr": "0x46b0",
+    "concrete_vtable_vaddr": "0x46d0",
     "object_prefix": 5,
-    "slot_count": 164,
+    "slot_count": 168,
     "anchors_total": 5,
     "anchors_matched": 5
   },
@@ -171,7 +171,11 @@
     "viewport_set_snap_2d_transforms_to_pixel": 160,
     "viewport_set_snap_2d_vertices_to_pixel": 161,
     "viewport_set_msaa_2d": 162,
-    "instance_set_scenario": 163
+    "instance_set_scenario": 163,
+    "global_shader_parameter_add": 164,
+    "global_shader_parameter_remove": 165,
+    "global_shader_parameter_set": 166,
+    "global_shader_parameter_set_override": 167
   },
   "anchors": {
     "synth_anchor_0": 5,
@@ -182,6 +186,6 @@
   },
   "calibrator": {
     "version": "9",
-    "header_sha256": "e299f423f1efae8c4f7e3eb32e73b3b6f1c820fdcf9484274adc5b9341cd8fbd"
+    "header_sha256": "82426cac6e61e34012c0a386b0174cd41717a083949af2aa7efb8acb853908f8"
   }
 }

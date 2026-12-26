@@ -79,7 +79,10 @@ inline constexpr EngineSlot kGodot472Slots[] = {
   {"canvas_item_attach_skeleton", 500}, {"canvas_item_clear", 501},
   {"canvas_item_set_draw_index", 502}, {"canvas_item_set_material", 503},
   {"canvas_item_set_use_parent_material", 504}, {"canvas_item_set_instance_shader_parameter", 505},
-  {"canvas_item_set_canvas_group_mode", 510}, {"canvas_light_attach_to_canvas", 518}, {"free", 564},
+  {"canvas_item_set_canvas_group_mode", 510}, {"canvas_light_attach_to_canvas", 518},
+  {"global_shader_parameter_add", 555}, {"global_shader_parameter_remove", 556},
+  {"global_shader_parameter_set", 558}, {"global_shader_parameter_set_override", 559},
+  {"free", 564},
   {"draw", 567}, {"get_default_clear_color", 592},
 };
 

@@ -67,6 +67,7 @@
 #include "rs_captured.h"
 #include "rs_command_digest.h"
 #include "rs_command_pool.h"
+#include "rs_globals.h"
 #include "rs_resource_log.h"
 #include "rs_rid_map.h"
 #include "rs_refusal.h"
@@ -903,6 +904,12 @@ class Mirror {
   // A freed viewport's records go with it. free_rid() does this while the mirror streams; the
   // hooks call it for a free made in standby or through the lean table, where the setters record too.
   void forget_root_calls(std::uint64_t rid);
+  // canvas2d: a global shader parameter call, noted whether or not the mirror streams; no value
+  // can be read back from the server. The notes survive reset(). Only the last call and the count
+  // are kept: there is no table of globals yet.
+  void note_global_shader_call(GlobalShaderRecord record);
+  std::uint64_t global_shader_call_count();
+  GlobalShaderRecord last_global_shader_call();
 
   // canvas_item_set_default_texture_filter / _repeat: the item's own fields
   // (RenderingServer enums; an out-of-range value is ignored, as the server's
@@ -2004,6 +2011,8 @@ class Mirror {
   void note_root_call(std::uint64_t viewport, std::optional<Value> RootCalls::*field, Value value);
   bool canvas2d_ = false;
   std::map<std::uint64_t, RootCalls> root_calls_;  // by viewport RID; survives reset()
+  std::uint64_t global_shader_calls_ = 0;          // survives reset(), as root_calls_ does
+  GlobalShaderRecord last_global_shader_call_;
   rs2::RootView root_start_;                       // the root query and the clear colour
   bool canvas_texture_headless_ = false;
   // canvas2d: the canvas textures with a map, and every RID named as one (a superset, so that a

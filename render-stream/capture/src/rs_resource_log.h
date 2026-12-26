@@ -157,6 +157,7 @@
 
 #include "rs2_snapshot_wire.h"
 #include "rs_dev_paths.h"
+#include "rs_globals.h"
 #include <atomic>
 #include <cstdint>
 #include <functional>
@@ -551,6 +552,8 @@ class ResourceLog {
                                                  const std::string &name,
                                                  const MaterialParamCopy &copy);
   void canvas_set_modulate(const TapContext &ctx, std::uint64_t canvas);
+  // canvas2d: kind "global"; `param` is the global's name, `param_type` the value's type.
+  void global_shader_parameter(const TapContext &ctx, const GlobalShaderRecord &record);
   void canvas_light_attach_to_canvas(const TapContext &ctx, std::uint64_t light,
                                      std::uint64_t canvas);
 
@@ -579,6 +582,7 @@ class ResourceLog {
   void canvas_item_set_instance_shader_parameter(const TapContext &, std::uint64_t,
                                                 const std::string &, const MaterialParamCopy &) {}
   void canvas_set_modulate(const TapContext &, std::uint64_t) {}
+  void global_shader_parameter(const TapContext &, const GlobalShaderRecord &) {}
   void canvas_light_attach_to_canvas(const TapContext &, std::uint64_t, std::uint64_t) {}
   void viewport_remove_canvas(const TapContext &, std::uint64_t, std::uint64_t) {}
   void viewport_set_global_canvas_transform(const TapContext &, std::uint64_t, const float *) {}

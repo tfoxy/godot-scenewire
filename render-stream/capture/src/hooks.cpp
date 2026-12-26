@@ -46,6 +46,9 @@ namespace grc {
 
 namespace {
 bool is_viewport_hook(size_t id) { return id >= kFirstViewportHook && id <= kLastViewportHook; }
+bool is_global_shader_hook(size_t id) {
+  return id >= kFirstGlobalShaderHook && id <= kLastGlobalShaderHook;
+}
 
 size_t g_hooks_total = kHookCount;
 // The registry tracks viewports and proxies when all viewport hooks are available, including in
@@ -256,7 +259,9 @@ void hooks_set_canvas2d(bool enabled) {
 bool hooks_canvas2d_planned() {
   if (!g_canvas2d) return false;
   for (const HookId id : {kViewportSetCanvasCullMask, kViewportSetSnap2dTransformsToPixel,
-                          kViewportSetSnap2dVerticesToPixel}) {
+                          kViewportSetSnap2dVerticesToPixel, kGlobalShaderParameterAdd,
+                          kGlobalShaderParameterRemove, kGlobalShaderParameterSet,
+                          kGlobalShaderParameterSetOverride}) {
     if (g_skipped[id] || g_omitted[id]) return false;
   }
   return true;
@@ -762,6 +767,12 @@ bool hooks_plan(const Calibration &calib, HookPlan *plan) {
     const bool required = spec.id < kRequiredHookCount;
     g_omitted[spec.id] = false;
     g_skipped[spec.id] = false;
+    if (is_global_shader_hook(spec.id) && !g_canvas2d) {
+      // Without GRC_CANVAS2D these are neither planned nor omitted.
+      g_skipped[spec.id] = true;
+      --g_hooks_total;
+      continue;
+    }
     if (is_viewport_hook(spec.id) && !g_viewports_enabled &&
         !(g_canvas2d && rs::root_view_hook(spec.name))) {
       // VS2 (viewport-surfaces-design.md D3, D6): planned by capability at every version;
@@ -939,7 +950,10 @@ void hooks_attachment_reset() {
 
 std::map<std::string, uint64_t> hooks_method_counts() {
   std::map<std::string, uint64_t> out;
-  for (const auto &spec : kSpecs) out[spec.name] = g_count[spec.id].load(std::memory_order_relaxed);
+  for (const auto &spec : kSpecs) {
+    if (is_global_shader_hook(spec.id) && !g_canvas2d) continue;  // no such hook in this run
+    out[spec.name] = g_count[spec.id].load(std::memory_order_relaxed);
+  }
   return out;
 }
 

@@ -260,6 +260,27 @@ void note_array_param(const std::string &name, const rs::DecodedParam &d) {
 
 namespace hooks_impl {
 
+// canvas2d: the global shader parameter calls (render-stream.md "Canvas 2D"). The hooks are
+// installed only with GRC_CANVAS2D and record from load on, also while disarmed, so none of this is
+// gated on a stream. The engine has checked nothing when a call reaches here: a set of an
+// undeclared name, say, is recorded although the engine refuses it.
+void record_global_shader_call(rs::GlobalShaderCall call, const void *name, int32_t type,
+                               const void *value) {
+  rs::GlobalShaderRecord record;
+  record.call = call;
+  record.name = rs::decode_string_name(name);
+  record.type = type;
+  if (call != rs::GlobalShaderCall::Remove) {
+    record.value = rs::decode_variant(value);
+  }
+  if (log_active()) {
+    std::lock_guard<std::mutex> order(g_texture_order);
+    resources().global_shader_parameter(tap_context(), record);
+  }
+  mirror().note_global_shader_call(std::move(record));
+}
+
+
 // The hook log classifies the value without recording the decoded value itself.
 rs::MaterialParamCopy describe_material_param(const rs::DecodedParam &decoded, uint64_t decode_ns) {
   rs::MaterialParamCopy copy;
@@ -616,6 +637,39 @@ void hook_set_instance_shader_parameter(void *self, RID item, const void *name,
   original<FnMaterialSetParam>(kSetInstanceShaderParameter)(self, item, name, value);
 }
 
+void hook_global_shader_parameter_add(void *self, const void *name, int32_t type,
+                                      const void *value) {
+  OffmainGuard inflight;
+
+  bump(kGlobalShaderParameterAdd);
+  original<FnGlobalShaderAdd>(kGlobalShaderParameterAdd)(self, name, type, value);
+  record_global_shader_call(rs::GlobalShaderCall::Add, name, type, value);
+}
+
+void hook_global_shader_parameter_remove(void *self, const void *name) {
+  OffmainGuard inflight;
+
+  bump(kGlobalShaderParameterRemove);
+  original<FnGlobalShaderRemove>(kGlobalShaderParameterRemove)(self, name);
+  record_global_shader_call(rs::GlobalShaderCall::Remove, name, 0, nullptr);
+}
+
+void hook_global_shader_parameter_set(void *self, const void *name, const void *value) {
+  OffmainGuard inflight;
+
+  bump(kGlobalShaderParameterSet);
+  original<FnGlobalShaderSet>(kGlobalShaderParameterSet)(self, name, value);
+  record_global_shader_call(rs::GlobalShaderCall::Set, name, 0, value);
+}
+
+void hook_global_shader_parameter_set_override(void *self, const void *name, const void *value) {
+  OffmainGuard inflight;
+
+  bump(kGlobalShaderParameterSetOverride);
+  original<FnGlobalShaderSet>(kGlobalShaderParameterSetOverride)(self, name, value);
+  record_global_shader_call(rs::GlobalShaderCall::SetOverride, name, 0, value);
+}
+
 void hook_canvas_light_attach_to_canvas(void *self, RID light, RID canvas) {
   OffmainGuard inflight;
 
@@ -647,6 +701,10 @@ template <> void *thunk_ptr<kSetCanvasModulate>() { return as_ptr(&AttachmentThu
 template <> void *thunk_ptr<kSetUseParentMaterial>() { return as_ptr(&AttachmentThunk<kSetUseParentMaterial, &hook_set_use_parent_material>::call); }
 template <> void *thunk_ptr<kSetInstanceShaderParameter>() { return as_ptr(&AttachmentThunk<kSetInstanceShaderParameter, &hook_set_instance_shader_parameter>::call); }
 template <> void *thunk_ptr<kCanvasLightAttachToCanvas>() { return as_ptr(&AttachmentThunk<kCanvasLightAttachToCanvas, &hook_canvas_light_attach_to_canvas>::call); }
+template <> void *thunk_ptr<kGlobalShaderParameterAdd>() { return as_ptr(&AttachmentThunk<kGlobalShaderParameterAdd, &hook_global_shader_parameter_add>::call); }
+template <> void *thunk_ptr<kGlobalShaderParameterRemove>() { return as_ptr(&AttachmentThunk<kGlobalShaderParameterRemove, &hook_global_shader_parameter_remove>::call); }
+template <> void *thunk_ptr<kGlobalShaderParameterSet>() { return as_ptr(&AttachmentThunk<kGlobalShaderParameterSet, &hook_global_shader_parameter_set>::call); }
+template <> void *thunk_ptr<kGlobalShaderParameterSetOverride>() { return as_ptr(&AttachmentThunk<kGlobalShaderParameterSetOverride, &hook_global_shader_parameter_set_override>::call); }
 }  // namespace hooks_impl
 
 }  // namespace grc
