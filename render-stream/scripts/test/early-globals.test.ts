@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { readEarlyGlobals, wrongColours } from "../lib/early-globals";
@@ -9,7 +10,21 @@ const expected = fileURLToPath(
   ),
 );
 
+const runner = fileURLToPath(
+  new URL("../run-native-globals.sh", import.meta.url),
+);
+
 describe("early globals checks", () => {
+  it.each([
+    ["no recording", []],
+    ["three arguments", ["recording", "/out", "more"]],
+    ["an option for the out directory", ["recording", "--sabotage"]],
+  ])("the native replay refuses %s", (_, args) => {
+    const run = spawnSync("bash", [runner, ...args], { encoding: "utf8" });
+    expect(run.stderr).toContain("usage: run-native-globals.sh");
+    expect(run.status).toBe(2);
+  });
+
   it("reads each area's middle and the patched area", async () => {
     const { spots, beforePatch, afterPatch, tolerance } =
       await readEarlyGlobals(expected);

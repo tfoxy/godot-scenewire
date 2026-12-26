@@ -23,7 +23,10 @@ while [[ "${1:-}" == --* ]]; do
 	esac
 	shift
 done
-[ $# -ge 1 ] || { echo "usage: run-native-globals.sh [--headless] [--sabotage] <recording dir> [out]" >&2; exit 2; }
+if [ $# -lt 1 ] || [ $# -gt 2 ] || [[ "${2:-}" == --* ]]; then
+	echo "usage: run-native-globals.sh [--headless] [--sabotage] <recording dir> [out]" >&2
+	exit 2
+fi
 SOURCE_DIR="$(cd "$1" && pwd)"
 OUT="${2:-$REPO_ROOT/.local/native-globals}"
 [[ "$OUT" = /* ]] || { echo 'Out directory must be absolute' >&2; exit 2; }
