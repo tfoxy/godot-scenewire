@@ -387,7 +387,8 @@ fn is_swizzle(name: &str) -> bool {
 }
 
 /// The name and type of the declaration at `unit[at]`, a `global`:
-/// `global uniform [precision] type name` before `;` or a hint.
+/// `global uniform [precision] type name` before `;`, a hint or an initializer. Godot takes an
+/// initializer and reads the global's value all the same.
 fn declaration<'a>(unit: &[Token<'a>], at: usize) -> Result<(Token<'a>, DeclaredType), Refusal> {
     let malformed = || uncertain("a `global` that does not begin a plain declaration");
     let mut rest = unit[at + 1..].iter();
@@ -399,7 +400,7 @@ fn declaration<'a>(unit: &[Token<'a>], at: usize) -> Result<(Token<'a>, Declared
         ty = rest.next().ok_or_else(malformed)?;
     }
     let name = *rest.next().ok_or_else(malformed)?;
-    let ends = rest.next().is_some_and(|t| t.is(";") || t.is(":"));
+    let ends = rest.next().is_some_and(|t| matches!(t.text, ";" | ":" | "="));
     if ty.kind != Kind::Word || name.kind != Kind::Word || !ends {
         return Err(malformed());
     }
@@ -776,6 +777,24 @@ mod tests {
             let refusal = refused(&format!("global uniform {ty} g;"));
             assert_eq!(refusal.note(), "shader-global-type", "{ty}");
             assert!(refusal.detail().contains(ty));
+        }
+    }
+
+    #[test]
+    fn an_initializer_stays_and_its_names_are_renamed() {
+        let float = DeclaredType::Value(GlobalType::Float);
+        for tail in ["= 0.5", ": hint_range(0.0, 1.0) = 0.5"] {
+            let code = format!(
+                "{HEAD}global uniform float g {tail};\nvoid fragment() {{ COLOR.r = g; }}"
+            );
+            let out = done(&code);
+            assert_eq!(out.globals, [declaration_of("g", float)], "{tail}");
+            assert_eq!(
+                out.code,
+                format!(
+                    "{HEAD}global uniform float p_g {tail};\nvoid fragment() {{ COLOR.r = p_g; }}"
+                )
+            );
         }
     }
 

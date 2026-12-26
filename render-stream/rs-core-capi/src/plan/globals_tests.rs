@@ -832,6 +832,16 @@ fn an_unchanged_shader_keeps_its_type_against_another_shaders_new_body() {
 }
 
 #[test]
+fn a_declared_initializer_leaves_the_stream_value() {
+    let mut r = Receiver::new();
+    r.float("g", 0.25);
+    r.draw(1, &body("float g = 0.5", "g"));
+    let calls = r.apply();
+    assert_eq!(r.notes, []);
+    assert!(calls.contains(&Call::Add(r.private("g"), 13, float_value(0.25))));
+}
+
+#[test]
 fn a_new_value_type_replaces_the_godot_global_and_keeps_the_code() {
     let mut r = Receiver::new();
     let four = ParamValue::Flat(vec![0.0, 0.25, 0.5, 1.0]);
