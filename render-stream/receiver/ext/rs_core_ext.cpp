@@ -205,6 +205,7 @@ enum Rs : int {
   RS_CANVAS_TEXTURE_SET_CHANNEL,
   RS_CANVAS_TEXTURE_SET_TEXTURE_FILTER,
   RS_CANVAS_TEXTURE_SET_TEXTURE_REPEAT,
+  RS_CANVAS_TEXTURE_SET_SHADING_PARAMETERS,
   RS_TEXTURE_2D_CREATE,
   RS_TEXTURE_2D_UPDATE,
   RS_MESH_CREATE,
@@ -328,6 +329,7 @@ constexpr RsBind RS_BINDS[RS_COUNT] = {
     {"canvas_texture_set_channel", 3822119138},
     {"canvas_texture_set_texture_filter", 1155129294},
     {"canvas_texture_set_texture_repeat", 1652956681},
+    {"canvas_texture_set_shading_parameters", 2124967469},
     {"texture_2d_create", 2010018390},
     {"texture_2d_update", 999539803},
     {"mesh_create", 529393457},
@@ -1208,6 +1210,16 @@ int64_t execute(Instance *inst) {
         rs_call(RS_CANVAS_TEXTURE_SET_TEXTURE_REPEAT, {&tex, &v});
         break;
       }
+      case rsc::CanvasTextureSetShading: {
+        uint64_t tex = r.rid();
+        float values[4];
+        r.fs(values, 4);
+        // Godot replaces the colour's alpha with the shininess.
+        float colour[4] = {values[0], values[1], values[2], 1.0f};
+        double shininess = values[3];
+        rs_call(RS_CANVAS_TEXTURE_SET_SHADING_PARAMETERS, {&tex, colour, &shininess});
+        break;
+      }
       case rsc::Texture2dCreate: {
         uint32_t h = r.u();
         uint64_t rid = create_texture(make_image(r, inst));
@@ -1894,10 +1906,13 @@ int64_t execute(Instance *inst) {
         if (tex != 0) rs_call(RS_TEXTURE_SET_SIZE_OVERRIDE, {&tex, &width, &height});
         break;
       }
-      default:
-        std::fprintf(stderr, "[rs_core_ext] unknown op %u at word %zu; the rest of this batch is dropped\n", op,
-                     r.at - 1);
+      default: {
+        // An engine error, so that a replay or a self-test that drops operations fails.
+        std::string text = "rs_core_ext: unknown op " + std::to_string(op) + " at word " +
+                           std::to_string(r.at - 1) + "; the rest of this batch is dropped";
+        gd.print_error(text.c_str(), "execute", __FILE__, __LINE__, 0);
         return ops;
+      }
     }
   }
   inst->executed += ops;
