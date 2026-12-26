@@ -26,6 +26,7 @@ import {
   HarnessServer,
   launchHarnessBrowser,
 } from "./lib/browser-harness";
+import { replayCanvasMips, websocketSession } from "./lib/canvas-mips-replay";
 import { unexpectedClientPageInputs } from "./lib/client-page-inputs";
 import {
   joinSettleSeqs,
@@ -64,25 +65,6 @@ async function colours(page: Page, png: Buffer): Promise<number> {
   }, png.toString("base64"));
 }
 
-// Change only the session's transport metadata. Transaction bytes and resource
-// bodies are the capture's own. This fixture's records use plain live framing.
-function websocketSession(raw: Buffer): Buffer {
-  const metaEnd = 8 + raw.readUInt32LE(4);
-  const session = JSON.parse(raw.subarray(8, metaEnd).toString());
-  Object.assign(session.stream, { transport: "websocket", connection: 1 });
-  // Inline payloads travel in the records: their fetch stays `none`.
-  if (session.resources.delivery !== "inline")
-    Object.assign(session.resources, {
-      fetch: "http",
-      http_path: resourcePath,
-    });
-  const meta = Buffer.from(JSON.stringify(session));
-  const prefix = Buffer.alloc(8);
-  prefix.writeUInt32LE(4 + meta.length + raw.length - metaEnd);
-  prefix.writeUInt32LE(meta.length, 4);
-  return Buffer.concat([prefix, meta, raw.subarray(metaEnd)]);
-}
-
 async function main(): Promise<void> {
   const { values } = parseArgs({
     options: {
@@ -95,6 +77,9 @@ async function main(): Promise<void> {
       "float-textures": { type: "boolean" },
       viewports: { type: "boolean" },
       canvas2d: { type: "boolean" },
+      // A canvas inputs runner's out directory: its mip level and early globals legs.
+      "canvas-mips": { type: "boolean" },
+      renderer: { type: "string", default: "swiftshader" },
       mask: { type: "string", default: "s3tc,bptc,rgtc" },
     },
   });
@@ -102,6 +87,9 @@ async function main(): Promise<void> {
   const { particles, screen, multimesh, viewports, canvas2d } = values;
   const canvasGroup = values["canvas-group"];
   const floatTextures = values["float-textures"];
+  const canvasMips = values["canvas-mips"];
+  const { renderer } = values;
+  assert.ok(renderer === "swiftshader" || renderer === "gpu", "--renderer");
   const fixtures = (
     [
       {
@@ -136,6 +124,7 @@ async function main(): Promise<void> {
         protocol: 24,
       },
       { enabled: canvas2d, name: "canvas2d", capture: "", protocol: 24 },
+      { enabled: canvasMips, name: "", capture: "", protocol: 24 },
     ] as const
   ).filter(({ enabled }) => enabled);
   assert.ok(fixtures.length <= 1, "choose at most one replay fixture");
@@ -168,6 +157,7 @@ async function main(): Promise<void> {
     "build.json",
     "rs_gsw_wasm_client.js",
     "rs_gsw_wasm_bg.wasm",
+    ...(canvasMips ? ["basis_transcoder.wasm", "basis-worker.js"] : []),
   ])
     await copyFile(join(core, file), join(root, "core", file));
   // Ask the production core to retain its upload rows for the independent D3
@@ -188,6 +178,11 @@ export default function () {
       super(canvas, JSON.stringify(o));
       window.__deliveryCore = this;
     }
+    draw() {
+      const result = super.draw();
+      dispatchEvent(new Event("gsw-draw"));
+      return result;
+    }
   };
   return glue;
 }
@@ -205,6 +200,13 @@ export default function () {
     unexpectedClientPageInputs(Object.keys(bundle.metafile.inputs), pageDir),
     [],
   );
+
+  if (canvasMips) {
+    // Its own browser and servers: the legs run side by side.
+    if (!(await replayCanvasMips({ run: fixture, out, root, renderer })))
+      process.exitCode = 1;
+    return;
+  }
 
   const server = new HarnessServer({
     role: "resource",

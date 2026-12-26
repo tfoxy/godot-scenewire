@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Canvas inputs runner: records fixtures/canvas-inputs and judges the recordings and the hook log
-# (check-canvas-inputs.ts). No leg measures time.
+# (check-canvas-inputs.ts). With --core, the production browser client then replays the mips and
+# globals-rendered recordings (client-replay-check.ts --canvas-mips). No leg measures time.
 #
 #   capture, refuse-*  headless
 #   globals-headless, globals-rendered
@@ -18,7 +19,7 @@
 #   mips-off           mips.tscn without GRC_CANVAS2D, headless
 #
 #   bash run-canvas-inputs.sh (--calibration record.json | --abi-table table.json) \
-#     [--extension FILE] [--binary linux_release.x86_64] [--editor FILE] [--out DIR]
+#     [--extension FILE] [--binary linux_release.x86_64] [--editor FILE] [--out DIR] [--core DIR]
 #
 # --extension defaults to the capture build's .gdextension and --binary to the pinned 4.5.1 release
 # template. --out defaults to artifacts/render-stream/canvas-inputs/<binary's folder>/<UTC>/ and
@@ -26,7 +27,10 @@
 # <out>/projects/, so runs of two engine versions can go side by side. --editor FILE imports with
 # that editor binary instead of `mise exec -- godot`, for a --binary of another engine version; the
 # captures then start a copy of --binary inside the fixture copy, without --path (official 4.7.2
-# release templates refuse it), and remove the copy afterwards. Exits non-zero on any miss.
+# release templates refuse it), and remove the copy afterwards. --core is a client core built by
+# packages/render-stream-client/scripts/build-web.sh; the replay draws in headless Chromium with
+# SwiftShader (run client-replay-check.ts with --renderer gpu on the out directory for the GPU).
+# Exits non-zero on any miss.
 
 set -euo pipefail
 
@@ -45,6 +49,7 @@ CALIBRATION=""
 ABI_TABLE=""
 EDITOR_BIN=""
 OUT=""
+CORE=""
 
 while [ "$#" -gt 0 ]; do
 	case "$1" in
@@ -54,6 +59,7 @@ while [ "$#" -gt 0 ]; do
 	--binary) BINARY="${2:-}" ;;
 	--editor) EDITOR_BIN="${2:-}" ;;
 	--out) OUT="${2:-}" ;;
+	--core) CORE="${2:-}" ;;
 	*)
 		echo "run-canvas-inputs: unknown argument: $1" >&2
 		exit 2
@@ -73,6 +79,10 @@ EXTENSION="$(realpath "$EXTENSION")"
 BINARY="$(realpath "$BINARY")"
 [ -z "$CALIBRATION" ] || CALIBRATION="$(realpath "$CALIBRATION")"
 [ -z "$ABI_TABLE" ] || ABI_TABLE="$(realpath "$ABI_TABLE")"
+if [ -n "$CORE" ]; then
+	[ -f "$CORE/build.json" ] || { echo "run-canvas-inputs: not a client core: $CORE" >&2; exit 1; }
+	CORE="$(realpath "$CORE")"
+fi
 [ -z "$EDITOR_BIN" ] || EDITOR_BIN="$(realpath "$EDITOR_BIN")"
 
 if [ -z "$OUT" ]; then
@@ -260,3 +270,9 @@ gs_teardown "$OUT/display"
 echo "run-canvas-inputs: checking the recording"
 cd "$REPO_ROOT"
 legs_run_checker mise exec -- pnpm exec tsx --conditions=development "$SCRIPT_DIR/check-canvas-inputs.ts" --out "$OUT"
+
+if [ -n "$CORE" ]; then
+	echo "run-canvas-inputs: replaying in the production client"
+	quiet_run shared "$LEGS_LOG:replay" -- mise exec -- pnpm exec tsx --conditions=development \
+		"$SCRIPT_DIR/client-replay-check.ts" --canvas-mips --source "$OUT" --core "$CORE"
+fi

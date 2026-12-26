@@ -1,6 +1,6 @@
 // The checks of the canvas inputs runner's mip level legs (fixtures/canvas-inputs/mips.tscn): what a
 // recording must hold so that a replay's colours say which level was sampled. Every function takes
-// parsed data, so canvas-mips-selftest.ts can alter one value of a real run and see it fail.
+// parsed data, so test/canvas-mips-checks.test.ts can alter one value of a real run and see it fail.
 //
 // The colours a body must hold are mips.json's, which the scene built its textures from. Nothing
 // here decodes a whole texture: every level is one plain colour, which each format stores in a

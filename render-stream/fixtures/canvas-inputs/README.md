@@ -104,6 +104,23 @@ receiver's conversion; the channels are all 0 or 255, which these encoders and f
 `--only mips` judges these legs alone. `scripts/test/canvas-mips-checks.test.ts` alters one value of
 each kind and expects the check to fail.
 
+### Replay in the production client
+
+With `--core DIR` (a build of `packages/render-stream-client/scripts/build-web.sh`), the runner then
+replays `mips-<delivery>`, `mips-off` and `globals-rendered` through the browser client in headless
+Chromium. `scripts/client-replay-check.ts --canvas-mips --source <out> --core DIR` does the same for
+a finished run; `--renderer gpu` draws on the GPU instead of SwiftShader.
+
+A mips leg joins the recording at the first transaction that offers every encoded variant, and
+asserts, in order: the body each texture was uploaded from, the level colour of every draw, a second
+fetch of the `late` texture's body and nobody else's, and every draw again in the first frame after a
+lost context is restored. A format the context lacks is reported as `NOT COVERED`, which fails the
+run on SwiftShader. The `globals-rendered` leg replays the patch sink: the `color` area before and
+after the patch of frame 39, and every area of `early-globals/expected.json` at the end.
+
+Each leg writes `result.json`, shots and, for the mips legs, the client's memory and the draw calls
+of a whole frame, under `<out>/client-run/`.
+
 ## Running
 
 ```bash
