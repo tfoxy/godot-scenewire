@@ -35,8 +35,8 @@ pub enum UniformKind {
 #[derive(Clone, PartialEq, Debug)]
 pub struct UniformDecl {
     pub name: Box<str>,
-    /// A global's name in the module (`glslName`), where it differs from `name`: bindings carry it,
-    /// the globals table and the code's proofs go by `name`.
+    /// Its name in the module (`glslName`), where it differs from `name`: bindings carry it, the
+    /// parameters, the globals table and the code's proofs go by `name`.
     pub glsl_name: Option<Box<str>>,
     pub kind: UniformKind,
     /// Components per element, 1 to 4.

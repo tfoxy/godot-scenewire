@@ -698,6 +698,37 @@ fn a_global_with_a_renderer_prefix_is_bound_under_the_modules_name() {
     assert_eq!(a.stats.noop_draws, 1);
 }
 
+/// The same for a material's own parameters, which arrive under the shader's name.
+#[test]
+fn a_material_parameter_with_a_renderer_prefix_is_bound_under_the_modules_name() {
+    let meta = r#"{"blend":"mix","lightMode":"normal","uniforms":[{"name":"u_gain","glslName":"GSW_UNIFORM_u_gain","type":"float","instance":false,"components":1,"integer":false,"unset":[0]}],"samplers":[{"name":"gsw_image","glslName":"GSW_UNIFORM_gsw_image","filter":null,"repeat":null,"default":"black"}]}"#;
+    let info = ProgramInfo::from_meta_json(8, meta).unwrap();
+    let params = |gain| {
+        vec![
+            param("gsw_image", VariantType::Rid, ParamValue::Tex(30)),
+            float("u_gain", gain),
+        ]
+    };
+    let mut s = scene();
+    let mut store = PayloadStore::default();
+    image(&mut s, &mut store, 30);
+    s.materials.get_mut(&OTHER).unwrap().params = params(0.5);
+    let mut a = drawn(&s, &store, [reader(), info]);
+    assert_eq!(value(&a, OTHER, "GSW_UNIFORM_u_gain"), &level(0.5));
+    let samplers = &a.list.bindings[slot(&a, OTHER)].samplers;
+    assert_eq!(&*samplers[0].name, "GSW_UNIFORM_gsw_image");
+    assert_eq!(samplers[0].texture, 30);
+    s.seq += 1;
+    s.materials.get_mut(&OTHER).unwrap().params = params(0.75);
+    let d = TxDelta {
+        seq: s.seq,
+        materials_upserted: vec![OTHER],
+        ..TxDelta::default()
+    };
+    step(&mut a, &s, &d, &store);
+    assert_eq!(value(&a, OTHER, "GSW_UNIFORM_u_gain"), &level(0.75));
+}
+
 /// The cull walk stops at a canvas child that uses its parent's material: it draws with its own.
 #[test]
 fn a_global_re_bakes_a_cache_whose_material_owner_is_a_canvas_child() {

@@ -215,6 +215,17 @@ void fragment() {
 	COLOR = vec4(texture(gsw_image, UV).rgb * u_gain, 1.0);
 }
 `);
+// A material's own uniforms with the renderer's prefixes, a vec4, an array and a sampler.
+const MATERIAL_PREFIXED = server(`shader_type canvas_item;
+
+uniform vec4 u_tint : source_color = vec4(1.0);
+uniform float gsw_steps[2];
+uniform sampler2D u_image : filter_nearest;
+
+void fragment() {
+	COLOR = vec4(texture(u_image, UV).rgb * u_tint.rgb * gsw_steps[1], 1.0);
+}
+`);
 // A canvas texture's map and shading (`canvas2d`): the applier binds the map (white without one)
 // and the specular colour and shininess Godot packed, so the executor sees one more sampler and
 // uniform. Godot's fragment() reads `texture(specular, UV) * unpackUnorm4x8(packed)`.
@@ -1126,6 +1137,40 @@ export function buildProgramCases(): ProgramCase[] {
         ...quadrants(4, 24, [1, 1, 1, 1], "global sampler"),
         ...quadrants(24, 24, [0.6, 0.6, 0.6, 1], "globals with renderer names"),
       ],
+    },
+    {
+      name: "programRendererNames",
+      items: scene(
+        "programRendererNames",
+        // The draw's own texture differs from the material's image.
+        [at(4, 4, 16, 16, { program: 1, texture: 3 })],
+        [QUADRANTS, texture(3, 1, 1, [[255, 0, 255, 255]])],
+      ),
+      programs: [{ id: 1, code: MATERIAL_PREFIXED }],
+      bindings: [
+        // The names the translator declares them by.
+        {
+          slot: 0,
+          program: 1,
+          uniforms: [
+            { name: "GSW_UNIFORM_u_tint", float: [1, 0.8, 0.6, 1] },
+            { name: "GSW_UNIFORM_gsw_steps", float: [0, 0.6] },
+          ],
+          samplers: [
+            {
+              name: "GSW_UNIFORM_u_image",
+              texture: 2,
+              sampler: NEAREST_CLAMP,
+            },
+          ],
+        },
+      ],
+      expect: quadrants(
+        4,
+        4,
+        [0.6, 0.48, 0.36, 1],
+        "material uniforms with renderer names",
+      ),
     },
     {
       name: "programInstance",
