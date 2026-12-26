@@ -280,7 +280,6 @@ void record_global_shader_call(rs::GlobalShaderCall call, const void *name, int3
   mirror().note_global_shader_call(std::move(record));
 }
 
-
 // The hook log classifies the value without recording the decoded value itself.
 rs::MaterialParamCopy describe_material_param(const rs::DecodedParam &decoded, uint64_t decode_ns) {
   rs::MaterialParamCopy copy;
