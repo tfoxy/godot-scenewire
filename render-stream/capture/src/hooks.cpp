@@ -259,9 +259,11 @@ void hooks_set_canvas2d(bool enabled) {
 bool hooks_canvas2d_planned() {
   if (!g_canvas2d) return false;
   for (const HookId id : {kViewportSetCanvasCullMask, kViewportSetSnap2dTransformsToPixel,
-                          kViewportSetSnap2dVerticesToPixel, kGlobalShaderParameterAdd,
-                          kGlobalShaderParameterRemove, kGlobalShaderParameterSet,
-                          kGlobalShaderParameterSetOverride}) {
+                          kViewportSetSnap2dVerticesToPixel, kCanvasTextureCreate,
+                          kCanvasTextureSetChannel, kCanvasTextureSetShadingParameters,
+                          kCanvasTextureSetTextureFilter, kCanvasTextureSetTextureRepeat,
+                          kGlobalShaderParameterAdd, kGlobalShaderParameterRemove,
+                          kGlobalShaderParameterSet, kGlobalShaderParameterSetOverride}) {
     if (g_skipped[id] || g_omitted[id]) return false;
   }
   return true;

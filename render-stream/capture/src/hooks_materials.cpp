@@ -266,8 +266,12 @@ namespace hooks_impl {
 // installed only with GRC_CANVAS2D and record from load on, also while disarmed, so none of this is
 // gated on a stream. The engine has checked nothing when a call reaches here: a set of an
 // undeclared name, say, is recorded although the engine refuses it.
+//
+// `armed` is true only in an invocation that disarm waits for (an admitted OffmainGuard). Any other
+// records the table of globals, which lives from load to exit, and nothing of an arm: no log line
+// and no adoption. The next arm adopts the textures that samplers name.
 void record_global_shader_call(rs::GlobalShaderCall call, const void *name, int32_t type,
-                               const void *value) {
+                               const void *value, bool armed) {
   rs::GlobalShaderRecord record;
   record.call = call;
   record.name = rs::decode_string_name(name);
@@ -278,19 +282,24 @@ void record_global_shader_call(rs::GlobalShaderCall call, const void *name, int3
   }
   if (record.value.kind == rs::GlobalValue::Kind::Object && record.value.rid != 0) {
     // A texture loaded before the capture has only its Object to prove it 2D.
-    void *object = nullptr;
-    g_iface.get_variant_to_type_constructor(GDEXTENSION_VARIANT_TYPE_OBJECT)(
-        &object, const_cast<void *>(value));
-    rs::prove_global_texture(object, record.value.rid);
+    GDExtensionTypeFromVariantConstructorFunc to_object =
+        g_iface.get_variant_to_type_constructor == nullptr
+            ? nullptr
+            : g_iface.get_variant_to_type_constructor(GDEXTENSION_VARIANT_TYPE_OBJECT);
+    if (to_object != nullptr) {
+      void *object = nullptr;
+      to_object(&object, const_cast<void *>(value));
+      rs::prove_global_texture(object, record.value.rid);
+    }
   }
-  if (log_active()) {
+  if (armed && log_active()) {
     std::lock_guard<std::mutex> order(g_texture_order);
     resources().global_shader_parameter(tap_context(), record);
   }
-  mirror().global_shader_call(record);
+  rs::mirror_instance().global_shader_call(record);
   // canvas2d: a sampler global's texture is adopted like one a material names (G8r). A call on the
   // override can show the value under it.
-  if (record.value.rid != 0 || call == rs::GlobalShaderCall::SetOverride) {
+  if (armed && (record.value.rid != 0 || call == rs::GlobalShaderCall::SetOverride)) {
     rs::materialize_global_texture(record.name);
   }
 }
@@ -659,7 +668,7 @@ void hook_global_shader_parameter_add(void *self, const void *name, int32_t type
 
   bump(kGlobalShaderParameterAdd);
   original<FnGlobalShaderAdd>(kGlobalShaderParameterAdd)(self, name, type, value);
-  record_global_shader_call(rs::GlobalShaderCall::Add, name, type, value);
+  record_global_shader_call(rs::GlobalShaderCall::Add, name, type, value, !inflight.standby());
 }
 
 void hook_global_shader_parameter_remove(void *self, const void *name) {
@@ -667,7 +676,7 @@ void hook_global_shader_parameter_remove(void *self, const void *name) {
 
   bump(kGlobalShaderParameterRemove);
   original<FnGlobalShaderRemove>(kGlobalShaderParameterRemove)(self, name);
-  record_global_shader_call(rs::GlobalShaderCall::Remove, name, 0, nullptr);
+  record_global_shader_call(rs::GlobalShaderCall::Remove, name, 0, nullptr, !inflight.standby());
 }
 
 void hook_global_shader_parameter_set(void *self, const void *name, const void *value) {
@@ -675,7 +684,7 @@ void hook_global_shader_parameter_set(void *self, const void *name, const void *
 
   bump(kGlobalShaderParameterSet);
   original<FnGlobalShaderSet>(kGlobalShaderParameterSet)(self, name, value);
-  record_global_shader_call(rs::GlobalShaderCall::Set, name, 0, value);
+  record_global_shader_call(rs::GlobalShaderCall::Set, name, 0, value, !inflight.standby());
 }
 
 void hook_global_shader_parameter_set_override(void *self, const void *name, const void *value) {
@@ -683,7 +692,7 @@ void hook_global_shader_parameter_set_override(void *self, const void *name, con
 
   bump(kGlobalShaderParameterSetOverride);
   original<FnGlobalShaderSet>(kGlobalShaderParameterSetOverride)(self, name, value);
-  record_global_shader_call(rs::GlobalShaderCall::SetOverride, name, 0, value);
+  record_global_shader_call(rs::GlobalShaderCall::SetOverride, name, 0, value, !inflight.standby());
 }
 
 void hook_canvas_light_attach_to_canvas(void *self, RID light, RID canvas) {

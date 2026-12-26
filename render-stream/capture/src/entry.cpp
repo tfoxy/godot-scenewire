@@ -502,7 +502,7 @@ void initialize(void * /*userdata*/, GDExtensionInitializationLevel level) {
     g_rearm.canvas2d_config_error = "invalid GRC_CANVAS2D (expected 1)";
   } else if (g_rearm.canvas2d && g_rearm.rigid3d) {
     g_rearm.canvas2d_config_error = "GRC_CANVAS2D cannot be combined with GRC_RIGID3D";
-  } else if (!globals_valid) {
+  } else if (g_rearm.canvas2d && !globals_valid) {
     g_rearm.canvas2d_config_error = "invalid GRC_GLOBALS (expected project)";
   }
   if (!check_stream_version()) return;

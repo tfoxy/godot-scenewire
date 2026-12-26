@@ -260,7 +260,7 @@ development builds, diagnostic evidence; files are mode 0600 where they hold a s
 | `GRC_STREAM_VERSION` | Leave unset or empty, or set `24`. File sinks write `render-stream/24`, and the live listener accepts only `render-stream.24`. Any other value refuses the load before hooks install, including in validate-only and sinkless modes. |
 | `GRC_VIEWPORTS` | `on` (default) or `off`, read at load. With `on`, the capture mirrors non-root viewports such as a `SubViewport`, a `SubViewportContainer`, or an embedded window. If calibration lacks a viewport hook, the session reports `"viewports":"unavailable"` and behaves as with `off`. With `off`, the host sends an empty viewport table and reports unsupported uses as `non-root-viewport`. The client can disable its viewport rendering with `viewports: false` without restarting the host. |
 | `GRC_CANVAS2D` | `1` makes the stream [Canvas 2D](#canvas-2d-capture). Unset or empty is off, and any other value refuses the load. Read at load. |
-| `GRC_GLOBALS` | `project` states that no script has touched a global shader parameter yet, so the capture reads the project's declarations: see [`GRC_GLOBALS=project`](#grc_globalsproject). Unset or empty states nothing, and any other value refuses the load. It takes effect only with `GRC_CANVAS2D=1`. Read at load. |
+| `GRC_GLOBALS` | `project` states that no script has touched a global shader parameter yet, so the capture reads the project's declarations: see [`GRC_GLOBALS=project`](#grc_globalsproject). Unset or empty states nothing. It is read only with `GRC_CANVAS2D=1`: there, any other value refuses the load, and without the switch the variable is ignored. Read at load. |
 | `GRC_RESOURCE_HINTS` | `on` (default) sends `create` and `warm` hints for eligible out-of-band textures, `off` disables hints, and `integrator` hints only pristine textures listed in `GRC_RESOURCE_HINT_PATHS`, with cause `integrator`. Integrator mode requires the texture registry (`GRC_ADOPT=arm`), even on hosts that arm immediately. Clients keep hints when the `resourceHints` option is enabled. |
 | `GRC_RESOURCE_HINT_PATHS` | Comma-separated `res://` texture paths, highest priority first. The host trims whitespace, logs and drops empty entries and entries without the `res://` prefix, and keeps the first occurrence of each path. List order applies to sources ready in the same frame. An unset or empty list after parsing disables integrator hints. The host logs and ignores this setting in `on` mode. |
 | `GRC_STREAM_OUT`, `GRC_STREAM_PATCH_OUT` | File sinks: a recording with full transactions, and one with patches. |
@@ -326,9 +326,11 @@ accepted and not granted.
 The load is refused with a value other than `1`, or with `GRC_RIGID3D`. The stream is refused as
 `canvas2d-hooks-unavailable`, `canvas2d-clear-color-unavailable` or `canvas2d-sampling-unreadable`
 when the engine does not give the capture what the grant states. `canvas2d-hooks-unavailable` means
-the calibration lacks one of the root view's three setters or one of the four calls that change a
-global shader parameter (`global_shader_parameter_add`, `_remove`, `_set` and `_set_override`). The
-capture hooks the four calls only with the switch.
+the calibration lacks one of the root view's three setters, one of the five canvas texture calls
+(`canvas_texture_create`, `_set_channel`, `_set_shading_parameters`, `_set_texture_filter` and
+`_set_texture_repeat`) or one of the four calls that change a global shader parameter
+(`global_shader_parameter_add`, `_remove`, `_set` and `_set_override`). The capture hooks the four
+global calls only with the switch.
 
 A headless host's renderer gives every canvas texture the null RID. By default the capture gives
 each one that is created after the load an identity of its own (`GRC_HEADLESS_CANVAS_TEXTURE`), and
@@ -351,6 +353,9 @@ The capture knows a global when it knows both its declaration and its value:
 - Godot refuses an add of a declared name without saying so, so an add alone proves nothing. A name
   that the capture has seen removed and then added is known. With `GRC_GLOBALS=project`, so is every
   other name that is added.
+- Godot also drops an add when its buffer of global values is full. The call returns nothing and
+  Godot logs an error, so the capture sends the global as declared. The same holds for a project
+  setting that does not fit.
 - A `mat2` given fewer than four numbers is not known, because the engine draws whatever its memory
   held.
 - A sampler is known while its texture is one the stream carries. Once the engine frees the texture,

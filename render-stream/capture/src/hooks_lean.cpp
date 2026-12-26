@@ -153,7 +153,7 @@ void lean_free(void *self, RID rid) {
   if (rs::registry_on()) rs::registry_note_free(rid.id);
   if (g_canvas2d) {
     rs::drop_global_texture_proof(rid.id);
-    mirror().forget_freed_rid(rid.id);  // the lean setters record too
+    rs::mirror_instance().forget_freed_rid(rid.id);  // the lean setters record too
   }
   original<FnFree>(kFree)(self, rid);
 }
@@ -497,7 +497,7 @@ void lean_texture_replace(void *self, RID texture, RID by_texture) {
   if (rs::registry_on()) rs::registry_note_replace(texture.id, by_texture.id);
   if (g_canvas2d && texture.id != by_texture.id) {
     rs::drop_global_texture_proof(by_texture.id);
-    mirror().forget_freed_rid(by_texture.id);
+    rs::mirror_instance().forget_freed_rid(by_texture.id);
   }
   original<FnSetMaterial>(kTextureReplace)(self, texture, by_texture);
 }
@@ -506,39 +506,39 @@ void lean_texture_replace(void *self, RID texture, RID by_texture) {
 // them too.
 void lean_viewport_set_canvas_cull_mask(void *self, RID viewport, uint32_t mask) {
   original<FnRidU32>(kViewportSetCanvasCullMask)(self, viewport, mask);
-  mirror().note_viewport_cull_mask(viewport.id, mask);
+  rs::mirror_instance().note_viewport_cull_mask(viewport.id, mask);
 }
 
 void lean_viewport_set_snap_2d_transforms_to_pixel(void *self, RID viewport, bool enabled) {
   original<FnRidBool>(kViewportSetSnap2dTransformsToPixel)(self, viewport, enabled);
-  mirror().note_viewport_snap_transforms(viewport.id, enabled);
+  rs::mirror_instance().note_viewport_snap_transforms(viewport.id, enabled);
 }
 
 void lean_viewport_set_snap_2d_vertices_to_pixel(void *self, RID viewport, bool enabled) {
   original<FnRidBool>(kViewportSetSnap2dVerticesToPixel)(self, viewport, enabled);
-  mirror().note_viewport_snap_vertices(viewport.id, enabled);
+  rs::mirror_instance().note_viewport_snap_vertices(viewport.id, enabled);
 }
 
 // canvas2d: global shader parameters cannot be read back from the server either.
 void lean_global_shader_parameter_add(void *self, const void *name, int32_t type,
                                       const void *value) {
   original<FnGlobalShaderAdd>(kGlobalShaderParameterAdd)(self, name, type, value);
-  record_global_shader_call(rs::GlobalShaderCall::Add, name, type, value);
+  record_global_shader_call(rs::GlobalShaderCall::Add, name, type, value, false);
 }
 
 void lean_global_shader_parameter_remove(void *self, const void *name) {
   original<FnGlobalShaderRemove>(kGlobalShaderParameterRemove)(self, name);
-  record_global_shader_call(rs::GlobalShaderCall::Remove, name, 0, nullptr);
+  record_global_shader_call(rs::GlobalShaderCall::Remove, name, 0, nullptr, false);
 }
 
 void lean_global_shader_parameter_set(void *self, const void *name, const void *value) {
   original<FnGlobalShaderSet>(kGlobalShaderParameterSet)(self, name, value);
-  record_global_shader_call(rs::GlobalShaderCall::Set, name, 0, value);
+  record_global_shader_call(rs::GlobalShaderCall::Set, name, 0, value, false);
 }
 
 void lean_global_shader_parameter_set_override(void *self, const void *name, const void *value) {
   original<FnGlobalShaderSet>(kGlobalShaderParameterSetOverride)(self, name, value);
-  record_global_shader_call(rs::GlobalShaderCall::SetOverride, name, 0, value);
+  record_global_shader_call(rs::GlobalShaderCall::SetOverride, name, 0, value, false);
 }
 
 template <HookId Id, auto Hook> struct LeanThunk;

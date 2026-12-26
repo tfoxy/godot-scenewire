@@ -1067,7 +1067,7 @@ inline rs::PayloadCopy copy_payload(const ImageFacts &facts, const Ref *image, r
 bool omitted(const char *op);
 // canvas2d: what the armed and lean global shader parameter hooks record, after forwarding the call.
 void record_global_shader_call(rs::GlobalShaderCall call, const void *name, int32_t type,
-                               const void *value);
+                               const void *value, bool armed);
 extern std::mutex g_texture_order;
 extern std::atomic<uint32_t> g_test_inflight_delay_ms;
 extern std::atomic<uint32_t> g_test_materialize_delay_ms;
