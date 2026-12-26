@@ -191,6 +191,7 @@ mod awaited_astc {
                 diffuse: Some(5),
                 filter: Filter::Default,
                 repeat: Repeat::Default,
+                maps: None,
             });
             st.textures.insert(6, t);
         }

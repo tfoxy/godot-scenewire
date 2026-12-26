@@ -386,6 +386,7 @@ fn cmd_diff(args: &Args) -> ExitCode {
                 early_prune: false,
                 no_predict_reset: false,
                 item_meta: Default::default(),
+                canvas2d: true,
             };
             let session_bytes = first.bytes(&data);
             let mut v = Validator::new(session_bytes, first.offset, opts)?;
@@ -485,6 +486,7 @@ fn bench_one(
             early_prune: false,
             no_predict_reset: false,
             item_meta: Default::default(),
+            canvas2d: true,
         };
         let mut v = Validator::new(first.bytes(data), first.offset, opts)?;
         for r in &records[1..] {
@@ -638,6 +640,7 @@ fn cmd_validate(args: &Args) -> ExitCode {
         }
         let opts = Options {
             item_meta: ask.clone(),
+            canvas2d: true,
             ..Options::new(wire::LATEST)
         };
         let verdict = match dump {

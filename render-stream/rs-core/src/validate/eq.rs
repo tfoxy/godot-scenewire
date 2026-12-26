@@ -80,6 +80,7 @@ fn texture_core_equal(a: &Texture, b: &Texture) -> bool {
             (Some(x), Some(y)) => {
                 x.filter == y.filter
                     && x.repeat == y.repeat
+                    && x.maps == y.maps
                     && match (x.diffuse, y.diffuse) {
                         (None, None) => true,
                         (Some(p), Some(q)) => ieq(p as i64, q as i64),
@@ -337,7 +338,13 @@ pub(crate) fn blank_item() -> Item {
     }
 }
 
-fn params_identical(a: &[Param], b: &[Param]) -> bool {
+pub(super) fn root_views_identical(a: &RootView, b: &RootView) -> bool {
+    a.canvas_cull_mask == b.canvas_cull_mask
+        && a.snap_2d == b.snap_2d
+        && a.clear_color.map(f32::to_bits) == b.clear_color.map(f32::to_bits)
+}
+
+pub(super) fn params_identical(a: &[Param], b: &[Param]) -> bool {
     let f = |x: &[f64], y: &[f64]| {
         x.len() == y.len() && x.iter().zip(y).all(|(p, q)| p.to_bits() == q.to_bits())
     };

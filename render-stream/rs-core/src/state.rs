@@ -73,6 +73,7 @@ macro_rules! wire_enum {
 }
 
 mod canvas;
+mod canvas2d;
 mod material;
 mod mesh;
 mod particles;
@@ -83,6 +84,7 @@ pub use canvas::{
     Axis, Canvas, CanvasGroup, CanvasGroupMode, Command, Commands, Item, Parent, ParentKind, Span,
     UnsupportedCmdReason,
 };
+pub use canvas2d::{CanvasMaps, Canvas2dGrant, MipmapBlend, RootView};
 pub use material::{
     assign_params, BlendMode, Builtin, DefaultTexture, LightMode, Material, Param, ParamValue,
     Shader, ShaderMode, ShaderSource, ShaderUse, VariantType,
@@ -174,6 +176,10 @@ pub struct ResolvedState {
     pub particles: IdTable<Particles>,
     /// /16 (render-stream.md "Non-root viewports"): empty below /16. Receivers ignore it so far.
     pub viewports: IdTable<ViewportSurface>,
+    /// `canvas2d`: the known global shader parameters, ascending by name. Empty without the grant.
+    pub globals: Vec<Param>,
+    /// `canvas2d`: `Some` after every transaction of a granted stream, and never without the grant.
+    pub root_view: Option<RootView>,
 }
 
 impl ResolvedState {
@@ -200,6 +206,8 @@ impl ResolvedState {
             multimeshes: IdTable::new(),
             particles: IdTable::new(),
             viewports: IdTable::new(),
+            globals: Vec::new(),
+            root_view: None,
         }
     }
 }

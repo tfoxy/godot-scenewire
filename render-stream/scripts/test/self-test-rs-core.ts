@@ -20,14 +20,23 @@
 // 3. On a mismatch writes both canonical JSONs of the first mismatching transaction under
 //    the input index's sibling diff/ directory and fails.
 // 4. --goldens: also runs `rs-core-check goldens` (golden-24) and judges
-//    self-test-rs2.ts's unknown-item-skip cases with both decoders.
+//    self-test-rs2.ts's unknown-item-skip cases with both decoders, and compares both on the
+//    valid canvas2d recordings as under --inputs.
 //
 // Exits non-zero on any mismatch or failure.
 
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   applyTransaction,
@@ -169,6 +178,9 @@ function resolvedTransaction(
       ...(state.particles.size
         ? { particles: sortedResolvedParticles(state) }
         : {}),
+      ...(state.root_view === undefined
+        ? {}
+        : { globals: state.globals ?? [], root_view: state.root_view }),
       ...(state.viewports.size
         ? { viewports: sortedResolvedViewports(state) }
         : {}),
@@ -442,6 +454,77 @@ function magicCases(): void {
   );
 }
 
+/** `rs-core-check diff` and the TypeScript decoder over every recording an input index lists. */
+function diffInputs(cli: string, inputsPath: string): void {
+  const index = JSON.parse(readFileSync(inputsPath, "utf8")) as {
+    schema: string;
+    inputs: Array<{ name: string; recording: string }>;
+  };
+  expect(
+    "inputs.json is render-stream-gate7-bench-inputs/1",
+    index.schema === "render-stream-gate7-bench-inputs/1",
+  );
+  expect("inputs.json lists source recordings", index.inputs.length > 0);
+  const diffDir = join(dirname(inputsPath), "diff");
+  mkdirSync(diffDir, { recursive: true });
+  const run = spawnSync(
+    cli,
+    ["diff", "--inputs", inputsPath, "--out", diffDir],
+    { encoding: "utf8", maxBuffer: 1 << 30 },
+  );
+  process.stdout.write(run.stdout);
+  process.stderr.write(run.stderr);
+  const expectedExit = index.inputs.some(({ name }) => expectedRejections[name])
+    ? 1
+    : 0;
+  expect("rs-core-check diff completed", run.status === expectedExit);
+  for (const input of index.inputs) {
+    const jsonl = join(diffDir, `${input.name}.jsonl`);
+    const lines: NativeLine[] = existsSync(jsonl)
+      ? readFileSync(jsonl, "utf8")
+          .split("\n")
+          .filter((l) => l.length > 0)
+          .map((l) => JSON.parse(l) as NativeLine)
+      : [];
+    expect(
+      `${input.name}: rs-core-check diff wrote ${jsonl}`,
+      lines.length > 0,
+    );
+    checkInput(
+      cli,
+      inputsPath,
+      input.name,
+      resolve(dirname(inputsPath), input.recording),
+      lines,
+    );
+  }
+}
+
+// The canvas2d recordings, so that the canonical state of the grant's keys is compared too.
+function canvas2dCases(cli: string): void {
+  const golden = join(PROTOCOL_DIR, "golden-24");
+  const index = JSON.parse(
+    readFileSync(join(golden, "index.json"), "utf8"),
+  ) as { valid: Array<{ file: string }> };
+  const inputs = index.valid
+    .filter(({ file }) => file.startsWith("canvas2d/"))
+    .map(({ file }) => ({
+      name: basename(file, ".rs24"),
+      recording: join(golden, file),
+    }));
+  expect("golden-24 indexes canvas2d recordings", inputs.length > 0);
+  const dir = mkdtempSync(join(tmpdir(), "rs-core-canvas2d-"));
+  const inputsPath = join(dir, "inputs.json");
+  writeFileSync(
+    inputsPath,
+    JSON.stringify({ schema: "render-stream-gate7-bench-inputs/1", inputs }),
+  );
+  const before = failures;
+  diffInputs(cli, inputsPath);
+  // A failing comparison leaves both canonical states behind.
+  if (failures === before) rmSync(dir, { recursive: true });
+}
+
 function main(): void {
   magicCases();
   const args = parseArgs(process.argv.slice(2));
@@ -460,54 +543,12 @@ function main(): void {
 
   if (args.inputs !== null) {
     const inputsPath = resolve(args.inputs);
-    const index = JSON.parse(readFileSync(inputsPath, "utf8")) as {
-      schema: string;
-      inputs: Array<{ name: string; recording: string }>;
-    };
-    expect(
-      "inputs.json is render-stream-gate7-bench-inputs/1",
-      index.schema === "render-stream-gate7-bench-inputs/1",
-    );
-    expect("inputs.json lists source recordings", index.inputs.length > 0);
-    const diffDir = join(dirname(inputsPath), "diff");
-    mkdirSync(diffDir, { recursive: true });
-    const run = spawnSync(
-      cli,
-      ["diff", "--inputs", inputsPath, "--out", diffDir],
-      { encoding: "utf8", maxBuffer: 1 << 30 },
-    );
-    process.stdout.write(run.stdout);
-    process.stderr.write(run.stderr);
-    const expectedExit = index.inputs.some(
-      ({ name }) => expectedRejections[name],
-    )
-      ? 1
-      : 0;
-    expect("rs-core-check diff completed", run.status === expectedExit);
-    for (const input of index.inputs) {
-      const jsonl = join(diffDir, `${input.name}.jsonl`);
-      const lines: NativeLine[] = existsSync(jsonl)
-        ? readFileSync(jsonl, "utf8")
-            .split("\n")
-            .filter((l) => l.length > 0)
-            .map((l) => JSON.parse(l) as NativeLine)
-        : [];
-      expect(
-        `${input.name}: rs-core-check diff wrote ${jsonl}`,
-        lines.length > 0,
-      );
-      checkInput(
-        cli,
-        inputsPath,
-        input.name,
-        resolve(dirname(inputsPath), input.recording),
-        lines,
-      );
-    }
+    diffInputs(cli, inputsPath);
   }
 
   if (args.goldens) {
     unknownItemCases(cli);
+    canvas2dCases(cli);
     const run = spawnSync(
       cli,
       ["goldens", "--dir", PROTOCOL_DIR, "--only", "24"],

@@ -467,6 +467,7 @@ fn the_validator_measures_each_committed_transaction() {
         early_prune: false,
         no_predict_reset: false,
         item_meta: Default::default(),
+        canvas2d: true,
     };
     let first = records[0];
     let mut v = Validator::new(first.bytes(&data), first.offset, opts.clone()).expect("session");
@@ -717,6 +718,7 @@ fn fix1_the_validator_classifies_viewport_changes() {
         early_prune: false,
         no_predict_reset: false,
         item_meta: Default::default(),
+        canvas2d: true,
     };
     let first = records[0];
     let mut v = Validator::new(first.bytes(&data), first.offset, opts).expect("session");

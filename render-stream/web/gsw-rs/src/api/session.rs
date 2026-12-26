@@ -122,6 +122,8 @@ impl GswRs {
             verify_payload_hashes: !self.opts.skip_payload_hash,
             early_prune: false,
             no_predict_reset: self.opts.no_predict_reset,
+            // This consumer has neither the maps nor the globals of `canvas2d`.
+            canvas2d: false,
             item_meta: if self.movement.is_some() {
                 use render_stream_core::item_meta::{ItemMetaAsk, ItemMetaRequest, V2_FIELDS};
                 ItemMetaAsk::Asked(ItemMetaRequest {

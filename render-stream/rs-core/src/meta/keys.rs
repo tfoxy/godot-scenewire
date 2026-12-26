@@ -435,6 +435,12 @@ pub(super) const VIEWPORT_ENTRY_KEYS: &[&str] = &[
 /// render-stream.md "Textures and variants": each side of a texture's logical size is in 1..=16384.
 pub const SIZE_OVERRIDE_MAX: i64 = 16384;
 pub(super) const CANVAS_TEXTURE_KEYS: &[&str] = &["diffuse", "filter", "repeat"];
+// render-stream.md "Canvas 2D": the `canvas` object under the grant, and the grant's own keys.
+pub(super) const CANVAS_TEXTURE_KEYS_MAPS: &[&str] =
+    &["diffuse", "filter", "repeat", "normal", "specular", "f"];
+pub(super) const CANVAS2D_KEYS: &[&str] =
+    &["version", "mipmap_blend", "anisotropy", "mipmap_bias"];
+pub(super) const ROOT_VIEW_KEYS: &[&str] = &["canvas_cull_mask", "snap_2d", "f"];
 // render-stream.md "Meshes": "u8" right after "f".
 pub(super) const MESH_KEYS: &[&str] = &[
     "id",
@@ -583,6 +589,8 @@ pub(super) const SESSION_UNSUPPORTED_REASONS: &[&str] = &[
     "canvas-follow-viewport",
     "global-canvas-transform",
     "snap-2d",
+    // `canvas2d` only, which the validator checks.
+    "canvas-texture-channel",
     "viewport-3d",
     "viewport-hdr-2d",
     "viewport-msaa-2d",

@@ -80,12 +80,13 @@ impl Validator {
             return Err(Error::new("meta-schema", "input_echo without grant"));
         }
         let t = prof::start();
-        let decoded = meta::decode_record(
+        let decoded = meta::decode_record_with(
             record,
             offset,
             self.opts.version,
             &mut self.bufs,
             &mut self.tx,
+            !self.general_parser,
         );
         prof::add(prof::META, t);
         let mut tween_error = None;
@@ -668,6 +669,10 @@ impl Validator {
         let pre = self.pre_checks(offset);
         prof::add(prof::PRE_CHECKS, t);
         pre?;
+        if self.session.canvas2d.is_some() {
+            let param_f64 = self.bufs.blocks.get(5).map(|b| &record[b.start..b.start + b.len]);
+            lift_canvas2d(&mut self.tx, F64s(param_f64.unwrap_or(&[])), offset)?;
+        }
         let t = prof::start();
         let blocks = &self.bufs.blocks;
         let blk = |i: usize| -> &[u8] {

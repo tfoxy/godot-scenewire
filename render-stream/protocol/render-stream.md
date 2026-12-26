@@ -113,6 +113,7 @@ host's `GRC_LIVE_MAX_MESSAGE_BYTES` setting, which defaults to 16 MiB.
 | `item_meta` | An object with exactly `fields`, `groups` and `meta_keys`, each an array of strings. Host policy `GRC_ITEM_META` grants individual field names and the whole requested `groups` or `meta_keys` list when its `groups` or `meta` permission is enabled. An empty grant suppresses metadata records. |
 | `client_tweens` | `true`. The host grants it by echoing `true` in the session. |
 | `input_echo` | `true`. The host grants it by echoing `true` in the session. Place it before any preview or flip-book request. |
+| `canvas2d` | The integer `1`. It goes where `input_echo` may go, before a `rigid3d`, preview or flip-book request. The host grants it by the session key `canvas2d`. |
 | `rigid3d` | Experimental native-only offer. The value is the integer `1`. Place it immediately before the preview and flip-book suffix, or last when that suffix is absent. The host echoes `1` in the session. |
 | `loading_previews` | Use the exact spelling `{"page":<n>,"region":<n>}` with no whitespace or leading zeros. Page is 16, 32 or 64. Region is 0, 16 or 32, with 0 disabling region previews. The host echoes the object bytes verbatim as the session grant. Place this last, or immediately before `client_flipbooks`. |
 | `client_flipbooks` | `true`. The host grants it by echoing `true` in the session. This key must be last. |
@@ -124,6 +125,12 @@ flip-books requires its grant to match the request before accepting transactions
 and `meta_keys` up to eight. Each name is 1–64 printable ASCII bytes. The request's
 object keys may appear in any order. At least one list must be nonempty. The
 grant preserves the order of the permitted entries in each request list.
+
+A host whose capture has `canvas2d` switched on refuses a viewer that does not
+offer it. It sends the error reason `canvas2d-required` and closes with code
+1008, before any session or resource. An offer without a grant is not an error,
+and the stream is then an ordinary one. An offer of both `canvas2d` and
+`rigid3d` is an incompatible offer.
 
 The rigid3d version 1 profile requires `receiver_kind:"native"`,
 `credit_stage:"submitted"`, `credit_window:1`, backing and CSS sizes of
@@ -267,8 +274,8 @@ printable ASCII. Integer fields use decimal JSON integers with absolute value
 at most 2⁵³ − 1 and no leading zeros, fraction or exponent. Counter totals
 saturate at that bound. JSON float fields use the ECMAScript number spelling
 of their value (`Number.prototype.toString`), including exponent notation
-where JavaScript uses it. The JSON float fields are `font_oversampling`, flip-book
-`fps` and the flip-book rectangle components.
+where JavaScript uses it. The JSON float fields are `font_oversampling`,
+`mipmap_bias`, flip-book `fps` and the flip-book rectangle components.
 Booleans use JSON literals. Nullability and omissions are defined per schema.
 Numeric stream object IDs are local to their tables. An engine instance ID,
 when expressly carried, is a decimal string.
@@ -288,7 +295,8 @@ The ordered keys are:
 ```text
 type, protocol, session_id, stream, engine, capture, viewport, resources,
 materials, features, publication, sabotage, [unknown_item_policy], adoption,
-viewports, [client_tweens], [input_echo], [rigid3d], [loading_previews], [client_flipbooks], blocks
+viewports, [client_tweens], [input_echo], [canvas2d], [rigid3d], [loading_previews],
+[client_flipbooks], blocks
 ```
 
 Square brackets around a key denote an omission permitted by its rule. `type` is
@@ -310,6 +318,7 @@ or live connection.
 | `adoption` | Null or `{"mode":"arm","frame":<positive integer>}`. An adopted object was already present when capture attached. |
 | `viewports` | `"on"`, `"off"` or `"unavailable"`. Only `on` permits non-root viewport state and its texture kinds. |
 | `client_tweens`, `input_echo`, `loading_previews`, `client_flipbooks` | Optional live grants as defined in [Hello](#hello). An ordinary file sink omits them. A live tap preserves them. |
+| `canvas2d` | The grant of [Canvas 2D](#canvas-2d), with the ordered keys `version, mipmap_blend, anisotropy, mipmap_bias`. It is legal on a live connection and in an ordinary file sink: a recording has no hello, so its session record states what the stream holds. With `rigid3d` it is refused as `rigid3d-grant`. |
 | `rigid3d` | Exact integer echo of the offer. Requires a live session with `publication.credit_window:1` and a plain 640 × 360 window: `viewport.logical_size`, `viewport.presentation_size` and `viewport.host_window_size` are `[640,360]`, `viewport.stretch.mode` is `"disabled"` (any aspect and scale mode), `content_scale_factor` is 1, `host_visible_rect` is `[0,0,640,360]`, and `root_canvas_xform` and `host_final_xform` are identity. The host does not grant any other window, and a receiver refuses it with `rigid3d-grant`. Omit the other optional grants. |
 
 Diagnostic kinds are `freeze-frame`, `omit-update`, `perturb-transform`,
@@ -381,6 +390,13 @@ The session has five `f32` blocks in order:
 | `host_final_xform` | 6 | Host final transform, including stretch and global canvas transform |
 | `content_scale_factor` | 1 | Root window content scale factor |
 
+The `canvas2d` object states how the host's renderer samples canvas textures
+whose filter uses mipmaps. `version` is 1. `mipmap_blend` is `nearest` or
+`linear`, the blend between levels. `anisotropy` is 1, 2, 4, 8 or 16, the limit
+used by the `_anisotropic` filters. `mipmap_bias` is the level bias, a finite
+binary32 value in the ECMAScript number spelling. The session's `viewport`
+values and `clear_color` are the values at the start of the stream.
+
 With a rigid3d grant, `clear_color` must be opaque black with RGBA values
 `[0, 0, 0, 1]`.
 
@@ -397,8 +413,9 @@ type, seq, frame, [t_us], encoding, base_seq, status, failures, unsupported,
 removed_canvases, removed_items, removed_textures, removed_meshes,
 removed_shaders, removed_materials, canvases, items, textures, meshes,
 shaders, materials, [multimeshes], [removed_multimeshes], [particles],
-[removed_particles], [particle_emits], [shader_time], [removed_viewports],
-[viewports], predict_check, blocks
+[removed_particles], [particle_emits], [globals], [removed_globals],
+[root_view], [shader_time], [removed_viewports], [viewports], predict_check,
+blocks
 ```
 
 - `type` is `"transaction"`. `seq` starts at 1 and increases by one, except during
@@ -429,6 +446,9 @@ shaders, materials, [multimeshes], [removed_multimeshes], [particles],
 - Optional tables and removal lists appear only when nonempty. Particle
   keys and their block require the session's `add_particles` capability.
   Viewport keys and their block require `viewports:"on"`.
+- `globals`, `removed_globals` and `root_view` appear only under the
+  `canvas2d` grant, which requires `root_view` in every transaction. See
+  [Canvas 2D](#canvas-2d).
 - `shader_time` is present exactly when the resolved state holds an `ok`
   shader whose `uses` contains `time`, including shaders inherited from the
   base. Any mismatch is a `shader-time` error. When present, the field is
@@ -453,6 +473,15 @@ Session-level reasons include `non-root-viewport`, `degenerate-host-size`,
 With viewport surfaces on, they also include `viewport-3d`,
 `viewport-hdr-2d` and `viewport-msaa-2d`.
 The legacy diagnostic spelling `extra-canvas` is invalid in resolved state.
+Under the `canvas2d` grant there is one more session-level entry, with op
+`canvas_texture_set_channel` and reason `canvas-texture-channel`. See
+[Canvas 2D](#canvas-2d).
+
+The `snap-2d` entry is required exactly when a snap flag is true, and is
+refused otherwise. Without the `canvas2d` grant the flags are the session's
+`viewport.snap_2d`. Under it they are the transaction's `root_view.snap_2d`,
+and the rule applies to the resolved list, so a patch that changes the flags
+cannot keep a list that no longer fits.
 
 Item-level reasons are `unsupported-op`, `unsupported-state`,
 `draw-index-tie`, `unknown-texture`, `unsupported-texture`,
@@ -477,7 +506,7 @@ are both unsupported.
 | `cmd_f32` | `f32` | Command floats in item and command order |
 | `cmd_i32` | `i32` | Triangle-array indices in the same traversal |
 | `mesh_f32` | `f32` | Mesh bounds, packed with prediction |
-| `param_f64` | `f64` | Material parameters, item instance parameters, then shader time |
+| `param_f64` | `f64` | Material parameters, item instance parameters, then shader time. Under `canvas2d`, globals, map shading and the root clear colour come before the shader time |
 | `backbuffer_f32` | `f32` | Canvas group margins and backbuffer rectangles |
 | `mesh_u8` | `u8` | Dynamic mesh bodies, packed with prediction |
 | `mm_f32` | `f32` | Multimesh bounds and instance buffers, packed with prediction |
@@ -488,6 +517,95 @@ are both unsupported.
 The first nine descriptors always appear, including when empty. Offsets
 into a block count elements of its type from zero. Offsets enumerate
 the running position in table order, without gaps or unused tails.
+
+### Canvas 2D
+
+The `canvas2d` grant, version 1, adds the root view, global shader parameters
+and the maps of canvas textures. Without the grant none of the three
+transaction keys may appear and canvas textures have their short `canvas`
+object. A key or a `canvas` object that does not match the session's grant is a
+`canvas2d-grant` error. A consumer that does not take the grant refuses the
+session with the same code.
+
+`root_view` is in every transaction, full or patch, and is complete:
+
+```text
+root_view: canvas_cull_mask, snap_2d, f
+```
+
+The mask is a u32. `snap_2d` is an array of two booleans, transforms then
+vertices. At `f`, `param_f64` holds the clear colour as four numbers, RGBA.
+Each is finite and exactly a binary32 value.
+
+`globals` holds the global shader parameters whose value the host knows. Each
+entry has the shape of a `param`, `name, type, n, tex, f`, and the value is the
+one shaders see: the override when one is set, otherwise the value itself. It
+is a state table keyed by name. Entries are strictly ascending by the name
+order of parameters. A full transaction lists all of them and a patch lists new
+and changed ones. The key is absent when there is nothing to list.
+`removed_globals` is a list of names, strictly ascending in the same order. It
+is absent when empty, always absent in a full transaction, disjoint from
+`globals`, and each name exists in the base.
+
+The type follows from the type the global was declared with, whatever value was
+last written.
+
+| Declared | Type |
+| --- | --- |
+| `bool` | `bool` |
+| `bvec2`, `bvec3`, `bvec4` | `int`, one bit per component as Godot stores it |
+| `int`, `uint` | `int` |
+| `ivec2`, `uvec2` | `vector2i` |
+| `ivec3`, `uvec3` | `vector3i` |
+| `ivec4`, `uvec4` | `vector4i` |
+| `rect2i`, `rect2` | `rect2i`, `rect2` |
+| `float`, `vec2`, `vec3`, `vec4`, `color` | `float`, `vector2`, `vector3`, `vector4`, `color` |
+| `mat2` | `packed_float32_array` with `n` 4 |
+| `mat3`, `mat4` | `basis`, `projection` |
+| `transform_2d`, `transform` | `transform2d`, `transform3d` |
+| `sampler2D` | `rid`, or `nil` when it has no texture |
+
+A global of any other declared type, or whose value the host does not know, is
+left out. A decoder refuses a type outside this table, a packed array whose `n`
+is not 4 and any other entry whose `n` is not 1. The `tex` of a `rid` global
+names a texture of the resolved state. A receiver that finds a global missing
+which a shader reads treats the material as unsupported and does not guess a
+value.
+
+`param_f64` holds, in this order: material parameters, item instance
+parameters, the listed globals in table order, the map shading of the listed
+canvas textures in texture table order, the root clear colour and the shader
+time. Offsets run without gaps.
+
+#### Canvas texture maps
+
+Under the grant the `canvas` object of a canvas texture is:
+
+```text
+canvas: diffuse, filter, repeat, normal, specular, f
+```
+
+`normal` and `specular` are null or the ID of a resolved texture with status
+`ok` whose kind is `image`, `placeholder` or `viewport`, or of an `ok` proxy
+whose target is such a texture. Null means that the engine's default applies.
+The rule holds for every resolved state: a patch that frees or changes a
+texture or a proxy while a map still reaches it is checked too. A violation is
+a `texture-ref` error. The rule for `diffuse` is unchanged.
+
+At `f`, `param_f64` holds four numbers: specular red, green, blue and
+shininess. Each is finite and exactly a binary32 value. The alpha of the
+specular colour is not carried, because Godot replaces it with the shininess.
+
+The entry's status follows the diffuse alone, and the texture reason
+`canvas-texture-channel` is not used. A map that the host cannot deliver is
+null. While a live canvas texture has such a map, the transaction lists the
+session-level unsupported entry with op `canvas_texture_set_channel`, a null
+item and reason `canvas-texture-channel`, once. A decoder accepts that entry
+only under the grant, only with that op and at most once. It cannot check that
+the entry is needed.
+
+A change of any field of `canvas`, the shading numbers included, is a change of
+the texture entry, so its version increases.
 
 ### Rigid3D world
 
@@ -646,7 +764,7 @@ creation-time copy. Adopted viewport and proxy textures use `current`.
 | --- | --- |
 | `image` | An `ok` image has a lowercase SHA-256 `hash`, supported `format`, positive physical dimensions, a boolean `mipmaps` and positive `payload_bytes`. An unsupported image has no hash and zero payload bytes, but can retain its format, dimensions and mipmap flag. |
 | `placeholder` | An `ok` placeholder uses the engine's placeholder texture. All byte fields are empty. |
-| `canvas` | A live canvas texture carries `canvas:{diffuse,filter,repeat}`. Diffuse is null or a texture ID of kind image, placeholder, viewport or proxy. |
+| `canvas` | A live canvas texture carries `canvas:{diffuse,filter,repeat}`. Diffuse is null or a texture ID of kind image, placeholder, viewport or proxy. Under `canvas2d` the object also carries [maps and shading](#canvas-texture-maps). |
 | `viewport` | Carries `viewport` immediately after `variants`, a positive viewport ID. Each resolved viewport has exactly one `ok` texture naming it. |
 | `proxy` | Carries `target` immediately after `variants`. An `ok` proxy names one resolved non-proxy entry and takes its logical size and pixels. An unsupported proxy has `target:null` and reason `proxy-unresolved`. |
 
@@ -767,6 +885,11 @@ and can name `global_uniform`, `instance_uniform`, `light`,
 `shader-global-uniform`, `shader-excluded`, `payload-too-large`,
 `payload-unavailable` and `shader-adopt-include`. Material reasons
 are `unknown-shader`, `unknown-texture`, `param-type`, and `param-range`.
+
+Under `canvas2d`, a host may mark a shader that uses `global_uniform` `ok` only
+when every global the shader reads is in the `globals` table with a value.
+Otherwise the shader stays `unsupported` with `shader-global-uniform`. A decoder
+cannot check this, because the names are in the shader body.
 
 `builtin` is null or one of these ordered objects:
 
@@ -1453,6 +1576,7 @@ maximum record size, including the check that full and patch counts sum to
 | Loading previews | Hello key `loading_previews` | Session echoes the granted page and region sizes. |
 | Input echo | Descriptor `inputEcho: true`, hello key `input_echo` and a positive upstream run while statistics are visible. | Session echoes the grant. |
 | Flip-books | Hello key `client_flipbooks` | Session echoes the grant. |
+| Canvas 2D | Hello key `canvas2d` | Session `canvas2d` states the grant and the host's mipmap sampling. |
 | Live coding | Hello key `live_coding` | The host grants coding under `GRC_LIVE_CODING`. The first binary message distinguishes identity from zstd. The transaction envelope's `base_seq` signals prefix use. |
 | Item metadata | Hello key `item_meta` for live connections. Host settings `GRC_ITEM_META_FILE`, `GRC_ITEM_META_FILE_GROUPS` and `GRC_ITEM_META_FILE_KEYS` for file sinks. | A full `item_meta` record carries the intersection of the request and `GRC_ITEM_META` policy. All six field names are legal. |
 

@@ -11,6 +11,7 @@ from advisory_cases import hint_for, opacity_cases, preview_cases
 from errors import rewrite
 import states_draw as draw
 from associated_cases import flipbook_cases
+from canvas2d_cases import canvas2d_cases
 from case_builders import draw_cases
 from control_cases import control_cases, payload_cases
 from metadata_cases import hint_cases, metadata_cases
@@ -132,6 +133,21 @@ class Suite:
                 if digest not in self.store:
                     raise ValueError(f"{case['file']}: payload {digest} missing from replay store")
         self.output("index.json", json_bytes(self.index, pretty=True))
+
+
+class Subdirectory(Suite):
+    """Cases whose files live in a subdirectory and whose entries are in the shared index."""
+
+    def __init__(self, suite, name):
+        self.suite, self.name, self.index = suite, name, suite.index
+
+    def output(self, name, data):
+        return self.suite.output(f"{self.name}/{name}", data)
+
+    def payload(self, alias, data):
+        # A payload the shared store already holds keeps its entry as it is.
+        digest = sha256(data)
+        return digest if digest in self.suite.store else self.suite.payload(alias, data)
 
 
 def pinned_cases(suite):
@@ -266,6 +282,7 @@ def main():
     control_cases(suite)
     payload_cases(suite)
     coded_cases(suite)
+    canvas2d_cases(Subdirectory(suite, "canvas2d"))
     suite.finish()
 
 

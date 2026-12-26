@@ -133,6 +133,12 @@ impl HelloParams {
         if f["inputEcho"] == true {
             out["input_echo"] = true.into();
         }
+        if let Some(version) = f.get("canvas2d") {
+            if json_integer(version, 1) != Some(1) {
+                return Err("render-stream client: canvas2d must be 1".into());
+            }
+            out["canvas2d"] = 1.into();
+        }
         if let Some(version) = f.get("rigid3d") {
             use crate::rigid3d::{SIZE, VERSION};
             if json_integer(version, u64::from(VERSION)) != Some(u64::from(VERSION)) {
@@ -152,6 +158,7 @@ impl HelloParams {
                 || out.get("item_meta").is_some()
                 || out.get("client_tweens").is_some()
                 || out.get("input_echo").is_some()
+                || out.get("canvas2d").is_some()
                 || f.get("loadingPreviews").is_some()
                 || f["clientFlipbooks"] == true
             {
@@ -598,6 +605,66 @@ mod tests {
                 "{}", v["name"]
             );
         }
+    }
+
+    /// The hello vectors of golden-24/canvas2d/control: the builder writes each valid one, and no
+    /// facts make it write an invalid one.
+    #[test]
+    fn hello_canvas2d_vectors() {
+        let facts = json!({
+            "protocol": 24, "creditWindow": 1, "token": null, "receiver": "golden-24",
+            "receiverKind": "native", "creditStage": "applied", "inboundBufferBytes": 16777216,
+            "manifestSha256": null, "backing": [640, 480], "css": [640, 480], "dprMilli": 1000,
+            "textureEncodings": "block,uastc,etc1s,decoded",
+            "gpuFormats": "s3tc,bptc,rgtc,etc2,astc", "liveCoding": "",
+            "canvas2d": 1,
+        });
+        let encode = |facts: &Value| HelloParams { facts: facts.clone() }.encode();
+        assert_eq!(
+            encode(&facts).unwrap(),
+            include_str!("../../../protocol/golden-24/canvas2d/control/valid/hello-canvas2d.json")
+                .trim_end()
+        );
+        let mut suffix = facts.clone();
+        suffix["inputEcho"] = true.into();
+        suffix["clientFlipbooks"] = true.into();
+        suffix["loadingPreviews"] = json!({"page": 16, "region": 16});
+        assert_eq!(
+            encode(&suffix).unwrap(),
+            include_str!(
+                "../../../protocol/golden-24/canvas2d/control/valid/hello-canvas2d-suffix.json"
+            )
+            .trim_end()
+        );
+        for bad in [json!(2), json!(true), json!(0), json!("1"), json!(null)] {
+            let mut facts = facts.clone();
+            facts["canvas2d"] = bad.clone();
+            assert_eq!(
+                encode(&facts).unwrap_err(),
+                "render-stream client: canvas2d must be 1",
+                "{bad}"
+            );
+        }
+        let mut without = facts.clone();
+        without.as_object_mut().unwrap().remove("canvas2d");
+        assert!(!encode(&without).unwrap().contains("canvas2d"));
+    }
+
+    #[test]
+    fn hello_canvas2d_excludes_rigid3d() {
+        use crate::rigid3d::SIZE;
+        let mut facts = json!({
+            "protocol": 24, "creditWindow": 1, "token": null, "receiverKind": "native",
+            "creditStage": "submitted", "backing": SIZE, "css": SIZE, "dprMilli": 1000,
+            "liveCoding": "", "rigid3d": 1,
+        });
+        let encode = |facts: &Value| HelloParams { facts: facts.clone() }.encode();
+        encode(&facts).unwrap();
+        facts["canvas2d"] = 1.into();
+        assert_eq!(
+            encode(&facts).unwrap_err(),
+            "render-stream client: incompatible rigid3d hello profile"
+        );
     }
 
     #[test]

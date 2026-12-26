@@ -252,6 +252,22 @@ fn param(
     Some(())
 }
 
+/// A `globals` element. What it refuses is the general path's `param-entry` or `meta-schema`.
+fn global(c: &mut Cur, out: &mut Vec<ParamMeta>) -> O<()> {
+    let start = out.len();
+    param(c, out, &mut [], 0)?;
+    let g = &out[start];
+    use VariantType::*;
+    let n = match g.ty {
+        PackedFloat32Array => 4,
+        Bool | Int | Float | Vector2 | Vector2i | Rect2 | Rect2i | Vector3 | Vector3i
+        | Transform2d | Vector4 | Vector4i | Basis | Transform3d | Projection | Color | Rid
+        | Nil => 1,
+        _ => return None,
+    };
+    (g.n == n).then_some(())
+}
+
 // Reasons outside this subset make the fast path fall back to the general parser.
 const FAST_SESSION_UNSUPPORTED_REASONS: &[&str] = &[
     "non-root-viewport",
@@ -263,6 +279,7 @@ const FAST_SESSION_UNSUPPORTED_REASONS: &[&str] = &[
     "canvas-follow-viewport",
     "global-canvas-transform",
     "snap-2d",
+    "canvas-texture-channel",
 ];
 
 fn command(c: &mut Cur, out: &mut Vec<CmdMeta>) -> O<()> {
@@ -402,6 +419,7 @@ fn ints(c: &mut Cur, out: &mut Vec<i64>) -> O<()> {
     })
 }
 
+// A /24 entry, a `canvas2d` canvas texture's maps included, is the general parser's.
 fn texture(c: &mut Cur) -> O<Texture> {
     c.lit(b"{\"id\":")?;
     let id = c.id1()?;
@@ -448,6 +466,7 @@ fn texture(c: &mut Cur) -> O<Texture> {
             diffuse,
             filter,
             repeat,
+            maps: None,
         })
     };
     c.lit(b"}")?;
@@ -1168,6 +1187,54 @@ pub(super) fn transaction(meta: &[u8], tx: &mut TxMeta) -> O<()> {
             return None;
         }
     }
+    // `canvas2d` (render-stream.md "Canvas 2D"): optional `globals` and `removed_globals`, each
+    // non-empty and sorted when present, then `root_view`.
+    if c.lit(b",\"globals\":").is_some() {
+        let globals = &mut tx.globals;
+        c.list(|c| global(c, globals))?;
+        if tx.globals.is_empty() {
+            return None;
+        }
+    }
+    if c.lit(b",\"removed_globals\":").is_some() {
+        let names = &mut tx.removed_globals;
+        c.list(|c| {
+            let name = c.owned()?;
+            if names
+                .last()
+                .is_some_and(|last| js_cmp(last.as_bytes(), name.as_bytes()) != Ordering::Less)
+            {
+                return None;
+            }
+            names.push(name);
+            Some(())
+        })?;
+        if tx.removed_globals.is_empty() {
+            return None;
+        }
+    }
+    if c.lit(b",\"root_view\":{\"canvas_cull_mask\":").is_some() {
+        let canvas_cull_mask = u32::try_from(c.int()?).ok()?;
+        c.lit(b",\"snap_2d\":[")?;
+        let transforms = c.boolean()?;
+        c.lit(b",")?;
+        let vertices = c.boolean()?;
+        c.lit(b"],\"f\":")?;
+        let f = c.uint()?;
+        c.lit(b"}")?;
+        tx.root_view = Some(RootViewMeta {
+            canvas_cull_mask,
+            snap_2d: [transforms, vertices],
+            f,
+            clear_color: [0.0; 4],
+        });
+    }
+    // A /24 texture entry is the general parser's, and this stream's entries must be complete.
+    let canvas2d =
+        tx.root_view.is_some() || !tx.globals.is_empty() || !tx.removed_globals.is_empty();
+    if canvas2d && !tx.textures.is_empty() {
+        return None;
+    }
     // P3-TM: /10's optional `shader_time` (render-stream.md "Transaction record").
     if c.lit(b",\"shader_time\":{\"f\":").is_some() {
         tx.shader_time_f = Some(c.int_ge(0)? as u64);
@@ -1296,6 +1363,30 @@ mod tests {
         eprintln!("fast-path hits: {hits}");
     }
 
+    /// A `canvas2d` transaction is the fast path's: such a stream has `root_view` in every one.
+    /// One with texture entries (the fulls here) is handed to the general path, as in any /24
+    /// stream; the others are the patches that change the root view, shining and globals.
+    #[test]
+    fn canvas2d_transactions_take_the_fast_path() {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../protocol/golden-24/canvas2d");
+        for (file, want) in [("canvas2d-input-echo.rs24", 3), ("canvas2d-small.rs24", 1)] {
+            let data = std::fs::read(dir.join(file)).unwrap();
+            let mut taken = 0;
+            for r in &wire::split_records(&data, 24).unwrap()[1..] {
+                let meta = wire::frame(r.bytes(&data), r.offset).unwrap().meta;
+                let textures = meta.windows(13).any(|w| w == b"\"textures\":[{");
+                if !meta.starts_with(b"{\"type\":\"transaction\",") || textures {
+                    continue;
+                }
+                let mut tx = TxMeta::default();
+                assert!(super::transaction(meta, &mut tx).is_some(), "{file} at {}", r.offset);
+                assert!(tx.root_view.is_some());
+                taken += 1;
+            }
+            assert_eq!(taken, want, "{file}");
+        }
+    }
+
     #[test]
     fn fast_path_matches_the_general_path() {
         let base = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -1308,6 +1399,16 @@ mod tests {
             hits += equivalent(&data, 24);
         }
         assert!(hits > 50, "{hits}");
+        // The `canvas2d` invalid recordings too: the same transaction or the same code.
+        let (mut recordings, mut hits) = (0, 0);
+        for entry in index["invalid"].as_array().unwrap() {
+            let file = entry["file"].as_str().unwrap();
+            if file.starts_with("canvas2d/") {
+                recordings += 1;
+                hits += equivalent(&std::fs::read(dir.join(file)).unwrap(), 24);
+            }
+        }
+        assert!(recordings >= 62 && hits > 100, "{recordings} recordings, {hits} hits");
         let inputs = base.join("../../artifacts/render-stream/gate7/g7x/inputs");
         for p in [
             "pace/capture/recording-patch.rs2",

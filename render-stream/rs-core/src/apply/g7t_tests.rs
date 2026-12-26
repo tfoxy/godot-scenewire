@@ -572,6 +572,7 @@ fn canvas_texture_mesh_scene() -> (ResolvedState, PayloadStore) {
                 diffuse: Some(11),
                 filter: Filter::Default,
                 repeat: Repeat::Default,
+                maps: None,
             }),
             ..image.clone()
         },

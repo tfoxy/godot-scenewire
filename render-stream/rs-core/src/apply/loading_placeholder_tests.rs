@@ -53,6 +53,7 @@ fn scene(proxy: bool) -> ResolvedState {
                 diffuse: Some(if proxy { 7 } else { 5 }),
                 filter: Filter::Default,
                 repeat: Repeat::Default,
+                maps: None,
             }),
             ..image.clone()
         },
