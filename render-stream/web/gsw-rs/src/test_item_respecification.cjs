@@ -45,6 +45,8 @@ console.log(
 );
 tests.canvas2d_the_memory_budget_counts_the_levels_on_the_gpu(new Canvas());
 console.log("PASS canvas2d_the_memory_budget_counts_the_levels_on_the_gpu");
+tests.canvas2d_a_rebuild_keeps_the_mipmap_sampling_of_the_session(new Canvas());
+console.log("PASS canvas2d_a_rebuild_keeps_the_mipmap_sampling_of_the_session");
 
 // A context that takes every call, so that a draw runs to its end. It has no pixels.
 function drawingCanvas() {

@@ -2,7 +2,7 @@
 //! session, the Basis worker's chain, a body fetched again, and the memory it reports.
 
 use super::*;
-use gsw_canvas_draw_list::CompressedFormat;
+use gsw_canvas_draw_list::{CompressedFormat, Sampler};
 use render_stream_core as fixture_core;
 include!("../../../rs-core/src/apply/ablation_fixture.rs");
 use fixture_core::apply::payloads::{texture_rgba8, Decoded};
@@ -11,6 +11,9 @@ const GRANTED: &[u8] = include_bytes!("../../../protocol/golden-24/canvas2d/canv
 const UNGRANTED: &[u8] = include_bytes!("../../../protocol/golden-24/hints.rs24");
 /// Carries its bodies and a draw list; texture 13 is an 8×8 mipmapped RGBA8 image.
 const INLINE: &[u8] = include_bytes!("../../../protocol/golden-24/canvas2d/canvas2d-inline.rs24");
+
+/// No `canvas2d`; carries its bodies, and texture 1 is mipmapped.
+const UNGRANTED_INLINE: &[u8] = include_bytes!("../../../protocol/golden-24/astc-block.rs24");
 
 /// An 8×8 RGBA8 chain's level 0 and the levels below it.
 const LEVEL0: u64 = 256;
@@ -271,28 +274,34 @@ pub fn canvas2d_the_memory_budget_counts_the_levels_on_the_gpu(canvas: JsValue) 
     }
 }
 
+/// `record`, a transaction, with its items under a mipmap filter and `meta` rewritten by `edit`.
+fn mipmap_filtered(record: &[u8], edit: impl Fn(String) -> String) -> Vec<u8> {
+    let end = 8 + wire::le_u32(record, 4) as usize;
+    let meta = std::str::from_utf8(&record[8..end]).unwrap();
+    let meta = edit(meta.replace(
+        r#""texture_filter":"default""#,
+        r#""texture_filter":"linear_mipmaps""#,
+    ));
+    let mut out = ((4 + meta.len() + record.len() - end) as u32)
+        .to_le_bytes()
+        .to_vec();
+    out.extend((meta.len() as u32).to_le_bytes());
+    out.extend(meta.as_bytes());
+    out.extend(&record[end..]);
+    out
+}
+
 /// `record`, a transaction, with its command of texture 8 drawing texture 13 instead, under a
 /// mipmap filter.
 fn drawing_the_chain(record: &[u8]) -> Vec<u8> {
-    let end = 8 + wire::le_u32(record, 4) as usize;
-    let meta = std::str::from_utf8(&record[8..end]).unwrap();
-    let drawn = meta
-        .replace(
-            r#""texture_filter":"default""#,
-            r#""texture_filter":"linear_mipmaps""#,
-        )
-        .replace(
+    mipmap_filtered(record, |meta| {
+        let drawn = meta.replace(
             r#""add_texture_rect","tex":8,"#,
             r#""add_texture_rect","tex":13,"#,
         );
-    assert!(drawn.contains(r#""tex":13,"#));
-    let mut out = ((4 + drawn.len() + record.len() - end) as u32)
-        .to_le_bytes()
-        .to_vec();
-    out.extend((drawn.len() as u32).to_le_bytes());
-    out.extend(drawn.as_bytes());
-    out.extend(&record[end..]);
-    out
+        assert!(drawn.contains(r#""tex":13,"#));
+        drawn
+    })
 }
 
 /// The retry after an oversized upload draws what its revisit lowers, lower levels included. The
@@ -339,4 +348,104 @@ pub fn canvas2d_the_retry_after_an_oversized_upload_takes_the_levels_its_revisit
         "{:?}",
         a.list.texture_levels
     );
+}
+
+/// Texture 13 sampled as the grant states for `linear_mipmaps`: linear, mipmap and level blend.
+const MIPPED: u32 = Sampler::LINEAR | Sampler::MIPMAP | Sampler::MIPMAP_LINEAR;
+
+/// Open a session on `data` and accept its records up to the first transaction, which `edit`
+/// rewrites and which is left to apply. Returns that transaction as the stream holds it.
+fn accept_first_transaction(
+    g: &mut GswRs,
+    data: &[u8],
+    edit: impl Fn(&[u8]) -> Vec<u8>,
+) -> Vec<u8> {
+    live(data, g);
+    for span in &wire::split_records(data, 24).unwrap()[1..] {
+        let record = data[span.offset..span.offset + span.byte_length].to_vec();
+        let transaction = record[8..].starts_with(br#"{"type":"transaction""#);
+        g.rx = if transaction {
+            edit(&record)
+        } else {
+            record.clone()
+        };
+        assert!(g.live_accept(g.rx.len()) >= 0, "{}", g.error());
+        if transaction {
+            return record;
+        }
+    }
+    panic!("no transaction");
+}
+
+/// How `texture` is sampled by the draws of the last apply.
+fn samplers_of(g: &GswRs, texture: u32) -> Vec<u32> {
+    let draws = &g.applier.as_ref().unwrap().list.draws;
+    let of = draws.iter().filter(|d| d.texture == texture);
+    of.map(|d| d.sampler).collect()
+}
+
+/// What the next draw does to the applier's lists: queue the wanted levels, then take all.
+fn execute(g: &mut GswRs) {
+    let a = g.applier.as_mut().unwrap();
+    settle_levels(a, &g.payloads, g.validator.as_ref(), &mut g.upload_fallback);
+    a.list.consumed();
+}
+
+fn levels_on_the_gpu(g: &GswRs) -> u64 {
+    g.applier.as_ref().unwrap().gpu_level_bytes()
+}
+
+/// A resync or a superseded transaction: a fresh applier takes over, under the session's grant.
+#[wasm_bindgen]
+pub fn canvas2d_a_rebuild_keeps_the_mipmap_sampling_of_the_session(canvas: JsValue) {
+    for reupload in [false, true] {
+        // Levels already up when the applier is replaced.
+        let mut g = session_client(canvas.clone());
+        g.set_canvas2d_offer(true);
+        g.opts.rebuild_reupload = reupload;
+        accept_first_transaction(&mut g, INLINE, drawing_the_chain);
+        assert!(g.apply() >= 0, "{}", g.error());
+        execute(&mut g);
+        assert_eq!(samplers_of(&g, 13), [MIPPED]);
+        assert_eq!(levels_on_the_gpu(&g), LOWER);
+        assert!(g.live_rebuild() >= 0, "{}", g.error());
+        assert!(g.apply() >= 0, "{}", g.error());
+        assert_eq!(samplers_of(&g, 13), [MIPPED], "reupload {reupload}");
+        execute(&mut g);
+        assert_eq!(levels_on_the_gpu(&g), LOWER, "reupload {reupload}");
+
+        // Level 0 alone when the applier is replaced: a resync whose full transaction is the
+        // first to draw the texture with a mipmap filter.
+        let mut g = session_client(canvas.clone());
+        g.set_canvas2d_offer(true);
+        g.opts.rebuild_reupload = reupload;
+        let full = accept_first_transaction(&mut g, INLINE, <[u8]>::to_vec);
+        assert!(g.apply() >= 0, "{}", g.error());
+        execute(&mut g);
+        assert_eq!(levels_on_the_gpu(&g), 0);
+        g.transport_skip();
+        g.rx = drawing_the_chain(&full);
+        let was = br#""seq":1,"frame":1,"#;
+        let at = g.rx.windows(was.len()).position(|w| w == was).unwrap();
+        g.rx[at..at + was.len()].copy_from_slice(br#""seq":3,"frame":3,"#);
+        assert!(g.live_accept(g.rx.len()) >= 0, "{}", g.error());
+        assert!(g.live_rebuild() >= 0, "{}", g.error());
+        assert!(g.apply() >= 0, "{}", g.error());
+        assert_eq!(samplers_of(&g, 13), [MIPPED], "reupload {reupload}");
+        execute(&mut g);
+        assert_eq!(levels_on_the_gpu(&g), LOWER, "reupload {reupload}");
+
+        // Without the grant a rebuild samples level 0 as before. `UNGRANTED_INLINE` draws its
+        // mipmapped texture 1.
+        let mut g = session_client(canvas.clone());
+        g.opts.rebuild_reupload = reupload;
+        accept_first_transaction(&mut g, UNGRANTED_INLINE, |record| {
+            mipmap_filtered(record, |meta| meta)
+        });
+        assert!(g.live_rebuild() >= 0, "{}", g.error());
+        assert!(g.apply() >= 0, "{}", g.error());
+        assert_eq!(samplers_of(&g, 1), [Sampler::LINEAR], "reupload {reupload}");
+        execute(&mut g);
+        assert_eq!(levels_on_the_gpu(&g), 0);
+    }
 }

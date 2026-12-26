@@ -882,6 +882,8 @@ impl GswRs {
         applier.viewports_enabled = !self.opts.no_viewports;
         set_max_texture_side(&mut applier, self.executor.as_ref());
         applier.half_instances = v.session().engine.rendering_method == "gl_compatibility";
+        // `canvas2d`: the session's grant states how its mipmap filters sample.
+        applier.set_canvas2d(v.session().canvas2d.as_ref());
         // GRH: the executor still holds the GPU textures; the fresh applier reconciles against
         // them instead of uploading all of them again. The old applier's other state goes first.
         if let Some(mut old) = self.applier.take() {
