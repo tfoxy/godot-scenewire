@@ -1,8 +1,8 @@
 //! `canvas2d` root view (render-stream.md "Canvas 2D"): the clear colour, canvas cull mask and 2D
 //! snap flags of the host's root viewport, applied to the receiver's viewport. The session states
 //! the first values and every transaction the current ones; only a change becomes an operation.
-//! Disposing puts back the cull mask and snap flags the receiver had. The clear colour belongs to
-//! the whole process and stays.
+//! Disposing puts back the cull mask and snap flags the receiver had, and a later session without
+//! the grant puts back the snap flags. The clear colour belongs to the whole process and stays.
 
 use super::Planner;
 use crate::ops::{Op, OpBuf};
@@ -35,14 +35,17 @@ impl Planner {
 
     /// After `begin_session()`, which has set the clear colour and the cull mask. `granted` is the
     /// session's root view under `canvas2d`; a session without the grant passes `None` and gets no
-    /// further operation, per transaction or at dispose.
+    /// operation per transaction or at dispose. Here it gets one only after a session with the grant,
+    /// whose snap flags nothing else would take back.
     pub(crate) fn begin_root_view(&mut self, ops: &mut OpBuf, granted: Option<RootView>) {
-        self.root_view = granted;
-        let Some(view) = granted else {
-            return;
+        let held = std::mem::replace(&mut self.root_view, granted);
+        let snap = match (granted, held, self.found_root_view) {
+            (Some(view), _, _) => view.snap_2d,
+            (None, Some(_), Some(found)) => found.snap_2d,
+            _ => return,
         };
         let ops_before = ops.rs_calls;
-        set_snap(ops, view.snap_2d);
+        set_snap(ops, snap);
         self.rs_calls += (ops.rs_calls - ops_before) as i64;
     }
 

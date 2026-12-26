@@ -181,3 +181,16 @@ fn the_ablation_viewport_follows_the_root_view() {
     r.p.follow_root_view(&r.st, Some(&mut viewport));
     assert_eq!((viewport.cull_mask, viewport.clear), (3, [1.0; 4]));
 }
+
+#[test]
+fn a_session_without_the_grant_after_one_with_it_puts_the_snap_flags_back() {
+    let mut r = started();
+    let mut ops = OpBuf::default();
+    r.p.begin_root_view(&mut ops, None);
+    // The cull mask is the new session's, which its start has set.
+    assert_eq!(ops.words, words(|o| snap(o, FOUND.snap_2d)));
+    let mut again = OpBuf::default();
+    r.p.begin_root_view(&mut again, None);
+    assert_eq!(again.words, Vec::<u32>::new());
+    assert_eq!(disposed(&mut r), Vec::<u32>::new());
+}
