@@ -2,12 +2,15 @@
 //! session, the Basis worker's chain, a body fetched again, and the memory it reports.
 
 use super::*;
+use gsw_canvas_draw_list::CompressedFormat;
 use render_stream_core as fixture_core;
 include!("../../../rs-core/src/apply/ablation_fixture.rs");
 use fixture_core::apply::payloads::{texture_rgba8, Decoded};
 
 const GRANTED: &[u8] = include_bytes!("../../../protocol/golden-24/canvas2d/canvas2d-small.rs24");
 const UNGRANTED: &[u8] = include_bytes!("../../../protocol/golden-24/hints.rs24");
+/// Carries its bodies and a draw list; texture 13 is an 8×8 mipmapped RGBA8 image.
+const INLINE: &[u8] = include_bytes!("../../../protocol/golden-24/canvas2d/canvas2d-inline.rs24");
 
 /// An 8×8 RGBA8 chain's level 0 and the levels below it.
 const LEVEL0: u64 = 256;
@@ -266,4 +269,74 @@ pub fn canvas2d_the_memory_budget_counts_the_levels_on_the_gpu(canvas: JsValue) 
             "{levels}"
         );
     }
+}
+
+/// `record`, a transaction, with its command of texture 8 drawing texture 13 instead, under a
+/// mipmap filter.
+fn drawing_the_chain(record: &[u8]) -> Vec<u8> {
+    let end = 8 + wire::le_u32(record, 4) as usize;
+    let meta = std::str::from_utf8(&record[8..end]).unwrap();
+    let drawn = meta
+        .replace(
+            r#""texture_filter":"default""#,
+            r#""texture_filter":"linear_mipmaps""#,
+        )
+        .replace(
+            r#""add_texture_rect","tex":8,"#,
+            r#""add_texture_rect","tex":13,"#,
+        );
+    assert!(drawn.contains(r#""tex":13,"#));
+    let mut out = ((4 + drawn.len() + record.len() - end) as u32)
+        .to_le_bytes()
+        .to_vec();
+    out.extend((drawn.len() as u32).to_le_bytes());
+    out.extend(drawn.as_bytes());
+    out.extend(&record[end..]);
+    out
+}
+
+/// The retry after an oversized upload draws what its revisit lowers, lower levels included. The
+/// context takes textures up to 4096, and the client was not told: the upload is refused while it
+/// draws.
+#[wasm_bindgen]
+pub fn canvas2d_the_retry_after_an_oversized_upload_takes_the_levels_its_revisit_wants(
+    canvas: JsValue,
+) {
+    let mut g = session_client(canvas);
+    g.set_canvas2d_offer(true);
+    live(INLINE, &mut g);
+    for span in &wire::split_records(INLINE, 24).unwrap()[1..] {
+        let mut record = INLINE[span.offset..span.offset + span.byte_length].to_vec();
+        let transaction = record[8..].starts_with(br#"{"type":"transaction""#);
+        if transaction {
+            record = drawing_the_chain(&record);
+        }
+        g.rx = record;
+        assert!(g.live_accept(g.rx.len()) >= 0, "{}", g.error());
+        if transaction {
+            assert!(g.apply() >= 0, "{}", g.error());
+            break;
+        }
+    }
+    let hash = g.validator.as_ref().unwrap().state().textures[&13]
+        .hash
+        .unwrap();
+    let a = g.applier.as_mut().unwrap();
+    // The texture is not resident until a revisit applies it from the store again.
+    assert!(a.restore_unavailable(hash) > 0);
+    let side = 8192;
+    a.list.upload_compressed_texture(
+        999,
+        side,
+        4,
+        CompressedFormat::Dxt1,
+        &vec![0; side as usize * 4 / 2],
+    );
+    assert!(g.draw() >= 0, "{}", g.error());
+    let a = g.applier.as_ref().unwrap();
+    assert!(
+        a.list.texture_levels.contains_key(&13),
+        "{:?}",
+        a.list.texture_levels
+    );
 }

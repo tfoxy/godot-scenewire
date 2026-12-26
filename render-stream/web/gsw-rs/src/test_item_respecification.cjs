@@ -45,3 +45,39 @@ console.log(
 );
 tests.canvas2d_the_memory_budget_counts_the_levels_on_the_gpu(new Canvas());
 console.log("PASS canvas2d_the_memory_budget_counts_the_levels_on_the_gpu");
+
+// A context that takes every call, so that a draw runs to its end. It has no pixels.
+function drawingCanvas() {
+  const answers = {
+    getParameter: (parameter) =>
+      parameter === 0x1f02 ? "WebGL 2.0" : parameter === 0x0d33 ? 4096 : 16,
+    getShaderParameter: () => true,
+    getProgramParameter: () => true,
+    getShaderInfoLog: () => "",
+    getProgramInfoLog: () => "",
+    checkFramebufferStatus: () => 0x8cd5,
+    getError: () => 0,
+    getExtension: () => null,
+    getSupportedExtensions: () => [],
+    isContextLost: () => false,
+    getUniformBlockIndex: () => 0,
+    getAttribLocation: () => 0,
+  };
+  const gl = new Proxy(new WebGL2RenderingContext(), {
+    get: (target, key) =>
+      answers[key] ??
+      (typeof key === "string" ? () => ({}) : Reflect.get(target, key)),
+  });
+  const canvas = new Canvas();
+  canvas.getContext = () => gl;
+  canvas.width = 640;
+  canvas.height = 360;
+  return canvas;
+}
+
+tests.canvas2d_the_retry_after_an_oversized_upload_takes_the_levels_its_revisit_wants(
+  drawingCanvas(),
+);
+console.log(
+  "PASS canvas2d_the_retry_after_an_oversized_upload_takes_the_levels_its_revisit_wants",
+);
