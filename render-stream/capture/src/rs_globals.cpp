@@ -47,7 +47,6 @@ T saturate(double v) {
 }
 std::int32_t to_i32(double v) { return saturate<std::int32_t>(v); }
 std::uint32_t to_u32(double v) { return saturate<std::uint32_t>(v); }
-std::int64_t to_i64(double v) { return saturate<std::int64_t>(v); }
 #else
 std::int64_t to_i64(double v) {
   constexpr double kTop = 9223372036854775808.0;  // 2^63
