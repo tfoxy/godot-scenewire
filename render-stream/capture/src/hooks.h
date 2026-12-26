@@ -143,6 +143,11 @@ bool hooks_particles_planned();
 //                             were planned. The registry can then track viewports and proxies
 //                             in standby as well as while armed.
 void hooks_set_viewports(bool enabled, bool no_adjacency);
+// canvas2d: call before hooks_plan(), at load. Keeps the root view's setters hooked whatever
+// GRC_VIEWPORTS says, in the armed, standby and lean tables, and switches the mirror's root view
+// on. hooks_canvas2d_planned(): the last hooks_plan() planned all of them.
+void hooks_set_canvas2d(bool enabled);
+bool hooks_canvas2d_planned();
 bool hooks_viewports_planned();
 void hooks_set_viewports_live();
 bool hooks_viewports_live();
@@ -220,6 +225,8 @@ void hooks_internal_begin(std::string *code_out, uint64_t *rid_out);
 void hooks_internal_end();
 bool hooks_adopt_shader(uint64_t rid, const std::string &code);
 bool hooks_adopt_shader_refused(uint64_t rid, rs2::ShaderReason reason);
+// canvas2d: hands the resource log the shaders that the mirror has judged again since the last call.
+void hooks_log_global_verdicts();
 void hooks_adopt_default_texture(uint64_t shader, const std::string &name, uint64_t texture,
                                  int32_t index, rs::TextureProof proof = rs::TextureProof::Unknown);
 bool hooks_adopt_material(uint64_t material, uint64_t shader,
@@ -245,9 +252,9 @@ bool hooks_adopt_multimesh(uint64_t rid, rs::Mirror::MultimeshAdopt adopt);
 
 // PM9 (late-arm canvas texture adoption; rs_adopt.h adopt_canvas_texture_ref): registers an
 // adopted canvas texture (Mirror::canvas_texture_adopt) with its hook-log line, as
-// canvas_texture_create + set_channel would have.
+// canvas_texture_create + set_channel would have. `shading` matters under canvas2d only.
 bool hooks_adopt_canvas_texture(uint64_t rid, uint64_t diffuse, uint64_t normal, uint64_t specular,
-                                int32_t filter, int32_t repeat);
+                                int32_t filter, int32_t repeat, const rs::CanvasShading &shading = {});
 
 // Serialised counters and captured values.
 std::string hooks_counters_json(uint64_t frames_total, uint64_t frames_armed);

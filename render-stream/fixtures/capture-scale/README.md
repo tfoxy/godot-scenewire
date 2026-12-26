@@ -45,6 +45,9 @@ With `RS_SCALE_CPU_REPORT=1` it also reports the main thread's CPU time per fram
 (`cpu_us_mean/_p50/_p95`, from `/proc/thread-self/schedstat`) and each per-frame block's wall time
 (`section_us`), which time an unarmed capture's hook cost from outside the capture.
 
+`RS_SCALE_GLOBAL=float|same|sampler` (with `GRC_CANVAS2D=1`) adds one global shader parameter, one
+item whose shader reads it, and one set a frame: see `bench-capture-instr.sh --global`.
+
 Two opt-in knobs serve the capture's arm/disarm cycle tests (`GRC_SWAP_CYCLE`); unset, the scene does
 exactly what it did without them:
 

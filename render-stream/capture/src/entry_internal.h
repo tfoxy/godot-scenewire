@@ -53,6 +53,7 @@
 #include "rs_live.h"
 #include "rs2_diff.h"
 #include "rs_mirror.h"
+#include "rs_project_globals.h"
 #include "rs_payload_rest.h"
 #include "rs_publish.h"
 #include "rs_resource_log.h"
@@ -230,6 +231,11 @@ struct Stream {
   rs2::UnknownItemPolicy unknown_item_policy = rs2::UnknownItemPolicy::Strict;
   // GRC_SHADER_POLICY, read at arm (source | params | parametersOnly | exclude).
   rs2::ShaderPolicy shader_policy = rs2::ShaderPolicy::Source;
+  // canvas2d, read when the stream opens: the session grant and the engine's own
+  // get_default_clear_color slot.
+  std::optional<rs2::Canvas2dInfo> canvas2d;
+  void *clear_color_getter = nullptr;
+  bool root_nonfinite_logged = false;
   rs::stills::Registry static_textures;
   // Adoption, texture decoding and float formats are selected at arm.
   rs::Gate8Policy gate8;
@@ -448,6 +454,9 @@ struct HintState {
 struct Rearm {
   bool rigid3d = false;
   const char *rigid3d_config_error = nullptr;  // Per load, survives detach and standby rebuilds.
+  bool canvas2d = false;                       // GRC_CANVAS2D=1
+  const char *canvas2d_config_error = nullptr;  // Per load, like rigid3d_config_error.
+  bool project_globals = false;                 // GRC_GLOBALS=project, with canvas2d
 #if SCENEWIRE_DEV_PATHS
   uint64_t rigid3d_delay_frames = 0;
 #endif
@@ -787,6 +796,9 @@ void scrub_tls_pem();
 void ext_carriers_drop_unstarted();
 
 void fill_capture_session_viewport(rs2::Session &session, const rs::RootInfo &root, RootSizePolicy policy, const int32_t presentation_size[2], rs2::HostSizeStatus host_status);
+// canvas2d: hand the mirror the clear colour, and before each snapshot read it from the engine.
+void note_root_clear_color(const rs2::Color4 &color);
+void read_root_clear_color();
 
 void rebase_mirror_viewport(const rs::RootInfo &root);
 

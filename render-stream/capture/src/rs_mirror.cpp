@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstdio>
 #include <iterator>
 #include <map>
@@ -89,8 +90,13 @@ void Mirror::reset() {
   global_current_ = kIdentityXform;
   snap_transforms_ = false;
   snap_vertices_ = false;
+  rejudged_.clear();  // a new stream's log never held the old shaders
+  root_start_ = rs2::RootView();
   canvas_texture_headless_ = false;
   canvas_texture_created_ = false;
+  mapped_canvases_.clear();
+  map_rids_.clear();
+  shading_nonfinite_logged_ = false;
   unknown_policy_ = UnknownItemPolicy::Strict;
   max_items_ = kMaxLiveItems;
   max_commands_ = kMaxCommandsPerItem;
@@ -632,6 +638,11 @@ void Mirror::free_rid_locked(std::uint64_t rid, std::uint64_t frame) {
     ++stats_.dropped_omit_op;
     return;
   }
+  if (!root_calls_.empty()) {
+    root_calls_.erase(rid);  // canvas2d: a freed viewport's setter records
+  }
+  global_texture_gone(rid);
+  forget_map_rid(rid);
   if (Item *item = find_item(rid)) {
     ++epoch_;
     // renderer_canvas_cull.cpp:2585-2600: leave the parent, orphan the children.
@@ -984,6 +995,127 @@ void Mirror::set_snap_2d(bool transforms, bool vertices) {
   ++epoch_;
   snap_transforms_ = transforms;
   snap_vertices_ = vertices;
+}
+
+void Mirror::set_canvas2d(bool on) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  ++epoch_;
+  canvas2d_ = on;
+}
+
+bool Mirror::canvas2d() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return canvas2d_;
+}
+
+void Mirror::set_root_view_start(std::uint32_t cull_mask, bool snap_transforms,
+                                 bool snap_vertices) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  ++epoch_;
+  root_start_.canvas_cull_mask = cull_mask;
+  root_start_.snap_2d_transforms = snap_transforms;
+  root_start_.snap_2d_vertices = snap_vertices;
+}
+
+bool Mirror::set_root_clear_color(rs2::Color4 color) {
+  bool finite = true;
+  for (float &component : color) {
+    if (!std::isfinite(component)) {
+      component = 0.0f;
+      finite = false;
+    }
+  }
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (std::memcmp(color.data(), root_start_.clear_color.data(), sizeof(float) * color.size()) != 0) {
+    ++epoch_;
+    root_start_.clear_color = color;
+  }
+  return finite;
+}
+
+rs2::RootView Mirror::root_view() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return root_view_locked();
+}
+
+rs2::RootView Mirror::root_view_locked() const {
+  rs2::RootView view = root_start_;
+  const auto found = root_calls_.find(root_viewport_rid_);
+  if (root_viewport_rid_ != 0 && found != root_calls_.end()) {
+    const RootCalls &calls = found->second;
+    view.canvas_cull_mask = calls.cull_mask.value_or(view.canvas_cull_mask);
+    view.snap_2d_transforms = calls.snap_transforms.value_or(view.snap_2d_transforms);
+    view.snap_2d_vertices = calls.snap_vertices.value_or(view.snap_2d_vertices);
+  }
+  return view;
+}
+
+template <typename Value>
+void Mirror::note_root_call(std::uint64_t viewport, std::optional<Value> RootCalls::*field,
+                            Value value) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  std::optional<Value> &recorded = root_calls_[viewport].*field;
+  if (recorded == value) {
+    return;
+  }
+  recorded = value;
+  if (viewport == root_viewport_rid_) {
+    ++epoch_;
+  }
+}
+
+void Mirror::note_viewport_cull_mask(std::uint64_t viewport, std::uint32_t mask) {
+  note_root_call(viewport, &RootCalls::cull_mask, mask);
+}
+
+void Mirror::note_viewport_snap_transforms(std::uint64_t viewport, bool on) {
+  note_root_call(viewport, &RootCalls::snap_transforms, on);
+}
+
+void Mirror::note_viewport_snap_vertices(std::uint64_t viewport, bool on) {
+  note_root_call(viewport, &RootCalls::snap_vertices, on);
+}
+
+void Mirror::global_shader_call(const GlobalShaderRecord &record) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  ++global_shader_calls_;
+  globals_.apply(record);
+  globals_dirty_ = true;
+}
+
+bool Mirror::state_project_globals(const std::vector<GlobalsTable::Declaration> &declared) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!globals_.state_project(declared)) return false;
+  globals_dirty_ = true;
+  return true;
+}
+
+void Mirror::service_globals() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (canvas2d_) publish_globals();
+}
+
+std::vector<std::uint64_t> Mirror::global_sampler_textures() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return globals_.sampler_textures();
+}
+
+std::uint64_t Mirror::global_shader_call_count() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return global_shader_calls_;
+}
+
+std::optional<GlobalWire> Mirror::global_shader_value(const std::string &name) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return globals_.value(name);
+}
+
+void Mirror::forget_freed_rid(std::uint64_t rid) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (root_calls_.erase(rid) != 0 && rid == root_viewport_rid_) {
+    ++epoch_;
+  }
+  global_texture_gone(rid);
 }
 
 void Mirror::viewport_set_canvas_transform(std::uint64_t viewport, std::uint64_t canvas,

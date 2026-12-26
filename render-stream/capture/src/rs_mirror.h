@@ -67,6 +67,7 @@
 #include "rs_captured.h"
 #include "rs_command_digest.h"
 #include "rs_command_pool.h"
+#include "rs_globals.h"
 #include "rs_resource_log.h"
 #include "rs_rid_map.h"
 #include "rs_refusal.h"
@@ -203,6 +204,13 @@ struct ShaderCodeInput {
 };
 
 namespace flipbooks { struct Target; struct Image; }
+
+// A CanvasTexture's shading parameters, as canvas_texture_set_shading_parameters takes them; the
+// defaults are Godot's (canvas2d carries them, render-stream.md "Canvas texture maps").
+struct CanvasShading {
+  rs2::Color4 color = {1.0f, 1.0f, 1.0f, 1.0f};
+  float shininess = 1.0f;
+};
 
 class Mirror {
  public:
@@ -876,6 +884,50 @@ class Mirror {
   void set_global_canvas_reference(const rs2::Xform &xform);
   void set_snap_2d(bool transforms, bool vertices);
 
+  // Canvas 2D (render-stream.md "Canvas 2D"). The host's switch, set once before arming; it
+  // survives reset(). While on, every snapshot carries the root view, and the root view's snap
+  // flags, not set_snap_2d's, decide the snap-2d entry.
+  void set_canvas2d(bool on);
+  bool canvas2d() const;  // adoption reads a canvas texture's shading only under it
+  // The root query's values at arm. A recorded root setter call wins over them.
+  void set_root_view_start(std::uint32_t cull_mask, bool snap_transforms, bool snap_vertices);
+  // The root view the next snapshot carries.
+  rs2::RootView root_view();
+  // The clear colour, read before each snapshot. A component that is not finite has no meaning to
+  // the engine and is carried as 0; returns false when there was one.
+  bool set_root_clear_color(rs2::Color4 color);
+  // The root view's three setters, recorded per viewport whether or not the mirror streams, so
+  // that the last call on the root wins over the root query. The records survive reset().
+  void note_viewport_cull_mask(std::uint64_t viewport, std::uint32_t mask);
+  void note_viewport_snap_transforms(std::uint64_t viewport, bool on);
+  void note_viewport_snap_vertices(std::uint64_t viewport, bool on);
+  // A freed viewport's records go with it, and a global shader parameter that holds a freed
+  // texture stops being known. free_rid() and texture_replace() do this while the mirror streams;
+  // the hooks call it for a RID that the engine frees in standby or through the lean table, where
+  // the setters record too.
+  void forget_freed_rid(std::uint64_t rid);
+  // canvas2d: a global shader parameter call, applied to the table of globals whether or not the
+  // mirror streams. The table outlives reset(), as the engine's globals outlive a session. The
+  // next snapshot publishes it (publish_globals).
+  void global_shader_call(const GlobalShaderRecord &record);
+  // The loader's statement (rs_globals.h GlobalsTable::state_project).
+  bool state_project_globals(const std::vector<GlobalsTable::Declaration> &declared);
+  std::uint64_t global_shader_call_count();
+  // The value shaders see, or nothing when the host does not know it.
+  std::optional<GlobalWire> global_shader_value(const std::string &name);
+  // canvas2d: publish_globals() on its own, for the frame callback to call before it reads the
+  // epoch. snapshot() publishes too, so this changes only when the epoch moves.
+  void service_globals();
+  // canvas2d: the shaders that publish_globals() has judged again, each change handed out once, with
+  // the shader's verdict as it is now. The caller holds the order of the mirror's and the log's
+  // calls, so that the verdict is also the one of the log's entry.
+  std::vector<GlobalShaderVerdict> take_global_shader_verdicts();
+  // canvas2d: replaces the scan's `shader-global-uniform` in `copy`, the code just given for `rid`,
+  // by the verdict the mirror reached with the globals it knows.
+  void judge_shader_copy(std::uint64_t rid, ShaderCopy *copy);
+  // The RenderingServer textures that known sampler globals draw, for adoption.
+  std::vector<std::uint64_t> global_sampler_textures();
+
   // canvas_item_set_default_texture_filter / _repeat: the item's own fields
   // (RenderingServer enums; an out-of-range value is ignored, as the server's
   // ERR_FAIL_INDEX does). They change the item entry, not content_version.
@@ -1078,7 +1130,7 @@ class Mirror {
   // canvas-texture-channel reason).
   void canvas_texture_adopt(std::uint64_t rid, std::uint64_t diffuse, std::uint64_t normal,
                             std::uint64_t specular, std::int32_t filter, std::int32_t repeat,
-                            std::uint64_t frame);
+                            std::uint64_t frame, const CanvasShading &shading = {});
   // canvas_texture_set_channel: channel 0 (DIFFUSE) sets/clears `diffuse` to the
   // wire id of a known RID, null for RID(), or an unresolvable non-null RID
   // (reason unknown-texture, D10). Channel 1 (NORMAL) or 2 (SPECULAR) only ever
@@ -1088,6 +1140,15 @@ class Mirror {
   // version + 1 only when something actually changed.
   void canvas_texture_set_channel(std::uint64_t canvas_texture, std::int32_t channel,
                                   std::uint64_t texture, std::uint64_t frame);
+  // canvas_texture_set_shading_parameters, carried under canvas2d only: the specular red, green,
+  // blue and the shininess (Godot puts the shininess where the colour's alpha was). A number that
+  // is not finite is carried as 0 and logged once. version + 1 only on an actual change.
+  //
+  // Under canvas2d the normal and specular channels are kept by RID, and each snapshot resolves
+  // them to texture ids: null while the RID names nothing that can be delivered, with the
+  // session-level `canvas-texture-channel` entry, and null without it once the RID is freed.
+  void canvas_texture_set_shading(std::uint64_t canvas_texture, const rs2::Color4 &color,
+                                  float shininess, std::uint64_t frame);
   // canvas_texture_set_texture_filter / _repeat: the canvas texture's own
   // filter/repeat (RenderingServer enums; out of range is ignored). version + 1
   // only on an actual change.
@@ -1378,6 +1439,15 @@ class Mirror {
     bool specular_set = false;  // a non-null specular channel is set
     rs2::Filter filter = rs2::Filter::Default;
     rs2::Repeat repeat = rs2::Repeat::Default;
+    // canvas2d: the normal and specular channels by RID (0 once freed), the ids the last snapshot
+    // resolved them to (0: null) and the shading. `maps_set`: a channel call has moved the version
+    // since the last resolution, which therefore does not move it again.
+    std::uint64_t normal_rid = 0;
+    std::uint64_t specular_rid = 0;
+    std::uint32_t normal_id = 0;
+    std::uint32_t specular_id = 0;
+    std::array<float, 4> shading = {1.0f, 1.0f, 1.0f, 1.0f};
+    bool maps_set = false;
     // render-stream.md "Textures and variants": texture_set_size_override's logical size (0 x 0: none).
     // Kept across texture_2d_update; texture_replace takes the source's (GLES3 copies the struct).
     std::uint16_t override_w = 0;
@@ -1443,6 +1513,8 @@ class Mirror {
     rs2::ShaderReason refused_reason = rs2::ShaderReason::ShaderMode;
     bool has_code = false;
     ShaderCopy copy;     // the hook's classification (perturb-shader: hash/size of the new copy)
+    // canvas2d: globals_ready(copy), kept with the published table (publish_globals).
+    bool globals_ready = false;
     PayloadPtr bytes;    // the GRP1 payload (null when the hook built none)
     // (name, index) -> texture-table id; unresolvable_defaults counts entries whose last set
     // named an unknown texture RID.
@@ -1623,7 +1695,21 @@ class Mirror {
   // Takes `id` out of the table: a `freed` tombstone while a command names it,
   // gone otherwise.
   inline void retire_texture(std::uint32_t id);
-  static rs2::TextureEntry wire_entry(const Texture &texture);
+  // `canvas2d` adds a canvas texture's maps and shading; no other kind reads it.
+  static rs2::TextureEntry wire_entry(const Texture &texture, bool canvas2d = false);
+  // A canvas texture's status and reason: the diffuse alone under canvas2d, else the channels too.
+  void settle_canvas_status(Texture *canvas) const;
+  // The four numbers canvas2d carries for `shading`; mutex_ held (logs the first one not finite).
+  std::array<float, 4> wire_shading(const CanvasShading &shading);
+  // canvas2d: records that `canvas` names `rid` as a map.
+  void note_canvas_map(const Texture &canvas, std::uint64_t rid);
+  // canvas2d: the id a map that names `rid` carries, 0 when there is none to carry.
+  std::uint32_t map_texture_id(std::uint64_t rid) const;
+  // canvas2d: `rid` was freed; the maps naming it fall back to the engine's default.
+  void forget_map_rid(std::uint64_t rid);
+  // canvas2d, in snapshot() once pending_ids_ is settled: resolves every map, adding the canvas
+  // textures that moved to `visit`. True when a live one has a map that cannot be delivered.
+  bool resolve_canvas_maps(std::vector<std::uint32_t> *visit);
   // VS2 (mutex_ held). The live entry `vp` names for a new tap, or null: the root (ignored) or an
   // unknown RID (the unknown-RID rule, counted).
   ViewportRec *viewport_for(std::uint64_t vp, const char *op, std::uint64_t frame);
@@ -1775,6 +1861,19 @@ class Mirror {
   // Shaders and materials (G55d).
   Shader *find_shader(std::uint64_t rid);
   Material *find_material(std::uint64_t rid);
+  // Whether every global `copy` reads is in the published table with the type it declares.
+  bool globals_ready(const ShaderCopy &copy) const;
+  // Builds the table of globals that snapshot() sends, before anything reads a shader's status,
+  // and re-judges the shaders that read a name whose presence or declared type moved. Shaders are
+  // judged against the published table and nothing else (globals_ready), so an `ok` shader finds
+  // each of its globals in the table of the same state.
+  void publish_globals();
+  void rejudge_global_readers(const std::set<std::string> &names);
+  // The engine has freed the texture `rid` (GlobalsTable::texture_freed).
+  void global_texture_gone(std::uint64_t rid);
+  // The shader's refusal, empty when it is ok: the hook's, except that one for global uniforms
+  // alone lifts under canvas2d once every global it reads is known.
+  std::string shader_reason(const Shader &shader) const;
   // Records `code` into `shader` (classification and payload, perturb-shader applied at `frame`).
   void take_shader_code(Shader *shader, const ShaderCodeInput &code, std::uint64_t frame) const;
   rs2::ShaderEntry wire_shader(const Shader &shader) const;
@@ -1784,7 +1883,8 @@ class Mirror {
   rs2::MaterialEntry wire_material(const Material &material) const;
   bool unresolved_shader_defaults(const Material &material) const;
   // Called only when a shader enters or leaves the unresolved-default state, under mutex_.
-  void shader_defaults_changed(std::uint32_t shader);
+  // Returns the RIDs of the materials that took a new version.
+  std::vector<std::uint64_t> shader_defaults_changed(std::uint32_t shader);
   // P3-CAP: material.wire, brought up to date with material.version.
   static const Material::WireParams &wire_params(const Material &material);
   // A decoded Variant as a wire Param (`tex` already resolved by the caller for a rid); false
@@ -1934,7 +2034,37 @@ class Mirror {
   rs2::Xform global_current_ = rs2::kIdentityXform;
   bool snap_transforms_ = false;
   bool snap_vertices_ = false;
+  struct RootCalls {
+    std::optional<std::uint32_t> cull_mask;
+    std::optional<bool> snap_transforms;
+    std::optional<bool> snap_vertices;
+  };
+  rs2::RootView root_view_locked() const;
+  template <typename Value>
+  void note_root_call(std::uint64_t viewport, std::optional<Value> RootCalls::*field, Value value);
+  bool canvas2d_ = false;
+  std::map<std::uint64_t, RootCalls> root_calls_;  // by viewport RID; survives reset()
+  std::uint64_t global_shader_calls_ = 0;          // survives reset(), as root_calls_ does
+  GlobalsTable globals_;
+  // canvas2d: the published table (Snapshot::globals), the declared types of its names, and the
+  // texture table id each sampler's RID had when it was built (0: none, the global is left out).
+  // A call marks it dirty; a RID that gains, loses or changes its id is seen by publish_globals().
+  struct GlobalSampler {
+    std::uint64_t rid = 0;
+    std::uint32_t id = 0;
+  };
+  std::shared_ptr<const std::vector<rs2::Param>> pub_globals_;
+  std::map<std::string, std::int32_t> pub_global_types_;
+  std::vector<GlobalSampler> global_samplers_;
+  bool globals_dirty_ = false;
+  std::vector<GlobalShaderVerdict> rejudged_;  // until take_global_shader_verdicts()
+  rs2::RootView root_start_;                       // the root query and the clear colour
   bool canvas_texture_headless_ = false;
+  // canvas2d: the canvas textures with a map, and every RID named as one (a superset, so that a
+  // free of anything else costs one lookup).
+  std::set<std::uint32_t> mapped_canvases_;
+  std::unordered_set<std::uint64_t> map_rids_;
+  bool shading_nonfinite_logged_ = false;
   // D11 (G5d): a canvas_texture_create returned RID() this session (sticky until reset()). On a
   // headless host it makes RID() on the /4 geometry ops ambiguous. A create with a non-null RID
   // (a rendered host, or the opt-in headless shim's private RID) does not set it.

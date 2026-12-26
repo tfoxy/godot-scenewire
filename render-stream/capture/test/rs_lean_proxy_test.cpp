@@ -1,15 +1,31 @@
 // Exercise the actual vtable thunks, including internal shader adoption, without a Godot host.
+#include <algorithm>
 #include <cstdint>
 #include <cstdlib>
 #include <cstdio>
 
 #include "fake_godot_iface.h"
 #include "hooks.h"
+#include "rs_adopt.h"
 #include "rs_mirror.h"
 #include "rs_registry.h"
 #include "rs_resource_log.h"
 #include "rs_standby.h"
 #include "rs_variant.h"
+
+namespace grc {
+namespace rs {
+struct ResourceLogTestAccess {
+  static const ResourceLog::ShaderEntry *shader(ResourceLog &log, std::uint64_t rid) {
+    return log.find_shader(rid);
+  }
+  static std::uint64_t material_version(ResourceLog &log, std::uint64_t rid) {
+    const auto *material = log.find_material(rid);
+    return material == nullptr ? 0 : material->version;
+  }
+};
+}  // namespace rs
+}  // namespace grc
 
 namespace {
 struct Rid { std::uint64_t id; };
@@ -23,6 +39,8 @@ void update(void *, Rid, Rid) { ++updates; }
 void size(void *, Rid, int, int) { ++sizes; }
 void replace(void *, Rid, Rid) { ++replaces; }
 void free_rid(void *, Rid) { ++frees; }
+int shadings = 0;
+void shading_original(void *, Rid, const float *, float) { ++shadings; }
 
 int shader_empty_creates = 0, shader_code_creates = 0;
 std::uint64_t shader_freed = 0;
@@ -212,6 +230,611 @@ void test_late_version_plans() {
            (label + " keeps its lean descriptor plan").c_str());
   }
 }
+
+constexpr const char *kGlobalShaderCalls[] = {
+    "global_shader_parameter_add", "global_shader_parameter_remove", "global_shader_parameter_set",
+    "global_shader_parameter_set_override"};
+
+void cull_original(void *, Rid, std::uint32_t) {}
+void replace_original(void *, Rid, Rid) {}
+
+// Declares the global sampler `name` over the texture `rid`.
+void hold_global_texture(grc::rs::Mirror &mirror, const char *name, std::uint64_t rid) {
+  using grc::rs::GlobalShaderCall;
+  grc::rs::GlobalValue value;
+  value.kind = grc::rs::GlobalValue::Kind::Rid;
+  value.rid = rid;
+  mirror.global_shader_call({GlobalShaderCall::Remove, name, 0, {}});
+  mirror.global_shader_call({GlobalShaderCall::Add, name,
+                             static_cast<std::int32_t>(grc::rs::GlobalType::Sampler2d), value});
+}
+
+void free_original(void *, Rid) {}
+void snap_original(void *, Rid, bool) {}
+
+// canvas2d: GRC_VIEWPORTS=off keeps the root view's three setters, and each of the armed, standby
+// and lean tables records the call, also while disarmed.
+void test_canvas2d_root_hooks() {
+  using namespace grc;
+  Calibration calib;
+  calib.slots = {{"viewport_set_canvas_cull_mask", 1},
+                 {"viewport_set_snap_2d_transforms_to_pixel", 2},
+                 {"viewport_set_snap_2d_vertices_to_pixel", 3},
+                 {"viewport_set_size", 4}};
+  for (const char *name : kGlobalShaderCalls) calib.slots.emplace_back(name, calib.slots.size() + 1);
+  hooks_set_viewports(false, false);
+  HookPlan off;
+  hooks_plan(calib, &off);
+  expect(off.replacements.empty() && !hooks_canvas2d_planned(),
+         "viewports off without canvas2d plans no viewport hook");
+
+  hooks_set_canvas2d(true);
+  HookPlan plan;
+  hooks_plan(calib, &plan);
+  expect(hooks_canvas2d_planned(), "canvas2d plans the root view's setters");
+  expect(plan.replacements.size() == 7, "and no other viewport hook");
+  rs::Mirror &mirror = rs::mirror_instance();
+  mirror.reset();
+  mirror.set_root(7, 8, rs2::kIdentityXform);
+  for (const auto &slot : plan.replacements) {
+    if (slot.index > 3) continue;  // the global shader parameter calls have their own test
+    expect(slot.hook && slot.standby && slot.lean_hook, "a root setter is in all three tables");
+    if (!slot.hook || !slot.lean_hook) continue;
+    // The armed thunk, with the attachment closed, takes the lean path; so does the lean table.
+    for (void *thunk : {slot.hook, slot.lean_hook}) {
+      mirror.reset();
+      mirror.set_root(7, 8, rs2::kIdentityXform);
+      if (slot.index == 1) {
+        *slot.original_out = reinterpret_cast<void *>(&cull_original);
+        const std::uint32_t mask = thunk == slot.hook ? 5 : 6;
+        reinterpret_cast<void (*)(void *, Rid, std::uint32_t)>(thunk)(nullptr, {7}, mask);
+        expect(mirror.root_view().canvas_cull_mask == mask, "the root's cull mask is recorded");
+      } else {
+        *slot.original_out = reinterpret_cast<void *>(&snap_original);
+        const bool on = thunk == slot.hook;
+        reinterpret_cast<void (*)(void *, Rid, bool)>(thunk)(nullptr, {7}, on);
+        const rs2::RootView view = mirror.root_view();
+        expect((slot.index == 2 ? view.snap_2d_transforms : view.snap_2d_vertices) == on,
+               "the root's snap flag is recorded");
+      }
+    }
+  }
+  // A lean free drops the freed viewport's records.
+  calib.slots = {{"free", 1}};
+  HookPlan freeing;
+  hooks_plan(calib, &freeing);
+  expect(freeing.replacements.size() == 1 && freeing.replacements[0].lean_hook, "free has a lean thunk");
+  if (freeing.replacements.size() == 1 && freeing.replacements[0].lean_hook) {
+    mirror.reset();
+    mirror.set_root(7, 8, rs2::kIdentityXform);
+    mirror.note_viewport_cull_mask(7, 5);
+    *freeing.replacements[0].original_out = reinterpret_cast<void *>(&free_original);
+    reinterpret_cast<void (*)(void *, Rid)>(freeing.replacements[0].lean_hook)(nullptr, {7});
+    expect(mirror.root_view().canvas_cull_mask == 0xFFFFFFFFu, "a lean free drops the root's records");
+    // A global sampler over a texture that the engine frees stops being known.
+    hold_global_texture(mirror, "lean_freed", 9);
+    reinterpret_cast<void (*)(void *, Rid)>(freeing.replacements[0].lean_hook)(nullptr, {9});
+    expect(!mirror.global_shader_value("lean_freed"), "a lean free reaches the global that held it");
+  }
+  // So does a lean texture_replace, which frees the by-texture with no free of its own.
+  calib.slots = {{"texture_replace", 1}};
+  HookPlan replacing;
+  hooks_plan(calib, &replacing);
+  expect(replacing.replacements.size() == 1 && replacing.replacements[0].lean_hook,
+         "texture_replace has a lean thunk");
+  if (replacing.replacements.size() == 1 && replacing.replacements[0].lean_hook) {
+    hold_global_texture(mirror, "lean_replaced", 11);
+    hold_global_texture(mirror, "lean_target", 12);
+    *replacing.replacements[0].original_out = reinterpret_cast<void *>(&replace_original);
+    reinterpret_cast<void (*)(void *, Rid, Rid)>(replacing.replacements[0].lean_hook)(nullptr, {12},
+                                                                                     {11});
+    expect(!mirror.global_shader_value("lean_replaced") &&
+               mirror.global_shader_value("lean_target").has_value(),
+           "a lean replace reaches the global that held the by-texture, and no other");
+  }
+  hooks_set_canvas2d(false);
+  hooks_set_viewports(true, false);
+}
+// canvas2d: the lean shading thunk calls the engine once and keeps the registry's colour and
+// shininess current, which adoption reads at the next arm.
+void test_lean_canvas_shading() {
+  using namespace grc;
+  Calibration calib;
+  calib.slots = {{"canvas_texture_set_shading_parameters", 1}};
+  hooks_set_canvas2d(true);
+  rs::registry_configure(true, rs::RegistryFault::None);
+  rs::registry_note_create(300, rs::RegistryKind::CanvasTexture);
+  HookPlan plan;
+  hooks_plan(calib, &plan);
+  expect(plan.replacements.size() == 1 && plan.replacements[0].lean_hook,
+         "the shading setter has a lean thunk");
+  if (plan.replacements.size() == 1 && plan.replacements[0].lean_hook) {
+    *plan.replacements[0].original_out = reinterpret_cast<void *>(&shading_original);
+    const float color[4] = {0.5f, 0.25f, 0.125f, 1.0f};
+    reinterpret_cast<void (*)(void *, Rid, const float *, float)>(plan.replacements[0].lean_hook)(
+        nullptr, {300}, color, 0.25f);
+    rs::RegistryCanvasTexture recorded;
+    expect(shadings == 1, "the lean shading thunk calls the engine once");
+    expect(rs::registry_canvas_texture(300, &recorded) && recorded.shading_set &&
+               recorded.base_color == std::array<float, 4>{0.5f, 0.25f, 0.125f, 1.0f} &&
+               recorded.shininess == 0.25f,
+           "the lean shading thunk records the colour and shininess");
+  }
+  rs::registry_configure(false, rs::RegistryFault::None);
+  hooks_set_canvas2d(false);
+}
+
+// A StringName and a Variant as the fake interface below reads them.
+struct FakeVariant { GDExtensionVariantType type; double value; };
+struct GlobalForwarded {
+  int calls = 0;
+  const void *name = nullptr;
+  const void *value = nullptr;
+  std::int32_t type = 0;
+  std::uint64_t noted_before = 0;  // the mirror's count when the engine was called
+};
+GlobalForwarded forwarded;
+void global_forwarded(const void *name, std::int32_t type, const void *value) {
+  ++forwarded.calls;
+  forwarded.name = name;
+  forwarded.type = type;
+  forwarded.value = value;
+  forwarded.noted_before = grc::rs::mirror_instance().global_shader_call_count();
+}
+void global_add(void *, const void *name, std::int32_t type, const void *value) {
+  global_forwarded(name, type, value);
+}
+void global_remove(void *, const void *name) { global_forwarded(name, 0, nullptr); }
+void global_set(void *, const void *name, const void *value) { global_forwarded(name, 0, value); }
+
+// The fake String holds a pointer to the std::string that stands for the StringName.
+void fake_string_ctor(GDExtensionUninitializedTypePtr dest, const GDExtensionConstTypePtr *args) {
+  *static_cast<const void **>(dest) = args[0];
+}
+GDExtensionPtrConstructor fake_ptr_constructor(GDExtensionVariantType, int32_t) {
+  return &fake_string_ctor;
+}
+GDExtensionInt fake_utf8(GDExtensionConstStringPtr ptr, char *out, GDExtensionInt size) {
+  const auto &text = **static_cast<const std::string *const *>(ptr);
+  if (out != nullptr) std::memcpy(out, text.data(), static_cast<std::size_t>(size));
+  return static_cast<GDExtensionInt>(text.size());
+}
+GDExtensionVariantType fake_variant_type(GDExtensionConstVariantPtr ptr) {
+  return static_cast<const FakeVariant *>(ptr)->type;
+}
+void fake_float_from(GDExtensionUninitializedTypePtr dest, GDExtensionVariantPtr ptr) {
+  const auto *variant = static_cast<const FakeVariant *>(ptr);
+  if (variant->type == GDEXTENSION_VARIANT_TYPE_RID) {
+    *static_cast<std::uint64_t *>(dest) = static_cast<std::uint64_t>(variant->value);
+    return;
+  }
+  *static_cast<double *>(dest) = variant->value;
+}
+GDExtensionTypeFromVariantConstructorFunc fake_from_variant(GDExtensionVariantType) {
+  return &fake_float_from;
+}
+GDExtensionBool fake_booleanize(GDExtensionConstVariantPtr ptr) {
+  return static_cast<const FakeVariant *>(ptr)->value != 0.0;
+}
+
+// canvas2d: the global shader parameter hooks are planned only with the switch, and the armed
+// thunk, its closed-attachment path and the lean table each record the call after forwarding it.
+void test_canvas2d_global_hooks() {
+  using namespace grc;
+  Calibration calib;
+  for (const char *name : kGlobalShaderCalls) calib.slots.emplace_back(name, calib.slots.size() + 1);
+  const auto listed = [](const std::vector<std::string> &names, const char *name) {
+    return std::find(names.begin(), names.end(), name) != names.end();
+  };
+
+  for (const Calibration &record : {calib, Calibration()}) {
+    HookPlan off;
+    hooks_plan(record, &off);
+    expect(off.replacements.empty(), "without canvas2d no global shader hook is installed");
+    for (const char *name : kGlobalShaderCalls) {
+      expect(!listed(off.planned, name) && !listed(off.omitted, name),
+             "without canvas2d the global shader hooks are neither planned nor omitted");
+      expect(hooks_method_counts().count(name) == 0, "and counters.json does not name them");
+    }
+  }
+
+  hooks_set_viewports(false, false);
+  hooks_set_canvas2d(true);
+  Calibration older;
+  older.slots = {{"viewport_set_canvas_cull_mask", 5},
+                 {"viewport_set_snap_2d_transforms_to_pixel", 6},
+                 {"viewport_set_snap_2d_vertices_to_pixel", 7}};
+  HookPlan lacking;
+  hooks_plan(older, &lacking);
+  expect(!hooks_canvas2d_planned(), "a record without the global calls cannot grant canvas2d");
+  for (const char *name : kGlobalShaderCalls) {
+    expect(listed(lacking.omitted, name), "and the plan names what the record lacks");
+    expect(lacking.missing_required != name, "which is not a required hook");
+  }
+
+  HookPlan plan;
+  hooks_plan(calib, &plan);
+  expect(plan.replacements.size() == 4, "canvas2d plans the four global shader calls");
+  if (plan.replacements.size() != 4) {
+    hooks_set_canvas2d(false);
+    return;
+  }
+
+  const Iface saved = g_iface;
+  g_iface.variant_get_ptr_constructor = &fake_ptr_constructor;
+  g_iface.variant_get_ptr_destructor = nullptr;
+  g_iface.string_to_utf8_chars = &fake_utf8;
+  g_iface.variant_get_type = &fake_variant_type;
+  g_iface.get_variant_to_type_constructor = &fake_from_variant;
+  g_iface.variant_booleanize = &fake_booleanize;
+  rs::Mirror &mirror = rs::mirror_instance();
+  for (const auto &slot : plan.replacements) {
+    expect(slot.hook && slot.standby && slot.lean_hook, "a global call is in all three tables");
+  }
+  // 0: the armed thunk with the attachment open; 1: with it closed; 2: the lean table. Each takes a
+  // name of its own through remove, add, set and override, and the table of globals shows each.
+  const char *names[3] = {"wind_open", "wind_closed", "wind_lean"};
+  for (int table = 0; table < 3; ++table) {
+    if (table == 0) {
+      hooks_attachment_open();
+    }
+    const std::string name = names[table];
+    for (const int index : {2, 1, 3, 4}) {
+      const FakeVariant value{GDEXTENSION_VARIANT_TYPE_FLOAT, 0.125 * index};
+      for (const auto &slot : plan.replacements) {
+        if (slot.index != static_cast<std::size_t>(index)) continue;
+        void *thunk = table == 2 ? slot.lean_hook : slot.hook;
+        const std::uint64_t before = mirror.global_shader_call_count();
+        forwarded = GlobalForwarded();
+        if (index == 1) {
+          *slot.original_out = reinterpret_cast<void *>(&global_add);
+          reinterpret_cast<void (*)(void *, const void *, std::int32_t, const void *)>(thunk)(
+              nullptr, &name, static_cast<std::int32_t>(rs::GlobalType::Float), &value);
+        } else if (index == 2) {
+          *slot.original_out = reinterpret_cast<void *>(&global_remove);
+          reinterpret_cast<void (*)(void *, const void *)>(thunk)(nullptr, &name);
+        } else {
+          *slot.original_out = reinterpret_cast<void *>(&global_set);
+          reinterpret_cast<void (*)(void *, const void *, const void *)>(thunk)(nullptr, &name,
+                                                                                &value);
+        }
+        const bool removes = index == 2;
+        expect(forwarded.calls == 1 && forwarded.name == &name &&
+                   forwarded.value == (removes ? nullptr : &value) &&
+                   forwarded.type ==
+                       (index == 1 ? static_cast<std::int32_t>(rs::GlobalType::Float) : 0) &&
+                   forwarded.noted_before == before,
+               "the engine gets the call once, unchanged, before it is recorded");
+        const auto seen = mirror.global_shader_value(name);
+        expect(mirror.global_shader_call_count() == before + 1 &&
+                   (removes ? !seen
+                            : seen && seen->type == rs2::VariantType::Float &&
+                                  seen->floats == std::vector<double>{0.125 * index}),
+               "the call reaches the table with its name, declared type and value");
+      }
+    }
+    if (table == 0) {
+      hooks_attachment_close();
+    }
+  }
+  const std::uint64_t kept = mirror.global_shader_call_count();
+  mirror.reset();
+  expect(mirror.global_shader_call_count() == kept &&
+             mirror.global_shader_value("wind_lean").has_value(),
+         "a mirror reset keeps the globals");
+  g_iface = saved;
+  hooks_set_canvas2d(false);
+}
+
+// canvas2d: the armed global hook adopts the texture that its call leaves a sampler showing, while
+// adoption runs.
+// canvas2d: the proof of a global's texture goes when the engine frees the texture, by each of the
+// four hooks that hear of it, with no stream.
+void test_canvas2d_global_proof_free() {
+  using namespace grc;
+  // A GL host: only a texture's class proves it 2D, so only there is a proof kept.
+  rs::adopt_resources_begin(rs::AdoptFault::None, /*dummy_host=*/false);
+  rs::adopt_resources_end();
+  fake::World &world = fake::world();
+  const std::size_t before = rs::global_texture_proof_count();
+  for (const std::uint64_t rid : {0xabf001, 0xabf002, 0xabf003, 0xabf004}) {
+    auto &texture = world.make({"Object", "Resource", "Texture", "ImageTexture", "Texture2D"}, rid);
+    rs::prove_global_texture(&texture, rid);
+  }
+  expect(rs::global_texture_proof_count() == before + 4, "a 2D resource proves its texture");
+  Calibration calib;
+  calib.slots = {{"free", 1}, {"texture_replace", 2}};
+  hooks_set_viewports(false, false);
+  hooks_set_canvas2d(true);
+  HookPlan plan;
+  hooks_plan(calib, &plan);
+  hooks_attachment_open();
+  for (const auto &slot : plan.replacements) {
+    if (slot.lean_hook == nullptr) continue;
+    const bool freeing = slot.index == 1;
+    *slot.original_out = freeing ? reinterpret_cast<void *>(&free_original)
+                                 : reinterpret_cast<void *>(&replace_original);
+    for (const bool lean : {true, false}) {
+      void *hook = lean ? slot.lean_hook : slot.hook;
+      const std::uint64_t rid = (freeing ? 0xabf001 : 0xabf003) + (lean ? 0 : 1);
+      const std::size_t held = rs::global_texture_proof_count();
+      if (freeing) {
+        reinterpret_cast<void (*)(void *, Rid)>(hook)(nullptr, {rid});
+      } else {
+        reinterpret_cast<void (*)(void *, Rid, Rid)>(hook)(nullptr, {77}, {rid});
+      }
+      const std::string what = std::string(lean ? "a lean " : "a ") +
+                               (freeing ? "free" : "texture_replace") + " drops the proof";
+      expect(rs::global_texture_proof_count() == held - 1, what.c_str());
+    }
+  }
+  expect(rs::global_texture_proof_count() == before, "no proof outlives its texture");
+  hooks_attachment_close();
+  hooks_set_canvas2d(false);
+}
+
+void test_canvas2d_global_texture_hook() {
+  using namespace grc;
+  Calibration calib;
+  for (const char *name : kGlobalShaderCalls) calib.slots.emplace_back(name, calib.slots.size() + 1);
+  hooks_set_viewports(false, false);
+  hooks_set_canvas2d(true);
+  HookPlan plan;
+  hooks_plan(calib, &plan);
+  // Adoption looks up its engine methods once and keeps them, as at arm. It needs the whole fake
+  // engine, so this comes before the hook's own decoding fakes replace parts of it.
+  std::string missing;
+  expect(rs::adopt_binds_ready(&missing), "adoption finds its engine methods");
+  const Iface saved = g_iface;
+  g_iface.variant_get_ptr_constructor = &fake_ptr_constructor;
+  g_iface.variant_get_ptr_destructor = nullptr;
+  g_iface.string_to_utf8_chars = &fake_utf8;
+  g_iface.variant_get_type = &fake_variant_type;
+  g_iface.get_variant_to_type_constructor = &fake_from_variant;
+  g_iface.variant_booleanize = &fake_booleanize;
+  // Adoption reads a cold texture back from the server: the reads are what it was asked to adopt.
+  std::vector<std::uint64_t> reads;
+  fake::World &world = fake::world();
+  world.singletons["RenderingServer"] = &world.make({"Object", "RenderingServer"});
+  world.overrides["RenderingServer.texture_2d_get"] =
+      [&reads](fake::Object *, const GDExtensionConstTypePtr *args, void *) {
+        reads.push_back(fake::arg_u64(args, 0));
+      };
+  rs::Mirror &mirror = rs::mirror_instance();
+  mirror.set_canvas2d(true);
+  mirror.reset();
+  mirror.set_root(7, 8, rs2::kIdentityXform);
+  rs::mirror_enable(true);
+  rs::resource_log().start(0, 0, false);
+  // As on a headless host: a GL host refuses a texture it cannot prove to be 2D, which is not what
+  // this is about, and this fake has no renderer to say otherwise.
+  rs::adopt_resources_begin(rs::AdoptFault::None, /*dummy_host=*/true);
+  hooks_attachment_open();
+  const auto call = [&plan](std::size_t index, const std::string &name, std::int32_t type,
+                            const FakeVariant &value) {
+    for (const auto &slot : plan.replacements) {
+      if (slot.index != index) continue;
+      if (index == 1) {
+        *slot.original_out = reinterpret_cast<void *>(&global_add);
+        reinterpret_cast<void (*)(void *, const void *, std::int32_t, const void *)>(slot.hook)(
+            nullptr, &name, type, &value);
+      } else {
+        *slot.original_out = reinterpret_cast<void *>(&global_set);
+        reinterpret_cast<void (*)(void *, const void *, const void *)>(slot.hook)(nullptr, &name,
+                                                                                &value);
+      }
+    }
+  };
+  const auto texture = [](std::uint64_t rid) {
+    return FakeVariant{GDEXTENSION_VARIANT_TYPE_RID, static_cast<double>(rid)};
+  };
+  const auto sampler = static_cast<std::int32_t>(rs::GlobalType::Sampler2d);
+  const std::string added = "hook_added", cleared = "hook_cleared", number = "hook_number";
+  mirror.global_shader_call({rs::GlobalShaderCall::Remove, added, 0, {}});
+  call(1, added, sampler, texture(0xabe001));
+  expect(reads == std::vector<std::uint64_t>{0xabe001}, "an added sampler's texture is adopted");
+  call(3, added, 0, texture(0xabe002));
+  expect(reads.size() == 2 && reads.back() == 0xabe002, "so is the one a set gives it");
+  mirror.global_shader_call({rs::GlobalShaderCall::Remove, number, 0, {}});
+  call(1, number, static_cast<std::int32_t>(rs::GlobalType::Float),
+       FakeVariant{GDEXTENSION_VARIANT_TYPE_FLOAT, 2.0});
+  expect(reads.size() == 2, "a number names no texture");
+  // Clearing an override shows the value under it, which the call does not carry.
+  hold_global_texture(mirror, cleared.c_str(), 0xabe003);
+  call(4, cleared, 0, FakeVariant{GDEXTENSION_VARIANT_TYPE_NIL, 0.0});
+  expect(reads.size() == 3 && reads.back() == 0xabe003,
+         "a cleared override adopts the value under it");
+  hooks_attachment_close();
+  rs::adopt_resources_end();
+  for (const std::uint64_t rid : {0xabe001, 0xabe002, 0xabe003}) mirror.forget_freed_rid(rid);
+  rs::resource_log().stop();
+  rs::mirror_enable(false);
+  mirror.set_canvas2d(false);
+  world.overrides.erase("RenderingServer.texture_2d_get");
+  g_iface = saved;
+  hooks_set_canvas2d(false);
+  hooks_set_viewports(true, false);
+}
+
+// The hooks' fake engine for the shader and material calls: each create names the next RID.
+std::uint64_t next_rid = 0;
+Rid rid_from_code(void *, const void *, const void *) { return {next_rid}; }
+Rid rid_create(void *) { return {next_rid}; }
+void code_original(void *, Rid, const void *) {}
+void material_shader_original(void *, Rid, Rid) {}
+
+// canvas2d: a global that lifts or refuses a shader moves the resource log as it moves the mirror:
+// the shader's status, reason and version, and the versions of the materials that use it.
+void test_canvas2d_global_shader_log() {
+  using namespace grc;
+  using rs::GlobalShaderCall;
+  Calibration calib;
+  calib.slots = {{"shader_create_from_code", 0}, {"shader_set_code", 1}, {"material_create", 2},
+                 {"material_set_shader", 3}, {"free", 4}};
+  HookPlan plan;
+  hooks_plan(calib, &plan);
+  void *table[] = {nullptr, nullptr, reinterpret_cast<void *>(&rid_from_code),
+                   reinterpret_cast<void *>(&code_original), reinterpret_cast<void *>(&rid_create),
+                   reinterpret_cast<void *>(&material_shader_original),
+                   reinterpret_cast<void *>(&free_original)};
+  struct Server { void **vptr; } server{table + 2};
+  ShadowVtable shadow;
+  std::string error;
+  expect(shadow.build(&server, 5, plan.replacements, &error), "global shader log: vtable builds");
+  expect(shadow.publish(ShadowVtable::Table::Armed), "global shader log: vtable arms");
+  hooks_attachment_open();
+
+  rs::Mirror &mirror = rs::mirror_instance();
+  rs::ResourceLog &log = rs::resource_log();
+  const auto session = [&] {
+    mirror.set_canvas2d(true);
+    mirror.reset();
+    mirror.set_root(7, 8, rs2::kIdentityXform);
+    rs::mirror_enable(true);
+    log.set_canvas2d(true);
+    log.start(0, 0, true);
+  };
+  const std::string wind =
+      "shader_type canvas_item;\nglobal uniform float wind;\nvoid fragment() { COLOR.a = wind; }\n";
+  const std::string windier = wind + "// again\n";
+  const auto create_shader = [&](std::uint64_t rid) {
+    next_rid = rid;
+    reinterpret_cast<Rid (*)(void *, const void *, const void *)>(server.vptr[0])(&server, &wind,
+                                                                                nullptr);
+  };
+  const auto set_code = [&](std::uint64_t rid, const std::string &code) {
+    reinterpret_cast<void (*)(void *, Rid, const void *)>(server.vptr[1])(&server, {rid}, &code);
+  };
+  const auto create_material = [&](std::uint64_t rid, std::uint64_t shader) {
+    next_rid = rid;
+    reinterpret_cast<Rid (*)(void *)>(server.vptr[2])(&server);
+    reinterpret_cast<void (*)(void *, Rid, Rid)>(server.vptr[3])(&server, {rid}, {shader});
+  };
+  const auto declare = [&](bool known) {
+    mirror.global_shader_call({GlobalShaderCall::Remove, "wind", 0, {}});
+    if (!known) return;
+    rs::GlobalValue value;
+    value.kind = rs::GlobalValue::Kind::Float;
+    value.d = 1.0;
+    mirror.global_shader_call({GlobalShaderCall::Add, "wind",
+                               static_cast<std::int32_t>(rs::GlobalType::Float), value});
+  };
+  // The frame callback's two judging calls, each followed by the drain.
+  const auto service = [&] {
+    mirror.service_globals();
+    hooks_log_global_verdicts();
+  };
+  std::uint64_t seq = 0;
+  const auto snapshot = [&] {
+    ++seq;
+    auto state = mirror.snapshot(seq, seq).state;
+    hooks_log_global_verdicts();
+    return state;
+  };
+  // Shader 1 and every material: the log's entries against the mirror's.
+  const auto agree = [&](bool ok, std::uint64_t shader_rid, const char *what) {
+    const auto state = snapshot();
+    const auto *entry = rs::ResourceLogTestAccess::shader(log, shader_rid);
+    bool found = false;
+    for (const auto &shader : state.shaders) {
+      found = true;
+      expect(entry != nullptr && entry->version == shader.version &&
+                 (entry->status == "ok") == (shader.status == rs2::ShaderStatus::Ok) &&
+                 (shader.status == rs2::ShaderStatus::Ok) == ok &&
+                 entry->reason == (ok ? "" : "shader-global-uniform"),
+             what);
+    }
+    expect(found, what);
+    for (const auto &material : state.materials) {
+      // The materials are RIDs 0x701.. in the order of their ids.
+      expect(rs::ResourceLogTestAccess::material_version(log, 0x700 + material.id) ==
+                 material.version,
+             what);
+    }
+  };
+  // The log's lines for re-judged shaders since the last call.
+  const auto rejudged_lines = [&] {
+    const std::string text = log.take_lines();
+    std::size_t count = 0;
+    for (std::size_t at = text.find("\"shader_rejudged\""); at != std::string::npos;
+         at = text.find("\"shader_rejudged\"", at + 1)) {
+      ++count;
+    }
+    return count;
+  };
+
+  session();
+  declare(false);
+  service();
+  create_shader(0x801);
+  create_material(0x701, 0x801);
+  agree(false, 0x801, "a shader reading an unknown global is refused in both");
+  log.take_lines();
+
+  declare(true);
+  service();
+  expect(rejudged_lines() == 1, "a lift is one line, taken after service_globals()");
+  agree(true, 0x801, "a global that lifts a shader lifts it in the log, with its material");
+  expect(rejudged_lines() == 0, "each change is taken once");
+  create_material(0x702, 0x801);
+  agree(true, 0x801, "a new material on a lifted shader");
+  set_code(0x801, windier);
+  agree(true, 0x801, "a lifted shader's new code is lifted in the log too");
+
+  log.take_lines();
+  declare(false);
+  agree(false, 0x801, "a refusal that the snapshot judged reaches the log");
+  expect(rejudged_lines() == 1, "once, whichever call ran first");
+  set_code(0x801, wind);
+  agree(false, 0x801, "a refused shader's new code stays refused in both");
+
+  // Judged, and not taken before the shader goes: the materials still count both changes.
+  declare(true);
+  mirror.service_globals();
+  reinterpret_cast<void (*)(void *, Rid)>(server.vptr[4])(&server, {0x801});
+  hooks_log_global_verdicts();
+  const auto freed = snapshot();
+  expect(freed.materials.size() == 2, "both materials stay");
+  for (const auto &material : freed.materials) {
+    expect(rs::ResourceLogTestAccess::material_version(log, 0x700 + material.id) == material.version,
+           "a shader freed before its verdict is taken leaves the material versions equal");
+  }
+
+  // Judged, and not taken before the next stream, which sees the same shader and material again.
+  create_shader(0x802);
+  create_material(0x703, 0x802);
+  declare(false);
+  mirror.service_globals();
+  log.stop();
+  session();
+  create_shader(0x802);
+  create_material(0x703, 0x802);
+  log.take_lines();
+  hooks_log_global_verdicts();
+  expect(log.take_lines().empty() &&
+             rs::ResourceLogTestAccess::material_version(log, 0x703) == 2,
+         "a stream's verdicts do not reach the next one");
+  // The next stream judges a shader against the published table before it publishes again.
+  declare(true);
+  service();
+  log.stop();
+  session();
+  create_shader(0x803);
+  agree(true, 0x803, "a shader of the next stream agrees from its first entry");
+  declare(false);
+  service();
+  agree(false, 0x803, "and after a change there");
+
+  log.stop();
+  rs::mirror_enable(false);
+  mirror.set_canvas2d(false);
+  log.set_canvas2d(false);
+  bool was_shadow = false, restored = false;
+  expect(shadow.disarm(&was_shadow, &restored) && was_shadow && restored,
+         "global shader log: vtable restores engine");
+  hooks_attachment_close();
+}
+
 }  // namespace
 
 int main() {
@@ -224,7 +847,13 @@ int main() {
   test_internal_shader(true);
   test_shader_text_replaced_mid_hook();
   registry_configure(false, RegistryFault::None);
+  test_canvas2d_global_shader_log();
   test_late_version_plans();
+  test_canvas2d_root_hooks();
+  test_lean_canvas_shading();
+  test_canvas2d_global_hooks();
+  test_canvas2d_global_proof_free();
+  test_canvas2d_global_texture_hook();
 #ifdef _WIN32
   _putenv_s("GRC_STREAM_VERSION", "24");
 #else

@@ -441,6 +441,7 @@ function replayLog(lines: readonly HookLine[]): LogSnapshot[] {
       case "canvas_texture_set_channel":
       case "canvas_texture_set_texture_filter":
       case "canvas_texture_set_texture_repeat":
+      case "canvas_texture_set_shading_parameters":
         // Only an update to an id this replica already has live (created with a real rid).
         if (l.id !== null && state.has(l.id)) set(l.id);
         break;

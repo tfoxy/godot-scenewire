@@ -155,11 +155,15 @@
 #ifndef GRC_RS_RESOURCE_LOG_H
 #define GRC_RS_RESOURCE_LOG_H
 
+#include "rs_shader_payload.h"
+#include "rs2_snapshot_wire.h"
 #include "rs_dev_paths.h"
+#include "rs_globals.h"
 #include <atomic>
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <set>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -264,6 +268,9 @@ struct ShaderCopy {
                                        // payload-unavailable
   std::string mode;                    // the first `shader_type <id>;`'s id, "" when none found
   std::vector<std::string> uses;       // D11's informational categories
+  // canvas2d: the `global uniform` declarations (rs_shader_payload.h ShaderScan); never logged.
+  std::vector<ShaderGlobal> globals;
+  bool globals_parsed = true;
   bool builtin = false;                // D7: CanvasItemMaterial-recognized
   std::string builtin_blend_mode;      // valid iff builtin
   std::string builtin_light_mode;      // valid iff builtin
@@ -434,6 +441,15 @@ class ResourceLog {
                                  std::int32_t filter, bool omitted = false);
   void canvas_texture_set_repeat(const TapContext &ctx, std::uint64_t canvas_texture,
                                  std::int32_t repeat, bool omitted = false);
+  // canvas2d (render-stream.md "Canvas texture maps"), in step with Mirror::set_canvas2d: a
+  // non-null normal/specular channel is no refusal, the shading parameters version the entry, and
+  // a freed map leaves its channel. Off (the default) none of that happens.
+  void set_canvas2d(bool on);
+  void canvas_texture_set_shading(const TapContext &ctx, std::uint64_t canvas_texture,
+                                  const rs2::Color4 &color, float shininess, bool omitted = false);
+  // canvas2d, after the calls that replay an adopted canvas texture: the mirror publishes it as
+  // one entry at version 1, so the log states that entry in an `adopt` line.
+  void canvas_texture_adopted(const TapContext &ctx, std::uint64_t canvas_texture);
 #if SCENEWIRE_DEV_PATHS
   void canvas_item_set_default_texture_filter(const TapContext &ctx, std::uint64_t item,
                                               std::int32_t filter);
@@ -506,6 +522,11 @@ class ResourceLog {
   // logged with a null id and changes nothing (as an unknown texture's update, Q3).
   void shader_set_code(const TapContext &ctx, std::uint64_t rid, const ShaderCopy &copy,
                        bool omitted = false);
+  // canvas2d: the mirror judged a shader again because the known globals changed
+  // (Mirror::take_global_shader_verdicts): the shader takes that verdict and a new version, and so
+  // do the materials the mirror listed. One line, for the shader; a reader replays it as a free of a
+  // shader, over every material whose last shader was this one.
+  void shader_rejudged(const TapContext &ctx, const GlobalShaderVerdict &verdict);
   // shader_set_default_texture_parameter: the existing shader's version + 1; unknown as above.
   // `name` is the decoded parameter name (`param`); `texture` is resolved against this log's own
   // texture registry for `ref_id` when known.
@@ -541,6 +562,8 @@ class ResourceLog {
                                                  const std::string &name,
                                                  const MaterialParamCopy &copy);
   void canvas_set_modulate(const TapContext &ctx, std::uint64_t canvas);
+  // canvas2d: kind "global"; `param` is the global's name, `param_type` the value's type.
+  void global_shader_parameter(const TapContext &ctx, const GlobalShaderRecord &record);
   void canvas_light_attach_to_canvas(const TapContext &ctx, std::uint64_t light,
                                      std::uint64_t canvas);
 
@@ -569,6 +592,7 @@ class ResourceLog {
   void canvas_item_set_instance_shader_parameter(const TapContext &, std::uint64_t,
                                                 const std::string &, const MaterialParamCopy &) {}
   void canvas_set_modulate(const TapContext &, std::uint64_t) {}
+  void global_shader_parameter(const TapContext &, const GlobalShaderRecord &) {}
   void canvas_light_attach_to_canvas(const TapContext &, std::uint64_t, std::uint64_t) {}
   void viewport_remove_canvas(const TapContext &, std::uint64_t, std::uint64_t) {}
   void viewport_set_global_canvas_transform(const TapContext &, std::uint64_t, const float *) {}
@@ -645,6 +669,8 @@ class ResourceLog {
     std::int32_t filter = 0;  // kind canvas
     std::int32_t repeat = 0;
     std::map<std::int32_t, std::uint64_t> channels;
+    // kind canvas, canvas2d: specular red, green, blue and shininess (Godot's defaults).
+    std::array<float, 4> shading = {1.0f, 1.0f, 1.0f, 1.0f};
     std::uint64_t target_id = 0;  // VS2, kind proxy: the texture id an `ok` proxy reads through
     bool route_tried = false;     // VS2, kind proxy: the node route tried this pointing
   };
@@ -747,8 +773,15 @@ class ResourceLog {
   std::atomic<bool> active_{false};
   std::uint64_t t0_ns_ = 0;
   std::uint64_t root_viewport_ = 0;
+  bool canvas2d_ = false;  // under mutex_
   std::uint64_t next_id_ = 1;
   std::map<std::uint64_t, Entry> by_rid_;
+  // canvas2d: a normal or specular map's RID, to the canvas textures that draw with it, so that a
+  // free visits those and not every entry.
+  std::unordered_map<std::uint64_t, std::set<std::uint64_t>> map_users_;
+  // `rid`'s entry takes (`use`) or leaves (`drop`) its places in map_users_; under mutex_.
+  void use_maps_locked(std::uint64_t rid, const Entry &entry);
+  void drop_maps_locked(std::uint64_t rid, const Entry &entry);
   // VS2: viewport RID -> its `viewport` texture (id, version); render-target RID -> viewport RID.
   std::map<std::uint64_t, Entry> viewport_by_rid_;
   std::map<std::uint64_t, std::uint64_t> rt_viewport_;

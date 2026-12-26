@@ -259,6 +259,23 @@ struct ViewportInfo {
   Snap2DInfo snap_2d;
 };
 
+// render-stream.md "Canvas 2D": the session's `canvas2d` grant, version 1: how the host's renderer
+// samples canvas textures whose filter uses mipmaps.
+struct Canvas2dInfo {
+  bool mipmap_blend_nearest = false;  // `mipmap_blend` "nearest", else "linear"
+  std::uint32_t anisotropy = 4;       // 1, 2, 4, 8 or 16
+  float mipmap_bias = 0.0f;           // finite
+};
+
+// render-stream.md "Canvas 2D": the root viewport state a `canvas2d` transaction carries, always
+// complete. The clear colour is finite.
+struct RootView {
+  std::uint32_t canvas_cull_mask = 0xFFFFFFFFu;
+  bool snap_2d_transforms = false;
+  bool snap_2d_vertices = false;
+  Color4 clear_color = {0.0f, 0.0f, 0.0f, 1.0f};
+};
+
 // render-stream.md "Session record": a new session key, right after `features`.
 struct PublicationInfo {
   PublicationMode mode = PublicationMode::EveryFrame;
@@ -345,6 +362,8 @@ struct Session {
   ProtocolVersion version = ProtocolVersion::V24;
   bool client_tweens = false;  // Live hello grant only; ordinary file sinks leave it off.
   bool input_echo = false;  // Live hello grant only.
+  // Set by the host's switch, for live connections and file sinks alike.
+  std::optional<Canvas2dInfo> canvas2d;
   bool rigid3d = false;  // Live hello grant only.
   std::optional<PreviewGrant> loading_previews;  // /21 live hello grant only.
   bool client_flipbooks = false;  // Live hello grant only.
@@ -429,6 +448,9 @@ enum class UnsupportedReason : std::uint8_t {
   Viewport3d,      // viewport_attach_camera: a viewport renders 3D content
   ViewportHdr2d,   // viewport_set_use_hdr_2d
   ViewportMsaa2d,  // viewport_set_msaa_2d
+  // canvas2d, session-level (render-stream.md "Canvas texture maps"): a live canvas texture has a
+  // normal or specular map that cannot be delivered.
+  CanvasTextureChannel,
 };
 inline const char *to_wire(UnsupportedReason v) {
   switch (v) {
@@ -453,6 +475,7 @@ inline const char *to_wire(UnsupportedReason v) {
   case UnsupportedReason::CanvasFollowViewport: return "canvas-follow-viewport";
   case UnsupportedReason::GlobalCanvasTransform: return "global-canvas-transform";
   case UnsupportedReason::Snap2d: return "snap-2d";
+  case UnsupportedReason::CanvasTextureChannel: return "canvas-texture-channel";
   case UnsupportedReason::UnknownMultimesh: return "unknown-multimesh";
   case UnsupportedReason::UnsupportedMultimesh: return "unsupported-multimesh";
   case UnsupportedReason::UnknownParticles: return "unknown-particles";
@@ -499,6 +522,11 @@ struct Snapshot {
   // P3-TM (render-stream.md "Transaction record"): the host's shader time at this frame, set exactly
   // when the session carries it and the state holds an `ok` shader whose `uses` names `time`.
   std::optional<double> shader_time;
+  std::optional<RootView> root_view;  // set exactly under the canvas2d grant
+  // canvas2d: the global shader parameters whose value the host knows, strictly ascending by
+  // param_name_less, a sampler's `tex` naming an entry of `textures`; null when there is none.
+  // Shared and immutable: a patch from a base that holds the same table compares nothing.
+  std::shared_ptr<const std::vector<Param>> globals;
   Filter default_texture_filter = Filter::Nearest;    // new at /2: never Default on the wire
   Repeat default_texture_repeat = Repeat::Disabled;   // new at /2: never Default on the wire
   // shared, immutable entries; a copy shares every chunk.
@@ -549,6 +577,11 @@ struct Transaction {
   std::vector<UnsupportedRef> unsupported;
   UnknownItems unknown_items;  // complete, never patched
   std::optional<double> shader_time;  // P3-TM: /10 on; complete, never patched
+  std::optional<RootView> root_view;  // canvas2d only; complete, never patched
+  // canvas2d, a state table keyed by name: every global in a full, the new and changed ones in a
+  // patch, and the names that left it. Both in the order of Snapshot::globals.
+  std::vector<Param> globals;
+  std::vector<std::string> removed_globals;
   // true in a /11 patch whose `unsupported` equals
   // the base's, which then encodes as null. `unsupported` still holds the (equal) list.
   bool unsupported_as_base = false;

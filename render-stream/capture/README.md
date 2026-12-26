@@ -25,35 +25,36 @@ beside the library.
 
 ## What lives where (`src/`)
 
-| Files                                                                                                                       | Owns                                                                                                                    |
-| --------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| `entry*.cpp`, `entry_internal.h`                                                                                            | GDExtension entry point, the arming decision, stream start and stop, the per-frame callback, evidence files, live setup |
-| `hooks*.*`, `vtable.*`, `iface.*`                                                                                           | The recording hooks on the engine's rendering server, shadow vtables, the GDExtension C interface subset                |
-| `calib*.cpp`, `macho_image.*`, `pe_image.*`, `rs_canvas_texture_derive.*`                                                   | Calibration records, process fingerprints and the live checks that gate any write into engine memory                    |
-| `rs_registry.*`, `rs_adopt*.*`, `rs_reload.*`, `rs_warm.*`, `rs_standby.*`                                                  | The late-arm resource registry and arm-time adoption of existing resources                                              |
-| `rs2_codec.*`, `rs2_diff.*`, `rs13_predict.*`, `rs_publish.*`, `rs_item_meta*.*`, `rs_gate8_policy.*`                       | Wire encoding, diffing, record sinks, item metadata and the policy that selects the wire features                       |
-| `rs_texture_*.*`, `rs_basis_encode.*`, `rs_astc_*.*`, `rs_payload_rest.*`, `rs_hold.*`, `rs_evict.*`, `rs_resource_store.*` | Texture delivery, encoding, the cache, payloads at rest, the content-addressed store                                    |
-| `rs_live*.*`, `rs_ws.*`, `rs_http_coding.*`, `rs_expose.*`, `rs_carrier*.*`, `rs_net_module.*`                              | Live delivery: credit windows, the WebSocket server, carriers, exposure policy                                          |
-| `rs_tracks*.*`, `rs_track_caps.*`, `rs_audio*.*`, `audio_driver_*.*`, `grc_audio_*.h`                                       | Tracks (input, audio, others) and the audio capture path                                                                |
-| `rs_tweens*.*`, `rs_flipbooks*.*`, `rs_hints.*`                                                                             | Client-side tweens and flip-books, and resource hints                                                                   |
-| `rs_capture_*.*`, `rs_root_query.*`, `rs_variant.*`, `rs_setting.*`, `rs_platform_*.*`                                      | The engine-facing capture API class, root viewport query, variant helpers, settings and environment reads, OS shims     |
-| `report.*`, `rs_histogram.*`, `rs_resource_log.*`                                                                           | JSON writer and evidence helpers, histograms, the resource log                                                          |
+| Files                                                                                                                       | Owns                                                                                                                                                      |
+| --------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `entry*.cpp`, `entry_internal.h`                                                                                            | GDExtension entry point, the arming decision, stream start and stop, the per-frame callback, evidence files, live setup                                   |
+| `hooks*.*`, `vtable.*`, `iface.*`                                                                                           | The recording hooks on the engine's rendering server, shadow vtables, the GDExtension C interface subset                                                  |
+| `calib*.cpp`, `macho_image.*`, `pe_image.*`, `rs_canvas_texture_derive.*`                                                   | Calibration records, process fingerprints and the live checks that gate any write into engine memory                                                      |
+| `rs_registry.*`, `rs_adopt*.*`, `rs_reload.*`, `rs_warm.*`, `rs_standby.*`                                                  | The late-arm resource registry and arm-time adoption of existing resources                                                                                |
+| `rs2_codec.*`, `rs2_diff.*`, `rs13_predict.*`, `rs_publish.*`, `rs_item_meta*.*`, `rs_gate8_policy.*`                       | Wire encoding, diffing, record sinks, item metadata and the policy that selects the wire features                                                         |
+| `rs_texture_*.*`, `rs_basis_encode.*`, `rs_astc_*.*`, `rs_payload_rest.*`, `rs_hold.*`, `rs_evict.*`, `rs_resource_store.*` | Texture delivery, encoding, the cache, payloads at rest, the content-addressed store                                                                      |
+| `rs_live*.*`, `rs_ws.*`, `rs_http_coding.*`, `rs_expose.*`, `rs_carrier*.*`, `rs_net_module.*`                              | Live delivery: credit windows, the WebSocket server, carriers, exposure policy                                                                            |
+| `rs_tracks*.*`, `rs_track_caps.*`, `rs_audio*.*`, `audio_driver_*.*`, `grc_audio_*.h`                                       | Tracks (input, audio, others) and the audio capture path                                                                                                  |
+| `rs_globals.*`, `rs_project_globals.*`                                                                                      | `GRC_CANVAS2D` global shader parameters: declarations, values and overrides with Godot's casts, and the project settings read under `GRC_GLOBALS=project` |
+| `rs_tweens*.*`, `rs_flipbooks*.*`, `rs_hints.*`                                                                             | Client-side tweens and flip-books, and resource hints                                                                                                     |
+| `rs_capture_*.*`, `rs_root_query.*`, `rs_variant.*`, `rs_setting.*`, `rs_platform_*.*`                                      | The engine-facing capture API class, root viewport query, variant helpers, settings and environment reads, OS shims                                       |
+| `report.*`, `rs_histogram.*`, `rs_resource_log.*`                                                                           | JSON writer and evidence helpers, histograms, the resource log                                                                                            |
 
 `cmake/capture-sources.cmake` lists the library's sources. Tests that read a source file by path
 (`test/*-source-test.py`, `rs_detach_release`, `rs_standby`) name it in `CMakeLists.txt` or in the script.
 
 ## The retained canvas mirror
 
-| Source                    | Owns                                                                                                  |
-| ------------------------- | ----------------------------------------------------------------------------------------------------- |
-| `rs_mirror.cpp`           | Session setup, process-wide mirror, canvas and item state, and basic drawing commands                 |
-| `rs_mirror_textures.cpp`  | Textures and proxies, textured drawing commands, texture filtering, texture adoption and placeholders |
-| `rs_mirror_meshes.cpp`    | Meshes, mesh surfaces and multimeshes                                                                 |
-| `rs_mirror_particles.cpp` | Particle emitters and particle commands                                                               |
-| `rs_mirror_materials.cpp` | Canvas textures, shaders, materials, and shader and material adoption                                 |
-| `rs_mirror_publish.cpp`   | Published item and canvas state, full walks and shadow comparisons                                    |
-| `rs_mirror_snapshot.cpp`  | Snapshot assembly, resource publication and resource recovery                                         |
-| `rs_mirror_surfaces.cpp`  | Viewport surfaces, render targets and viewport 3D state                                               |
+| Source                    | Owns                                                                                                                        |
+| ------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `rs_mirror.cpp`           | Session setup, process-wide mirror, canvas and item state, and basic drawing commands                                       |
+| `rs_mirror_textures.cpp`  | Textures and proxies, textured drawing commands, texture filtering, texture adoption and placeholders                       |
+| `rs_mirror_meshes.cpp`    | Meshes, mesh surfaces and multimeshes                                                                                       |
+| `rs_mirror_particles.cpp` | Particle emitters and particle commands                                                                                     |
+| `rs_mirror_materials.cpp` | Canvas textures with their maps and shading, shaders, materials, global shader parameters, and shader and material adoption |
+| `rs_mirror_publish.cpp`   | Published item and canvas state, full walks and shadow comparisons                                                          |
+| `rs_mirror_snapshot.cpp`  | Snapshot assembly, resource publication and resource recovery                                                               |
+| `rs_mirror_surfaces.cpp`  | Viewport surfaces, render targets and viewport 3D state                                                                     |
 
 `rs_mirror_internal.h` defines the shared helpers and nine inline member functions used by the mirror sources.
 `rs_mirror.h` defines `peek_item` and `queue_proxy_use` inline so the wrappers in that header can call them.
@@ -88,33 +89,33 @@ beside the library.
 
 ## Arm-time adoption
 
-| Source                   | Owns                                                                                                                           |
-| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------ |
-| `rs_adopt.cpp`           | Engine-free adoption plan application, the canvas and viewport walks, and the arm-time pass                                    |
-| `rs_adopt_state.cpp`     | Shared state and variables with startup initialization or destruction                                                          |
-| `rs_adopt_census.cpp`    | Font and theme census, census walks, and census queries                                                                        |
-| `rs_adopt_textures.cpp`  | Texture, CanvasTexture, proxy, mesh and multimesh adoption, texture reload, atlas lookup, and refusal records                  |
-| `rs_adopt_resources.cpp` | Resource staging and adoption, off-main queues and frame drains, texture proofs, warm and reload passes, eviction, and restore |
-| `rs_adopt_materials.cpp` | Uniforms, the node map and node-added hook, shader descriptors, material and shader adoption, and instance parameters          |
-| `rs_adopt_particles.cpp` | Process materials, the pre-draw pump, and adoption of emitters created before arm                                              |
-| `rs_adopt_nodes.cpp`     | Item identity, mouse-filter watches, adoption release and reset, and viewport textures reached through nodes                   |
+| Source                   | Owns                                                                                                                                           |
+| ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `rs_adopt.cpp`           | Engine-free adoption plan application, the canvas and viewport walks, and the arm-time pass                                                    |
+| `rs_adopt_state.cpp`     | Shared state and variables with startup initialization or destruction                                                                          |
+| `rs_adopt_census.cpp`    | Font and theme census, census walks, and census queries                                                                                        |
+| `rs_adopt_textures.cpp`  | Texture, CanvasTexture, proxy, mesh and multimesh adoption, texture reload, atlas lookup, and refusal records                                  |
+| `rs_adopt_resources.cpp` | Resource staging and adoption, off-main queues and frame drains, texture proofs, warm and reload passes, eviction, and restore                 |
+| `rs_adopt_materials.cpp` | Uniforms, the node map and node-added hook, shader descriptors, material and shader adoption, instance parameters, and global sampler textures |
+| `rs_adopt_particles.cpp` | Process materials, the pre-draw pump, and adoption of emitters created before arm                                                              |
+| `rs_adopt_nodes.cpp`     | Item identity, mouse-filter watches, adoption release and reset, and viewport textures reached through nodes                                   |
 
 `rs_adopt_internal.h` holds the shared types, the `extern` state declarations, and 19 inline helpers.
 
 ## The hooks
 
-| Source                | Owns                                                                                                                                  |
-| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| `hooks.cpp`           | Hook planning, image bindings, placeholders, `OffmainGuard`, test controls, counter access, and resource adoption, release, and reset |
-| `hooks_state.cpp`     | Shared state, startup initialization, and the `kSpecs` hook table                                                                     |
-| `hooks_canvas.cpp`    | Canvas item creation, clearing, drawing and setters, and their capture helpers                                                        |
-| `hooks_textures.cpp`  | Texture payloads and their worker, texture and CanvasTexture hooks, and texture cache reporting                                       |
-| `hooks_meshes.cpp`    | Mesh payloads, mesh hooks, and mesh adoption                                                                                          |
-| `hooks_materials.cpp` | Shader and material hooks, shader source and material parameter capture, canvas modulation, and light attachment                      |
-| `hooks_viewports.cpp` | Viewport and canvas hooks, texture proxies, scenarios, and the draw hook                                                              |
-| `hooks_particles.cpp` | Multimesh and particle hooks and their recording helpers                                                                              |
-| `hooks_lean.cpp`      | Registry-only thunks and the hooks shared by both thunk kinds                                                                         |
-| `hooks_json.cpp`      | Counter snapshots and JSON writers                                                                                                    |
+| Source                | Owns                                                                                                                                            |
+| --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `hooks.cpp`           | Hook planning, image bindings, placeholders, `OffmainGuard`, test controls, counter access, and resource adoption, release, and reset           |
+| `hooks_state.cpp`     | Shared state, startup initialization, and the `kSpecs` hook table                                                                               |
+| `hooks_canvas.cpp`    | Canvas item creation, clearing, drawing and setters, and their capture helpers                                                                  |
+| `hooks_textures.cpp`  | Texture payloads and their worker, texture and CanvasTexture hooks, and texture cache reporting                                                 |
+| `hooks_meshes.cpp`    | Mesh payloads, mesh hooks, and mesh adoption                                                                                                    |
+| `hooks_materials.cpp` | Shader and material hooks, shader source and material parameter capture, canvas modulation, light attachment, and global shader parameter calls |
+| `hooks_viewports.cpp` | Viewport and canvas hooks, texture proxies, scenarios, and the draw hook                                                                        |
+| `hooks_particles.cpp` | Multimesh and particle hooks and their recording helpers                                                                                        |
+| `hooks_lean.cpp`      | Registry-only thunks and the hooks shared by both thunk kinds                                                                                   |
+| `hooks_json.cpp`      | Counter snapshots and JSON writers                                                                                                              |
 
 `hooks_internal.h` holds the shared types, `extern` state declarations, `thunk_ptr` declarations,
 and 24 inline helpers. The source file that defines a hook also defines its `thunk_ptr<Id>()`.

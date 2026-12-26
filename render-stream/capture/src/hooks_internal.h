@@ -171,6 +171,17 @@ using FnRidToRid = RID (*)(void *, RID);
 //   1075: virtual void viewport_set_msaa_2d(RID p_viewport, ViewportMSAA p_msaa) = 0;
 //         (FnRidEnum)
 
+// canvas2d: the global shader parameter calls, planned only with GRC_CANVAS2D.
+//   virtual void global_shader_parameter_add(const StringName &p_name,
+//                  GlobalShaderParameterType p_type, const Variant &p_value) = 0;
+using FnGlobalShaderAdd = void (*)(void *, const void *, int32_t, const void *);
+//   virtual void global_shader_parameter_remove(const StringName &p_name) = 0;
+using FnGlobalShaderRemove = void (*)(void *, const void *);
+//   virtual void global_shader_parameter_set(const StringName &p_name, const Variant &p_value) = 0;
+//   virtual void global_shader_parameter_set_override(const StringName &p_name,
+//                                                     const Variant &p_value) = 0;
+using FnGlobalShaderSet = void (*)(void *, const void *, const void *);
+
 // Hook ids. The first eight are the gate -1 set and are required; the rest are
 // optional (see hooks.h).
 enum HookId : size_t {
@@ -347,6 +358,11 @@ enum HookId : size_t {
   kViewportSetSnap2dVerticesToPixel,
   kViewportSetMsaa2d,
   kInstanceSetScenario,
+  // canvas2d: conditional, see hooks_plan
+  kGlobalShaderParameterAdd,
+  kGlobalShaderParameterRemove,
+  kGlobalShaderParameterSet,
+  kGlobalShaderParameterSetOverride,
   kHookCount,
 };
 
@@ -354,6 +370,8 @@ constexpr HookId kFirstMultimeshHook = kMultimeshCreate;
 constexpr HookId kLastMultimeshHook = kMultimeshSetVisibleInstances;
 constexpr HookId kFirstParticlesHook = kParticlesCreate;
 constexpr HookId kLastParticlesHook = kParticlesSetInterpToEnd;
+constexpr HookId kFirstGlobalShaderHook = kGlobalShaderParameterAdd;
+constexpr HookId kLastGlobalShaderHook = kGlobalShaderParameterSetOverride;
 constexpr HookId kFirstViewportHook = kTextureProxyCreate;
 constexpr HookId kLastViewportHook = kInstanceSetScenario;
 constexpr size_t kViewportHookCount = 20;
@@ -385,6 +403,7 @@ extern std::vector<std::string> g_planned_names;
 extern std::vector<std::string> g_omitted_names;
 extern std::atomic<bool> g_viewports_live;
 extern bool g_viewport_no_adjacency;
+extern bool g_canvas2d;  // GRC_CANVAS2D, set before hooks_plan()
 extern std::atomic<uint64_t> g_frame;
 extern std::atomic<uint64_t> g_log_frame;
 
@@ -1046,6 +1065,9 @@ inline rs::PayloadCopy copy_payload(const ImageFacts &facts, const Ref *image, r
 }
 
 bool omitted(const char *op);
+// canvas2d: what the armed and lean global shader parameter hooks record, after forwarding the call.
+void record_global_shader_call(rs::GlobalShaderCall call, const void *name, int32_t type,
+                               const void *value);
 extern std::mutex g_texture_order;
 extern std::atomic<uint32_t> g_test_inflight_delay_ms;
 extern std::atomic<uint32_t> g_test_materialize_delay_ms;
@@ -1386,6 +1408,10 @@ template <> void *thunk_ptr<kViewportSetSnap2dTransformsToPixel>();
 template <> void *thunk_ptr<kViewportSetSnap2dVerticesToPixel>();
 template <> void *thunk_ptr<kViewportSetMsaa2d>();
 template <> void *thunk_ptr<kInstanceSetScenario>();
+template <> void *thunk_ptr<kGlobalShaderParameterAdd>();
+template <> void *thunk_ptr<kGlobalShaderParameterRemove>();
+template <> void *thunk_ptr<kGlobalShaderParameterSet>();
+template <> void *thunk_ptr<kGlobalShaderParameterSetOverride>();
 // The thunks for the signatures the engine profile selects over the kSpecs ones.
 void *viewport_set_size_views_thunk();
 void *particles_request_process_time_residual_thunk();

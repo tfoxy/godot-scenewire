@@ -131,6 +131,23 @@ bool parse_unknown_item_policy(const char *value, rs2::UnknownItemPolicy *out) {
 
 // GRC_FREEZE_PARTICLES, read at arm. off/0/empty (default) = off;
 // on/1 = the seat is particle-frozen. Any other value refuses.
+// canvas2d: what the stream needs before it opens. Returns the refusal reason, empty when ready.
+std::string open_canvas2d() {
+  if (!hooks_canvas2d_planned()) return "canvas2d-hooks-unavailable";
+  const int64_t slot = g_state.calib.slot("get_default_clear_color");
+  auto *const table = reinterpret_cast<void **>(g_state.facts.expected_vptr);
+  if (slot < 0 || table == nullptr || g_state.facts.singleton == nullptr) {
+    return "canvas2d-clear-color-unavailable";
+  }
+  rs2::Canvas2dInfo sampling;
+  if (!rs::canvas2d_sampling_run(g_state.rendering_method == "gl_compatibility", &sampling)) {
+    return "canvas2d-sampling-unreadable";
+  }
+  g_stream.canvas2d = sampling;
+  g_stream.clear_color_getter = table[slot];
+  return std::string();
+}
+
 bool parse_freeze_particles(const char *value, bool *out) {
   if (value == nullptr || std::strcmp(value, "") == 0 || std::strcmp(value, "off") == 0 ||
       std::strcmp(value, "0") == 0) {
@@ -500,6 +517,18 @@ void stream_start() {
         live_decided("refused", "stream refused: " + g_viewports.error);
       }
       return;
+    }
+    if (g_rearm.canvas2d) {
+      const std::string why = open_canvas2d();
+      if (!why.empty()) {
+        log_line("stream: refused canvas2d (" + why + ")");
+        g_stream.status = "refused";
+        g_stream.reason = why;
+        if (!g_live.listen.empty()) {
+          live_decided("refused", "stream refused: " + why);
+        }
+        return;
+      }
     }
     // Viewport capture requires all twenty hooks and GRC_VIEWPORTS enabled.
     g_viewports.stream_live = hooks_viewports_live();
@@ -1111,6 +1140,7 @@ void stream_start() {
   }
   session.unknown_item_policy = g_stream.unknown_item_policy;
   session.viewports = viewports_mode();
+  session.canvas2d = g_stream.canvas2d;
 
   if (!stream_open_sink(g_stream.path, &g_stream.full_sink) ||
       !stream_open_sink(g_stream.patch_path, &g_stream.patch_sink)) {
@@ -1733,6 +1763,7 @@ void stream_start() {
       tmpl.resources.auth = live_auth;  // G2e: "bearer" exactly when GRC_LIVE_AUTH=token.
       tmpl.resources.mesh_dynamic = g_stream.mesh_dynamic;  // W11b: encoded at /11 only
       live_config.rigid3d = g_rearm.rigid3d;
+      live_config.canvas2d = g_rearm.canvas2d;
       if (g_api_arm.capture_frames) {
         live_config.capture_selected = [](const rs2::Session &selected, std::uint64_t frame,
                                           std::uint64_t seq) {

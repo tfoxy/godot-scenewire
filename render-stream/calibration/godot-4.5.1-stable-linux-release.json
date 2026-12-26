@@ -171,7 +171,11 @@
     "viewport_set_snap_2d_transforms_to_pixel": 319,
     "viewport_set_snap_2d_vertices_to_pixel": 320,
     "viewport_set_msaa_2d": 329,
-    "instance_set_scenario": 405
+    "instance_set_scenario": 405,
+    "global_shader_parameter_add": 540,
+    "global_shader_parameter_remove": 541,
+    "global_shader_parameter_set": 543,
+    "global_shader_parameter_set_override": 544
   },
   "anchors": {
     "_global_shader_parameter_get_list": 23,

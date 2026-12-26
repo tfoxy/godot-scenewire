@@ -196,6 +196,10 @@ bash render-stream/scripts/bench-capture-instr.sh \
   materials for the arm-time node walk. Redraws and mesh updates reference pre-arm resources to
   exercise lazy adoption. Set `--arm-frame K` to choose the arm frame (default 12). It must satisfy
   `8 <= K < frames - 121`.
+- `--global none|float|same|sampler` (born only) measures the `GRC_CANVAS2D` global shader parameter
+  calls on a small scene: no global, or one global set every frame to a new float, to the float it
+  has, or to the sampler's own texture. Pass the same extension as `--old` and `--new`, and compare
+  each run with `--global none`.
 
 The bench alternates old and new builds and requires matching workload settings, equal stream
 work, and the exact expected callback and fixture interval counts. The adoption workload also
