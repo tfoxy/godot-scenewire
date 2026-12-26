@@ -449,3 +449,24 @@ pub fn canvas2d_a_rebuild_keeps_the_mipmap_sampling_of_the_session(canvas: JsVal
         assert_eq!(levels_on_the_gpu(&g), 0);
     }
 }
+
+/// A restored context takes every texture again, lower levels included, and the draw says so.
+#[wasm_bindgen]
+pub fn canvas2d_a_restored_draw_reports_the_levels_it_uploads(
+    canvas: JsValue,
+    lose_and_restore: &js_sys::Function,
+) {
+    let mut g = session_client(canvas);
+    g.set_canvas2d_offer(true);
+    accept_first_transaction(&mut g, INLINE, drawing_the_chain);
+    assert!(g.apply() >= 0, "{}", g.error());
+    assert!(g.draw() >= 0, "{}", g.error());
+    assert_eq!(levels_on_the_gpu(&g), LOWER);
+    // The bodies are inline, so the store still holds all that the first draw uploaded.
+    let first = g.last_upload_bytes_json();
+    lose_and_restore.call0(&JsValue::NULL).unwrap();
+    assert!(g.draw() >= 0, "{}", g.error());
+    assert!(g.last_restore_draw);
+    assert_eq!(levels_on_the_gpu(&g), LOWER);
+    assert_eq!(g.last_upload_bytes_json(), first);
+}

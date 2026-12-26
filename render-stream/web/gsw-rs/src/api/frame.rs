@@ -340,14 +340,14 @@ impl GswRs {
                 self.stats.set_expected(a);
                 self.stats.emitted_draws = a.stats.emitted_draws;
                 self.stats.draws = a.stats.emitted_draws;
+                // The new context holds no levels: queue them with this execute, and count them.
+                settle_levels(a, &self.payloads, self.validator.as_ref(), &mut self.upload_fallback);
                 let (arena, shared) = a.list.queued_texture_bytes();
                 self.last_upload_bytes.0 += arena;
                 self.last_upload_bytes.1 += shared;
                 self.totals.restores += 1;
                 self.last_restore_draw = true;
                 self.astc_checked = false;
-                // The new context holds no levels: queue them with this execute.
-                settle_levels(a, &self.payloads, self.validator.as_ref(), &mut self.upload_fallback);
                 expected = expected_calls(a);
                 let result =
                     execute_lists::<LAT>(x, a, self.opts.transparent_clear, &deferred_surface_frees);

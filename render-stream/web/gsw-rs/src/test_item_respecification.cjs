@@ -83,3 +83,11 @@ tests.canvas2d_the_retry_after_an_oversized_upload_takes_the_levels_its_revisit_
 console.log(
   "PASS canvas2d_the_retry_after_an_oversized_upload_takes_the_levels_its_revisit_wants",
 );
+
+// A lost context whose restore has already happened when the next draw looks.
+const lostCanvas = drawingCanvas();
+tests.canvas2d_a_restored_draw_reports_the_levels_it_uploads(lostCanvas, () => {
+  for (const type of ["webglcontextlost", "webglcontextrestored"])
+    lostCanvas.dispatchEvent(new Event(type, { cancelable: true }));
+});
+console.log("PASS canvas2d_a_restored_draw_reports_the_levels_it_uploads");
