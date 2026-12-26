@@ -347,6 +347,9 @@ The capture knows a global when it knows both its declaration and its value:
 - Godot refuses an add of a declared name without saying so, so an add alone proves nothing. A name
   that the capture has seen removed and then added is known. With `GRC_GLOBALS=project`, so is every
   other name that is added.
+- Godot also drops an add when its buffer of global values is full. The call returns nothing and
+  Godot logs an error, so the capture sends the global as declared. The same holds for a project
+  setting that does not fit.
 - A `mat2` given fewer than four numbers is not known, because the engine draws whatever its memory
   held.
 - A sampler is known while its texture is one the stream carries. Once the engine frees the texture,
