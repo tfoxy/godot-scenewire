@@ -1275,10 +1275,16 @@ def check_backpressure(leg, rows, peer_rows, terminal, report):
     acks = [(row["generation"], row["message"]["seq"], row["message"]["stage"])
             for row in peer_rows if row["event"] == "ack"]
     actual_submit = acks == expected + [(1, 2, "submitted")]
-    # A connection the peer ends may or may not have carried the ACK. After a send timeout or a quit
-    # with the ACK queued while OPEN, the receiver drops the transport: a whole ACK means no queue.
-    if leg in (*PEER_CLOSE, "submit-end-disconnect", "submit-end-peer-close"):
+    # A peer that sends CLOSE reads on, so it may or may not get the ACK, and only after that CLOSE.
+    # A peer that disconnects reads nothing more. After a send timeout or a quit with the ACK queued
+    # while OPEN, the receiver drops the transport: a whole ACK means no queue.
+    if leg in (*PEER_CLOSE, "submit-end-peer-close"):
         require(acks == expected or actual_submit, f"wrong lost-connection ACK prefix: {acks}")
+        if actual_submit:
+            read_at, = (i for i, row in enumerate(peer_rows) if row["event"] == "ack"
+                        and row["message"]["seq"] == 2 and row["message"]["stage"] == "submitted")
+            require(any(row["event"] == "sent_close" for row in peer_rows[:read_at]),
+                    "peer recorded submitted before it sent CLOSE")
     else:
         require(acks == expected + ([(1, 2, "submitted")] if completed else []),
                 f"wrong peer-observed queued-submit ACK prefix: {acks}")
@@ -1749,12 +1755,75 @@ def check_lost_end(leg, rows, peer_rows, report):
             "no end record on the replacement")
 
 
+def check_row_pictures(rows):
+    """A consumer holds one picture, from its `accepted` row to its `invalidated` row. The receiver
+    revokes it before it accepts the next one or writes a session, no row names a picture it does
+    not hold, and it is ready at most once, after its sent `submitted`."""
+    held, may_ready, read, ended, opened = None, False, set(), set(), 0
+    for at, row in enumerate(rows):
+        kind, picture = row["event"], (row.get("generation"), row.get("seq"))
+        if kind == "session":
+            require(picture[0] > opened, f"a second or late session row of generation {picture[0]}")
+            opened = picture[0]
+        elif picture[0] is not None:
+            # Connections only count up, and only a revocation of nothing precedes its session.
+            require(picture[0] == opened or picture[0] > opened and kind == "invalidated" and "seq" not in row,
+                    f"{kind} row of generation {picture[0]} without its session")
+        if kind == "accepted":
+            require(held is None, f"picture {picture} was accepted before {held} was revoked")
+            held, may_ready = picture, False
+        elif kind == "invalidated":
+            # With no picture, the receiver revokes by the session key, which has no seq.
+            require(picture == held or held is None and "seq" not in row,
+                    f"revocation of {picture} while {held} was held")
+            reason = row["reason"]
+            if held is None:
+                # The end record revokes once a connection: every later reason is `end`, and no
+                # second one is written. A failure and the quit timer write last. A failed
+                # `predict_check` asks for its resync at once, or fails.
+                after = rows[at + 1] if at + 1 < len(rows) else {}
+                if "detail" in row or reason == "quit-after":
+                    # The end read with nothing held revokes at once, so no `end` has a `detail`.
+                    written = at == len(rows) - 1 and reason != "end"
+                elif reason == "prediction":
+                    written = "detail" in after or (after.get("event") == "resync_sent"
+                                                    and after["failed_seq"] == row["failed_seq"])
+                else:
+                    written = reason == "end"
+                require(written and (reason == "end") == (picture[0] in read) and picture[0] not in ended,
+                        f"no right run writes this {reason} revocation with nothing held")
+            if reason == "end":
+                ended.add(picture[0])
+            held, may_ready = None, False
+        elif kind == "session":
+            require(held is None, f"a session row while {held} was held")
+        elif kind == "resync_sent":
+            before = rows[at - 1]
+            require(before.get("reason") == "prediction"
+                    and (before["generation"], before["failed_seq"]) == (picture[0], row["failed_seq"]),
+                    "resync_sent row not directly after its prediction revocation")
+        elif "seq" in row:
+            require(picture == held, f"{kind} row of {picture} while {held} was held")
+            if kind == "ready":
+                require(may_ready, f"ready row of {picture} without one unused submitted ACK")
+                may_ready = False
+            elif kind == "ack_sent" and row["stage"] == "submitted":
+                may_ready = True
+            elif kind == "backlog":
+                # A replay control queues it at once: on receipt, or else once the picture is ready.
+                follows = "accepted" if rows[0].get("replay_control") == "received-backlog" else "ready"
+                require(rows[at - 1]["event"] == follows, f"backlog row of {picture} not directly after {follows}")
+        elif kind == "end_read":
+            read.add(picture[0])
+
+
 def check(leg, directory):
     rows = [json.loads(line) for line in (directory / "observations.jsonl").read_text().splitlines()]
     require([row["ordinal"] for row in rows] == list(range(1, len(rows) + 1)), "invalid observer order")
     require(rows[0]["event"] == "policies" and rows[0]["parameters_only"] is True
             and rows[0]["reject_resource_redirects"] is True, "receiver policies missing")
     report = json.loads((directory / "applied.json").read_text())
+    check_row_pictures(rows)
     if leg in LOST_END:
         peer_rows = [json.loads(line) for line in (directory / "peer.jsonl").read_text().splitlines()]
         check_lost_end(leg, rows, peer_rows, report)
@@ -2377,6 +2446,8 @@ def self_test():
     closed_self_test(rejected)
     lost_end_self_test(rejected)
     deadline_self_test(rejected)
+    order_self_test(rejected, png)
+    row_self_test(rejected)
 
 
 def timer_history(leg):
@@ -2796,6 +2867,279 @@ def timer_self_test(rejected):
                 altered = [dict(row, **change) if row["event"] == "submit_waiting" else row for row in rows]
                 rejected(lambda: judge(altered), message)
     print("PASS: quit-timer checker accepts each leg and rejects an early \"ok\", a late end and a lost ACK")
+
+
+def row_self_test(rejected):
+    """The rows a journal may hold around one picture, and what may be revoked with none held."""
+    def row(event, seq=None, generation=1, **extra):
+        return dict(event=event, generation=generation, **({} if seq is None else dict(seq=seq)), **extra)
+
+    def lost(reason, seq=None, generation=1, **extra):
+        return row("invalidated", seq, generation, reason=reason, **extra)
+
+    def failed(reason):
+        return lost(reason, failed_seq=2, detail="")
+
+    def asked(seq):
+        return row("resync_sent", failed_seq=seq, reason="coding")
+
+    session, taken = row("session"), row("accepted", 1)
+    sent, ready = row("ack_sent", 1, stage="submitted"), row("ready", 1)
+    predicted, ended = lost("prediction", failed_seq=2), [row("end_read"), lost("end")]
+    backlog = row("backlog", 1)
+    received = row("policies", generation=None, replay_control="received-backlog")
+    for right in (
+        [session, taken, sent, ready, lost("replacement", 1), row("accepted", 2),
+         row("ack_sent", 2, stage="submitted"), row("ready", 2)],
+        [session, taken, lost("disconnect", 1), row("session", generation=2)],
+        [session, *ended, row("session", generation=2), row("end_read", generation=2), lost("end", generation=2)],
+        # A failure after the end read is written as `end`, and names the held picture.
+        [session, taken, row("end_read", 1), lost("end", 1, failed_seq=1, detail="")],
+        # A later connection may fail, or meet the quit timer, before its session.
+        [session, lost("quit-after", generation=2)],
+        [session, taken, lost("disconnect", 1),
+         lost("disconnect", generation=2, failed_seq=None, detail="")],
+        [session, taken, sent, ready, lost("prediction", 1, failed_seq=2), asked(2)],
+        [session, failed("rigid3d-world")],
+        [session, lost("quit-after")],
+        [session, predicted, asked(2), lost("prediction", failed_seq=3), asked(3)],
+        [session, predicted, failed("rigid3d-send")],
+        [received, session, taken, backlog, sent, ready],
+        [session, taken, sent, ready, backlog],
+    ):
+        check_row_pictures(right)
+
+    for message, wrong in (
+        ("ready row of", [session, taken, ready, sent]),
+        ("ready row of", [session, taken, row("ack_sent", 1, stage="applied"), ready]),
+        ("ready row of", [session, taken, sent, ready, ready]),
+        ("backlog row of", [session, taken, sent, backlog, ready]),
+        ("backlog row of", [received, session, taken, row("ack_sent", 1, stage="received"), backlog]),
+        ("backlog row of", [received, session, taken, backlog, backlog]),
+        ("backlog row of", [received, session, taken, sent, ready, backlog]),
+        ("backlog row of", [session, taken, backlog]),
+        # One session a connection, before every row but a revocation of nothing.
+        ("a second or late session", [session, session]),
+        ("a second or late session", [row("session", generation=2), session]),
+        ("without its session", [taken]),
+        ("without its session", [row("end_read"), session, lost("end")]),
+        ("without its session", [session, row("accepted", 1, generation=2)]),
+        ("without its session", [session, row("session", generation=2), row("end_read"), lost("end")]),
+        # A resync follows its own prediction revocation.
+        ("resync_sent row", [session, asked(2)]),
+        ("resync_sent row", [session, predicted, asked(2), asked(2)]),
+        ("resync_sent row", [session, taken, lost("replacement", 1), asked(2)]),
+        ("resync_sent row", [session, taken, lost("prediction", 1, failed_seq=2), row("accepted", 2), asked(2)]),
+        # With nothing held, the end read has revoked before any failure can.
+        ("no right run", [session, row("end_read"), failed("end")]),
+        ("a session row", [session, taken, row("session", generation=2)]),
+        # No end record, a second end revocation, one after a named one, and another reason after it.
+        ("no right run", [session, lost("end")]),
+        ("no right run", [session, *ended, lost("end")]),
+        ("no right run", [session, taken, row("end_read", 1), lost("end", 1), lost("end")]),
+        ("no right run", [session, row("end_read"), failed("disconnect")]),
+        # A failure and the quit timer write last.
+        ("no right run", [session, failed("rigid3d-world"), row("session", generation=2)]),
+        ("no right run", [session, lost("quit-after"), taken]),
+        # A lost connection revokes only a held picture, unless it fails the session.
+        ("no right run", [session, lost("disconnect")]),
+        ("no right run", [session, predicted]),
+        ("no right run", [session, predicted, predicted, asked(2)]),
+        ("no right run", [session, predicted, asked(3)]),
+    ):
+        rejected(lambda: check_row_pictures(wrong), message)
+    print("PASS: replay checker limits ready, session, resync, backlog and revocations of nothing"
+          " to what the receiver writes")
+
+
+def order_self_test(rejected, png):
+    """What the peer can have read after a CLOSE or a disconnect, and which picture a journal row may name."""
+    import tempfile
+
+    def ack(seq, stage):
+        return dict(event="ack", generation=1, message=dict(seq=seq, stage=stage))
+
+    def queued_submit(leg):
+        rows = [dict(event="draw", seq=2),
+                dict(event="submit_waiting", generation=1, seq=2, buffered=100, filler_frames=3,
+                     filler_wire_bytes=30, queued_us=500),
+                *([dict(event="submit_race_poll", seq=2, open=False, buffered_before=100)]
+                  if leg in PEER_CLOSE else []),
+                dict(event="submit_unresolved", seq=2, socket_state=2, buffered=100),
+                dict(event="invalidated", seq=2)]
+        rows = [dict(row, ordinal=i) for i, row in enumerate(rows, 1)]
+        peer_rows = [*[ack(1, stage) for stage in STAGES], *[ack(2, stage) for stage in STAGES[:2]],
+                     dict(event="submit_backpressure", observer_ordinal=2, filler_frames=3)]
+        if leg.endswith("disconnect"):
+            peer_rows.append(dict(event="disconnect"))
+        else:
+            peer_rows.append(dict(event="sent_close", code=PEER_CLOSE_CODES.get(leg, 1000)))
+        if leg in PEER_CLOSE:
+            prefix = b"\x81" if leg in PARTIAL else b""
+            peer_rows += [dict(event="submit_prefix", bytes_read=30 + len(prefix), filler_wire_bytes=30,
+                               ack_prefix_hex=prefix.hex(), ack_frame_bytes=106 if prefix else None,
+                               complete_filler_frames=3, tx_queue=0, rx_queue=0),
+                          dict(event="resume_submit_poll"), dict(event="after_resume", bytes_read=0, raw_hex=""),
+                          dict(event="eof", trailing_hex="")]
+        report = dict(streams=[dict(closed_by="host", close_code=BACKPRESSURE_CLOSE_CODES.get(leg, -1))],
+                      live=dict(loss_reconnects=[]))
+
+        def judge(peer_rows):
+            with contextlib.redirect_stdout(io.StringIO()):
+                check_backpressure(leg, rows, peer_rows, rows[-1], report)
+
+        return judge, peer_rows
+
+    for leg in ("submit-disconnect", "submit-end-disconnect"):
+        judge, peer_rows = queued_submit(leg)
+        judge(peer_rows)
+        for at in reversed(range(len(peer_rows) + 1)):
+            rejected(lambda: judge([*peer_rows[:at], ack(2, "submitted"), *peer_rows[at:]]),
+                     "wrong peer-observed queued-submit ACK prefix")
+    print("PASS: backpressure checker rejects a submitted ACK anywhere in a peer log that disconnects")
+
+    for leg in (*PEER_CLOSE, "submit-end-peer-close"):
+        judge, peer_rows = queued_submit(leg)
+        judge(peer_rows)
+        closed, = (i for i, row in enumerate(peer_rows) if row["event"] == "sent_close")
+        judge([*peer_rows, ack(2, "submitted")])
+        rejected(lambda: judge([*peer_rows[:closed], ack(2, "submitted"), *peer_rows[closed:]]),
+                 "submitted before it sent CLOSE")
+    print("PASS: backpressure checker accepts a submitted ACK only after the peer's CLOSE")
+
+    leg = "apply-failure"
+    key = dict(generation=1, stream_id=replay_records(leg, 1)[2], session_id="session")
+    first, second = dict(key, seq=1), dict(key, seq=2)
+
+    def event(kind, picture, **extra):
+        return dict(picture, event=kind, **extra)
+
+    with tempfile.TemporaryDirectory() as temporary:
+        directory = Path(temporary)
+        (directory / "draw-1-1.png").write_bytes(png)
+        shown = [event("session", key), event("accepted", first), event("ack_sent", first, stage="received"),
+                 event("ack_sent", first, stage="applied"),
+                 event("draw", first, png=str(directory / "draw-1-1.png")),
+                 event("ack_sent", first, stage="submitted")]
+        ready, replaced = event("ready", first), event("invalidated", first, reason="replacement")
+        accepted, received = event("accepted", second), event("ack_sent", second, stage="received")
+        failed = event("invalidated", second, reason=journal_reason(FAILURES[leg]))
+        sent = [row for row in (*shown, received) if row["event"] == "ack_sent"]
+        (directory / "peer.jsonl").write_text("".join(
+            json.dumps(dict(event="ack", generation=1,
+                            message={name: row[name] for name in ("stream_id", "seq", "stage")})) + "\n"
+            for row in sent))
+        (directory / "applied.json").write_text(json.dumps(dict(
+            status="replay-failure", failure=dict(reason=FAILURES[leg]), streams=[dict(end_seen=False)],
+            live=dict(acks_sent=dict(received=2, applied=1, submitted=1)))))
+
+        def judge(*tail, last=failed):
+            history = [dict(event="policies", parameters_only=True, reject_resource_redirects=True),
+                       *shown, *tail, last]
+            (directory / "observations.jsonl").write_text(
+                "".join(json.dumps(dict(row, ordinal=i)) + "\n" for i, row in enumerate(history, 1)))
+            with contextlib.redirect_stdout(io.StringIO()):
+                check(leg, directory)
+
+        judge(ready, replaced, accepted, received)
+        for tail in (
+            # Still ready when the next picture is accepted.
+            (ready, accepted, replaced, received),
+            # Ready only after the next picture is accepted.
+            (accepted, received, ready, replaced),
+        ):
+            rejected(lambda: judge(*tail), "was revoked")
+
+        nameless = event("invalidated", key, reason=failed["reason"])
+        for message, tail, last in (
+            # Revoked, then ready, and revoked again once the next one is accepted.
+            ("ready row of", (replaced, ready, accepted, replaced, received), failed),
+            # A second revocation, after the next picture is accepted and before it.
+            ("revocation of", (ready, replaced, accepted, replaced, received), failed),
+            ("revocation of", (ready, replaced, replaced, accepted, received), failed),
+            # A held picture is revoked by name, not by the session key.
+            ("revocation of", (ready, replaced, accepted, received), nameless),
+        ):
+            rejected(lambda: judge(*tail, last=last), message)
+    print("PASS: replay checker requires every revocation and ready row to name the held picture")
+
+    # A picture that never becomes ready, revoked ahead of one of its stages. A failed send stops
+    # one after its draw.
+    leg = "send-failure"
+    key = dict(generation=1, stream_id=replay_records(leg, 1)[2], session_id="session")
+    first, second = dict(key, seq=1), dict(key, seq=2)
+    with tempfile.TemporaryDirectory() as temporary:
+        directory = Path(temporary)
+        for seq in (1, 2):
+            (directory / f"draw-1-{seq}.png").write_bytes(png)
+
+        def stages(picture):
+            return [event("accepted", picture), event("ack_sent", picture, stage="received"),
+                    event("ack_sent", picture, stage="applied"),
+                    event("draw", picture, png=str(directory / f"draw-1-{picture['seq']}.png"))]
+
+        shown = [event("session", key), *stages(first), event("ack_sent", first, stage="submitted"),
+                 event("ready", first), event("invalidated", first, reason="replacement")]
+        unready = stages(second)
+        failed = event("invalidated", second, reason=journal_reason(FAILURES[leg]))
+        sent = [row for row in (*shown, *unready) if row["event"] == "ack_sent"]
+        (directory / "peer.jsonl").write_text("".join(
+            json.dumps(dict(event="ack", generation=1,
+                            message={name: row[name] for name in ("stream_id", "seq", "stage")})) + "\n"
+            for row in sent))
+        (directory / "applied.json").write_text(json.dumps(dict(
+            status="replay-failure", failure=dict(reason=FAILURES[leg]), streams=[dict(end_seen=False)],
+            live=dict(acks_sent=dict(received=2, applied=2, submitted=1)))))
+
+        def judge_unready(at):
+            history = [dict(event="policies", parameters_only=True, reject_resource_redirects=True),
+                       *shown, *unready[:at], failed, *unready[at:]]
+            (directory / "observations.jsonl").write_text(
+                "".join(json.dumps(dict(row, ordinal=i)) + "\n" for i, row in enumerate(history, 1)))
+            with contextlib.redirect_stdout(io.StringIO()):
+                check(leg, directory)
+
+        judge_unready(len(unready))
+        for at, kind in ((1, "ack_sent"), (2, "ack_sent"), (3, "draw")):
+            rejected(lambda: judge_unready(at), f"{kind} row of")
+
+    # Only a lost connection leaves a picture at a paused draw.
+    leg = "lost-end-empty"
+    key = dict(generation=1, stream_id=replay_records(leg, 1)[2], session_id="session")
+    again = dict(key, generation=2, stream_id=replay_records(leg, 2)[2])
+    first, second = dict(key, seq=1), dict(key, seq=2)
+    with tempfile.TemporaryDirectory() as temporary:
+        directory = Path(temporary)
+        (directory / "draw-1-1.png").write_bytes(png)
+        shown = [event("session", key), *stages(first), event("ack_sent", first, stage="submitted"),
+                 event("ready", first), event("invalidated", first, reason="replacement")]
+        unready = [*stages(second)[:3], event("draw_paused", second)]
+        lost = event("invalidated", second, reason="disconnect")
+        ended = [event("session", again), event("end_read", again, process_frame=9),
+                 event("invalidated", again, reason="end", process_frame=9)]
+        sent = [row for row in (*shown, *unready) if row["event"] == "ack_sent"]
+        (directory / "peer.jsonl").write_text("".join(
+            json.dumps(row) + "\n" for row in (
+                *(dict(event="ack", generation=1,
+                       message={name: row[name] for name in ("stream_id", "seq", "stage")})
+                  for row in sent),
+                dict(event="sent", label="end", generation=2))))
+        (directory / "applied.json").write_text(json.dumps(dict(
+            status="replay-failure", failure=dict(reason="live-disconnected", detail=LOST_END_DETAIL),
+            streams=[dict(end_seen=False), dict(end_seen=True)],
+            live=dict(loss_reconnects=[{}], acks_sent=dict(received=2, applied=2, submitted=1)))))
+
+        def judge_paused(at):
+            history = [dict(event="policies", parameters_only=True, reject_resource_redirects=True),
+                       *shown, *unready[:at], lost, *unready[at:], *ended]
+            (directory / "observations.jsonl").write_text(
+                "".join(json.dumps(dict(row, ordinal=i)) + "\n" for i, row in enumerate(history, 1)))
+            with contextlib.redirect_stdout(io.StringIO()):
+                check(leg, directory)
+
+        judge_paused(len(unready))
+        rejected(lambda: judge_paused(3), "draw_paused row of")
+    print("PASS: replay checker rejects a stage of a picture already revoked")
 
 
 def main():

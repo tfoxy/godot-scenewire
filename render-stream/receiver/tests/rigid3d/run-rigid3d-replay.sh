@@ -22,7 +22,7 @@ legs=(normal reverse no-depth yaw reset quit-after item-meta overrun malformed a
 	timer-fetch-late timer-fetch-never timer-draw-never timer-draw-resume timer-submit-drain timer-stream-fetch timer-stream
 	timer-backlog-drain timer-backlog-stuck timer-lost-refused timer-lost-accept timer-lost-undrawn timer-lost-idle
 	timer-lost-replaced timer-stuck-close
-	destination-validator
+	destination-validator fetch-end-allowance
 	startup-userinfo startup-userinfo-rigid3d startup-query startup-query-rigid3d
 	startup-port-zero startup-port-zero-rigid3d startup-port-range startup-port-range-rigid3d
 	startup-port-sign startup-port-sign-rigid3d
@@ -228,16 +228,16 @@ run_partial_leg() {
 	return 1
 }
 
-run_destination_validator() {
-	local dir="$out/destination-validator"
+run_script_leg() { # <leg> <script in this folder> <the start of its summary line>
+	local dir="$out/$1"
 	mkdir -- "$dir"
-	quiet_acquire shared "run-rigid3d-replay:destination-validator"
+	quiet_acquire shared "run-rigid3d-replay:$1"
 	env -u DISPLAY -u WAYLAND_DISPLAY \
 		XDG_CONFIG_HOME="$dir/config" XDG_DATA_HOME="$dir/data" XDG_CACHE_HOME="$dir/cache" \
 		timeout --kill-after=2s 15s "$binary" --headless --path "$root/render-stream/receiver" \
-		--script res://tests/rigid3d/destination_selftest.gd >"$dir/godot.log" 2>&1
+		--script "res://tests/rigid3d/$2" >"$dir/godot.log" 2>&1
 	quiet_release
-	grep -F "destination self-test:" "$dir/godot.log"
+	grep -F "$3" "$dir/godot.log"
 }
 
 # Wait for the connection report or the receiver's exit, whichever occurs first.
@@ -331,7 +331,8 @@ run_startup_leg() {
 
 for leg in "${legs[@]}"; do
 	case "$leg" in
-		destination-validator) run_destination_validator ;;
+		destination-validator) run_script_leg "$leg" destination_selftest.gd "destination self-test:" ;;
+		fetch-end-allowance) run_script_leg "$leg" fetch_end_selftest.gd "fetch-end self-test:" ;;
 		startup-*) run_startup_leg "$leg" ;;
 		submit-partial-*) run_partial_leg "$leg" ;;
 		*) run_leg "$leg" ;;
