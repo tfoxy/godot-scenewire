@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "rs13_predict.h"
+#include "rs_globals.h"
 #include "rs2_codec.h"
 #include "rs2_diff.h"
 #include "rs2_golden_states.h"
@@ -2236,6 +2237,85 @@ std::vector<double> f64_block(const Bytes &record, std::size_t index) {
   return out;
 }
 
+// A global of every declared type as the host's table converts it (rs_globals.h), under names that
+// sort in declaration order, and two samplers: one over texture `tex`, one over none.
+std::vector<Param> typed_globals(std::uint32_t tex) {
+  using grc::rs::GlobalType;
+  using grc::rs::GlobalValue;
+  using Kind = GlobalValue::Kind;
+  const auto of = [](Kind kind, std::vector<double> f) {
+    GlobalValue v;
+    v.kind = kind;
+    v.f = std::move(f);
+    v.truthy = true;
+    return v;
+  };
+  const auto number = [](Kind kind, std::int64_t i, double d, std::uint64_t rid = 0) {
+    GlobalValue v;
+    v.kind = kind;
+    v.i = i;
+    v.d = d;
+    v.rid = rid;
+    v.truthy = true;
+    return v;
+  };
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  const double inf = std::numeric_limits<double>::infinity();
+  GlobalValue four = of(Kind::Array, {});
+  for (int i = 1; i <= 4; ++i) four.elements.push_back(number(Kind::Float, 0, i));
+  four.size = 4;
+  const GlobalValue minus = number(Kind::Int, -1, -1);
+  const std::vector<double> nine = {1, 2, 3, 4, 5, 6, 7, 8, 9};
+  const std::vector<double> twelve = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12};
+  const std::vector<std::pair<GlobalType, GlobalValue>> declared = {
+      {GlobalType::Bool, minus}, {GlobalType::Bvec2, minus}, {GlobalType::Bvec3, minus},
+      {GlobalType::Bvec4, minus}, {GlobalType::Int, minus},
+      {GlobalType::Ivec2, of(Kind::Vector2i, {-1, 2})},
+      {GlobalType::Ivec3, of(Kind::Vector3i, {-1, 2, 3})},
+      {GlobalType::Ivec4, of(Kind::Vector4i, {-1, 2, 3, 4})},
+      {GlobalType::Rect2i, of(Kind::Rect2i, {1, 2, 3, 4})}, {GlobalType::Uint, minus},
+      {GlobalType::Uvec2, of(Kind::Vector2i, {-1, 2})},
+      {GlobalType::Uvec3, of(Kind::Vector3i, {-1, 2, 3})},
+      {GlobalType::Uvec4, of(Kind::Vector4i, {-1, 2, 3, 4})},
+      {GlobalType::Float, number(Kind::Float, 0, nan)},
+      {GlobalType::Vec2, of(Kind::Vector2, {0.5, -0.0})},
+      {GlobalType::Vec3, of(Kind::Vector3, {0.5, 1.5, 2.5})},
+      {GlobalType::Vec4, of(Kind::Vector4, {inf, -inf, nan, 1})},
+      {GlobalType::Color, of(Kind::Color, {0.25, 0.5, 0.75, 1})},
+      {GlobalType::Rect2, of(Kind::Rect2, {1, 2, 3, 4})}, {GlobalType::Mat2, four},
+      {GlobalType::Mat3, of(Kind::Basis, nine)},
+      {GlobalType::Mat4, of(Kind::Transform3D, twelve)},
+      {GlobalType::Transform2d, of(Kind::Transform2D, {1, 2, 3, 4, 5, 6})},
+      {GlobalType::Transform, of(Kind::Transform3D, twelve)},
+      {GlobalType::Sampler2d, number(Kind::Rid, 0, 0, 77)},
+      {GlobalType::Sampler2d, GlobalValue{}},
+  };
+  std::vector<grc::rs::GlobalsTable::Declaration> stated;
+  for (std::size_t i = 0; i < declared.size(); ++i) {
+    GlobalValue value = declared[i].second;
+    if (value.kind == Kind::Unknown) value.kind = Kind::Nil;  // the sampler over no texture
+    stated.push_back({std::string("g") + static_cast<char>('a' + i),
+                      static_cast<std::int32_t>(declared[i].first), value});
+  }
+  grc::rs::GlobalsTable table;
+  table.state_project(stated);
+  std::vector<Param> out;
+  for (const std::string &name : table.declared()) {
+    const auto wire = table.value(name);
+    if (!wire) continue;
+    Param p;
+    p.name = name;
+    p.type = wire->type;
+    p.n = wire->n;
+    p.floats = wire->floats;
+    p.has_tex = wire->tex_rid != 0;
+    p.tex = p.has_tex ? tex : 0;
+    out.push_back(std::move(p));
+  }
+  check(out.size() == declared.size(), "a global of every declared type has a wire value");
+  return out;
+}
+
 // canvas2d (render-stream.md "Canvas 2D"): the session grant, root_view's place and the param_f64
 // order. GRC_CANVAS2D_RECORDING=<path> also writes a canvas2d recording without canvas textures,
 // for `rs-core-check validate`.
@@ -2352,6 +2432,44 @@ void test_canvas2d() {
   }
   states[4].unsupported = {{"canvas_texture_set_channel", false, 0,
                             UnsupportedReason::CanvasTextureChannel}};
+  // The globals: every declared type; a changed and an added one, which lifts a shader; that one
+  // and another removed, which refuses it again; then the other back.
+  const std::vector<Param> typed = typed_globals(1);
+  std::vector<Param> changed = typed;
+  changed[13].floats = {0.5};
+  Param late = changed[13];
+  late.name = "late";
+  changed.push_back(late);
+  std::vector<Param> removed = changed;
+  removed.pop_back();
+  removed.erase(removed.begin() + 13);
+  std::vector<Param> returned = removed;
+  returned.insert(returned.begin() + 13, changed[13]);
+  const auto shader = [](bool ok, std::uint64_t version) {
+    ShaderEntry s = golden::shader_entry(ok ? ShaderStatus::Ok : ShaderStatus::Unsupported, version,
+                                         std::string(64, 'c'), 157, !ok,
+                                         ShaderReason::ShaderGlobalUniform, false, {},
+                                         {ShaderUse::GlobalUniform});
+    s.id = 1;
+    return s;
+  };
+  const std::pair<std::vector<Param>, ShaderEntry> turns[] = {
+      {typed, shader(false, 1)}, {changed, shader(true, 2)}, {removed, shader(false, 3)},
+      {returned, shader(true, 4)}};
+  for (const auto &turn : turns) {
+    Snapshot next = states.back();
+    next.seq = next.frame = states.size() + 1;
+    next.globals = std::make_shared<const std::vector<Param>>(turn.first);
+    next.shaders = SharedTable<ShaderEntry>(std::vector<ShaderEntry>{turn.second});
+    states.push_back(next);
+  }
+  {
+    const Transaction patch = make_patch(states[states.size() - 4], states[states.size() - 3]);
+    check(patch.globals.size() == 2 && patch.removed_globals.empty() && patch.shaders.size() == 1,
+          "the vector's second patch changes one global, adds one and lifts the shader");
+    const Transaction gone = make_patch(states[states.size() - 3], states[states.size() - 2]);
+    check(gone.globals.empty() && gone.removed_globals.size() == 2, "the third removes two");
+  }
   std::vector<Bytes> records{magic(ProtocolVersion::V24), encode_session(session)};
   End end;
   end.transactions = states.size();

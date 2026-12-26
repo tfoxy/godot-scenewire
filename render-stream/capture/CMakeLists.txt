@@ -811,7 +811,7 @@ grc_add_test(NAME rs_live_borrowed_patch COMMAND rs_live_borrowed_patch_test)
 
 # Compare the active encoder with the pinned recordings and exercise the diff separately.
 add_executable(rs24_codec_test test/rs24_codec_test.cpp src/rs2_codec.cpp src/rs2_diff.cpp
-  src/rs13_predict.cpp src/rs_sha256.cpp)
+  src/rs13_predict.cpp src/rs_sha256.cpp src/rs_globals.cpp)
 target_include_directories(rs24_codec_test PRIVATE src test)
 target_link_libraries(rs24_codec_test PRIVATE grc_warnings grc_codecs)
 target_compile_definitions(rs24_codec_test PRIVATE
