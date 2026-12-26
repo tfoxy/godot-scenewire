@@ -495,3 +495,25 @@ fn late_levels_of_the_same_contents_redraw_a_once_viewport_already_honoured() {
     a.settle_levels(&store);
     assert_eq!(ordered(&a), [(6, true), (5, true)]);
 }
+
+/// Viewport 5 comes before viewport 6, which it samples, in Godot's order: the draw with the late
+/// levels runs 5 while 6 still holds its level 0 picture.
+#[test]
+fn a_surface_that_read_one_before_its_levels_drew_renders_again() {
+    let (mut s, store) = nested(Filter::LinearMipmaps, ViewportClear::Always);
+    s.viewports.get_mut(&6).unwrap().parent = Some(0);
+    let mut a = drawn(&s, &store, Some(&trilinear()), None);
+    for _ in 0..2 {
+        executed(&mut a);
+        step(&mut a, &s, &TxDelta::default(), &store);
+    }
+    assert_eq!(ordered(&a), [], "both have settled");
+    a.settle_levels(&store);
+    assert_eq!(ordered(&a), [(5, true), (6, true)]);
+    executed(&mut a);
+    step(&mut a, &s, &TxDelta::default(), &store);
+    assert_eq!(ordered(&a), [(5, true)]);
+    executed(&mut a);
+    step(&mut a, &s, &TxDelta::default(), &store);
+    assert_eq!(ordered(&a), []);
+}

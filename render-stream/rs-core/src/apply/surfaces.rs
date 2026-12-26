@@ -247,6 +247,27 @@ impl SurfaceSet {
             "the surfaces already ordered all stay, in their order"
         );
         self.order = order;
+        // As after an apply: a surface that reads one drawn after it, or one drawn while it is
+        // not, holds the older picture and renders again when next due.
+        let position: BTreeMap<Id, usize> = self
+            .order
+            .iter()
+            .enumerate()
+            .filter_map(|(k, (key, _))| match key {
+                PassKey::Viewport(id) => Some((*id, k)),
+                _ => None,
+            })
+            .collect();
+        for (id, p) in self.passes.iter_mut() {
+            sampled(&p.applier.list, &p.applier.surface_aliases, &mut scratch);
+            let mine = position.get(id);
+            if scratch
+                .iter()
+                .any(|s| position.get(s).is_some_and(|k| mine.is_none_or(|m| k > m)))
+            {
+                p.stale = true;
+            }
+        }
     }
 
     /// Move the lower levels the passes' draws want to the root, which owns their textures.
