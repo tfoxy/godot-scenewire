@@ -1674,6 +1674,65 @@ mod tests {
     }
 
     #[test]
+    fn the_four_slot_program_takes_only_plain_draws_of_level_0() {
+        let plain = Draw {
+            index_count: 6,
+            ..Draw::default()
+        };
+        assert!(plan::slot_eligible(&plain));
+        let with = |flags: u32| Draw { flags, ..plain };
+        for flags in [
+            DRAW_LOWER_LEVELS,
+            DRAW_GROUP_CLIP,
+            DRAW_GROUP_COMPOSITE,
+            DRAW_INSTANCED,
+        ] {
+            assert!(!plan::slot_eligible(&with(flags)), "{flags}");
+        }
+        assert!(plan::slot_eligible(&with(DRAW_SCISSOR | DRAW_UNTEXTURED)));
+        assert!(!plan::slot_eligible(&Draw {
+            program: 1,
+            ..plain
+        }));
+    }
+
+    /// The cost of the mark: an untextured draw, which samples nothing, does not join a marked
+    /// run, so alternating sprites and rectangles keep a call each.
+    #[test]
+    fn marked_sprites_and_untextured_rectangles_alternate_without_joining() {
+        let calls = |mark: u32| {
+            let draws: Vec<Draw> = (0..8)
+                .map(|i| Draw {
+                    first_index: 6 * i,
+                    index_count: 6,
+                    texture: if i % 2 == 0 { 3 } else { WHITE_TEXTURE },
+                    sampler: if i % 2 == 0 && mark != 0 {
+                        Sampler::LINEAR | Sampler::MIPMAP
+                    } else {
+                        Sampler::LINEAR
+                    },
+                    flags: if i % 2 == 0 { mark } else { DRAW_UNTEXTURED },
+                    ..Draw::default()
+                })
+                .collect();
+            let list = DrawList {
+                indices: vec![0; 6 * draws.len()],
+                draws,
+                ..DrawList::default()
+            };
+            let planned = [1, 4].map(|texture_slots| {
+                let mut out = Vec::new();
+                let options = plan::PlanOptions { texture_slots };
+                plan::plan_calls_with_options(&list, options, |_| true, |_| true, &mut out);
+                out.len()
+            });
+            (planned, list.merged_draw_count())
+        };
+        assert_eq!(calls(0), ([1, 1], 1));
+        assert_eq!(calls(DRAW_LOWER_LEVELS), ([8, 8], 8));
+    }
+
+    #[test]
     fn draws_that_sample_lower_levels_join_their_like_outside_the_four_slot_batcher() {
         let at = |first: u32, texture: u32, flags: u32| Draw {
             first_index: first,

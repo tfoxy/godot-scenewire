@@ -26,6 +26,7 @@ use super::{
     program_poll::{link_ready, poll_links},
     item_shaders::{ItemShaders, LinkShaders, ShaderApi},
     item_upload::{ItemUpload, upload_items},
+    samplers::{SamplerChoice, anisotropy, level_params, plain_index, sampler_choice},
 };
 use crate::present::{
     ContextAttributes,
@@ -43,7 +44,7 @@ use gsw_canvas_draw_list::{damage::{DamageFacts, FullTrigger, Plan, PlanOptions,
 #[path = "slots.rs"]
 mod slots;
 use slots::{SlotPrograms, SlotPlan, SLOT_UNITS};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::hash::BuildHasherDefault;
 use std::ops::ControlFlow;
@@ -468,8 +469,11 @@ struct Objects {
     /// GLES3's other default textures, in [`DEFAULT_TEXTURE_IDS`] order (1x1, nearest, as
     /// `white`).
     defaults: [glow::Texture; 4],
-    /// Index `wrap · 2 + linear` (wrap 0 clamp, 1 repeat, 2 mirror).
+    /// Index [`plain_index`]: `wrap · 2 + linear` (wrap 0 clamp, 1 repeat, 2 mirror).
     samplers: [glow::Sampler; 6],
+    /// The mipmap samplers by their sampler bits ([`SamplerChoice::Levels`]), each made when a
+    /// draw first needs it: a session without such a draw holds none.
+    level_samplers: RefCell<Vec<(u32, glow::Sampler)>>,
     /// The active list's objects: the root list's ([`ROOT_SURFACE`]) outside
     /// [`CanvasItemsExecutor::execute_frame`]'s surface passes.
     list: ListObjects,
@@ -1106,7 +1110,7 @@ fn screen_op(
     };
     let target_fb = target.framebuffer;
     let present_vertex_array = objects.present_vertex_array;
-    let linear_clamp = objects.samplers[sampler_index(Sampler::LINEAR | Sampler::CLAMP)];
+    let linear_clamp = objects.samplers[plain_index(Sampler::LINEAR | Sampler::CLAMP)];
     let Some(screen) = ensure_screen(gl, cache, &mut objects.list.screen, target) else {
         return;
     };
@@ -1291,13 +1295,53 @@ fn finish_link(
     }
 }
 
-fn sampler_index(bits: u32) -> usize {
-    let wrap = match (bits & Sampler::WRAP_MASK) >> Sampler::WRAP_SHIFT {
-        1 => 1,
-        2 => 2,
-        _ => 0,
+/// The sampler object a draw of sampler `bits` binds with texture `id` ([`sampler_choice`]);
+/// `levels`: the textures that hold levels below level 0. A mipmap sampler is made at its first
+/// use and kept with the other objects. It can only fail on a lost context: `loss` is told, and
+/// the dead context's draw gets the plain sampler.
+fn sampler_object(
+    gl: &Gl,
+    objects: &Objects,
+    levels: &IdMap<u32>,
+    loss: &LossWatch,
+    id: u32,
+    bits: u32,
+) -> glow::Sampler {
+    let has_levels = bits & Sampler::MIPMAP != 0 && levels.contains_key(&id);
+    let key = match sampler_choice(bits, has_levels) {
+        SamplerChoice::Plain(at) => return objects.samplers[at],
+        SamplerChoice::Levels(key) => key,
     };
-    wrap * 2 + (bits & Sampler::LINEAR) as usize
+    let held = objects.level_samplers.borrow().iter().find(|(k, _)| *k == key).map(|&(_, s)| s);
+    if let Some(sampler) = held {
+        return sampler;
+    }
+    // Asked only for an anisotropic filter; glow enabled the extension with the context.
+    let limit = if key & Sampler::ANISOTROPY_MASK != 0
+        && gl.raw.supported_extensions().contains("EXT_texture_filter_anisotropic")
+    {
+        unsafe { gl.c().get_parameter_f32(glow::MAX_TEXTURE_MAX_ANISOTROPY_EXT) }
+    } else {
+        1.0
+    };
+    let params = level_params(key);
+    let Ok(sampler) = (unsafe { gl.c().create_sampler() }) else {
+        loss.mark_lost();
+        return objects.samplers[plain_index(bits)];
+    };
+    for (name, value) in [
+        (glow::TEXTURE_WRAP_S, params.wrap),
+        (glow::TEXTURE_WRAP_T, params.wrap),
+        (glow::TEXTURE_MIN_FILTER, params.min_filter),
+        (glow::TEXTURE_MAG_FILTER, params.mag_filter),
+    ] {
+        unsafe { gl.c().sampler_parameter_i32(sampler, name, value as i32) };
+    }
+    if let Some(value) = anisotropy(key, limit) {
+        unsafe { gl.c().sampler_parameter_f32(sampler, glow::TEXTURE_MAX_ANISOTROPY_EXT, value) };
+    }
+    objects.level_samplers.borrow_mut().push((key, sampler));
+    sampler
 }
 
 /// Compile an item-space program: the builtin vertex stage (its modulate passed straight), or
@@ -1758,6 +1802,7 @@ impl Objects {
                 white,
                 defaults,
                 samplers,
+                level_samplers: RefCell::default(),
                 list,
                 active: ROOT_SURFACE,
                 parked: HashMap::new(),
@@ -3911,8 +3956,7 @@ impl CanvasItemsExecutor {
                 && self.surface_copies.contains(&draw.texture);
             let premultiply = !surface_copy && premultiplies(blend, opaque);
             let msdf = draw.flags & DRAW_MSDF != 0;
-            let slot_call = self.active_slots && draw.program == BUILTIN_PROGRAM
-                && draw.flags & (DRAW_GROUP_CLIP | DRAW_GROUP_COMPOSITE | DRAW_INSTANCED) == 0;
+            let slot_call = self.active_slots && gsw_canvas_draw_list::plan::slot_eligible(draw);
             if objects.list.slot_attribute != slot_call {
                 unsafe {
                     if slot_call { gl.c().enable_vertex_attrib_array(8); }
@@ -4151,7 +4195,11 @@ impl CanvasItemsExecutor {
                                 objects,
                                 s.texture,
                             ) {
-                                Some(t) => (t, objects.samplers[sampler_index(s.sampler)]),
+                                Some(t) => {
+                                    let (levels, loss) = (&self.texture_levels, &self.loss);
+                                    let (id, bits) = (s.texture, s.sampler);
+                                    (t, sampler_object(gl, objects, levels, loss, id, bits))
+                                }
                                 None => (objects.white, objects.samplers[0]),
                             }
                         }
@@ -4238,7 +4286,8 @@ impl CanvasItemsExecutor {
                     if unit == UNIT_DRAW {
                         bind_draw_texture_with(gl, cache, texture, stats);
                         if id != WHITE_TEXTURE {
-                            let sampler = objects.samplers[sampler_index(bits)];
+                            let (levels, loss) = (&self.texture_levels, &self.loss);
+                            let sampler = sampler_object(gl, objects, levels, loss, id, bits);
                             if cache.draw_sampler != Some(sampler) {
                                 unsafe { gl.c().bind_sampler(unit, Some(sampler)); }
                                 cache.draw_sampler = Some(sampler); stats.sampler_binds += 1;
@@ -4246,8 +4295,10 @@ impl CanvasItemsExecutor {
                         }
                     } else {
                         let previous = cache.units[unit as usize];
-                        let sampler = if id == WHITE_TEXTURE { previous.map(|p| p.1) }
-                            else { Some(objects.samplers[sampler_index(bits)]) };
+                        let sampler = if id == WHITE_TEXTURE { previous.map(|p| p.1) } else {
+                            let (levels, loss) = (&self.texture_levels, &self.loss);
+                            Some(sampler_object(gl, objects, levels, loss, id, bits))
+                        };
                         if previous.map(|p| p.0) != Some(texture) {
                             set_active_unit(gl, cache, unit);
                             unsafe { gl.c().bind_texture(glow::TEXTURE_2D, Some(texture)); }
@@ -4272,7 +4323,9 @@ impl CanvasItemsExecutor {
                 lookup_texture(&self.textures, &self.surface_aliases, objects, tex_draw.texture)
             {
                 bind_draw_texture_with(gl, cache, texture, stats);
-                let sampler = objects.samplers[sampler_index(tex_draw.sampler)];
+                let (levels, loss) = (&self.texture_levels, &self.loss);
+                let (id, bits) = (tex_draw.texture, tex_draw.sampler);
+                let sampler = sampler_object(gl, objects, levels, loss, id, bits);
                 if cache.draw_sampler != Some(sampler) {
                     unsafe { gl.c().bind_sampler(UNIT_DRAW, Some(sampler)) };
                     cache.draw_sampler = Some(sampler);
@@ -4513,6 +4566,9 @@ impl Drop for CanvasItemsExecutor {
                     gl.delete_texture(texture);
                 }
                 for sampler in o.samplers {
+                    gl.delete_sampler(sampler);
+                }
+                for (_, sampler) in o.level_samplers.into_inner() {
                     gl.delete_sampler(sampler);
                 }
                 o.list.delete(gl);
@@ -4796,6 +4852,15 @@ const _: () = {
     assert!(gl_enum::DST_COLOR == glow::DST_COLOR);
     assert!(gl_enum::FUNC_ADD == glow::FUNC_ADD);
     assert!(gl_enum::FUNC_REVERSE_SUBTRACT == glow::FUNC_REVERSE_SUBTRACT);
+    assert!(gl_enum::NEAREST == glow::NEAREST);
+    assert!(gl_enum::LINEAR == glow::LINEAR);
+    assert!(gl_enum::NEAREST_MIPMAP_NEAREST == glow::NEAREST_MIPMAP_NEAREST);
+    assert!(gl_enum::LINEAR_MIPMAP_NEAREST == glow::LINEAR_MIPMAP_NEAREST);
+    assert!(gl_enum::NEAREST_MIPMAP_LINEAR == glow::NEAREST_MIPMAP_LINEAR);
+    assert!(gl_enum::LINEAR_MIPMAP_LINEAR == glow::LINEAR_MIPMAP_LINEAR);
+    assert!(gl_enum::REPEAT == glow::REPEAT);
+    assert!(gl_enum::CLAMP_TO_EDGE == glow::CLAMP_TO_EDGE);
+    assert!(gl_enum::MIRRORED_REPEAT == glow::MIRRORED_REPEAT);
 };
 
 /// `executor-webgl.ts`'s `BLEND_STATES`; `PremulAlpha` is MIX's GL state, `Disabled` no blending.

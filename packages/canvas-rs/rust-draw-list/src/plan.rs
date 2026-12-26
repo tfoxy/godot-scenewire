@@ -249,7 +249,9 @@ pub fn plan_calls_with_slots(
     counts
 }
 
-fn eligible(d: &Draw) -> bool {
+/// Whether the four-slot program may draw `d`: a plain builtin draw that samples level 0 only. The
+/// plan and the executor's program choice both ask here.
+pub fn slot_eligible(d: &Draw) -> bool {
     d.program == BUILTIN_PROGRAM
         && d.flags
             & (DRAW_GROUP_CLIP | DRAW_GROUP_COMPOSITE | DRAW_INSTANCED | DRAW_LOWER_LEVELS)
@@ -293,7 +295,7 @@ fn plan_inner(
         let depth = crate::depth_level(list, i as u32);
         let next_group = list.group_cells.iter().position(|g| g.draws.contains(&i));
         let multi =
-            options.texture_slots == 4 && eligible(draw) && run.as_ref().is_some_and(eligible);
+            options.texture_slots == 4 && slot_eligible(draw) && run.as_ref().is_some_and(slot_eligible);
         let candidate = slot_for(draw, &slots, &used);
         let texture_ok = multi && candidate.is_some();
         let joins = if let (Some(r), Some(call)) = (run, out.last()) {
@@ -339,7 +341,7 @@ fn plan_inner(
         }
         group = next_group;
         let call = out.last_mut().unwrap();
-        let slot = if options.texture_slots == 4 && eligible(draw) {
+        let slot = if options.texture_slots == 4 && slot_eligible(draw) {
             let slot = slot_for(draw, &slots, &used).unwrap();
             if draw.flags & DRAW_UNTEXTURED == 0 {
                 used[slot] = true;

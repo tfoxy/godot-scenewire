@@ -47,6 +47,8 @@ mod group_depth;
 #[cfg(any(target_arch = "wasm32", test))]
 mod program_poll;
 #[cfg(any(target_arch = "wasm32", test))]
+mod samplers;
+#[cfg(any(target_arch = "wasm32", test))]
 mod item_shaders;
 #[cfg(any(target_arch = "wasm32", test))]
 mod item_upload;
@@ -76,6 +78,15 @@ pub(crate) mod gl_enum {
     pub const DST_COLOR: u32 = 0x0306;
     pub const FUNC_ADD: u32 = 0x8006;
     pub const FUNC_REVERSE_SUBTRACT: u32 = 0x800B;
+    pub const NEAREST: u32 = 0x2600;
+    pub const LINEAR: u32 = 0x2601;
+    pub const NEAREST_MIPMAP_NEAREST: u32 = 0x2700;
+    pub const LINEAR_MIPMAP_NEAREST: u32 = 0x2701;
+    pub const NEAREST_MIPMAP_LINEAR: u32 = 0x2702;
+    pub const LINEAR_MIPMAP_LINEAR: u32 = 0x2703;
+    pub const REPEAT: u32 = 0x2901;
+    pub const CLAMP_TO_EDGE: u32 = 0x812F;
+    pub const MIRRORED_REPEAT: u32 = 0x8370;
 }
 
 /// One blend unit setting: the cache key, the equation (both channels) and the four factors.
