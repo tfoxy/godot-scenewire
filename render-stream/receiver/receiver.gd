@@ -178,6 +178,7 @@ extends Node
 ##   RS_RECEIVER_LIVE_CODING     Unset offers "zstd-base,zstd"; "zstd" offers per-message zstd
 ##                               and "off" omits the offer. A coding error with a seq causes a
 ##                               resync, and skipped patches are neither accepted nor acked.
+##   RS_RECEIVER_CANVAS2D        "1" offers canvas2d in the hello (default off; not with rigid3d).
 ##   RS_RECEIVER_MANIFEST_SHA256 64 lowercase hex digits, sent in the hello and recorded in applied.json
 ##
 ##   RS_RECEIVER_LATE_POLL       1 moves the socket read,
@@ -384,6 +385,10 @@ var static_shaders: bool = false:
 		static_shaders = value
 		if _applier != null:
 			_applier.set_static_shaders(value)
+## Offer `canvas2d` to the host (also RS_RECEIVER_CANVAS2D=1): global shader parameters, canvas
+## texture maps and the root view. Set before adding the receiver to the tree. A file replay takes
+## the grant from its session record whatever this says.
+var canvas2d: bool = false
 var _movement_active: bool = false
 var reject_resource_redirects: bool = false
 var _fetcher: RsResourceFetcher = null
@@ -1994,6 +1999,14 @@ func _parse_wire_env() -> bool:
 	if _manifest_sha256 != "" and not RsLiveClient.is_hex64(_manifest_sha256):
 		_log("error: RS_RECEIVER_MANIFEST_SHA256 must be 64 lowercase hex (got %s)" % JSON.stringify(_manifest_sha256))
 		return false
+	var canvas2d_text: String = RsConfig.get_env("RS_RECEIVER_CANVAS2D").strip_edges()
+	if canvas2d_text != "" and canvas2d_text != "0" and canvas2d_text != "1":
+		_log("error: RS_RECEIVER_CANVAS2D must be 0 or 1 (got %s)" % JSON.stringify(canvas2d_text))
+		return false
+	canvas2d = canvas2d or canvas2d_text == "1"
+	if canvas2d and _rigid3d != null:
+		_log("error: canvas2d cannot be combined with rigid3d")
+		return false
 	return true
 
 
@@ -3514,6 +3527,9 @@ func _new_applier() -> void:
 	var canvas: RID = get_viewport().find_world_2d().canvas
 	_cache.parameters_only = parameters_only
 	_applier = RsRustApplier.new(viewport, canvas)
+	# Live, the core takes only what the hello offered; a replay takes what was recorded.
+	if _rigid3d == null and (canvas2d or not _live):
+		_applier.enable_canvas2d(get_viewport())
 	if static_shaders:
 		_applier.set_static_shaders(true)
 	_applier.set_digest_policy(2 if _digest_none else 0)
@@ -4139,6 +4155,8 @@ func _native_hello_facts() -> Dictionary:
 		facts.erase("itemMeta")
 		facts.erase("inputEcho")
 		facts["rigid3d"] = 1
+	elif canvas2d:
+		facts["canvas2d"] = 1
 	return facts
 
 

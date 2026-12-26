@@ -37,6 +37,9 @@ class Errors extends Logger:
 
 
 ## One receiver: an applier, its viewport and canvas, and the stream it is sent.
+const View := preload("res://receiver.gd")
+
+
 class Peer:
 	var view := SubViewport.new()
 	var viewport: RID = view.get_viewport_rid()
@@ -93,6 +96,7 @@ func run(golden_dir: String) -> Dictionary:
 		_run_sessions()
 		_run_maps()
 		_run_root_view()
+		_run_hello()
 	if ledger == "":
 		OS.unset_environment("RS_RECEIVER_RID_LEDGER")
 	else:
@@ -217,6 +221,34 @@ static func _change(peer: Peer, id: int, what: Dictionary) -> void:
 static func _resource(stats: Dictionary, counter: String) -> int:
 	var resources: Dictionary = stats.get("resources", {})
 	return RsWire.as_int(resources.get(counter, -1))
+
+
+## The offer is the receiver's option, and without it the hello is the one sent before it existed.
+func _run_hello() -> void:
+	var saved: Variant = OS.get_environment("RS_RECEIVER_CANVAS2D") if OS.has_environment("RS_RECEIVER_CANVAS2D") else null
+	OS.unset_environment("RS_RECEIVER_CANVAS2D")
+	var view: Node = View.new()
+	view.set("_credit_window", 2)
+	view.set("_gpu_formats", "none")
+	view.set("_inbound_bytes", 1024)
+	view.set("_live_coding", "zstd")
+	var expected: String = '{"protocol":24,"creditWindow":2,"creditStage":"%s","token":null,"backing":[640,360],"css":[640,360],"dprMilli":1000,"textureEncodings":"%s","gpuFormats":"none","receiver":"godot-receiver","receiverKind":"native","inboundBufferBytes":1024,"manifestSha256":null,"liveCoding":"zstd","itemMeta":{"fields":["mouse_filter"],"groups":[],"meta_keys":[]},"inputEcho":false}' % [view.get("_credit_stage"), view.call("_hello_texture_encodings")]
+	_check("the option is off by default", view.get("canvas2d") == false)
+	_check("the hello without the option is unchanged: " + _facts(view), _facts(view) == expected)
+	view.set("canvas2d", true)
+	_check("the option offers canvas2d", _facts(view) == expected.trim_suffix("}") + ',"canvas2d":1}')
+	view.set("canvas2d", false)
+	OS.set_environment("RS_RECEIVER_CANVAS2D", "1")
+	_check("the environment turns the option on", view.call("_parse_wire_env") and view.get("canvas2d") == true)
+	view.free()
+	if saved == null:
+		OS.unset_environment("RS_RECEIVER_CANVAS2D")
+	else:
+		OS.set_environment("RS_RECEIVER_CANVAS2D", str(saved))
+
+
+static func _facts(view: Node) -> String:
+	return JSON.stringify(view.call("_native_hello_facts"), "", false)
 
 
 ## Each field of the root view alone. Only the clear colour can be read back, so the others are
