@@ -101,11 +101,16 @@ export class MovementReceiver implements RenderStreamExtension {
     return JSON.parse(this.request(JSON.stringify(request)));
   }
 
+  /**
+   * The applied picture, as the native receiver reports it. An apply runs before its
+   * draw, so between the two this is already the newer one. The callback comes with the
+   * next draw. Null only before the first picture and after lost continuity.
+   */
   movementPicture(): MovementPicture | null {
     if (!this.shown) return null;
-    const p = this.call({ op: "picture" }) as MovementPicture | null;
-    return p?.sequence === this.shown.sequence && p.frame === this.shown.frame
-      ? p
+    const p = this.call({ op: "picture" }) as Partial<MovementPicture> | null;
+    return p?.sequence !== undefined && p.sequence >= this.shown.sequence
+      ? (p as MovementPicture)
       : null;
   }
 

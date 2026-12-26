@@ -61,18 +61,25 @@ it("exposes only the applied picture and never reports redraw as a new one", () 
   expect(pictures).toEqual([{ frame: 7, sequence: 1 }]);
   expect(redraws).toBe(1);
   current = { frame: 8, sequence: 2 };
+  // Applied and not yet drawn: the newer picture counts, and nothing is reported yet.
+  expect(movement.movementPicture()).toEqual(current);
   expect(movement.movementApply(7, [])).toBe(false);
-  expect(movement.movementApply(8, [])).toBe(false);
+  expect(movement.movementApply(8, [])).toBe(true);
+  expect(pictures).toEqual([{ frame: 7, sequence: 1 }]);
   movement.beforeDraw({ seq: 2 } as ExtensionFrame);
   expect(movement.movementPicture()).toEqual(current);
   expect(movement.movementRoots(Array(65).fill("123"))).toEqual([]);
   expect(movement.movementPoses(Array(65).fill("123"))).toEqual([]);
   movement.movementClear();
-  expect(redraws).toBe(2);
-  expect(calls.filter((op) => op !== "picture")).toEqual(["replace", "clear"]);
-  movement.onResync();
-  movement.onResync();
   expect(redraws).toBe(3);
+  expect(calls.filter((op) => op !== "picture")).toEqual([
+    "replace",
+    "replace",
+    "clear",
+  ]);
+  movement.onResync();
+  movement.onResync();
+  expect(redraws).toBe(4);
   expect(movement.movementPoses(["123"])).toEqual([]);
   expect(movement.movementPicture()).toBeNull();
   expect(pictures).toEqual([{ frame: 7, sequence: 1 }, current, null]);
