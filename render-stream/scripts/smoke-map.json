@@ -630,6 +630,11 @@
       "exclusive": true
     },
     {
+      "why": "The synthetic audio source's tones: the receiver's WebTransport run plays them in Godot and checks their frequencies and level. Before the tracks rule, which ends the search",
+      "paths": ["render-stream/capture/src/rs_audio_hub.*"],
+      "reach": ["receiver-wt"]
+    },
+    {
       "why": "TRK1 tracks host core (tracks-design.md Q1-Q5, Q9): rs_tracks.{h,cpp} (TrackHub), its ctest and the pure self-test that drives rs_live_host --tracks with a Node track client. It runs only where GRC_LIVE_TRACKS grants a kind: the rs_track ctest, the pure self-tests and gate 8's g8l/trk legs (TRK2). TRK5's per-viewer capabilities (rs_track_caps.*, the JSON reader it shares with rs_tracks.cpp, the golden vectors, the reference minter that the g8l/trk caps leg's client also uses, and its pure self-test) run in the same places. The routing in entry.cpp, the admission pools in rs_ws.* and rs_carrier_set.*, and rs_live_host.cpp are shared capture files and keep their own reach",
       "paths": [
         "render-stream/capture/src/rs_tracks.h",
@@ -765,6 +770,7 @@
         "capture-build",
         "pure",
         "cargo:render-stream/rs-net",
+        "cargo:render-stream/rs-core-capi",
         "windows",
         "macos",
         "rtc",
@@ -884,9 +890,14 @@
       ]
     },
     {
-      "why": "The audio track's Rust core: a pure crate that no receiver or script links yet, so only its own tests reach it",
+      "why": "The audio track's Rust core: its own tests, the C API that links it into the native receiver's adapter and tests it against the real `wt` carrier, and the receiver's WebTransport run that loads that library",
       "paths": ["render-stream/rs-audio/**"],
-      "reach": ["pure", "cargo:render-stream/rs-audio"],
+      "reach": [
+        "pure",
+        "cargo:render-stream/rs-audio",
+        "cargo:render-stream/rs-core-capi",
+        "receiver-wt"
+      ],
       "exclusive": true
     },
     {
@@ -916,9 +927,11 @@
       "exclusive": true
     },
     {
-      "why": "The WebTransport receiver runner and its checks",
+      "why": "The WebTransport receiver runner and its checks, the audio track's included",
       "paths": [
+        "render-stream/scripts/test/receiver-audio.ts",
         "render-stream/scripts/test/receiver-wt.ts",
+        "render-stream/scripts/test/self-test-receiver-audio.ts",
         "render-stream/scripts/test/run-receiver-wt.sh"
       ],
       "reach": ["pure", "receiver-wt"],

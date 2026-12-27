@@ -13,6 +13,43 @@ namespace grc::audio {
 namespace {
 constexpr const char *bankset = "00000000000000000000000000000000";
 constexpr const char *lane = "{\"id\":1,\"name\":\"synthetic\",\"group\":\"SFX\"}";
+// The synthetic source sounds three tones, so that a listener can tell its take, lane and sample
+// apart: 468.75, 1031.25 and 1640 Hz. Each holds whole cycles in the PCM that repeats, so a loop
+// or the next lane block continues it without a step.
+constexpr unsigned take_frames = 1024, take_cycles = 10;
+constexpr unsigned block_frames = 512, lane_cycles = 11;
+constexpr unsigned sample_frames = 4800, sample_cycles = 164;
+// -12 dBFS peak.
+constexpr double tone_amplitude = 8231;
+/// Interleaved stereo PCM16, the same in both channels, of `cycles` sine cycles over `frames`.
+Bytes tone_pcm(unsigned frames, unsigned cycles) {
+  Bytes pcm;
+  pcm.reserve(std::size_t(frames) * 4);
+  for (unsigned i = 0; i < frames; ++i) {
+    const double turns = double(std::uint64_t(i) * cycles % frames) / frames;
+    const auto value = static_cast<std::uint16_t>(
+        static_cast<std::int16_t>(std::lround(tone_amplitude * std::sin(turns * 6.283185307179586))));
+    for (unsigned channel = 0; channel < 2; ++channel) {
+      pcm.push_back(value & 255);
+      pcm.push_back(value >> 8);
+    }
+  }
+  return pcm;
+}
+Bytes tone_wav(unsigned frames, unsigned cycles) {
+  Bytes wav;
+  const auto str = [&](const char *s) { for (int i = 0; i < 4; ++i) wav.push_back(s[i]); };
+  const auto n = [&](std::uint32_t value, unsigned size) {
+    for (unsigned i = 0; i < size; ++i) wav.push_back((value >> (i * 8)) & 255);
+  };
+  const std::uint32_t data = frames * 4;
+  str("RIFF"); n(36 + data, 4); str("WAVE"); str("fmt "); n(16, 4);
+  n(1, 2); n(2, 2); n(48000, 4); n(192000, 4); n(4, 2); n(16, 2);
+  str("data"); n(data, 4);
+  const Bytes pcm = tone_pcm(frames, cycles);
+  wav.insert(wav.end(), pcm.begin(), pcm.end());
+  return wav;
+}
 using rs::json_lite::JValue;
 std::string json_quoted(const std::string &value) { grc::JsonWriter j; j.string(value); return j.take(); }
 bool hex_id(const JValue *v) {
@@ -32,10 +69,12 @@ Hub::Hub(Config config, rs2::LiveTransport &transport, bool synthetic_demo, bool
     if (source.available()) { godot_ = &source; source.attach(this); source_armed_ = true; }
   }
   if (demo_) {
-    const auto wav = synthetic_wav();
+    const auto wav = synthetic_sample_wav();
+    // The sample loops, so that a voice a command starts sounds until its stop.
     sample(",\"variants\":[{\"codec\":\"wav\",\"hash\":\"" + sha256_hex(wav.data(), wav.size()) +
-        "\",\"bytes\":" + std::to_string(wav.size()) + "}],\"channels\":2,\"rate\":48000,\"length_ms\":21.333333,"
-        "\"loop\":{\"mode\":\"disabled\",\"begin\":0,\"end\":0},\"store\":true");
+        "\",\"bytes\":" + std::to_string(wav.size()) + "}],\"channels\":2,\"rate\":48000,\"length_ms\":100,"
+        "\"loop\":{\"mode\":\"forward\",\"begin\":0,\"end\":" + std::to_string(sample_frames) +
+        "},\"store\":true");
     clock_ = std::thread([this] { media_clock(); });
   }
 }
@@ -208,17 +247,8 @@ bool Hub::message(std::uint32_t conn, const std::string &text) {
   }
   return false;
 }
-Bytes Hub::synthetic_wav() {
-  Bytes wav;
-  const auto str = [&](const char *s) { for (int i = 0; i < 4; ++i) wav.push_back(s[i]); };
-  const auto n = [&](std::uint32_t value, unsigned size) {
-    for (unsigned i = 0; i < size; ++i) wav.push_back((value >> (i * 8)) & 255);
-  };
-  str("RIFF"); n(36 + 4096, 4); str("WAVE"); str("fmt "); n(16, 4);
-  n(1, 2); n(2, 2); n(48000, 4); n(192000, 4); n(4, 2); n(16, 2);
-  str("data"); n(4096, 4); wav.resize(44 + 4096);
-  return wav;
-}
+Bytes Hub::synthetic_wav() { return tone_wav(take_frames, take_cycles); }
+Bytes Hub::synthetic_sample_wav() { return tone_wav(sample_frames, sample_cycles); }
 void Hub::demo(std::uint32_t conn) {
   if (next_voice_ > std::numeric_limits<std::uint32_t>::max()) throw std::overflow_error("audio-overflow");
   const auto voice = next_voice_++;
@@ -236,12 +266,14 @@ void Hub::demo(std::uint32_t conn) {
   auto stream = static_cast<std::uint32_t>(next_take_++);
   sender_.text(conn, event("take-start", ",\"key_id\":\"" + id + "\",\"stream\":" + std::to_string(stream) +
       ",\"frames\":1024,\"bankset\":\"" + bankset + "\""), true);
-  for (unsigned i = 0; i < 2; ++i) {
+  const auto wav = synthetic_wav();
+  for (unsigned i = 0; i < take_frames / block_frames; ++i) {
     Block b; b.header.stream = stream; b.header.block = i; b.header.flags = i ? 2 : 1;
-    b.header.frames = 512; b.header.made_us = now_us(); b.header.due_us = cue_us + i * 512000000ull / 48000;
-    b.payload.resize(2048);
+    b.header.frames = block_frames; b.header.made_us = now_us(); b.header.due_us = cue_us + i * 512000000ull / 48000;
+    const auto from = wav.begin() + 44 + i * block_frames * 4;
+    b.payload.assign(from, from + block_frames * 4);
     auto after = i ? event("take-ready", ",\"key_id\":\"" + id + "\",\"stream\":" + std::to_string(stream) +
-        ",\"hash\":\"" + sha256_hex(synthetic_wav().data(), synthetic_wav().size()) + "\"") : "";
+        ",\"hash\":\"" + sha256_hex(wav.data(), wav.size()) + "\"") : "";
     sender_.block(conn, std::move(b), std::move(after));
   }
 }
@@ -330,6 +362,7 @@ void Hub::drain_cues() {
 }
 void Hub::media_clock() {
   rs::set_current_thread_name("rs-audio-clock");
+  const Bytes tone = tone_pcm(block_frames, lane_cycles);
   std::unique_lock lock(mu_);
   const auto subscribed = [&] {
     for (const auto &[conn, c] : conns_) { (void)conn; if (c.lanes) return true; }
@@ -347,8 +380,8 @@ void Hub::media_clock() {
           [&] { return stopping_ || !subscribed(); });
       if (stopping_ || !subscribed()) break;
       Block b; b.header.kind = 2; b.header.lane = 1; b.header.stream = lane_epoch_;
-      b.header.block = lane_block_++; b.header.frames = 512; b.header.made_us = now_us(); b.header.due_us = due;
-      b.payload.resize(2048);
+      b.header.block = lane_block_++; b.header.frames = block_frames; b.header.made_us = now_us(); b.header.due_us = due;
+      b.payload = tone;
       for (const auto &[conn, c] : conns_) if (c.lanes & 2) sender_.block(conn, b);
     }
   }

@@ -227,6 +227,7 @@ try {
   wav.writeUInt16LE(16, 34);
   wav.write("data", 36);
   wav.writeUInt32LE(4096, 40);
+  Buffer.concat(takes(cold).map((b) => b.subarray(48))).copy(wav, 44);
   check(
     cold.texts().find((t) => t.type === "take-ready")?.hash ===
       createHash("sha256").update(wav).digest("hex"),

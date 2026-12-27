@@ -25,6 +25,7 @@ on:
       - render-stream/scripts/lib/llvm-mingw.sh
       - packages/input/godot/addons/gsw_input/*.gd
       - render-stream/rs-core/**
+      - render-stream/rs-audio/**
       - render-stream/rs-core-capi/**
       - render-stream/rs-net/**
       - render-stream/rs-wt-client/**

@@ -180,6 +180,47 @@ void rsc_wt_cancel(RscWt *h, uint64_t id);
 int32_t rsc_wt_take_response(RscWt *h, uint64_t *id, uint16_t *status, uint8_t *coding);
 const uint8_t *rsc_wt_data(RscWt *h, size_t *len);
 
+// --- Audio track (src/audio.rs): render-stream-audio/1 over WebTransport, a handle per track and a
+// render object per playback of its stream. Only rsc_audio_free and rsc_audio_shutdown wait for a
+// network thread. Neither token appears in a reason or a count.
+struct RscAudio;
+struct RscAudioRender;
+// The mixer's counts over the current track, then the client's own; all zero without a track.
+struct RscAudioCounters {
+  uint64_t voices_refused, sample_voices_refused, lane_blocks_late, lane_blocks_over_limit;
+  uint64_t sample_voices_stopped, samples_unplayable, sample_fetches_failed, sample_voices_silent;
+  uint64_t overflow_epochs, lane_reports_lost, takes_not_kept, commands_pending, slots_in_use;
+  uint64_t sample_events_in_use, lane_lead_us, sample_bytes;
+  uint64_t connections;  // connections whose track-ready arrived
+};
+RscAudio *rsc_audio_new();
+void rsc_audio_free(RscAudio *h);  // a render side still held mixes silence
+// Joins every handle's network threads; the handles stay usable and are closed.
+void rsc_audio_shutdown();
+// Replaces the track and starts to connect. hashes and prefix as rsc_wt_open's; credential: the
+// audio credential; view_token: the asset requests' token, or empty; sample_rate: the output's.
+// 1, or 0 with the reason in rsc_audio_reason and the track closed.
+int32_t rsc_audio_open(RscAudio *h, const uint8_t *url, size_t url_len, const uint8_t *hashes, size_t hashes_len,
+                       uint32_t connect_timeout_ms, const uint8_t *prefix, size_t prefix_len, const uint8_t *credential,
+                       size_t credential_len, const uint8_t *view_token, size_t view_token_len, uint32_t sample_rate);
+// Makes the next connection when it is due, and mixes a render side no playback holds. Never blocks.
+void rsc_audio_poll(RscAudio *h);
+int32_t rsc_audio_state(RscAudio *h);  // 0 closed, 1 connecting, 2 playing, 3 waiting to reconnect, 4 given up
+const uint8_t *rsc_audio_reason(RscAudio *h, size_t *len);  // why it ended or did not open, or empty
+void rsc_audio_set_volume(RscAudio *h, double volume);
+void rsc_audio_set_output_latency(RscAudio *h, double seconds);
+void rsc_audio_counters(RscAudio *h, RscAudioCounters *out);
+// Lane blocks reported since the last call, four words each: lane, epoch, block, outcome (0 played,
+// 1 late, 2 dropped); len counts words.
+const int64_t *rsc_audio_take_lane_reports(RscAudio *h, size_t *len);
+void rsc_audio_close(RscAudio *h);
+// The render side for one playback: null without an open track and while another playback holds it.
+RscAudioRender *rsc_audio_take_render(RscAudio *h);
+// frames frames of interleaved stereo, silence once its track is closed, replaced or freed. For one
+// real-time thread: never allocates, locks or blocks.
+void rsc_audio_render_mix(RscAudioRender *r, float *out, size_t frames);
+void rsc_audio_render_free(RscAudioRender *r);  // gives it back; not for the real-time thread
+
 }  // extern "C"
 
 namespace rsc {

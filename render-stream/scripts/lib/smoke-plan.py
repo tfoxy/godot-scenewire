@@ -426,7 +426,7 @@ def self_test(m):
     pin = P("render-stream/scripts/lib/llvm-mingw.sh")
     check("the Windows pin reaches only pure and windows", set(pin["targets"]) == {"pure", "windows"})
     net_targets = {"pure", "capture-build", "cargo:render-stream/rs-net", "windows", "macos", "rtc",
-                   "receiver-wt"}
+                   "receiver-wt", "cargo:render-stream/rs-core-capi"}
     for path in ["rs-net/src/lib.rs", "rs-net/tests/wt.rs", "rs-net/Cargo.toml",
                  "rs-net/Cargo.lock", "rs-net/.cargo/config.toml", "scripts/build-rs-net.sh"]:
         net = P("render-stream/" + path)
@@ -453,11 +453,12 @@ def self_test(m):
           {"id": "receiver-wt", "kind": "receiver-wt", "phase": "native"} in client["runs"]
           and ids.index("cargo-rs-wt-client") < ids.index("receiver-wt")
           < ids.index("native-rust-gate-minus1"))
-    for path in ("scripts/test/receiver-wt.ts", "scripts/test/run-receiver-wt.sh"):
+    for path in ("scripts/test/receiver-audio.ts", "scripts/test/receiver-wt.ts", "scripts/test/run-receiver-wt.sh"):
         runner = P("render-stream/" + path)
         check(f"{path} reaches the WebTransport receiver run and pure checks only",
               set(runner["targets"]) == {"pure", "receiver-wt"})
-    for path in ("rs-core-capi/src/wt.rs", "receiver/rs_live_client.gd", "capture/test/rs_live_host.cpp"):
+    for path in ("rs-core-capi/src/wt.rs", "receiver/rs_live_client.gd", "capture/test/rs_live_host.cpp",
+                 "capture/src/rs_audio_hub.cpp"):
         check(f"{path} reaches the WebTransport receiver run",
               "receiver-wt" in P("render-stream/" + path)["targets"])
     for path in ("rs-net/src/rtc/mod.rs", "rs-net/src/bin/rs-net-rtc-probe.rs",

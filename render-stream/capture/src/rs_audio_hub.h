@@ -11,7 +11,10 @@ class Hub : public GodotSink {
  public:
   Hub(Config config, rs2::LiveTransport &transport, bool synthetic_demo = false, bool source_armed = false, bool automatic = true);
   ~Hub();
+  // The synthetic source's canonical WAVs: the take it sends, and the looping sample it
+  // registers. Each holds a tone of its own.
   static Bytes synthetic_wav();
+  static Bytes synthetic_sample_wav();
   Sender &sender() { return sender_; }
   std::string ready(std::uint32_t conn = 0);
   void opened(std::uint32_t conn, unsigned codecs = 1, std::uint32_t credit_bytes = 0);

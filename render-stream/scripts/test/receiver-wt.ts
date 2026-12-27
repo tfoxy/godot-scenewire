@@ -6,8 +6,9 @@
 //   - live-carriers.json counts one resource GET per texture on each carrier, so an HTTP GET by the
 //     WebTransport receiver fails;
 //   - the host saw both receivers close with 1000.
-// And that these fail: a wrong certificate hash, a missing one, a host killed mid-session. Last, a
-// receiver quitting against a host that has stopped reading exits promptly.
+// And that these fail: a wrong certificate hash, a missing one, a host killed mid-session. Then, a
+// receiver quitting against a host that has stopped reading exits promptly. Last, Godot plays the
+// host's audio track (receiver-audio.ts).
 //
 // Usage: receiver-wt.ts --godot PATH [--out DIR]
 // DIR must be absent or empty; the default is artifacts/render-stream/receiver-wt/<UTC>. Nothing
@@ -26,6 +27,7 @@ import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { audio } from "./receiver-audio";
 
 const RS = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const HOST = join(RS, "capture/build/rs_live_host");
@@ -413,6 +415,7 @@ for (const [name, leg] of Object.entries({
   refusals,
   killed,
   stopped,
+  audio: (dir: string) => audio(dir, GODOT, ok),
 })) {
   console.log(`receiver-wt: ${name}`);
   const dir = join(OUT, name);

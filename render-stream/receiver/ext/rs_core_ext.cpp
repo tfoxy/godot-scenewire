@@ -19,16 +19,24 @@
 // rs-wt-client): live messages and resource GETs, forwarded as they are. No method waits for the
 // network. Freeing the object joins its network threads, and deinitialisation joins those of the
 // objects still alive, so none outlives the library.
+//
+// RsAudioTrack (RefCounted) is one render-stream-audio/1 track over WebTransport (rsc_audio_*);
+// RsAudioStream (AudioStream) and RsAudioPlayback (AudioStreamPlayback) are its sound for an
+// AudioStreamPlayer. The same rules hold for its threads. Nothing of it runs until a track is opened.
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -54,6 +62,7 @@ struct Gd {
   GDExtensionInterfaceObjectMethodBindPtrcall ptrcall = nullptr;
   GDExtensionInterfaceObjectDestroy object_destroy = nullptr;
   GDExtensionInterfaceObjectSetInstance object_set_instance = nullptr;
+  GDExtensionInterfaceRefSetObject ref_set_object = nullptr;
   GDExtensionInterfaceClassdbConstructObject2 construct_object = nullptr;
   GDExtensionInterfaceClassdbRegisterExtensionClass5 register_class = nullptr;
   GDExtensionInterfaceClassdbRegisterExtensionClassMethod register_method = nullptr;
@@ -2732,6 +2741,361 @@ void wt_method_call(void *userdata, GDExtensionClassInstancePtr instance, const 
   }
 }
 
+// ------------------------------------------------------------------------------ audio
+
+// What a track's streams reach it through. `audio` is null once the track is freed.
+struct AudioLink {
+  std::mutex mutex;
+  RscAudio *audio = nullptr;
+};
+
+struct TrackInstance {
+  std::shared_ptr<AudioLink> link = std::make_shared<AudioLink>();
+};
+
+struct StreamInstance {
+  std::shared_ptr<AudioLink> link;  // null for an RsAudioStream no track made: it is silent
+};
+
+struct PlaybackInstance {
+  RscAudioRender *render = nullptr;  // set before the audio server sees the playback; null is silence
+  double rate = 0;
+  std::atomic<uint64_t> frames{0};
+  std::atomic<uint64_t> mixes{0};
+};
+
+// The playbacks and streams alive, for deinitialisation.
+std::mutex g_playbacks_mutex;
+std::vector<PlaybackInstance *> g_playbacks;
+std::atomic<int> g_streams{0};
+
+// A test's preloaded library may export rs_audio_mix_probe to watch what _mix does between its
+// entry and its return. Null otherwise.
+using MixProbe = void (*)(int entering);
+MixProbe g_mix_probe = nullptr;
+
+const char *TRACK_CLASS_NAME = "RsAudioTrack";
+const char *STREAM_CLASS_NAME = "RsAudioStream";
+const char *PLAYBACK_CLASS_NAME = "RsAudioPlayback";
+
+// The virtual methods' names. A StringName is one pointer to interned data, so they compare as one.
+struct VirtualNames {
+  StringName start{"_start"}, stop{"_stop"}, is_playing{"_is_playing"}, position{"_get_playback_position"},
+      mix{"_mix"}, instantiate{"_instantiate_playback"};
+};
+std::unique_ptr<VirtualNames> g_virtuals;
+
+bool same_name(GDExtensionConstStringNamePtr a, const StringName &b) {
+  return std::memcmp(a, b.ptr(), sizeof(void *)) == 0;
+}
+
+// AudioServer.get_mix_rate(), 0 when this engine has another one.
+double output_mix_rate() {
+  StringName cls("AudioServer"), method("get_mix_rate");
+  void *server = gd.global_get_singleton(cls.ptr());
+  GDExtensionMethodBindPtr bind =
+      server != nullptr ? gd.classdb_get_method_bind(cls.ptr(), method.ptr(), 1740695150) : nullptr;
+  double rate = 0;
+  if (bind != nullptr) gd.ptrcall(bind, server, nullptr, &rate);
+  return rate;
+}
+
+GDExtensionObjectPtr make_object(const char *parent_name, const char *class_name, void *instance) {
+  StringName parent(parent_name);
+  StringName cls(class_name);
+  GDExtensionObjectPtr object = gd.construct_object(parent.ptr());
+  gd.object_set_instance(object, cls.ptr(), instance);
+  return object;
+}
+
+GDExtensionObjectPtr make_stream(std::shared_ptr<AudioLink> link) {
+  g_streams++;
+  return make_object("AudioStream", STREAM_CLASS_NAME, new StreamInstance{std::move(link)});
+}
+
+GDExtensionObjectPtr make_playback(PlaybackInstance *playback) {
+  {
+    std::lock_guard<std::mutex> lock(g_playbacks_mutex);
+    g_playbacks.push_back(playback);
+  }
+  return make_object("AudioStreamPlayback", PLAYBACK_CLASS_NAME, playback);
+}
+
+GDExtensionObjectPtr stream_create_instance(void *, GDExtensionBool) { return make_stream(nullptr); }
+
+void stream_free_instance(void *, GDExtensionClassInstancePtr instance) {
+  delete static_cast<StreamInstance *>(instance);
+  g_streams--;
+}
+
+GDExtensionObjectPtr playback_create_instance(void *, GDExtensionBool) { return make_playback(new PlaybackInstance()); }
+
+// The audio server frees a playback on the main thread, after its thread let go of it.
+void playback_free_instance(void *, GDExtensionClassInstancePtr instance) {
+  auto *p = static_cast<PlaybackInstance *>(instance);
+  {
+    std::lock_guard<std::mutex> lock(g_playbacks_mutex);
+    g_playbacks.erase(std::remove(g_playbacks.begin(), g_playbacks.end(), p), g_playbacks.end());
+  }
+  if (p->render != nullptr) rsc_audio_render_free(p->render);
+  delete p;
+}
+
+void stream_instantiate_playback(GDExtensionClassInstancePtr instance, const GDExtensionConstTypePtr *,
+                                 GDExtensionTypePtr ret) {
+  auto *stream = static_cast<StreamInstance *>(instance);
+  auto *playback = new PlaybackInstance();
+  playback->rate = output_mix_rate();
+  if (stream->link != nullptr) {
+    std::lock_guard<std::mutex> lock(stream->link->mutex);
+    // Null while another playback holds the render side.
+    if (stream->link->audio != nullptr) playback->render = rsc_audio_take_render(stream->link->audio);
+  }
+  gd.ref_set_object(ret, make_playback(playback));
+}
+
+void playback_start(GDExtensionClassInstancePtr, const GDExtensionConstTypePtr *, GDExtensionTypePtr) {}
+void playback_stop(GDExtensionClassInstancePtr, const GDExtensionConstTypePtr *, GDExtensionTypePtr) {}
+
+// Always: the player never stops by itself.
+void playback_is_playing(GDExtensionClassInstancePtr, const GDExtensionConstTypePtr *, GDExtensionTypePtr ret) {
+  *static_cast<GDExtensionBool *>(ret) = 1;
+}
+
+void playback_position(GDExtensionClassInstancePtr instance, const GDExtensionConstTypePtr *, GDExtensionTypePtr ret) {
+  auto *p = static_cast<PlaybackInstance *>(instance);
+  *static_cast<double *>(ret) =
+      p->rate > 0 ? static_cast<double>(p->frames.load(std::memory_order_relaxed)) / p->rate : 0.0;
+}
+
+// The audio server's thread: no allocation, lock, log or engine call. The rate scale (args[1]) is
+// ignored: the track is mixed at the output's rate.
+void playback_mix(GDExtensionClassInstancePtr instance, const GDExtensionConstTypePtr *args, GDExtensionTypePtr ret) {
+  auto *p = static_cast<PlaybackInstance *>(instance);
+  if (g_mix_probe != nullptr) g_mix_probe(1);
+  // AudioFrame is two floats, left then right.
+  float *out = *static_cast<float *const *>(args[0]);
+  const int64_t frames = *static_cast<const int64_t *>(args[2]);
+  if (frames > 0) {
+    if (p->render != nullptr) {
+      rsc_audio_render_mix(p->render, out, static_cast<size_t>(frames));
+    } else {
+      std::memset(out, 0, static_cast<size_t>(frames) * 2 * sizeof(float));
+    }
+    p->frames.fetch_add(static_cast<uint64_t>(frames), std::memory_order_relaxed);
+  }
+  p->mixes.fetch_add(1, std::memory_order_relaxed);
+  *static_cast<int64_t *>(ret) = frames;
+  if (g_mix_probe != nullptr) g_mix_probe(0);
+}
+
+GDExtensionClassCallVirtual stream_virtual(void *, GDExtensionConstStringNamePtr name, uint32_t) {
+  return same_name(name, g_virtuals->instantiate) ? stream_instantiate_playback : nullptr;
+}
+
+GDExtensionClassCallVirtual playback_virtual(void *, GDExtensionConstStringNamePtr name, uint32_t) {
+  if (same_name(name, g_virtuals->mix)) return playback_mix;
+  if (same_name(name, g_virtuals->is_playing)) return playback_is_playing;
+  if (same_name(name, g_virtuals->start)) return playback_start;
+  if (same_name(name, g_virtuals->stop)) return playback_stop;
+  if (same_name(name, g_virtuals->position)) return playback_position;
+  return nullptr;
+}
+
+uint64_t mixes_so_far() {
+  std::lock_guard<std::mutex> lock(g_playbacks_mutex);
+  uint64_t total = 0;
+  for (const PlaybackInstance *p : g_playbacks) total += p->mixes.load(std::memory_order_relaxed);
+  return total;
+}
+
+// The audio server lets go of a stopped playback only when it next mixes it, and frees it in its own
+// teardown, which comes after this deinitialisation. Waits until no playback has been mixed for a
+// while, 2 s at most, so that the engine does not stop its driver with one still in its list.
+void settle_playbacks() {
+  {
+    std::lock_guard<std::mutex> lock(g_playbacks_mutex);
+    if (g_playbacks.empty()) return;
+  }
+  using clock = std::chrono::steady_clock;
+  const auto deadline = clock::now() + std::chrono::seconds(2);
+  auto quiet_since = clock::now();
+  uint64_t seen = mixes_so_far();
+  // Longer than the period of any audio driver's callback.
+  while (clock::now() < deadline && clock::now() - quiet_since < std::chrono::milliseconds(250)) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    const uint64_t total = mixes_so_far();
+    if (total != seen) {
+      seen = total;
+      quiet_since = clock::now();
+    }
+  }
+}
+
+enum TrackMethod : int {
+  A_OPEN,
+  A_POLL,
+  A_STATE,
+  A_REASON,
+  A_SET_VOLUME,
+  A_SET_OUTPUT_LATENCY,
+  A_COUNTERS,
+  A_LANE_REPORTS,
+  A_CLOSE,
+  A_STREAM,
+  A_COUNT,
+};
+
+constexpr MethodSpec TRACK_METHODS[A_COUNT] = {
+    {"open", 6},               // (url, certificate_sha256 comma-separated, connect_timeout_ms or 0, connection_id_prefix
+                               //   as 32 hex digits or "", credential, view_token) -> String ("" ok); replaces the track
+    {"poll", 0},               // () -> void: once a frame; never blocks
+    {"state", 0},              // () -> int: 0 closed, 1 connecting, 2 playing, 3 waiting to reconnect, 4 given up
+    {"reason", 0},             // () -> String: why it ended or did not open, or ""
+    {"set_volume", 1},         // (volume: float, 0..1) -> void
+    {"set_output_latency", 1}, // (seconds: float) -> void
+    {"counters", 0},           // () -> Dictionary of ints
+    {"lane_reports", 0},       // () -> PackedInt64Array: lane, epoch, block, outcome of each since the last call
+    {"close", 0},              // () -> void
+    {"stream", 0},             // () -> AudioStream
+};
+// Argument types by method: s String, i int, f float.
+constexpr const char *TRACK_ARGS[A_COUNT] = {"ssisss", "", "", "", "f", "f", "", "", "", ""};
+
+struct CounterField {
+  const char *name;
+  uint64_t RscAudioCounters::*field;
+};
+constexpr CounterField AUDIO_COUNTERS[] = {
+    {"voices_refused", &RscAudioCounters::voices_refused},
+    {"sample_voices_refused", &RscAudioCounters::sample_voices_refused},
+    {"lane_blocks_late", &RscAudioCounters::lane_blocks_late},
+    {"lane_blocks_over_limit", &RscAudioCounters::lane_blocks_over_limit},
+    {"sample_voices_stopped", &RscAudioCounters::sample_voices_stopped},
+    {"samples_unplayable", &RscAudioCounters::samples_unplayable},
+    {"sample_fetches_failed", &RscAudioCounters::sample_fetches_failed},
+    {"sample_voices_silent", &RscAudioCounters::sample_voices_silent},
+    {"overflow_epochs", &RscAudioCounters::overflow_epochs},
+    {"lane_reports_lost", &RscAudioCounters::lane_reports_lost},
+    {"takes_not_kept", &RscAudioCounters::takes_not_kept},
+    {"commands_pending", &RscAudioCounters::commands_pending},
+    {"slots_in_use", &RscAudioCounters::slots_in_use},
+    {"sample_events_in_use", &RscAudioCounters::sample_events_in_use},
+    {"lane_lead_us", &RscAudioCounters::lane_lead_us},
+    {"sample_bytes", &RscAudioCounters::sample_bytes},
+    {"connections", &RscAudioCounters::connections},
+};
+static_assert(sizeof(AUDIO_COUNTERS) / sizeof(AUDIO_COUNTERS[0]) * sizeof(uint64_t) == sizeof(RscAudioCounters),
+              "a counter has no name");
+
+void track_method_call(void *userdata, GDExtensionClassInstancePtr instance, const GDExtensionConstVariantPtr *args,
+                       GDExtensionInt argc, GDExtensionVariantPtr ret, GDExtensionCallError *error) {
+  auto m = static_cast<TrackMethod>(reinterpret_cast<intptr_t>(userdata));
+  auto *inst = static_cast<TrackInstance *>(instance);
+  RscAudio *audio = inst->link->audio;
+  error->error = GDEXTENSION_CALL_OK;
+  if (argc != TRACK_METHODS[m].args) {
+    error->error = argc < TRACK_METHODS[m].args ? GDEXTENSION_CALL_ERROR_TOO_FEW_ARGUMENTS
+                                                : GDEXTENSION_CALL_ERROR_TOO_MANY_ARGUMENTS;
+    error->expected = TRACK_METHODS[m].args;
+    return;
+  }
+  for (int a = 0; a < TRACK_METHODS[m].args; a++) {
+    const char kind = TRACK_ARGS[m][a];
+    const auto type = kind == 's'   ? GDEXTENSION_VARIANT_TYPE_STRING
+                      : kind == 'i' ? GDEXTENSION_VARIANT_TYPE_INT
+                                    : GDEXTENSION_VARIANT_TYPE_FLOAT;
+    if (!arg_is(args[a], type) && !(kind == 'f' && arg_is(args[a], GDEXTENSION_VARIANT_TYPE_INT))) {
+      error->error = GDEXTENSION_CALL_ERROR_INVALID_ARGUMENT;
+      error->argument = a;
+      error->expected = type;
+      return;
+    }
+  }
+  switch (m) {
+    case A_OPEN: {
+      const std::string url = arg_string(args[0]), hashes = arg_string(args[1]);
+      const int64_t timeout_ms = arg_int(args[2]);
+      const std::string prefix = arg_string(args[3]), credential = arg_string(args[4]), view = arg_string(args[5]);
+      const double rate = output_mix_rate();
+      const int ok = rsc_audio_open(
+          audio, utf8(url), url.size(), utf8(hashes), hashes.size(),
+          static_cast<uint32_t>(timeout_ms > 0 ? std::min<int64_t>(timeout_ms, UINT32_MAX) : 0), utf8(prefix),
+          prefix.size(), utf8(credential), credential.size(), utf8(view), view.size(),
+          static_cast<uint32_t>(rate > 0 ? std::lround(rate) : 0));
+      if (ok) {
+        ret_string(ret, std::string());
+        return;
+      }
+      size_t n = 0;
+      const uint8_t *reason = rsc_audio_reason(audio, &n);
+      ret_string(ret, std::string(reinterpret_cast<const char *>(reason), n));
+      return;
+    }
+    case A_POLL:
+      rsc_audio_poll(audio);
+      return;
+    case A_STATE:
+      ret_int(ret, rsc_audio_state(audio));
+      return;
+    case A_REASON: {
+      size_t n = 0;
+      const uint8_t *reason = rsc_audio_reason(audio, &n);
+      ret_string(ret, std::string(reinterpret_cast<const char *>(reason), n));
+      return;
+    }
+    case A_SET_VOLUME:
+      rsc_audio_set_volume(audio, arg_float(args[0]));
+      return;
+    case A_SET_OUTPUT_LATENCY:
+      rsc_audio_set_output_latency(audio, arg_float(args[0]));
+      return;
+    case A_COUNTERS: {
+      RscAudioCounters counters{};
+      rsc_audio_counters(audio, &counters);
+      Dictionary out;
+      for (const CounterField &c : AUDIO_COUNTERS) out.set_int(c.name, static_cast<int64_t>(counters.*c.field));
+      out.ret(ret);
+      return;
+    }
+    case A_LANE_REPORTS: {
+      size_t words = 0;
+      const int64_t *reports = rsc_audio_take_lane_reports(audio, &words);
+      PackedArray arr(GDEXTENSION_VARIANT_TYPE_PACKED_INT64_ARRAY);
+      arr.fill(reports, words * sizeof(int64_t), sizeof(int64_t));
+      gd.from[GDEXTENSION_VARIANT_TYPE_PACKED_INT64_ARRAY](ret, &arr.p);
+      return;
+    }
+    case A_CLOSE:
+      rsc_audio_close(audio);
+      return;
+    case A_STREAM: {
+      GDExtensionObjectPtr stream = make_stream(inst->link);
+      gd.from[GDEXTENSION_VARIANT_TYPE_OBJECT](ret, &stream);  // takes the first reference
+      return;
+    }
+    case A_COUNT:
+      return;
+  }
+}
+
+GDExtensionObjectPtr track_create_instance(void *, GDExtensionBool) {
+  auto *inst = new TrackInstance();
+  inst->link->audio = rsc_audio_new();
+  return make_object("RefCounted", TRACK_CLASS_NAME, inst);
+}
+
+// Joins the track's network threads. A playback that still mixes its sound then mixes silence.
+void track_free_instance(void *, GDExtensionClassInstancePtr instance) {
+  auto *inst = static_cast<TrackInstance *>(instance);
+  {
+    std::lock_guard<std::mutex> lock(inst->link->mutex);
+    rsc_audio_free(inst->link->audio);
+    inst->link->audio = nullptr;
+  }
+  delete inst;
+}
+
 // ------------------------------------------------------------------------------ class
 
 const char *CLASS_NAME = "RsCore";
@@ -2778,13 +3142,15 @@ void wt_free_instance(void *, GDExtensionClassInstancePtr instance) {
 
 void register_class(const char *class_name, GDExtensionClassCreateInstance2 create,
                     GDExtensionClassFreeInstance release, const MethodSpec *methods, int count,
-                    GDExtensionClassMethodCall call) {
+                    GDExtensionClassMethodCall call, const char *parent_name = "RefCounted",
+                    GDExtensionClassGetVirtual2 virtuals = nullptr) {
   StringName cls(class_name);
-  StringName parent("RefCounted");
+  StringName parent(parent_name);
   GDExtensionClassCreationInfo5 info{};
   info.is_exposed = true;
   info.create_instance_func = create;
   info.free_instance_func = release;
+  info.get_virtual_func = virtuals;
   gd.register_class(gd.library, cls.ptr(), parent.ptr(), &info);
   for (int i = 0; i < count; i++) {
     StringName name(methods[i].name);
@@ -2836,6 +3202,7 @@ bool load(GDExtensionInterfaceGetProcAddress get, GDExtensionClassLibraryPtr lib
   ok &= bind(get, "object_method_bind_ptrcall", &gd.ptrcall);
   ok &= bind(get, "object_destroy", &gd.object_destroy);
   ok &= bind(get, "object_set_instance", &gd.object_set_instance);
+  ok &= bind(get, "ref_set_object", &gd.ref_set_object);
   ok &= bind(get, "classdb_construct_object2", &gd.construct_object);
   ok &= bind(get, "classdb_register_extension_class5", &gd.register_class);
   ok &= bind(get, "classdb_register_extension_class_method", &gd.register_method);
@@ -2899,16 +3266,43 @@ void initialize(void *, GDExtensionInitializationLevel level) {
   if (level != GDEXTENSION_INITIALIZATION_SCENE || !g_loaded) return;
   register_class(CLASS_NAME, create_instance, free_instance, METHODS, M_COUNT, method_call);
   register_class(WT_CLASS_NAME, wt_create_instance, wt_free_instance, WT_METHODS, W_COUNT, wt_method_call);
+  register_class(TRACK_CLASS_NAME, track_create_instance, track_free_instance, TRACK_METHODS, A_COUNT,
+                 track_method_call);
+  g_virtuals = std::make_unique<VirtualNames>();
+  register_class(STREAM_CLASS_NAME, stream_create_instance, stream_free_instance, nullptr, 0, nullptr,
+                 "AudioStream", stream_virtual);
+  register_class(PLAYBACK_CLASS_NAME, playback_create_instance, playback_free_instance, nullptr, 0, nullptr,
+                 "AudioStreamPlayback", playback_virtual);
+#ifndef _WIN32
+  g_mix_probe = reinterpret_cast<MixProbe>(dlsym(RTLD_DEFAULT, "rs_audio_mix_probe"));
+#endif
+}
+
+void unregister_class(const char *class_name) {
+  StringName cls(class_name);
+  gd.unregister_class(gd.library, cls.ptr());
 }
 
 void deinitialize(void *, GDExtensionInitializationLevel level) {
   if (level != GDEXTENSION_INITIALIZATION_SCENE || !g_loaded) return;
   // No network thread may outlive the library, whatever objects are still alive.
   rsc_wt_shutdown();
-  StringName wt_cls(WT_CLASS_NAME);
-  gd.unregister_class(gd.library, wt_cls.ptr());
-  StringName cls(CLASS_NAME);
-  gd.unregister_class(gd.library, cls.ptr());
+  rsc_audio_shutdown();
+  settle_playbacks();
+  // The engine frees a playback or stream that is still alive later, through its class, so such a
+  // class stays registered. At exit the library is closed only after the audio server is gone.
+  bool playbacks_alive = false;
+  {
+    std::lock_guard<std::mutex> lock(g_playbacks_mutex);
+    playbacks_alive = !g_playbacks.empty();
+  }
+  const bool streams_alive = g_streams.load() > 0;
+  if (!playbacks_alive) unregister_class(PLAYBACK_CLASS_NAME);
+  if (!streams_alive) unregister_class(STREAM_CLASS_NAME);
+  if (!playbacks_alive && !streams_alive) g_virtuals.reset();
+  unregister_class(TRACK_CLASS_NAME);
+  unregister_class(WT_CLASS_NAME);
+  unregister_class(CLASS_NAME);
 }
 
 }  // namespace

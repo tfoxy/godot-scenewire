@@ -687,7 +687,7 @@ runs:
       if: inputs.rs-core-ext == 'true'
       with:
         path: render-stream/receiver/ext/build
-        key: rs-core-ext-${{ runner.os }}-${{ steps.image.outputs.os }}-${{ inputs.rust-version }}-${{ hashFiles('render-stream/rs-core/**', 'render-stream/rs-core-capi/**', 'render-stream/rs-wt-client/**', 'render-stream/rs-net/vendor/wtransport/**', 'packages/canvas-rs/rust-draw-list/**', 'render-stream/receiver/ext/*.cpp', 'render-stream/receiver/ext/*.h', 'render-stream/capture/vendor/**', 'render-stream/scripts/build-rs-core-ext.sh') }}
+        key: rs-core-ext-${{ runner.os }}-${{ steps.image.outputs.os }}-${{ inputs.rust-version }}-${{ hashFiles('render-stream/rs-core/**', 'render-stream/rs-core-capi/**', 'render-stream/rs-audio/**', 'render-stream/rs-wt-client/**', 'render-stream/rs-net/vendor/wtransport/**', 'packages/canvas-rs/rust-draw-list/**', 'render-stream/receiver/ext/*.cpp', 'render-stream/receiver/ext/*.h', 'render-stream/capture/vendor/**', 'render-stream/scripts/build-rs-core-ext.sh') }}
 
     - name: rs-core GDExtension
       if: inputs.rs-core-ext == 'true' && steps.rs-core-ext-cache.outputs.cache-hit != 'true'

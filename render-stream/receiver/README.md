@@ -14,20 +14,21 @@ project does configuration, I/O, the live client, evidence and shots.
 
 ## Files
 
-| File                          | Role                                                                                                                                                                                                                                                                                                                                  |
-| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `project.godot`               | 640×360, stretch disabled, `gl_compatibility`, typed-GDScript warnings as errors. `default_clear_color` is magenta on purpose: the session's clear colour must replace it.                                                                                                                                                            |
-| `main.tscn`, `receiver.gd`    | Orchestration: environment, framing, session and viewport checks, one record per frame, state dumps, shots, `applied.json`, exit code; in live mode the connection, acks and shot windows. `receiver.gd`'s header lists every variable it reads.                                                                                      |
-| `rs_config.gd`                | Every `RS_RECEIVER_*` read: the environment first, then `--rs-env=NAME=VALUE` arguments after `--`.                                                                                                                                                                                                                                   |
-| `rs_live_client.gd`           | The live client, over WebSocket or (opt-in) WebTransport: the hello, ack and resync encoders, the host error parser, the bearer header.                                                                                                                                                                                               |
-| `rs_wire.gd`                  | Record framing (`split_records`) and small shared helpers.                                                                                                                                                                                                                                                                            |
-| `rs_resource_cache.gd`        | Verified payloads in memory, the content-addressed cache directory and the store as file-mode origin, with optional byte budgets.                                                                                                                                                                                                     |
-| `rs_resource_fetcher.gd`      | Live payload GETs: on the host's HTTP port (one keep-alive client) or, on a WebTransport session, one stream each. Per-GET timeout.                                                                                                                                                                                                   |
-| `rs_rust_applier.gd`          | Marshals records into the core and its stats out; the core applies resolved state as `RenderingServer` calls.                                                                                                                                                                                                                         |
-| `rs_shader_payload.gd`        | GRP1 decode for the operator-local shader library.                                                                                                                                                                                                                                                                                    |
-| `rs_perf.gd`, `rs_row_log.gd` | Performance instrumentation and row logs.                                                                                                                                                                                                                                                                                             |
-| `ext/`                        | The adapter: `rs_core_ext.cpp` (C++ over the raw `gdextension_interface.h`, no godot-cpp), `rs_core_capi.h`, `rs_core.gdextension`, and a `.gdignore` so the editor never registers it. Built into the ignored `ext/build/`.                                                                                                          |
-| `tests/`                      | `receiver_selftest.gd` (every script compiles; golden recordings frame as listed; framing errors fail with their code), `ws_selftest.gd` and `http_selftest.gd` (interop with the capture's `rs_ws` echo server); `wt_ext_selftest.gd` and `wt_transport_selftest.gd` (the adapter's WebTransport class and the GDScript side of it). |
+| File                          | Role                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `project.godot`               | 640×360, stretch disabled, `gl_compatibility`, typed-GDScript warnings as errors. `default_clear_color` is magenta on purpose: the session's clear colour must replace it.                                                                                                                                                                                                                                                                                                                                             |
+| `main.tscn`, `receiver.gd`    | Orchestration: environment, framing, session and viewport checks, one record per frame, state dumps, shots, `applied.json`, exit code; in live mode the connection, acks and shot windows. `receiver.gd`'s header lists every variable it reads.                                                                                                                                                                                                                                                                       |
+| `rs_config.gd`                | Every `RS_RECEIVER_*` read: the environment first, then `--rs-env=NAME=VALUE` arguments after `--`.                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `rs_live_client.gd`           | The live client, over WebSocket or (opt-in) WebTransport: the hello, ack and resync encoders, the host error parser, the bearer header.                                                                                                                                                                                                                                                                                                                                                                                |
+| `rs_wire.gd`                  | Record framing (`split_records`) and small shared helpers.                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `rs_resource_cache.gd`        | Verified payloads in memory, the content-addressed cache directory and the store as file-mode origin, with optional byte budgets.                                                                                                                                                                                                                                                                                                                                                                                      |
+| `rs_resource_fetcher.gd`      | Live payload GETs: on the host's HTTP port (one keep-alive client) or, on a WebTransport session, one stream each. Per-GET timeout.                                                                                                                                                                                                                                                                                                                                                                                    |
+| `rs_rust_applier.gd`          | Marshals records into the core and its stats out; the core applies resolved state as `RenderingServer` calls.                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `rs_shader_payload.gd`        | GRP1 decode for the operator-local shader library.                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `rs_audio_track.gd`           | A seat's audio track, played: it polls the adapter's `RsAudioTrack` and owns its `AudioStreamPlayer`. See [Audio track](#audio-track).                                                                                                                                                                                                                                                                                                                                                                                 |
+| `rs_perf.gd`, `rs_row_log.gd` | Performance instrumentation and row logs.                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `ext/`                        | The adapter: `rs_core_ext.cpp` (C++ over the raw `gdextension_interface.h`, no godot-cpp), `rs_core_capi.h`, `rs_core.gdextension`, and a `.gdignore` so the editor never registers it. Built into the ignored `ext/build/`.                                                                                                                                                                                                                                                                                           |
+| `tests/`                      | `receiver_selftest.gd` (every script compiles; golden recordings frame as listed; framing errors fail with their code), `ws_selftest.gd` and `http_selftest.gd` (interop with the capture's `rs_ws` echo server); `wt_ext_selftest.gd` and `wt_transport_selftest.gd` (the adapter's WebTransport class and the GDScript side of it); `audio_track_selftest.gd` (the audio classes without a host), `audio_play_selftest.gd` and `audio_mix_probe.c` (a host's track played, run by `scripts/test/receiver-audio.ts`). |
 
 ## Applied drawing bounds
 
@@ -180,6 +181,51 @@ Two members of the live client (`RsLiveClient`) are for its owner:
   connection; every `open()`, reconnects included, uses the prefix. It is neither a secret nor a
   check. Any other text is refused: `open()` returns an error, sets `last_error` and starts nothing.
   WebSocket ignores it.
+
+### Audio track
+
+The adapter also plays a seat's `render-stream-audio/1` track, over
+[WebTransport](#webtransport) only. Until a track is opened it starts no thread and allocates no
+buffer. `rs_audio_track.gd` (`RsAudioTrackNode`) is a node that does the whole of it:
+
+```gdscript
+var audio := RsAudioTrackNode.new()
+add_child(audio)
+var refused: String = audio.open(url, certificate_sha256, 5000, "", credential, view_token)
+```
+
+`url` is `https://<address>:<port>/render-stream?protocol=render-stream-audio.1`, under
+[WebTransport](#webtransport)'s rules: an IP address and at least one certificate hash. The third
+argument is the connect timeout in milliseconds (0 for the client's default), the fourth a
+[connection ID prefix](#connect-outcome-and-connection-id-prefix) or `""`, `credential` the audio
+track's and `view_token` the one its asset requests carry (`""` for none). Neither token appears in
+a reason or a count.
+
+- `open()` replaces the track and returns why it did not start, or `""`; `close()` ends it. The
+  adapter must be loaded first.
+- `state()` is `CLOSED`, `CONNECTING`, `PLAYING`, `WAITING` (to reconnect) or `GIVEN_UP`, and
+  `reason()` says why it ended. A lost connection is made again with the same arguments, after the
+  delay the session asks for, and keeps the takes it has; a refusal that is not to be retried ends
+  in `GIVEN_UP`.
+- `set_volume(0..1)` is the track's own volume, kept across opens. `player` is the node's
+  `AudioStreamPlayer`: its bus and volume are the app's.
+- `counters()` and `lane_reports()` say what was played, late or dropped.
+- The node polls every frame, also while the tree is paused, and reads the output latency from
+  `AudioServer` when playback starts and every 5 s after that.
+
+The sound is an ordinary `AudioStream` (`RsAudioTrack.stream()`, class `RsAudioStream`), with these
+limits:
+
+- A track's sound plays once at a time: a second playback is silent. A stopped playback holds the
+  sound until the audio server has mixed again and freed it. So a `play()` or `seek()` on a player
+  that is playing, or at once after its `stop()`, can make a silent playback. Stop it, wait some
+  tens of milliseconds and play, or `open()` again.
+- A playback plays the track that was open when it was made, so the player has to be restarted
+  after each open. The node does this.
+- The playback is always playing and returns every frame asked for, silence included, so the player
+  never stops by itself. Freeing the track under it leaves it silent.
+- The rate scale (`pitch_scale`) is ignored: the track is mixed at the output's rate, read at
+  `open()`.
 
 ## Diagnostics and evidence
 

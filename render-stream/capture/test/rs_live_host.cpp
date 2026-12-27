@@ -107,6 +107,7 @@
 #include "rs2_golden_states.h"
 #include "rs2_snapshot.h"
 #include <dlfcn.h>
+#include <array>
 #include <atomic>
 #include <fstream>
 
@@ -145,9 +146,19 @@ class FixedSource : public grc::live::ResourceSource {
   }
   // --big-resource-mib: a GRT1 body of `mib` MiB of texture-like texels, coded zstd at rest and
   // held in a ServedResources exactly as the capture holds a texture body, under kBigHash.
+  // --audio-demo: the synthetic source's two WAVs, its take and its sample.
+  struct HeldWav {
+    std::shared_ptr<const ::grc::rs::PageBytes> bytes;
+    std::string hash;
+    std::atomic<std::uint64_t> hits{0};
+    /// The hits the audio evidence has been told of.
+    std::uint64_t recorded = 0;
+  };
+  std::array<HeldWav, 2> audio;
   void hold_audio() {
-    audio_ = std::make_shared<const ::grc::rs::PageBytes>(grc::audio::Hub::synthetic_wav());
-    audio_hash_ = grc::sha256_hex(audio_->data(), audio_->size());
+    audio[0].bytes = std::make_shared<const ::grc::rs::PageBytes>(grc::audio::Hub::synthetic_wav());
+    audio[1].bytes = std::make_shared<const ::grc::rs::PageBytes>(grc::audio::Hub::synthetic_sample_wav());
+    for (auto &wav : audio) wav.hash = grc::sha256_hex(wav.bytes->data(), wav.bytes->size());
   }
   void hold_big(std::size_t mib) {
     const std::size_t data = mib << 20;
@@ -180,11 +191,10 @@ class FixedSource : public grc::live::ResourceSource {
     std::vector<grc::rs::ServeEvent> events;
     textures_->pin({&map}, 1, &events);
   }
-  std::atomic<std::uint64_t> audio_hits{0};
   std::shared_ptr<const ::grc::rs::PageBytes> lookup(std::string_view hash) override {
     if (textured(hash)) return textures_->lookup(hash);
     if (hash == kHash) return body_;
-    if (audio_ && hash == audio_hash_) { ++audio_hits; return audio_; }
+    if (HeldWav *wav = held_wav(hash)) { ++wav->hits; return wav->bytes; }
     return big_ != nullptr ? big_->lookup(hash) : nullptr;
   }
   std::shared_ptr<const ::grc::rs::PageBytes> lookup_coded(std::string_view hash,
@@ -193,26 +203,30 @@ class FixedSource : public grc::live::ResourceSource {
     return big_ != nullptr ? big_->lookup_coded(hash, coding) : nullptr;
   }
   bool contains(std::string_view hash) override {
-    return textured(hash) || hash == kHash || (audio_ && hash == audio_hash_) || (big_ != nullptr && big_->contains(hash));
+    return textured(hash) || hash == kHash || held_wav(hash) != nullptr || (big_ != nullptr && big_->contains(hash));
   }
   grc::live::ResourceBody lookup_body(std::string_view hash, grc::live::Coding accepted) override {
     if (textured(hash)) return textures_->lookup_body(hash, accepted);
-    if (hash != kHash && hash != audio_hash_ && big_ != nullptr) return big_->lookup_body(hash, accepted);
+    if (hash != kHash && held_wav(hash) == nullptr && big_ != nullptr) return big_->lookup_body(hash, accepted);
     return ResourceSource::lookup_body(hash, accepted);
   }
   bool lookup_coded_body(std::string_view hash, grc::live::Coding coding, grc::live::ResourceBody *out) override {
     if (textured(hash)) return textures_->lookup_coded_body(hash, coding, out);
-    if (hash != kHash && hash != audio_hash_ && big_ != nullptr) return big_->lookup_coded_body(hash, coding, out);
+    if (hash != kHash && held_wav(hash) == nullptr && big_ != nullptr) return big_->lookup_coded_body(hash, coding, out);
     return ResourceSource::lookup_coded_body(hash, coding, out);
   }
 
  private:
+  HeldWav *held_wav(std::string_view hash) {
+    for (auto &wav : audio) {
+      if (wav.bytes && hash == wav.hash) return &wav;
+    }
+    return nullptr;
+  }
   bool textured(std::string_view hash) { return textures_ != nullptr && textures_->contains(hash); }
   std::unique_ptr<grc::rs::ServedResources> textures_;
   static constexpr std::string_view kBigHash = "2222222222222222222222222222222222222222222222222222222222222222";
   std::shared_ptr<const ::grc::rs::PageBytes> body_;
-  std::shared_ptr<const ::grc::rs::PageBytes> audio_;
-  std::string audio_hash_;
   std::unique_ptr<grc::rs::ServedResources> big_;
 };
 
@@ -406,7 +420,6 @@ int main(int argc, char **argv) {
   std::string audio_commands;
   std::size_t audio_command_count = 0;
   std::uint32_t audio_voice = 0;
-  std::uint64_t audio_hits_recorded = 0;
   unsigned long max_tracks = 4;
   unsigned long track_rate = 1000;
   unsigned long track_keepalive_ms = 1000;
@@ -949,11 +962,10 @@ int main(int argc, char **argv) {
       extras.carriers.push_back(ct);
     }
     if (auto *audio = tracks->audio_hub()) {
-      const auto hits = source.audio_hits.load();
-      if (hits > audio_hits_recorded) {
-        const auto wav = grc::audio::Hub::synthetic_wav();
-        const auto hash = grc::sha256_hex(wav.data(), wav.size());
-        for (; audio_hits_recorded < hits; ++audio_hits_recorded) audio->asset_served(hash, "wav", wav.size());
+      for (auto &wav : source.audio) {
+        for (const auto hits = wav.hits.load(); wav.recorded < hits; ++wav.recorded) {
+          audio->asset_served(wav.hash, "wav", wav.bytes->size());
+        }
       }
       const std::string path = evidence_dir + "/live-audio.json";
       if (grc::write_file(path + ".tmp", audio->json())) grc::rs::replace_file(path + ".tmp", path);

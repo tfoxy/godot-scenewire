@@ -5,7 +5,8 @@
 //! RenderingServer call stream (`ops.rs`) as ptrcalls. GDScript keeps configuration, I/O,
 //! evidence and shots.
 //!
-//! The WebTransport client has a handle of its own ([`wt`], the `RsWebTransport` class).
+//! The WebTransport client has a handle of its own ([`wt`], the `RsWebTransport` class), and so
+//! does the audio track ([`audio`]).
 //!
 //! Every other function takes the handle `rsc_new()` returned. Answers land in three per-handle buffers
 //! the shim reads right after the call: `rsc_vt` (a Variant tree), `rsc_text` (bytes) and
@@ -15,6 +16,7 @@
 //! The declarations are mirrored by hand in `receiver/ext/rs_core_capi.h`.
 
 pub mod ablation;
+pub mod audio;
 pub mod core;
 pub mod mm;
 pub mod ops;

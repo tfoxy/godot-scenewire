@@ -170,19 +170,25 @@ try {
     "take-ready follows last binary block",
   );
   const variants = sample?.variants as { hash: string; bytes: number }[];
-  const asset = await fetch(
-    `http://127.0.0.1:${port}/resources/sha256/${variants[0].hash}`,
-    { headers: { Authorization: `Bearer ${viewToken}` } },
-  );
-  const wav = Buffer.from(await asset.arrayBuffer());
+  const served = async (hash: string) => {
+    const asset = await fetch(
+      `http://127.0.0.1:${port}/resources/sha256/${hash}`,
+      { headers: { Authorization: `Bearer ${viewToken}` } },
+    );
+    const body = Buffer.from(await asset.arrayBuffer());
+    return asset.ok && createHash("sha256").update(body).digest("hex") === hash
+      ? body
+      : Buffer.alloc(0);
+  };
   check(
-    asset.ok &&
-      wav.length === variants[0].bytes &&
-      createHash("sha256").update(wav).digest("hex") === variants[0].hash,
+    (await served(variants[0].hash)).length === variants[0].bytes,
     "sample WAV served by advertised hash",
   );
+  const takeReady = texts.find((t) => t.type === "take-ready");
   check(
-    wav.subarray(44).equals(Buffer.concat(takes.map((b) => b.subarray(48)))),
+    (await served(String(takeReady?.hash)))
+      .subarray(44)
+      .equals(Buffer.concat(takes.map((b) => b.subarray(48)))),
     "take hash names canonical WAV",
   );
   first.ws.send(
