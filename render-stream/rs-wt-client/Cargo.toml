@@ -3,19 +3,48 @@ name = "render-stream-wt-client"
 version = "0.0.0"
 edition = "2021"
 publish = false
-description = "render-stream's WebTransport client for the native receiver"
+description = "render-stream's network client for the native receiver: WebTransport, and audio over a WebSocket too"
 
 [lib]
 name = "render_stream_wt_client"
 crate-type = ["rlib"]
 
-# Every name here is already in rs-net's lockfile, which this crate's was seeded from.
+[features]
+default = ["websocket"]
+# The audio session over a WebSocket. rs-net's tests build without it: its crates would turn on
+# features in crates the network module shares, and its test build would then not be the module's.
+websocket = [
+    "tokio/io-util", "dep:tokio-tungstenite", "dep:futures-util", "dep:hyper", "dep:hyper-util",
+    "dep:http-body-util", "dep:bytes", "dep:rustls", "dep:tokio-rustls", "dep:webpki-roots", "dep:libc",
+]
+
 [dependencies]
 wtransport = { version = "0.7.2", default-features = false, features = ["ring", "quinn"] }
 tokio = { version = "1", features = ["rt", "sync", "time", "macros", "net"] }
 socket2 = "0.6"
 ring = "0.17"
 url = "2"
+# The audio session over a WebSocket, and its asset GETs. `ring` is the only crypto library.
+tokio-tungstenite = { version = "0.29", optional = true, default-features = false, features = ["handshake"] }
+futures-util = { version = "0.3", optional = true, default-features = false, features = ["std", "sink"] }
+hyper = { version = "1", optional = true, default-features = false, features = ["client", "http1"] }
+hyper-util = { version = "0.1", optional = true, default-features = false, features = ["tokio"] }
+http-body-util = { version = "0.1", optional = true }
+bytes = { version = "1", optional = true }
+rustls = { version = "0.23", optional = true, default-features = false, features = ["ring", "std", "tls12"] }
+tokio-rustls = { version = "0.26", optional = true, default-features = false, features = ["ring", "tls12"] }
+webpki-roots = { version = "1", optional = true }
+
+# To keep the module loaded while a name lookup may run (src/audio/pin.rs).
+[target.'cfg(unix)'.dependencies]
+libc = { version = "0.2", optional = true }
+
+[[test]]
+name = "websocket"
+required-features = ["websocket"]
+
+[dev-dependencies]
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring", "pem"] }
 
 # The vendored wtransport (rs-net/vendor/RENDER-STREAM-PATCH.md). `[patch]` applies only in the
 # root package, so every package that builds this crate repeats it.

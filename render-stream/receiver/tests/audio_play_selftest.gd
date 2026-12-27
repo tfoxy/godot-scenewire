@@ -4,8 +4,9 @@ extends SceneTree
 ## interleaved stereo at meta.json's rate) are judged by scripts/test/receiver-audio.ts, which runs it
 ## (run-receiver-wt.sh). It quits with the track still playing.
 ##
-## Environment: RS_AUDIO_URL, RS_AUDIO_CERT_SHA256, RS_AUDIO_CREDENTIAL_FILE, RS_AUDIO_VIEW_TOKEN,
-## RS_AUDIO_COMMANDS (rs_live_host's --audio-commands file), RS_AUDIO_OUT (a directory).
+## Environment: RS_AUDIO_CARRIER (wt or ws), RS_AUDIO_URL, RS_AUDIO_CERT_SHA256 (wt),
+## RS_AUDIO_RESOURCE_BASE (ws), RS_AUDIO_CREDENTIAL_FILE, RS_AUDIO_VIEW_TOKEN, RS_AUDIO_COMMANDS
+## (rs_live_host's --audio-commands file), RS_AUDIO_OUT (a directory).
 
 const EXTENSION: String = "res://ext/rs_core.gdextension"
 ## Preloaded: a project imported before the wrapper was added does not know its class name.
@@ -35,11 +36,15 @@ func _check(ok: Variant, what: String) -> void:
 		print("[audio-play-selftest] FAIL: %s" % what)
 
 
-func _threads() -> int:
+## The network threads of audio clients, of either carrier or of the one named.
+func _threads(carrier: String = "") -> int:
 	var count: int = 0
 	for task: String in DirAccess.get_directories_at("/proc/self/task"):
 		var comm: FileAccess = FileAccess.open("/proc/self/task/%s/comm" % task, FileAccess.READ)
-		if comm != null and comm.get_line() == "rs-wt-audio":
+		if comm == null:
+			continue
+		var name: String = comm.get_line()
+		if name in (["rs-wt-audio", "rs-ws-audio"] if carrier == "" else ["rs-%s-audio" % carrier]):
 			count += 1
 	return count
 
@@ -86,12 +91,13 @@ func _record(name: String, seconds: float, command: String, track: AudioTrack = 
 func _open(track: Object) -> String:
 	var credential: String = FileAccess.get_file_as_string(OS.get_environment("RS_AUDIO_CREDENTIAL_FILE")).strip_edges()
 	var url: String = OS.get_environment("RS_AUDIO_URL")
-	var cert: String = OS.get_environment("RS_AUDIO_CERT_SHA256")
 	var view: String = OS.get_environment("RS_AUDIO_VIEW_TOKEN")
-	if track is AudioTrack:
-		var node: AudioTrack = track
-		return node.open(url, cert, 5000, "", credential, view)
-	return track.call("open", url, cert, 5000, "", credential, view)
+	var arguments: Array = [url, OS.get_environment("RS_AUDIO_CERT_SHA256"), 5000, "", credential, view]
+	var method: StringName = &"open"
+	if OS.get_environment("RS_AUDIO_CARRIER") == "ws":
+		method = &"open_websocket"
+		arguments = [url, OS.get_environment("RS_AUDIO_RESOURCE_BASE"), 5000, "", credential, view]
+	return track.callv(method, arguments)
 
 
 func _playing(track: AudioTrack) -> void:
@@ -99,6 +105,15 @@ func _playing(track: AudioTrack) -> void:
 	while track.state() != AudioTrack.PLAYING and Time.get_ticks_msec() < deadline:
 		await process_frame
 	_check(track.state() == AudioTrack.PLAYING, "playing: state %d, %s" % [track.state(), track.reason()])
+	_check_carrier()
+
+
+## The track that plays is on the run's carrier and no other.
+func _check_carrier() -> void:
+	var carrier: String = OS.get_environment("RS_AUDIO_CARRIER")
+	_check(carrier in ["wt", "ws"], "a carrier: '%s'" % carrier)
+	var other: String = "wt" if carrier == "ws" else "ws"
+	_check(_threads(carrier) > 0 and _threads(other) == 0, "over %s: %d threads of it, %d of %s" % [carrier, _threads(carrier), _threads(other), other])
 
 
 func _node() -> AudioTrack:
@@ -216,6 +231,7 @@ func _raw(track: Object) -> AudioStreamPlayer:
 		track.call("poll")
 		await process_frame
 	_check(track.call("state") == AudioTrack.PLAYING, "a raw track plays")
+	_check_carrier()
 	return player
 
 

@@ -180,9 +180,11 @@ void rsc_wt_cancel(RscWt *h, uint64_t id);
 int32_t rsc_wt_take_response(RscWt *h, uint64_t *id, uint16_t *status, uint8_t *coding);
 const uint8_t *rsc_wt_data(RscWt *h, size_t *len);
 
-// --- Audio track (src/audio.rs): render-stream-audio/1 over WebTransport, a handle per track and a
-// render object per playback of its stream. Only rsc_audio_free and rsc_audio_shutdown wait for a
-// network thread. Neither token appears in a reason or a count.
+// --- Audio track (src/audio.rs): render-stream-audio/1 over WebTransport or a WebSocket, a handle
+// per track and a render object per playback of its stream. Only rsc_audio_free and rsc_audio_shutdown
+// wait for a network thread. A WebSocket's name lookup still in the resolver is not waited for: it
+// may be left running, and the library stays loaded for it. A reason or a count holds neither token
+// nor the URL's path.
 struct RscAudio;
 struct RscAudioRender;
 // The mixer's counts over the current track, then the client's own; all zero without a track.
@@ -203,6 +205,13 @@ void rsc_audio_shutdown();
 int32_t rsc_audio_open(RscAudio *h, const uint8_t *url, size_t url_len, const uint8_t *hashes, size_t hashes_len,
                        uint32_t connect_timeout_ms, const uint8_t *prefix, size_t prefix_len, const uint8_t *credential,
                        size_t credential_len, const uint8_t *view_token, size_t view_token_len, uint32_t sample_rate);
+// rsc_audio_open over a WebSocket. url: ws:// or wss://; resource_base: what the asset paths are
+// appended to, on the url's host and port; authorities_pem: what is trusted for wss, as PEM text,
+// empty for the built-in Mozilla list. The other arguments are rsc_audio_open's.
+int32_t rsc_audio_open_websocket(RscAudio *h, const uint8_t *url, size_t url_len, const uint8_t *resource_base,
+                                 size_t resource_base_len, uint32_t connect_timeout_ms, const uint8_t *authorities_pem,
+                                 size_t authorities_pem_len, const uint8_t *credential, size_t credential_len,
+                                 const uint8_t *view_token, size_t view_token_len, uint32_t sample_rate);
 // Makes the next connection when it is due, and mixes a render side no playback holds. Never blocks.
 void rsc_audio_poll(RscAudio *h);
 int32_t rsc_audio_state(RscAudio *h);  // 0 closed, 1 connecting, 2 playing, 3 waiting to reconnect, 4 given up

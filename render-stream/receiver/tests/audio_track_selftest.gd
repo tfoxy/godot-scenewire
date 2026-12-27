@@ -33,7 +33,7 @@ func _threads() -> int:
 	var count: int = 0
 	for task: String in DirAccess.get_directories_at("/proc/self/task"):
 		var comm: FileAccess = FileAccess.open("/proc/self/task/%s/comm" % task, FileAccess.READ)
-		if comm != null and comm.get_line() == "rs-wt-audio":
+		if comm != null and comm.get_line() in ["rs-wt-audio", "rs-ws-audio"]:
 			count += 1
 	return count
 
@@ -59,6 +59,8 @@ func _run() -> void:
 	var url: String = "https://127.0.0.1:%d/render-stream?protocol=render-stream-audio.1" % _silent.get_local_port()
 	_answers(url)
 	_check(_settles_at(0), "freeing the objects ends their threads: %d left" % _threads())
+	_websocket()
+	_check(_settles_at(0), "over a WebSocket too: %d left" % _threads())
 	_playbacks(url)
 	_check(_settles_at(0), "and in each order: %d left" % _threads())
 	_unmade()
@@ -118,6 +120,29 @@ func _answers(url: String) -> void:
 	_check(_open(track, url) == "" and _open(other, url) == "", "two tracks")
 	_check(_settles_at(2), "two network threads: %d" % _threads())
 	# Both are freed on return.
+
+
+## The same object over a WebSocket, to a port that takes the connection and never answers it.
+func _websocket() -> void:
+	var server := TCPServer.new()
+	_check(server.listen(0, "127.0.0.1") == OK, "a silent TCP port")
+	var url: String = "ws://127.0.0.1:%d/render-stream" % server.get_local_port()
+	var base: String = "http://127.0.0.1:%d" % server.get_local_port()
+	var track: Object = ClassDB.instantiate("RsAudioTrack")
+	for attempt: Array in [
+		["http://127.0.0.1:1/x", base, ""],
+		[url, "http://127.0.0.1:1", ""],
+		[url.replace("ws:", "wss:"), base.replace("http:", "https:"), "no certificate"],
+	]:
+		var refused: String = track.call("open_websocket", attempt[0], attempt[1], 0, attempt[2], CREDENTIAL, VIEW_TOKEN)
+		_check(refused != "" and track.call("state") == 0, "a refused open: %s" % refused)
+		_check(not refused.contains(CREDENTIAL) and not refused.contains(VIEW_TOKEN), "with no token in it")
+	_check(_threads() == 0, "a refused open starts nothing")
+	_check(track.call("open_websocket", url, base, 0, "", CREDENTIAL, VIEW_TOKEN) == "", "open_websocket")
+	_check(track.call("state") == 1, "connecting: %s" % str(track.call("state")))
+	_check(_settles_at(1), "one network thread: %d" % _threads())
+	track.call("close")
+	_check(track.call("state") == 0 and _settles_at(0), "close ends it: %d" % _threads())
 
 
 func _playbacks(url: String) -> void:

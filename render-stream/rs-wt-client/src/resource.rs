@@ -13,7 +13,7 @@ const ACCEPT_GZIP: u8 = 1;
 const ACCEPT_ZSTD: u8 = 2;
 /// Starts the error for a 200 in a coding the request did not accept; the coding's name follows.
 /// The receiver recognises it (rs_resource_fetcher.gd), so the two change together.
-const CODING_REFUSED: &str = "resource reply: coding not accepted: ";
+pub(crate) const CODING_REFUSED: &str = "resource reply: coding not accepted: ";
 
 /// The accept bits for an HTTP `Accept-Encoding` value: bit 0 gzip, bit 1 zstd. A coding with a
 /// zero quality is not accepted.

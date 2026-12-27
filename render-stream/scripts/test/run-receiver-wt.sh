@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # The native receiver over WebTransport: the adapter's and the receiver's own self-tests, then two
 # headless receivers, one over WebSocket and one over WebTransport, against capture/build/rs_live_host
-# with a textured scene, and one headless Godot that plays the host's synthetic audio track
-# (receiver-wt.ts and receiver-audio.ts name every check). Linux only; needs cc.
+# with a textured scene, and a headless Godot that plays the host's synthetic audio track, once over
+# each of the two (receiver-wt.ts and receiver-audio.ts name every check). Linux only; needs cc.
 #
 # Usage, from the repo root:
 #   render-stream/scripts/build-capture.sh

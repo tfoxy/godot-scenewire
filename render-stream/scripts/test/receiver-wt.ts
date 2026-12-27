@@ -8,7 +8,7 @@
 //   - the host saw both receivers close with 1000.
 // And that these fail: a wrong certificate hash, a missing one, a host killed mid-session. Then, a
 // receiver quitting against a host that has stopped reading exits promptly. Last, Godot plays the
-// host's audio track (receiver-audio.ts).
+// host's audio track, over each carrier (receiver-audio.ts).
 //
 // Usage: receiver-wt.ts --godot PATH [--out DIR]
 // DIR must be absent or empty; the default is artifacts/render-stream/receiver-wt/<UTC>. Nothing

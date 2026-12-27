@@ -30,16 +30,27 @@ func _init() -> void:
 	add_child(player)
 
 
-## Replaces the track, starts to connect and plays it. Answers why not, or "". The arguments are
-## RsAudioTrack.open's.
+## Replaces the track, starts to connect over WebTransport and plays it. Answers why not, or "". The
+## arguments are RsAudioTrack.open's.
 func open(url: String, hashes: String, connect_timeout_ms: int, prefix: String, credential: String, view_token: String) -> String:
+	return _open(&"open", [url, hashes, connect_timeout_ms, prefix, credential, view_token])
+
+
+## open() over a WebSocket: url is ws:// or wss://, resource_base the http:// or https:// of the same
+## host and port that assets are fetched from, and authorities_pem the certificate authorities
+## trusted for wss, "" for the built-in Mozilla list. The arguments are RsAudioTrack.open_websocket's.
+func open_websocket(url: String, resource_base: String, connect_timeout_ms: int, authorities_pem: String, credential: String, view_token: String) -> String:
+	return _open(&"open_websocket", [url, resource_base, connect_timeout_ms, authorities_pem, credential, view_token])
+
+
+func _open(method: StringName, arguments: Array) -> String:
 	if _track == null:
 		if not ClassDB.class_exists(&"RsAudioTrack"):
 			return "the adapter is not loaded"
 		_track = ClassDB.instantiate(&"RsAudioTrack")
 		_track.call("set_volume", _volume)
 	_stop()
-	var refused: String = _track.call("open", url, hashes, connect_timeout_ms, prefix, credential, view_token)
+	var refused: String = _track.callv(method, arguments)
 	if refused == "":
 		# A playback plays the track it was made for, so each open needs a new one.
 		var stream: AudioStream = _track.call("stream")

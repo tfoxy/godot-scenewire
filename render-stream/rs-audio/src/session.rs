@@ -2,7 +2,8 @@
 //! (packages/render-stream-client/src/audio/session.ts over ../track.ts).
 //!
 //! The owner makes each connection and hands the session what arrives: [`Session::opened`],
-//! the host's texts and media, the answers to the requests made through [`Link`], the wakes
+//! the host's texts and media ([`Session::binary`] for those of a WebSocket, else the calls for
+//! take and lane blocks), the answers to the requests made through [`Link`], the wakes
 //! asked for and last [`Session::closed`]. The session answers through [`Link`], commands the
 //! mixer's [`Render`] side and says when it next needs a wake. It outlives its connections:
 //! after `closed` it says whether to make another and how long to wait, and it keeps the takes.
@@ -21,7 +22,8 @@ use crate::{
     KEEPALIVE_TEXT,
 };
 
-/// Media that arrived before the snapshot or its `take-start` waits, up to this much.
+/// Media that arrived before the snapshot or its `take-start` waits, up to this much. On a
+/// WebSocket, which orders texts and blocks, none may.
 pub const EARLY_MEDIA_MAX_BYTES: usize = 4 << 20;
 /// From `opened` to `track-ready`.
 const READY_TIMEOUT_MS: f64 = 10_000.0;
@@ -35,6 +37,8 @@ const PUMP_MS: f64 = 10.0;
 /// How long a request with no reply waits for the connection's own end, which explains it,
 /// before it counts as a failure of the sample.
 const NO_REPLY_GRACE_MS: f64 = 500.0;
+/// The take-block bytes handled past the last `ack` that call for the next one.
+const ACK_STEP_BYTES: u64 = 16_384;
 /// The close code this side writes, whatever the reason.
 const CLOSE_CODE: u16 = 1000;
 const PROTOCOL_REASON: &str = "audio-protocol";
@@ -101,6 +105,10 @@ pub struct SessionConfig {
     pub client: Option<String>,
     /// Spreads the reconnect delays of different clients; any number.
     pub jitter_seed: u64,
+    /// The connections are WebSockets. The hello then arms take-block credit, which the session
+    /// acknowledges, and media may not overtake the texts it follows. A host refuses credit on
+    /// WebTransport.
+    pub websocket: bool,
 }
 
 /// A configuration that cannot open a session.
@@ -119,6 +127,8 @@ impl std::error::Error for ConfigError {}
 enum Outgoing {
     /// Its `c` is the time it is sent.
     Clock,
+    /// The take-block bytes handled when it was queued.
+    Ack(u64),
     Lanes(Vec<u8>),
     Have {
         bankset: Bankset,
@@ -205,6 +215,9 @@ struct Connection {
     early_takes: HashMap<KeyId, Vec<Vec<u8>>>,
     early_lanes: Vec<(u8, Vec<u8>)>,
     early_bytes: usize,
+    /// The take-block bytes a WebSocket has handled, and those last acknowledged.
+    take_bytes: u64,
+    acked_take_bytes: u64,
     fetches: HashMap<u64, Sha256Hex>,
     /// The requests that got no reply, each with the time it counts as failed, soonest first.
     unanswered: VecDeque<(f64, Sha256Hex)>,
@@ -214,6 +227,7 @@ pub struct Session {
     control: Control,
     hello: String,
     view_token: String,
+    websocket: bool,
     connection: Option<Box<Connection>>,
     backoff: Backoff,
     /// The owner closed the session.
@@ -233,7 +247,7 @@ impl Session {
             client: config.client.as_deref(),
             view: None,
             sample_codecs: &[SampleCodec::Wav],
-            credit: false,
+            credit: config.websocket,
         }
         .encode()
         .map_err(|error| ConfigError(error.0))?;
@@ -242,6 +256,7 @@ impl Session {
             control,
             hello,
             view_token: config.view_token,
+            websocket: config.websocket,
             connection: None,
             backoff: Backoff::new(config.jitter_seed),
             ended: false,
@@ -472,6 +487,7 @@ impl Session {
         while let Some(next) = connection.outbox.front() {
             let text = match next {
                 Outgoing::Clock => ClientText::Clock { c: now_ms }.encode(),
+                Outgoing::Ack(bytes) => ClientText::Ack { bytes: *bytes }.encode(),
                 Outgoing::Lanes(ids) => ClientText::Lanes { ids }.encode(),
                 Outgoing::Have {
                     bankset,

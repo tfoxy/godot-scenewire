@@ -24,6 +24,8 @@ render-stream-core = { path = "../rs-core" }
 render-stream-wt-client = { path = "../rs-wt-client" }
 # The audio track's session and mixer behind `rsc_audio_*` (src/audio.rs).
 render-stream-audio = { path = "../rs-audio" }
+# The audio track URL's path as it is sent, to keep it out of reasons.
+url = "2"
 # Already in rs-core's dependency graph (same lockfile versions); used only by the check CLI to
 # read applied.json and by the session/transaction meta helpers.
 serde_json = { version = "1", features = ["preserve_order"] }
@@ -33,6 +35,8 @@ serde_json = { version = "1", features = ["preserve_order"] }
 # tests. Test builds only: the adapter's build must not gain it.
 render-stream-net = { path = "../rs-net" }
 flate2 = "1"
+# tests/audio.rs's WebSocket host (the audio client's own dependency).
+tokio-tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "time"] }
 
 # The vendored wtransport the client is built on (rs-net/vendor/RENDER-STREAM-PATCH.md). `[patch]`

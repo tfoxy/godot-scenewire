@@ -1,9 +1,11 @@
-// The audio track played by Godot (receiver-wt.ts runs it). capture/build/rs_live_host serves its
-// synthetic audio source on `wt`; receiver/tests/audio_play_selftest.gd plays it through the
-// adapter's classes in headless Godot, under the dummy audio driver, and records the player's bus.
-// Here each recording is judged: the host's three tones, each at its frequency and level, or silence;
-// and, from the preloaded receiver/tests/audio_mix_probe.c, that _mix never allocates and no audio
-// network thread is left at the quit.
+// The audio track played by Godot (receiver-wt.ts runs it), once over each carrier.
+// capture/build/rs_live_host serves its synthetic audio source on `wt`, then on `ws` alone, so that
+// the second run cannot use WebTransport; receiver/tests/audio_play_selftest.gd plays it through the
+// adapter's classes in headless Godot, under the dummy audio driver, checks that the network thread
+// is the carrier's, and records the player's bus. Here each recording is judged: the host's three
+// tones, each at its frequency and level, or silence; and, from the preloaded
+// receiver/tests/audio_mix_probe.c, that _mix never allocates and no audio network thread is left at
+// the quit.
 import { execFileSync, spawn } from "node:child_process";
 import {
   existsSync,
@@ -208,6 +210,31 @@ function judge(dir: string, rate: number, ok: Ok): void {
   }
 }
 
+type Carrier = "wt" | "ws";
+
+/** The lines of the host's that say where it serves a carrier, and what the selftest opens there. */
+const SERVED: Record<
+  Carrier,
+  { flags: string[]; lines: RegExp; env: (v: Map<string, string>) => object }
+> = {
+  wt: {
+    flags: ["--carriers=wt", `--net-module=${MODULE}`],
+    lines: /^RS_LIVE_HOST_(WT_PORT|CERT_SHA256) (.+)$/,
+    env: (values) => ({
+      RS_AUDIO_URL: `https://127.0.0.1:${values.get("WT_PORT")}/render-stream?protocol=render-stream-audio.1`,
+      RS_AUDIO_CERT_SHA256: values.get("CERT_SHA256")!,
+    }),
+  },
+  ws: {
+    flags: ["--carriers=ws"],
+    lines: /^RS_LIVE_HOST_(PORT) (.+)$/,
+    env: (values) => ({
+      RS_AUDIO_URL: `ws://127.0.0.1:${values.get("PORT")}/render-stream`,
+      RS_AUDIO_RESOURCE_BASE: `http://127.0.0.1:${values.get("PORT")}`,
+    }),
+  },
+};
+
 export async function audio(dir: string, godot: string, ok: Ok): Promise<void> {
   const probe = join(dir, "mix_probe.so");
   execFileSync("cc", [
@@ -222,13 +249,29 @@ export async function audio(dir: string, godot: string, ok: Ok): Promise<void> {
     probe,
     join(RECEIVER, "tests/audio_mix_probe.c"),
   ]);
+  for (const carrier of ["wt", "ws"] as const) {
+    const out = join(dir, carrier);
+    mkdirSync(out);
+    await play(out, carrier, probe, godot, (cond, what) =>
+      ok(cond, `${carrier}: ${what}`),
+    );
+  }
+}
+
+async function play(
+  dir: string,
+  carrier: Carrier,
+  probe: string,
+  godot: string,
+  ok: Ok,
+): Promise<void> {
+  const served = SERVED[carrier];
   const commands = join(dir, "commands");
   writeFileSync(commands, "");
   const host = spawn(
     HOST,
     [
-      "--carriers=wt",
-      `--net-module=${MODULE}`,
+      ...served.flags,
       "--audio-demo",
       `--audio-commands=${commands}`,
       `--token=${VIEW_TOKEN}`,
@@ -248,9 +291,10 @@ export async function audio(dir: string, godot: string, ok: Ok): Promise<void> {
         15000,
       );
       createInterface({ input: host.stdout! }).on("line", (line) => {
-        const match = /^RS_LIVE_HOST_(WT_PORT|CERT_SHA256) (.+)$/.exec(line);
+        const match = served.lines.exec(line);
         if (match) values.set(match[1], match[2]);
-        if (values.size === 2) {
+        // wt is a port and a certificate, ws a port.
+        if (values.size === (carrier === "wt" ? 2 : 1)) {
           clearTimeout(timer);
           started();
         }
@@ -273,8 +317,8 @@ export async function audio(dir: string, godot: string, ok: Ok): Promise<void> {
         env: {
           ...process.env,
           LD_PRELOAD: probe,
-          RS_AUDIO_URL: `https://127.0.0.1:${values.get("WT_PORT")}/render-stream?protocol=render-stream-audio.1`,
-          RS_AUDIO_CERT_SHA256: values.get("CERT_SHA256")!,
+          RS_AUDIO_CARRIER: carrier,
+          ...served.env(values),
           RS_AUDIO_CREDENTIAL_FILE: join(dir, "live-track-audio-token"),
           RS_AUDIO_VIEW_TOKEN: VIEW_TOKEN,
           RS_AUDIO_COMMANDS: commands,

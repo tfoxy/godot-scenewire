@@ -71,12 +71,17 @@ pub fn config() -> SessionConfig {
         view_token: VIEW_TOKEN.into(),
         client: Some("test".into()),
         jitter_seed: 7,
+        websocket: false,
     }
 }
 
 impl Client {
     pub fn new() -> Self {
-        let (session, render) = Session::new(RATE, config()).expect("session");
+        Self::with(config())
+    }
+
+    pub fn with(config: SessionConfig) -> Self {
+        let (session, render) = Session::new(RATE, config).expect("session");
         Self {
             session,
             render,
@@ -205,6 +210,11 @@ impl Client {
         self.wake = self
             .session
             .lane_block(&mut self.wire, self.now, lane, &block);
+    }
+
+    /// A WebSocket's binary message.
+    pub fn binary(&mut self, message: &[u8]) {
+        self.wake = self.session.binary(&mut self.wire, self.now, message);
     }
 
     /// Answers the request `at` in [`Wire::gets`], and serves the wakes that are due at once,

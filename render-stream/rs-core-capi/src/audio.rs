@@ -1,6 +1,6 @@
-//! The C ABI over one `render-stream-audio/1` track over WebTransport: one handle per GDScript
-//! `RsAudioTrack` object, and one render object per playback of its stream. The declarations are
-//! mirrored by hand in `receiver/ext/rs_core_capi.h`.
+//! The C ABI over one `render-stream-audio/1` track over WebTransport or a WebSocket: one handle
+//! per GDScript `RsAudioTrack` object, and one render object per playback of its stream. The
+//! declarations are mirrored by hand in `receiver/ext/rs_core_capi.h`.
 //!
 //! A handle owns the `rs-audio` session, which outlives its connections and keeps the takes, and
 //! at most one [`AudioClient`]. While a connection lives, only its network thread touches the
@@ -14,19 +14,22 @@
 //! [`rsc_audio_poll`] mixes it at wall-clock pace into nothing, so that commands do not back up.
 //!
 //! Only [`rsc_audio_free`] and [`rsc_audio_shutdown`] wait for a network thread; together they
-//! leave no thread of an audio client running. Neither token appears in a reason.
+//! leave no thread of an audio client running, save a WebSocket's name lookup that was still in the
+//! resolver: it is not waited for, and the library stays loaded for it. A reason holds neither token
+//! nor the URL's path, whatever the host puts in its own.
 
 use render_stream_audio::{
     decode_handshake, End, Handshake, LaneOutcome, LaneReport, Link, OutputStamp, Render, Response,
     Session, SessionConfig, Volume,
 };
 use render_stream_wt_client::{
-    AudioClient, AudioEnd, AudioHandle, AudioSink, Options, ResponseBody, Wake,
+    AudioClient, AudioEnd, AudioHandle, AudioSink, Options, ResponseBody, Wake, WebSocketOptions,
 };
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{fence, AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::{Duration, Instant};
+use url::Url;
 
 /// [`rsc_audio_state`] values.
 pub const STATE_CLOSED: i32 = 0;
@@ -51,6 +54,7 @@ const PACE_SETTLE_MS: f64 = 200.0;
 /// The close code and reason of the owner's close, as the session writes its own.
 const CLIENT_CLOSE: (u16, &str) = (1000, "client-close");
 const PANICKED: &str = "internal: the audio session panicked";
+const NOT_UTF8: &str = "an argument is not UTF-8";
 
 /// What [`rsc_audio_counters`] writes: the mixer's counts over the handle's current session, then
 /// the client's own. All zero without a session.
@@ -310,22 +314,29 @@ struct Sink {
     shared: Arc<Shared>,
     /// Some until the connection ends.
     session: Option<Box<Session>>,
-    tokens: Tokens,
+    secrets: Secrets,
     ready: bool,
     reports: Vec<LaneReport>,
     pace: Pace,
 }
 
+/// What no reason may show.
 #[derive(Clone)]
-struct Tokens {
+struct Secrets {
+    /// The URL's path, as [`url_paths`] gives it.
+    paths: Vec<String>,
     credential: String,
     view_token: String,
 }
 
-impl Tokens {
-    /// `text` without either token, should a transport or a host put one in it.
+impl Secrets {
+    /// `text` without the URL's path or either token, should a transport or a host put one in it.
     fn scrub(&self, text: &str) -> String {
         let mut out = text.to_string();
+        // The paths first: a token inside one would otherwise break the match.
+        for path in &self.paths {
+            out = out.replace(path.as_str(), "<path>");
+        }
         for token in [&self.credential, &self.view_token] {
             if !token.is_empty() {
                 out = out.replace(token.as_str(), "<token>");
@@ -333,6 +344,25 @@ impl Tokens {
         }
         out
     }
+}
+
+/// The path of `url` as it is written and as a request sends it, the longer first. A path that is
+/// empty or `/` says nothing and is left out.
+fn url_paths(url: &str) -> Vec<String> {
+    let url = url.trim_matches(|c: char| c <= ' ');
+    let written = url.split_once("://").and_then(|(_, rest)| {
+        let rest = rest.split(['?', '#']).next()?;
+        rest.find(['/', '\\']).map(|at| rest[at..].to_string())
+    });
+    let sent = Url::parse(url).ok().map(|url| url.path().to_string());
+    let mut paths: Vec<String> = written
+        .into_iter()
+        .chain(sent)
+        .filter(|path| path.len() > 1)
+        .collect();
+    paths.sort_by_key(|path| std::cmp::Reverse(path.len()));
+    paths.dedup();
+    paths
 }
 
 struct Outbound<'a>(&'a AudioHandle);
@@ -446,6 +476,12 @@ impl AudioSink for Sink {
         self.feed(handle, |session, link, now| session.text(link, now, text))
     }
 
+    fn binary(&mut self, handle: &AudioHandle, message: Vec<u8>) -> Wake {
+        self.feed(handle, |session, link, now| {
+            session.binary(link, now, &message)
+        })
+    }
+
     fn take_block(&mut self, handle: &AudioHandle, key_id: [u8; 16], block: Vec<u8>) -> Wake {
         self.feed(handle, |session, link, now| {
             session.take_block(link, now, key_id, &block)
@@ -511,8 +547,8 @@ impl AudioSink for Sink {
         self.publish();
         let mut published = lock(&self.shared.published);
         published.reason = match &info.detail {
-            Some(detail) => self.tokens.scrub(&format!("{}: {detail}", info.reason)),
-            None => self.tokens.scrub(&info.reason),
+            Some(detail) => self.secrets.scrub(&format!("{}: {detail}", info.reason)),
+            None => self.secrets.scrub(&info.reason),
         };
         match info.reconnect_ms {
             Some(delay) => {
@@ -536,19 +572,45 @@ impl Drop for Sink {
 /// What a connection is made with.
 struct Address {
     url: String,
-    hashes: Vec<String>,
     connect_timeout: Option<Duration>,
-    prefix: Option<[u8; 16]>,
+    carrier: Carrier,
+}
+
+enum Carrier {
+    WebTransport {
+        hashes: Vec<String>,
+        prefix: Option<[u8; 16]>,
+    },
+    WebSocket {
+        resource_base: String,
+        authorities_pem: String,
+    },
 }
 
 impl Address {
-    fn options(&self) -> Options {
-        let mut options = Options::new(self.url.clone(), self.hashes.clone(), 0);
-        if let Some(timeout) = self.connect_timeout {
-            options.connect_timeout = timeout;
+    /// Starts a connection to the address that delivers to `sink`.
+    fn client(&self, sink: Box<dyn AudioSink>) -> Result<AudioClient, String> {
+        match &self.carrier {
+            Carrier::WebTransport { hashes, prefix } => {
+                let mut options = Options::new(self.url.clone(), hashes.clone(), 0);
+                if let Some(timeout) = self.connect_timeout {
+                    options.connect_timeout = timeout;
+                }
+                options.connection_id_prefix = *prefix;
+                AudioClient::open(options, sink)
+            }
+            Carrier::WebSocket {
+                resource_base,
+                authorities_pem,
+            } => {
+                let mut options = WebSocketOptions::new(self.url.clone(), resource_base.clone());
+                if let Some(timeout) = self.connect_timeout {
+                    options.connect_timeout = timeout;
+                }
+                options.authorities_pem.clone_from(authorities_pem);
+                AudioClient::open_websocket(options, sink)
+            }
         }
-        options.connection_id_prefix = self.prefix;
-        options
     }
 }
 
@@ -556,7 +618,7 @@ impl Address {
 struct Live {
     shared: Arc<Shared>,
     address: Address,
-    tokens: Tokens,
+    secrets: Secrets,
     volume: Volume,
     parked: Arc<Mutex<Parked>>,
     client: Option<AudioClient>,
@@ -572,18 +634,18 @@ impl Live {
         let sink = Sink {
             shared: self.shared.clone(),
             session: Some(session),
-            tokens: self.tokens.clone(),
+            secrets: self.secrets.clone(),
             ready: false,
             reports: Vec::new(),
             pace: Pace::default(),
         };
         // A refused open drops the sink, which hands the session back.
-        match AudioClient::open(self.address.options(), Box::new(sink)) {
+        match self.address.client(Box::new(sink)) {
             Ok(client) => {
                 self.client = Some(client);
                 Ok(())
             }
-            Err(why) => Err(self.tokens.scrub(&why)),
+            Err(why) => Err(self.secrets.scrub(&why)),
         }
     }
 
@@ -694,6 +756,11 @@ unsafe fn text<'a>(ptr: *const u8, len: usize) -> Option<&'a str> {
     std::str::from_utf8(std::slice::from_raw_parts(ptr, len)).ok()
 }
 
+/// A connect timeout argument: 0 takes the client's default.
+fn timeout(ms: u32) -> Option<Duration> {
+    (ms > 0).then(|| Duration::from_millis(u64::from(ms)))
+}
+
 /// 32 hex digits, or empty for none.
 fn connection_id_prefix(hex: &str) -> Result<Option<[u8; 16]>, String> {
     if hex.is_empty() {
@@ -727,7 +794,8 @@ pub extern "C" fn rsc_audio_new() -> *mut RscAudio {
     }))
 }
 
-/// Ends the track and joins its network threads. A render side still held mixes silence.
+/// Ends the track and joins its network threads (the module comment has the one exception). A
+/// render side still held mixes silence.
 ///
 /// # Safety
 /// `h` came from `rsc_audio_new()` and is not used afterwards.
@@ -747,8 +815,8 @@ pub unsafe extern "C" fn rsc_audio_free(h: *mut RscAudio) {
     }
 }
 
-/// Ends every track still alive and joins its network threads, before the library is unloaded.
-/// The handles stay usable and are closed.
+/// Ends every track still alive and joins its network threads, before the library is unloaded (the
+/// module comment has the one exception). The handles stay usable and are closed.
 #[no_mangle]
 pub extern "C" fn rsc_audio_shutdown() {
     guard((), || {
@@ -766,69 +834,44 @@ pub extern "C" fn rsc_audio_shutdown() {
     });
 }
 
-/// Replaces the track with a new one, starting to connect. `hashes` is the accepted certificate
-/// SHA-256 hashes, comma-separated; `connect_timeout_ms` 0 takes the default; `prefix` is
-/// [`Options::connection_id_prefix`] as 32 hex digits, empty for none; `credential` is the audio
-/// credential and `view_token` the token of the asset requests, empty when the host wants none;
-/// `sample_rate` is the output's. 1, or 0 with the reason in [`rsc_audio_reason`] and the track
-/// closed.
-///
-/// The new track has its own takes and its own render side: a render side taken before mixes
-/// silence from here on.
-///
-/// # Safety
-/// `h` is a live handle; each pointer addresses its length in bytes.
-#[no_mangle]
-pub unsafe extern "C" fn rsc_audio_open(
-    h: *mut RscAudio,
-    url: *const u8,
-    url_len: usize,
-    hashes: *const u8,
-    hashes_len: usize,
-    connect_timeout_ms: u32,
-    prefix: *const u8,
-    prefix_len: usize,
-    credential: *const u8,
-    credential_len: usize,
-    view_token: *const u8,
-    view_token_len: usize,
+/// What both carriers' opens take, apart from where to connect.
+struct Common<'a> {
+    credential: Option<&'a str>,
+    view_token: Option<&'a str>,
     sample_rate: u32,
+}
+
+/// Replaces the handle's track with one that connects to `address`, which is read after the old
+/// track has ended. 1, or 0 with the reason kept.
+fn replace_track(
+    h: &mut RscAudio,
+    common: Common,
+    address: impl FnOnce() -> Result<Address, String>,
 ) -> i32 {
-    let h = &mut *h;
-    let (url, hashes) = (text(url, url_len), text(hashes, hashes_len));
-    let prefix = text(prefix, prefix_len);
-    let credential = text(credential, credential_len);
-    let view_token = text(view_token, view_token_len);
+    let Common {
+        credential,
+        view_token,
+        sample_rate,
+    } = common;
     let opened = guard(Err("internal: the client panicked".to_string()), || {
         let mut track = lock(&h.track);
         track.end();
         track.reap();
         track.refused.clear();
-        let (Some(url), Some(hashes), Some(prefix), Some(credential), Some(view_token)) =
-            (url, hashes, prefix, credential, view_token)
-        else {
-            return Err("an argument is not UTF-8".to_string());
+        let (Some(credential), Some(view_token)) = (credential, view_token) else {
+            return Err(NOT_UTF8.to_string());
         };
         if sample_rate == 0 {
             return Err("the sample rate is 0".to_string());
         }
-        let address = Address {
-            url: url.to_string(),
-            hashes: hashes
-                .split(',')
-                .filter(|hash| !hash.is_empty())
-                .map(str::to_string)
-                .collect(),
-            connect_timeout: (connect_timeout_ms > 0)
-                .then(|| Duration::from_millis(u64::from(connect_timeout_ms))),
-            prefix: connection_id_prefix(prefix)?,
-        };
+        let address = address()?;
         let clock = EPOCH.get_or_init(Instant::now).elapsed();
         let config = SessionConfig {
             credential: credential.to_string(),
             view_token: view_token.to_string(),
             client: None,
             jitter_seed: (clock.as_nanos() as u64) ^ (Arc::as_ptr(&h.track) as u64),
+            websocket: matches!(address.carrier, Carrier::WebSocket { .. }),
         };
         let (session, render) =
             Session::new(sample_rate, config).map_err(|error| error.to_string())?;
@@ -838,13 +881,15 @@ pub unsafe extern "C" fn rsc_audio_open(
             .store(track.latency_ms.to_bits(), Ordering::Relaxed);
         let volume = session.volume();
         volume.set(track.volume);
+        let secrets = Secrets {
+            paths: url_paths(&address.url),
+            credential: credential.to_string(),
+            view_token: view_token.to_string(),
+        };
         let mut live = Live {
             shared,
             address,
-            tokens: Tokens {
-                credential: credential.to_string(),
-                view_token: view_token.to_string(),
-            },
+            secrets,
             volume,
             parked: Arc::new(Mutex::new(Parked {
                 mixer: Some(Box::new(Mixer {
@@ -868,6 +913,108 @@ pub unsafe extern "C" fn rsc_audio_open(
             0
         }
     }
+}
+
+/// Replaces the track with a new one, starting to connect over WebTransport. `hashes` is the
+/// accepted certificate SHA-256 hashes, comma-separated; `connect_timeout_ms` 0 takes the default;
+/// `prefix` is [`Options::connection_id_prefix`] as 32 hex digits, empty for none; `credential` is
+/// the audio credential and `view_token` the token of the asset requests, empty when the host wants
+/// none; `sample_rate` is the output's. 1, or 0 with the reason in [`rsc_audio_reason`] and the
+/// track closed.
+///
+/// The new track has its own takes and its own render side: a render side taken before mixes
+/// silence from here on.
+///
+/// # Safety
+/// `h` is a live handle; each pointer addresses its length in bytes.
+#[no_mangle]
+pub unsafe extern "C" fn rsc_audio_open(
+    h: *mut RscAudio,
+    url: *const u8,
+    url_len: usize,
+    hashes: *const u8,
+    hashes_len: usize,
+    connect_timeout_ms: u32,
+    prefix: *const u8,
+    prefix_len: usize,
+    credential: *const u8,
+    credential_len: usize,
+    view_token: *const u8,
+    view_token_len: usize,
+    sample_rate: u32,
+) -> i32 {
+    let (url, hashes) = (text(url, url_len), text(hashes, hashes_len));
+    let prefix = text(prefix, prefix_len);
+    let common = Common {
+        credential: text(credential, credential_len),
+        view_token: text(view_token, view_token_len),
+        sample_rate,
+    };
+    replace_track(&mut *h, common, || {
+        let (Some(url), Some(hashes), Some(prefix)) = (url, hashes, prefix) else {
+            return Err(NOT_UTF8.to_string());
+        };
+        Ok(Address {
+            url: url.to_string(),
+            connect_timeout: timeout(connect_timeout_ms),
+            carrier: Carrier::WebTransport {
+                hashes: hashes
+                    .split(',')
+                    .filter(|hash| !hash.is_empty())
+                    .map(str::to_string)
+                    .collect(),
+                prefix: connection_id_prefix(prefix)?,
+            },
+        })
+    })
+}
+
+/// [`rsc_audio_open`] over a WebSocket. `url` is `ws://` or `wss://` and `resource_base` what the
+/// asset paths are appended to, on the same host and port; `authorities_pem` is the certificate
+/// authorities trusted for `wss` as PEM text, empty for the built-in Mozilla list
+/// ([`WebSocketOptions`]). The other arguments are [`rsc_audio_open`]'s.
+///
+/// # Safety
+/// `h` is a live handle; each pointer addresses its length in bytes.
+#[no_mangle]
+pub unsafe extern "C" fn rsc_audio_open_websocket(
+    h: *mut RscAudio,
+    url: *const u8,
+    url_len: usize,
+    resource_base: *const u8,
+    resource_base_len: usize,
+    connect_timeout_ms: u32,
+    authorities_pem: *const u8,
+    authorities_pem_len: usize,
+    credential: *const u8,
+    credential_len: usize,
+    view_token: *const u8,
+    view_token_len: usize,
+    sample_rate: u32,
+) -> i32 {
+    let url = text(url, url_len);
+    let resource_base = text(resource_base, resource_base_len);
+    let authorities_pem = text(authorities_pem, authorities_pem_len);
+    let common = Common {
+        credential: text(credential, credential_len),
+        view_token: text(view_token, view_token_len),
+        sample_rate,
+    };
+    replace_track(&mut *h, common, || {
+        let (Some(url), Some(resource_base), Some(authorities_pem)) =
+            (url, resource_base, authorities_pem)
+        else {
+            return Err(NOT_UTF8.to_string());
+        };
+        Ok(Address {
+            url: url.to_string(),
+            connect_timeout: timeout(connect_timeout_ms),
+            carrier: Carrier::WebSocket {
+                resource_base: resource_base.to_string(),
+                authorities_pem: authorities_pem.to_string(),
+            },
+        })
+    })
 }
 
 /// Makes the next connection when it is due, and mixes a render side no playback holds. Never

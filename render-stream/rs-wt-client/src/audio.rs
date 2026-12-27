@@ -1,12 +1,14 @@
-//! A `render-stream-audio.1` session over WebTransport (render-stream-audio-1.md, "Carriage per
-//! carrier"): control texts on the live stream, takes and lane segments on streams the host opens,
-//! assets on resource streams. Its own QUIC connection, apart from any view's.
+//! A `render-stream-audio.1` session over WebTransport or a WebSocket (render-stream-audio-1.md,
+//! "Carriage per carrier"), apart from any view's connection. Over WebTransport: control texts on
+//! the live stream, takes and lane segments on streams the host opens, assets on resource streams.
+//! Over a WebSocket (`websocket.rs`): texts and blocks as messages, assets as HTTP GETs.
 //!
 //! One network thread per [`AudioClient`]. What arrives goes to the owner's [`AudioSink`] on that
 //! thread and nothing is queued for the owner: a sink that is slow holds its own connection back
-//! through QUIC's flow control, and no other.
+//! through the transport's flow control, and no other.
 
 use std::collections::{HashMap, HashSet};
+use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
@@ -24,6 +26,16 @@ use crate::media::{application_code, MediaParser, MediaReset, MediaStream};
 use crate::net::{self, End};
 use crate::queue::SESSION_CLOSED;
 use crate::{resource, Options, ResponseBody};
+
+#[cfg(feature = "websocket")]
+mod pin;
+#[cfg(feature = "websocket")]
+mod server;
+#[cfg(feature = "websocket")]
+mod websocket;
+
+#[cfg(feature = "websocket")]
+pub use websocket::WebSocketOptions;
 
 /// Media streams the host may have open at once, as many as a browser allows; it waits for a free
 /// one beyond that.
@@ -51,7 +63,8 @@ pub enum AudioEnd {
     /// connection that was lost or dropped.
     Closed { code: u16, reason: String },
     /// The connect timeout passed with no answer ([`Options::connect_timeout`], or
-    /// [`Options::idle_timeout`] where that ends the connect first).
+    /// [`Options::idle_timeout`] where that ends the connect first;
+    /// [`WebSocketOptions::connect_timeout`]).
     NoAnswer,
     /// The host refused the session with this HTTP status.
     Refused(u16),
@@ -63,14 +76,22 @@ pub enum AudioEnd {
 ///
 /// `opened` is the first call of a session that opens and [`closed`](Self::closed) the last call of
 /// every client, made exactly once, unless a call panics: that ends the network thread with no
-/// further call, which [`AudioClient::finished`] shows. The calls for one stream are in order; there
-/// is no order between streams, or between a stream and the texts. After a close this side asked
-/// for, only resource answers and `closed` follow. What a call asks of its [`AudioHandle`] is done
-/// after the call returns, in order.
+/// further call, which [`AudioClient::finished`] shows. The calls for one WebTransport stream are in
+/// order; there is no order between streams, or between a stream and the texts. A WebSocket's texts
+/// and binary messages come in the order sent. After a close this side asked for, only resource
+/// answers and `closed` follow. What a call asks of its [`AudioHandle`] is done after the call
+/// returns, in order.
 pub trait AudioSink: Send {
     fn opened(&mut self, session: &AudioHandle) -> Wake;
     /// A control text; empty is the host's keepalive.
     fn text(&mut self, session: &AudioHandle, text: &str) -> Wake;
+    /// A WebSocket's binary message, whole and unchecked: a take's or a lane's block, by its
+    /// header. Never called over WebTransport, whose blocks come by the calls below; a sink that
+    /// opens no WebSocket can leave this as it is.
+    fn binary(&mut self, session: &AudioHandle, message: Vec<u8>) -> Wake {
+        let _ = (session, message);
+        None
+    }
     /// A take's next block, whole and undecoded.
     fn take_block(&mut self, session: &AudioHandle, key_id: [u8; 16], block: Vec<u8>) -> Wake;
     /// The take's stream ended behind its `last` block.
@@ -94,9 +115,11 @@ pub struct NotOpen;
 
 enum Command {
     Text(String),
+    /// It holds the token: never print it.
     Get {
         id: u64,
-        request: Result<Vec<u8>, &'static str>,
+        path: String,
+        token: String,
     },
     Cancel(u64),
     /// The close is in [`State::close`].
@@ -210,21 +233,20 @@ impl AudioHandle {
         let mut state = self.shared.lock();
         if state.gate != Gate::Closed && !state.stopped {
             state.pending.insert(id);
-            let request = resource::request(path, token, 0);
-            let _ = self.commands.send(Command::Get { id, request });
+            let _ = self.commands.send(Command::Get { id, path: path.into(), token: token.into() });
         }
         id
     }
 
-    /// Forgets a request: its stream is stopped and it is not answered. From a thread other than
+    /// Forgets a request: it is stopped and it is not answered. From a thread other than
     /// the network's, an answer already on its way can still arrive.
     pub fn cancel(&self, id: u64) {
         self.shared.lock().pending.remove(&id);
         let _ = self.commands.send(Command::Cancel(id));
     }
 
-    /// Closes after the texts already queued, with CLOSE_WEBTRANSPORT_SESSION(code, reason). The
-    /// first close counts.
+    /// Closes after the texts already queued, with CLOSE_WEBTRANSPORT_SESSION(code, reason) or a
+    /// WebSocket close frame of the same. The first close counts.
     pub fn close(&self, code: u16, reason: &str) {
         let mut state = self.shared.lock();
         if state.gate == Gate::Closed || state.close.is_some() || state.stopped {
@@ -236,8 +258,10 @@ impl AudioHandle {
 }
 
 /// An audio session and its network thread. Dropping it joins the thread within 500 ms whatever
-/// the network does, [`AudioSink::closed`] included. The host can have at most 8 MiB sent and not
-/// yet read, over all the connection's streams.
+/// the network does, [`AudioSink::closed`] included. A WebSocket's name lookup still running then is
+/// left on a thread of its own, and the module that holds this code stays loaded for it. Over WebTransport the host can have at most
+/// 8 MiB sent and not yet read, over all the connection's streams; over a WebSocket one message is
+/// taken at a time and TCP holds the host.
 pub struct AudioClient {
     handle: AudioHandle,
     stop: Arc<Notify>,
@@ -245,20 +269,28 @@ pub struct AudioClient {
 }
 
 impl AudioClient {
-    /// Starts connecting. Err: the options cannot be used, nothing was started and the sink gets
-    /// no call. [`Options::inbound_buffer_bytes`] is not used.
+    /// Starts connecting over WebTransport. Err: the options cannot be used, nothing was started
+    /// and the sink gets no call. [`Options::inbound_buffer_bytes`] is not used.
     pub fn open(options: Options, sink: Box<dyn AudioSink>) -> Result<AudioClient, String> {
         let target = crate::target(&options)?;
+        Self::start("rs-wt-audio", move |handle, commands, stop| run(target, handle, commands, stop, sink))
+    }
+
+    /// The handles and the network thread, which `run` is given the sink's handle on.
+    fn start(
+        name: &str,
+        run: impl FnOnce(AudioHandle, Commands, Arc<Notify>) + Send + 'static,
+    ) -> Result<AudioClient, String> {
         let shared = Arc::new(Shared::new());
         let (commands, receiver) = mpsc::unbounded_channel();
         let handle = AudioHandle { shared: shared.clone(), commands: commands.clone(), in_sink: false };
         let for_sink = AudioHandle { shared, commands, in_sink: true };
         let stop = Arc::new(Notify::new());
         let thread = std::thread::Builder::new()
-            .name("rs-wt-audio".into())
+            .name(name.into())
             .spawn({
                 let stop = stop.clone();
-                move || run(target, for_sink, receiver, stop, sink)
+                move || run(for_sink, receiver, stop)
             })
             .map_err(|e| format!("network thread: {e}"))?;
         Ok(AudioClient { handle, stop, thread: Some(thread) })
@@ -335,18 +367,26 @@ fn run(target: net::Target, handle: AudioHandle, commands: Commands, stop: Arc<N
             (end, unanswered)
         }),
     };
+    finish(sink.as_mut(), &handle, end, unanswered);
+}
+
+/// The session is over: the requests still unanswered are answered, then the end is reported.
+fn finish(sink: &mut dyn AudioSink, handle: &AudioHandle, end: AudioEnd, unanswered: Vec<u64>) {
     for id in unanswered {
         // An earlier answer's call may have cancelled it.
-        if shared.lock().pending.remove(&id) {
-            sink.resource(&handle, id, Err(SESSION_CLOSED.into()));
+        if handle.shared.lock().pending.remove(&id) {
+            sink.resource(handle, id, Err(SESSION_CLOSED.into()));
         }
     }
-    sink.closed(&handle, end);
+    sink.closed(handle, end);
 }
 
 /// What the reader tasks hand to the session, which makes every call to the sink.
 enum Event {
     Text(String),
+    /// A WebSocket's binary message.
+    #[cfg(feature = "websocket")]
+    Binary(Vec<u8>),
     Block(MediaStream, Vec<u8>),
     TakeEnd([u8; 16]),
     Abandoned([u8; 16]),
@@ -505,31 +545,31 @@ type Answer = (u64, Result<ResponseBody, String>);
 
 /// The open session's resource GETs.
 struct Gets {
-    connection: Arc<Connection>,
     slots: Arc<Semaphore>,
     tasks: JoinSet<Answer>,
     running: HashMap<u64, AbortHandle>,
 }
 
 impl Gets {
-    fn start(&mut self, id: u64, request: Result<Vec<u8>, &'static str>) {
-        let (connection, slots) = (self.connection.clone(), self.slots.clone());
+    fn new(at_once: usize) -> Self {
+        Self { slots: Arc::new(Semaphore::new(at_once)), tasks: JoinSet::new(), running: HashMap::new() }
+    }
+
+    /// Runs `fetch` once one of the places is free. Dropping the fetch ends its request.
+    fn start(&mut self, id: u64, fetch: impl Future<Output = Result<ResponseBody, String>> + Send + 'static) {
+        let slots = self.slots.clone();
         let handle = self.tasks.spawn(async move {
-            let request = match request {
-                Ok(request) => request,
-                Err(reason) => return (id, Err(reason.into())),
-            };
             // The semaphore is never closed, and it serves its waiters in order.
             let Ok(_slot) = slots.acquire_owned().await else { return (id, Err(SESSION_CLOSED.into())) };
-            let result = resource::fetch(&connection, &request).await.map_err(|e| {
-                if connection.quic_connection().close_reason().is_some() {
-                    SESSION_CLOSED.into()
-                } else {
-                    e
-                }
-            });
-            (id, result)
+            (id, fetch.await)
         });
+        self.running.insert(id, handle);
+    }
+
+    /// Answers a request that cannot be made, without a place.
+    fn refuse(&mut self, id: u64, reason: &str) {
+        let reason = reason.to_string();
+        let handle = self.tasks.spawn(async move { (id, Err(reason)) });
         self.running.insert(id, handle);
     }
 
@@ -538,6 +578,24 @@ impl Gets {
             task.abort();
         }
     }
+}
+
+/// A resource GET on a stream of the WebTransport connection.
+fn get_on_stream(gets: &mut Gets, connection: &Arc<Connection>, id: u64, path: &str, token: &str) {
+    let request = match resource::request(path, token, 0) {
+        Ok(request) => request,
+        Err(reason) => return gets.refuse(id, reason),
+    };
+    let connection = connection.clone();
+    gets.start(id, async move {
+        resource::fetch(&connection, &request).await.map_err(|e| {
+            if connection.quic_connection().close_reason().is_some() {
+                SESSION_CLOSED.into()
+            } else {
+                e
+            }
+        })
+    });
 }
 
 struct Session<'a> {
@@ -558,6 +616,8 @@ impl Session<'_> {
         }
         self.wake = match event {
             Event::Text(text) => self.sink.text(self.handle, &text),
+            #[cfg(feature = "websocket")]
+            Event::Binary(message) => self.sink.binary(self.handle, message),
             Event::Block(MediaStream::Take(key), block) => self.sink.take_block(self.handle, key, block),
             Event::Block(MediaStream::Lane(lane), block) => self.sink.lane_block(self.handle, lane, block),
             Event::TakeEnd(key) => self.sink.take_end(self.handle, key),
@@ -588,18 +648,27 @@ impl Session<'_> {
         lost.get_or_insert_with(|| (Instant::now() + wait, error));
     }
 
+    /// The close this side asked for.
+    fn asked_close(&self) -> End {
+        let (code, reason) = self.handle.shared.lock().close.clone().unwrap_or_default();
+        End::Close(code, reason)
+    }
+
     /// One of the handles' requests to the open session; Some ends it.
-    fn command(&self, command: Option<Command>, texts: &mpsc::UnboundedSender<String>, gets: &mut Gets) -> Option<End> {
+    fn command(
+        &self,
+        command: Option<Command>,
+        texts: &mpsc::UnboundedSender<String>,
+        gets: &mut Gets,
+        connection: &Arc<Connection>,
+    ) -> Option<End> {
         match command {
             Some(Command::Text(text)) => {
                 let _ = texts.send(text);
             }
-            Some(Command::Get { id, request }) => gets.start(id, request),
+            Some(Command::Get { id, path, token }) => get_on_stream(gets, connection, id, &path, &token),
             Some(Command::Cancel(id)) => gets.cancel(id),
-            Some(Command::Close) => {
-                let (code, reason) = self.handle.shared.lock().close.clone().unwrap_or_default();
-                return Some(End::Close(code, reason));
-            }
+            Some(Command::Close) => return Some(self.asked_close()),
             Some(Command::Stop) | None => return Some(End::Dropped),
         }
         None
@@ -623,8 +692,8 @@ impl Session<'_> {
                         Err(_) => return AudioEnd::NoAnswer,
                     },
                     command = commands.recv() => match command {
-                        Some(Command::Get { id, request }) => waiting.push((id, request)),
-                        Some(Command::Cancel(id)) => waiting.retain(|(i, _)| *i != id),
+                        Some(Command::Get { id, path, token }) => waiting.push((id, path, token)),
+                        Some(Command::Cancel(id)) => waiting.retain(|(i, ..)| *i != id),
                         // No text is taken before the session opens.
                         Some(Command::Text(_)) => {}
                         Some(Command::Close | Command::Stop) | None => return shared.requested_end(),
@@ -640,14 +709,9 @@ impl Session<'_> {
         let (events_tx, mut events) = mpsc::channel(1);
         let mut reader = tokio::spawn(read_live(recv, events_tx.clone()));
         tokio::spawn(accept_media(connection.clone(), events_tx));
-        let mut gets = Gets {
-            connection: connection.clone(),
-            slots: Arc::new(Semaphore::new(resource::MAX_CONCURRENT)),
-            tasks: JoinSet::new(),
-            running: HashMap::new(),
-        };
-        for (id, request) in waiting {
-            gets.start(id, request);
+        let mut gets = Gets::new(resource::MAX_CONCURRENT);
+        for (id, path, token) in waiting {
+            get_on_stream(&mut gets, &connection, id, &path, &token);
         }
         if !shared.ending() {
             shared.set_gate(Gate::Opening);
@@ -666,8 +730,10 @@ impl Session<'_> {
         let end = 'open: loop {
             // What the calls so far asked for comes before anything else.
             for _ in 0..commands.len() {
-                let Ok(command) = commands.try_recv() else { break };
-                if let Some(end) = self.command(Some(command), &texts, &mut gets) {
+                let Ok(command) = commands.try_recv() else {
+                    break;
+                };
+                if let Some(end) = self.command(Some(command), &texts, &mut gets, &connection) {
                     break 'open end;
                 }
             }
@@ -675,7 +741,7 @@ impl Session<'_> {
             let give_up = lost.as_ref().map(|(at, _)| *at);
             tokio::select! {
                 command = commands.recv() => {
-                    if let Some(end) = self.command(command, &texts, &mut gets) {
+                    if let Some(end) = self.command(command, &texts, &mut gets, &connection) {
                         break end;
                     }
                 }

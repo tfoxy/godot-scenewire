@@ -1,12 +1,14 @@
-//! render-stream over WebTransport: a view's render-stream/24 session ([`Client`];
-//! render-stream.md, "WebTransport"), with live messages on the live stream and each resource GET
-//! on its own stream, and an audio session ([`AudioClient`]; render-stream-audio-1.md).
+//! render-stream's network clients. Over WebTransport: a view's render-stream/24 session
+//! ([`Client`]; render-stream.md, "WebTransport"), with live messages on the live stream and each
+//! resource GET on its own stream. Over WebTransport or a WebSocket: an audio session
+//! ([`AudioClient`]; render-stream-audio-1.md).
 //!
 //! One network thread per client. No method blocks on the network: they only use queues, and
 //! dropping the client joins the thread within 500 ms whatever the network does.
 //!
-//! The certificate is checked against the given SHA-256 hashes and nothing else: there is no way
-//! to switch the check off. No error text carries a bearer token.
+//! A WebTransport certificate is checked against the given SHA-256 hashes and nothing else; a
+//! `wss` one against the given authorities and the URL's name. There is no way to switch either
+//! check off. No error text carries a bearer token.
 
 mod audio;
 mod close;
@@ -25,6 +27,8 @@ use std::time::Duration;
 use tokio::sync::{mpsc, Notify};
 
 pub use audio::{AudioClient, AudioEnd, AudioHandle, AudioSink, NotOpen, Wake};
+#[cfg(feature = "websocket")]
+pub use audio::WebSocketOptions;
 pub use close::close_info;
 pub use frame::{Message, MAX_MESSAGE_BYTES};
 pub use media::{MediaParser, MediaReset, MediaStream, MediaViolation, MAX_BLOCK_BYTES};

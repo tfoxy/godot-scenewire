@@ -1,11 +1,11 @@
 //! What the host sends: texts, take and lane blocks, and the answers to the asset requests.
 
 use super::{
-    Connection, Link, Outgoing, Ready, Response, Session, TakeStream, EARLY_MEDIA_MAX_BYTES,
-    NO_REPLY_GRACE_MS,
+    Connection, Link, Outgoing, Ready, Response, Session, TakeStream, ACK_STEP_BYTES,
+    EARLY_MEDIA_MAX_BYTES, NO_REPLY_GRACE_MS,
 };
 use crate::{
-    decode_block, decode_error, decode_handshake, decode_host_text, require, BlockContext,
+    decode_block, decode_error, decode_handshake, decode_host_text, require, Block, BlockContext,
     BlockKind, CueKind, FetchFailure, GodotState, Handshake, HostEvent, HostText, KeyId, LaneState,
     ProtocolError, Sha256Hex, TrackReady, FLAG_LAST, HAVE_MAX_IDS, LANE_BLOCK_FRAMES, TAKES_MAX,
 };
@@ -19,6 +19,14 @@ impl Session {
     /// A control text; an empty one is the host's keepalive.
     pub fn text(&mut self, link: &mut impl Link, now_ms: f64, text: &str) -> Option<f64> {
         self.received(link, now_ms, |session| session.on_text(text, now_ms))
+    }
+
+    /// A WebSocket's binary message: one whole block, a take's or a lane's by its header. A
+    /// take's block belongs to the key of the `take-start` that named its stream. The carrier
+    /// keeps the host's order, so a block that is ahead of the snapshot or of its `take-start`
+    /// breaks the protocol; one of an abandoned take is ignored.
+    pub fn binary(&mut self, link: &mut impl Link, now_ms: f64, message: &[u8]) -> Option<f64> {
+        self.received(link, now_ms, |session| session.on_binary(message, now_ms))
     }
 
     /// A take's next block, whole and undecoded, from the stream that `key_id` heads.
@@ -280,6 +288,8 @@ impl Session {
                 if take.complete {
                     self.finish_take(stream, key_id, hash)?;
                 } else {
+                    // A WebSocket's one ordered channel has already brought the last block.
+                    require(!self.websocket, "take-ready")?;
                     take.ready = Some(hash);
                 }
             }
@@ -366,6 +376,45 @@ impl Session {
         }
     }
 
+    fn on_binary(&mut self, bytes: &[u8], now_ms: f64) -> Checked {
+        // Borrowed from its field alone, so that the control side stays free.
+        let live = self.connection.as_deref_mut();
+        let Some(connection) = live.filter(|connection| connection.closing.is_none()) else {
+            return Ok(());
+        };
+        let ready = connection.ready.as_ref().filter(|_| connection.snapshot);
+        let ready = ready.ok_or(ProtocolError("before-audio-state"))?;
+        let block = decode_block(bytes, &ready.blocks)?;
+        if block.header.kind == BlockKind::Lane {
+            return self.on_lane_block(block.header.lane, bytes, now_ms);
+        }
+        let stream = block.header.stream;
+        if !connection.abandoned.contains(&stream) {
+            let take = connection.streams.get(&stream);
+            let key_id = take.ok_or(ProtocolError("take-unknown"))?.key_id;
+            self.append_take_block(key_id, &block)?;
+        }
+        self.credit(bytes.len());
+        Ok(())
+    }
+
+    /// Counts a take's message as handled, for the host to send more, and acknowledges each
+    /// step of them.
+    fn credit(&mut self, bytes: usize) {
+        let Some(connection) = self.connection.as_deref_mut() else {
+            return;
+        };
+        if !self.websocket {
+            return;
+        }
+        connection.take_bytes += bytes as u64;
+        if connection.take_bytes - connection.acked_take_bytes >= ACK_STEP_BYTES {
+            connection.acked_take_bytes = connection.take_bytes;
+            let ack = Outgoing::Ack(connection.take_bytes);
+            connection.outbox.push_back(ack);
+        }
+    }
+
     fn on_take_block(&mut self, key_id: KeyId, bytes: &[u8]) -> Checked {
         // Borrowed from its field alone, so that the control side stays free.
         let live = self.connection.as_deref_mut();
@@ -387,7 +436,7 @@ impl Session {
         if connection.abandoned.contains(&stream) {
             return Ok(());
         }
-        let Some(take) = connection.streams.get_mut(&stream) else {
+        if !connection.streams.contains_key(&stream) {
             // Its `take-start` is still on its way.
             hold_early(connection, bytes.len())?;
             connection
@@ -396,9 +445,20 @@ impl Session {
                 .or_default()
                 .push(bytes.to_vec());
             return Ok(());
+        }
+        self.append_take_block(key_id, &block)
+    }
+
+    /// A block of a take that has started, for the key it came under.
+    fn append_take_block(&mut self, key_id: KeyId, block: &Block) -> Checked {
+        let stream = block.header.stream;
+        let live = self.connection.as_deref_mut();
+        let take = live.and_then(|connection| connection.streams.get_mut(&stream));
+        let Some(take) = take else {
+            return Ok(());
         };
         require(take.key_id == key_id, "take-key")?;
-        self.control.take_block(&block)?;
+        self.control.take_block(block)?;
         if block.header.flags & FLAG_LAST != 0 {
             take.complete = true;
             if let Some(hash) = take.ready.take() {

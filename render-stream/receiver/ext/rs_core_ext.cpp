@@ -20,9 +20,11 @@
 // network. Freeing the object joins its network threads, and deinitialisation joins those of the
 // objects still alive, so none outlives the library.
 //
-// RsAudioTrack (RefCounted) is one render-stream-audio/1 track over WebTransport (rsc_audio_*);
+// RsAudioTrack (RefCounted) is one render-stream-audio/1 track over WebTransport or a WebSocket (rsc_audio_*);
 // RsAudioStream (AudioStream) and RsAudioPlayback (AudioStreamPlayback) are its sound for an
-// AudioStreamPlayer. The same rules hold for its threads. Nothing of it runs until a track is opened.
+// AudioStreamPlayer. The same rules hold for its threads, save that a WebSocket's name lookup still
+// in the resolver is left running, with the library pinned for it. Nothing of it runs until a track is
+// opened.
 
 #include <algorithm>
 #include <array>
@@ -2943,6 +2945,7 @@ enum TrackMethod : int {
   A_LANE_REPORTS,
   A_CLOSE,
   A_STREAM,
+  A_OPEN_WEBSOCKET,
   A_COUNT,
 };
 
@@ -2958,9 +2961,11 @@ constexpr MethodSpec TRACK_METHODS[A_COUNT] = {
     {"lane_reports", 0},       // () -> PackedInt64Array: lane, epoch, block, outcome of each since the last call
     {"close", 0},              // () -> void
     {"stream", 0},             // () -> AudioStream
+    {"open_websocket", 6},     // (url ws:// or wss://, resource_base http(s):// on the same host and port,
+                               //   connect_timeout_ms or 0, authorities_pem or "", credential, view_token) -> String
 };
 // Argument types by method: s String, i int, f float.
-constexpr const char *TRACK_ARGS[A_COUNT] = {"ssisss", "", "", "", "f", "f", "", "", "", ""};
+constexpr const char *TRACK_ARGS[A_COUNT] = {"ssisss", "", "", "", "f", "f", "", "", "", "", "ssisss"};
 
 struct CounterField {
   const char *name;
@@ -3013,16 +3018,19 @@ void track_method_call(void *userdata, GDExtensionClassInstancePtr instance, con
     }
   }
   switch (m) {
-    case A_OPEN: {
-      const std::string url = arg_string(args[0]), hashes = arg_string(args[1]);
+    case A_OPEN:
+    case A_OPEN_WEBSOCKET: {
+      // The second is the certificate hashes or the resource base, the fourth the connection ID
+      // prefix or the authorities.
+      const std::string url = arg_string(args[0]), second = arg_string(args[1]);
       const int64_t timeout_ms = arg_int(args[2]);
-      const std::string prefix = arg_string(args[3]), credential = arg_string(args[4]), view = arg_string(args[5]);
-      const double rate = output_mix_rate();
-      const int ok = rsc_audio_open(
-          audio, utf8(url), url.size(), utf8(hashes), hashes.size(),
-          static_cast<uint32_t>(timeout_ms > 0 ? std::min<int64_t>(timeout_ms, UINT32_MAX) : 0), utf8(prefix),
-          prefix.size(), utf8(credential), credential.size(), utf8(view), view.size(),
-          static_cast<uint32_t>(rate > 0 ? std::lround(rate) : 0));
+      const std::string fourth = arg_string(args[3]), credential = arg_string(args[4]), view = arg_string(args[5]);
+      const auto timeout = static_cast<uint32_t>(timeout_ms > 0 ? std::min<int64_t>(timeout_ms, UINT32_MAX) : 0);
+      const double mix_rate = output_mix_rate();
+      const auto rate = static_cast<uint32_t>(mix_rate > 0 ? std::lround(mix_rate) : 0);
+      const auto open = m == A_OPEN ? rsc_audio_open : rsc_audio_open_websocket;
+      const int ok = open(audio, utf8(url), url.size(), utf8(second), second.size(), timeout, utf8(fourth),
+                          fourth.size(), utf8(credential), credential.size(), utf8(view), view.size(), rate);
       if (ok) {
         ret_string(ret, std::string());
         return;
@@ -3285,7 +3293,8 @@ void unregister_class(const char *class_name) {
 
 void deinitialize(void *, GDExtensionInitializationLevel level) {
   if (level != GDEXTENSION_INITIALIZATION_SCENE || !g_loaded) return;
-  // No network thread may outlive the library, whatever objects are still alive.
+  // No network thread may outlive the library, whatever objects are still alive. The one that does,
+  // an audio track's name lookup, pinned the library first.
   rsc_wt_shutdown();
   rsc_audio_shutdown();
   settle_playbacks();

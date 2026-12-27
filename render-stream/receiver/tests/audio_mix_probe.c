@@ -92,7 +92,8 @@ static int audio_threads(void) {
     snprintf(path, sizeof path, "/proc/self/task/%s/comm", task->d_name);
     FILE *comm = fopen(path, "r");
     if (comm == NULL) continue;
-    if (fgets(name, sizeof name, comm) != NULL && strcmp(name, "rs-wt-audio\n") == 0) found++;
+    if (fgets(name, sizeof name, comm) != NULL && (strcmp(name, "rs-wt-audio\n") == 0 || strcmp(name, "rs-ws-audio\n") == 0))
+      found++;
     fclose(comm);
   }
   closedir(tasks);
