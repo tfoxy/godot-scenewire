@@ -19,6 +19,7 @@ import {
   type CameraArgument,
   type CheckReport,
   CLICK_POINTS,
+  cameraPose,
   checkLeg,
   colorIndex,
   type DriverRecord,
@@ -37,6 +38,7 @@ import {
   type RelayRecord,
   readLeg,
   readPng,
+  sceneIndex,
   scorePicture,
   type Transcript,
   type Verdict,
@@ -50,6 +52,7 @@ import {
   type Journal,
   judgeGatePicture,
 } from "./lib/rigid3d-driver";
+import { TABLE } from "./lib/rigid3d-records";
 
 // Limits that only end a hang, also on a loaded machine. A limit that a case is about, and one that
 // a case expects to expire, is a number at its place.
@@ -74,6 +77,23 @@ async function focusedCheck(label: string, test: () => void | Promise<void>) {
     focusedFailures.push(label);
     console.error(String(error));
   }
+}
+
+/**
+ * The guarded reader answers before a rule can read a missing field. Its text
+ * stands for the expected one only when it names a gap that the same report's
+ * records check lists. The control made that gap: the baselines have none.
+ */
+function assertReason(
+  report: CheckReport,
+  name: string,
+  expected: RegExp,
+  label: string,
+): void {
+  const reason = required(report.checks.find((c) => c.name === name)).reason;
+  const gaps = report.checks.find((c) => c.name === "records")?.reason;
+  if (!gaps?.split("; ").includes(reason))
+    assert.match(reason, expected, label);
 }
 
 const PRELUDE = new Set<Leg>([
@@ -302,14 +322,16 @@ class Builder {
   async start(): Promise<void> {
     const off = this.leg === "unarmed-peer";
     this.record("start", {
+      binary_version: "4.5.1-stable (official)",
       pose: this.leg === "pose" ? this.pose : [0, 0, 0, 0, 0, 0],
       options: {
         prelude: PRELUDE.has(this.leg),
         local_input: this.leg === "local-reference",
       },
       supports_parameters_only: true,
-      capture_sample: !off,
-      capture_selected: !off,
+      // The two delivery signals exist on the singleton without the opt-in.
+      capture_sample: true,
+      capture_selected: true,
       capture_refused: !off,
       set_rigid3d_view: !off,
     });
@@ -390,6 +412,7 @@ class Builder {
     this.connection.records.push({
       frame: deliveryFrame ?? this.frame,
       t_us: ++this.now,
+      state: "streaming",
       sent: {
         seq,
         encoding,
@@ -426,7 +449,7 @@ class Builder {
     };
     const accepted = this.obs("accepted", picture);
     for (const stage of ["received", "applied"] as const) {
-      this.obs("ack_sent", { ...picture, stage });
+      this.obs("ack_sent", { ...picture, stage, sent_us: this.now });
       this.connection.records.push({
         event: "ack",
         frame: this.frame,
@@ -447,7 +470,7 @@ class Builder {
     });
     const draw = this.obs("draw", { ...picture, png });
     if (mode === "draw") return draw;
-    this.obs("ack_sent", { ...picture, stage: "submitted" });
+    this.obs("ack_sent", { ...picture, stage: "submitted", sent_us: this.now });
     this.connection.records.push({
       event: "ack",
       frame: this.frame,
@@ -496,12 +519,7 @@ class Builder {
       seq,
       epoch,
       position,
-      step:
-        kind === "hello"
-          ? undefined
-          : kind === "up"
-            ? this.step - 1
-            : this.step,
+      step: kind === "up" ? this.step - 1 : this.step,
       ready: ready ? this.ref(ready) : undefined,
     });
     // In this transcript the injector callback runs first, as in the host.
@@ -524,7 +542,12 @@ class Builder {
       this.track("hello");
     }
     if (this.leg !== "local-reference") this.track("move", point, ready);
-    this.record("ingress", { kind: "move", position: point });
+    this.record("ingress", {
+      kind: "move",
+      button: 0,
+      pressed: false,
+      position: point,
+    });
     if (this.leg !== "local-reference") this.track("down", point, ready);
     this.record("ingress", {
       kind: "down",
@@ -711,6 +734,7 @@ class Builder {
       });
       // Only the no-send plan names the picture that completed it.
       this.driverEvent("complete", {
+        step: 0,
         count: 0,
         ...(this.leg === "no-send" ? { ready: this.ref(this.current) } : {}),
       });
@@ -735,6 +759,8 @@ class Builder {
       this.track("bye");
     }
     this.driverEvent("complete", {
+      // The observe plan, which the local reference runs, takes no step.
+      step: this.leg === "local-reference" ? 0 : CLICK_POINTS.length,
       count: this.driver.filter((r) => r.event === "send").length,
     });
     this.drained();
@@ -754,7 +780,7 @@ class Builder {
         frame: this.frame,
         t_us: ++this.now,
         closed_by: "receiver",
-        code: 1000,
+        code: 1006,
         reason: "peer closed",
       });
       const firstStream = this.stream;
@@ -805,6 +831,7 @@ class Builder {
         this.driver2.push({
           event: "complete",
           ordinal: 1,
+          step: 0,
           count: 0,
           journal_offset: this.receiver2.at(-1)?.end_offset,
         });
@@ -889,12 +916,13 @@ class Builder {
     }
     if (late) {
       assert(pending);
-      this.obs("submit_waiting", {
+      const waiting = this.obs("submit_waiting", {
         ...pending,
         event: "submit_waiting",
         ordinal: this.rows.length + 1,
         observer_us: ++this.now,
         end_offset: undefined,
+        queued_us: this.now,
         buffered: 80,
         filler_frames: 4,
         filler_wire_bytes: 65568,
@@ -945,6 +973,10 @@ class Builder {
         ordinal: this.relay.length + 1,
         t_us: ++this.now,
       });
+      // The receiver polls before it records the outcome, and its deadline runs
+      // from the queue time.
+      const enteredUs = ++this.now;
+      const returnedUs = ++this.now;
       const poll = () =>
         this.obs("submit_race_poll", {
           ...pending,
@@ -954,8 +986,12 @@ class Builder {
           end_offset: undefined,
           open: this.leg === "late-ack-end",
           packets: this.leg === "late-ack-end" ? 1 : 0,
-          buffered_before: 104,
+          // Nothing is queued or polled between the waiting row and this poll.
+          buffered_before: required(waiting.buffered),
           buffered_after: 0,
+          entered_us: enteredUs,
+          returned_us: returnedUs,
+          deadline_us: required(waiting.queued_us) + 5_000_000,
         });
       if (this.leg === "late-ack-close") poll();
       const outcome =
@@ -967,7 +1003,7 @@ class Builder {
         observer_us: ++this.now,
         end_offset: undefined,
         ...(outcome === "ack_sent"
-          ? { stage: "submitted" as const }
+          ? { stage: "submitted" as const, sent_us: this.now }
           : { socket_state: 3 }),
       });
       if (this.leg === "late-ack-end") poll();
@@ -1030,7 +1066,8 @@ class Builder {
         : this.leg === "fault-draw"
           ? { detail: "injected readback failure" }
           : {}),
-      failed_seq: this.seq,
+      // A drained submit that finds the end read was sent, so it did not fail.
+      ...(this.leg === "late-ack-end" ? {} : { failed_seq: this.seq }),
     });
     this.driverEvent("stopped", {
       reason:
@@ -1133,6 +1170,87 @@ class Builder {
         after += 2;
         end += 2;
       }
+      // The relay reads the end of a stream like any other host frame. The
+      // late-ACK legs write theirs where they happen.
+      const ends = rows.some(
+        (r, i) => i >= start && i < end && r.record === "end",
+      );
+      if (connection.records.some((r) => r.event === "end") && !ends) {
+        const row: RelayRecord = {
+          event: "frame",
+          ordinal: 0,
+          t_us: rows[after - 1]?.t_us ?? (rows[after]?.t_us ?? this.now) - 2,
+          direction: "host-to-receiver",
+          opcode: 2,
+          record: "end",
+          length: 20,
+          sha256: "end-hash",
+        };
+        rows.splice(
+          after,
+          0,
+          { ...row, side: "received" },
+          { ...row, side: "forwarded" },
+        );
+        end += 2;
+      }
+      // Every ACK the receiver recorded on this connection, where the relay
+      // read it: after the frame it answers and the ACK before it.
+      const stream = connection.records.find(
+        (r) => r.event === "open",
+      )?.stream_id;
+      let next = start;
+      for (const row of this.receiver) {
+        if (row.stream_id !== stream) continue;
+        const stage =
+          row.event === "ack_sent"
+            ? row.stage
+            : row.event === "submit_unresolved"
+              ? ("submitted" as const)
+              : undefined;
+        if (!stage) continue;
+        let found = rows.findIndex(
+          (r, i) =>
+            i >= start &&
+            i < end &&
+            r.side === "forwarded" &&
+            r.direction === "receiver-to-host" &&
+            r.seq === row.seq &&
+            r.stage === stage,
+        );
+        if (found < 0) {
+          const answered = rows.findIndex(
+            (r, i) =>
+              i >= start &&
+              i < end &&
+              r.side === "forwarded" &&
+              r.record === "transaction" &&
+              r.seq === row.seq,
+          );
+          found = Math.max(next, answered + 1);
+          const ack: RelayRecord = {
+            event: "frame",
+            ordinal: 0,
+            t_us: rows[found - 1]?.t_us ?? required(rows[found]).t_us - 1,
+            direction: "receiver-to-host",
+            opcode: 1,
+            length: 80,
+            sha256: `ack-${stage}-${row.seq}`,
+            stream_id: stream,
+            seq: row.seq,
+            stage,
+          };
+          rows.splice(
+            found,
+            0,
+            { ...ack, side: "received" },
+            { ...ack, side: "forwarded" },
+          );
+          found++;
+          end += 2;
+        }
+        next = found + 1;
+      }
       if (cut < 0) break;
       start = end + 1;
     }
@@ -1142,18 +1260,22 @@ class Builder {
     for (const connection of this.live) {
       let close = connection.records.find((row) => row.event === "close");
       if (!close) {
+        // The receiver's own close frame carries 1000 and its reason. A socket
+        // that only drops is what the host names "peer closed", with 1006.
+        const spoken = {
+          "late-ack-close": "",
+          "late-ack-end": "end seen",
+          "fault-draw": "replay-failure",
+          "fault-malformed": "replay-failure",
+          "fault-submit": "replay submit send failure",
+        }[this.leg as string];
         close = {
           event: "close",
           frame: required(connection.records.at(-1)).frame,
           t_us: ++this.now,
-          code: 1000,
+          code: spoken === undefined ? 1006 : 1000,
           closed_by: "receiver",
-          reason:
-            this.leg === "late-ack-close"
-              ? ""
-              : this.leg === "late-ack-end"
-                ? "end seen"
-                : "peer closed",
+          reason: spoken ?? "peer closed",
         };
         connection.records.push(close);
       }
@@ -1350,7 +1472,10 @@ async function borderCases(pictures: Pictures, scores: PictureScoreCache) {
     ],
     ["rear between centers", topAt(359.6), right, "unknown", openRear],
     ["2.2 pixels of rear", topAt(357.8), right, "unknown", openRear],
-    ["2.2 pixels missing", topAt(357.8), without("rear"), "unknown", openRear],
+    // Every permitted shift leaves the last row of this quad visible, so the
+    // picture without it is refused; the right one stays unknown because the
+    // quad lies in the band where one is not judged.
+    ["2.2 pixels missing", topAt(357.8), without("rear"), "fail", edgesOnly],
     ["half a pixel of front", frontSliver, right, "unknown", openFront],
     [
       "half a pixel of front missing",
@@ -1462,6 +1587,1583 @@ async function receiverFolderCases(
 }
 
 /**
+ * A transaction the receiver never took: the host sampled a newer frame, sent
+ * it on the connection and journaled the selection. Returns the added rows.
+ */
+function unacceptedSend(t: Transcript, connectionIndex: number) {
+  const records = t.live[connectionIndex].records;
+  const stream = required(records.find((r) => r.event === "open")?.stream_id);
+  const prior = required(
+    t.host
+      .filter((r) => r.event === "selected" && r.stream_id === stream)
+      .at(-1),
+  );
+  const seq = required(prior.seq) + 1;
+  const last = required(t.host.filter((r) => r.event === "sample").at(-1));
+  const state = required(t.host.filter((r) => r.event === "state").at(-1));
+  const frame = 1 + Math.max(...t.host.map((r) => r.process_frame));
+  const end = t.host.findIndex((r) => r.event === "end");
+  assert(end >= 0);
+  const { us } = t.host[end];
+  const at = { process_frame: frame, physics_frame: frame, us };
+  const { camera, front, rear, front_mesh, rear_mesh, hud } = state;
+  const sample: HostRecord = {
+    ...last,
+    ...{ camera, front, rear, front_mesh, rear_mesh, hud },
+    ...at,
+    version: state.version,
+    frame,
+  };
+  const selection: HostRecord = {
+    ...prior,
+    ...at,
+    version: state.version,
+    frame,
+    seq,
+  };
+  t.host.splice(end, 0, sample, selection);
+  for (const row of t.host.slice(end + 2)) Object.assign(row, at);
+  t.host.forEach((r, i) => {
+    r.ordinal = i + 1;
+  });
+  const index = records.findIndex(
+    (r) => r.event === "end" || r.event === "close",
+  );
+  const before = required(records[index - 1]);
+  const delivery = Math.max(before.frame, frame);
+  const send = {
+    frame: delivery,
+    t_us: (before.t_us + records[index].t_us) / 2,
+    state: "streaming",
+    sent: {
+      seq,
+      encoding: "patch",
+      bytes: 100,
+      sample_frame: frame,
+      delivery_frame: delivery,
+    },
+  };
+  for (const row of records.slice(index))
+    row.frame = Math.max(row.frame, delivery);
+  records.splice(index, 0, send);
+  return { sample, selection, send, records };
+}
+
+/**
+ * What a whole leg has to hold beyond its single rows: the host's state
+ * history, the capture's picture numbers, the input track, the connections and
+ * the PNG names, one rule a control. The baselines are the right neighbours.
+ */
+async function historyControls(
+  baseline: Map<Leg, Transcript>,
+  scores: PictureScoreCache,
+  directory: string,
+): Promise<number> {
+  let passed = 0;
+  async function control(
+    label: string,
+    leg: Leg,
+    name: string,
+    change: (t: Transcript) => void,
+    verdict: Verdict,
+    reason: RegExp,
+    overall = verdict,
+  ): Promise<void> {
+    if (!selected(label)) return;
+    const transcript = copy(required(baseline.get(leg)));
+    change(transcript);
+    const report = await checkLeg(leg, transcript, scores);
+    const checked = report.checks.find((c) => c.name === name);
+    const failures = focusedFailures.length;
+    await focusedCheck(label, () => {
+      const found = JSON.stringify(
+        report.checks.filter((c) => c.verdict !== "pass"),
+      );
+      assert.equal(checked?.verdict, verdict, `${label}: ${found}`);
+      assert.equal(report.verdict, overall, `${label}: ${found}`);
+      assertReason(report, name, reason, label);
+    });
+    if (focusedFailures.length !== failures) return;
+    passed++;
+    console.log(`${verdict} ${label} -> ${name}: ${checked?.reason}`);
+  }
+  const states = (t: Transcript) => t.host.filter((r) => r.event === "state");
+  const renumber = (t: Transcript) => {
+    t.host.forEach((r, i) => {
+      r.ordinal = i + 1;
+    });
+  };
+  // Copies of state rows and their pictures as further versions, written
+  // before the row at `index`. Rows from there on move up to later versions.
+  const repeat = (
+    t: Transcript,
+    index: number,
+    rows: HostRecord[],
+    cause?: string,
+  ) => {
+    const neighbour = required(t.host[index]);
+    const { process_frame, physics_frame, us } = neighbour;
+    const before = t.host.slice(0, index).filter((r) => r.event === "state");
+    let version = required(before.at(-1)?.version);
+    const added = rows.flatMap((row) => {
+      const png = required(
+        t.host.find((r) => r.event === "png" && r.version === row.version),
+      );
+      version++;
+      return [
+        { ...row, ...(cause ? { cause } : {}) },
+        { ...png, frame: process_frame },
+      ].map((r) => ({ ...r, version, process_frame, physics_frame, us }));
+    });
+    for (const row of t.host.slice(index)) {
+      if (row.version !== undefined) row.version += rows.length;
+      if (row.event === "pick" && typeof row.transition === "number")
+        row.transition += rows.length;
+    }
+    t.host.splice(index, 0, ...added);
+    renumber(t);
+  };
+
+  await control(
+    "history: a state with a cause the leg does not write",
+    "live",
+    "transitions",
+    (t) => {
+      required(states(t).find((r) => r.cause === "pick")).cause = "advance";
+    },
+    "fail",
+    /^unlisted state 2, cause advance$/,
+  );
+  for (const [leg, cause] of [
+    ["live", "register"],
+    ["pose", "restore"],
+    ["invalid-camera", "register"],
+    ["invalid-geometry", "restore"],
+  ] as const)
+    await control(
+      `history: ${leg} extra ${cause}`,
+      leg,
+      "transitions",
+      (t) => {
+        const end = t.host.findIndex((r) => r.event === "end");
+        repeat(t, end, [required(states(t).at(-1))], cause);
+      },
+      "fail",
+      new RegExp(`^unlisted state \\d+, cause ${cause}$`),
+    );
+  for (const leg of ["invalid-camera", "invalid-geometry"] as const)
+    await control(
+      `history: ${leg} second invalidation window`,
+      leg,
+      "transitions",
+      (t) => {
+        const window = states(t).filter((r) =>
+          /^(invalidate-|restore|register)/.test(required(r.cause)),
+        );
+        assert.equal(window.length, 3);
+        // The second window stands before the next pick, as the first one did.
+        const register = window[2];
+        const next = t.host.findIndex(
+          (r) => r.event === "state" && r.ordinal > register.ordinal,
+        );
+        assert(next >= 0);
+        repeat(t, next, window);
+      },
+      "fail",
+      /^unlisted state 6, cause invalidate-(camera|geometry)$/,
+    );
+  await control(
+    "history: the unarmed host registers a view",
+    "unarmed-peer",
+    "refusal",
+    (t) => {
+      const end = t.host.findIndex((r) => r.event === "end");
+      const { process_frame, physics_frame, us } = t.host[end];
+      t.host.splice(end, 0, {
+        event: "state",
+        ordinal: 0,
+        process_frame,
+        physics_frame,
+        us,
+        version: 1,
+        cause: "initial",
+        ...expectedWorld(0),
+        ...meshEvidence(expectedWorld(0)),
+      });
+      renumber(t);
+    },
+    "fail",
+    /^unarmed host registered a view$/,
+  );
+  // The relay drops the connection before the initial state's picture, so no
+  // other row of this journal needs that state.
+  await control(
+    "history: a fault leg that ends before its initial state",
+    "fault-disconnect",
+    "sample-join",
+    (t) => {
+      const initial = t.host.findIndex((r) => r.cause === "initial");
+      assert(initial >= 0);
+      t.host = t.host.filter((r, i) => i < initial || r.event === "end");
+      renumber(t);
+    },
+    "unknown",
+    /^missing host state initial$/,
+  );
+
+  const picture = "live-delivery";
+  await control(
+    "history: a picture number that was never sent",
+    "live",
+    picture,
+    (t) => {
+      const added = unacceptedSend(t, 1);
+      added.send.sent.seq++;
+      added.selection.seq = added.send.sent.seq;
+    },
+    "fail",
+    /^capture send \d+ follows \d+$/,
+  );
+  type Records = Transcript["live"][number]["records"];
+  // The tap lacks the row of send 1. Without the open row, its stream or the
+  // number of that selection, nothing tells that number 1 was ever selected.
+  for (const [what, lose] of [
+    [
+      "the open row",
+      (_t: Transcript, records: Records) => {
+        records.splice(
+          records.findIndex((r) => r.event === "open"),
+          1,
+        );
+      },
+    ],
+    [
+      "the connection's stream id",
+      (_t: Transcript, records: Records) => {
+        Object.assign(required(records.find((r) => r.event === "open")), {
+          stream_id: null,
+        });
+      },
+    ],
+    [
+      "the event of its selection",
+      (t: Transcript, records: Records) => {
+        const stream = records.find((r) => r.event === "open")?.stream_id;
+        const selection = t.host.find(
+          (r) => r.event === "selected" && r.stream_id === stream,
+        );
+        Object.assign(required(selection), { event: "" });
+      },
+    ],
+    [
+      "the number of its selection",
+      (t: Transcript, records: Records) => {
+        const stream = records.find((r) => r.event === "open")?.stream_id;
+        const selection = t.host.find(
+          (r) => r.event === "selected" && r.stream_id === stream,
+        );
+        Object.assign(required(selection), { seq: null });
+      },
+    ],
+  ] as const)
+    await control(
+      `history: a lost send row, without ${what}`,
+      "live",
+      picture,
+      (t) => {
+        const { records } = unacceptedSend(t, 1);
+        const sends = records.filter((r) => r.sent?.seq === 1);
+        assert.equal(sends.length, 1);
+        records.splice(records.indexOf(sends[0]), 1);
+        lose(t, records);
+      },
+      "unknown",
+      /^missing capture send 1$/,
+      // Without the open row the relay's ACKs also name an unknown stream,
+      // which the relay rule calls a contradiction.
+      what === "the open row" ? "fail" : "unknown",
+    );
+  // One further send on the live leg's second connection. Its last send was
+  // credited, so the host's window of one lets it make this one.
+  const oneSend = (t: Transcript) => {
+    const added = unacceptedSend(t, 1);
+    const prior = required(
+      t.host
+        .filter(
+          (r) =>
+            r.event === "selected" && r.stream_id === added.selection.stream_id,
+        )
+        .at(-2),
+    );
+    const of = (frame: number) => {
+      added.send.sent.sample_frame = frame;
+      added.selection.frame = frame;
+    };
+    return { added, last: required(prior.frame), of };
+  };
+  await control(
+    "history: one further send of a newer sample",
+    "live",
+    picture,
+    (t) => {
+      oneSend(t);
+    },
+    "pass",
+    /agree with each delivery callback$/,
+  );
+  // The same further send, with the row of the credited send 1 damaged.
+  const firstSend = (t: Transcript) => {
+    const { records } = oneSend(t).added;
+    const sends = records.filter((r) => r.sent?.seq === 1);
+    assert.equal(sends.length, 1);
+    return { records, send: sends[0] };
+  };
+  await control(
+    "history: the tap lost the row of a selected send",
+    "live",
+    picture,
+    (t) => {
+      const { records, send } = firstSend(t);
+      records.splice(records.indexOf(send), 1);
+    },
+    "unknown",
+    /^missing capture send 1$/,
+  );
+  await control(
+    "history: a send row without its send",
+    "live",
+    picture,
+    (t) => {
+      Object.assign(firstSend(t).send, { sent: null });
+    },
+    "unknown",
+    /^missing capture send 1$/,
+  );
+  // The row still took its number, so the send after it follows without a gap.
+  await control(
+    "history: a send whose number is not a number",
+    "live",
+    picture,
+    (t) => {
+      Object.assign(required(firstSend(t).send.sent ?? undefined), {
+        seq: "1",
+      });
+    },
+    "unknown",
+    /^missing capture send number$/,
+  );
+  await control(
+    "history: one sample frame sent twice",
+    "live",
+    picture,
+    (t) => {
+      const { last, of } = oneSend(t);
+      of(last);
+    },
+    "fail",
+    /^capture send of sample frame (\d+) follows one of \1$/,
+  );
+  // The older sample is one of the same state that the host took and did not
+  // select.
+  await control(
+    "history: a send of an older sample than the one before",
+    "live",
+    picture,
+    (t) => {
+      const { last, of } = oneSend(t);
+      const at = t.host.findIndex(
+        (r) => r.event === "sample" && r.frame === last,
+      );
+      const frame = last - 1;
+      assert(!t.host.some((r) => r.event === "sample" && r.frame === frame));
+      t.host.splice(at, 0, {
+        ...required(t.host[at]),
+        frame,
+        process_frame: frame,
+        physics_frame: frame,
+      });
+      renumber(t);
+      of(frame);
+    },
+    "fail",
+    /^capture send of sample frame \d+ follows one of \d+$/,
+  );
+  // A transport that ends a send leaves the number taken and selected without a
+  // row, and no row follows on that connection.
+  await control(
+    "history: the connection ends on its last send",
+    "live",
+    picture,
+    (t) => {
+      const added = unacceptedSend(t, 1);
+      added.records.splice(added.records.indexOf(added.send), 1);
+    },
+    "pass",
+    /agree with each delivery callback$/,
+    "unknown",
+  );
+
+  // Legs without input messages have no track rows, so both rows are added.
+  for (const leg of ["live", "fault-submit", "pose", "unarmed-peer"] as const)
+    for (const event of ["track_opened", "track_closed"] as const)
+      await control(
+        `history: ${leg} doubled ${event}`,
+        leg,
+        picture,
+        (t) => {
+          const end = t.host.findIndex((r) => r.event === "end");
+          const { process_frame, physics_frame, us } = t.host[end];
+          const at = { process_frame, physics_frame, us };
+          const written = (name: typeof event): HostRecord => ({
+            event: name,
+            ordinal: 0,
+            ...at,
+            source: 1,
+            ...(name === "track_closed" ? { reason: "closed" } : {}),
+          });
+          const found = t.host.find((r) => r.event === event);
+          const rows = found ? [found] : [written(event), written(event)];
+          // The host closes only a track it opened.
+          if (
+            event === "track_closed" &&
+            !t.host.some((r) => r.event === "track_opened")
+          )
+            rows.unshift(written("track_opened"));
+          t.host.splice(end, 0, ...rows.map((r) => ({ ...r, ...at })));
+          renumber(t);
+        },
+        "fail",
+        new RegExp(`^duplicate ${event}$`),
+      );
+
+  // A second tap journal beside the refused one, with or without a send.
+  const connection = (t: Transcript, sends: boolean) => {
+    const [first] = t.live;
+    const rows = (event: string) =>
+      required(first.records.find((r) => r.event === event));
+    const open = { ...rows("open"), connection: 2, stream_id: "second" };
+    const { frame, t_us } = open;
+    const sent = {
+      seq: 1,
+      encoding: "full",
+      bytes: 100,
+      sample_frame: frame,
+      delivery_frame: frame,
+    };
+    return {
+      ...first,
+      journalConnection: 2,
+      summaryStreamId: "second",
+      records: [
+        open,
+        // A connection sends only after its hello.
+        ...(sends
+          ? [
+              { event: "hello", frame, t_us, protocol: "render-stream/24" },
+              { frame, t_us, state: "streaming", sent },
+            ]
+          : []),
+        { ...rows("close") },
+      ],
+    };
+  };
+  for (const [where, place] of [
+    ["after", "push"],
+    ["before", "unshift"],
+  ] as const)
+    await control(
+      `history: a sending connection ${where} the refused one`,
+      "unarmed-peer",
+      "refusal",
+      (t) => {
+        t.live[place](connection(t, true));
+      },
+      "fail",
+      /^unarmed peer received a picture$/,
+    );
+  // Capture writes a send only on a frame row and numbers each one, so a value
+  // without a number says nothing about a picture.
+  for (const [what, event, sent] of [
+    ["a number on its open row", "open", 7],
+    ["an object without a number on its open row", "open", { toString: null }],
+  ] as const)
+    await control(
+      `history: a silent connection with ${what} as send`,
+      "unarmed-peer",
+      "refusal",
+      (t) => {
+        const added = connection(t, false);
+        const row = required(
+          added.records.find((r) => "event" in r && r.event === event),
+        );
+        Object.assign(row, { sent });
+        t.live.push(added);
+      },
+      "unknown",
+      /^unreadable capture send$/,
+    );
+  // A list is no send, on the refused connection's own open row as well, and
+  // the send of a second connection beside it still counts.
+  for (const [what, second] of [
+    ["alone", false],
+    ["beside a sending connection", true],
+  ] as const)
+    await control(
+      `history: a list with null as send on the refused open row, ${what}`,
+      "unarmed-peer",
+      "refusal",
+      (t) => {
+        const open = t.live[0].records.find((r) => r.event === "open");
+        Object.assign(required(open), { sent: [null] });
+        if (second) t.live.push(connection(t, true));
+      },
+      "fail",
+      /^unarmed peer received a picture$/,
+    );
+  for (const [what, sent] of [
+    ["a list with null", [null]],
+    ["a list with a numbered send", [{ seq: 1 }]],
+  ] as const)
+    await control(
+      `history: a silent connection with ${what} on its open row`,
+      "unarmed-peer",
+      "refusal",
+      (t) => {
+        const added = connection(t, false);
+        const open = added.records.find(
+          (r) => "event" in r && r.event === "open",
+        );
+        Object.assign(required(open), { sent });
+        t.live.push(added);
+      },
+      "unknown",
+      /^unreadable capture send$/,
+    );
+  await control(
+    "history: a silent connection beside the refused one",
+    "unarmed-peer",
+    "refusal",
+    (t) => {
+      t.live.push(connection(t, false));
+    },
+    "pass",
+    /refused actual rigid3d hello/,
+  );
+
+  // The command line over the same journals, saved with each PNG under the
+  // name its row's numbers give. The runs are saved first and started together.
+  const commands: {
+    label: string;
+    leg: Leg;
+    root: string;
+    code: number;
+    line: RegExp;
+  }[] = [];
+  async function command(
+    label: string,
+    leg: Leg,
+    change: (t: Transcript) => void,
+    code: 0 | 1 | 2,
+    line: RegExp,
+    unlogged: number[] = [],
+  ): Promise<void> {
+    if (!selected(label)) return;
+    const t = copy(required(baseline.get(leg)));
+    const root = join(directory, label.replace(/\W+/g, "-"));
+    const host = join(root, "host");
+    const receiver = join(root, "receiver");
+    await mkdir(host, { recursive: true });
+    await mkdir(receiver, { recursive: true });
+    for (const row of t.host)
+      if (row.path) {
+        const name = `host-${String(row.version).padStart(4, "0")}.png`;
+        await copyFile(row.path, join(host, name));
+        row.path = join(host, name);
+      }
+    for (const row of t.receiver)
+      if (row.png) {
+        const name = `draw-${row.generation}-${row.seq}.png`;
+        await copyFile(row.png, join(receiver, name));
+        row.png = join(receiver, name);
+      }
+    change(t);
+    const journal = (rows: object[]) =>
+      rows.map((row) => `${JSON.stringify(row)}\n`).join("");
+    // The saved paths move the row boundaries the driver recorded.
+    const moves = new Map<number | undefined, number>();
+    let boundary = 0;
+    for (const row of t.receiver) {
+      boundary += Buffer.byteLength(journal([row]));
+      moves.set(row.end_offset, boundary);
+    }
+    for (const row of t.driver)
+      row.journal_offset = moves.get(row.journal_offset) ?? row.journal_offset;
+    await writeFile(join(host, "host.jsonl"), journal(t.host));
+    await writeFile(join(receiver, "observations.jsonl"), journal(t.receiver));
+    if (t.driver.length)
+      await writeFile(join(root, "driver.jsonl"), journal(t.driver));
+    if (t.relay) await writeFile(join(root, "relay.jsonl"), journal(t.relay));
+    for (const [i, { records }] of t.live.entries())
+      await writeFile(join(root, `live-${i + 1}.jsonl`), journal(records));
+    await writeFile(
+      join(root, "live-summary.json"),
+      JSON.stringify({
+        connections: [
+          ...t.live.map((c, i) => ({
+            connection: i + 1,
+            acks_ignored: c.acks_ignored,
+            stream_id: c.summaryStreamId,
+            close_code: c.summaryClose?.code,
+            closed_by: c.summaryClose?.closedBy,
+            close_reason: c.summaryClose?.reason,
+          })),
+          ...unlogged.map((number) => ({ connection: number })),
+        ],
+      }),
+    );
+    commands.push({ label, leg, root, code, line });
+  }
+  async function runCommands() {
+    // Four at a time: each is a program of its own that reads its pictures.
+    for (let first = 0; first < commands.length; first += 4) {
+      const batch = commands.slice(first, first + 4);
+      const results = await Promise.all(
+        batch.map(
+          ({ leg, root }) =>
+            new Promise<{ code: unknown; stdout: string }>((resolve) => {
+              execFile(
+                process.execPath,
+                [
+                  ...process.execArgv,
+                  join(import.meta.dirname, "lib/rigid3d-checks.ts"),
+                  "check",
+                  leg,
+                  root,
+                ],
+                { encoding: "utf8", timeout: 120_000 },
+                (error, stdout) =>
+                  resolve({ code: error ? error.code : 0, stdout }),
+              );
+            }),
+        ),
+      );
+      for (const [i, { label, root, code, line }] of batch.entries()) {
+        const { stdout, ...result } = results[i];
+        const failures = focusedFailures.length;
+        await focusedCheck(label, () => {
+          assert.equal(result.code, code, `${label}: ${stdout}`);
+          assert.match(stdout, line, `${label}: ${stdout}`);
+        });
+        await rm(root, { recursive: true });
+        if (focusedFailures.length !== failures) continue;
+        passed++;
+        console.log(`exit ${code} ${label}`);
+      }
+    }
+  }
+  const draw = (t: Transcript) =>
+    required(t.receiver.find((r) => r.event === "draw"));
+  const hostPng = (t: Transcript) =>
+    required(t.host.find((r) => r.event === "png"));
+  const hostError = (t: Transcript) => {
+    const end = t.host.findIndex((r) => r.event === "end");
+    const { process_frame, physics_frame, us } = t.host[end];
+    t.host.splice(end, 0, {
+      event: "error",
+      reason: "host watchdog",
+      ordinal: 0,
+      process_frame,
+      physics_frame,
+      us,
+    });
+    renumber(t);
+  };
+  const reported = /^fail host-lifecycle: host reported an error$/m;
+
+  await command(
+    "history: command: a saved pose leg",
+    "pose",
+    () => {},
+    0,
+    /^pass receiver-pixels: /m,
+  );
+  for (const [what, name] of [
+    ["a wrong draw PNG name", "draw-9-9.png"],
+    ["a draw PNG outside its folder", "../receiver/draw-1-1.png"],
+  ] as const)
+    await command(
+      `history: command: ${what}`,
+      "pose",
+      (t) => {
+        draw(t).png = name;
+      },
+      1,
+      /^fail png-names: invalid PNG name \S+; expected draw-1-1\.png$/m,
+    );
+  await command(
+    "history: command: a wrong host PNG name",
+    "pose",
+    (t) => {
+      hostPng(t).path = "host-0002.png";
+    },
+    1,
+    /^fail png-names: invalid PNG name host-0002\.png; expected host-0001\.png$/m,
+  );
+  const damaged: [string, (t: Transcript) => void, RegExp][] = [
+    [
+      "a draw row without its seq",
+      (t) => {
+        Object.assign(draw(t), { seq: undefined });
+      },
+      /^unknown png-names: missing picture numbers for PNG /m,
+    ],
+    [
+      "a draw row without its generation",
+      (t) => {
+        Object.assign(draw(t), { generation: null });
+      },
+      /^unknown png-names: missing picture numbers for PNG /m,
+    ],
+    [
+      "a host PNG row without its version",
+      (t) => {
+        Object.assign(hostPng(t), { version: undefined });
+      },
+      /^unknown png-names: missing picture numbers for PNG /m,
+    ],
+    [
+      "a host PNG version that cannot become text",
+      (t) => {
+        Object.assign(hostPng(t), { version: { toString: null } });
+      },
+      /^unknown png-names: missing picture numbers for PNG /m,
+    ],
+    [
+      "a draw PNG path that is a number",
+      (t) => {
+        Object.assign(draw(t), { png: 7 });
+      },
+      /^unknown png-names: a PNG path that is not a string$/m,
+    ],
+    [
+      "a host PNG path that is an object",
+      (t) => {
+        Object.assign(hostPng(t), { path: { toString: null } });
+      },
+      /^unknown png-names: a PNG path that is not a string$/m,
+    ],
+  ];
+  for (const [what, change, line] of damaged) {
+    await command(`history: command: ${what}`, "pose", change, 2, line);
+    await command(
+      `history: command: a host error beside ${what}`,
+      "pose",
+      (t) => {
+        change(t);
+        hostError(t);
+      },
+      1,
+      reported,
+    );
+  }
+  // Only draw and ready rows carry a PNG. A value on another row of a picture
+  // is compared with theirs only when it is a path.
+  const revoked = (t: Transcript, png: unknown) => {
+    const row = required(t.receiver.find((r) => r.event === "invalidated"));
+    row.png = png as string;
+  };
+  for (const [what, png] of [
+    ["a number", 7],
+    ["an object", { toString: null }],
+  ] as const) {
+    const label = `a revocation with ${what} as PNG path`;
+    await command(
+      `history: command: ${label}`,
+      "pose",
+      (t) => revoked(t, png),
+      2,
+      /^unknown png-names: a PNG path that is not a string$/m,
+    );
+    await command(
+      `history: command: a host error beside ${label}`,
+      "pose",
+      (t) => {
+        revoked(t, png);
+        hostError(t);
+      },
+      1,
+      reported,
+    );
+  }
+  await command(
+    "history: command: a saved unarmed leg",
+    "unarmed-peer",
+    () => {},
+    0,
+    /^pass refusal: /m,
+  );
+  await command(
+    "history: command: a listed connection without its tap journal",
+    "unarmed-peer",
+    () => {},
+    2,
+    /^unknown refusal: missing tap journal of a connection the capture summary lists$/m,
+    [2],
+  );
+  await runCommands();
+
+  // A direct leg takes its live sibling as reference, unless that leg's own
+  // picture names are in doubt.
+  for (const [label, name, referenced] of [
+    ["history: a live sibling is a reference", "host-0001.png", true],
+    ["history: a live sibling with a wrong name", "host-0002.png", false],
+  ] as const) {
+    if (!selected(label)) continue;
+    const root = join(directory, `sibling-${name}`);
+    await mkdir(join(root, "live"), { recursive: true });
+    await mkdir(join(root, "direct"), { recursive: true });
+    await writeFile(
+      join(root, "live/host.jsonl"),
+      `${JSON.stringify({ event: "png", version: 1, path: name })}\n`,
+    );
+    const { relayedLive } = await readLeg(join(root, "direct"), "direct");
+    const failures = focusedFailures.length;
+    await focusedCheck(label, () => {
+      assert.equal(!!relayedLive, referenced, label);
+    });
+    await rm(root, { recursive: true });
+    if (focusedFailures.length !== failures) continue;
+    passed++;
+    console.log(`read ${label}`);
+  }
+
+  // Edge pixels: what a renderer's rounding of a pixel center may change.
+  const rendered = (world: WorldValues, dx = 0, dy = 0): Picture => {
+    const pixels = new Uint8Array(WIDTH * HEIGHT);
+    for (let i = 0; i < pixels.length; i++)
+      pixels[i] = colorIndex(
+        world,
+        (i % WIDTH) + 0.5 + dx,
+        Math.floor(i / WIDTH) + 0.5 - dy,
+      );
+    return {
+      width: WIDTH,
+      height: HEIGHT,
+      data: modelRgba({ pixels }),
+      sha256: "",
+    };
+  };
+  const quads = (camera: CameraArgument, front: number[], rear: number[]) => {
+    const at = (position: number[]) =>
+      cameraPose([0, 0, 0, 0, 0, 0]).map((v, i) => (i === 3 ? position : v));
+    return {
+      camera: cameraPose(camera),
+      front: at(front),
+      rear: at(rear),
+      hud: [0, 255, 0, 255],
+    } as unknown as WorldValues;
+  };
+  async function edgeCase(label: string, check: () => void): Promise<void> {
+    if (!selected(label)) return;
+    const failures = focusedFailures.length;
+    await focusedCheck(label, check);
+    if (focusedFailures.length !== failures) return;
+    passed++;
+    console.log(`scored ${label}`);
+  }
+
+  // The front quad seen almost edge on: its edge runs through the rounding
+  // square of pixel centers between the center and the four corners.
+  const lean = 0.0014;
+  const yaw = 90 + (Math.atan((12.505 - lean * 22.6) / 180) * 180) / Math.PI;
+  const edgeOn = quads(
+    [8, 0, -2 + lean, yaw, 0, 0],
+    [0, 1.156, -2],
+    [0, 0, 100],
+  );
+  await edgeCase(
+    "history: an edge crossing a center square between its five points",
+    () => {
+      const model = makeModel(edgeOn);
+      const still = rendered(edgeOn);
+      const moved = rendered(edgeOn, 0.005);
+      const between = [];
+      for (let i = 0; i < WIDTH * HEIGHT; i++) {
+        if (still.data[i * 4] === moved.data[i * 4]) continue;
+        const x = (i % WIDTH) + 0.5;
+        const y = Math.floor(i / WIDTH) + 0.5;
+        const five = new Set([colorIndex(edgeOn, x, y)]);
+        for (const dx of [-0.01, 0.01])
+          for (const dy of [-0.01, 0.01])
+            five.add(colorIndex(edgeOn, x + dx, y + dy));
+        if (five.size === 1) between.push(i);
+      }
+      assert(between.length > 0, "no pixel differs between the five points");
+      // Beside the HUD's right side, the green and black points whose pixels
+      // that edge ties are not asked of a picture. Those above it still are.
+      const beside = model.samples.filter(
+        ({ point, edge }) =>
+          Math.abs(point[0] - 332) < 0.01 &&
+          [edge.left, edge.right].sort().join() === "0,3",
+      );
+      assert.deepEqual(
+        beside.map(({ point }) => point[1]).filter((y) => y > 150 && y < 158),
+        [],
+      );
+      assert(beside.length > 0, "no point is left beside the HUD");
+      for (const right of [still, moved]) {
+        const score = scorePicture(right, model, 0);
+        assert.equal(score.edges, 0, JSON.stringify(score));
+        assert.equal(score.interior, 0, JSON.stringify(score));
+      }
+    },
+  );
+
+  const failed = (score: ReturnType<typeof scorePicture>) =>
+    score.interior + score.edges > 0;
+
+  // The rear quad as a thin ring around the front one. A lower limit leaves
+  // fewer of its edge points to judge.
+  const ring = quads([0, 0, 0, 0, 0, 0], [0, 0, -4], [0, 0, -360 / 24.5]);
+  const bare = quads([0, 0, 0, 0, 0, 0], [0, 0, -4], [0, 0, 100]);
+  for (const [label, limit, judged] of [
+    ["history: every edge point within the coloring limit", undefined, true],
+    ["history: a quad with some edge points over the limit", 64, true],
+    ["history: a quad with every edge point over the limit", 32, false],
+  ] as const)
+    await edgeCase(label, () => {
+      const model = makeModel(ring, limit);
+      const points = model.samples.filter(
+        (s) => s.edge.left === 2 || s.edge.right === 2,
+      ).length;
+      assert.equal(points > 0, judged, `${points} points`);
+      // Over the limit for some and not for all, at 64.
+      if (limit) assert(points < 100, `${points} points`);
+      const right = scorePicture(rendered(ring), model, 0);
+      const missing = scorePicture(rendered(bare), model, 0);
+      assert.equal(right.edges, 0, JSON.stringify(right));
+      if (judged) {
+        assert.equal(right.unresolved, undefined, label);
+        assert.equal(missing.unresolved, undefined, label);
+        assert(missing.edges > 0, "a missing quad passed");
+      } else {
+        for (const score of [right, missing])
+          assert.match(
+            score.unresolved ?? "",
+            /the rear quad has no edge point and no interior pixel/,
+          );
+        // With no point to count, only the picture as a whole refuses it.
+        assert(!failed(right), JSON.stringify(right));
+        assert(failed(missing), "a missing quad passed");
+      }
+    });
+
+  // Where a quad shows at a screen point, at a depth, for a camera rolled so far.
+  const seen = (roll: number, sx: number, sy: number, z: number) => {
+    const basis = cameraPose([0, 0, 0, 0, 0, roll]);
+    const x = ((sx - 320) * z) / 180;
+    const y = ((180 - sy) * z) / 180;
+    return [0, 1, 2].map(
+      (i) => x * basis[0][i] + y * basis[1][i] - z * basis[2][i],
+    );
+  };
+
+  // The rear quad ends a pixel or two inside one side of the picture, and the
+  // front quad crosses that edge. A shift toward the side removes the background
+  // between edge and border.
+  for (const [side, out, rear, front] of [
+    ["bottom", [0, 1], [320, 313.5], [320, 350]],
+    ["top", [0, -1], [320, 46.5], [320, 10]],
+    ["left", [-1, 0], [46.5, 180], [10, 180]],
+    ["right", [1, 0], [593.5, 180], [630, 180]],
+  ] as const) {
+    const world = (f: readonly number[] | null, r: readonly number[] | null) =>
+      quads(
+        [0, 0, 0, 0, 0, 0],
+        f ? seen(0, f[0], f[1], 4) : [0, 0, 100],
+        r ? seen(0, r[0], r[1], 8) : [0, 0, 100],
+      );
+    await edgeCase(`history: edges crossing near the ${side} border`, () => {
+      const right = world(front, rear);
+      const model = makeModel(right);
+      for (const [out1, along] of [
+        [0, 0],
+        [1.3, 0],
+        [0.9, 0.9],
+        [0.9, -0.9],
+      ]) {
+        // How far the content moves: toward the side and along it.
+        const x = out[0] * out1 + out[1] * along;
+        const y = out[1] * out1 + out[0] * along;
+        const score = scorePicture(rendered(right, -x, y), model, 0);
+        assert(
+          !failed(score) && !score.unresolved,
+          `${out1} ${along}: ${JSON.stringify(score)}`,
+        );
+      }
+      for (const [what, wrong] of [
+        ["no front", world(null, rear)],
+        ["no rear", world(front, null)],
+        ["front moved", world([front[0] + 5, front[1] + 5], rear)],
+        ["rear moved", world(front, [rear[0] + 5, rear[1] + 5])],
+      ] as const)
+        assert(failed(scorePicture(rendered(wrong), model, 0)), what);
+    });
+  }
+
+  // The rear quad turned 45 degrees: one side cuts off the top left corner of
+  // the picture at x + y = reach.
+  for (const [label, reach, tiny] of [
+    ["history: a quad showing only as a tiny corner", 4.4, true],
+    ["history: a corner a permitted shift cannot remove", 5.5, false],
+  ] as const)
+    await edgeCase(label, () => {
+      const c = reach / 2 - 45 / Math.SQRT2;
+      const world = (rear: number[]) =>
+        quads([0, 0, 0, 0, 0, 45], seen(45, 320, 180, 4), rear);
+      const right = world(seen(45, c, c, 8));
+      const model = makeModel(right);
+      const there = scorePicture(rendered(right), model, 0);
+      const gone = scorePicture(rendered(world([0, 0, 100])), model, 0);
+      assert(!failed(there), JSON.stringify(there));
+      if (!tiny) {
+        assert.equal(there.unresolved, undefined, label);
+        assert(failed(gone), JSON.stringify(gone));
+        return;
+      }
+      for (const score of [there, gone])
+        assert.match(score.unresolved ?? "", /the rear quad shows only within/);
+      assert(!failed(there), JSON.stringify(there));
+      // No permitted shift draws what is left without the quad.
+      assert(failed(gone), JSON.stringify(gone));
+      // Only what is left without the quad is excused at its pixels.
+      const wrong = rendered(right);
+      wrong.data.set(modelRgba({ pixels: Uint8Array.of(1) }), 0);
+      assert(failed(scorePicture(wrong, model, 0)), "a wrong corner pixel");
+    });
+  return passed;
+}
+
+/**
+ * Pictures with the 3D content drawn shifted, and pictures without, or with a
+ * wrong, quad whose edge points a shift could hide one by one.
+ */
+async function shiftControls(): Promise<number> {
+  let passed = 0;
+  // A picture drawn point by point.
+  const picture = (color: (x: number, y: number) => number): Picture => {
+    const pixels = new Uint8Array(WIDTH * HEIGHT);
+    for (let i = 0; i < pixels.length; i++)
+      pixels[i] = color((i % WIDTH) + 0.5, Math.floor(i / WIDTH) + 0.5);
+    return {
+      width: WIDTH,
+      height: HEIGHT,
+      data: modelRgba({ pixels }),
+      sha256: "",
+    };
+  };
+  const inHud = (x: number, y: number) =>
+    x >= 308 && x < 332 && y >= 148 && y < 160;
+  // The 3D content shifted left by dx, with the HUD left in place.
+  const right = (world: WorldValues, dx = 0) =>
+    picture((x, y) =>
+      inHud(x, y) ? colorIndex(world, x, y) : sceneIndex(world, x + dx, y),
+    );
+  // The same content with the HUD moved along with it.
+  const along = (world: WorldValues, dx: number) =>
+    picture((x, y) => colorIndex(world, x + dx, y));
+  // The same content with the HUD both left in place and moved along.
+  const twice = (world: WorldValues, dx: number) =>
+    picture((x, y) =>
+      inHud(x, y) || inHud(x + dx, y)
+        ? colorIndex(world, 320, 154)
+        : sceneIndex(world, x + dx, y),
+    );
+  // The front quad alone 0.7 pixels left and 1 down, the rest in place.
+  const apart = (world: WorldValues) =>
+    picture((x, y) =>
+      inHud(x, y)
+        ? colorIndex(world, x, y)
+        : sceneIndex(
+              { ...world, rear: null } as unknown as WorldValues,
+              x + 0.7,
+              y - 1,
+            ) === 1
+          ? 1
+          : sceneIndex({ ...world, front: null }, x, y),
+    );
+  const without = (world: WorldValues, quad: "front" | "rear") =>
+    right({ ...world, [quad]: null } as WorldValues);
+  const blue = (world: WorldValues) =>
+    picture((x, y) => {
+      const color = colorIndex(world, x, y);
+      return color === 1 ? 2 : color;
+    });
+  const moved = (world: WorldValues, quad: "front" | "rear", by = 0.3) => {
+    const mesh = required(world[quad] ?? undefined).map((v, i) =>
+      i === 3 ? [v[0] + by, v[1], v[2]] : v,
+    );
+    return right({ ...world, [quad]: mesh } as WorldValues);
+  };
+  // The front quad alone, 5 pixels to the right, over the rest.
+  const slid = (world: WorldValues) =>
+    picture((x, y) =>
+      colorIndex(
+        { ...world, rear: null } as unknown as WorldValues,
+        x - 5,
+        y,
+      ) === 1
+        ? 1
+        : colorIndex({ ...world, front: null }, x, y),
+    );
+  // The 3D content sampled at (cx, cy) from each pixel center, and the HUD at
+  // (hx, hy): zero leaves it in place.
+  const offset =
+    (cx: number, cy: number, hx = 0, hy = 0): ((w: WorldValues) => Picture) =>
+    (world) =>
+      picture((x, y) =>
+        inHud(x + hx, y + hy)
+          ? colorIndex(world, 320, 154)
+          : sceneIndex(world, x + cx, y + cy),
+      );
+  // The 3D content alone, shifted `length` pixels toward one direction.
+  const toward = (length: number) =>
+    offset(
+      length * Math.cos(5.833225893269106),
+      length * Math.sin(5.833225893269106),
+    );
+  // One quad alone moved (dx, dy) pixels in the picture, the rest in place.
+  const alone =
+    (quad: "front" | "rear", dx: number, dy: number): Draw =>
+    (world) => {
+      const front = { ...world, rear: null } as unknown as WorldValues;
+      const rear = { ...world, front: null };
+      const [fx, fy, rx, ry] =
+        quad === "front" ? [dx, dy, 0, 0] : [0, 0, dx, dy];
+      return picture((x, y) => {
+        if (inHud(x, y)) return colorIndex(world, x, y);
+        return sceneIndex(front, x - fx, y - fy) === 1
+          ? 1
+          : sceneIndex(rear, x - rx, y - ry);
+      });
+    };
+  // The HUD a column too wide on the right, the rest right.
+  const wideHud: Draw = (world) =>
+    picture((x, y) =>
+      inHud(x, y) || inHud(x - 1, y)
+        ? colorIndex(world, 320, 154)
+        : sceneIndex(world, x, y),
+    );
+  // A picture with one of its pixels red.
+  const stray =
+    (column: number, row: number, draw: Draw): Draw =>
+    (world) => {
+      const drawn = draw(world);
+      drawn.data.set([255, 0, 0, 255], (row * WIDTH + column) * 4);
+      return drawn;
+    };
+  // The content shifted 0.1 pixels, but for six pixels along the quads' right
+  // sides, which are drawn unshifted.
+  const partly: Draw = (world) => {
+    const shifted = offset(0.1, 0)(world);
+    const unshifted = offset(0, 0)(world);
+    for (const [column, row] of [
+      [259, 297],
+      [250, 313],
+      [246, 320],
+      [237, 336],
+      [233, 343],
+      [229, 350],
+    ]) {
+      const i = (row * WIDTH + column) * 4;
+      shifted.data.set(unshifted.data.subarray(i, i + 4), i);
+    }
+    return shifted;
+  };
+  // The yaw that draws two edges of camera x 0.999999 at column 184.5003,
+  // next to a pixel center.
+  const turned =
+    ((Math.atan((184.5003 - 320) / 180) - Math.atan((-2 - 0.999999) / 4)) *
+      180) /
+    Math.PI;
+  type Draw = (world: WorldValues) => Picture;
+  const open = (quad: string) =>
+    new RegExp(`the ${quad} quad can be left out without a mismatch`);
+  const poses: [string, CameraArgument, [string, Draw, Verdict, RegExp?][]][] =
+    [
+      [
+        "a front quad partly outside the picture",
+        [5, 0, -1.94, 28.820120719742043, 0, 0],
+        [
+          ["right", (w) => right(w), "pass"],
+          ["no front", (w) => without(w, "front"), "fail"],
+        ],
+      ],
+      [
+        "a front quad at a turned border",
+        [
+          -0.5076904858032663, 2.6362798952666484, 1.3501774684294023,
+          52.22104740898173, 2.8143763601846885, -30.20046751257054,
+        ],
+        [
+          ["right", (w) => right(w), "pass"],
+          ["no front", (w) => without(w, "front"), "fail"],
+          ["front blue", blue, "fail"],
+          ["front moved", (w) => moved(w, "front"), "fail"],
+        ],
+      ],
+      [
+        "a rear quad at the border",
+        [
+          -5.734154364901666, 0, 5.231991655301298, 39.58924065324908,
+          -8.328186393868265, 0,
+        ],
+        [
+          ["right", (w) => right(w), "pass"],
+          ["no rear", (w) => without(w, "rear"), "fail"],
+          ["rear moved", (w) => moved(w, "rear"), "fail"],
+        ],
+      ],
+      [
+        "a front quad showing as a corner at the top",
+        [
+          -0.9882088345420588, -2.914326089860092, 4.385980908938675,
+          -24.207261616460634, -24.019758875490986, 0,
+        ],
+        [
+          ["right", (w) => right(w), "pass"],
+          ["no front", (w) => without(w, "front"), "fail"],
+          ["front blue", blue, "fail"],
+        ],
+      ],
+      [
+        "a rear quad showing as a tiny corner at the side",
+        [
+          6.664213038358936, 0, -2.8719892738722215, 9.410145519957936,
+          -22.83626826146444, 0,
+        ],
+        [
+          ["right", (w) => right(w), "unknown", open("rear")],
+          ["no rear", (w) => without(w, "rear"), "unknown", open("rear")],
+        ],
+      ],
+      // The quads' left edges lie 0.45 pixels apart.
+      [
+        "two edges that nearly coincide",
+        [0.99, 0, 0, 0, 0, 0],
+        [
+          ["right", (w) => right(w), "pass"],
+          ["right shifted 0.1", (w) => right(w, 0.1), "pass"],
+          ["right shifted 0.4", (w) => right(w, 0.4), "pass"],
+          ["right shifted -0.4", (w) => right(w, -0.4), "pass"],
+          ["no front", (w) => without(w, "front"), "fail"],
+          ["no rear", (w) => without(w, "rear"), "fail"],
+          ["front moved 5 px", slid, "fail"],
+        ],
+      ],
+      // No one shift draws these, though a shift per pixel would.
+      [
+        "one quad drawn apart from the other",
+        [0.991, 0, 0.0011, 0, 0, 0],
+        [
+          ["right", (w) => right(w), "pass"],
+          ["front apart", apart, "fail"],
+        ],
+      ],
+      [
+        "quads shifted about as far as permitted",
+        [0.991, 0, 0, 0, 0, 0],
+        [
+          ["right shifted 1.29", (w) => right(w, 1.29), "pass"],
+          ["shifted 1.32", (w) => right(w, 1.32), "fail"],
+        ],
+      ],
+      [
+        "a front quad cutting a narrow strip",
+        [5, 0, -1.964, 149.91688176361785, 0, 0],
+        [
+          ["right", (w) => right(w), "pass"],
+          ["no front", (w) => without(w, "front"), "fail"],
+        ],
+      ],
+      [
+        "a front quad cutting a slightly wider strip",
+        [5, 0, -1.963, 149.9064648079661, 0, 0],
+        [
+          ["right", (w) => right(w), "pass"],
+          ["no front", (w) => without(w, "front"), "fail"],
+        ],
+      ],
+      [
+        "a HUD left in place or moved along",
+        [0.993, 0, 0, 0, 0, 0],
+        [
+          ["right, HUD in place", (w) => right(w, 1.25), "pass"],
+          ["right, HUD moved along", (w) => along(w, 1.25), "pass"],
+          ["HUD in both places", (w) => twice(w, 1.25), "fail"],
+          // Each side of the HUD alone lies within the rounding of a center.
+          ["HUD a column wider", (w) => twice(w, 0.5046), "fail"],
+        ],
+      ],
+      // No permitted shift draws the second picture: it needs at least 1.2931
+      // pixels with all the rounding of a center, where 1.2929 are permitted.
+      [
+        "a shift just past the permitted length",
+        [0.9921111111111112, 0.01102, 0, 0, 0, 0],
+        [
+          ["right shifted 1.2, 0.47", offset(1.2, 0.47), "pass"],
+          ["shifted 1.211, 0.493", offset(1.211, 0.493), "fail"],
+        ],
+      ],
+      [
+        "a slanted shift just past the permitted length",
+        [
+          0.987538133252412, 0.007711967232171445, 0.001245222581550479, 0, 0,
+          -0.5658869221806526,
+        ],
+        [
+          ["right shifted 1.29", toward(1.29), "pass"],
+          ["shifted 1.308", toward(1.3080585818774884), "fail"],
+        ],
+      ],
+      // The HUD is one rectangle with a rounding of its own.
+      [
+        "a moved HUD rounded apart from the content",
+        [-0.010977777777777777, 0.991, 0, 0, 0, 0],
+        [
+          ["right, rounded alike", offset(0.487, 0.6, 0.487, 0.6), "pass"],
+          ["right, rounded apart", offset(0.487, 0.6, 0.501, 0.6), "pass"],
+        ],
+      ],
+      // A front and a rear edge 0.00005 pixels apart: each side of an edge
+      // takes its color from within that strip, not from beyond it.
+      [
+        "two quad edges almost on one line",
+        [-0.999999, 0, 0, 0, 0, 0],
+        [
+          ["right shifted -0.6", (w) => right(w, -0.6), "pass"],
+          ["one pixel off the quads red", stray(455, 110, right), "fail"],
+        ],
+      ],
+      [
+        "two turned quad edges almost on one line",
+        [0.999999, 0, 0, turned, 0, 0],
+        [["right shifted 0.001", (w) => right(w, 0.001), "pass"]],
+      ],
+      // A front and a rear edge about 5e-9 pixels apart and not quite parallel:
+      // the front one does not cut the rear one, so it bounds the strip from
+      // which the rear one takes its color.
+      [
+        "two quad edges billionths of a pixel apart",
+        [-0.9999999999, 0, 0, 0, 15, 0],
+        [
+          ["right shifted -0.6", offset(-0.6, 0), "pass"],
+          [
+            "one pixel below the front quad red",
+            stray(476, 317, offset(0.59, 0)),
+            "fail",
+          ],
+        ],
+      ],
+      // The right sides of the two quads are thousands of pixels long and on
+      // one line but for rounding, which turns them enough to seem to cross.
+      [
+        "two quad sides on one line but for rounding",
+        [-0.203125000000002, 0, -1.0625, -33, 64, 33],
+        [
+          ["right shifted 0.6", offset(0.6, 0), "pass"],
+          ["six pixels of the sides unshifted", partly, "fail"],
+        ],
+      ],
+      // The content and the HUD rounded almost 0.01 pixels in opposite
+      // directions: on each axis moved, the shifts that draw both span about
+      // 0.000001 pixels.
+      [
+        "a moved HUD with a sliver of shifts left in x and y",
+        [-0.00044442, 0.00044442, 0, 0, 0, 0],
+        [
+          [
+            "right, rounded apart",
+            offset(-0.480001, -0.480001, -0.5000005, -0.5000005),
+            "pass",
+          ],
+        ],
+      ],
+      [
+        "a moved HUD with a sliver of shifts left in x",
+        [-0.00044442, 0, 0, 0, 0, 0],
+        [["right, rounded apart", offset(-0.480001, 0, -0.5000005, 0), "pass"]],
+      ],
+      // Every edge of this pose lies between two pixels, so the HUD's sides
+      // and the quads' edges change pixels at the same shifts.
+      [
+        "a HUD at the default camera",
+        [0, 0, 0, 0, 0, 0],
+        [
+          ["HUD a column wider", wideHud, "fail"],
+          ["HUD alone moved a column", offset(0, 0, -1, 0), "pass"],
+          [
+            "right, shifted 0.495 with the HUD 0.501",
+            offset(0.495, 0, 0.501, 0),
+            "pass",
+          ],
+        ],
+      ],
+    ];
+  // A right picture, and the same with a quad alone moved 5 pixels both ways.
+  const five = (
+    quad: "front" | "rear",
+    axis: "x" | "y",
+    verdict: Verdict,
+  ): [string, Draw, Verdict][] => [
+    ["right", (w) => right(w), "pass"],
+    ...[5, -5].map((by): [string, Draw, Verdict] => [
+      `${quad} ${by} px in ${axis}`,
+      alone(quad, axis === "x" ? by : 0, axis === "y" ? by : 0),
+      verdict,
+    ]),
+  ];
+  // These may name the state they are drawn in.
+  const stated: [...(typeof poses)[number], number?][] = [
+    [
+      "an ordinary pose drawn wrong by a pixel or two",
+      [1.7, -0.6, 0.4, 14, -9, 7],
+      [
+        ["right shifted 1.29, HUD in place", toward(1.29), "pass"],
+        ["right shifted 1.29, HUD moved along", (w) => along(w, 1.29), "pass"],
+        ["front alone moved 1 px", alone("front", 0, 1), "fail"],
+        ["both shifted 1.6 px", offset(1.1314, 1.1314), "fail"],
+        ["HUD a pixel wider", wideHud, "fail"],
+      ],
+    ],
+    // In the pictures from here on every edge point shows its color change
+    // within EDGE_TOLERANCE, so only the picture as a whole can refuse them. A
+    // wrong one that one permitted shift draws cannot be told from a right one.
+    [
+      "a rear quad moved along y that one shift draws",
+      [
+        3.390427673417342, -0.3804436979724297, -2.011836212366743,
+        -27.1222102419111, -7.164887153620313, 0,
+      ],
+      five("rear", "y", "pass"),
+      1,
+    ],
+    [
+      "a front quad moved in the world that no shift draws",
+      [
+        -4.0659276149542665, 0, -1.7702852637834314, -54.22311645896319,
+        6.908718744250351, -26.49540807422968,
+      ],
+      [
+        ["right", (w) => right(w), "pass"],
+        ["front moved -0.3", (w) => moved(w, "front", -0.3), "fail"],
+      ],
+    ],
+    [
+      "a front quad moved along y that no shift draws",
+      [
+        3.7265762047500246, -0.2514402923413739, -0.6157505126277685,
+        4.620063993902903, 5.687469104625038, -26.62797252956218,
+      ],
+      five("front", "y", "fail"),
+    ],
+    [
+      "a rear quad moved along x that no shift draws",
+      [
+        0.3262506841338464, 0, -1.8658683788338064, -33.420778298015136,
+        11.322803686523251, -8.590050623095618,
+      ],
+      five("rear", "x", "fail"),
+    ],
+    [
+      "a rear quad moved along y that no shift draws",
+      [
+        3.096071386754547, 0, 3.2956332479583255, -48.367489224005254, 0,
+        16.67056499825351,
+      ],
+      five("rear", "y", "fail"),
+      2,
+    ],
+    [
+      "a small front quad moved in the world that no shift draws",
+      [6.647148269064328, 0, -1.7997062736189489, 46.956620631719304, 0, 0],
+      [
+        ["right", (w) => right(w), "pass"],
+        ["front moved -0.3", (w) => moved(w, "front", -0.3), "fail"],
+      ],
+    ],
+    [
+      "a rear quad moved along x that one shift draws",
+      [
+        -2.3890709967301564, -2.7691903779139695, -2.177149290767102,
+        -5.4794833019745965, -28.04251686345903, 8.445341870396092,
+      ],
+      five("rear", "x", "pass"),
+      1,
+    ],
+    [
+      "a larger rear quad moved along x that one shift draws",
+      [
+        0.4761165610869025, -3.072845585212505, -2.422569437149246,
+        24.597285948506226, -15.354167730712408, 28.94180822602557,
+      ],
+      five("rear", "x", "pass"),
+      1,
+    ],
+    [
+      "a rear quad over most of the picture that one shift draws",
+      [
+        1.2041980410945587, -0.08934761401701152, -2.4995557682120966,
+        2.5042811443583446, 0, 5.783931820552766,
+      ],
+      [
+        ["right", (w) => right(w), "pass"],
+        ["rear 5 px in y", alone("rear", 0, 5), "pass"],
+      ],
+    ],
+    [
+      "a tiny front quad moved in the world that no shift draws",
+      [
+        -6.147560798166115, -2.8041647294555627, -1.3620924678920268,
+        -42.90669856029875, -8.60491504129251, -21.04887086015608,
+      ],
+      [
+        ["right", (w) => right(w), "pass"],
+        ["front moved 0.3", (w) => moved(w, "front"), "fail"],
+      ],
+      2,
+    ],
+  ];
+  for (const [what, pose, pictures, step = 0] of [...poses, ...stated]) {
+    const label = `history: ${what}`;
+    if (!selected(label)) continue;
+    const world = expectedWorld(step, pose);
+    const model = makeModel(world);
+    const failures = focusedFailures.length;
+    for (const [name, draw, verdict, reason] of pictures)
+      await focusedCheck(label, () => {
+        const score = scorePicture(draw(world), model, step);
+        const found: Verdict =
+          score.interior || score.edges
+            ? "fail"
+            : score.unresolved
+              ? "unknown"
+              : "pass";
+        assert.equal(
+          found,
+          verdict,
+          `${label}: ${name} ${JSON.stringify(score)}`,
+        );
+        if (reason) assert.match(score.unresolved ?? "", reason, name);
+      });
+    if (focusedFailures.length !== failures) continue;
+    passed++;
+    console.log(`scored ${label}`);
+  }
+  return passed;
+}
+
+/**
  * Records altered so that evidence is contradicting or missing, one rule each.
  * The order neighbours that a right run can write must still pass.
  */
@@ -1509,7 +3211,7 @@ async function evidenceRuleControls(
           failing,
           label,
         );
-      assert.match(required(checked).reason, reason, label);
+      assertReason(report, name, reason, label);
     });
     if (focusedFailures.length !== failures) return;
     passed++;
@@ -1581,6 +3283,10 @@ async function evidenceRuleControls(
 
   const attempt = (extra: Partial<HostRecord> = {}) => ({
     event: "refused",
+    // The host reads the scene into every refusal row.
+    ...expectedWorld(0),
+    ...meshEvidence(expectedWorld(0)),
+    adapter_reason: "missing camera",
     session_id: "session",
     frame: 10_000,
     reason: "rigid3d-invalid-view",
@@ -1988,8 +3694,9 @@ async function evidenceRuleControls(
     { failing: [] },
   );
   // Frames that both rows carry hold a press to its state row, with or without
-  // the transition. A field the press lacks beside its transition contradicts
-  // it, as the judge of three classified presses reads it.
+  // the transition. A press that lacks its transition, its recipient or a
+  // callback frame contradicts nothing: it is unknown, as where all presses are
+  // classified and the guarded reader answers.
   const untransitioned = (t: Transcript) => {
     unclassify(t);
     const press = required(picks(t)[0]);
@@ -2044,8 +3751,9 @@ async function evidenceRuleControls(
           unclassify(t);
           delete (required(picks(t)[0]) as Partial<HostRecord>)[field];
         },
-        "fail",
-        ordered,
+        "unknown",
+        without,
+        { failing: [] },
       );
   }
   for (const name of pickChecks) {
@@ -2112,6 +3820,55 @@ async function evidenceRuleControls(
   ) => {
     for (const row of rows) t.host.splice(t.host.indexOf(row), 1);
     t.host.splice(at(t, find) + (side === "after" ? 1 : 0), 0, ...rows);
+    renumber(t);
+  };
+  // A driver moves or presses only after the sample of the picture it names was
+  // written. Callbacks moved to an earlier place bring that sample with them,
+  // and the samples taken before it. They are written before the first of the
+  // rows, or before `next` when that row has to stay right ahead of them.
+  const samplesFirst = (
+    t: Transcript,
+    rows: HostRecord[],
+    next?: HostRecord,
+  ) => {
+    let last = -1;
+    for (const message of rows) {
+      if (message.kind !== "move" && message.kind !== "down") continue;
+      if (message.event !== "track_message") continue;
+      const send = required(
+        t.driver.find((r) => r.event === "send" && r.seq === message.seq),
+      );
+      const ready = required(
+        t.receiver.find(
+          (r) => r.event === "ready" && r.seq === required(send.ready).seq,
+        ),
+      );
+      last = Math.max(
+        last,
+        t.host.findIndex(
+          (r) => r.event === "sample" && r.frame === ready.frame,
+        ),
+      );
+    }
+    const first = Math.min(...rows.map((r) => t.host.indexOf(r)));
+    const crossed = t.host.slice(first, last + 1);
+    // A sample carries its state's version, so it cannot cross a state change.
+    if (crossed.some((r) => r.event === "state")) return;
+    const taken = crossed.filter((r) => r.event === "sample");
+    if (!taken.length) return;
+    for (const sample of taken) t.host.splice(t.host.indexOf(sample), 1);
+    const to = t.host.indexOf(next ?? rows[0]);
+    // No physics step ran in their new place. The capture frame stays tied to
+    // the process frame.
+    for (const sample of taken)
+      sample.physics_frame = required(t.host[to - 1]).physics_frame;
+    t.host.splice(to, 0, ...taken);
+    // A host's rows never go back a process frame.
+    if (next)
+      next.process_frame = Math.max(
+        next.process_frame,
+        ...taken.map((sample) => sample.process_frame),
+      );
     renumber(t);
   };
   const nth = (t: Transcript, find: (r: HostRecord) => boolean, n: number) =>
@@ -2244,32 +4001,36 @@ async function evidenceRuleControls(
             `^move callbacks of gesture ${gesture + 1} preceded closure ${gesture}$`,
           ),
         );
+      // An invalid leg's driver pauses after gesture 1 and is resumed only after
+      // the invalidation, restore and registration. So no right run has move 2
+      // here, ahead of the sample of the picture it names, and that sample
+      // cannot cross the invalidation to come with it.
+      const afterPause =
+        (leg === "invalid-camera" || leg === "invalid-geometry") &&
+        gesture === 1;
       await control(
         `${move_} right after closure ${gesture}`,
         leg,
         "closure",
         (t) => {
           const close = previous(t);
-          move(
-            t,
-            [...callbacks(t), ...ingress(t)],
-            (r) => r === close,
-            "after",
-          );
+          const moved = [...callbacks(t), ...ingress(t)];
+          move(t, moved, (r) => r === close, "after");
+          samplesFirst(t, moved, close);
+          if (!afterPause)
+            assert.equal(t.host.indexOf(moved[0]), t.host.indexOf(close) + 1);
         },
-        "pass",
-        /closures$/,
+        afterPause ? "fail" : "pass",
+        afterPause
+          ? /^a move reached the host before the sample of the picture it names$/
+          : /closures$/,
       );
     }
 
   const unjudged = /: missing evidence to judge the order$/;
-  for (const [what, find, older] of [
+  for (const [what, find] of [
     ["move 2 ingress", (t: Transcript) => nth(t, ingressMove, 1)],
-    [
-      "move 2 message",
-      (t: Transcript) => nth(t, trackMove, 1),
-      ["track-pairs"],
-    ],
+    ["move 2 message", (t: Transcript) => nth(t, trackMove, 1)],
     [
       "move 2 received result",
       (t: Transcript) => received(t, nth(t, trackMove, 1)),
@@ -2278,11 +4039,7 @@ async function evidenceRuleControls(
       "move 1 received result",
       (t: Transcript) => received(t, nth(t, trackMove, 0)),
     ],
-    [
-      "closure 3",
-      (t: Transcript) => nth(t, closed, 2),
-      ["one-transition-per-press", "reconnect"],
-    ],
+    ["closure 3", (t: Transcript) => nth(t, closed, 2)],
     [
       "release 1",
       (t: Transcript) =>
@@ -2298,9 +4055,7 @@ async function evidenceRuleControls(
       },
       "unknown",
       unjudged,
-      older ? { overall: "fail", failing: [...older] } : {},
     );
-  // An older comparison of the press and its state change still reads the gap.
   await control(
     "evidence: press 2 ingress without its ordinal",
     "live",
@@ -2316,7 +4071,6 @@ async function evidenceRuleControls(
     },
     "unknown",
     unjudged,
-    { overall: "fail", failing: ["one-transition-per-press"] },
   );
   for (const [what, find] of [
     [
@@ -2359,7 +4113,6 @@ async function evidenceRuleControls(
     },
     "unknown",
     /^closure 3 and the drain: missing evidence to judge the order$/,
-    { overall: "fail", failing: ["reconnect"] },
   );
   await control(
     "evidence: direct drain without its ordinal and not ok",
@@ -2373,7 +4126,6 @@ async function evidenceRuleControls(
     "fail",
     /^failed closure barrier at ordinal undefined$/,
   );
-  // An older comparison in the refusal boundaries reads nothing here.
   for (const leg of ["invalid-camera", "invalid-geometry"] as const)
     await control(
       `evidence: ${leg} first closure without its ordinal`,
@@ -2384,7 +4136,6 @@ async function evidenceRuleControls(
       },
       "unknown",
       /^missing order evidence for the first gesture closure$/,
-      { overall: "fail", failing: ["one-transition-per-press"] },
     );
 
   {
@@ -2435,7 +4186,9 @@ async function evidenceRuleControls(
           required(r.end_offset) <= to,
       );
     };
-    // A frame position relative to the release of gesture `g`.
+    // A frame position relative to the release of gesture `g`. Its process frame
+    // is raised where a sample ahead of the closure is later than that: a host's
+    // rows never go back a process frame.
     const stamp = (
       t: Transcript,
       rows: HostRecord[],
@@ -2444,8 +4197,16 @@ async function evidenceRuleControls(
       g = 0,
     ) => {
       const from = release(t, g);
+      const sampled = t.host
+        .slice(t.host.indexOf(from), t.host.indexOf(closure(t, g)))
+        .filter((r) => r.event === "sample")
+        .at(-1);
+      const base = Math.max(
+        from.process_frame,
+        (sampled?.process_frame ?? 0) - 1,
+      );
       for (const row of rows) {
-        row.process_frame = from.process_frame + process;
+        row.process_frame = base + process;
         row.physics_frame = from.physics_frame + physics;
       }
     };
@@ -2453,7 +4214,19 @@ async function evidenceRuleControls(
     const early = (t: Transcript, rows: HostRecord[], g = 0) => {
       const close = closure(t, g);
       move(t, rows, (r) => r === close, "before");
-      stamp(t, rows, 1, 1, g);
+      samplesFirst(t, rows);
+      stamp(t, [...rows, close], 1, 1, g);
+      // A selection is delivered late, here after the closure.
+      for (const row of t.host.slice(t.host.indexOf(close) + 1))
+        if (row.event === "selected")
+          row.process_frame = Math.max(row.process_frame, close.process_frame);
+    };
+    const framesInOrder = (t: Transcript) => {
+      for (const [i, row] of t.host.entries())
+        assert(
+          i === 0 || row.process_frame >= t.host[i - 1].process_frame,
+          `process frame goes back at ordinal ${row.ordinal}`,
+        );
     };
     const tooLate = ": the release arrived too late to judge the order$";
     const unproven = ": missing evidence to judge the order$";
@@ -2524,7 +4297,7 @@ async function evidenceRuleControls(
         string,
         { overall?: Verdict; base?: Transcript }?,
       ][] = [
-        ["release late", () => {}, "unknown", tooLate],
+        ["release late", framesInOrder, "unknown", tooLate],
         ["driver did not wait", () => {}, "fail", "$", nine],
         [
           "driver saw one picture twice",
@@ -2896,8 +4669,7 @@ async function evidenceRuleControls(
               ? `^closure 1 and its release${tail}`
               : `^press 2 preceded closure 1${tail}`,
           ),
-          // An older comparison of the press and its state change reads the gap.
-          { ...options, overall: "fail" },
+          options,
         );
     await control(
       "late-release: live move ingress without the release ordinal",
@@ -3106,9 +4878,6 @@ async function evidenceRuleControls(
     },
     "unknown",
     /^missing selection ordinal$/,
-    // Every older check that joins the picture reads the gap as a selection
-    // before its sample.
-    { overall: "fail" },
   );
   const unplace = (t: Transcript) => {
     delete (nth(t, drained, 0) as Partial<HostRecord>).ordinal;
@@ -3340,8 +5109,6 @@ async function evidenceRuleControls(
       },
       "unknown",
       /^missing selection ordinal$/,
-      // Older checks fail the missing ordinal.
-      { overall: "fail" },
     );
   }
   await noSend(
@@ -3524,6 +5291,1727 @@ async function evidenceRuleControls(
   return passed;
 }
 
+/** Adds to the live leg rows of the kinds that no baseline has. */
+const OCCASIONAL_ROWS: Record<string, (t: Transcript) => void> = {
+  // The host drops an old sample that no connection selected.
+  "host/sample_dropped": (t) => {
+    const end = t.host.findIndex((r) => r.event === "end");
+    const source = required(t.host.filter((r) => r.event === "sample").at(-1));
+    const state = required(t.host.filter((r) => r.event === "state").at(-1));
+    const process_frame = Math.max(...t.host.map((r) => r.process_frame)) + 1;
+    const sample: HostRecord = {
+      ...source,
+      version: state.version,
+      camera: state.camera,
+      front: state.front,
+      rear: state.rear,
+      hud: state.hud,
+      front_mesh: state.front_mesh,
+      rear_mesh: state.rear_mesh,
+      process_frame,
+      frame: required(source.frame) + process_frame - source.process_frame,
+    };
+    const { physics_frame, us, session_id, frame, version } = sample;
+    t.host.splice(end, 0, sample, {
+      event: "sample_dropped",
+      ordinal: 0,
+      process_frame,
+      physics_frame,
+      us,
+      session_id,
+      frame,
+      version,
+    });
+    t.host.forEach((row, index) => {
+      row.ordinal = index + 1;
+    });
+  },
+  // A track the driver closes once the host has disarmed.
+  "host/track_closed": (t) => {
+    const { ordinal, process_frame, physics_frame, us } = required(
+      t.host.at(-1),
+    );
+    t.host.push({
+      event: "track_closed",
+      ordinal: ordinal + 1,
+      process_frame,
+      physics_frame,
+      us,
+      source: 1,
+      reason: "closed",
+    });
+  },
+  // A receiver that could not decode a picture asks for a full one.
+  "live/resync": (t) => {
+    const { records } = t.live[0];
+    const at = records.findIndex((r) => r.event === "ack");
+    const { frame, t_us, seq, stream_id } = required(records[at]);
+    records.splice(at + 1, 0, {
+      event: "resync",
+      frame,
+      t_us,
+      seq,
+      stream_id,
+      reason: "coding",
+      credited: false,
+      ignored: null,
+    });
+  },
+};
+
+/**
+ * Rows that lack evidence. Every field of the judge's table is taken from a row
+ * of its kind, set to null where null is no value, and given a value of another
+ * type: no leg passes, none fails, and `records` names the gap.
+ */
+async function recordControls(
+  baseline: Map<Leg, Transcript>,
+  scores: PictureScoreCache,
+): Promise<number> {
+  type Rows = Record<keyof typeof TABLE, object[]>;
+  const rows = (t: Transcript): Rows => ({
+    host: t.host,
+    receiver: [...t.receiver, ...(t.receiver2 ?? [])],
+    driver: [...t.driver, ...(t.driver2 ?? [])],
+    live: t.live.flatMap((connection) => connection.records),
+    relay: t.relay ?? [],
+  });
+  let passed = 0;
+  for (const journal of Object.keys(TABLE) as (keyof typeof TABLE)[])
+    for (const [kind, fields] of Object.entries(TABLE[journal]))
+      for (const [field, type] of fields.split(" ").map((f) => f.split(":"))) {
+        type Damage = [
+          what: string,
+          gap: "missing" | "invalid",
+          damage: (row: Record<string, unknown>) => void,
+        ];
+        const damages: Damage[] = [
+          [`without ${field}`, "missing", (row) => delete row[field]],
+          [
+            `with ${field} of a wrong type`,
+            "invalid",
+            (row) => {
+              // "t" takes a number or "none", so a string is wrong for it too.
+              row[field] = /^[nt]/.test(type) ? "1" : 1;
+            },
+          ],
+        ];
+        if (!type.endsWith("?"))
+          damages.push([
+            `with null ${field}`,
+            "missing",
+            (row) => {
+              row[field] = null;
+            },
+          ]);
+        // The tap's frame rows carry no event name.
+        const taken = (row: object) =>
+          ((row as { event?: string }).event ?? "frame") === kind &&
+          field in row;
+        const found = [...baseline].find(([, t]) =>
+          rows(t)[journal].some(taken),
+        );
+        for (const [what, gap, damage] of damages) {
+          const label = `records: ${journal} ${kind} ${what}`;
+          if (!selected(label)) continue;
+          await focusedCheck(label, async () => {
+            let [leg, base] = found ?? ["live" as const, undefined];
+            if (!base) {
+              const add = OCCASIONAL_ROWS[`${journal}/${kind}`];
+              assert.ok(add, `${label}: no baseline row`);
+              base = copy(required(baseline.get(leg)));
+              add(base);
+              const whole = await checkLeg(leg, copy(base), scores);
+              assert.equal(
+                whole.verdict,
+                "pass",
+                `${label}: ${JSON.stringify(whole.checks.filter((c) => c.verdict !== "pass"))}`,
+              );
+            }
+            const transcript = copy(base);
+            const row = required(rows(transcript)[journal].find(taken));
+            damage(row as Record<string, unknown>);
+            const report = await checkLeg(leg, transcript, scores);
+            assert.equal(
+              report.verdict,
+              "unknown",
+              `${label} (${leg}): ${JSON.stringify(report.checks.filter((c) => c.verdict !== "pass"))}`,
+            );
+            const gaps = report.checks.find((c) => c.name === "records");
+            assert.ok(
+              gaps?.reason
+                .split("; ")
+                .includes(`${gap} ${journal}/${kind} field ${field}`),
+              `${label} (${leg}): ${gaps?.reason}`,
+            );
+            passed++;
+            console.log(`${report.verdict} ${label} (${leg})`);
+          });
+        }
+      }
+  // A selection without its ordinal leaves open which drain bounds the no-send
+  // pictures. A drain that did not pass still fails when it is the only one.
+  for (const [what, flags] of [
+    ["failed", { ok: false }],
+    ["non-neutral", { neutral: false }],
+  ] as const) {
+    const label = `records: no-send ${what} only drain, a selection without its ordinal`;
+    if (!selected(label)) continue;
+    await focusedCheck(label, async () => {
+      const transcript = copy(required(baseline.get("no-send")));
+      const drains = transcript.host.filter((r) => r.event === "drained");
+      assert.equal(drains.length, 1, label);
+      Object.assign(drains[0], flags);
+      const first = transcript.host.find((r) => r.event === "selected");
+      delete (required(first) as Partial<HostRecord>).ordinal;
+      const report = await checkLeg("no-send", transcript, scores);
+      const checked = report.checks.find((c) => c.name === "no-send-effects");
+      assert.deepEqual(
+        [checked?.verdict, report.verdict],
+        ["fail", "fail"],
+        `${label}: ${JSON.stringify(report.checks.filter((c) => c.verdict !== "pass"))}`,
+      );
+      assert.match(
+        required(checked).reason,
+        /^failed closure barrier at ordinal \d+$/,
+        label,
+      );
+      passed++;
+      console.log(`fail ${label}: ${checked?.reason}`);
+    });
+  }
+  return passed;
+}
+
+// A record that lacks one field, beside another fault or beside none. The fault
+// still fails; the gap alone is unknown. Then the start row's options, the move
+// rows and the callback frames: what the host writes there is held to.
+async function gapControls(
+  baseline: Map<Leg, Transcript>,
+  scores: PictureScoreCache,
+  deliveries: Pictures,
+): Promise<number> {
+  let passed = 0;
+  async function control(
+    label: string,
+    leg: Leg,
+    name: string,
+    change: (t: Transcript) => void,
+    verdict: Verdict,
+    reason: RegExp,
+    {
+      overall = verdict,
+      base = required(baseline.get(leg)),
+      records = undefined as RegExp | undefined,
+    } = {},
+  ): Promise<void> {
+    if (!selected(`gaps: ${label}`)) return;
+    await focusedCheck(`gaps: ${label}`, async () => {
+      const transcript = copy(base);
+      change(transcript);
+      const report = await checkLeg(leg, transcript, scores);
+      const checked = report.checks.find((c) => c.name === name);
+      assert.deepEqual(
+        [checked?.verdict, report.verdict],
+        [verdict, overall],
+        `${label}: ${JSON.stringify(report.checks.filter((c) => c.verdict !== "pass"))}`,
+      );
+      assert.match(required(checked).reason, reason, label);
+      if (records)
+        assert.match(
+          required(report.checks.find((c) => c.name === "records")).reason,
+          records,
+          label,
+        );
+      passed++;
+      console.log(`${verdict} gaps: ${label} -> ${name}: ${checked?.reason}`);
+    });
+  }
+  const renumber = (t: Transcript) => {
+    t.host.forEach((r, i) => {
+      r.ordinal = i + 1;
+    });
+  };
+  const row = (t: Transcript, find: (r: HostRecord) => boolean, n = 0) =>
+    required(t.host.filter(find).at(n));
+  const drop = (target: object, field: string) => {
+    assert.ok(field in target, field);
+    delete (target as Record<string, unknown>)[field];
+  };
+  const set = (target: object, field: string, value: unknown) => {
+    assert.ok(field in target, field);
+    (target as Record<string, unknown>)[field] = value;
+  };
+
+  // A selection without ordinal and version, and a drain that either stays
+  // behind every selection or stands before the first sample.
+  const isSelected = (r: HostRecord) => r.event === "selected";
+  const lastReady = (t: Transcript) =>
+    required(t.receiver.filter((r) => r.event === "ready").at(-1));
+  const completeAtLast = (t: Transcript) => {
+    required(t.driver.find((r) => r.event === "complete")).journal_offset =
+      lastReady(t).end_offset;
+  };
+  const strip = (target: HostRecord) => {
+    drop(target, "ordinal");
+    drop(target, "version");
+  };
+  const drainFirst = (t: Transcript) => {
+    const drain = row(t, (r) => r.event === "drained");
+    t.host.splice(t.host.indexOf(drain), 1);
+    t.host.splice(
+      t.host.findIndex((r) => r.event === "sample"),
+      0,
+      drain,
+    );
+    renumber(t);
+  };
+  const early = /^no-send drain precedes the selection of an observed picture$/;
+  for (const [what, spoil, right, reason] of [
+    [
+      "the last picture's selection",
+      (t: Transcript) => {
+        completeAtLast(t);
+        const { stream_id, seq } = lastReady(t);
+        const found = row(
+          t,
+          (r) => isSelected(r) && r.stream_id === stream_id && r.seq === seq,
+        );
+        assert.notStrictEqual(found, row(t, isSelected));
+        strip(found);
+      },
+      "unknown",
+      /^missing selection ordinal$/,
+    ],
+    [
+      "the first picture's selection",
+      (t: Transcript) => {
+        completeAtLast(t);
+        strip(row(t, isSelected));
+      },
+      "unknown",
+      /^missing selection ordinal$/,
+    ],
+    [
+      "a selection that bounds nothing",
+      (t: Transcript) => strip(row(t, isSelected, 1)),
+      "pass",
+      /^no gestures, ingress or pick-caused state changes$/,
+    ],
+  ] as const) {
+    await control(
+      `no-send drain before the first sample, ${what} unplaced`,
+      "no-send",
+      "no-send-effects",
+      (t) => {
+        // Moved first: renumbering would give the selection its ordinal back.
+        drainFirst(t);
+        spoil(t);
+      },
+      "fail",
+      early,
+    );
+    await control(
+      `no-send right drain, ${what} unplaced`,
+      "no-send",
+      "no-send-effects",
+      spoil,
+      right,
+      reason,
+      { overall: "unknown" },
+    );
+  }
+
+  // Closure 1 follows a move two steps after its release. Only an earlier row of
+  // an iteration that had run the step proves that the closure was due.
+  const builder = new Builder("live", deliveries);
+  builder.waits = [9];
+  const waited = await builder.run();
+  for (const [what, ordinal, verdict, reason] of [
+    ["a null", null, "unknown", ": missing evidence to judge the order$"],
+    ["its", undefined, "fail", ", which had its frames to be written$"],
+  ] as const)
+    await control(
+      `closure due by an earlier row with ${what} ordinal`,
+      "live",
+      "closure",
+      (t) => {
+        const release = row(t, (r) => r.event === "ingress" && r.kind === "up");
+        const closure = row(t, (r) => r.event === "closed");
+        const move = row(
+          t,
+          (r) => r.event === "ingress" && r.kind === "move",
+          1,
+        );
+        t.host.splice(t.host.indexOf(move), 1);
+        t.host.splice(t.host.indexOf(closure), 0, move);
+        const probe = { ...move, event: "probe" };
+        t.host.splice(t.host.indexOf(move), 0, probe);
+        renumber(t);
+        for (const [target, process, physics] of [
+          [probe, 1, 2],
+          [move, 2, 3],
+          [closure, 3, 4],
+        ] as const) {
+          target.process_frame = release.process_frame + process;
+          target.physics_frame = release.physics_frame + physics;
+        }
+        drop(closure, "process_frame");
+        if (ordinal === null) probe.ordinal = null as unknown as number;
+      },
+      verdict,
+      new RegExp(`^move 2 preceded closure 1${reason}`),
+      { overall: verdict, base: waited },
+    );
+
+  await control(
+    "malformed relay frame without its time",
+    "fault-malformed",
+    "no-input-after-fault",
+    (t) =>
+      drop(
+        required(
+          t.relay?.find(
+            (r) => r.record === "transaction" && r.seq === 2 && r.side,
+          ),
+        ),
+        "t_us",
+      ),
+    "unknown",
+    /^missing relay\/frame field t_us$/,
+  );
+
+  // Press facts that need no state history, beside a state row without its
+  // cause. `mixed` leaves the first press's pick unclassified.
+  const isPick = (r: HostRecord) => r.event === "pick";
+  const press = (t: Transcript, n: number) =>
+    row(t, (r) => isPick(r) && r.pressed !== false, n);
+  const causeless = (t: Transcript) =>
+    drop(
+      row(t, (r) => r.event === "state"),
+      "cause",
+    );
+  const unordered =
+    /^classified presses are not an ordered part of the scripted three$/;
+  const noCause = /^missing host\/state field cause$/;
+  for (const mixed of [false, true]) {
+    const how = mixed ? "beside an unclassified pick" : "all picks classified";
+    const history = (t: Transcript) => {
+      causeless(t);
+      if (mixed) drop(press(t, 0), "pressed");
+    };
+    for (const [what, spoil, reason] of [
+      [
+        "transition none",
+        (t: Transcript) => {
+          press(t, 1).transition = "none";
+        },
+        /^press 2 changed no state$/,
+      ],
+      [
+        "another button",
+        (t: Transcript) => {
+          press(t, 1).button = 2;
+        },
+        /^press 2 used button 2, not the left button$/,
+      ],
+      [
+        "a release that changed state",
+        (t: Transcript) => {
+          const release = { ...press(t, 2), pressed: false, transition: 2 };
+          t.host.splice(t.host.indexOf(press(t, 2)) + 1, 0, release);
+          renumber(t);
+        },
+        /^non-press pick changed state$/,
+      ],
+    ] as const)
+      await control(
+        `press with ${what}, state without cause, ${how}`,
+        "live",
+        "one-transition-per-press",
+        (t) => {
+          spoil(t);
+          history(t);
+        },
+        "fail",
+        mixed && what !== "a release that changed state" ? unordered : reason,
+      );
+    for (const [what, spoil] of [
+      [
+        "another recipient",
+        (t: Transcript) => {
+          press(t, 2).recipient = "rear";
+        },
+      ],
+      [
+        "another point",
+        (t: Transcript) => {
+          press(t, 1).position = [1, 1];
+        },
+      ],
+    ] as const)
+      if (mixed)
+        await control(
+          `press with ${what}, state without cause, ${how}`,
+          "live",
+          "one-transition-per-press",
+          (t) => {
+            spoil(t);
+            history(t);
+          },
+          "fail",
+          unordered,
+        );
+    await control(
+      `state without cause, ${how}`,
+      "live",
+      "one-transition-per-press",
+      history,
+      "unknown",
+      noCause,
+    );
+    await control(
+      `fourth pick without a transition, state without cause, ${how}`,
+      "live",
+      "one-transition-per-press",
+      (t) => {
+        const extra = { ...press(t, 2), transition: "none" as const };
+        drop(extra, "pressed");
+        t.host.splice(t.host.indexOf(press(t, 2)) + 1, 0, extra);
+        renumber(t);
+        history(t);
+      },
+      "unknown",
+      noCause,
+    );
+  }
+
+  // A press without its recipient or a callback frame is unknown, and beside a
+  // state row without its cause its gap still contradicts nothing.
+  for (const [field, name] of [
+    ["recipient", "recipients"],
+    ["process_frame", "one-transition-per-press"],
+    ["physics_frame", "one-transition-per-press"],
+  ] as const) {
+    await control(
+      `press without ${field}, all picks classified`,
+      "live",
+      name,
+      (t) => drop(press(t, 1), field),
+      "unknown",
+      new RegExp(`^missing host/pick field ${field}$`),
+    );
+    await control(
+      `press without ${field}, state without cause, beside an unclassified pick`,
+      "live",
+      name,
+      (t) => {
+        drop(press(t, 1), field);
+        causeless(t);
+        drop(press(t, 0), "pressed");
+      },
+      "unknown",
+      noCause,
+    );
+  }
+
+  // Beside an unclassified pick the gap itself contradicts nothing, and hides
+  // no second fault: of the same press, of another one, or of another frame.
+  for (const [field, name, what, fault] of [
+    [
+      "recipient",
+      "recipients",
+      "with a wrong point",
+      (t: Transcript) => set(press(t, 1), "position", [340, 180]),
+    ],
+    [
+      "process_frame",
+      "one-transition-per-press",
+      "beside a press with a wrong button",
+      (t: Transcript) => set(press(t, 2), "button", 2),
+    ],
+    [
+      "physics_frame",
+      "pick-coordinates",
+      "with another process_frame",
+      (t: Transcript) => {
+        const found = press(t, 1);
+        set(found, "process_frame", found.process_frame + 5);
+      },
+    ],
+  ] as const)
+    await control(
+      `press without ${field} ${what}, beside an unclassified pick`,
+      "live",
+      name,
+      (t) => {
+        fault(t);
+        drop(press(t, 1), field);
+        drop(press(t, 0), "pressed");
+      },
+      "fail",
+      unordered,
+    );
+
+  // An invalidation's state row without its cause leaves the window open.
+  for (const leg of ["invalid-camera", "invalid-geometry"] as const) {
+    const invalidation = leg.replace("invalid-", "invalidate-");
+    const unplace = (t: Transcript) =>
+      drop(
+        row(t, (r) => r.cause === invalidation),
+        "cause",
+      );
+    const refused = (t: Transcript, n: number) =>
+      row(t, (r) => r.event === "refused", n);
+    const window = (
+      label: string,
+      change: (t: Transcript) => void,
+      verdict: Verdict,
+      reason: RegExp,
+    ) =>
+      control(
+        `${leg} ${label}`,
+        leg,
+        "host-lifecycle",
+        (t) => {
+          unplace(t);
+          change(t);
+        },
+        verdict,
+        reason,
+      );
+    await window(
+      "invalidation without its cause",
+      () => {},
+      "unknown",
+      noCause,
+    );
+    await window(
+      "invalidation without its cause, a capture failure after it",
+      (t) => {
+        refused(t, -1).reason = "capture-failure";
+      },
+      "unknown",
+      noCause,
+    );
+    await window(
+      "invalidation without its cause, an unknown refusal reason",
+      (t) => {
+        refused(t, -1).reason = "device-lost";
+      },
+      "fail",
+      /^unexpected capture refusal reason device-lost$/,
+    );
+    await window(
+      "invalidation without its cause, a refusal after the registration",
+      (t) => {
+        const again = { ...refused(t, 0), frame: 20_000 };
+        const end = t.host.findIndex((r) => r.event === "end");
+        t.host.splice(end, 0, again);
+        renumber(t);
+      },
+      "fail",
+      /^capture refused the registered view as invalid$/,
+    );
+  }
+  // Elsewhere there is no invalidation, so a state row without its cause still
+  // registers the view.
+  await control(
+    "live invalid-view refusal after a state without cause",
+    "live",
+    "host-lifecycle",
+    (t) => {
+      causeless(t);
+      const end = t.host.findIndex((r) => r.event === "end");
+      const { process_frame, physics_frame, us } = t.host[end];
+      t.host.splice(end, 0, {
+        ordinal: 0,
+        process_frame,
+        physics_frame,
+        us,
+        event: "refused",
+        ...expectedWorld(0),
+        ...meshEvidence(expectedWorld(0)),
+        adapter_reason: "missing camera",
+        session_id: "session",
+        frame: 10_000,
+        reason: "rigid3d-invalid-view",
+      });
+      renumber(t);
+    },
+    "fail",
+    /^capture refused the registered view as invalid$/,
+  );
+
+  // The runner gives the local input option to the local reference alone.
+  const start = (t: Transcript) => row(t, (r) => r.event === "start");
+  const options = (t: Transcript) => required(start(t).options);
+  for (const leg of ["live", "local-reference"] as const) {
+    const given = leg === "local-reference";
+    await control(
+      `${leg} start row with the other local input option`,
+      leg,
+      "policies",
+      (t) => {
+        options(t).local_input = !given;
+      },
+      "fail",
+      /^host local input option disagrees with the leg$/,
+    );
+    for (const [what, change] of [
+      ["without", (t: Transcript) => drop(options(t), "local_input")],
+      ["with a null", (t: Transcript) => set(options(t), "local_input", null)],
+      [
+        "with a string",
+        (t: Transcript) => set(options(t), "local_input", String(given)),
+      ],
+    ] as const)
+      await control(
+        `${leg} start row ${what} local input option`,
+        leg,
+        "policies",
+        change,
+        "unknown",
+        /^missing host start option local_input$/,
+      );
+  }
+  await control(
+    "start row without local input option, receiver policies disabled",
+    "live",
+    "policies",
+    (t) => {
+      drop(options(t), "local_input");
+      required(t.receiver.find((r) => r.event === "policies")).parameters_only =
+        false;
+    },
+    "fail",
+    /^receiver policies disabled$/,
+  );
+  await control(
+    "unarmed host without parametersOnly support",
+    "unarmed-peer",
+    "policies",
+    (t) => {
+      start(t).supports_parameters_only = false;
+    },
+    "fail",
+    /^host capture capabilities absent$/,
+  );
+
+  // A motion holds no button: the host writes kind "move", button 0 and no
+  // press. A move that lacks one of the three proves nothing.
+  const move = (t: Transcript) =>
+    row(t, (r) => r.event === "ingress" && r.kind === "move");
+  for (const field of ["kind", "button", "pressed"] as const)
+    await control(
+      `move row without ${field}`,
+      "live",
+      "release-picks",
+      (t) => drop(move(t), field),
+      "unknown",
+      new RegExp(`^missing host/ingress field ${field}$`),
+    );
+  for (const [field, value, reason] of [
+    ["kind", "down", /button 0 is not the left button$/],
+    ["button", 1, /move carries a button or a press$/],
+    ["pressed", true, /move carries a button or a press$/],
+  ] as const)
+    await control(
+      `move row with ${field} ${value}`,
+      "live",
+      "release-picks",
+      (t) => set(move(t), field, value),
+      "fail",
+      reason,
+    );
+
+  // The host stamps both frames on every row it writes. No rule reads them on
+  // a release or on a closure's own row, so the records check answers there.
+  for (const event of ["pick", "state", "closed"] as const)
+    for (const field of ["process_frame", "physics_frame"] as const)
+      for (const [what, rows] of [
+        ["the last", (t: Transcript) => [row(t, (r) => r.event === event, -1)]],
+        ["every", (t: Transcript) => t.host.filter((r) => r.event === event)],
+      ] as const)
+        await control(
+          `${what} ${event} row without ${field}`,
+          "live",
+          "records",
+          (t) => {
+            for (const target of rows(t)) drop(target, field);
+          },
+          "unknown",
+          new RegExp(`missing host/${event} field ${field}`),
+        );
+
+  // A null outside the table reads as absent, so relay-pair asks whether the
+  // row holds the key. A journal without the keys is from an older relay.
+  const relayRows = (t: Transcript) => required(t.relay);
+  const numbered = (t: Transcript) => {
+    let connection = 1;
+    for (const r of relayRows(t)) {
+      if (r.event === "cut") connection = 2;
+      if (r.event !== "frame") continue;
+      r.connection = connection;
+      if (r.side === "forwarded") r.sent_us = r.t_us;
+    }
+    return t;
+  };
+  const connectionsOnly = (t: Transcript) => {
+    for (const r of relayRows(numbered(t))) delete r.sent_us;
+    return t;
+  };
+  const sends = (t: Transcript) =>
+    relayRows(t).filter((r) => r.side === "forwarded");
+  const added = (t: Transcript, ...rows: object[]) => {
+    const relay = relayRows(numbered(t));
+    for (const extra of rows)
+      relay.push({
+        connection: 1,
+        ordinal: relay.length + 1,
+        t_us: required(relay.at(-1)).t_us,
+        ...extra,
+      } as RelayRecord);
+  };
+  await control(
+    "only delivery with a null sent_us",
+    "unarmed-peer",
+    "relay-pair",
+    (t) => {
+      const rows = sends(numbered(t));
+      assert.equal(rows.length, 1);
+      set(rows[0], "sent_us", null);
+    },
+    "unknown",
+    /^missing sent_us on relay frame row$/,
+  );
+  await control(
+    "every sent_us null",
+    "live",
+    "relay-pair",
+    (t) => {
+      for (const r of sends(numbered(t))) set(r, "sent_us", null);
+    },
+    "unknown",
+    /^missing sent_us on relay frame row$/,
+  );
+  await control(
+    "every connection null in a journal without times",
+    "unarmed-peer",
+    "relay-pair",
+    (t) => {
+      for (const r of relayRows(connectionsOnly(t)))
+        if (r.event === "frame") set(r, "connection", null);
+    },
+    "unknown",
+    /^missing connection on relay frame row$/,
+  );
+  for (const [what, change] of [
+    ["connections and no times", connectionsOnly],
+    ["neither connections nor times", (t: Transcript) => t],
+  ] as const)
+    await control(
+      `journal with ${what}`,
+      "unarmed-peer",
+      "relay-pair",
+      change,
+      "pass",
+      /relay frames pair/,
+    );
+  const cutOff = {
+    event: "truncated",
+    direction: "receiver-to-host",
+    bytes_read: 1,
+  };
+  await control(
+    "truncated row with a null frame field",
+    "fault-none",
+    "relay-pair",
+    (t) => added(t, { ...cutOff, opcode: null }),
+    "fail",
+    /^truncated relay row carries frame fields$/,
+  );
+  await control(
+    "truncated row without frame fields",
+    "fault-none",
+    "relay-pair",
+    (t) => added(t, cutOff),
+    "pass",
+    /relay frames pair/,
+  );
+  // A last CLOSE, read and then lost.
+  const lost = (side: { side?: null }) => (t: Transcript) => {
+    const frame = {
+      direction: "host-to-receiver",
+      opcode: 8,
+      length: 2,
+      sha256: "close",
+    };
+    added(
+      t,
+      { ...frame, event: "frame", side: "received" },
+      { ...frame, ...side, event: "undelivered", error: "discarded" },
+    );
+    const last = required(relayRows(t).at(-1));
+    last.failed_us = last.t_us;
+  };
+  await control(
+    "undelivered row with a null side",
+    "fault-none",
+    "relay-pair",
+    lost({ side: null }),
+    "fail",
+    /^invalid relay frame direction or side$/,
+  );
+  await control(
+    "undelivered row without a side",
+    "fault-none",
+    "relay-pair",
+    lost({}),
+    "pass",
+    /relay frames pair/,
+  );
+
+  // A numeric transition is written only for a pressed left button, so a pick
+  // that lacks pressed but changed state is held to what a press says.
+  for (const [what, button, alone, verdict] of [
+    ["a wrong button", 2, true, "fail"],
+    [
+      "a wrong button beside a second press without recipient",
+      2,
+      false,
+      "fail",
+    ],
+    [
+      "the left button beside a second press without recipient",
+      1,
+      false,
+      "unknown",
+    ],
+  ] as const)
+    await control(
+      `press without pressed, with ${what}`,
+      "live",
+      "recipients",
+      (t) => {
+        const press = row(t, (r) => r.event === "pick" && r.pressed === true);
+        const second = row(
+          t,
+          (r) => r.event === "pick" && r.pressed === true,
+          1,
+        );
+        assert.ok(Number.isFinite(press.transition));
+        drop(press, "pressed");
+        set(press, "button", button);
+        if (!alone) drop(second, "recipient");
+      },
+      verdict,
+      verdict === "fail"
+        ? /^classified presses are not an ordered part of the scripted three$/
+        : /lacks a boolean pressed|^missing host\/pick field /,
+    );
+
+  // An event that is no string is never coerced, so the host's error still
+  // answers beside it.
+  for (const journal of ["relay", "host"] as const)
+    await control(
+      `a ${journal} row with an uncoercible event beside a host error`,
+      "live",
+      "host-lifecycle",
+      (t) => {
+        const stray = { event: { toString: null }, ordinal: 999 };
+        if (journal === "relay") relayRows(t).push(stray as never);
+        else t.host.push(stray as never);
+        t.host.push({
+          event: "error",
+          reason: "pick registration refused",
+          ordinal: t.host.length + 1,
+          process_frame: 999,
+          physics_frame: 999,
+          us: 1,
+        });
+      },
+      "fail",
+      /^host reported an error$/,
+    );
+  for (const [what, event, reason] of [
+    ["a null", null, /missing relay field event/],
+    ["an empty", "", /invalid relay field event/],
+    ["a numeric", 1, /invalid relay field event/],
+  ] as const)
+    await control(
+      `a relay row with ${what} event`,
+      "live",
+      "records",
+      (t) => {
+        const relay = relayRows(t);
+        relay.push({
+          event,
+          ordinal: relay.length + 1,
+          t_us: required(relay.at(-1)).t_us,
+        } as never);
+      },
+      "unknown",
+      reason,
+    );
+  // The tap's frame rows alone carry no event. A null one is a gap, and the
+  // row still answers for what a frame row carries.
+  const liveRow = (t: Transcript, event: string | undefined) =>
+    required(t.live[0].records.find((r) => r.event === event));
+  for (const event of ["ack", "end"] as const)
+    await control(
+      `a live ${event} row with a null event`,
+      "late-ack-end",
+      "records",
+      (t) => {
+        set(liveRow(t, event), "event", null);
+      },
+      "unknown",
+      /missing live field event(?=.*missing live\/frame field state)/,
+    );
+  for (const [what, spoil] of [
+    ["", () => {}],
+    [" and no state", (r: object) => drop(r, "state")],
+  ] as const)
+    await control(
+      `a live frame row with a null event${what}`,
+      "live",
+      "records",
+      (t) => {
+        const frame = liveRow(t, undefined);
+        (frame as { event?: null }).event = null;
+        spoil(frame);
+      },
+      "unknown",
+      /missing live field event/,
+    );
+
+  // A receiver row has no failed_seq beside its failures, so an ACK without a
+  // sequence must not be matched against its absence.
+  for (const leg of ["live", "late-ack-end"] as const)
+    for (const [what, spoil] of [
+      ["a null", (r: object) => set(r, "seq", null)],
+      ["no", (r: object) => drop(r, "seq")],
+    ] as const)
+      await control(
+        `relayed submitted ACK with ${what} seq`,
+        leg,
+        "relay-leg",
+        (t) => {
+          spoil(
+            required(
+              relayRows(t).find(
+                (r) => r.side === "received" && r.stage === "submitted",
+              ),
+            ),
+          );
+        },
+        "unknown",
+        /^missing receiver outcome for relayed submitted ACK /,
+      );
+  for (const [what, spoil] of [
+    ["a null", (r: object) => set(r, "t_us", null)],
+    ["no", (r: object) => drop(r, "t_us")],
+  ] as const)
+    await control(
+      `late ACK after a host end with ${what} time`,
+      "late-ack-end",
+      "late-ack",
+      (t) => {
+        spoil(liveRow(t, "end"));
+      },
+      "unknown",
+      /^missing relay sequence order evidence$/,
+    );
+
+  // A damaged value can make a rule throw something else than a Judgment. That
+  // check is then unknown, and the host's error still answers.
+  const uncoercible = { toString: null };
+  const hostError = (t: Transcript) => {
+    t.host.push({
+      event: "error",
+      reason: "pick registration refused",
+      ordinal: t.host.length + 1,
+      process_frame: 999,
+      physics_frame: 999,
+      us: 1,
+    });
+  };
+  for (const [journal, find] of [
+    ["receiver", (t: Transcript) => required(t.receiver.at(-1))],
+    ["driver", (t: Transcript) => required(t.driver.at(-1))],
+  ] as const) {
+    const spoil = (t: Transcript) => {
+      set(find(t), "event", uncoercible);
+    };
+    const named = new RegExp(`invalid ${journal} field event`);
+    await control(
+      `the last ${journal} row's event uncoercible beside a host error`,
+      "live",
+      "host-lifecycle",
+      (t) => {
+        spoil(t);
+        hostError(t);
+      },
+      "fail",
+      /^host reported an error$/,
+      { records: named },
+    );
+    await control(
+      `the last ${journal} row's event uncoercible`,
+      "live",
+      "records",
+      spoil,
+      "unknown",
+      named,
+    );
+  }
+  for (const [what, place] of [
+    [
+      "before armed",
+      (t: Transcript, stray: HostRecord) =>
+        t.host.splice(
+          t.host.findIndex((r) => r.event === "armed"),
+          0,
+          stray,
+        ),
+    ],
+    ["after end", (t: Transcript, stray: HostRecord) => t.host.push(stray)],
+  ] as const)
+    await control(
+      `a host row with an uncoercible event ${what}`,
+      "live",
+      "records",
+      (t) => {
+        place(t, {
+          event: uncoercible,
+          process_frame: 1,
+          physics_frame: 1,
+          us: 1,
+        } as never);
+        renumber(t);
+      },
+      "unknown",
+      /invalid host field event/,
+    );
+  const numericDetail = (t: Transcript) => {
+    set(
+      required(t.receiver.filter((r) => r.event === "invalidated").at(-1)),
+      "detail",
+      1,
+    );
+  };
+  await control(
+    "a numeric invalidation detail beside a host error",
+    "fault-submit",
+    "host-lifecycle",
+    (t) => {
+      numericDetail(t);
+      hostError(t);
+    },
+    "fail",
+    /^host reported an error$/,
+  );
+  await control(
+    "a numeric invalidation detail",
+    "fault-submit",
+    "no-input-after-fault",
+    numericDetail,
+    "unknown",
+    /^missing ACK failure detail$/,
+  );
+
+  // A real late-ACK journal ends with the receiver's CLOSE, which the builder's
+  // does not carry. It counts only against a host end with a time.
+  const receiverClose = (
+    t: Transcript,
+    delivery: Partial<RelayRecord> = {},
+    at?: number,
+  ) => {
+    const relay = relayRows(t);
+    for (const side of ["received", "forwarded"] as const) {
+      const last = required(relay.at(-1));
+      relay.push({
+        event: "frame",
+        ordinal: required(last.ordinal) + 1,
+        t_us: at ?? required(last.t_us) + 1,
+        direction: "receiver-to-host",
+        side,
+        opcode: 8,
+        close_code: 1000,
+        length: 2,
+        sha256: "receiver-close",
+        ...(side === "forwarded" ? delivery : {}),
+      });
+    }
+  };
+  const endTime = (value: unknown) => (t: Transcript) => {
+    receiverClose(t);
+    set(liveRow(t, "end"), "t_us", value);
+  };
+  await control(
+    "receiver CLOSE after the late ACK",
+    "late-ack-end",
+    "late-ack",
+    (t) => receiverClose(t),
+    "pass",
+    /^host end preceded the drained late submitted ACK/,
+  );
+  for (const [what, value] of [
+    ["a string", "99999"],
+    ["an uncoercible", uncoercible],
+  ] as const)
+    await control(
+      `receiver CLOSE after a host end with ${what} time`,
+      "late-ack-end",
+      "late-ack",
+      endTime(value),
+      "unknown",
+      /^missing relay sequence order evidence$/,
+    );
+  await control(
+    "receiver CLOSE before the host end",
+    "late-ack-end",
+    "late-ack",
+    (t) => receiverClose(t, {}, required(required(liveRow(t, "end")).t_us) - 1),
+    "fail",
+    /^receiver initiated close before host end$/,
+  );
+
+  // Other values outside the table that the relay and late-ACK rules compare.
+  // The relay could not deliver that CLOSE.
+  const lostClose = (delivery: object, at?: number) => (t: Transcript) => {
+    const lost = {
+      event: "undelivered",
+      side: undefined,
+      error: "BrokenPipeError",
+      connection: 1,
+      failed_us: 100_000,
+      ...delivery,
+    };
+    receiverClose(t, lost as Partial<RelayRecord>, at);
+    numbered(t);
+  };
+  await control(
+    "undelivered receiver CLOSE",
+    "late-ack-end",
+    "late-ack",
+    lostClose({}),
+    "pass",
+    /^host end preceded the drained late submitted ACK/,
+  );
+  await control(
+    "undelivered receiver CLOSE with a string time",
+    "late-ack-end",
+    "relay-pair",
+    lostClose({ t_us: "1" }),
+    "unknown",
+    /^missing failed_us on relay undelivered row$/,
+  );
+  await control(
+    "undelivered receiver CLOSE without an ordinal",
+    "late-ack-end",
+    "journal-ordinals",
+    lostClose({ ordinal: undefined }),
+    "unknown",
+    /^missing relay ordinal$/,
+  );
+
+  // The baselines carry what the programs write. The observe plan completes at
+  // step 0. The receiver sets a submit's deadline from its queue time and polls
+  // before it records the send.
+  const written = async (label: string, test: () => void) => {
+    if (!selected(`gaps: ${label}`)) return;
+    await focusedCheck(`gaps: ${label}`, () => {
+      test();
+      passed++;
+      console.log(`pass gaps: ${label}`);
+    });
+  };
+  await written("local reference completes at step 0", () => {
+    const { driver } = required(baseline.get("local-reference"));
+    const complete = required(driver.find((r) => r.event === "complete"));
+    assert.deepEqual([complete.step, complete.count], [0, 0]);
+  });
+  for (const leg of ["late-ack-close", "late-ack-end"] as const)
+    await written(`${leg} submit times`, () => {
+      const rows = required(baseline.get(leg)).receiver;
+      const waiting = required(rows.find((r) => r.event === "submit_waiting"));
+      const poll = required(rows.find((r) => r.event === "submit_race_poll"));
+      const queued = required(waiting.queued_us);
+      const entered = required(poll.entered_us);
+      const returned = required(poll.returned_us);
+      const deadline = required(poll.deadline_us);
+      assert.equal(deadline - queued, 5_000_000);
+      // Nothing is queued or polled between the two samples.
+      assert.equal(required(poll.buffered_before), required(waiting.buffered));
+      assert.ok(queued < entered && entered <= returned && returned < deadline);
+      const sent = rows.find(
+        (r) =>
+          r.event === "ack_sent" &&
+          r.stage === "submitted" &&
+          r.seq === waiting.seq,
+      );
+      assert.equal(sent !== undefined, leg === "late-ack-end");
+      if (sent) assert.ok(returned <= required(sent.sent_us));
+    });
+  // Reading end revokes a sent picture without calling it failed.
+  await written("late ACK invalidations name the failed picture", () => {
+    const revoked = (leg: Leg) =>
+      required(
+        required(baseline.get(leg))
+          .receiver.filter((r) => r.event === "invalidated")
+          .at(-1),
+      );
+    assert.equal(revoked("late-ack-end").reason, "end");
+    assert.equal("failed_seq" in revoked("late-ack-end"), false);
+    assert.equal(revoked("late-ack-close").failed_seq, 2);
+  });
+  await control(
+    "late-ack-end without its submitted outcome",
+    "late-ack-end",
+    "relay-leg",
+    (t) => {
+      const sent = required(
+        t.receiver.find(
+          (r) =>
+            r.event === "ack_sent" && r.stage === "submitted" && r.seq === 2,
+        ),
+      );
+      t.receiver.splice(t.receiver.indexOf(sent), 1);
+    },
+    "unknown",
+    /^missing receiver outcome for relayed submitted ACK stream-1:2$/,
+  );
+  return passed;
+}
+/**
+ * The order rules of the driver journal: a skipped picture licenses no gesture,
+ * a result ends the journal, and a gesture reaches the host after the sample of
+ * the picture it names. Records are added and moved as the programs write them.
+ */
+async function orderControls(
+  baseline: Map<Leg, Transcript>,
+  scores: PictureScoreCache,
+): Promise<number> {
+  let passed = 0;
+  async function control(
+    label: string,
+    leg: Leg,
+    name: string,
+    change: (t: Transcript) => void,
+    verdict: Verdict,
+    reason: RegExp,
+    { overall = verdict }: { overall?: Verdict } = {},
+  ): Promise<void> {
+    if (!selected(`order: ${label}`)) return;
+    await focusedCheck(`order: ${label}`, async () => {
+      const transcript = copy(required(baseline.get(leg)));
+      change(transcript);
+      const report = await checkLeg(leg, transcript, scores);
+      const checked = report.checks.find((c) => c.name === name);
+      assert.deepEqual(
+        [checked?.verdict, report.verdict],
+        [verdict, overall],
+        `${label}: ${JSON.stringify(report.checks.filter((c) => c.verdict !== "pass"))}`,
+      );
+      assert.match(required(checked).reason, reason, label);
+      passed++;
+      console.log(`${verdict} order: ${label} -> ${name}: ${checked?.reason}`);
+    });
+  }
+  const insert = (rows: DriverRecord[], at: number, row: DriverRecord) => {
+    rows.splice(at, 0, row);
+    rows.forEach((r, i) => {
+      r.ordinal = i + 1;
+    });
+  };
+  const sendOf = (t: Transcript, kind: DriverRecord["kind"]) =>
+    required(t.driver.find((r) => r.event === "send" && r.kind === kind));
+  // The driver's note for the picture a send names, written before `at`.
+  const skip = (
+    t: Transcript,
+    of: DriverRecord,
+    at: DriverRecord,
+    reason = "replacement before send",
+  ) =>
+    insert(t.driver, t.driver.indexOf(at), {
+      event: "skipped",
+      ordinal: 0,
+      ready: { ...required(of.ready) },
+      step: of.step,
+      reason,
+    });
+  const skippedPicture = /names a picture it had recorded as skipped/;
+  for (const leg of ["live", "delay"] as const) {
+    await control(
+      `${leg} move after its picture was skipped`,
+      leg,
+      "no-input-after-fault",
+      (t) => skip(t, sendOf(t, "move"), sendOf(t, "move")),
+      "fail",
+      skippedPicture,
+    );
+    await control(
+      `${leg} press after its picture was skipped`,
+      leg,
+      "no-input-after-fault",
+      (t) =>
+        skip(t, sendOf(t, "down"), sendOf(t, "down"), "revoked before down"),
+      "fail",
+      skippedPicture,
+    );
+  }
+  await control(
+    "live skipped press beside a consideration without a verdict",
+    "live",
+    "no-input-after-fault",
+    (t) => {
+      skip(t, sendOf(t, "down"), sendOf(t, "down"), "revoked before down");
+      delete required(t.driver.find((r) => r.event === "consider")).verdict;
+    },
+    "fail",
+    skippedPicture,
+  );
+  // No driver writes this: it skips only a picture it holds no press on. The
+  // release stays allowed all the same.
+  await control(
+    "live release of a held press on a skipped picture",
+    "live",
+    "no-input-after-fault",
+    (t) => skip(t, sendOf(t, "down"), sendOf(t, "up")),
+    "pass",
+    /payloads checked/,
+  );
+
+  const afterResult = /recorded another row after its final result/;
+  // The result rows as the driver writes them, at the offset of the move.
+  const early = (t: Transcript, event: "complete" | "stopped") => {
+    const move = sendOf(t, "move");
+    insert(t.driver, t.driver.indexOf(move) + 1, {
+      event,
+      ordinal: 0,
+      count: t.driver.filter((r) => r.event === "send").indexOf(move) + 1,
+      journal_offset: move.journal_offset,
+      ...(event === "stopped"
+        ? { reason: "disconnect", run: move.run }
+        : { step: 0 }),
+    });
+  };
+  for (const event of ["stopped", "complete"] as const)
+    await control(
+      `live ${event} after the first move`,
+      "live",
+      "completion",
+      (t) => early(t, event),
+      "fail",
+      afterResult,
+    );
+  await control(
+    "live send after the result",
+    "live",
+    "completion",
+    (t) =>
+      insert(t.driver, t.driver.length, { ...sendOf(t, "bye"), ordinal: 0 }),
+    "fail",
+    afterResult,
+  );
+  await control(
+    "live early result beside a missing host end",
+    "live",
+    "completion",
+    (t) => {
+      early(t, "stopped");
+      t.host.splice(
+        t.host.findIndex((r) => r.event === "end"),
+        1,
+      );
+    },
+    "fail",
+    afterResult,
+  );
+  // The no-send plan writes one result too, when its first picture passes.
+  for (const [leg, event] of [
+    ["no-send", "complete"],
+    ["pose", "complete"],
+    ["fault-draw", "stopped"],
+  ] as const)
+    await control(
+      `${leg} second ${event}`,
+      leg,
+      "completion",
+      (t) => {
+        const result = required(t.driver.find((r) => r.event === event));
+        insert(t.driver, t.driver.length, { ...result, ordinal: 0 });
+      },
+      "fail",
+      afterResult,
+    );
+  await control(
+    "direct second observer second complete",
+    "direct",
+    "completion",
+    (t) => {
+      const rows = required(t.driver2);
+      insert(rows, rows.length, { ...required(rows.at(-1)), ordinal: 0 });
+    },
+    "fail",
+    /^second observer recorded another row after its final result/,
+  );
+
+  // Every other row the driver writes is refused after a result too.
+  const append = (t: Transcript, row: DriverRecord) =>
+    insert(t.driver, t.driver.length, row);
+  const lastConsider = (t: Transcript) =>
+    required(t.driver.filter((r) => r.event === "consider").at(-1));
+  await control(
+    "no-send consideration after the result",
+    "no-send",
+    "completion",
+    (t) => {
+      const second = required(t.receiver.filter((r) => r.event === "ready")[1]);
+      append(t, {
+        ...lastConsider(t),
+        ready: {
+          run: second.run,
+          generation: second.generation!,
+          stream_id: second.stream_id!,
+          seq: second.seq!,
+        },
+        journal_offset: second.end_offset,
+      });
+    },
+    "fail",
+    afterResult,
+  );
+  await control(
+    "live skipped after the result",
+    "live",
+    "completion",
+    (t) => {
+      const { ready, step } = lastConsider(t);
+      append(t, {
+        event: "skipped",
+        ordinal: 0,
+        ready: { ...required(ready) },
+        step,
+        reason: "replacement before send",
+      });
+    },
+    "fail",
+    afterResult,
+  );
+  await control(
+    "live result removed",
+    "live",
+    "completion",
+    (t) => {
+      t.driver.pop();
+    },
+    "unknown",
+    /^missing primary driver final record$/,
+  );
+  await control(
+    "live row without an event after the result",
+    "live",
+    "completion",
+    (t) => append(t, { ordinal: 0 } as DriverRecord),
+    "unknown",
+    /^missing primary driver final record$/,
+  );
+  // The leg watchdog can still run out after the no-send plan's result.
+  await control(
+    "no-send watchdog after the result",
+    "no-send",
+    "completion",
+    (t) => {
+      const { count, journal_offset } = required(t.driver.at(-1));
+      append(t, {
+        event: "inconclusive",
+        ordinal: 0,
+        reason: "transition deadline",
+        count,
+        journal_offset,
+        run: t.receiver.at(-1)?.run,
+      });
+    },
+    "unknown",
+    /^driver transition or leg watchdog expired$/,
+  );
+
+  // The host rows of one gesture's two callbacks, and of the sample its picture
+  // was taken with.
+  const gesture = (t: Transcript, kind: "move" | "down", n = 0) => {
+    const send = required(
+      t.driver.filter((r) => r.event === "send" && r.kind === kind)[n],
+    );
+    const message = required(
+      t.host.find((r) => r.event === "track_message" && r.seq === send.seq),
+    );
+    const received = required(
+      t.host.find(
+        (r) =>
+          r.event === "track_received" &&
+          r.source_ordinal === message.source_ordinal,
+      ),
+    );
+    const ready = required(
+      t.receiver.find(
+        (r) => r.event === "ready" && r.seq === required(send.ready).seq,
+      ),
+    );
+    const find = (event: string) =>
+      required(
+        t.host.find((r) => r.event === event && r.frame === ready.frame),
+      );
+    return {
+      send,
+      message,
+      received,
+      sample: find("sample"),
+      selected: find("selected"),
+    };
+  };
+  const renumber = (t: Transcript) => {
+    t.host.forEach((r, i) => {
+      r.ordinal = i + 1;
+    });
+  };
+  const remove = (t: Transcript, row: HostRecord) => {
+    t.host.splice(t.host.indexOf(row), 1);
+    renumber(t);
+  };
+  // Takes host rows out and writes them again just ahead of `before`.
+  const moveBefore = (
+    t: Transcript,
+    rows: HostRecord[],
+    before: HostRecord,
+  ) => {
+    for (const row of rows) t.host.splice(t.host.indexOf(row), 1);
+    t.host.splice(t.host.indexOf(before), 0, ...rows);
+    renumber(t);
+  };
+  // Both callbacks of one message, as the injector writes them.
+  const callbacks = (g: ReturnType<typeof gesture>) => [g.received, g.message];
+  const unsampled =
+    /and the sample of its picture: missing evidence to judge the order/;
+  // The third gesture's picture comes after the closures before it, so only
+  // its own order is wrong. A press cannot go back alone without passing the
+  // move of its own picture, which the track rules refuse too.
+  for (const leg of ["live", "delay"] as const)
+    for (const kind of ["move", "down"] as const)
+      for (const which of ["both", "message", "received"] as const)
+        await control(
+          `${leg} ${kind} ${which} before the picture's sample`,
+          leg,
+          "closure",
+          (t) => {
+            const g = gesture(t, kind, 2);
+            moveBefore(
+              t,
+              which === "both" ? callbacks(g) : [g[which]],
+              g.sample,
+            );
+          },
+          "fail",
+          new RegExp(`^a ${kind} reached the host before the sample`),
+        );
+  // Between sample and selection, as a run that delivers the selection late has
+  // it: the selected row orders nothing.
+  await control(
+    "live gesture before its picture's selection",
+    "live",
+    "closure",
+    (t) => {
+      const move = gesture(t, "move", 2),
+        down = gesture(t, "down", 2);
+      const moved = [...callbacks(move), ...callbacks(down)];
+      moveBefore(t, moved, move.selected);
+      for (const row of moved) {
+        row.process_frame = move.sample.process_frame;
+        row.physics_frame = move.sample.physics_frame;
+      }
+    },
+    "pass",
+    /closures$/,
+  );
+  await control(
+    "live move before the sample beside a missing closure",
+    "live",
+    "closure",
+    (t) => {
+      const g = gesture(t, "move", 2);
+      moveBefore(t, callbacks(g), g.sample);
+      remove(t, required(t.host.find((r) => r.event === "closed")));
+    },
+    "fail",
+    /^a move reached the host before the sample/,
+  );
+  await control(
+    "live move before the sample beside a closure without its neutral flag",
+    "live",
+    "closure",
+    (t) => {
+      const g = gesture(t, "move", 2);
+      moveBefore(t, callbacks(g), g.sample);
+      delete required(t.host.find((r) => r.event === "closed")).neutral;
+    },
+    "fail",
+    /^a move reached the host before the sample/,
+  );
+  await control(
+    "live move before the sample beside a picture without one",
+    "live",
+    "closure",
+    (t) => {
+      const lost = gesture(t, "move", 1).sample;
+      const g = gesture(t, "move", 2);
+      moveBefore(t, callbacks(g), g.sample);
+      remove(t, lost);
+    },
+    "fail",
+    /^a move reached the host before the sample/,
+  );
+  for (const [label, change] of [
+    [
+      "picture without a sample row",
+      (t: Transcript) => {
+        remove(t, gesture(t, "down", 2).sample);
+      },
+    ],
+    [
+      "sample row without its frame",
+      (t: Transcript) => {
+        delete (gesture(t, "down", 2).sample as Partial<HostRecord>).frame;
+      },
+    ],
+    [
+      "callback without its sequence number",
+      (t: Transcript) => {
+        delete gesture(t, "down", 2).message.seq;
+      },
+    ],
+    [
+      "send without its picture's sequence number",
+      (t: Transcript) => {
+        const { send } = gesture(t, "down", 2);
+        send.ready = { ...required(send.ready), seq: null as never };
+      },
+    ],
+  ] as const)
+    await control(
+      `live ${label}`,
+      "live",
+      "closure",
+      change,
+      "unknown",
+      unsampled,
+      // The rules that read the same row give their own answer.
+      { overall: label.startsWith("send") ? "fail" : "unknown" },
+    );
+  return passed;
+}
+
 async function run(directory: string): Promise<Pictures> {
   const pictures = new Pictures(directory);
   const scores = new PictureScoreCache();
@@ -3564,6 +7052,11 @@ async function run(directory: string): Promise<Pictures> {
       transcript.relayedLive = required(baseline.get("live"));
     baseline.set(leg, transcript);
     const result = await checkLeg(leg, transcript, scores);
+    // No gap before a control makes one, so assertReason accepts only its own.
+    assert.ok(
+      !result.checks.some((c) => c.name === "records"),
+      `${leg} baseline lacks a table field`,
+    );
     assert.equal(
       result.verdict,
       "pass",
@@ -3572,6 +7065,23 @@ async function run(directory: string): Promise<Pictures> {
     console.log(`pass baseline ${leg} (${result.checks.length} checks)`);
   }
   let controls = await evidenceRuleControls(baseline, scores, pictures);
+  controls += await recordControls(baseline, scores);
+  controls += await gapControls(baseline, scores, pictures);
+  controls += await historyControls(baseline, scores, directory);
+  controls += await shiftControls();
+  controls += await ackRuleControls(baseline, scores);
+  controls += await orderControls(baseline, scores);
+  /**
+   * One altered record set and what it must answer. `change` edits a copy of
+   * the leg's baseline. `verdict` is that of the check `name`, whose reason
+   * must match `reason`. `overall` is the leg's verdict, asserted exactly; it
+   * is `verdict` unless given.
+   *
+   * Write the change so that only the rule under test answers: a leg that says
+   * "fail" beside a check that says "unknown" holds a second fault, which would
+   * hide a rule that stopped answering. Pass `overall` only where no change can
+   * keep the other checks silent, and say there why.
+   */
   async function control(
     label: string,
     leg: Leg,
@@ -3579,9 +7089,13 @@ async function run(directory: string): Promise<Pictures> {
     change: (t: Transcript) => void | Promise<void>,
     verdict: Verdict,
     reason: RegExp,
+    {
+      overall = verdict,
+      base = required(baseline.get(leg)),
+    }: { overall?: Verdict; base?: Transcript } = {},
   ): Promise<void> {
     if (!selected(label)) return;
-    const transcript = copy(required(baseline.get(leg)));
+    const transcript = copy(base);
     await change(transcript);
     const report = await checkLeg(leg, transcript, scores);
     const checked = report.checks.find((c) => c.name === name);
@@ -3595,11 +7109,11 @@ async function run(directory: string): Promise<Pictures> {
         `${label}: ${JSON.stringify(checked ?? report)}`,
       );
       assert.equal(
-        report.verdict === "pass",
-        verdict === "pass",
-        `${label}: ${JSON.stringify(report)}`,
+        report.verdict,
+        overall,
+        `${label}: ${JSON.stringify(report.checks.filter((c) => c.verdict !== "pass"))}`,
       );
-      assert.match(required(checked).reason, reason, label);
+      assertReason(report, name, reason, label);
     });
     if (focusedFailures.length !== failures) return;
     controls++;
@@ -4122,38 +7636,6 @@ async function run(directory: string): Promise<Pictures> {
       "pass",
       /receiver revocations identify/,
     );
-  function unacceptedSend(t: Transcript, connectionIndex: number) {
-    const records = t.live[connectionIndex].records;
-    const stream = required(records.find((r) => r.event === "open")?.stream_id);
-    const prior = required(
-      t.host
-        .filter((r) => r.event === "selected" && r.stream_id === stream)
-        .at(-1),
-    );
-    const seq = required(prior.seq) + 1;
-    const selection = { ...prior, seq };
-    t.host.splice(t.host.indexOf(prior) + 1, 0, selection);
-    t.host.forEach((r, i) => {
-      r.ordinal = i + 1;
-    });
-    const index = records.findIndex(
-      (r) => r.event === "end" || r.event === "close",
-    );
-    const last = required(records[index - 1]);
-    const send = {
-      frame: last.frame,
-      t_us: (last.t_us + records[index].t_us) / 2,
-      sent: {
-        seq,
-        encoding: "patch",
-        bytes: 100,
-        sample_frame: prior.frame,
-        delivery_frame: last.frame,
-      },
-    };
-    records.splice(index, 0, send);
-    return { selection, send, records };
-  }
   for (const [leg, connection] of [
     ["live", 1],
     ["direct", 0],
@@ -4201,6 +7683,12 @@ async function run(directory: string): Promise<Pictures> {
         },
         verdict,
         /selection|sample|version join/,
+        // Capture keeps one session for a fixed view, so a selection of another
+        // one contradicts the source samples whatever else the row says.
+        {
+          overall:
+            field === "session_id" && value === "foreign" ? "fail" : verdict,
+        },
       );
     for (const [field, value, verdict] of [
       ["seq", undefined, "unknown"],
@@ -4221,6 +7709,10 @@ async function run(directory: string): Promise<Pictures> {
         },
         verdict,
         /selection|send|sample/,
+        // A number far beyond the next one also breaks the tap's count.
+        {
+          overall: field === "seq" && value === 999 ? "fail" : verdict,
+        },
       );
     for (const mutation of ["missing send", "duplicate send"] as const)
       await control(
@@ -4267,13 +7759,15 @@ async function run(directory: string): Promise<Pictures> {
           const registered = required(
             t.host.find((r) => r.cause === "register"),
           );
-          unselectedSend(t).sample_frame = required(
+          const sent = unselectedSend(t);
+          const older = required(
             t.host
               .filter(
                 (r) => r.event === "sample" && r.ordinal < registered.ordinal,
               )
               .at(-1),
-          ).frame;
+          );
+          sent.sample_frame = required(older.frame);
         },
         "fail",
         /live send used a sample from before fresh registration/,
@@ -4381,7 +7875,8 @@ async function run(directory: string): Promise<Pictures> {
   const stepTwo = await pictures.image(expectedWorld(2));
   await control(
     "transitions: missing presented step",
-    "live",
+    // No gesture depends on a picture of the local reference.
+    "local-reference",
     "transitions",
     (t) => {
       const kept = t.receiver.filter((r) => r.png !== stepTwo);
@@ -4404,7 +7899,16 @@ async function run(directory: string): Promise<Pictures> {
     });
   }
   for (const [name, row] of [
-    ["ingress", { event: "ingress", kind: "move", position: [320, 180] }],
+    [
+      "ingress",
+      {
+        event: "ingress",
+        kind: "move",
+        button: 0,
+        pressed: false,
+        position: [320, 180],
+      },
+    ],
     [
       "pick",
       {
@@ -4452,8 +7956,10 @@ async function run(directory: string): Promise<Pictures> {
     "no-send-effects: first picture not passed",
     "no-send",
     "no-send-effects",
+    // As the driver writes a picture it could not read: no hash, no pass.
     (t) => {
-      considered(t).verdict = "fail";
+      considered(t).verdict = "unknown";
+      delete considered(t).png_sha256;
     },
     "unknown",
     /missing no-send first picture verdict/,
@@ -4569,17 +8075,68 @@ async function run(directory: string): Promise<Pictures> {
       row.seq === ref.seq
     );
   }
+  // A run with one more picture before gesture 2. An invalid leg's driver pauses
+  // on the pictures after gesture 1, so there it stands before gesture 3.
+  const pauses = (leg: Leg) =>
+    leg === "invalid-camera" || leg === "invalid-geometry";
+  const twoPictures = new Map<Leg, Transcript>();
+  for (const leg of clickingLegs) {
+    const builder = new Builder(leg, pictures);
+    builder.waits = pauses(leg) ? [0, 1] : [1];
+    const transcript = await builder.run();
+    if (leg === "direct")
+      transcript.relayedLive = required(twoPictures.get("live"));
+    twoPictures.set(leg, transcript);
+  }
+  // The driver considered the earlier picture and recorded it as skipped: before
+  // it moved, so both gestures name the later one, or between its move on the
+  // earlier one and the press on the later.
   function skippedReady(t: Transcript, reason = "replacement before send") {
-    const first = required(t.driver.find((r) => r.event === "consider"));
+    const move = required(
+      t.driver.filter((r) => r.event === "send" && r.kind === "move")[
+        t.driver.some((r) => r.event === "paused") ? 2 : 1
+      ],
+    );
+    const later = required(move.ready);
+    const considered = required(
+      t.driver.find(
+        (r) =>
+          r.event === "consider" &&
+          r.step === move.step &&
+          r.ready?.seq === later.seq,
+      ),
+    );
+    const readies = t.receiver.filter((r) => r.event === "ready");
+    const earlier = required(
+      readies[readies.findIndex((r) => r.seq === later.seq) - 1],
+    );
+    const ref = {
+      run: earlier.run,
+      generation: earlier.generation!,
+      stream_id: earlier.stream_id!,
+      seq: earlier.seq!,
+    };
+    const seen: DriverRecord = {
+      ...considered,
+      ready: { ...ref },
+      journal_offset: earlier.end_offset,
+    };
     const note: DriverRecord = {
       event: "skipped",
       ordinal: 0,
-      ready: { ...required(first.ready) },
-      step: first.step,
+      ready: { ...ref },
+      step: move.step,
       reason,
     };
-    const next = required(t.driver[t.driver.indexOf(first) + 1]);
-    insertDriverBefore(t, next, note);
+    insertDriverBefore(t, considered, seen);
+    if (reason === "revoked before down") {
+      move.ready = { ...ref };
+      move.journal_offset = earlier.end_offset;
+      t.driver.splice(t.driver.indexOf(considered), 1);
+      const down = required(t.driver[t.driver.indexOf(move) + 1]);
+      insertDriverBefore(t, down, note);
+      insertDriverBefore(t, down, considered);
+    } else insertDriverBefore(t, considered, note);
     return note;
   }
   for (const leg of clickingLegs) {
@@ -4686,6 +8243,7 @@ async function run(directory: string): Promise<Pictures> {
           },
           value === undefined || field !== "run" ? "unknown" : "fail",
           /driver.*skipped/,
+          { base: twoPictures.get(leg) },
         );
     }
   }
@@ -4724,6 +8282,7 @@ async function run(directory: string): Promise<Pictures> {
       },
       "pass",
       /payloads checked/,
+      { base: twoPictures.get(leg) },
     );
   }
   for (const leg of ["live", "direct"] as const) {
@@ -4738,6 +8297,7 @@ async function run(directory: string): Promise<Pictures> {
       },
       "unknown",
       /driver.*skipped/,
+      { base: twoPictures.get(leg) },
     );
     await control(
       `sweep-driver-aux-ref-positive: ${leg} revoked-before-down skipped ref`,
@@ -4748,6 +8308,7 @@ async function run(directory: string): Promise<Pictures> {
       },
       "pass",
       /payloads checked/,
+      { base: twoPictures.get(leg) },
     );
     await control(
       `sweep-driver-aux-ref: ${leg} missing superseded note`,
@@ -5650,17 +9211,26 @@ async function run(directory: string): Promise<Pictures> {
       ["png_sha256", undefined, "unknown"],
       ["verdict", "fail", "fail"],
       ["verdict", undefined, "unknown"],
-    ] as const)
+    ] as const) {
+      // Without one of these two fields the journal gets no further than the
+      // guarded reader, whatever the consideration rule would say.
+      const reader =
+        wrong === undefined &&
+        (field === "journal_offset" ||
+          (field === "verdict" && leg !== "no-send"));
       await control(
-        `sweep-driver-consider: ${leg} unused ${field} ${wrong}`,
+        `sweep-driver-consider${reader ? "-reader" : ""}: ${leg} unused ${field} ${wrong}`,
         leg,
         "no-input-after-fault",
         (t) => {
           Object.assign(unusedConsider(t), { [field]: wrong });
         },
         verdict,
-        /driver.*consider/,
+        reader
+          ? new RegExp(`^missing driver/consider field ${field}$`)
+          : /driver consider(ation| ready)/,
       );
+    }
     if (leg === "live" || leg === "no-send")
       for (const [field, wrong] of driverRefFields)
         for (const value of [undefined, wrong])
@@ -5674,7 +9244,7 @@ async function run(directory: string): Promise<Pictures> {
               });
             },
             value === undefined ? "unknown" : "fail",
-            /driver.*consider/,
+            /driver consider(ation| ready)/,
           );
   }
   async function preludeConsideration(t: Transcript, unreadable: boolean) {
@@ -6278,7 +9848,7 @@ async function run(directory: string): Promise<Pictures> {
             stream_id: "unused-stream",
             version: 24,
           },
-          { frame, t_us: 2, state: "await-hello" },
+          { frame, t_us: 2, state: "await-hello", sent: null },
           {
             event: "close",
             frame,
@@ -6377,6 +9947,7 @@ async function run(directory: string): Promise<Pictures> {
         rows.push({
           frame,
           t_us: close.t_us,
+          state: "streaming",
           sent: {
             seq: 2,
             encoding: "patch",
@@ -6430,7 +10001,7 @@ async function run(directory: string): Promise<Pictures> {
           else if (label === "missing reason") delete close.reason;
           else if (label === "missing closer") delete close.closed_by;
           else if (label === "foreign closer") close.closed_by = "foreign";
-          else close.code = 1006;
+          else close.code = 1001;
         },
         verdict,
         reason,
@@ -7265,6 +10836,7 @@ async function run(directory: string): Promise<Pictures> {
         t.live[0].records.push({
           frame: required(frame),
           t_us: 0,
+          state: "streaming",
           sent: {
             seq: 99,
             encoding: "patch",
@@ -7450,15 +11022,16 @@ async function run(directory: string): Promise<Pictures> {
     }
   }
   await control(
-    "item-5: live submitted seq 3 without draw or ready",
+    "item-5: live submitted reconnect picture without draw or ready",
     "live",
     "sample-join",
+    // The reconnected stream's picture, which no gesture depends on.
     (t) => {
       t.receiver = t.receiver.filter(
         (r) =>
           !(
-            r.generation === 1 &&
-            r.seq === 3 &&
+            r.generation === 2 &&
+            r.seq === 1 &&
             (r.event === "draw" || r.event === "ready")
           ),
       );
@@ -7561,6 +11134,19 @@ async function run(directory: string): Promise<Pictures> {
             !(r.event === "selected" && r.stream_id === stream && r.seq === 2),
         );
         t.live[0].records = t.live[0].records.filter((r) => r.sent?.seq !== 2);
+        // Nothing the host never sent was forwarded or acknowledged, and with
+        // no acceptance there is no picture for the late revocation to name.
+        t.live[0].records = t.live[0].records.filter((r) => r.seq !== 2);
+        t.live[0].acks_ignored = 0;
+        const revoked = required(
+          t.receiver.find(
+            (r) => r.event === "invalidated" && r.reason !== "replacement",
+          ),
+        );
+        delete revoked.seq;
+        delete revoked.failed_seq;
+        // The pending picture's transaction and ACK rows.
+        t.relay = t.relay?.filter((r) => r.seq !== 2);
       },
       "unknown",
       /missing accepted for/,
@@ -7608,6 +11194,13 @@ async function run(directory: string): Promise<Pictures> {
       (t) => {
         t.receiver = t.receiver.filter((r) => !(r.seq === 2 && outcome(r)));
         removeHostAck(t);
+        // No outcome, so no ACK crossed the relay or was counted as ignored,
+        // and a driver that saw no unresolved send stops at the revocation.
+        t.relay = t.relay?.filter((r) => r.direction !== "receiver-to-host");
+        t.live[0].acks_ignored = 0;
+        if (leg === "late-ack-close")
+          required(t.driver.find((r) => r.event === "stopped")).reason =
+            "disconnect";
       },
       "unknown",
       /missing receiver submitted outcome/,
@@ -7883,7 +11476,8 @@ async function run(directory: string): Promise<Pictures> {
       (t) => {
         required(
           t.relay?.find(
-            (r) => r.stage === "submitted" && r.side === "received",
+            (r) =>
+              r.seq === 2 && r.stage === "submitted" && r.side === "received",
           ),
         ).ordinal = relayRow(t, "resume").ordinal - 0.5;
       },
@@ -7918,8 +11512,9 @@ async function run(directory: string): Promise<Pictures> {
         leg,
         "late-ack",
         (t) => {
-          required(t.relay?.find((r) => r.stage === "submitted")).opcode =
-            opcode;
+          required(
+            t.relay?.find((r) => r.seq === 2 && r.stage === "submitted"),
+          ).opcode = opcode;
         },
         opcode === undefined ? "unknown" : "fail",
         opcode === undefined
@@ -8069,7 +11664,7 @@ async function run(directory: string): Promise<Pictures> {
         (r) => r.record === "transaction" && r.seq === seq && r.side === side,
       ),
     );
-  for (const [label, change, verdict, reason] of [
+  for (const [label, change, verdict, reason, overall = verdict] of [
     [
       "unchanged target",
       (t: Transcript) => {
@@ -8117,6 +11712,9 @@ async function run(directory: string): Promise<Pictures> {
       },
       "unknown",
       /missing malformed transaction 2 live send/,
+      // The rule reads the send beside the relay frames of that transaction,
+      // and a forwarded frame the host never sent is a contradiction of its own.
+      "fail",
     ],
     [
       "changed length",
@@ -8177,6 +11775,7 @@ async function run(directory: string): Promise<Pictures> {
       change,
       verdict,
       reason,
+      { overall },
     );
   for (const leg of legs) {
     for (const second of leg === "direct" ? [false, true] : [false]) {
@@ -8300,7 +11899,15 @@ async function run(directory: string): Promise<Pictures> {
     "credited ACK without receiver submit",
     "fault-submit",
     "sample-join",
-    unexpectedCredit,
+    (t) => {
+      unexpectedCredit(t);
+      // The capture reads an ACK only before it closes.
+      const records = t.live[0].records;
+      const ack = required(records.pop());
+      const close = records.findIndex((r) => r.event === "close");
+      ack.t_us = required(records[close - 1]).t_us;
+      records.splice(close, 0, ack);
+    },
     "unknown",
     /missing receiver submitted outcome/,
   );
@@ -8481,8 +12088,13 @@ async function run(directory: string): Promise<Pictures> {
       const movedHostJournal = join(moved, "host", "host.jsonl");
       hostRow.path = "host-0002.png";
       await writeFile(movedHostJournal, journal(t.host));
-      await assert.rejects(
-        readLeg(moved, "pose"),
+      const misnamed = async (reason: RegExp) => {
+        const flaws = (await readLeg(moved, "pose")).pictureFlaws;
+        assert.equal(flaws?.length, 1);
+        assert.equal(flaws[0].verdict, "fail");
+        assert.match(flaws[0].reason, reason);
+      };
+      await misnamed(
         /invalid PNG name host-0002\.png; expected host-0001\.png/,
       );
       hostRow.path = savedHostPath;
@@ -8497,10 +12109,7 @@ async function run(directory: string): Promise<Pictures> {
       for (const name of ["draw-2-1.png", "../host/draw-1-1.png"]) {
         draw.png = name;
         await writeFile(movedReceiverJournal, journal(t.receiver));
-        await assert.rejects(
-          readLeg(moved, "pose"),
-          /invalid PNG name .*; expected draw-1-1\.png/,
-        );
+        await misnamed(/invalid PNG name .*; expected draw-1-1\.png/);
       }
       draw.png = savedDrawPath;
       await writeFile(movedReceiverJournal, journal(t.receiver));
@@ -8827,6 +12436,7 @@ async function run(directory: string): Promise<Pictures> {
           kind: "down",
           seq: 0,
           epoch: 19,
+          step: 0,
           run: shown.run,
         },
       );
@@ -9016,7 +12626,12 @@ async function run(directory: string): Promise<Pictures> {
       (t) => {
         const rows = leg === "direct" ? required(t.driver2) : t.driver;
         const final = required(rows.pop());
-        rows.push({ event: "send", kind: "down", ordinal: final.ordinal });
+        rows.push({
+          event: "send",
+          kind: "down",
+          ordinal: final.ordinal,
+          step: 0,
+        });
         rows.push({ ...final, ordinal: final.ordinal + 1, count: 1 });
       },
       "fail",
@@ -9028,7 +12643,7 @@ async function run(directory: string): Promise<Pictures> {
     "unarmed-peer",
     "completion",
     (t) => {
-      t.driver.push({ event: "complete", ordinal: 1, count: 0 });
+      t.driver.push({ event: "complete", ordinal: 1, step: 0, count: 0 });
     },
     "fail",
     /unarmed peer must have no driver records/,
@@ -9038,7 +12653,7 @@ async function run(directory: string): Promise<Pictures> {
     "unarmed-peer",
     "completion",
     (t) => {
-      t.driver2 = [{ event: "complete", ordinal: 1, count: 0 }];
+      t.driver2 = [{ event: "complete", ordinal: 1, step: 0, count: 0 }];
     },
     "fail",
     /unarmed peer must have no driver records/,
@@ -9127,7 +12742,11 @@ async function run(directory: string): Promise<Pictures> {
             await t.readPicture(required(first.png)),
           ).sha256;
         }
-        if (variant === "wrong step") considered.step = 2;
+        if (variant === "wrong step") {
+          // The gate's own answer for that step, so only the step is missing.
+          considered.step = 2;
+          considered.verdict = "fail";
+        }
         if (variant === "after bye") {
           considered.ordinal = bye.ordinal + 1;
           t.driver.splice(t.driver.indexOf(considered), 1);
@@ -9426,7 +13045,12 @@ async function run(directory: string): Promise<Pictures> {
     const receiver2 = join(leg, "receiver-2");
     await mkdir(receiver2, { recursive: true });
     await writeFile(join(receiver2, "observations.jsonl"), "");
-    const record: DriverRecord = { event: "complete", ordinal: 1, count: 0 };
+    const record: DriverRecord = {
+      event: "complete",
+      ordinal: 1,
+      step: 0,
+      count: 0,
+    };
     const bytes = `${JSON.stringify(record)}\n`;
     await writeFile(join(receiver2, "observer-driver.jsonl"), bytes);
     const loaded = await readLeg(leg, "direct");
@@ -9585,6 +13209,7 @@ async function run(directory: string): Promise<Pictures> {
           kind: "hello",
           seq: 0,
           epoch: 19,
+          step: 0,
           ordinal: stopped.ordinal + 1,
         });
       },
@@ -9634,7 +13259,10 @@ async function run(directory: string): Promise<Pictures> {
     "late-ack",
     (t) => {
       required(
-        t.relay?.find((r) => r.side === "forwarded" && r.stage === "submitted"),
+        t.relay?.find(
+          (r) =>
+            r.side === "forwarded" && r.seq === 2 && r.stage === "submitted",
+        ),
       ).sha256 = "changed";
     },
     "fail",
@@ -9741,8 +13369,12 @@ async function run(directory: string): Promise<Pictures> {
     "delay",
     "delay",
     (t) => {
-      const [first, second] = t.host.filter((r) => r.event === "sample");
-      second.hud = first.hud;
+      // The first picture goes out before the next sample: none intervenes.
+      const sending = required(
+        t.live[0].records.find((r) => r.sent?.seq === 1),
+      );
+      const sent = required(sending.sent ?? undefined);
+      sending.frame = sent.delivery_frame = required(sent.sample_frame) + 1;
     },
     "unknown",
     /^no differently posed and colored intervening sample before delayed delivery$/,
@@ -9753,6 +13385,15 @@ async function run(directory: string): Promise<Pictures> {
     "late-ack",
     (t) => {
       t.receiver = t.receiver.filter((r) => r.event !== "submit_unresolved");
+      // The driver stops at the revocation, which here names no failed picture:
+      // a submitted ACK for one would contradict the relay.
+      required(t.driver.find((r) => r.event === "stopped")).reason =
+        "disconnect";
+      delete required(
+        t.receiver.find(
+          (r) => r.event === "invalidated" && r.reason === "disconnect",
+        ),
+      ).failed_seq;
     },
     "unknown",
     /missing receiver submitted\/unresolved outcome/,
@@ -9790,12 +13431,9 @@ async function run(directory: string): Promise<Pictures> {
     "late-ack",
     (t) => {
       t.live[0].records = t.live[0].records.filter((r) => r.event !== "end");
-      t.live[0].records.push({
-        event: "close",
-        frame: 90,
-        t_us: 9000,
-        closed_by: "host",
-      });
+      required(t.live[0].records.find((r) => r.event === "close")).closed_by =
+        "host";
+      required(t.live[0].summaryClose).closedBy = "host";
     },
     "unknown",
     /no host end event proving host-first close/,
@@ -9848,6 +13486,8 @@ async function run(directory: string): Promise<Pictures> {
       for (const r of t.receiver)
         if (r.event === "invalidated" && r.reason === "end")
           r.reason = "disconnect";
+      required(t.driver.find((r) => r.event === "stopped")).reason =
+        "disconnect";
     },
     "unknown",
     /missing journaled end read/,
@@ -9887,6 +13527,8 @@ async function run(directory: string): Promise<Pictures> {
       0,
       {
         ...closed,
+        // Over before the next poll began, as two iterations' polls are.
+        returned_us: closed.entered_us,
         open: true,
         packets: 1,
         buffered_before: buffered,
@@ -9963,6 +13605,7 @@ async function run(directory: string): Promise<Pictures> {
         kind: "hello",
         seq: 0,
         epoch: 1,
+        step: 0,
         run: row.run,
         journal_offset: row.end_offset,
       });
@@ -9982,16 +13625,42 @@ async function run(directory: string): Promise<Pictures> {
     "fail",
     /late picture needs one revocation with reason end, got disconnect/,
   );
+  // A send that drained: the receiver records it, then the poll that saw the
+  // open socket with nothing left.
+  const drainedCloseSend = (t: Transcript) => {
+    const at = t.receiver.findIndex((r) => r.event === "submit_race_poll");
+    const poll = required(t.receiver[at]);
+    const outcome = required(t.receiver[at + 1]);
+    t.receiver.splice(
+      at,
+      2,
+      {
+        ...outcome,
+        event: "ack_sent",
+        stage: "submitted",
+        sent_us: poll.observer_us,
+        ordinal: poll.ordinal,
+        observer_us: poll.observer_us,
+        end_offset: poll.end_offset,
+      },
+      {
+        ...poll,
+        open: true,
+        buffered_after: 0,
+        ordinal: outcome.ordinal,
+        observer_us: outcome.observer_us,
+        end_offset: outcome.end_offset,
+      },
+    );
+    // A drained send is not a fault: the driver stops at the revocation.
+    required(t.driver.find((r) => r.event === "stopped")).reason = "disconnect";
+  };
   await control(
     "CLOSE leg that only shows a drained send",
     "late-ack-close",
     "late-ack",
     (t) => {
-      for (const r of t.receiver)
-        if (r.event === "submit_unresolved") {
-          r.event = "ack_sent";
-          r.stage = "submitted";
-        }
+      drainedCloseSend(t);
     },
     "unknown",
     /late ACK was journaled as submitted; no unresolved send with a host-ignored ACK/,
@@ -10087,12 +13756,17 @@ async function run(directory: string): Promise<Pictures> {
         ),
       );
       // The first poll delivers end with the send still queued; the next one
-      // drains it.
+      // drains what the first left.
       const rows = [
-        { ...poll, buffered_after: 104, packets: 1 },
+        {
+          ...poll,
+          returned_us: poll.entered_us,
+          buffered_after: 104,
+          packets: 1,
+        },
         { ...read },
         { ...sent },
-        { ...poll, packets: 0 },
+        { ...poll, buffered_before: 104, packets: 0 },
       ];
       const at = t.receiver.indexOf(sent);
       const slots = [sent, poll, read, read];
@@ -10208,8 +13882,1945 @@ async function run(directory: string): Promise<Pictures> {
   await borderCases(pictures, scores);
   await receiverFolderCases(baseline, directory);
   console.log(`${legs.length} legitimate legs and ${controls} controls passed`);
-  await judgeCases(baseline, pictures, scores, unacceptedSend);
+  await judgeCases(baseline, pictures, scores);
   return pictures;
+}
+
+/** Controls for the late-ACK socket history and the relayed acknowledgements. */
+async function ackRuleControls(
+  baseline: Map<Leg, Transcript>,
+  scores: PictureScoreCache,
+): Promise<number> {
+  let passed = 0;
+  async function control(
+    label: string,
+    leg: Leg,
+    name: string,
+    change: (t: Transcript) => void,
+    verdict: Verdict,
+    reason: RegExp,
+    { overall = verdict } = {},
+  ): Promise<void> {
+    if (!selected(`acks: ${label}`)) return;
+    await focusedCheck(`acks: ${label}`, async () => {
+      const transcript = copy(required(baseline.get(leg)));
+      change(transcript);
+      const report = await checkLeg(leg, transcript, scores);
+      const checked = report.checks.find((c) => c.name === name);
+      assert.deepEqual(
+        [checked?.verdict, report.verdict],
+        [verdict, overall],
+        `${label}: ${JSON.stringify(report.checks.filter((c) => c.verdict !== "pass"))}`,
+      );
+      assert.match(
+        required(checked).reason,
+        reason,
+        `${label}: ${checked?.reason}`,
+      );
+      passed++;
+      console.log(`${verdict} acks: ${label} -> ${name}: ${checked?.reason}`);
+    });
+  }
+  const only = (t: Transcript, event: string) =>
+    required(t.receiver.find((r) => r.event === event));
+  // Number the rows and place their ends as the journal would, and keep the
+  // driver's offsets on the rows they named.
+  const rewrite = (t: Transcript, edit: () => void) => {
+    const before = new Map(t.receiver.map((r) => [required(r.end_offset), r]));
+    edit();
+    let end = 0;
+    t.receiver.forEach((r, i) => {
+      r.ordinal = i + 1;
+      delete r.end_offset;
+      end += Buffer.byteLength(`${JSON.stringify(r)}\n`);
+      r.end_offset = end;
+    });
+    for (const r of t.driver)
+      r.journal_offset = required(
+        before.get(required(r.journal_offset))?.end_offset,
+      );
+  };
+  /** Adds a row, stamped like the row it then precedes or else follows. */
+  const insert = (t: Transcript, at: number, row: ReceiverRecord) => {
+    const next = required(t.receiver[at] ?? t.receiver[at - 1]);
+    rewrite(t, () => {
+      t.receiver.splice(at, 0, {
+        ...row,
+        observer_us: next.observer_us,
+        end_offset: undefined,
+      });
+    });
+  };
+  // A poll that left the queued send where it was, over before the leg's own
+  // poll began.
+  const pendingPoll = (t: Transcript): ReceiverRecord => {
+    const buffered = required(only(t, "submit_waiting").buffered);
+    const poll = only(t, "submit_race_poll");
+    return {
+      ...poll,
+      returned_us: poll.entered_us,
+      open: true,
+      packets: 0,
+      buffered_before: buffered,
+      buffered_after: buffered,
+    };
+  };
+  // Before the outcome: a pending poll, then what the leg itself recorded.
+  const pending = (t: Transcript, change: Partial<ReceiverRecord> = {}) =>
+    insert(t, t.receiver.findIndex((r) => r.event === "submit_waiting") + 1, {
+      ...pendingPoll(t),
+      ...change,
+    });
+  const endRow = (t: Transcript): ReceiverRecord => {
+    const { socket_state: _, ...picture } = only(t, "submit_unresolved");
+    return { ...picture, event: "end_read" };
+  };
+  const revokedFor = (t: Transcript, reason: string) => {
+    for (const r of t.receiver)
+      if (r.event === "invalidated" && r.seq === 2) r.reason = reason;
+  };
+  // The CLOSE leg whose send stayed queued on the open socket after the end.
+  const openUnresolved = (t: Transcript, buffered: unknown, packets = 1) => {
+    // The poll whose drain reads the end holds its packet.
+    const held = { ...pendingPoll(t), packets };
+    const read = endRow(t);
+    rewrite(t, () => {
+      const at = t.receiver.findIndex((r) => r.event === "submit_race_poll");
+      const unresolved = required(t.receiver[at + 1]);
+      Object.assign(unresolved, { socket_state: 1, buffered });
+      t.receiver.splice(at, 1, held, {
+        ...read,
+        observer_us: held.observer_us,
+        end_offset: undefined,
+      });
+      for (const r of t.receiver)
+        if (r.event === "invalidated" && r.seq === unresolved.seq)
+          r.reason = "end";
+    });
+    required(t.driver.find((r) => r.event === "stopped")).reason = "end_read";
+  };
+  for (const [leg, reason] of [
+    ["late-ack-end", /host end preceded the drained late submitted ACK/],
+    ["late-ack-close", /host end preceded the unresolved late submitted ACK/],
+  ] as const) {
+    await control(
+      `${leg} with a pending poll`,
+      leg,
+      "late-ack",
+      (t) => pending(t),
+      "pass",
+      reason,
+    );
+    await control(
+      `${leg} poll of a closed socket before the final poll`,
+      leg,
+      "late-ack",
+      (t) => pending(t, { open: false }),
+      "fail",
+      /late poll found the socket closed before the final poll/,
+    );
+  }
+  await control(
+    "drained send after a poll of a closed socket",
+    "late-ack-close",
+    "late-ack",
+    (t) => {
+      const row = only(t, "submit_unresolved");
+      Object.assign(row, { event: "ack_sent", stage: "submitted" });
+      row.sent_us = row.observer_us;
+      required(t.driver.find((r) => r.event === "stopped")).reason =
+        "disconnect";
+    },
+    "fail",
+    /submitted ACK followed a poll that found the socket closed/,
+  );
+  for (const [label, buffered_after] of [
+    ["no bytes", 0],
+    ["bytes below zero", -1],
+  ] as const)
+    await control(
+      `open poll with ${label} before an unresolved send`,
+      "late-ack-close",
+      "late-ack",
+      (t) => pending(t, { buffered_after }),
+      "fail",
+      /late poll left no bytes before an unresolved send/,
+    );
+  await control(
+    "unresolved send on an open socket with bytes left",
+    "late-ack-close",
+    "late-ack",
+    (t) => openUnresolved(t, 104),
+    "pass",
+    /host end preceded the unresolved late submitted ACK/,
+  );
+  await control(
+    "unresolved send on an open socket with no bytes left",
+    "late-ack-close",
+    "late-ack",
+    (t) => openUnresolved(t, 0),
+    "fail",
+    /unresolved send on an open socket had no bytes left/,
+  );
+  for (const buffered of [undefined, null, "104"])
+    await control(
+      `unresolved send on an open socket with bytes ${JSON.stringify(buffered)}`,
+      "late-ack-close",
+      "late-ack",
+      (t) => openUnresolved(t, buffered),
+      "unknown",
+      /missing unresolved send buffered bytes/,
+    );
+  await control(
+    "end-only leg with an unresolved send and no bytes left",
+    "late-ack-end",
+    "late-ack",
+    (t) => {
+      const held = { ...pendingPoll(t), packets: 1 };
+      rewrite(t, () => {
+        const at = t.receiver.findIndex(
+          (r) =>
+            r.event === "ack_sent" && r.stage === "submitted" && r.seq === 2,
+        );
+        const sent = required(t.receiver[at]);
+        const read = only(t, "end_read");
+        // The receiver reads the end, then gives the send up.
+        const { stage: _, sent_us: __, ...picture } = sent;
+        t.receiver.splice(
+          at,
+          3,
+          { ...held, observer_us: sent.observer_us, end_offset: undefined },
+          { ...read, observer_us: sent.observer_us, end_offset: undefined },
+          {
+            ...picture,
+            event: "submit_unresolved",
+            socket_state: 1,
+            buffered: 0,
+            observer_us: read.observer_us,
+          },
+        );
+      });
+      required(t.driver.find((r) => r.event === "stopped")).reason = "end_read";
+    },
+    "fail",
+    /unresolved send on an open socket had no bytes left/,
+  );
+  // Rows the receiver cannot write once its socket has closed.
+  await control(
+    "end read after the unresolved send",
+    "late-ack-close",
+    "receiver-revoke",
+    (t) => insert(t, t.receiver.length, endRow(t)),
+    "fail",
+    /end read after the receiver's socket had closed/,
+  );
+  await control(
+    "end read after the poll of a closed socket",
+    "late-ack-close",
+    "receiver-revoke",
+    (t) => {
+      insert(
+        t,
+        t.receiver.findIndex((r) => r.event === "submit_unresolved"),
+        endRow(t),
+      );
+      revokedFor(t, "end");
+      required(t.driver.find((r) => r.event === "stopped")).reason = "end_read";
+    },
+    "fail",
+    /end read after the receiver's socket had closed/,
+  );
+  await control(
+    "ready after end read outside the late-ACK legs",
+    "live",
+    "receiver-revoke",
+    (t) => {
+      const at = t.receiver.map((r) => r.event).lastIndexOf("ready");
+      const { png: _, ...picture } = required(t.receiver[at]);
+      insert(t, at, { ...picture, event: "end_read" });
+    },
+    "fail",
+    /ready published after the end was read on its connection/,
+  );
+
+  // Relayed ACKs against the receiver's sends and the host's records.
+  const relay = (t: Transcript) => required(t.relay);
+  const numbered = (t: Transcript, rows: RelayRecord[]) => {
+    t.relay = rows.map((r, i) => ({ ...r, ordinal: i + 1 }));
+  };
+  const isAck = (row: RelayRecord, seq: number, stage?: string) =>
+    row.direction === "receiver-to-host" &&
+    row.seq === seq &&
+    (stage === undefined ? row.stage !== undefined : row.stage === stage);
+  // Every row of a picture's ACKs on the first stream the relay read.
+  const ackRows = (t: Transcript, seq: number, stage?: string) => {
+    const stream = required(relay(t).find((r) => r.stage)).stream_id;
+    const rows = relay(t).filter(
+      (r) => isAck(r, seq, stage) && r.stream_id === stream,
+    );
+    assert(rows.length);
+    return rows;
+  };
+  const drop = (t: Transcript, rows: RelayRecord[]) =>
+    numbered(
+      t,
+      relay(t).filter((r) => !rows.includes(r)),
+    );
+  await control(
+    "a submitted ACK removed from between the relayed ones",
+    "late-ack-end",
+    "relay-leg",
+    (t) => drop(t, ackRows(t, 1, "submitted")),
+    "unknown",
+    /^missing relayed ACK before \S+:2 received$/,
+  );
+  await control(
+    "every relayed ACK removed",
+    "fault-submit",
+    "relay-leg",
+    (t) =>
+      drop(
+        t,
+        relay(t).filter((r) => r.stage !== undefined),
+      ),
+    "unknown",
+    /^missing forwarded relay ACK for host ACK \S+:1 received$/,
+  );
+  await control(
+    "every relayed ACK of one picture removed",
+    "live",
+    "relay-leg",
+    (t) => drop(t, ackRows(t, 1)),
+    "unknown",
+    /^missing relayed ACK before /,
+  );
+  await control(
+    "the last host ACK without a relayed one",
+    "fault-none",
+    "relay-leg",
+    (t) => {
+      const last = required(
+        relay(t)
+          .filter((r) => r.stage === "submitted")
+          .at(-1),
+      );
+      drop(t, ackRows(t, required(last.seq), "submitted"));
+    },
+    "unknown",
+    /^missing forwarded relay ACK for host ACK \S+ submitted$/,
+  );
+  // The same tail with no host record of it is what a send the relay never
+  // read leaves.
+  await control(
+    "an unread last ACK the host did not record",
+    "fault-none",
+    "relay-leg",
+    (t) => {
+      const last = required(
+        relay(t)
+          .filter((r) => r.stage === "submitted")
+          .at(-1),
+      );
+      drop(t, ackRows(t, required(last.seq), "submitted"));
+      for (const connection of t.live)
+        connection.records = connection.records.filter(
+          (r) =>
+            !(
+              r.event === "ack" &&
+              r.stream_id === last.stream_id &&
+              r.seq === last.seq &&
+              r.stage === "submitted"
+            ),
+        );
+    },
+    "pass",
+    /^relay stream and fault markers belong to the leg$/,
+  );
+  // Adds rows to the relay journal ahead of the row now at `at`.
+  const place = (t: Transcript, at: number, rows: RelayRecord[]) =>
+    numbered(t, [...relay(t).slice(0, at), ...rows, ...relay(t).slice(at)]);
+  const doubled = (t: Transcript, change: Partial<RelayRecord> = {}) => {
+    const rows = ackRows(t, 1, "submitted");
+    const at = relay(t).indexOf(required(rows.at(-1))) + 1;
+    place(
+      t,
+      at,
+      rows.map((r) => ({ ...r, ...change })),
+    );
+  };
+  await control(
+    "a relayed submitted ACK doubled",
+    "fault-submit",
+    "relay-leg",
+    (t) => doubled(t),
+    "fail",
+    /^relayed ACK repeated or out of order \S+:1 submitted$/,
+  );
+  await control(
+    "a relayed submitted ACK ahead of the received one",
+    "late-ack-end",
+    "relay-leg",
+    (t) => {
+      const moved = ackRows(t, 1, "submitted");
+      const first = required(ackRows(t, 1, "received")[0]);
+      const rest = relay(t).filter((r) => !moved.includes(r));
+      const at = rest.indexOf(first);
+      numbered(t, rest);
+      place(
+        t,
+        at,
+        moved.map((r) => ({ ...r, t_us: first.t_us })),
+      );
+    },
+    "fail",
+    /^relayed ACK repeated or out of order /,
+  );
+  // An ACK whose number or stage is unusable is not placed against the others.
+  const uncoercible = { toString: null };
+  for (const field of ["seq", "stage"] as const)
+    await control(
+      `a doubled ACK with an unusable ${field}`,
+      "fault-submit",
+      "relay-leg",
+      (t) => doubled(t, { [field]: uncoercible as never }),
+      "unknown",
+      /^missing ACK relay frame identity$/,
+    );
+  // The failed send's picture, with the send then journaled as unresolved.
+  const unresolved = (t: Transcript) => {
+    const at = t.receiver.findIndex(
+      (r) => r.event === "invalidated" && r.failed_seq === 2,
+    );
+    const draw = required(
+      t.receiver.find((r) => r.event === "draw" && r.seq === 2),
+    );
+    const { png: _, ...picture } = draw;
+    insert(t, at, { ...picture, event: "submit_unresolved", socket_state: 2 });
+    // The driver stops at the first row that ends the picture.
+    required(t.driver.find((r) => r.event === "stopped")).reason =
+      "submit_unresolved";
+  };
+  const readSubmitted = (t: Transcript) => {
+    const rows = ackRows(t, 2, "applied");
+    const at = relay(t).indexOf(required(rows.at(-1))) + 1;
+    place(
+      t,
+      at,
+      rows.map((r) => ({
+        ...r,
+        stage: "submitted" as const,
+        sha256: "ack-submitted-2",
+      })),
+    );
+  };
+  await control(
+    "the relay reading the ACK whose send failed, journaled unresolved",
+    "fault-submit",
+    "no-input-after-fault",
+    (t) => {
+      unresolved(t);
+      readSubmitted(t);
+    },
+    "fail",
+    /^relay read the submitted ACK whose send failed$/,
+  );
+  await control(
+    "a numeric draw failure detail",
+    "fault-draw",
+    "no-input-after-fault",
+    (t) =>
+      Object.assign(
+        required(t.receiver.filter((r) => r.event === "invalidated").at(-1)),
+        { detail: 1 },
+      ),
+    "unknown",
+    /^missing draw failure detail$/,
+  );
+
+  // Relay rows under a name the relay does not write, on the receiver's CLOSE.
+  // The builder's late-ACK journals do not carry that frame.
+  const closePair = (t: Transcript, at?: number) => {
+    const last = required(relay(t).at(-1));
+    const row: RelayRecord = {
+      event: "frame",
+      ordinal: 0,
+      t_us: at ?? required(last.t_us) + 1,
+      direction: "receiver-to-host",
+      opcode: 8,
+      close_code: 1000,
+      length: 2,
+      sha256: "receiver-close",
+    };
+    place(t, relay(t).length, [
+      { ...row, side: "received" },
+      { ...row, side: "forwarded" },
+    ]);
+    return relay(t).slice(-2);
+  };
+  const withConnections = (t: Transcript) => {
+    for (const row of relay(t))
+      if (row.event === "frame") {
+        row.connection = 1;
+        if (row.side === "forwarded") row.sent_us = row.t_us;
+      }
+  };
+  const unnamed = /^unknown relay event name$/;
+  for (const leg of ["late-ack-end", "late-ack-close"] as const) {
+    await control(
+      `${leg} CLOSE row under an unknown name with no time`,
+      leg,
+      "relay-pair",
+      (t) => {
+        Object.assign(required(closePair(t)[1]), { event: "fram", t_us: "1" });
+      },
+      "unknown",
+      unnamed,
+    );
+    await control(
+      `${leg} CLOSE row under an unknown name`,
+      leg,
+      "relay-pair",
+      (t) => {
+        Object.assign(required(closePair(t)[1]), { event: "fram" });
+      },
+      "unknown",
+      unnamed,
+    );
+    await control(
+      `${leg} numbered CLOSE pair under an unknown name`,
+      leg,
+      "relay-pair",
+      (t) => {
+        closePair(t);
+        withConnections(t);
+        for (const row of relay(t).slice(-2))
+          Object.assign(row, { event: "fram", t_us: "1" });
+      },
+      "unknown",
+      unnamed,
+    );
+    await control(
+      `${leg} numbered CLOSE pair`,
+      leg,
+      "relay-pair",
+      (t) => {
+        closePair(t);
+        withConnections(t);
+      },
+      "pass",
+      /relay frames pair/,
+    );
+    await control(
+      `${leg} CLOSE before a numeric host end`,
+      leg,
+      "late-ack",
+      (t) => {
+        const end = required(
+          t.live[0].records.find((r) => r.event === "end")?.t_us,
+        );
+        closePair(t, end - 1);
+      },
+      "fail",
+      /^receiver initiated close before host end$/,
+    );
+  }
+  await control(
+    "a relay event that cannot become text",
+    "late-ack-end",
+    "relay-pair",
+    (t) => {
+      Object.assign(required(closePair(t)[1]), { event: uncoercible });
+    },
+    "unknown",
+    unnamed,
+  );
+  // An undelivered row is read without its ordinal, which journal-ordinals
+  // answers for: the changed frame stays the one the fault marker explains.
+  await control(
+    "the undelivered malformed frame without its ordinal",
+    "fault-malformed",
+    "relay-pair",
+    (t) => {
+      withConnections(t);
+      const row = required(
+        relay(t).find(
+          (r) =>
+            r.side === "forwarded" && r.record === "transaction" && r.seq === 2,
+        ),
+      );
+      delete row.side;
+      delete row.sent_us;
+      Object.assign(row, {
+        event: "undelivered",
+        ordinal: undefined,
+        error: "BrokenPipeError",
+        failed_us: row.t_us,
+      });
+    },
+    "pass",
+    /relay frames pair/,
+    { overall: "unknown" },
+  );
+
+  // A contradiction beside a gap, and numbers that cannot be compared.
+  const hostRows = (t: Transcript) => required(t.live[0]).records;
+  await control(
+    "the next picture sent before the previous credit",
+    "live",
+    "host-ack",
+    (t) => {
+      const rows = hostRows(t);
+      const [credit] = rows.splice(
+        rows.findIndex((r) => r.event === "ack" && r.credited),
+        1,
+      );
+      const next = rows.findIndex((r) => r.sent?.seq === 2);
+      rows.splice(next + 1, 0, required(credit));
+    },
+    "fail",
+    /^host sent the next picture before the previous credit$/,
+  );
+  // The CLOSE leg's unresolved send, with no end row to place its ACK against.
+  const unplaced = (t: Transcript, credited: boolean) => {
+    const connection = required(t.live[0]);
+    connection.records = connection.records.filter((r) => r.event !== "end");
+    const ack = required(
+      connection.records.find((r) => r.event === "ack" && r.ignored),
+    );
+    if (!credited) return;
+    Object.assign(ack, { credited: true, ignored: null });
+    connection.acks_ignored = 0;
+  };
+  await control(
+    "a credited unresolved send with no host end",
+    "late-ack-close",
+    "sample-join",
+    (t) => unplaced(t, true),
+    "fail",
+    /^host credited an unresolved ACK /,
+  );
+  await control(
+    "an uncredited unresolved send with no host end",
+    "late-ack-close",
+    "sample-join",
+    (t) => unplaced(t, false),
+    "unknown",
+    /^missing host end for unresolved ACK /,
+  );
+  const lastSend = (t: Transcript) =>
+    required(
+      hostRows(t)
+        .flatMap((r) => (r.sent ? [r.sent] : []))
+        .at(-1),
+    );
+  for (const [what, seq] of [
+    ["no", undefined],
+    ["an uncoercible", uncoercible],
+  ] as const) {
+    for (const [name, reason] of [
+      ["host-ack", /^missing host send sequence$/],
+      [
+        "relay-leg",
+        /^missing host send sequence for relayed transaction \S+:5$/,
+      ],
+    ] as const)
+      await control(
+        `the last acknowledged send with ${what} number: ${name}`,
+        "fault-none",
+        name,
+        (t) => Object.assign(lastSend(t), { seq }),
+        "unknown",
+        reason,
+      );
+  }
+  await control(
+    "a host ACK of a picture the host never sent",
+    "fault-none",
+    "host-ack",
+    (t) => {
+      const ack = required(
+        hostRows(t)
+          .filter((r) => r.event === "ack")
+          .at(-1),
+      );
+      ack.seq = required(ack.seq) + 1;
+    },
+    "fail",
+    /^host ACK names unsent picture$/,
+  );
+  await control(
+    "a relayed transaction the host never sent",
+    "fault-none",
+    "relay-leg",
+    (t) => {
+      const row = required(
+        relay(t)
+          .filter((r) => r.side === "forwarded" && r.record === "transaction")
+          .at(-1),
+      );
+      const last = relay(t).indexOf(row);
+      place(
+        t,
+        last + 1,
+        (["received", "forwarded"] as const).map((side) => ({
+          ...row,
+          side,
+          seq: required(row.seq) + 1,
+        })),
+      );
+    },
+    "fail",
+    /^relay forwarded a transaction the host never sent /,
+  );
+
+  // Track messages numbered without a gap, so that the rules past the running
+  // number answer for a lost, doubled or swapped one.
+  const lastMessage = (t: Transcript) => {
+    const message = required(
+      t.host.filter((r) => r.event === "track_message").at(-1),
+    );
+    const rows = t.host.filter(
+      (r) =>
+        (r.event === "track_message" || r.event === "track_received") &&
+        r.source_ordinal === message.source_ordinal,
+    );
+    assert.equal(rows.length, 2);
+    return { message, rows };
+  };
+  await control(
+    "the last message lost",
+    "live",
+    "track-pairs",
+    (t) => {
+      const { rows } = lastMessage(t);
+      t.host = t.host.filter((r) => !rows.includes(r));
+    },
+    "fail",
+    /^outbound (\d+) messages, host observed (?!\1$)\d+$/,
+  );
+  await control(
+    "the last message doubled under the next number",
+    "live",
+    "track-pairs",
+    (t) => {
+      const { message, rows } = lastMessage(t);
+      const next = required(message.source_ordinal) + 1;
+      t.host.splice(
+        t.host.indexOf(required(rows.at(-1))) + 1,
+        0,
+        ...rows.map((r) => ({ ...r, source_ordinal: next })),
+      );
+    },
+    "fail",
+    /^outbound (\d+) messages, host observed (?!\1$)\d+$/,
+  );
+  await control(
+    "two messages swapped under their numbers",
+    "live",
+    "track-pairs",
+    (t) => {
+      const [, a, b] = t.host.filter((r) => r.event === "track_message");
+      const first = required(a);
+      const second = required(b);
+      const { seq, kind, epoch } = first;
+      Object.assign(first, {
+        seq: second.seq,
+        kind: second.kind,
+        epoch: second.epoch,
+      });
+      Object.assign(second, { seq, kind, epoch });
+    },
+    "fail",
+    /^outbound and received order\/seq\/kind\/epoch disagree at message 2$/,
+  );
+  // Where the relay's ACK rows can stand, and what they are.
+  const receiptOf = (t: Transcript, seq: number, stage: string) => {
+    const rows = ackRows(t, seq, stage);
+    assert.equal(rows.length, 2);
+    return rows;
+  };
+  const moveTo = (
+    t: Transcript,
+    rows: RelayRecord[],
+    before: RelayRecord,
+    t_us = required(before.t_us),
+  ) => {
+    const rest = relay(t).filter((r) => !rows.includes(r));
+    rest.splice(
+      rest.indexOf(before),
+      0,
+      ...rows.map((r) => Object.assign(r, { t_us })),
+    );
+    numbered(t, rest);
+  };
+  const afterCut = (t: Transcript) => {
+    const cut = required(relay(t).find((r) => r.event === "cut"));
+    const last = required(
+      relay(t)
+        .filter((r) => r.stage !== undefined)
+        .at(-1),
+    ).stream_id;
+    const rows = relay(t).filter(
+      (r) => r.stream_id === last && r.seq === 1 && r.stage === "received",
+    );
+    assert.equal(rows.length, 2);
+    assert(relay(t).indexOf(cut) < relay(t).indexOf(required(rows[0])));
+    return { cut, rows };
+  };
+  const liveNumbers = (t: Transcript) => {
+    let connection = 1;
+    for (const row of relay(t)) {
+      if (row.event === "cut") connection = 2;
+      if (row.event !== "frame") continue;
+      row.connection = connection;
+      if (row.side === "forwarded") row.sent_us = row.t_us;
+    }
+  };
+  const legBelongs = /^relay stream and fault markers belong to the leg$/;
+  const otherSide = /^relayed ACK names the stream of the other side/;
+  const early = /^relayed ACK precedes the delivery of its transaction$/;
+  const notText = /^relayed ACK is not a text frame$/;
+  const repeated = /^relayed ACK repeated or out of order /;
+  await control(
+    "a second connection's ACK ahead of the cut",
+    "live",
+    "relay-leg",
+    (t) => {
+      const { cut, rows } = afterCut(t);
+      moveTo(t, rows, cut);
+    },
+    "fail",
+    otherSide,
+  );
+  await control(
+    "a second connection's ACK ahead of a cut under no name",
+    "live",
+    "relay-leg",
+    (t) => {
+      const { cut, rows } = afterCut(t);
+      moveTo(t, rows, cut);
+      Object.assign(required(relay(t).find((r) => r.event === "cut")), {
+        event: null,
+      });
+    },
+    "unknown",
+    /^missing relay cut marker$/,
+  );
+  await control(
+    "a numbered live journal",
+    "live",
+    "relay-leg",
+    liveNumbers,
+    "pass",
+    legBelongs,
+  );
+  await control(
+    "a numbered second connection's ACK ahead of the cut",
+    "live",
+    "relay-leg",
+    (t) => {
+      liveNumbers(t);
+      const { cut, rows } = afterCut(t);
+      moveTo(t, rows, cut);
+    },
+    "fail",
+    early,
+  );
+  const transactionRows = (t: Transcript, seq: number) => {
+    const rows = relay(t).filter(
+      (r) => r.record === "transaction" && r.seq === seq,
+    );
+    assert.equal(rows.length, 2);
+    return rows;
+  };
+  const beforeAll = (t: Transcript) => {
+    const first = required(relay(t)[0]);
+    moveTo(t, receiptOf(t, 1, "received"), first);
+  };
+  await control(
+    "an ACK ahead of its transaction",
+    "fault-none",
+    "relay-leg",
+    beforeAll,
+    "fail",
+    early,
+  );
+  await control(
+    "an ACK ahead of a transaction with no usable number",
+    "fault-none",
+    "relay-leg",
+    (t) => {
+      const rows = transactionRows(t, 1);
+      beforeAll(t);
+      for (const row of relay(t).filter(
+        (r) => r.sha256 === rows[0]?.sha256 && r.record === "transaction",
+      ))
+        if (row.seq === 1) Object.assign(row, { seq: null });
+    },
+    "unknown",
+    /^missing transaction relay frame sequence$/,
+  );
+  await control(
+    "an ACK between its transaction's receipt and forwarding",
+    "fault-none",
+    "relay-leg",
+    (t) => {
+      const forwarded = required(
+        transactionRows(t, 1).find((r) => r.side === "forwarded"),
+      );
+      moveTo(t, receiptOf(t, 1, "received"), forwarded);
+    },
+    "fail",
+    early,
+  );
+  // The receiver can acknowledge a picture before the relay's send returned.
+  await control(
+    "an ACK read before the send of its transaction returned",
+    "fault-none",
+    "relay-leg",
+    (t) => {
+      withConnections(t);
+      const forwarded = required(
+        transactionRows(t, 1).find((r) => r.side === "forwarded"),
+      );
+      const ack = required(receiptOf(t, 1, "received")[0]);
+      assert(relay(t).indexOf(forwarded) < relay(t).indexOf(ack));
+      forwarded.sent_us = required(ack.t_us) + 10;
+    },
+    "pass",
+    legBelongs,
+  );
+  const withOpcode = (t: Transcript, opcode: unknown) => {
+    for (const row of receiptOf(t, 1, "submitted"))
+      Object.assign(row, { opcode });
+  };
+  await control(
+    "an ACK in a binary frame",
+    "fault-none",
+    "relay-leg",
+    (t) => withOpcode(t, 2),
+    "fail",
+    notText,
+  );
+  for (const [label, opcode] of [
+    ["absent", undefined],
+    ["null", null],
+    ["a string", "1"],
+    ["no text", { toString: null, valueOf: null }],
+  ] as const)
+    await control(
+      `an ACK whose opcode is ${label}`,
+      "fault-none",
+      "relay-pair",
+      (t) => withOpcode(t, opcode),
+      "unknown",
+      /opcode|relay frame identity/,
+    );
+  const oneSide = (t: Transcript, side: "received" | "forwarded") =>
+    required(receiptOf(t, 1, "applied").find((r) => r.side === side));
+  const twice = (t: Transcript, side: "received" | "forwarded") => {
+    const row = oneSide(t, side);
+    place(t, relay(t).indexOf(row) + 1, [{ ...row }]);
+  };
+  for (const side of ["received", "forwarded"] as const) {
+    await control(
+      `the ${side} row of an ACK doubled`,
+      "fault-none",
+      "relay-leg",
+      (t) => twice(t, side),
+      "fail",
+      repeated,
+    );
+    await control(
+      `the ${side} row of an ACK doubled in a numbered journal`,
+      "fault-none",
+      "relay-leg",
+      (t) => {
+        withConnections(t);
+        twice(t, side);
+      },
+      "fail",
+      repeated,
+    );
+    await control(
+      `the ${side} row of an ACK doubled, its send not in the journal`,
+      "fault-none",
+      "relay-leg",
+      (t) => {
+        twice(t, side);
+        delete required(
+          t.receiver.find(
+            (r) => r.event === "ack_sent" && r.stage === "applied",
+          ),
+        ).stage;
+      },
+      "fail",
+      repeated,
+    );
+    await control(
+      `the ${side} row of an ACK removed`,
+      "fault-none",
+      "relay-leg",
+      (t) => drop(t, [oneSide(t, side)]),
+      "unknown",
+      /^missing (relayed ACK before|forwarded relay ACK for host ACK) /,
+    );
+  }
+  await control(
+    "forwarded ACK rows out of the order of the sends",
+    "fault-none",
+    "relay-leg",
+    (t) => {
+      const row = oneSide(t, "forwarded");
+      moveTo(
+        t,
+        [row],
+        required(
+          receiptOf(t, 1, "received").find((r) => r.side === "forwarded"),
+        ),
+      );
+    },
+    "fail",
+    repeated,
+  );
+
+  // The host forms no send before it read the ACK that released the last one.
+  const readEarly = (t: Transcript) => {
+    const transaction = relay(t)
+      .filter((r) => r.record === "transaction" && r.seq === 2)
+      .slice(0, 2);
+    assert.deepEqual(
+      transaction.map((r) => r.side),
+      ["received", "forwarded"],
+    );
+    const ack = required(receiptOf(t, 1, "submitted")[0]);
+    assert.equal(ack.side, "received");
+    assert(relay(t).indexOf(ack) < relay(t).indexOf(required(transaction[0])));
+    moveTo(t, transaction, ack);
+  };
+  const beforeRelease =
+    /^relay received the transaction of \S+:2 before it forwarded the ACK that released it$/;
+  for (const [leg, number] of [
+    ["live", liveNumbers],
+    ["fault-none", withConnections],
+  ] as const) {
+    for (const [label, numbers] of [
+      ["", false],
+      [" in a numbered journal", true],
+    ] as const)
+      await control(
+        `${leg} next transaction read before the releasing ACK${label}`,
+        leg,
+        "relay-leg",
+        (t) => {
+          readEarly(t);
+          if (numbers) number(t);
+        },
+        "fail",
+        beforeRelease,
+      );
+  }
+  await control(
+    "a next transaction and a releasing ACK whose relay ordinal is no number",
+    "fault-none",
+    "journal-ordinals",
+    (t) => {
+      readEarly(t);
+      Object.assign(required(receiptOf(t, 1, "submitted")[1]), {
+        ordinal: null,
+      });
+    },
+    "unknown",
+    /ordinal/,
+  );
+
+  // The receiver sends a picture's stages in one order, one socket carries them.
+  const withoutSend = (t: Transcript, stage: string) =>
+    rewrite(t, () => {
+      const at = t.receiver.findIndex(
+        (r) => r.event === "ack_sent" && r.stage === stage && r.seq === 1,
+      );
+      assert(at >= 0);
+      t.receiver.splice(at, 1);
+    });
+  await control(
+    "relayed stages reversed, one send not in the journal",
+    "fault-none",
+    "relay-leg",
+    (t) => {
+      moveTo(
+        t,
+        receiptOf(t, 1, "applied"),
+        required(receiptOf(t, 1, "received")[0]),
+      );
+      withoutSend(t, "applied");
+    },
+    "fail",
+    repeated,
+  );
+  await control(
+    "relayed stages in order, one send not in the journal",
+    "fault-none",
+    "relay-leg",
+    (t) => withoutSend(t, "applied"),
+    "unknown",
+    /^missing receiver send for relayed ACK \S+:1 applied$/,
+  );
+
+  // What the relay writes on an ACK row, and on no other.
+  const extraAck = (
+    t: Transcript,
+    change: (row: RelayRecord) => void,
+    stage = "submitted",
+  ): void => {
+    const original = receiptOf(t, 1, stage);
+    const rows = original.map((r) => ({ ...r }));
+    for (const row of rows) change(row);
+    place(t, relay(t).indexOf(required(original[1])) + 1, rows);
+  };
+  const toReceiver = (row: RelayRecord) => {
+    row.direction = "host-to-receiver";
+  };
+  for (const leg of ["live", "fault-none"] as const)
+    await control(
+      `${leg} ACK sent to the receiver`,
+      leg,
+      "relay-leg",
+      (t) => extraAck(t, toReceiver),
+      "fail",
+      /^relayed ACK was sent to the receiver$/,
+    );
+  for (const [label, change, stage] of [
+    [
+      "with no stage and no stream",
+      (r: RelayRecord) => {
+        delete r.stage;
+        delete r.stream_id;
+      },
+    ],
+    [
+      "with an empty stage and stream",
+      (r: RelayRecord) => Object.assign(r, { stage: "", stream_id: "" }),
+    ],
+    [
+      "with an empty stream",
+      (r: RelayRecord) => Object.assign(r, { stream_id: "" }),
+      // A submitted ACK under no stream already has no receiver outcome.
+      "applied",
+    ],
+    [
+      "with an empty stage",
+      (r: RelayRecord) => Object.assign(r, { stage: "" }),
+    ],
+  ] as const)
+    await control(
+      `a text row ${label} beside its seq`,
+      "fault-none",
+      "relay-leg",
+      (t) => extraAck(t, change, stage),
+      "unknown",
+      /^missing ACK relay frame identity$/,
+    );
+
+  // A connection or a stream that cannot be compared or named.
+  const noText = () => ({ toString: null, valueOf: null });
+  const onReceipt = (t: Transcript, change: Record<string, unknown>) =>
+    Object.assign(required(receiptOf(t, 1, "submitted")[0]), change);
+  for (const name of ["relay-pair", "relay-leg"] as const) {
+    for (const [label, connection] of [
+      ["no text", noText()],
+      ["a string", "1"],
+    ] as const)
+      await control(
+        `an ACK whose connection is ${label}, for ${name}`,
+        "fault-none",
+        name,
+        (t) => {
+          withConnections(t);
+          onReceipt(t, { connection });
+        },
+        "unknown",
+        /^missing connection on relay frame row$/,
+      );
+    for (const field of ["stream_id", "stage"] as const)
+      await control(
+        `an ACK whose ${field} is no text, for ${name}`,
+        "fault-none",
+        name,
+        (t) => {
+          withConnections(t);
+          onReceipt(t, { [field]: noText() });
+        },
+        "unknown",
+        /^missing ACK relay frame identity$/,
+      );
+  }
+  await control(
+    "a transaction whose connection is no text",
+    "fault-none",
+    "relay-leg",
+    (t) => {
+      withConnections(t);
+      Object.assign(required(transactionRows(t, 1)[1]), {
+        connection: noText(),
+      });
+    },
+    "unknown",
+    /^missing connection on relay frame row$/,
+  );
+  await control(
+    "an ACK naming another stream",
+    "fault-none",
+    "relay-leg",
+    (t) => {
+      withConnections(t);
+      onReceipt(t, { stream_id: "stream-9" });
+    },
+    "fail",
+    /^relay ACK names unknown stream$/,
+  );
+  await control(
+    "an ACK under another connection number",
+    "fault-none",
+    "relay-pair",
+    (t) => {
+      withConnections(t);
+      onReceipt(t, { connection: 3 });
+    },
+    "fail",
+    /^unexpected relay connection number 3$/,
+  );
+
+  // Every relayed leg's own record passes with connection numbers too.
+  for (const [leg, record] of baseline) {
+    if (leg === "live" || leg === "direct" || leg === "pose") continue;
+    if (!record.relay?.length) continue;
+    await control(
+      `a numbered ${leg} journal`,
+      leg,
+      "relay-leg",
+      withConnections,
+      "pass",
+      legBelongs,
+    );
+  }
+
+  // What the replay polls of the queued send can show.
+  const drained = (t: Transcript) => only(t, "submit_race_poll");
+  const submittedRow = (t: Transcript) =>
+    required(
+      t.receiver.find(
+        (r) => r.event === "ack_sent" && r.stage === "submitted" && r.seq === 2,
+      ),
+    );
+  const beforeDrained = (t: Transcript, change: Partial<ReceiverRecord>) =>
+    insert(t, t.receiver.indexOf(drained(t)), {
+      ...pendingPoll(t),
+      ...change,
+    });
+  const oneDrained =
+    /^replay poll after the recorded send is not its one drained poll$/;
+  await control(
+    "a second drained poll after the recorded send",
+    "late-ack-end",
+    "late-ack",
+    (t) => beforeDrained(t, { buffered_after: 0 }),
+    "fail",
+    oneDrained,
+  );
+  await control(
+    "a pending poll after the recorded send",
+    "late-ack-end",
+    "late-ack",
+    (t) => beforeDrained(t, {}),
+    "fail",
+    oneDrained,
+  );
+  await control(
+    "a closed poll after the recorded send",
+    "late-ack-close",
+    "late-ack",
+    (t) => {
+      const poll = drained(t);
+      const row = only(t, "submit_unresolved");
+      rewrite(t, () => {
+        const { socket_state: _, ...picture } = row;
+        const at = t.receiver.indexOf(poll);
+        t.receiver.splice(
+          at,
+          2,
+          {
+            ...picture,
+            event: "ack_sent",
+            stage: "submitted",
+            sent_us: poll.observer_us,
+            observer_us: poll.observer_us,
+            end_offset: undefined,
+          },
+          { ...poll, observer_us: row.observer_us, end_offset: undefined },
+        );
+      });
+      required(t.driver.find((r) => r.event === "stopped")).reason =
+        "disconnect";
+    },
+    "fail",
+    oneDrained,
+  );
+  const sentOutside =
+    /^submitted ACK was recorded as sent outside its drained poll$/;
+  await control(
+    "a drained poll that returned after the send was recorded",
+    "late-ack-end",
+    "late-ack",
+    (t) => {
+      drained(t).returned_us = required(submittedRow(t).sent_us) + 1;
+    },
+    "fail",
+    sentOutside,
+  );
+  await control(
+    "a send stamped after its own row",
+    "late-ack-end",
+    "late-ack",
+    (t) => {
+      const row = submittedRow(t);
+      row.sent_us = required(row.observer_us) + 1;
+    },
+    "fail",
+    sentOutside,
+  );
+  const nothingQueued = /^late poll began with nothing queued$/;
+  for (const buffered_before of [0, -1]) {
+    await control(
+      `a pending poll that began with ${buffered_before} bytes queued`,
+      "late-ack-end",
+      "late-ack",
+      (t) => pending(t, { buffered_before }),
+      "fail",
+      nothingQueued,
+    );
+    for (const leg of ["late-ack-end", "late-ack-close"] as const)
+      await control(
+        `${leg} final poll that began with ${buffered_before} bytes queued`,
+        leg,
+        "late-ack",
+        (t) => {
+          drained(t).buffered_before = buffered_before;
+        },
+        "fail",
+        nothingQueued,
+      );
+  }
+  const changed = /^queued bytes changed between late polls$/;
+  const queuedOf = (t: Transcript) =>
+    required(only(t, "submit_waiting").buffered);
+  // Fewer bytes than the send left queued.
+  const fewer = (t: Transcript) => queuedOf(t) - 10;
+  await control(
+    "a first poll with other bytes queued than the send left",
+    "late-ack-end",
+    "late-ack",
+    (t) => {
+      drained(t).buffered_before = fewer(t);
+    },
+    "fail",
+    changed,
+  );
+  await control(
+    "bytes drained between two polls",
+    "late-ack-end",
+    "late-ack",
+    // The second poll starts with less than the first one left.
+    (t) => beforeSend(t, { buffered_after: 104 }),
+    "fail",
+    changed,
+  );
+  // Adds a pending poll ahead of the send's record.
+  function beforeSend(t: Transcript, change: Partial<ReceiverRecord>): void {
+    insert(t, t.receiver.indexOf(submittedRow(t)), {
+      ...pendingPoll(t),
+      ...change,
+    });
+  }
+  // Two polls of the send: what the first left, the second began with.
+  const partly = (t: Transcript, left = queuedOf(t)) => {
+    beforeSend(t, { buffered_after: left });
+    required(
+      t.receiver.filter((r) => r.event === "submit_race_poll").at(-1),
+    ).buffered_before = left;
+  };
+  await control(
+    "a send drained over two polls",
+    "late-ack-end",
+    "late-ack",
+    (t) => partly(t),
+    "pass",
+    /host end preceded the drained late submitted ACK/,
+  );
+  await control(
+    "a send drained over two polls, the first under no name",
+    "late-ack-end",
+    "late-ack",
+    (t) => {
+      // Only the unnamed poll accounts for the bytes the second began with.
+      partly(t, 104);
+      Object.assign(drained(t), { event: null });
+    },
+    "pass",
+    /host end preceded the drained late submitted ACK/,
+    { overall: "unknown" },
+  );
+  await control(
+    "a poll that began before the one ahead of it returned",
+    "late-ack-end",
+    "late-ack",
+    (t) => beforeSend(t, { returned_us: required(drained(t).returned_us) + 1 }),
+    "fail",
+    /^late polls overlap$/,
+  );
+  await control(
+    "a poll with another send deadline",
+    "late-ack-end",
+    "late-ack",
+    (t) => {
+      drained(t).deadline_us = required(drained(t).deadline_us) + 1;
+    },
+    "fail",
+    /^late poll deadline is not that of the queued send$/,
+  );
+  for (const [label, times] of [
+    [
+      "began before the send was queued",
+      (t: Transcript) => ({
+        entered_us: required(only(t, "submit_waiting").queued_us) - 1,
+      }),
+    ],
+    [
+      "returned before it began",
+      (t: Transcript) => ({
+        returned_us: required(drained(t).entered_us) - 1,
+      }),
+    ],
+    [
+      "began at the send deadline",
+      (t: Transcript) => ({
+        entered_us: drained(t).deadline_us,
+        returned_us: drained(t).deadline_us,
+      }),
+    ],
+  ] as const)
+    await control(
+      `a poll that ${label}`,
+      "late-ack-close",
+      "late-ack",
+      (t) => Object.assign(drained(t), times(t)),
+      "fail",
+      /^late poll times are outside the queued send$/,
+    );
+  const noPacket = /^end read after a replay poll that found no packet$/;
+  await control(
+    "end read after a drained poll with no packet",
+    "late-ack-end",
+    "late-ack",
+    (t) => {
+      drained(t).packets = 0;
+    },
+    "fail",
+    noPacket,
+  );
+  await control(
+    "end read after a held poll with no packet",
+    "late-ack-close",
+    "late-ack",
+    (t) => openUnresolved(t, 104, 0),
+    "fail",
+    noPacket,
+  );
+  await control(
+    "the poll that read the end under no name",
+    "late-ack-close",
+    "late-ack",
+    (t) => {
+      openUnresolved(t, 104);
+      const held = drained(t);
+      beforeDrained(t, {});
+      Object.assign(held, { event: null });
+    },
+    "pass",
+    /host end preceded the unresolved late submitted ACK/,
+    { overall: "unknown" },
+  );
+  // Part of the queued message never leaves the count.
+  await control(
+    "a send counted partly out after a poll",
+    "late-ack-end",
+    "late-ack",
+    (t) => partly(t, fewer(t)),
+    "fail",
+    /^late poll left part of the queued ACK counted$/,
+  );
+
+  // One end per connection, in each receiver journal.
+  const endTwice = /^end read twice on one connection$/;
+  const doubledEnd = (t: Transcript) => {
+    const row = only(t, "end_read");
+    insert(t, t.receiver.indexOf(row) + 1, { ...row });
+  };
+  for (const leg of ["late-ack-end", "fault-none", "live"] as const)
+    await control(
+      `${leg} with its end read twice`,
+      leg,
+      "receiver-revoke",
+      doubledEnd,
+      "fail",
+      endTwice,
+    );
+  // The second receiver's journal and driver, rewritten as the first ones are.
+  const rewriteSecond = (
+    t: Transcript,
+    edit: (rows: ReceiverRecord[]) => void,
+  ) => {
+    const rows = required(t.receiver2);
+    rewrite({ ...t, receiver: rows, driver: required(t.driver2) }, () =>
+      edit(rows),
+    );
+  };
+  await control(
+    "the second receiver with its end read twice",
+    "direct",
+    "receiver-revoke",
+    (t) =>
+      rewriteSecond(t, (rows) => {
+        const at = rows.findIndex((r) => r.event === "end_read");
+        assert.ok(at >= 0);
+        rows.splice(at + 1, 0, { ...rows[at], end_offset: undefined });
+      }),
+    "fail",
+    endTwice,
+  );
+  await control(
+    "an end read between the recorded send and its poll",
+    "late-ack-end",
+    "late-ack",
+    (t) => {
+      beforeSend(t, { packets: 1 });
+      const sent = submittedRow(t);
+      const read = only(t, "end_read");
+      const poll = required(
+        t.receiver.filter((r) => r.event === "submit_race_poll").at(-1),
+      );
+      poll.packets = 0;
+      rewrite(t, () => {
+        t.receiver.splice(t.receiver.indexOf(read), 1);
+        t.receiver.splice(t.receiver.indexOf(poll), 0, {
+          ...read,
+          observer_us: sent.observer_us,
+          end_offset: read.end_offset,
+        });
+      });
+    },
+    "fail",
+    /^end read between the recorded send and its poll$/,
+  );
+
+  // A socket that is not open counts nothing and is closing or closed.
+  const unsentRow = (t: Transcript) => only(t, "submit_unresolved");
+  const closedCounts =
+    /^late poll of a closed socket reports packets or buffered bytes$/;
+  for (const [label, change] of [
+    ["a packet", { packets: 1 }],
+    ["buffered bytes", { buffered_after: 104 }],
+  ] as const)
+    await control(
+      `a closed poll with ${label}`,
+      "late-ack-close",
+      "late-ack",
+      (t) => Object.assign(drained(t), change),
+      "fail",
+      closedCounts,
+    );
+  for (const socket_state of [0, 7])
+    await control(
+      `an unresolved send in socket state ${socket_state}`,
+      "late-ack-close",
+      "late-ack",
+      (t) => Object.assign(unsentRow(t), { socket_state }),
+      "fail",
+      /^unresolved send reports a socket state no connected socket has$/,
+    );
+  await control(
+    "an unresolved send on a closing socket",
+    "late-ack-close",
+    "late-ack",
+    (t) => Object.assign(unsentRow(t), { socket_state: 2, buffered: 0 }),
+    "pass",
+    /host end preceded the unresolved late submitted ACK/,
+  );
+  await control(
+    "an unresolved send on a closed socket with buffered bytes",
+    "late-ack-close",
+    "late-ack",
+    (t) => Object.assign(unsentRow(t), { buffered: 104 }),
+    "fail",
+    /^unresolved send reports bytes its socket cannot hold$/,
+  );
+  await control(
+    "an unresolved send on a closed socket with unusable bytes",
+    "late-ack-close",
+    "late-ack",
+    (t) => Object.assign(unsentRow(t), { buffered: "104" }),
+    "unknown",
+    /^invalid unresolved send buffered bytes$/,
+  );
+  for (const [field, value] of [
+    ["packets", 0.1],
+    ["packets", -1],
+    ["buffered_after", -1],
+  ] as const)
+    await control(
+      `a drained poll with ${field} ${value}`,
+      "late-ack-end",
+      "late-ack",
+      (t) => Object.assign(drained(t), { [field]: value }),
+      "fail",
+      /^late poll counts are not whole numbers$/,
+    );
+
+  // The return, the send's row and the poll's row, in that order.
+  await control(
+    "a poll row stamped before the poll returned",
+    "late-ack-close",
+    "late-ack",
+    (t) => {
+      drained(t).returned_us = required(drained(t).observer_us) + 10;
+    },
+    "fail",
+    /^late poll row is stamped before the poll returned$/,
+  );
+  await control(
+    "a poll row stamped before its send",
+    "late-ack-end",
+    "late-ack",
+    (t) => {
+      drained(t).observer_us = required(submittedRow(t).sent_us) - 1;
+    },
+    "fail",
+    /^late poll row is stamped before the send it saw$/,
+  );
+  await control(
+    "a poll that returned after its deadline",
+    "late-ack-close",
+    "late-ack",
+    (t) => {
+      const poll = drained(t);
+      poll.returned_us = required(poll.deadline_us) + 1;
+      const later = t.receiver.slice(t.receiver.indexOf(poll));
+      const shift = poll.returned_us - required(poll.observer_us);
+      rewrite(t, () => {
+        for (const r of later) r.observer_us = required(r.observer_us) + shift;
+      });
+    },
+    "pass",
+    /host end preceded the unresolved late submitted ACK/,
+  );
+
+  // A probe says the send never queued.
+  const probe = (t: Transcript): ReceiverRecord => {
+    const {
+      queued_us: _queued,
+      filler_frames: _frames,
+      ...picture
+    } = only(t, "submit_waiting");
+    return { ...picture, event: "submit_probe", buffered: 0 };
+  };
+  await control(
+    "a probe beside the wait of one picture",
+    "late-ack-end",
+    "late-ack",
+    (t) =>
+      insert(
+        t,
+        t.receiver.findIndex((r) => r.event === "submit_waiting") + 1,
+        probe(t),
+      ),
+    "fail",
+    /^submit probe for the picture that waited in the queue$/,
+  );
+  await control(
+    "a probe in place of the wait",
+    "late-ack-end",
+    "late-ack",
+    (t) => Object.assign(only(t, "submit_waiting"), { event: "submit_probe" }),
+    "unknown",
+    /^missing unique pending-submit observation$/,
+  );
+
+  // A receiver row under a name the receiver does not write.
+  const unknownRow = (t: Transcript, event: unknown = "fram") => {
+    const { run, process_frame } = only(t, "policies");
+    insert(t, 1, { run, process_frame, event } as ReceiverRecord);
+  };
+  const unknownName = /^unknown receiver event name "fram"$/;
+  for (const leg of ["late-ack-end", "fault-none", "live"] as const)
+    await control(
+      `${leg} with a receiver row under an unknown name`,
+      leg,
+      "receiver-stages",
+      (t) => unknownRow(t),
+      "unknown",
+      unknownName,
+    );
+  await control(
+    "the second receiver with a row under an unknown name",
+    "direct",
+    "receiver-stages",
+    (t) =>
+      rewriteSecond(t, (rows) => {
+        // Stamped as the row it follows.
+        const last = required(rows.at(-1));
+        const { run, process_frame, observer_us, ordinal } = last;
+        rows.push({ run, process_frame, observer_us, ordinal, event: "fram" });
+      }),
+    "unknown",
+    unknownName,
+  );
+  await control(
+    "a receiver row whose name is no text",
+    "fault-none",
+    "receiver-stages",
+    (t) => unknownRow(t, 7),
+    "pass",
+    /^observed receiver stages follow/,
+    { overall: "unknown" },
+  );
+  await control(
+    "a draw written twice beside an unknown name",
+    "fault-none",
+    "receiver-stages",
+    (t) => {
+      const row = only(t, "draw");
+      insert(t, t.receiver.indexOf(row) + 1, { ...row });
+      unknownRow(t);
+    },
+    "fail",
+    /^duplicate receiver stage draw /,
+  );
+  await control(
+    "another host end reason beside an unknown name",
+    "late-ack-end",
+    "late-ack",
+    (t) => {
+      const end = required(
+        t.live.flatMap((c) => c.records).find((r) => r.event === "end"),
+      );
+      Object.assign(end, { reason: "shutdown" });
+      unknownRow(t);
+    },
+    "fail",
+    /^host end reason disagrees with disarm$/,
+  );
+  for (const [event, field] of [
+    ["submit_waiting", "queued_us"],
+    ["submit_waiting", "buffered"],
+    ["submit_race_poll", "buffered_before"],
+    ["submit_race_poll", "deadline_us"],
+    ["submit_race_poll", "entered_us"],
+    ["submit_race_poll", "returned_us"],
+    ["submit_race_poll", "packets"],
+    ["ack_sent", "sent_us"],
+  ] as const)
+    for (const value of [undefined, null, "1"])
+      await control(
+        `${event} ${field} ${JSON.stringify(value)}`,
+        "late-ack-end",
+        "late-ack",
+        (t) =>
+          Object.assign(
+            event === "ack_sent" ? submittedRow(t) : only(t, event),
+            { [field]: value },
+          ),
+        "unknown",
+        new RegExp(`field ${field}|${field}`),
+      );
+
+  // The live journal with the first connection cut after picture 1 and the
+  // second run on through picture 2. A relay that did not number its rows could
+  // record the cut connection's receipt of transaction 2 after the cut marker.
+  const shortLive = (t: Transcript, { stale = true } = {}) => {
+    const stream = required(relay(t).find((r) => r.stage)).stream_id;
+    const later = (seq: unknown) => typeof seq === "number" && seq > 1;
+    const mark = relay(t).findIndex((r) => r.event === "cut");
+    const head = relay(t).slice(0, mark);
+    const cut = { ...required(relay(t)[mark]), seq: 1 };
+    const tail = relay(t).slice(mark + 1);
+    const ended = tail.filter((r) => r.record === "end");
+    const open = tail.filter((r) => r.record !== "end");
+    const t_us = required(tail.at(-1)).t_us;
+    const old = required(
+      head.find(
+        (r) =>
+          r.record === "transaction" && r.seq === 2 && r.side === "received",
+      ),
+    );
+    const next = open.map((r) => ({
+      ...r,
+      t_us,
+      seq: 2,
+      sha256: `second-${r.sha256}`,
+    }));
+    numbered(t, [
+      ...head.filter((r) => !later(r.seq)),
+      cut,
+      ...(stale ? [{ ...old, t_us: cut.t_us }] : []),
+      ...open,
+      ...next,
+      ...ended.map((r) => ({ ...r, t_us })),
+    ]);
+    const [first, second] = t.live;
+    required(first).records = required(first).records.filter(
+      (r) => !later(r.sent?.seq ?? r.seq),
+    );
+    const records = required(second).records;
+    records.splice(
+      records.findIndex((r) => r.event === "end"),
+      0,
+      ...records
+        .filter((r) => r.sent || r.event === "ack")
+        .map((r) =>
+          r.sent ? { ...r, sent: { ...r.sent, seq: 2 } } : { ...r, seq: 2 },
+        ),
+    );
+    rewrite(t, () => {
+      t.receiver = t.receiver.filter(
+        (r) => r.stream_id !== stream || !later(r.seq),
+      );
+      t.receiver.push(
+        ...t.receiver
+          .filter((r) => r.event === "ack_sent" && r.stream_id !== stream)
+          .map((r) => ({ ...r, seq: 2, end_offset: undefined })),
+      );
+    });
+  };
+  for (const [label, stale] of [
+    ["", false],
+    [" after the cut connection's late receipt", true],
+  ] as const)
+    await control(
+      `a second connection's next picture${label}`,
+      "live",
+      "relay-leg",
+      (t) => shortLive(t, { stale }),
+      "pass",
+      legBelongs,
+      // The other rules still read the pictures taken from the first one.
+      { overall: "fail" },
+    );
+  await control(
+    "a second connection's next transaction read early after that receipt",
+    "live",
+    "relay-leg",
+    (t) => {
+      shortLive(t);
+      const rows = relay(t).filter(
+        (r) => r.record === "transaction" && r.sha256?.startsWith("second-"),
+      );
+      assert.equal(rows.length, 2);
+      const ack = required(
+        relay(t).find(
+          (r) =>
+            r.stream_id === relay(t).at(-3)?.stream_id &&
+            r.seq === 1 &&
+            r.stage === "submitted",
+        ),
+      );
+      moveTo(t, rows, ack);
+    },
+    "fail",
+    beforeRelease,
+  );
+
+  // A stream is an identity only as a string that names one.
+  const appliedRows = (t: Transcript) => receiptOf(t, 1, "applied");
+  for (const [label, change] of [
+    [
+      "one row of an ACK",
+      (t: Transcript) => {
+        required(appliedRows(t)[0]).stream_id = "";
+      },
+    ],
+    [
+      "both rows of an ACK",
+      (t: Transcript) => {
+        for (const row of appliedRows(t)) row.stream_id = "";
+      },
+    ],
+  ] as const)
+    await control(
+      `an empty stream on ${label}`,
+      "live",
+      "relay-leg",
+      change,
+      "unknown",
+      /stream|relay frame identity/,
+    );
+
+  // The receiver writes the ACK stages only as the stage of ack_sent.
+  const drawUnder = (t: Transcript, event: string) => {
+    const row = only(t, "draw");
+    insert(t, t.receiver.indexOf(row) + 1, {
+      ...row,
+      event: event as ReceiverRecord["event"],
+    });
+  };
+  for (const event of ["received", "applied", "submitted"])
+    await control(
+      `a draw row again under the event name ${event}`,
+      "fault-none",
+      "receiver-stages",
+      (t) => drawUnder(t, event),
+      "unknown",
+      new RegExp(`^unknown receiver event name "${event}"$`),
+    );
+  await control(
+    "a draw written twice beside a row under a stage's name",
+    "fault-none",
+    "receiver-stages",
+    (t) => {
+      drawUnder(t, "draw");
+      drawUnder(t, "applied");
+    },
+    "fail",
+    /^duplicate receiver stage draw /,
+  );
+
+  // A poll under a name the receiver does not write is a gap like a nameless one.
+  await control(
+    "a send drained over two polls, the first under an unknown name",
+    "late-ack-end",
+    "late-ack",
+    (t) => {
+      partly(t, 104);
+      Object.assign(drained(t), { event: "fram" });
+    },
+    "pass",
+    /host end preceded the drained late submitted ACK/,
+    { overall: "unknown" },
+  );
+  await control(
+    "the poll that read the end under an unknown name",
+    "late-ack-close",
+    "late-ack",
+    (t) => {
+      openUnresolved(t, 104);
+      const held = drained(t);
+      beforeDrained(t, {});
+      Object.assign(held, { event: "fram" });
+    },
+    "pass",
+    /host end preceded the unresolved late submitted ACK/,
+    { overall: "unknown" },
+  );
+  return passed;
 }
 
 /** Controls for the posed camera, sub-pixel strips and failed or cut relay rows. */
@@ -10217,7 +15828,6 @@ async function judgeCases(
   baseline: Map<Leg, Transcript>,
   pictures: Pictures,
   scores: PictureScoreCache,
-  unacceptedSend: (t: Transcript, connectionIndex: number) => unknown,
 ) {
   let controls = 0;
   async function judged(
@@ -10877,7 +16487,8 @@ async function judgeCases(
         undeliver(
           find(
             numbered(t),
-            (r) => r.side === "forwarded" && r.stage === "submitted",
+            (r) =>
+              r.side === "forwarded" && r.seq === 2 && r.stage === "submitted",
           ),
         );
       },
@@ -11158,7 +16769,7 @@ async function judgeCases(
     await standIn(
       `the ${leg} submitted ACK`,
       leg,
-      submittedAck,
+      (row) => submittedAck(row) && row.seq === 2,
       "late-ack",
       /missing original\/forwarded late ACK bytes/,
     );
@@ -11582,6 +17193,11 @@ async function judgeCases(
       judge(wrong, name, data());
   }
   // A change of the edge rule moves these counts: judge the change, then them.
+  // One permitted shift draws all the pixels of each wrong picture that passes:
+  // 3 with the camera moved and 1 with it turned. The 2 that pass without their
+  // front quad show none of it and are the right pictures. The one unknown under
+  // each camera change is of one pose, whose rear quad shows only next to the
+  // border, so a picture cannot tell it from a missing quad.
   const sameRight = { pass: 38, unknown: 2 };
   for (const [name, found, expected] of [
     [
@@ -11597,8 +17213,8 @@ async function judgeCases(
         "rear missing": { fail: 39, unknown: 1 },
         "HUD black": { fail: 40 },
         "next state": { fail: 40 },
-        "camera moved 0.02": { fail: 33, pass: 5, unknown: 2 },
-        "camera turned 0.3": { fail: 29, pass: 9, unknown: 2 },
+        "camera moved 0.02": { fail: 36, pass: 3, unknown: 1 },
+        "camera turned 0.3": { fail: 38, pass: 1, unknown: 1 },
         "shifted 3 px": { fail: 40 },
       },
     ],
