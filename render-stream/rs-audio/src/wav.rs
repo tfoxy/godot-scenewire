@@ -40,7 +40,7 @@ fn u32_at(bytes: &[u8], at: usize) -> u32 {
 pub(crate) struct Layout {
     pub rate: u32,
     /// The channels the file holds, of which [`Layout::kept`] are read.
-    channels: usize,
+    pub channels: usize,
     /// The offset of the first sample.
     data: usize,
     /// Whole frames, at least one.
@@ -58,10 +58,28 @@ impl Layout {
         let at = self.data + 2 * (frame * self.channels + channel);
         i16::from_le_bytes([bytes[at], bytes[at + 1]])
     }
+
+    /// The whole frames that `bytes`, the file as far as it is here, holds.
+    pub fn arrived(&self, bytes: &[u8]) -> usize {
+        (bytes.len().saturating_sub(self.data) / (2 * self.channels)).min(self.frames)
+    }
 }
 
 /// Reads the header alone. A WAV this accepts decodes.
 pub(crate) fn parse_wav(bytes: &[u8]) -> Result<Layout, ProtocolError> {
+    read_header(bytes, true)?.ok_or(ProtocolError("wav-data"))
+}
+
+/// The header of a file of which `bytes` is the start: `None` while it is not all here. The
+/// frames are those the `data` chunk declares, of which [`Layout::arrived`] counts what is here.
+pub(crate) fn parse_wav_start(bytes: &[u8]) -> Result<Option<Layout>, ProtocolError> {
+    read_header(bytes, false)
+}
+
+fn read_header(bytes: &[u8], whole: bool) -> Result<Option<Layout>, ProtocolError> {
+    if bytes.len() < 12 && !whole {
+        return Ok(None);
+    }
     require(
         bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WAVE",
         "wav-riff",
@@ -70,7 +88,15 @@ pub(crate) fn parse_wav(bytes: &[u8]) -> Result<Layout, ProtocolError> {
     let mut rest = &bytes[12..];
     while rest.len() >= 8 {
         let size = u32_at(rest, 4) as usize;
-        let body = rest[8..].get(..size).ok_or(ProtocolError("wav-chunk"))?;
+        let body = rest[8..].get(..size);
+        let data = &rest[..4] == b"data";
+        let body = match body {
+            Some(body) => body,
+            None if whole => return Err(ProtocolError("wav-chunk")),
+            // The samples themselves need not be here.
+            None if data => &[],
+            None => return Ok(None),
+        };
         match &rest[..4] {
             b"fmt " => {
                 require(body.len() >= 16, "wav-format")?;
@@ -87,21 +113,25 @@ pub(crate) fn parse_wav(bytes: &[u8]) -> Result<Layout, ProtocolError> {
             }
             b"data" => {
                 let (channels, rate) = format.ok_or(ProtocolError("wav-format"))?;
-                let frames = body.len() / (2 * channels);
+                let frames = size / (2 * channels);
                 require(frames > 0, "wav-empty")?;
-                return Ok(Layout {
+                return Ok(Some(Layout {
                     rate,
                     channels,
                     data: bytes.len() - rest.len() + 8,
                     frames,
-                });
+                }));
             }
             _ => {}
         }
         // Chunks are padded to an even length.
         rest = rest.get(8 + size + (size & 1)..).unwrap_or(&[]);
     }
-    Err(ProtocolError("wav-data"))
+    if whole {
+        Err(ProtocolError("wav-data"))
+    } else {
+        Ok(None)
+    }
 }
 
 pub fn decode_wav(bytes: &[u8]) -> Result<Wav, ProtocolError> {
@@ -171,6 +201,24 @@ mod tests {
         extensible[24] = PCM as u8;
         let wav = decode_wav(&riff(&[chunk(b"fmt ", &extensible), data(&[7])])).unwrap();
         assert_eq!(wav.pcm, [7]);
+    }
+
+    #[test]
+    fn the_header_is_read_once_it_is_here_and_the_frames_as_they_come() {
+        let file = riff(&[format(PCM, 2, 8000, 16), data(&[1, 2, 3, 4, 5, 6])]);
+        let header = file.len() - 12;
+        for length in 0..header {
+            assert_eq!(parse_wav_start(&file[..length]), Ok(None), "{length}");
+        }
+        for length in header..=file.len() {
+            let layout = parse_wav_start(&file[..length]).unwrap().expect("header");
+            assert_eq!(layout.frames, 3);
+            assert_eq!(layout.arrived(&file[..length]), (length - header) / 4);
+        }
+        assert_eq!(
+            parse_wav_start(b"RIFX00000000"),
+            Err(ProtocolError("wav-riff"))
+        );
     }
 
     #[test]

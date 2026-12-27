@@ -144,6 +144,13 @@ fn the_owners_close_is_final() {
             "channels": 2, "rate": 48000, "length_ms": 1.0,
             "loop": {"mode": "disabled", "begin": 0, "end": 0}, "store": true}),
     );
+    // Later than the wait for a new sample's route.
+    client.now += render_stream_audio::NEW_SAMPLE_HOLD_MS;
+    client.event(
+        "start",
+        json!({"voice": 1, "sample": 1, "bus": 0, "offset_s": 0, "pitch": 1,
+            "volumes": [1, 1, 0, 0, 0, 0, 0, 0]}),
+    );
     client.lane_block(1, 1, 0);
     client.session.close(&mut client.wire);
     assert_eq!(client.wire.closes, [(1000, "client-close".to_owned())]);

@@ -37,7 +37,9 @@ render-stream-net = { path = "../rs-net" }
 flate2 = "1"
 # tests/audio.rs's WebSocket host (the audio client's own dependency).
 tokio-tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
-tokio = { version = "1", features = ["rt-multi-thread", "net", "time"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "time"] }
+# tests/audio/paced.rs's WebTransport host, which sends a body in steps (the features rs-net has).
+wtransport = { version = "0.7.2", default-features = false, features = ["ring", "quinn"] }
 
 # The vendored wtransport the client is built on (rs-net/vendor/RENDER-STREAM-PATCH.md). `[patch]`
 # applies only in the root package, so every package that builds the client repeats it.

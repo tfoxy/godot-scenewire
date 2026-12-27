@@ -6,7 +6,8 @@ extends SceneTree
 ##
 ## Environment: RS_AUDIO_CARRIER (wt or ws), RS_AUDIO_URL, RS_AUDIO_CERT_SHA256 (wt),
 ## RS_AUDIO_RESOURCE_BASE (ws), RS_AUDIO_CREDENTIAL_FILE, RS_AUDIO_VIEW_TOKEN, RS_AUDIO_COMMANDS
-## (rs_live_host's --audio-commands file), RS_AUDIO_OUT (a directory).
+## (rs_live_host's --audio-commands file), RS_AUDIO_OUT (a directory), RS_AUDIO_MP3 ("1": the run of
+## the host's MP3 sample alone, _sample_arriving()).
 
 const EXTENSION: String = "res://ext/rs_core.gdextension"
 ## Preloaded: a project imported before the wrapper was added does not know its class name.
@@ -136,6 +137,10 @@ func _run() -> void:
 	_capture.buffer_length = 2.0
 	AudioServer.add_bus_effect(bus, _capture)
 
+	if OS.get_environment("RS_AUDIO_MP3") == "1":
+		await _sample_arriving()
+		_finish()
+		return
 	var track: AudioTrack = _node()
 	await _play(track)
 	track.queue_free()
@@ -194,6 +199,28 @@ func _play(track: AudioTrack) -> void:
 	await _record("reopened", 1.5, "cue")
 	var counters: Dictionary = track.counters()
 	_check(counters.get("sample_fetches_failed") == 0 and counters.get("samples_unplayable") == 0, "the sample played: %s" % str(counters))
+
+
+## The host's MP3 sample, played while it arrives. The relay between host and client keeps the later
+## part of the file from `hold` to `release`, so what "held" carries was heard before the last piece
+## reached the client. "again" plays the sample once more, from what was kept.
+func _sample_arriving() -> void:
+	var track: AudioTrack = _node()
+	_check(_open(track) == "", "open")
+	await _playing(track)
+	# The demo's lane would sound over the sample and fill the relay.
+	_command("quiet")
+	await _wait(1.0)
+	_command("hold")
+	await _wait(0.5)
+	await _record("held", 2.5, "mp3")
+	await _record("released", 2.0, "release")
+	await _wait(3.0)
+	await _record("again", 4.0, "mp3")
+	var counters: Dictionary = track.counters()
+	_check(counters.get("sample_fetches_failed") == 0 and counters.get("samples_unplayable") == 0, "the sample played: %s" % str(counters))
+	track.close()
+	_check(_settles_at(0), "close ends the thread: %d" % _threads())
 
 
 ## Reports come as blocks arrive, which is not always their order, so the gaps are counted over the

@@ -50,7 +50,8 @@ pub trait Link {
     /// Queues a control text. False when the connection takes none.
     fn send_text(&mut self, text: &str) -> bool;
     /// Requests a resource with `token` as its bearer token, none when it is empty, in no
-    /// coding, and returns the request's id, which [`Session::resource`] answers.
+    /// coding, and returns the request's id, which [`Session::resource`], or
+    /// [`Session::resource_head`] and what follows it, answers.
     fn get(&mut self, path: &str, token: &str) -> u64;
     fn cancel(&mut self, id: u64);
     /// Ends the connection. [`Session::closed`] still follows.
@@ -191,6 +192,13 @@ struct Closing {
     policy: Policy,
 }
 
+/// A sample asset asked for and not yet answered in full.
+struct Fetch {
+    hash: Sha256Hex,
+    /// Of the body so far, once the head said that one follows.
+    digest: Option<sha2::Sha256>,
+}
+
 /// Everything that belongs to one connection.
 #[derive(Default)]
 struct Connection {
@@ -218,7 +226,7 @@ struct Connection {
     /// The take-block bytes a WebSocket has handled, and those last acknowledged.
     take_bytes: u64,
     acked_take_bytes: u64,
-    fetches: HashMap<u64, Sha256Hex>,
+    fetches: HashMap<u64, Fetch>,
     /// The requests that got no reply, each with the time it counts as failed, soonest first.
     unanswered: VecDeque<(f64, Sha256Hex)>,
 }
@@ -246,7 +254,7 @@ impl Session {
             credential: &config.credential,
             client: config.client.as_deref(),
             view: None,
-            sample_codecs: &[SampleCodec::Wav],
+            sample_codecs: &[SampleCodec::OggVorbis, SampleCodec::Mp3, SampleCodec::Wav],
             credit: config.websocket,
         }
         .encode()
@@ -314,6 +322,7 @@ impl Session {
         self.control.pump();
         self.run_timers(link, now_ms);
         if self.live().is_some() {
+            self.control.wake_voices(now_ms);
             self.control.convert_sample(now_ms);
         }
         self.settle(link, now_ms)
@@ -530,7 +539,11 @@ impl Session {
             if connection.closing.is_none() {
                 let path = format!("/resources/sha256/{}", fetch.hash);
                 let id = link.get(&path, view_token);
-                connection.fetches.insert(id, fetch.hash);
+                let fetch = Fetch {
+                    hash: fetch.hash,
+                    digest: None,
+                };
+                connection.fetches.insert(id, fetch);
             }
         }
         self.flush(link, now_ms);
@@ -540,6 +553,7 @@ impl Session {
     fn next_wake(&mut self, now_ms: f64) -> Option<f64> {
         let pending = self.control.counters().commands_pending > 0;
         let converting = self.control.converting();
+        let voices_due = self.control.voices_due_ms();
         let connection = self.live()?;
         let Some(ready) = &connection.ready else {
             return Some(connection.ready_by_ms);
@@ -552,6 +566,7 @@ impl Session {
             Some(ready.probe_at_ms),
             ready.flush_at_ms,
             connection.unanswered.front().map(|(at_ms, _)| *at_ms),
+            voices_due,
             pending.then_some(now_ms + PUMP_MS),
             converting.then_some(now_ms),
         ]

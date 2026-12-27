@@ -2,7 +2,7 @@
 //! Each test binary uses its own part.
 #![allow(dead_code)]
 
-use render_stream_audio::{decode_host_text, Control, HostEvent, HostText, Sha256Hex};
+use render_stream_audio::{decode_host_text, decode_wav, Control, HostEvent, HostText, Sha256Hex};
 use serde_json::{json, Value};
 
 /// A canonical PCM16 WAV.
@@ -38,8 +38,6 @@ pub struct SampleDef {
     pub begin: u32,
     pub end: u32,
     pub store: bool,
-    /// The registration's own rate, in which the loop points are.
-    pub rate: u32,
 }
 
 impl SampleDef {
@@ -50,7 +48,6 @@ impl SampleDef {
             begin: 0,
             end: 0,
             store: true,
-            rate: 48_000,
         }
     }
 
@@ -58,6 +55,73 @@ impl SampleDef {
         (self.mode, self.begin, self.end) = (mode, begin, end);
         self
     }
+}
+
+/// When the helpers' samples are registered on the caller's clock: long enough before anything
+/// that their voices do not wait for a route.
+pub const REGISTERED_MS: f64 = -render_stream_audio::NEW_SAMPLE_HOLD_MS;
+
+/// The registration of one file, as long as it says: what a voice needs to play it while it
+/// arrives. The loop is in the file's own units, frames of a WAV and else seconds.
+pub struct File<'a> {
+    pub codec: &'static str,
+    pub bytes: &'a [u8],
+    pub channels: u16,
+    pub rate: u32,
+    pub length_ms: f64,
+}
+
+pub fn register_file(
+    control: &mut Control,
+    id: u32,
+    file: &File,
+    looping: (&str, f64, f64),
+    store: bool,
+) {
+    register_file_of(control, id, id, file, looping, store);
+}
+
+/// [`register_file`] for a sample whose asset is sample `asset`'s.
+pub fn register_file_of(
+    control: &mut Control,
+    id: u32,
+    asset: u32,
+    file: &File,
+    (mode, begin, end): (&str, f64, f64),
+    store: bool,
+) {
+    send_at(
+        control,
+        "sample",
+        0,
+        REGISTERED_MS,
+        json!({"id": id,
+            "variants": [{"codec": file.codec, "hash": hash(asset).to_string(),
+                "bytes": file.bytes.len()}],
+            "channels": file.channels, "rate": file.rate, "length_ms": file.length_ms,
+            "loop": {"mode": mode, "begin": begin, "end": end}, "store": store}),
+    );
+}
+
+/// Hands on the bytes of a fetched asset from `sent` to `to`, and converts what arrived at
+/// `now_ms`.
+pub fn pieces(
+    control: &mut Control,
+    hash: Sha256Hex,
+    bytes: &[u8],
+    sent: &mut usize,
+    to: usize,
+    now_ms: f64,
+) {
+    let to = to.min(bytes.len());
+    if to > *sent {
+        control.sample_piece(hash, &bytes[*sent..to]);
+        *sent = to;
+        if to == bytes.len() {
+            control.sample_end(hash).expect("sample end");
+        }
+    }
+    while control.convert_sample(now_ms) {}
 }
 
 /// Hands the Godot side one event of capture time `t_us`, at `t_us` on the caller's clock too.
@@ -85,23 +149,54 @@ pub fn send_at(control: &mut Control, kind: &str, t_us: u64, now_ms: f64, member
     .unwrap_or_else(|e| panic!("{e}: {text}"));
 }
 
-pub fn register(control: &mut Control, def: &SampleDef) {
-    send(
+/// What a registration says of `asset`: its channels, rate and length as a WAV, or a mono of
+/// no length for one that is none.
+pub fn described(asset: &[u8]) -> (u8, u32, f64) {
+    decode_wav(asset).map_or((1, 48_000, 0.0), |wav| {
+        let length_ms = wav.frames() as f64 * 1000.0 / f64::from(wav.rate);
+        (wav.channels, wav.rate, length_ms)
+    })
+}
+
+/// Registers sample `def` of the asset `asset`, which [`hash`] of its id names.
+pub fn register(control: &mut Control, def: &SampleDef, asset: &[u8]) {
+    register_as(control, def.id, def, asset);
+}
+
+/// [`register`] under `id`, for the asset of `def`.
+fn register_as(control: &mut Control, id: u32, def: &SampleDef, asset: &[u8]) {
+    let (channels, rate, length_ms) = described(asset);
+    send_at(
         control,
         "sample",
         0,
-        json!({"id": def.id,
-            "variants": [{"codec": "wav", "hash": hash(def.id).to_string(), "bytes": 1}],
-            "channels": 1, "rate": def.rate, "length_ms": 1,
+        REGISTERED_MS,
+        json!({"id": id,
+            "variants": [{"codec": "wav", "hash": hash(def.id).to_string(),
+                "bytes": asset.len()}],
+            "channels": channels, "rate": rate, "length_ms": length_ms,
             "loop": {"mode": def.mode, "begin": def.begin, "end": def.end},
             "store": def.store}),
     );
 }
 
-/// Registers the sample and answers its fetch with `pcm` at `rate`.
+/// Registers the sample and brings `pcm` at `rate` into the cache. Only a voice makes the mixer
+/// ask, so a first one does: its own sample, of the same asset, has a loop that cannot be, so
+/// it is given up, and counted as silent, once the asset is here. The mixer's render side
+/// hears nothing of it.
 pub fn load(control: &mut Control, def: &SampleDef, rate: u32, channels: u16, pcm: &[i16]) {
-    register(control, def);
-    deliver(control, hash(def.id), &wav(rate, channels, pcm));
+    let asset = wav(rate, channels, pcm);
+    register(control, def, &asset);
+    let loader = u32::MAX - def.id;
+    let cannot_be = SampleDef {
+        mode: "forward",
+        begin: u32::MAX,
+        end: 1,
+        ..*def
+    };
+    register_as(control, loader, &cannot_be, &asset);
+    Voice::new(u32::MAX, loader).start(control, 0);
+    deliver(control, hash(def.id), &asset);
 }
 
 /// Answers a fetch and converts what arrived, as the wakes of a session do.

@@ -9,11 +9,13 @@
 //! [`mixer()`] makes the two sides that play a stream: [`Control`] and [`Render`]. A
 //! [`Session`] runs a track over the connections its owner makes and drives the control side.
 
+mod arriving;
 mod block;
 mod buses;
 mod client_text;
 mod clock;
 mod convert;
+mod decode;
 mod handshake;
 mod hex;
 mod host_text;
@@ -52,8 +54,9 @@ pub use host_text::{
 pub use key::{canonical_key, float_r, key_id, KEY_MAX_BYTES};
 pub use mixer::{
     mixer, Control, Counters, FetchFailure, LaneOutcome, LaneReport, Render, SampleFetch, Volume,
-    COMMAND_QUEUE_MAX, LANE_BLOCKS_MAX, LANE_REPORTS_MAX, PENDING_MAX, RETURN_SLOTS_MAX,
-    SAMPLE_EVENTS_MAX, SAMPLE_RETRY_MS, SAMPLE_VOICES_MAX, VOICES_MAX,
+    COMMAND_QUEUE_MAX, LANE_BLOCKS_MAX, LANE_REPORTS_MAX, LATE_ONE_SHOT_MS, NEW_SAMPLE_HOLD_MS,
+    PENDING_MAX, RETURN_SLOTS_MAX, SAMPLE_EVENTS_MAX, SAMPLE_RETRY_MS, SAMPLE_VOICES_MAX,
+    SNAPSHOT_HOLD_MS, VOICES_MAX,
 };
 pub use prefix::{decode_prefix, encode_prefix, MediaPrefix};
 pub use sample_cache::SAMPLE_CACHE_MAX_BYTES;

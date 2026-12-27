@@ -27,11 +27,12 @@ use tokio_tungstenite::{client_async_with_config, WebSocketStream};
 
 use super::server::{Lookup, Server, Stream, SYSTEM_LOOKUP};
 use super::{
-    finish, AudioClient, AudioEnd, AudioHandle, AudioSink, Command, Commands, EndOnExit, Event, Gate, Gets, Session,
-    AUDIO_PROTOCOL,
+    finish, AudioClient, AudioEnd, AudioHandle, AudioSink, Command, Commands, EndOnExit, Event, Gate, Get, Gets,
+    Session, AUDIO_PROTOCOL,
 };
 use crate::close::truncate_reason;
 use crate::net::{self, End};
+use crate::resource::Part;
 
 /// What the upgrade asks for and its answer must name.
 const SUBPROTOCOL: &str = "render-stream-audio.1";
@@ -59,6 +60,8 @@ pub struct WebSocketOptions {
     /// For `wss`, the trusted certificate authorities as PEM text; empty means the built-in
     /// Mozilla list.
     pub authorities_pem: String,
+    /// How long a reply to [`AudioHandle::get_pieces`], or a next piece of one, may take.
+    pub stall_timeout: Duration,
 }
 
 impl WebSocketOptions {
@@ -68,6 +71,7 @@ impl WebSocketOptions {
             resource_base: resource_base.into(),
             connect_timeout: crate::DEFAULT_CONNECT_TIMEOUT,
             authorities_pem: String::new(),
+            stall_timeout: crate::DEFAULT_IDLE_TIMEOUT,
         }
     }
 }
@@ -75,6 +79,7 @@ impl WebSocketOptions {
 struct Target {
     request: Request,
     server: Arc<Server>,
+    stall_timeout: Duration,
 }
 
 fn target(options: &WebSocketOptions, lookup: Lookup) -> Result<Target, String> {
@@ -83,7 +88,7 @@ fn target(options: &WebSocketOptions, lookup: Lookup) -> Result<Target, String> 
     // The error could quote the URL.
     let mut request = url.as_str().into_client_request().map_err(|_| "unusable WebSocket URL")?;
     request.headers_mut().insert(SEC_WEBSOCKET_PROTOCOL, HeaderValue::from_static(SUBPROTOCOL));
-    Ok(Target { request, server: Arc::new(server) })
+    Ok(Target { request, server: Arc::new(server), stall_timeout: options.stall_timeout })
 }
 
 impl AudioClient {
@@ -254,7 +259,9 @@ async fn close(
     })
     .await;
     let Ok(Ok(Ok(sink))) = written else { return };
-    let Ok(mut socket) = stream.reunite(sink) else { return };
+    let Ok(mut socket) = stream.reunite(sink) else {
+        return;
+    };
     // Closing a socket with unread data resets it, which could take the close frame with it.
     let io = socket.get_mut();
     let _ = timeout(CLOSE_WAIT, async {
@@ -265,9 +272,19 @@ async fn close(
     .await;
 }
 
-fn get_on_connection(gets: &mut Gets, server: &Arc<Server>, id: u64, path: String, token: String) {
+fn get_on_connection(gets: &mut Gets, server: &Arc<Server>, get: Get) {
     let server = server.clone();
-    gets.start(id, async move { server.get(&path, &token).await });
+    let Get { id, path, token, pieces } = get;
+    if pieces {
+        let (parts, stall) = (gets.parts_of(id), gets.stall);
+        gets.start(id, async move {
+            let result = server.get_pieces(&path, &token, stall, &parts).await;
+            let _ = parts.send(Part::End(result)).await;
+            None
+        });
+    } else {
+        gets.start(id, async move { Some((id, server.get(&path, &token).await)) });
+    }
 }
 
 impl Session<'_> {
@@ -283,7 +300,7 @@ impl Session<'_> {
             Some(Command::Text(text)) => {
                 let _ = messages.send(Message::text(text));
             }
-            Some(Command::Get { id, path, token }) => get_on_connection(gets, server, id, path, token),
+            Some(Command::Get(get)) => get_on_connection(gets, server, get),
             Some(Command::Cancel(id)) => gets.cancel(id),
             Some(Command::Close) => return Some(self.asked_close()),
             Some(Command::Stop) | None => return Some(End::Dropped),
@@ -305,8 +322,8 @@ impl Session<'_> {
                         Err(_) => return AudioEnd::NoAnswer,
                     },
                     command = commands.recv() => match command {
-                        Some(Command::Get { id, path, token }) => waiting.push((id, path, token)),
-                        Some(Command::Cancel(id)) => waiting.retain(|(i, ..)| *i != id),
+                        Some(Command::Get(get)) => waiting.push(get),
+                        Some(Command::Cancel(id)) => waiting.retain(|get: &Get| get.id != id),
                         // No text is taken before the session opens.
                         Some(Command::Text(_)) => {}
                         Some(Command::Close | Command::Stop) | None => return shared.requested_end(),
@@ -318,9 +335,9 @@ impl Session<'_> {
         let (sink, mut stream) = socket.split();
         let (messages, queued) = mpsc::unbounded_channel();
         let mut writer = tokio::spawn(write(sink, queued));
-        let mut gets = Gets::new(MAX_GETS);
-        for (id, path, token) in waiting {
-            get_on_connection(&mut gets, &target.server, id, path, token);
+        let mut gets = Gets::new(MAX_GETS, target.stall_timeout);
+        for get in waiting {
+            get_on_connection(&mut gets, &target.server, get);
         }
         if !shared.ending() {
             shared.set_gate(Gate::Opening);
@@ -334,7 +351,9 @@ impl Session<'_> {
         let end = 'open: loop {
             // What the calls so far asked for comes before anything else.
             for _ in 0..commands.len() {
-                let Ok(command) = commands.try_recv() else { break };
+                let Ok(command) = commands.try_recv() else {
+                    break;
+                };
                 if let Some(end) = self.websocket_command(Some(command), &messages, &mut gets, &target.server) {
                     break 'open end;
                 }
@@ -378,10 +397,11 @@ impl Session<'_> {
                     break End::Fault(1006, truncate_reason(&error).to_string());
                 }
                 Some(done) = gets.tasks.join_next() => {
-                    if let Ok(answer) = done {
+                    if let Ok(Some(answer)) = done {
                         self.answer(&mut gets, answer);
                     }
                 }
+                Some(part) = gets.parts.recv() => self.part(&mut gets, part),
                 () = sleep_until(wake.unwrap_or_else(Instant::now).into()), if wake.is_some() => self.woken(),
             }
         };
@@ -405,9 +425,12 @@ impl Session<'_> {
         };
         // Answers that have arrived are delivered; the other requests end with the session.
         while let Some(done) = gets.tasks.try_join_next() {
-            if let Ok(answer) = done {
+            if let Ok(Some(answer)) = done {
                 self.answer(&mut gets, answer);
             }
+        }
+        while let Ok(part) = gets.parts.try_recv() {
+            self.part(&mut gets, part);
         }
         AudioEnd::Closed { code, reason }
     }

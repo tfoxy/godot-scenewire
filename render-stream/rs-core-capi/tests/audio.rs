@@ -5,6 +5,8 @@
 
 #[path = "../../rs-net/tests/common/mod.rs"]
 mod common;
+#[path = "audio/paced.rs"]
+mod paced;
 
 use common::{Ev, Harness, Opts, TOKEN};
 use render_stream_audio::{
@@ -28,7 +30,8 @@ const SP24: &str = "render-stream.24";
 const CREDENTIAL: &str = "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd";
 const BANK: &str = "000102030405060708090a0b0c0d0e0f";
 const TAKE_HASH: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
-const SAMPLE_HASH: &str = "101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f";
+/// The digest of `wav(9600)`, which the client checks the body against.
+const SAMPLE_HASH: &str = "ea1e4f9be998c1a4724448a0de0c5b859b6031d1bda9cba0e23c6a7de90500cc";
 const KEY: &str = "event:/test/ui/click";
 const RATE: u32 = 48_000;
 /// The amplitude of the PCM the host sends, and what a mix of it reaches.
@@ -580,6 +583,8 @@ struct Served {
     sessions: Mutex<Vec<WsSession>>,
     /// The path and the `Authorization` of each asset request.
     requests: Mutex<Vec<(String, String)>>,
+    /// When set, the asset is served by the test's steps.
+    paced: Mutex<Option<paced::Paced>>,
 }
 
 /// A server of the host's WebSocket carriage: sessions on `/render-stream`, assets on the same
@@ -736,6 +741,12 @@ fn answer(mut stream: TcpStream, served: &Served) {
         .lock()
         .unwrap()
         .push((path.clone(), authorization));
+    if path == wanted {
+        let paced = served.paced.lock().unwrap().clone();
+        if let Some(paced) = paced {
+            return paced.http(stream);
+        }
+    }
     let body = if path == wanted {
         wav(9600)
     } else {

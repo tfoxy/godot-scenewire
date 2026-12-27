@@ -6,7 +6,10 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
-pub use godot::{FetchFailure, SampleFetch, SAMPLE_RETRY_MS};
+pub use godot::{
+    FetchFailure, SampleFetch, LATE_ONE_SHOT_MS, NEW_SAMPLE_HOLD_MS, SAMPLE_RETRY_MS,
+    SNAPSHOT_HOLD_MS,
+};
 
 use godot::Godot;
 
@@ -133,6 +136,7 @@ impl Control {
             samples_unplayable: self.samples_unplayable,
             sample_fetches_failed: self.sample_fetches_failed,
             sample_voices_silent: self.sample_voices_silent,
+            sample_underruns: load(&self.shared.sample_underruns),
             overflow_epochs: self.overflow_epochs,
             takes_not_kept: self.takes_not_kept,
             commands_pending: self.pending.len(),

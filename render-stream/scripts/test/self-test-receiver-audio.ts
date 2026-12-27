@@ -1,13 +1,19 @@
 // The judging of receiver-audio.ts's recordings, on synthetic ones: what it must pass and what it
 // must fail. No Godot and no host.
 import { strict as assert } from "node:assert";
+import { once } from "node:events";
+import { type AddressInfo, connect, createServer } from "node:net";
+import { setTimeout as sleep } from "node:timers/promises";
 import {
   judgeAudible,
   judgeSilent,
   LANE_HZ,
+  MP3_BYTES,
+  MP3_PASSED,
   PEAK,
   SAMPLE_HZ,
   TAKE_HZ,
+  tcpRelay,
 } from "./receiver-audio";
 
 const RATE = 44100;
@@ -70,6 +76,37 @@ for (const name of ["muted", "stopped", "closed", "orphan"]) {
   assert.deepEqual(failed(judgeSilent, name, quiet, quiet), []);
   assert.equal(failed(judgeSilent, name, quiet, loud).length, 1, name);
   assert.equal(failed(judgeSilent, name, loud, quiet).length, 1, name);
+}
+
+// The TCP relay knows the MP3's answer by its header, also one that arrives in two reads.
+{
+  const header = `HTTP/1.1 200 OK\r\ncontent-length: ${MP3_BYTES}\r\n\r\n`;
+  const answer = Buffer.concat([Buffer.from(header), Buffer.alloc(MP3_BYTES)]);
+  const host = createServer((socket) => {
+    socket.once("data", async () => {
+      // Inside the name of the length's field.
+      socket.write(answer.subarray(0, 30));
+      await sleep(100);
+      socket.end(answer.subarray(30));
+    });
+  });
+  await once(host.listen(0, "127.0.0.1"), "listening");
+  const relay = await tcpRelay((host.address() as AddressInfo).port);
+  const client = connect(relay.port, "127.0.0.1");
+  let got = 0;
+  client.on("data", (data) => {
+    got += data.length;
+  });
+  const closed = once(client, "close");
+  client.write("GET / HTTP/1.1\r\n\r\n");
+  await sleep(500);
+  assert.equal(relay.files?.(), 1);
+  assert.equal(got, header.length + MP3_PASSED);
+  assert.equal(relay.release(), MP3_BYTES - MP3_PASSED);
+  await closed;
+  assert.equal(got, answer.length);
+  relay.close();
+  host.close();
 }
 
 console.log("self-test-receiver-audio: all pass");

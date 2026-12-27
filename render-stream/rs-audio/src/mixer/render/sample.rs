@@ -10,7 +10,7 @@
 
 use super::{release, Slot, NO_SLOT, QUANTUM};
 use crate::buses::{bus_gain, BusGain};
-use crate::mixer::{Memory, Returned, Route, SampleSpec, VoiceOp};
+use crate::mixer::{Geometry, Memory, Returned, Route, SamplePcm, SampleSpec, VoiceOp};
 use crate::spsc::Producer;
 
 /// A command that waits in a slot for its frame.
@@ -108,6 +108,11 @@ pub(super) struct SampleVoice {
     /// The waiting commands, in the order they arrived.
     head: u16,
     tail: u16,
+    /// The voice has reached the end of what has arrived, and is silent until more does.
+    starved: bool,
+    /// How far a sample that is arriving has come, as this quantum sees it: its frames, and
+    /// whether they are all. One look, so that the timeline and the reading agree.
+    arrived: (usize, bool),
 }
 
 /// `position` brought back into a loop it has run past the end of, in whatever unit the three
@@ -125,32 +130,30 @@ fn wrap(looping: bool, position: f64, start: f64, end: f64) -> f64 {
     }
 }
 
-/// Both channels of the PCM at `x` frames.
-fn read(pcm: &[i16], channels: usize, x: f64) -> [f64; 2] {
-    let last = (pcm.len() / channels).saturating_sub(1);
+/// Both channels of the PCM at `x` frames, of which `last` is the last.
+fn read(sample: &impl Fn(usize) -> i16, channels: usize, last: usize, x: f64) -> [f64; 2] {
     let x = x.max(0.0).min(last as f64);
     let i = x as usize;
     let frac = x - i as f64;
     let j = (i + 1).min(last);
     [0, 1].map(|channel| {
         let channel = channel.min(channels - 1);
-        let a = f64::from(pcm[i * channels + channel]) / 32768.0;
-        let b = f64::from(pcm[j * channels + channel]) / 32768.0;
+        let a = f64::from(sample(i * channels + channel)) / 32768.0;
+        let b = f64::from(sample(j * channels + channel)) / 32768.0;
         a + (b - a) * frac
     })
 }
 
-/// Both channels at `position` on the voice's timeline: between two of its frames.
-fn sample_at(spec: &SampleSpec, pcm: &[i16], position: f64) -> [f64; 2] {
+/// The two frames of the voice's timeline around `position`, each as the sample's frame it
+/// reads, and how far the position is from the first to the second.
+fn frames_at(spec: &SampleSpec, position: f64) -> (f64, f64, f64) {
     let shape = spec.geometry;
-    let channels = usize::from(spec.channels);
-    let at = |frame: f64| {
-        let source = if frame >= shape.mirror_from {
+    let source = |frame: f64| {
+        if frame >= shape.mirror_from {
             shape.fold - frame
         } else {
             frame
-        };
-        read(pcm, channels, source)
+        }
     };
     let i = position.floor();
     let frac = position - i;
@@ -162,23 +165,43 @@ fn sample_at(spec: &SampleSpec, pcm: &[i16], position: f64) -> [f64; 2] {
             i
         };
     }
-    let (a, b) = (at(i), at(next));
-    [a[0] + (b[0] - a[0]) * frac, a[1] + (b[1] - a[1]) * frac]
+    (source(i), source(next), frac)
+}
+
+/// The loop that a voice's time goes round: the geometry's, or while the loop's end is still to
+/// arrive the declared one. A voice is let start by the place that one puts it at.
+fn loop_of_time(spec: &SampleSpec) -> Geometry {
+    let shape = spec.geometry;
+    if shape.loop_end_s.is_finite() {
+        return shape;
+    }
+    spec.points.geometry(f64::INFINITY).unwrap_or(shape)
+}
+
+/// The PCM a voice reads, as far as it is here.
+struct Source<F> {
+    /// The interleaved sample at a place.
+    sample: F,
+    /// The last frame that is here.
+    last: usize,
+    /// More frames follow the last.
+    more: bool,
 }
 
 impl SampleVoice {
     /// A voice that starts at `now_s`. None when a one-shot has nothing left to play.
     pub fn start(mut spec: SampleSpec, slot: u16, now_s: f64, output_rate: f64) -> Option<Self> {
         let shape = spec.geometry;
+        let time = loop_of_time(&spec);
         // A loop that starts late starts further on.
         if let Some(due_s) = spec.due_s {
             spec.position_s += (now_s - due_s).max(0.0) * spec.pitch;
         }
         let position_s = wrap(
-            shape.looping,
+            time.looping,
             spec.position_s,
-            shape.loop_start_s,
-            shape.loop_end_s,
+            time.loop_start_s,
+            time.loop_end_s,
         );
         let pos = start_position(position_s, output_rate);
         if !shape.looping && pos >= shape.length {
@@ -197,6 +220,8 @@ impl SampleVoice {
             logical_at_s: now_s,
             head: NO_SLOT,
             tail: NO_SLOT,
+            starved: false,
+            arrived: (0, false),
         })
     }
 
@@ -205,7 +230,7 @@ impl SampleVoice {
     }
 
     pub fn playing(&self) -> bool {
-        !self.spec.paused
+        !self.spec.paused && !self.starved
     }
 
     /// Adds `slot`, which holds an event, to the waiting commands.
@@ -249,7 +274,7 @@ impl SampleVoice {
             return false;
         };
         if !self.spec.paused {
-            let shape = self.spec.geometry;
+            let shape = loop_of_time(&self.spec);
             let elapsed_s = (at_s - self.logical_at_s).max(0.0);
             self.logical_s = wrap(
                 shape.looping,
@@ -294,8 +319,68 @@ impl SampleVoice {
         false
     }
 
+    /// Takes the timeline of a sample that is arriving as far as it is here now. False when
+    /// the sample turns out not to hold the loop.
+    fn follow(&mut self, slots: &[Slot]) -> bool {
+        let Some(Memory::Sample(SamplePcm::Arriving(arriving))) =
+            &slots[usize::from(self.slot)].memory
+        else {
+            return true;
+        };
+        let (arrived, whole) = arriving.state();
+        self.arrived = (arrived, whole);
+        let Some(shape) = self.spec.points.geometry_of(arrived, whole) else {
+            return false;
+        };
+        self.spec.geometry = shape;
+        // An end that was not known may lie behind.
+        self.pos = wrap(shape.looping, self.pos, shape.loop_start, shape.loop_end);
+        true
+    }
+
+    /// Adds `out.len() / 2` frames of the voice to `out`. True once the voice has ended.
+    /// `gaps` counts the times it reached the end of what has arrived.
+    fn play(
+        &mut self,
+        source: Source<impl Fn(usize) -> i16>,
+        out: &mut [f32],
+        gaps: &mut u64,
+    ) -> bool {
+        let shape = self.spec.geometry;
+        let channels = usize::from(self.spec.channels);
+        for frame in out.chunks_exact_mut(2) {
+            if !shape.looping && self.pos >= shape.length {
+                return true;
+            }
+            let (a, b, frac) = frames_at(&self.spec, self.pos);
+            if source.more {
+                let reads = if frac > 0.0 { a.max(b) } else { a };
+                if reads > source.last as f64 {
+                    *gaps += u64::from(!self.starved);
+                    self.starved = true;
+                    return false;
+                }
+            }
+            self.starved = false;
+            let a = read(&source.sample, channels, source.last, a);
+            let b = read(&source.sample, channels, source.last, b);
+            for channel in 0..2 {
+                let sample = a[channel] + (b[channel] - a[channel]) * frac;
+                frame[channel] = (f64::from(frame[channel]) + sample * self.gain[channel]) as f32;
+            }
+            self.pos = wrap(
+                shape.looping,
+                self.pos + self.play_pitch,
+                shape.loop_start,
+                shape.loop_end,
+            );
+        }
+        false
+    }
+
     /// Adds the voice's part of the frames from `q0`, within one quantum, to `out`, which is
     /// interleaved stereo. True once the voice has ended.
+    #[allow(clippy::too_many_arguments)]
     pub fn mix(
         &mut self,
         slots: &mut [Slot],
@@ -304,6 +389,7 @@ impl SampleVoice {
         out: &mut [f32],
         q0: f64,
         output_rate: f64,
+        gaps: &mut u64,
     ) -> bool {
         let count = out.len() / 2;
         let at_boundary = (q0 as u64).is_multiple_of(QUANTUM as u64);
@@ -312,7 +398,9 @@ impl SampleVoice {
                 self.play_pitch = pitch;
             }
         }
-        let shape = self.spec.geometry;
+        if !self.follow(slots) {
+            return true;
+        }
         let mut j = 0;
         while j < count {
             let mut until = count;
@@ -335,27 +423,35 @@ impl SampleVoice {
                 }
             }
             if !self.spec.paused {
-                let pcm = slots[usize::from(self.slot)].pcm();
-                for frame in out[2 * j..2 * until].chunks_exact_mut(2) {
-                    if !shape.looping && self.pos >= shape.length {
-                        return true;
+                let part = &mut out[2 * j..2 * until];
+                let channels = usize::from(self.spec.channels);
+                let ended = match &slots[usize::from(self.slot)].memory {
+                    Some(Memory::Sample(SamplePcm::Whole(pcm))) => {
+                        let source = Source {
+                            sample: |at: usize| pcm[at],
+                            last: (pcm.len() / channels).saturating_sub(1),
+                            more: false,
+                        };
+                        self.play(source, part, gaps)
                     }
-                    let sample = sample_at(&self.spec, pcm, self.pos);
-                    for channel in 0..2 {
-                        frame[channel] = (f64::from(frame[channel])
-                            + sample[channel] * self.gain[channel])
-                            as f32;
+                    Some(Memory::Sample(SamplePcm::Arriving(arriving))) => {
+                        let (arrived, whole) = self.arrived;
+                        let source = Source {
+                            sample: |at: usize| arriving.get(at),
+                            last: arrived.saturating_sub(1),
+                            more: !whole,
+                        };
+                        self.play(source, part, gaps)
                     }
-                    self.pos = wrap(
-                        shape.looping,
-                        self.pos + self.play_pitch,
-                        shape.loop_start,
-                        shape.loop_end,
-                    );
+                    _ => true,
+                };
+                if ended {
+                    return true;
                 }
             }
             j = until;
         }
+        let shape = self.spec.geometry;
         !self.spec.paused && !shape.looping && self.pos >= shape.length
     }
 

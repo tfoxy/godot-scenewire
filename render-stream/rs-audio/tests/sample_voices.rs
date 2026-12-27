@@ -7,7 +7,9 @@ mod drive;
 mod samples;
 
 use drive::{cue, hold_take, render, QUANTUM};
-use render_stream_audio::{mixer, Control, Render, SAMPLE_EVENTS_MAX, SAMPLE_VOICES_MAX};
+use render_stream_audio::{
+    mixer, Control, Render, Sha256Hex, SAMPLE_EVENTS_MAX, SAMPLE_VOICES_MAX,
+};
 use samples::{hash, load, register, wav, SampleDef, Voice};
 use serde_json::json;
 
@@ -218,7 +220,8 @@ fn a_sample_not_to_be_stored_is_freed_after_its_last_voice() {
     let (mut control, mut mix) = mixer(RATE);
     let mut unstored = SampleDef::new(1);
     unstored.store = false;
-    register(&mut control, &unstored);
+    let asset = wav(RATE, 1, &[100; 256]);
+    register(&mut control, &unstored, &asset);
     // Nothing fetches it before a voice asks.
     assert_eq!(control.take_fetch(), None);
     play_out(&mut control, &mut mix, 1, 1);
@@ -227,9 +230,12 @@ fn a_sample_not_to_be_stored_is_freed_after_its_last_voice() {
     play_out(&mut control, &mut mix, 2, 1);
     assert_eq!(control.sample_bytes(), 0);
 
-    register(&mut control, &SampleDef::new(2));
-    let ahead = control.take_fetch().map(|fetch| (fetch.hash, fetch.store));
-    assert_eq!(ahead, Some((hash(2), true)));
+    // One to be stored is not fetched ahead of a voice either.
+    register(&mut control, &SampleDef::new(2), &asset);
+    assert_eq!(control.take_fetch(), None);
+    Voice::new(3, 2).start(&mut control, 0);
+    let wanted = control.take_fetch().map(|fetch| (fetch.hash, fetch.store));
+    assert_eq!(wanted, Some((hash(2), true)));
 }
 
 #[test]
@@ -262,7 +268,7 @@ fn a_route_follows_its_bus_when_indices_shift() {
 #[test]
 fn a_bad_asset_or_loop_is_silent() {
     let (mut control, mut mix) = mixer(RATE);
-    register(&mut control, &SampleDef::new(1));
+    register(&mut control, &SampleDef::new(1), b"RIFF");
     Voice::new(1, 1).start(&mut control, 0);
     assert!(control.sample_data(hash(1), b"RIFF").is_err());
     assert!(!control.converting());
@@ -271,9 +277,10 @@ fn a_bad_asset_or_loop_is_silent() {
     assert_eq!(control.counters().sample_voices_silent, 2);
 
     let empty_loop = SampleDef::new(2).looping("forward", 90, 10);
-    register(&mut control, &empty_loop);
+    let asset = wav(RATE, 1, &ramp(100));
+    register(&mut control, &empty_loop, &asset);
     Voice::new(3, 2).start(&mut control, 0);
-    samples::deliver(&mut control, hash(2), &wav(RATE, 1, &ramp(100)));
+    samples::deliver(&mut control, hash(2), &asset);
     assert_eq!(control.counters().sample_voices_silent, 3);
     // What the host still says about a silent voice is ignored.
     samples::pause(&mut control, 0, 3, true);
@@ -283,42 +290,265 @@ fn a_bad_asset_or_loop_is_silent() {
     assert!(!control.needs_snapshot());
 }
 
-fn register_mp3_alone(control: &mut Control, id: u32) {
-    samples::send(
-        control,
-        "sample",
-        0,
-        json!({"id": id,
-            "variants": [{"codec": "mp3", "hash": hash(id).to_string(), "bytes": 1}],
-            "channels": 1, "rate": RATE, "length_ms": 1,
-            "loop": {"mode": "disabled", "begin": 0, "end": 0}, "store": true}),
-    );
-}
-
-/// The host makes no WAV variant of a sample it has dropped.
-#[test]
-fn a_drop_lets_go_of_a_voice_that_can_get_no_wav() {
-    let (mut control, _mix) = mixer(RATE);
-    register_mp3_alone(&mut control, 1);
-    Voice::new(1, 1).start(&mut control, 0);
-    samples::stop(&mut control, 0, 1);
-    assert_eq!(control.counters().sample_voices_silent, 0);
-    samples::send(&mut control, "sample-drop", 0, json!({"id": 1}));
-    assert_eq!(control.counters().sample_voices_silent, 1);
-    // The id is free for the next voice.
-    Voice::new(1, 1).start(&mut control, 0);
-}
-
 #[test]
 fn a_drop_keeps_a_voice_whose_wav_is_on_its_way() {
     let (mut control, mut mix) = mixer(RATE);
-    register(&mut control, &SampleDef::new(1));
+    let asset = wav(RATE, 1, &[3200; 1000]);
+    register(&mut control, &SampleDef::new(1), &asset);
     Voice::new(1, 1).start(&mut control, 0);
     samples::stop(&mut control, at(200), 1);
     samples::send(&mut control, "sample-drop", at(200), json!({"id": 1}));
-    samples::deliver(&mut control, hash(1), &wav(RATE, 1, &[3200; 1000]));
+    samples::deliver(&mut control, hash(1), &asset);
     let got = left(&mut mix, 3 * QUANTUM);
     assert_levels(&got, 0, 200, |_| level(3200.0));
     assert!(got[200..].iter().all(|level| level.abs() <= IDLE));
     assert_eq!(control.counters().sample_voices_silent, 0);
+}
+
+/// Voice 1 of a ramp that has yet to be fetched, started at time 0 with its route at zero.
+fn silent_voice(mode: &'static str) -> (Control, Render) {
+    let (mut control, mix) = mixer(RATE);
+    let asset = wav(RATE, 1, &ramp(2000));
+    register(&mut control, &SampleDef::new(1).looping(mode, 0, 0), &asset);
+    Voice {
+        volume: 0.0,
+        ..Voice::new(1, 1)
+    }
+    .start(&mut control, 0);
+    assert_eq!(control.take_fetch(), None);
+    (control, mix)
+}
+
+/// [`samples::deliver`] of the ramp, at `now_ms`.
+fn arrive(control: &mut Control, now_ms: f64) {
+    let fetch = control.take_fetch().expect("a fetch");
+    control
+        .sample_data(fetch.hash, &wav(RATE, 1, &ramp(2000)))
+        .expect("sample data");
+    while control.convert_sample(now_ms) {}
+}
+
+#[test]
+fn a_silent_loop_that_is_raised_joins_at_its_position() {
+    let (mut control, mut mix) = silent_voice("forward");
+    render(&mut mix, 3 * QUANTUM);
+    samples::voice_volumes(&mut control, at(384), 1, &[(0, 1.0)]);
+    arrive(&mut control, 8.0);
+    assert_levels(&left(&mut mix, QUANTUM), 0, 128, |n| {
+        level((384 + n) as f64)
+    });
+}
+
+#[test]
+fn a_silent_voice_raised_into_two_buses_takes_both_routes_from_its_start() {
+    let (mut control, mut mix) = silent_voice("forward");
+    samples::bus(&mut control, "count", 0, Some(json!(2)));
+    samples::voice_volumes(&mut control, 0, 1, &[(0, 0.5), (1, 0.25)]);
+    arrive(&mut control, 0.0);
+    assert_levels(&left(&mut mix, QUANTUM), 0, 128, |n| level(n as f64 * 0.75));
+}
+
+#[test]
+fn a_silent_one_shot_is_left_out_once_it_began_over_250_ms_before() {
+    let (mut control, mut mix) = silent_voice("disabled");
+    samples::voice_volumes(&mut control, 250_000, 1, &[(0, 1.0)]);
+    // From its beginning, however late.
+    arrive(&mut control, 250.0);
+    assert_levels(&left(&mut mix, QUANTUM), 0, 128, |n| level(n as f64));
+
+    let (mut control, _mix) = silent_voice("disabled");
+    samples::voice_volumes(&mut control, 251_000, 1, &[(0, 1.0)]);
+    assert_eq!(control.take_fetch(), None);
+    assert_eq!(control.counters().sample_voices_silent, 0);
+}
+
+/// Its commands stay timed from its start, not from the message that made it audible.
+#[test]
+fn a_one_shot_raised_later_is_stopped_as_long_after_its_start() {
+    let (mut control, mut mix) = silent_voice("disabled");
+    samples::voice_volumes(&mut control, at(4800), 1, &[(0, 1.0)]);
+    samples::stop(&mut control, at(4896), 1);
+    arrive(&mut control, 100.0);
+    assert_levels(&left(&mut mix, 3 * QUANTUM), 0, 384, |n| level(n as f64));
+}
+
+#[test]
+fn a_silent_voice_that_stops_asks_for_nothing() {
+    let (mut control, _mix) = silent_voice("forward");
+    samples::stop(&mut control, at(200), 1);
+    samples::voice_volumes(&mut control, at(300), 1, &[(0, 1.0)]);
+    assert_eq!(control.take_fetch(), None);
+}
+
+#[test]
+fn a_volume_of_zero_holds_a_voice_back_until_it_is_raised() {
+    let (mut control, _mix) = mixer(RATE);
+    let volume = control.volume();
+    volume.set(0.0);
+    let asset = wav(RATE, 1, &ramp(2000));
+    register(
+        &mut control,
+        &SampleDef::new(1).looping("forward", 0, 0),
+        &asset,
+    );
+    Voice::new(1, 1).start(&mut control, 0);
+    control.wake_voices(50.0);
+    assert_eq!(control.take_fetch(), None);
+    // From the first time it was found, 0, not from the latest.
+    assert_eq!(control.voices_due_ms(), Some(100.0));
+    volume.set(0.5);
+    control.wake_voices(100.0);
+    assert_eq!(control.take_fetch().map(|fetch| fetch.hash), Some(hash(1)));
+    assert_eq!(control.voices_due_ms(), None);
+}
+
+/// 0.3 s of mono at [`MP3_RATE`], and what Godot plays of it.
+const MP3: &[u8] = include_bytes!("data/sweep.mp3");
+const MP3_GODOT: &[u8] = include_bytes!("data/sweep.mp3.godot");
+const MP3_RATE: u32 = 44_100;
+
+/// The hash of the WAV variant of the MP3 sample.
+fn wav_hash() -> Sha256Hex {
+    hash(2)
+}
+
+/// The WAV variant of the MP3 sample.
+fn wav_variant() -> Vec<u8> {
+    wav(MP3_RATE, 1, &ramp(300))
+}
+
+/// Sample 1, [`MP3`] announced as `bytes` long, with a WAV variant announced as `wav` long or
+/// without one, and a voice of it that has asked for the original.
+fn mp3_voice(bytes: usize, wav: Option<usize>) -> (Control, Render) {
+    let (mut control, mix) = mixer(MP3_RATE);
+    let mut variants = vec![json!({"codec": "mp3", "hash": hash(1).to_string(), "bytes": bytes})];
+    if let Some(bytes) = wav {
+        variants.push(json!({"codec": "wav", "hash": wav_hash().to_string(), "bytes": bytes}));
+    }
+    samples::send_at(
+        &mut control,
+        "sample",
+        0,
+        samples::REGISTERED_MS,
+        json!({"id": 1, "variants": variants, "channels": 1, "rate": MP3_RATE, "length_ms": 300,
+            "loop": {"mode": "disabled", "begin": 0, "end": 0}, "store": true}),
+    );
+    Voice::new(1, 1).start(&mut control, 0);
+    assert_eq!(control.take_fetch().map(|fetch| fetch.hash), Some(hash(1)));
+    (control, mix)
+}
+
+/// The next voice of a sample that was given up is silent too, and asks for nothing.
+#[track_caller]
+fn assert_given_up(control: &mut Control) {
+    assert!(!control.converting());
+    assert_eq!(control.take_fetch(), None);
+    assert_eq!(control.counters().samples_unplayable, 1);
+    assert_eq!(control.counters().sample_voices_silent, 1);
+    Voice::new(2, 1).start(control, 0);
+    assert_eq!(control.take_fetch(), None);
+    assert_eq!(control.counters().sample_voices_silent, 2);
+}
+
+#[test]
+fn an_mp3_plays_as_godot_plays_it() {
+    let (mut control, mut mix) = mp3_voice(MP3.len(), Some(wav_variant().len()));
+    samples::deliver(&mut control, hash(1), MP3);
+    let godot: Vec<i16> = MP3_GODOT
+        .chunks_exact(2)
+        .map(|x| i16::from_le_bytes([x[0], x[1]]))
+        .collect();
+    let got = left(&mut mix, 13_230);
+    for (frame, (got, want)) in got.iter().zip(&godot).enumerate() {
+        let want = level(f64::from(*want));
+        assert!(
+            (got - want).abs() <= level(2.0) + 1e-7,
+            "frame {frame}: {got}, Godot {want}"
+        );
+    }
+    assert_eq!(control.take_fetch(), None);
+}
+
+#[test]
+fn an_original_that_does_not_decode_falls_back_to_the_wav() {
+    let (mut control, mut mix) = mp3_voice(400, Some(wav_variant().len()));
+    samples::deliver(&mut control, hash(1), &[0; 400]);
+    assert_eq!(
+        control.take_fetch().map(|fetch| fetch.hash),
+        Some(wav_hash())
+    );
+    samples::deliver(&mut control, wav_hash(), &wav_variant());
+    assert_levels(&left(&mut mix, QUANTUM), 0, 128, |n| level(n as f64));
+    assert_eq!(control.counters().samples_unplayable, 0);
+    assert_eq!(control.counters().sample_voices_silent, 0);
+    // The WAV is the sample's from now on.
+    Voice::new(2, 1).start(&mut control, 0);
+    assert_eq!(control.take_fetch(), None);
+}
+
+#[test]
+fn an_original_without_a_wav_that_does_not_decode_is_silent() {
+    let (mut control, _mix) = mp3_voice(400, None);
+    samples::deliver(&mut control, hash(1), &[0; 400]);
+    assert_given_up(&mut control);
+}
+
+#[test]
+fn a_wav_fallback_that_fails_is_silent() {
+    let (mut control, _mix) = mp3_voice(400, Some(4));
+    samples::deliver(&mut control, hash(1), &[0; 400]);
+    assert_eq!(
+        control.take_fetch().map(|fetch| fetch.hash),
+        Some(wav_hash())
+    );
+    assert!(control.sample_data(wav_hash(), b"RIFF").is_err());
+    assert_given_up(&mut control);
+}
+
+#[test]
+fn a_body_longer_than_announced_is_not_played() {
+    let (mut control, _mix) = mp3_voice(MP3.len() - 1, None);
+    samples::deliver(&mut control, hash(1), MP3);
+    assert_given_up(&mut control);
+}
+
+#[test]
+fn a_body_shorter_than_announced_is_not_played() {
+    let (mut control, _mix) = mp3_voice(MP3.len() + 1, None);
+    samples::deliver(&mut control, hash(1), MP3);
+    assert_given_up(&mut control);
+}
+
+/// The registration bounds what a WAV is, as it bounds a coded file.
+#[test]
+fn a_wav_that_is_not_as_announced_is_refused() {
+    let asset = wav(RATE, 1, &[100; 48_100]);
+    // (channels, rate, length_ms, bytes over the asset's)
+    let cases = [
+        ("channels", 2, RATE, 1003, 0),
+        ("rate", 1, 44_100, 1003, 0),
+        // The announced length and a second more come to fewer frames than it has.
+        ("length", 1, RATE, 1, 0),
+        ("shorter", 1, RATE, 1003, 1),
+        ("longer", 1, RATE, 1003, -1),
+    ];
+    for (what, channels, rate, length_ms, over) in cases {
+        let (mut control, _mix) = mixer(RATE);
+        let bytes = asset.len() as i64 + over;
+        samples::send_at(
+            &mut control,
+            "sample",
+            0,
+            samples::REGISTERED_MS,
+            json!({"id": 1,
+                "variants": [{"codec": "wav", "hash": hash(1).to_string(), "bytes": bytes}],
+                "channels": channels, "rate": rate, "length_ms": length_ms,
+                "loop": {"mode": "disabled", "begin": 0, "end": 0}, "store": true}),
+        );
+        Voice::new(1, 1).start(&mut control, 0);
+        assert!(control.sample_data(hash(1), &asset).is_err(), "{what}");
+        assert_eq!(control.sample_bytes(), 0, "{what}");
+        assert_eq!(control.counters().samples_unplayable, 1, "{what}");
+        assert_eq!(control.counters().sample_voices_silent, 1, "{what}");
+    }
 }

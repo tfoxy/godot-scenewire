@@ -13,9 +13,9 @@ use std::sync::Arc;
 use sample::{gain_frame, Event, SampleVoice, Tables};
 
 use super::{
-    Command, Envelope, GroupState, LaneHead, LaneOutcome, LaneReport, Memory, Returned, SampleSpec,
-    Shared, VoiceOp, VoiceSpec, COMMAND_QUEUE_MAX, LANE_BLOCKS_MAX, LANE_IDS, RETURN_SLOTS_MAX,
-    SAMPLE_EVENTS_MAX, SAMPLE_VOICES_MAX, VOICES_MAX,
+    Command, Envelope, GroupState, LaneHead, LaneOutcome, LaneReport, Memory, Returned, SamplePcm,
+    SampleSpec, Shared, VoiceOp, VoiceSpec, COMMAND_QUEUE_MAX, LANE_BLOCKS_MAX, LANE_IDS,
+    RETURN_SLOTS_MAX, SAMPLE_EVENTS_MAX, SAMPLE_VOICES_MAX, VOICES_MAX,
 };
 use crate::buses::BusGain;
 use crate::jitter::{Jitter, LANE_LEAD_MARGIN_S, LANE_LEAD_MAX_S, LANE_LEAD_MIN_S};
@@ -57,7 +57,7 @@ impl Slot {
     fn pcm(&self) -> &[i16] {
         match &self.memory {
             Some(Memory::Pcm(pcm)) => pcm,
-            Some(Memory::Sample(pcm)) => pcm,
+            Some(Memory::Sample(SamplePcm::Whole(pcm))) => pcm,
             _ => &[],
         }
     }
@@ -504,7 +504,7 @@ impl Render {
         }
     }
 
-    fn sample_start(&mut self, slot: u16, pcm: Arc<Vec<i16>>, spec: SampleSpec) {
+    fn sample_start(&mut self, slot: u16, pcm: SamplePcm, spec: SampleSpec) {
         let Some(index) = self.samples.iter().position(Option::is_none) else {
             self.shared
                 .sample_voices_refused
@@ -583,6 +583,7 @@ impl Render {
                 swap: 0,
             },
         };
+        let mut gaps = 0;
         for place in self.samples.iter_mut() {
             let Some(voice) = place else { continue };
             if voice.mix(
@@ -592,11 +593,17 @@ impl Render {
                 out,
                 q0,
                 self.rate,
+                &mut gaps,
             ) {
                 if let Some(voice) = place.take() {
                     voice.release(&mut self.slots, &mut self.returns);
                 }
             }
+        }
+        if gaps > 0 {
+            self.shared
+                .sample_underruns
+                .fetch_add(gaps, Ordering::Relaxed);
         }
         let end = q0 + (out.len() / 2) as f64;
         if self.next_buses.as_ref().is_some_and(|next| next.2 < end) {

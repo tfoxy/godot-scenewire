@@ -249,8 +249,9 @@ bash render-stream/scripts/validate-increment.sh [--base main] [--out DIR] \
 - `receiver-wt` builds the capture and the native receiver's adapter, then runs
   `test/run-receiver-wt.sh`: two headless receivers, over WebSocket and WebTransport, against
   `rs_live_host`, and a headless Godot that plays the host's audio track (`test/receiver-audio.ts`;
-  Linux only, needs `cc`). It is local only: no hosted job sets up Godot, the capture build and the
-  adapter for it.
+  Linux only, needs `cc`). Over each carrier it also plays the host's MP3 sample through a relay that
+  holds the later part of the file, to check that it is heard while it arrives and asked for once.
+  It is local only: no hosted job sets up Godot, the capture build and the adapter for it.
 - `canvas-pixel` builds the canvas-items test wasm and runs
   `render-stream/web/canvas-pixel/test/canvasItemsProgramPixel.test.ts` with
   `GSW_CANVAS_ITEMS_PIXEL=1`. Both tiers run every case; any failure fails the run. The run

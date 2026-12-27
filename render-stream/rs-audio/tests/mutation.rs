@@ -160,7 +160,7 @@ fn wav_assets() {
                 control.reset();
                 let mut def = SampleDef::new(looped.id + decoded);
                 (def.mode, def.begin, def.end) = (looped.mode, looped.begin, looped.end);
-                samples::register(&mut control, &def);
+                samples::register(&mut control, &def, &bytes);
                 samples::Voice::new(1, def.id).start(&mut control, 0);
                 let loaded = control.sample_data(samples::hash(def.id), &bytes);
                 while control.convert_sample(0.0) {}

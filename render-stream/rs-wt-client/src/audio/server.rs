@@ -1,6 +1,7 @@
 //! The server of a WebSocket audio session: its name, TCP and TLS, and the asset GETs
 //! (render-stream-audio-1.md, "Carriage per carrier").
 
+use std::future::Future;
 use std::io;
 use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 use std::sync::Arc;
@@ -22,7 +23,7 @@ use tokio::time::timeout;
 use tokio_rustls::TlsConnector;
 use url::{Host, Url};
 
-use crate::resource::{CODING_REFUSED, MAX_BODY_BYTES};
+use crate::resource::{unstalled, Part, Parts, CODING_REFUSED, MAX_BODY_BYTES};
 use crate::ResponseBody;
 
 /// How a name becomes addresses.
@@ -33,6 +34,8 @@ pub(super) struct Lookup {
     /// Keeps this code loaded; called before each lookup, which may outlast its session.
     pub pin: fn(),
 }
+
+const TOO_LARGE: &str = "resource reply: body too large";
 
 pub(super) const SYSTEM_LOOKUP: Lookup = Lookup { resolve: system_resolve, pin: super::pin::module };
 
@@ -149,6 +152,25 @@ impl Server {
     /// `GET <resource base><path>` on a connection of its own. Dropping the future closes it. No
     /// error text carries the path or the token.
     pub async fn get(&self, path: &str, token: &str) -> Result<ResponseBody, String> {
+        self.ask(path, token, None, read_reply).await
+    }
+
+    /// As [`get`](Self::get), with the reply's head and body handed on as they are read; the
+    /// caller sends the end. Err also for a reply, or a next piece of one, that takes longer
+    /// than `stall`.
+    pub async fn get_pieces(&self, path: &str, token: &str, stall: Duration, parts: &Parts) -> Result<(), String> {
+        self.ask(path, token, Some(stall), |response| stream_reply(response, stall, parts)).await
+    }
+
+    /// The request, on a connection of its own, and `read` of its response while that connection
+    /// is driven.
+    async fn ask<T, F: Future<Output = Result<T, String>>>(
+        &self,
+        path: &str,
+        token: &str,
+        stall: Option<Duration>,
+        read: impl FnOnce(Response<Incoming>) -> F,
+    ) -> Result<T, String> {
         let slash = if path.starts_with('/') { "" } else { "/" };
         let mut request = Request::get(format!("{}{slash}{path}", self.base_path))
             .header(HOST, &self.authority)
@@ -169,8 +191,12 @@ impl Server {
         let (mut sender, connection) =
             http1::handshake(TokioIo::new(stream)).await.map_err(|e| format!("resource request: {e}"))?;
         let reply = async move {
-            let response = sender.send_request(request).await.map_err(|e| format!("resource reply: {e}"))?;
-            read_reply(response).await
+            let response = sender.send_request(request);
+            let response = match stall {
+                Some(stall) => unstalled(stall, response).await?,
+                None => response.await,
+            };
+            read(response.map_err(|e| format!("resource reply: {e}"))?).await
         };
         tokio::pin!(reply);
         // The connection is driven here, so that a dropped request leaves nothing behind.
@@ -183,11 +209,17 @@ impl Server {
     }
 }
 
-/// An error status is an answer with an empty body; whatever body it has is not read.
-async fn read_reply(response: Response<Incoming>) -> Result<ResponseBody, String> {
+/// The head of a reply.
+enum Opened {
+    /// A status other than 200: whatever body it has is not read.
+    Error(u16),
+    Body(Incoming),
+}
+
+fn open_reply(response: Response<Incoming>) -> Result<Opened, String> {
     let status = response.status().as_u16();
     if status != 200 {
-        return Ok(ResponseBody { status, coding: 0, body: Vec::new() });
+        return Ok(Opened::Error(status));
     }
     if let Some(coding) = response.headers().get(CONTENT_ENCODING) {
         if !coding.as_bytes().eq_ignore_ascii_case(b"identity") {
@@ -197,21 +229,52 @@ async fn read_reply(response: Response<Incoming>) -> Result<ResponseBody, String
             return Err(format!("{CODING_REFUSED}{}", name.unwrap_or("unknown")));
         }
     }
-    let too_large = || "resource reply: body too large".to_string();
-    let mut reply = response.into_body();
-    if reply.size_hint().lower() > MAX_BODY_BYTES as u64 {
-        return Err(too_large());
+    let body = response.into_body();
+    if body.size_hint().lower() > MAX_BODY_BYTES as u64 {
+        return Err(TOO_LARGE.into());
     }
-    let mut body = Vec::new();
-    while let Some(frame) = reply.frame().await {
+    Ok(Opened::Body(body))
+}
+
+/// The next data of a body of which `length` bytes are read; None at its end.
+async fn read_data(body: &mut Incoming, length: &mut usize) -> Result<Option<Bytes>, String> {
+    while let Some(frame) = body.frame().await {
         if let Ok(data) = frame.map_err(|e| format!("resource reply: {e}"))?.into_data() {
-            if data.len() > MAX_BODY_BYTES - body.len() {
-                return Err(too_large());
+            if data.len() > MAX_BODY_BYTES - *length {
+                return Err(TOO_LARGE.into());
             }
-            body.extend_from_slice(&data);
+            *length += data.len();
+            return Ok(Some(data));
         }
     }
-    Ok(ResponseBody { status, coding: 0, body })
+    Ok(None)
+}
+
+/// An error status is an answer with an empty body.
+async fn read_reply(response: Response<Incoming>) -> Result<ResponseBody, String> {
+    let mut reply = match open_reply(response)? {
+        Opened::Error(status) => return Ok(ResponseBody { status, coding: 0, body: Vec::new() }),
+        Opened::Body(body) => body,
+    };
+    let mut body = Vec::new();
+    let mut length = 0;
+    while let Some(data) = read_data(&mut reply, &mut length).await? {
+        body.extend_from_slice(&data);
+    }
+    Ok(ResponseBody { status: 200, coding: 0, body })
+}
+
+async fn stream_reply(response: Response<Incoming>, stall: Duration, parts: &Parts) -> Result<(), String> {
+    let mut body = match open_reply(response)? {
+        Opened::Error(status) => return parts.send(Part::Head(status)).await,
+        Opened::Body(body) => body,
+    };
+    parts.send(Part::Head(200)).await?;
+    let mut length = 0;
+    while let Some(data) = unstalled(stall, read_data(&mut body, &mut length)).await?? {
+        parts.send(Part::Piece(data.to_vec())).await?;
+    }
+    Ok(())
 }
 
 /// TLS that trusts the authorities of `pem`, or the built-in Mozilla list when it is empty. A

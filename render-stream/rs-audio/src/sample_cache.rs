@@ -8,6 +8,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use crate::arriving::Arriving;
 use crate::Sha256Hex;
 
 /// The PCM16 bytes of the decoded samples.
@@ -24,8 +25,18 @@ pub(crate) struct Decoded {
 #[derive(Debug)]
 struct Entry {
     sample: Decoded,
+    /// The buffer of the voices that began while the sample arrived: they play it still.
+    early: Option<Arc<Arriving>>,
     store: bool,
     used: u64,
+}
+
+impl Entry {
+    /// A voice holds a clone of the PCM.
+    fn played(&self) -> bool {
+        let early = |early: &Arc<Arriving>| Arc::strong_count(early) > 1;
+        Arc::strong_count(&self.sample.pcm) > 1 || self.early.as_ref().is_some_and(early)
+    }
 }
 
 #[derive(Debug, Default)]
@@ -56,11 +67,19 @@ impl SampleCache {
         self.bytes += sample.pcm.len() * 2;
         let entry = Entry {
             sample,
+            early: None,
             store,
             used: self.tick,
         };
         if let Some(old) = self.entries.insert(hash, entry) {
             self.bytes -= old.sample.pcm.len() * 2;
+        }
+    }
+
+    /// Voices play the sample of `hash` from `early`: it is in use as long as they do.
+    pub fn hold_early(&mut self, hash: Sha256Hex, early: Arc<Arriving>) {
+        if let Some(entry) = self.entries.get_mut(&hash) {
+            entry.early = Some(early);
         }
     }
 
@@ -73,11 +92,16 @@ impl SampleCache {
 
     /// Lets go of what may go. `registered` are the hashes `store` registrations name.
     pub fn trim(&mut self, registered: impl FnOnce() -> HashSet<Sha256Hex>) {
-        // A voice holds a clone of the PCM.
-        let played = |entry: &Entry| Arc::strong_count(&entry.sample.pcm) > 1;
         let bytes = &mut self.bytes;
         self.entries.retain(|_, entry| {
-            let keep = entry.store || played(entry);
+            if entry
+                .early
+                .as_ref()
+                .is_some_and(|early| Arc::strong_count(early) == 1)
+            {
+                entry.early = None;
+            }
+            let keep = entry.store || entry.played();
             if !keep {
                 *bytes -= entry.sample.pcm.len() * 2;
             }
@@ -90,7 +114,7 @@ impl SampleCache {
         let mut idle: Vec<(u64, Sha256Hex)> = self
             .entries
             .iter()
-            .filter(|(hash, entry)| !played(entry) && !registered.contains(hash))
+            .filter(|(hash, entry)| !entry.played() && !registered.contains(hash))
             .map(|(hash, entry)| (entry.used, *hash))
             .collect();
         idle.sort_unstable_by_key(|(used, _)| *used);

@@ -65,6 +65,26 @@ pub(crate) fn input_frames(end: usize, source: Source) -> usize {
     ((last + reach(from, to).0).floor() as usize + 1).min(frames)
 }
 
+/// The output frames that can be made while `arrived` input frames are here and more follow:
+/// those whose filter reads none past them.
+pub(crate) fn makeable_frames(arrived: usize, from: u32, to: u32) -> usize {
+    if from == to {
+        return arrived;
+    }
+    let source = Source {
+        frames: usize::MAX,
+        channels: 1,
+        from,
+        to,
+    };
+    let past = (arrived as f64 - reach(from, to).0).max(0.0);
+    let mut end = (past * f64::from(to) / f64::from(from)).ceil() as usize + 1;
+    while end > 0 && input_frames(end, source) > arrived {
+        end -= 1;
+    }
+    end
+}
+
 /// Appends the output frames `range` of `source`, interleaved, to `out`. `sample` reads an
 /// input frame's channel. Past the sample's ends there is silence.
 pub(crate) fn resample_into(
@@ -179,6 +199,29 @@ mod tests {
             .map(|x| x.unsigned_abs())
             .max();
         assert!(peak < Some(40), "{peak:?}");
+    }
+
+    #[test]
+    fn frames_made_of_a_part_are_those_of_the_whole() {
+        for (from, to) in [(44_100, 48_000), (96_000, 8000), (8000, 96_000)] {
+            let pcm = sine(440.0, from, 4000);
+            let whole = resample(&pcm, 1, from, to);
+            let mut last = 0;
+            for arrived in [0, 1, 17, 500, 1999, 4000] {
+                let end = makeable_frames(arrived, from, to);
+                assert!(end >= last && end <= whole.len(), "{from} {to} {arrived}");
+                last = end;
+                let source = Source {
+                    frames: arrived,
+                    channels: 1,
+                    from,
+                    to,
+                };
+                let mut out = Vec::new();
+                resample_into(&mut out, 0..end, source, |i, _| pcm[i]);
+                assert!(out == whole[..end], "{from} {to} {arrived}");
+            }
+        }
     }
 
     #[test]

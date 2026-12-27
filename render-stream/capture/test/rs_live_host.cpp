@@ -38,6 +38,10 @@
 //                     binds UDP --wt-port=N (default 0, ephemeral) with a self-signed certificate
 //   --tap-dir=DIR     the hub's tap (rs_live.h LiveConfig::tap_dir; absolute)
 //   --audio-commands=FILE with --audio-demo: start/stop/pair/cue; --audio-link: cue/link-down
+//   --audio-demo-mp3  with --audio-demo and the grant: also registers rs_audio_demo_mp3.h's sample,
+//                     prints `RS_AUDIO_ASSET <codec> <lookups>` as its variants are asked for, and
+//                     takes the commands mp3 (play it), quiet (the lane's group gain to 0), hold
+//                     and release (nothing here: the test's relay acts on them)
 //   --evidence-dir=DIR where wt writes live-cert-sha256, and live-carriers.json at stop
 //   every other name in --carriers is an in-memory
 //   consumer carrier (rs_mem_carrier.h) registered through grc_carrier_register, found with
@@ -125,6 +129,7 @@
 #include "rs_publish.h"
 #include "rs_resource_store.h"
 #include "rs_ws.h"
+#include "rs_audio_demo_mp3.h"
 
 namespace {
 
@@ -146,19 +151,29 @@ class FixedSource : public grc::live::ResourceSource {
   }
   // --big-resource-mib: a GRT1 body of `mib` MiB of texture-like texels, coded zstd at rest and
   // held in a ServedResources exactly as the capture holds a texture body, under kBigHash.
-  // --audio-demo: the synthetic source's two WAVs, its take and its sample.
+  // --audio-demo: the synthetic source's two WAVs, its take and its sample, and with
+  // --audio-demo-mp3 that sample's two variants.
   struct HeldWav {
     std::shared_ptr<const ::grc::rs::PageBytes> bytes;
     std::string hash;
     std::atomic<std::uint64_t> hits{0};
-    /// The hits the audio evidence has been told of.
+    /// The hits the audio evidence has been told of, and those printed.
     std::uint64_t recorded = 0;
+    std::uint64_t printed = 0;
+    const char *codec = "wav";
   };
-  std::array<HeldWav, 2> audio;
-  void hold_audio() {
-    audio[0].bytes = std::make_shared<const ::grc::rs::PageBytes>(grc::audio::Hub::synthetic_wav());
-    audio[1].bytes = std::make_shared<const ::grc::rs::PageBytes>(grc::audio::Hub::synthetic_sample_wav());
-    for (auto &wav : audio) wav.hash = grc::sha256_hex(wav.bytes->data(), wav.bytes->size());
+  std::array<HeldWav, 4> audio;
+  void hold_audio(bool mp3) {
+    const auto hold = [](HeldWav &wav, std::vector<std::uint8_t> bytes) {
+      wav.bytes = std::make_shared<const ::grc::rs::PageBytes>(std::move(bytes));
+      wav.hash = grc::sha256_hex(wav.bytes->data(), wav.bytes->size());
+    };
+    hold(audio[0], grc::audio::Hub::synthetic_wav());
+    hold(audio[1], grc::audio::Hub::synthetic_sample_wav());
+    if (!mp3) return;
+    hold(audio[2], demo_mp3::mp3());
+    audio[2].codec = "mp3";
+    hold(audio[3], demo_mp3::wav());
   }
   void hold_big(std::size_t mib) {
     const std::size_t data = mib << 20;
@@ -416,7 +431,8 @@ int main(int argc, char **argv) {
   std::string track_kinds_text;
   bool tracks_flag = false;
   bool audio_source = false;
-  bool audio_demo = false, audio_link = false, audio_relay_to_all = false;
+  bool audio_demo = false, audio_link = false, audio_relay_to_all = false, audio_demo_mp3 = false;
+  std::uint32_t audio_mp3_sample = 0;
   std::string audio_commands;
   std::size_t audio_command_count = 0;
   std::uint32_t audio_voice = 0;
@@ -512,6 +528,8 @@ int main(int argc, char **argv) {
       audio_link = true;
     } else if (arg == "--audio-link-relay-to-all") {
       audio_relay_to_all = true;
+    } else if (arg == "--audio-demo-mp3") {
+      audio_demo_mp3 = true;
     } else if (arg == "--audio-demo") {
       audio_demo = true;
       audio_source = true;
@@ -648,6 +666,9 @@ int main(int argc, char **argv) {
   if ((audio_link && (audio_demo || !audio_granted)) || (audio_relay_to_all && !audio_link)) {
     std::fprintf(stderr, "rs_live_host: --audio-link needs its own audio grant/source\n"); return 2;
   }
+  if (audio_demo_mp3 && (!audio_demo || !audio_granted)) {
+    std::fprintf(stderr, "rs_live_host: --audio-demo-mp3 needs --audio-demo and the audio grant\n"); return 2;
+  }
   if (!audio_commands.empty() && ((!audio_demo && !audio_link) || !audio_granted)) {
     std::fprintf(stderr, "rs_live_host: --audio-commands needs --audio-demo or --audio-link and the audio grant\n"); return 2;
   }
@@ -738,7 +759,7 @@ int main(int argc, char **argv) {
 
   FixedSource source;
   if (big_resource_mib > 0) source.hold_big(big_resource_mib);
-  if (audio_demo) source.hold_audio();
+  if (audio_demo) source.hold_audio(audio_demo_mp3);
   grc::live::CarrierServices services;
   services.auth_token = token;
   services.allowed_origins = server_config.allowed_origins;
@@ -964,7 +985,7 @@ int main(int argc, char **argv) {
     if (auto *audio = tracks->audio_hub()) {
       for (auto &wav : source.audio) {
         for (const auto hits = wav.hits.load(); wav.recorded < hits; ++wav.recorded) {
-          audio->asset_served(wav.hash, "wav", wav.bytes->size());
+          audio->asset_served(wav.hash, wav.codec, wav.bytes->size());
         }
       }
       const std::string path = evidence_dir + "/live-audio.json";
@@ -987,6 +1008,11 @@ int main(int argc, char **argv) {
         }
       }
       receiver.set_hub(tracks.get(), track_echo);
+    }
+    if (audio_demo_mp3) {
+      const auto &mp3 = source.audio[2], &wav = source.audio[3];
+      audio_mp3_sample = tracks->audio_hub()->sample(
+          demo_mp3::members(mp3.hash, mp3.bytes->size(), wav.hash, wav.bytes->size()));
     }
     if (audio_link) {
       if (audio_relay_to_all) tracks->audio_hub()->test_relay_to_all();
@@ -1083,6 +1109,14 @@ int main(int argc, char **argv) {
 
   const auto track_tick = [&]() {
     if (tracks == nullptr) return;
+    // Ahead of the commands: a request made before a command was written is printed before it.
+    for (std::size_t i = 2; audio_demo_mp3 && i < source.audio.size(); ++i) {
+      auto &held = source.audio[i];
+      const auto hits = held.hits.load();
+      if (hits == held.printed) continue;
+      held.printed = hits;
+      print(std::string("RS_AUDIO_ASSET ") + held.codec + " " + std::to_string(hits));
+    }
     // Test-only source control: consume each appended line once, in file order. No game state.
     if (!audio_commands.empty()) {
       std::ifstream input(audio_commands);
@@ -1098,6 +1132,14 @@ int main(int argc, char **argv) {
         else if (command == "stop") { audio->stop(audio_voice); audio_voice = 0; }
         else if (command == "cue") audio->synthetic_cue();
         else if (command == "pair") { const auto voice = audio->start(1); audio->stop(voice); }
+        else if (command == "mp3" && audio_mp3_sample != 0) audio->start(audio_mp3_sample);
+        else if (command == "quiet" && audio_mp3_sample != 0) {
+          static_cast<grc::audio::GodotSink *>(audio)->godot_text(
+              "{\"type\":\"groups\",\"t\":" + std::to_string(grc::audio::now_us()) +
+              ",\"gains\":{\"SFX\":0},\"snapshot\":false}");
+        } else if ((command == "hold" || command == "release") && audio_mp3_sample != 0) {
+          // The test's relay between this host and the client acts on these.
+        }
         else { std::fprintf(stderr, "rs_live_host: invalid audio command\n"); g_stop = 1; break; }
         audio_command_count = line;
         print("RS_AUDIO_COMMAND " + std::to_string(line));

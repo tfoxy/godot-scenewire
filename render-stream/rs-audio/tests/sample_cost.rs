@@ -1,4 +1,5 @@
-//! How long one slice of a sample's conversion holds its thread, and all of them together.
+//! How long one slice of a sample's conversion holds its thread, and all of them together, for
+//! voices of a WAV, an MP3 and an Ogg Vorbis file, with the file handed on whole and in pieces.
 //! A measurement with no limit to meet, so it is left out of a plain run:
 //! `cargo test --release --test sample_cost -- --ignored --nocapture`.
 
@@ -7,8 +8,12 @@
 #[path = "common/samples.rs"]
 mod samples;
 
-use render_stream_audio::{mixer, SAMPLE_SLICE_FRAMES};
-use samples::{hash, register, wav, SampleDef};
+use render_stream_audio::{mixer, Control, SAMPLE_SLICE_FRAMES};
+use samples::{hash, pieces, register_file, wav, File, Voice};
+
+/// What a connection reads of a body at a time, or about that.
+const PIECE: usize = 8 * 1024;
+const RUNS: usize = 21;
 
 #[repr(C)]
 struct Timespec {
@@ -45,7 +50,74 @@ fn summary(what: &str, mut took: Vec<f64>) {
     );
 }
 
-/// Five seconds of stereo, converted for another output rate.
+/// The bytes of the sample kept once the file is converted.
+fn holds(control: &Control, decoded: usize) -> usize {
+    let held = control.sample_bytes();
+    assert!(
+        held.abs_diff(decoded) <= decoded / 50,
+        "{held} of {decoded}"
+    );
+    held
+}
+
+/// A voice of `file` on a mixer at `to` Hz: what each call costs, with the file handed on whole
+/// and then in pieces as a connection reads it.
+fn measure(what: &str, file: &File, to: u32) {
+    let (mut header, mut slices, mut whole) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut calls, mut arriving) = (Vec::new(), Vec::new());
+    let decoded = 5 * to as usize * 4;
+    let mut held = Vec::new();
+    for _ in 0..RUNS {
+        let (mut control, _render) = mixer(to);
+        register_file(&mut control, 1, file, ("disabled", 0.0, 0.0), true);
+        // Only a voice makes the mixer ask.
+        Voice::new(1, 1).start(&mut control, 0);
+        let started = cpu_ms();
+        control.sample_data(hash(1), file.bytes).expect("sample");
+        header.push(cpu_ms() - started);
+        let converting = cpu_ms();
+        loop {
+            let before = cpu_ms();
+            let more = control.convert_sample(0.0);
+            slices.push(cpu_ms() - before);
+            if !more {
+                break;
+            }
+        }
+        whole.push(cpu_ms() - converting);
+        held.push(holds(&control, decoded));
+
+        let (mut control, _render) = mixer(to);
+        register_file(&mut control, 1, file, ("disabled", 0.0, 0.0), true);
+        Voice::new(1, 1).start(&mut control, 0);
+        let (mut sent, began) = (0, cpu_ms());
+        while sent < file.bytes.len() {
+            let before = cpu_ms();
+            let to = sent + PIECE;
+            pieces(&mut control, hash(1), file.bytes, &mut sent, to, 0.0);
+            calls.push(cpu_ms() - before);
+        }
+        arriving.push(cpu_ms() - began);
+        held.push(holds(&control, decoded));
+    }
+    println!(
+        "{what}, {} Hz to {to} Hz, {} bytes, slices of {SAMPLE_SLICE_FRAMES} frames:",
+        file.rate,
+        file.bytes.len()
+    );
+    summary("  sample_data", header);
+    summary("  one slice", slices);
+    summary("  all slices", whole);
+    summary("  one piece of 8 KiB and its conversion", calls);
+    summary("  all pieces", arriving);
+    held.sort_unstable();
+    println!(
+        "  kept: {} bytes of {decoded} decoded",
+        held[held.len() - 1]
+    );
+}
+
+/// Five seconds of stereo, decoded and converted for another output rate.
 #[test]
 #[ignore = "a measurement, not a check"]
 fn converting_five_seconds() {
@@ -54,28 +126,37 @@ fn converting_five_seconds() {
             .map(|n| (((u64::from(n) * 7919) % 65_536) as i64 - 32_768) as i16)
             .collect();
         let bytes = wav(from, 2, &pcm);
-        let (mut header, mut slices, mut whole) = (Vec::new(), Vec::new(), Vec::new());
-        for _ in 0..21 {
-            let (mut control, _render) = mixer(to);
-            register(&mut control, &SampleDef::new(1));
-            let started = cpu_ms();
-            control.sample_data(hash(1), &bytes).expect("sample");
-            header.push(cpu_ms() - started);
-            let converting = cpu_ms();
-            loop {
-                let before = cpu_ms();
-                let more = control.convert_sample(0.0);
-                slices.push(cpu_ms() - before);
-                if !more {
-                    break;
-                }
-            }
-            whole.push(cpu_ms() - converting);
-            assert_eq!(control.sample_bytes(), 5 * to as usize * 4);
-        }
-        println!("5 s stereo, {from} to {to} Hz, slices of {SAMPLE_SLICE_FRAMES} frames:");
-        summary("  sample_data", header);
-        summary("  one slice", slices);
-        summary("  all slices", whole);
+        measure(
+            "WAV",
+            &File {
+                codec: "wav",
+                bytes: &bytes,
+                channels: 2,
+                rate: from,
+                length_ms: 5000.0,
+            },
+            to,
+        );
+    }
+    // Two chirps and a tone, encoded by ffmpeg: libmp3lame at 64 kbit/s and libvorbis at q 2.
+    for (codec, what, bytes) in [
+        ("mp3", "MP3", &include_bytes!("data/five_seconds.mp3")[..]),
+        (
+            "ogg-vorbis",
+            "Ogg Vorbis",
+            &include_bytes!("data/five_seconds.ogg")[..],
+        ),
+    ] {
+        measure(
+            what,
+            &File {
+                codec,
+                bytes,
+                channels: 2,
+                rate: 44_100,
+                length_ms: 5000.0,
+            },
+            48_000,
+        );
     }
 }

@@ -1,7 +1,9 @@
 //! What the host sends: texts, take and lane blocks, and the answers to the asset requests.
 
+use sha2::Digest;
+
 use super::{
-    Connection, Link, Outgoing, Ready, Response, Session, TakeStream, ACK_STEP_BYTES,
+    Connection, Fetch, Link, Outgoing, Ready, Response, Session, TakeStream, ACK_STEP_BYTES,
     EARLY_MEDIA_MAX_BYTES, NO_REPLY_GRACE_MS,
 };
 use crate::{
@@ -77,12 +79,14 @@ impl Session {
         })
     }
 
-    /// The answer to a request made through [`Link::get`]; `Err` says why no reply arrived.
+    /// The answer to a request made through [`Link::get`], whole; `Err` says why no reply
+    /// arrived. An owner that reads a body as it comes calls [`Session::resource_head`],
+    /// [`Session::resource_piece`] and [`Session::resource_end`] instead.
     ///
     /// No answer ends the session. A sample that 503 or no reply kept away is asked for again
     /// at its next voice, no sooner than [`crate::SAMPLE_RETRY_MS`]; any other status than
-    /// 200, a coded body and a file that is not a WAV leave it silent until the connection
-    /// ends. [`Session::counters`] counts each.
+    /// 200, a coded body, a body that is not the one its hash names and a file that cannot be
+    /// decoded leave it silent until the connection ends. [`Session::counters`] counts each.
     pub fn resource(
         &mut self,
         link: &mut impl Link,
@@ -90,18 +94,113 @@ impl Session {
         id: u64,
         result: Result<Response, &str>,
     ) -> Option<f64> {
-        if let Some(connection) = self.live() {
-            if let Some(hash) = connection.fetches.remove(&id) {
-                match result {
-                    Ok(response) => self.on_asset(hash, response, now_ms),
-                    // The connection's own end may be what took the reply.
-                    Err(_) => connection
-                        .unanswered
-                        .push_back((now_ms + NO_REPLY_GRACE_MS, hash)),
-                }
+        match result {
+            Ok(response) => {
+                self.on_head(now_ms, id, response.status, response.coding);
+                self.on_piece(id, response.body);
+                self.on_end(now_ms, id, Ok(()));
             }
+            Err(reason) => self.on_end(now_ms, id, Err(reason)),
         }
         self.settle(link, now_ms)
+    }
+
+    /// The head of the answer to a request. With status 200 and no coding the body follows
+    /// through [`Session::resource_piece`] and [`Session::resource_end`] closes it; any other
+    /// head is the last that is heard of the request.
+    pub fn resource_head(
+        &mut self,
+        link: &mut impl Link,
+        now_ms: f64,
+        id: u64,
+        status: u16,
+        coding: u8,
+    ) -> Option<f64> {
+        self.on_head(now_ms, id, status, coding);
+        self.settle(link, now_ms)
+    }
+
+    /// The next bytes of a body, of any length. A voice may start on them before the last
+    /// arrive.
+    pub fn resource_piece(
+        &mut self,
+        link: &mut impl Link,
+        now_ms: f64,
+        id: u64,
+        bytes: &[u8],
+    ) -> Option<f64> {
+        self.on_piece(id, bytes);
+        self.settle(link, now_ms)
+    }
+
+    /// The body is all here, or `Err` says why the rest does not come: also a body that is
+    /// shorter than announced, and one that stopped for longer than the owner waits, neither
+    /// of which the session can see.
+    pub fn resource_end(
+        &mut self,
+        link: &mut impl Link,
+        now_ms: f64,
+        id: u64,
+        result: Result<(), &str>,
+    ) -> Option<f64> {
+        self.on_end(now_ms, id, result);
+        self.settle(link, now_ms)
+    }
+
+    fn on_head(&mut self, now_ms: f64, id: u64, status: u16, coding: u8) {
+        let Some(connection) = self.live() else {
+            return;
+        };
+        let Some(fetch) = connection.fetches.get_mut(&id) else {
+            return;
+        };
+        let failure = match (status, coding) {
+            (200, 0) => {
+                fetch.digest.get_or_insert_with(Default::default);
+                return;
+            }
+            (503, _) => FetchFailure::Passing,
+            _ => FetchFailure::Gone,
+        };
+        let hash = fetch.hash;
+        connection.fetches.remove(&id);
+        self.control.sample_failed(hash, failure, now_ms);
+    }
+
+    fn on_piece(&mut self, id: u64, bytes: &[u8]) {
+        let Some(fetch) = self.live().and_then(|c| c.fetches.get_mut(&id)) else {
+            return;
+        };
+        let Some(digest) = &mut fetch.digest else {
+            return;
+        };
+        digest.update(bytes);
+        let hash = fetch.hash;
+        self.control.sample_piece(hash, bytes);
+    }
+
+    fn on_end(&mut self, now_ms: f64, id: u64, result: Result<(), &str>) {
+        let Some(connection) = self.live() else {
+            return;
+        };
+        let Some(Fetch { hash, digest }) = connection.fetches.remove(&id) else {
+            return;
+        };
+        if result.is_err() {
+            // The connection's own end may be what took the reply, so the failure waits for it.
+            connection
+                .unanswered
+                .push_back((now_ms + NO_REPLY_GRACE_MS, hash));
+            // What a body had brought is not played on in the meantime.
+            if digest.is_some() {
+                self.control.sample_cut_off(hash);
+            }
+        } else if digest.is_some_and(|digest| digest.finalize().as_slice() == hash.0) {
+            // A file that cannot be decoded is counted: now, or as its slices are converted.
+            let _ = self.control.sample_end(hash);
+        } else {
+            self.control.sample_failed(hash, FetchFailure::Gone, now_ms);
+        }
     }
 
     /// Something arrived on the track itself.
@@ -118,19 +217,6 @@ impl Session {
             }
         }
         self.settle(link, now_ms)
-    }
-
-    fn on_asset(&mut self, hash: Sha256Hex, response: Response, now_ms: f64) {
-        let failure = match (response.status, response.coding) {
-            (200, 0) => {
-                // A file that cannot be read is counted and stays silent.
-                let _ = self.control.sample_data(hash, response.body);
-                return;
-            }
-            (503, _) => FetchFailure::Passing,
-            _ => FetchFailure::Gone,
-        };
-        self.control.sample_failed(hash, failure, now_ms);
     }
 
     fn on_text(&mut self, text: &str, now_ms: f64) -> Checked {
@@ -158,6 +244,7 @@ impl Session {
         }
         match decode_host_text(text)? {
             HostText::Clock { c, h } => {
+                // Says nothing of sound, and may come before the snapshot's routes.
                 self.control.clock().reply(c, h, now_ms);
                 Ok(())
             }
@@ -196,6 +283,19 @@ impl Session {
         let Some(connection) = self.connection.as_deref_mut() else {
             return Ok(());
         };
+        // The mixer sees the Godot side's events, and judges there what ends the snapshot.
+        let ends_snapshot = matches!(
+            event,
+            HostEvent::Groups { .. }
+                | HostEvent::Cue(_)
+                | HostEvent::TakeStart { .. }
+                | HostEvent::TakeReady { .. }
+                | HostEvent::TakeUnavailable { .. }
+                | HostEvent::Lanes { .. }
+        );
+        if ends_snapshot {
+            self.control.end_snapshot(now_ms);
+        }
         match event {
             HostEvent::AudioState { godot, fmod } => {
                 require(!connection.snapshot, "audio-state-twice")?;

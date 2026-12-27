@@ -19,11 +19,11 @@
 //! nor the URL's path, whatever the host puts in its own.
 
 use render_stream_audio::{
-    decode_handshake, End, Handshake, LaneOutcome, LaneReport, Link, OutputStamp, Render, Response,
-    Session, SessionConfig, Volume,
+    decode_handshake, End, Handshake, LaneOutcome, LaneReport, Link, OutputStamp, Render, Session,
+    SessionConfig, Volume,
 };
 use render_stream_wt_client::{
-    AudioClient, AudioEnd, AudioHandle, AudioSink, Options, ResponseBody, Wake, WebSocketOptions,
+    AudioClient, AudioEnd, AudioHandle, AudioSink, Options, Wake, WebSocketOptions,
 };
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{fence, AtomicBool, AtomicU64, Ordering};
@@ -372,7 +372,8 @@ impl Link for Outbound<'_> {
         self.0.send_text(text).is_ok()
     }
     fn get(&mut self, path: &str, token: &str) -> u64 {
-        self.0.get(path, token)
+        // Every asset of the track is a sample, which may play while it arrives.
+        self.0.get_pieces(path, token)
     }
     fn cancel(&mut self, id: u64) {
         self.0.cancel(id);
@@ -506,22 +507,23 @@ impl AudioSink for Sink {
         })
     }
 
-    fn resource(
-        &mut self,
-        handle: &AudioHandle,
-        id: u64,
-        result: Result<ResponseBody, String>,
-    ) -> Wake {
+    fn resource_head(&mut self, handle: &AudioHandle, id: u64, status: u16) -> Wake {
+        // The carrier asks for no coding and refuses any.
         self.feed(handle, |session, link, now| {
-            let result = match &result {
-                Ok(reply) => Ok(Response {
-                    status: reply.status,
-                    coding: reply.coding,
-                    body: &reply.body,
-                }),
-                Err(why) => Err(why.as_str()),
-            };
-            session.resource(link, now, id, result)
+            session.resource_head(link, now, id, status, 0)
+        })
+    }
+
+    fn resource_piece(&mut self, handle: &AudioHandle, id: u64, bytes: &[u8]) -> Wake {
+        self.feed(handle, |session, link, now| {
+            session.resource_piece(link, now, id, bytes)
+        })
+    }
+
+    fn resource_end(&mut self, handle: &AudioHandle, id: u64, result: Result<(), String>) -> Wake {
+        self.feed(handle, |session, link, now| {
+            let result = result.as_ref().copied().map_err(String::as_str);
+            session.resource_end(link, now, id, result)
         })
     }
 

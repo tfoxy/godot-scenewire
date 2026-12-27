@@ -15,3 +15,8 @@ serde = { version = "1", features = ["derive"] }
 # float_roundtrip: parse numbers to the value the web client's JSON.parse gets.
 serde_json = { version = "1", features = ["float_roundtrip"] }
 sha2 = { version = "0.11", default-features = false }
+# The decoders of the samples' own formats. A host's files are untrusted: both are safe Rust.
+# `nanomp3` ports the decoder Godot builds; without `layer12` it reads MP3 alone, as Godot does.
+nanomp3 = { version = "=0.2.0", default-features = false }
+# Without `ogg`: a sample arrives in pieces, which `ogg`'s reader cannot take.
+lewton = { version = "=0.10.2", default-features = false }

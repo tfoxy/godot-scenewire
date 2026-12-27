@@ -354,3 +354,9 @@ fn block(
     let payload = VALUE.to_le_bytes().repeat(usize::from(frames) * 2);
     encode_block(&header, &payload, &BlockContext::default()).expect("block")
 }
+
+/// The hash a `sample` message names the asset `bytes` by.
+pub fn digest(bytes: &[u8]) -> String {
+    use sha2::Digest;
+    render_stream_audio::Hex(<[u8; 32]>::from(sha2::Sha256::digest(bytes))).to_string()
+}

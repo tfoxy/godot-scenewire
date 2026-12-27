@@ -7,7 +7,7 @@
 //! thread and nothing is queued for the owner: a sink that is slow holds its own connection back
 //! through the transport's flow control, and no other.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -25,6 +25,7 @@ use crate::frame::Parser;
 use crate::media::{application_code, MediaParser, MediaReset, MediaStream};
 use crate::net::{self, End};
 use crate::queue::SESSION_CLOSED;
+use crate::resource::{Part, Parts};
 use crate::{resource, Options, ResponseBody};
 
 #[cfg(feature = "websocket")]
@@ -78,7 +79,7 @@ pub enum AudioEnd {
 /// every client, made exactly once, unless a call panics: that ends the network thread with no
 /// further call, which [`AudioClient::finished`] shows. The calls for one WebTransport stream are in
 /// order; there is no order between streams, or between a stream and the texts. A WebSocket's texts
-/// and binary messages come in the order sent. After a close this side asked for, only resource
+/// and binary messages come in the order sent. So do the parts of one reply. After a close this side asked for, only resource
 /// answers and `closed` follow. What a call asks of its [`AudioHandle`] is done after the call
 /// returns, in order.
 pub trait AudioSink: Send {
@@ -101,8 +102,31 @@ pub trait AudioSink: Send {
     fn take_abandoned(&mut self, session: &AudioHandle, key_id: [u8; 16]) -> Wake;
     /// A lane's next block, whole and undecoded. A segment the host gave up as stale just stops.
     fn lane_block(&mut self, session: &AudioHandle, lane: u8, block: Vec<u8>) -> Wake;
-    /// The answer to [`AudioHandle::get`]. Err: no reply arrived, and why.
-    fn resource(&mut self, session: &AudioHandle, id: u64, result: Result<ResponseBody, String>) -> Wake;
+    /// The answer to [`AudioHandle::get`]. Err: no reply arrived, and why. A sink that makes no
+    /// such request can leave this as it is.
+    fn resource(&mut self, session: &AudioHandle, id: u64, result: Result<ResponseBody, String>) -> Wake {
+        let _ = (session, id, result);
+        None
+    }
+    /// The status of the reply to [`AudioHandle::get_pieces`], before its body. A request that
+    /// got no reply has its end alone. A sink that makes no such request can leave this and the
+    /// two below as they are.
+    fn resource_head(&mut self, session: &AudioHandle, id: u64, status: u16) -> Wake {
+        let _ = (session, id, status);
+        None
+    }
+    /// The next bytes of a 200's body, as the connection read them: never empty, in no coding,
+    /// and unchecked against the whole.
+    fn resource_piece(&mut self, session: &AudioHandle, id: u64, bytes: &[u8]) -> Wake {
+        let _ = (session, id, bytes);
+        None
+    }
+    /// The last call of a [`AudioHandle::get_pieces`] request. Err: the reply, or the rest of
+    /// it, does not come, and why.
+    fn resource_end(&mut self, session: &AudioHandle, id: u64, result: Result<(), String>) -> Wake {
+        let _ = (session, id, result);
+        None
+    }
     /// The time the last answer asked for has come.
     fn wake(&mut self, session: &AudioHandle) -> Wake;
     fn closed(&mut self, session: &AudioHandle, end: AudioEnd);
@@ -113,14 +137,18 @@ pub trait AudioSink: Send {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NotOpen;
 
+/// A resource request. It holds the token: never print it.
+struct Get {
+    id: u64,
+    path: String,
+    token: String,
+    /// Its reply is handed on in pieces.
+    pieces: bool,
+}
+
 enum Command {
     Text(String),
-    /// It holds the token: never print it.
-    Get {
-        id: u64,
-        path: String,
-        token: String,
-    },
+    Get(Get),
     Cancel(u64),
     /// The close is in [`State::close`].
     Close,
@@ -144,8 +172,9 @@ struct State {
     stopped: bool,
     /// The live stream has failed or the session is ending, so a text would go nowhere.
     texts_over: bool,
-    /// Requests with no answer yet; cancelling one removes it here, so it is never answered.
-    pending: HashSet<u64>,
+    /// Requests with no answer, or no end, yet, and whether each is answered in pieces;
+    /// cancelling one removes it here, so no more of it is delivered.
+    pending: HashMap<u64, bool>,
 }
 
 struct Shared {
@@ -161,7 +190,7 @@ impl Shared {
                 close: None,
                 stopped: false,
                 texts_over: false,
-                pending: HashSet::new(),
+                pending: HashMap::new(),
             }),
             next_get: AtomicU64::new(1),
         }
@@ -193,10 +222,10 @@ impl Shared {
 
     /// Ends the session for every handle and lists the requests still unanswered, in order. They
     /// stay pending, so that one can still be cancelled before its answer.
-    fn end(&self) -> Vec<u64> {
+    fn end(&self) -> Vec<(u64, bool)> {
         let mut state = self.lock();
         state.gate = Gate::Closed;
-        let mut unanswered: Vec<u64> = state.pending.iter().copied().collect();
+        let mut unanswered: Vec<(u64, bool)> = state.pending.iter().map(|(&id, &pieces)| (id, pieces)).collect();
         unanswered.sort_unstable();
         unanswered
     }
@@ -229,17 +258,34 @@ impl AudioHandle {
     /// [`AudioSink::closed`], unless it is cancelled. A request made after the session's end is not
     /// answered, and neither is one that a panic of the sink's leaves unanswered.
     pub fn get(&self, path: &str, token: &str) -> u64 {
+        self.request(path, token, false)
+    }
+
+    /// As [`get`](Self::get), with the reply handed on as the connection reads it:
+    /// [`AudioSink::resource_head`], then [`AudioSink::resource_piece`] for a 200's body, then
+    /// [`AudioSink::resource_end`], which is what is made once before
+    /// [`AudioSink::closed`]. A reply, or a next piece of one, that takes longer than
+    /// [`Options::idle_timeout`] or [`WebSocketOptions::stall_timeout`] ends the request with
+    /// Err. The body is not held: while a call of the sink's runs, it waits in the transport.
+    /// The call holds the network thread, so a WebTransport connection sends nothing meanwhile,
+    /// and one that runs for [`Options::idle_timeout`] ends the session.
+    pub fn get_pieces(&self, path: &str, token: &str) -> u64 {
+        self.request(path, token, true)
+    }
+
+    fn request(&self, path: &str, token: &str, pieces: bool) -> u64 {
         let id = self.shared.next_get.fetch_add(1, Ordering::Relaxed);
         let mut state = self.shared.lock();
         if state.gate != Gate::Closed && !state.stopped {
-            state.pending.insert(id);
-            let _ = self.commands.send(Command::Get { id, path: path.into(), token: token.into() });
+            state.pending.insert(id, pieces);
+            let get = Get { id, path: path.into(), token: token.into(), pieces };
+            let _ = self.commands.send(Command::Get(get));
         }
         id
     }
 
-    /// Forgets a request: it is stopped and it is not answered. From a thread other than
-    /// the network's, an answer already on its way can still arrive.
+    /// Forgets a request: it is stopped and no more of it is delivered. From a thread other than
+    /// the network's, a call already on its way can still arrive.
     pub fn cancel(&self, id: u64) {
         self.shared.lock().pending.remove(&id);
         let _ = self.commands.send(Command::Cancel(id));
@@ -371,10 +417,16 @@ fn run(target: net::Target, handle: AudioHandle, commands: Commands, stop: Arc<N
 }
 
 /// The session is over: the requests still unanswered are answered, then the end is reported.
-fn finish(sink: &mut dyn AudioSink, handle: &AudioHandle, end: AudioEnd, unanswered: Vec<u64>) {
-    for id in unanswered {
+fn finish(sink: &mut dyn AudioSink, handle: &AudioHandle, end: AudioEnd, unanswered: Vec<(u64, bool)>) {
+    for (id, pieces) in unanswered {
         // An earlier answer's call may have cancelled it.
-        if handle.shared.lock().pending.remove(&id) {
+        let wanted = handle.shared.lock().pending.remove(&id).is_some();
+        if !wanted {
+            continue;
+        }
+        if pieces {
+            sink.resource_end(handle, id, Err(SESSION_CLOSED.into()));
+        } else {
             sink.resource(handle, id, Err(SESSION_CLOSED.into()));
         }
     }
@@ -480,7 +532,9 @@ async fn read_media(mut recv: Incoming, events: mpsc::Sender<Event>) {
                     match parser.next(&mut input) {
                         Ok(None) => break,
                         Ok(Some(block)) => {
-                            let Some(stream) = parser.stream() else { break 'stream Some(MEDIA_BROKEN) };
+                            let Some(stream) = parser.stream() else {
+                                break 'stream Some(MEDIA_BROKEN);
+                            };
                             if events.send(Event::Block(stream, block)).await.is_err() {
                                 return;
                             }
@@ -543,33 +597,61 @@ async fn accept_media(connection: Arc<Connection>, events: mpsc::Sender<Event>) 
 
 type Answer = (u64, Result<ResponseBody, String>);
 
+/// Parts read and not yet taken by the session; each request's reader holds one more.
+const PARTS_WAITING: usize = 1;
+
 /// The open session's resource GETs.
 struct Gets {
     slots: Arc<Semaphore>,
-    tasks: JoinSet<Answer>,
+    /// A task's answer; None for a reply that went out in parts.
+    tasks: JoinSet<Option<Answer>>,
     running: HashMap<u64, AbortHandle>,
+    /// How long a reply in pieces, or a next piece of one, may take.
+    stall: Duration,
+    to_parts: mpsc::Sender<(u64, Part)>,
+    parts: mpsc::Receiver<(u64, Part)>,
 }
 
 impl Gets {
-    fn new(at_once: usize) -> Self {
-        Self { slots: Arc::new(Semaphore::new(at_once)), tasks: JoinSet::new(), running: HashMap::new() }
+    fn new(at_once: usize, stall: Duration) -> Self {
+        let (to_parts, parts) = mpsc::channel(PARTS_WAITING);
+        Self {
+            slots: Arc::new(Semaphore::new(at_once)),
+            tasks: JoinSet::new(),
+            running: HashMap::new(),
+            stall,
+            to_parts,
+            parts,
+        }
+    }
+
+    fn parts_of(&self, id: u64) -> Parts {
+        Parts { id, to: self.to_parts.clone() }
     }
 
     /// Runs `fetch` once one of the places is free. Dropping the fetch ends its request.
-    fn start(&mut self, id: u64, fetch: impl Future<Output = Result<ResponseBody, String>> + Send + 'static) {
+    fn start(&mut self, id: u64, fetch: impl Future<Output = Option<Answer>> + Send + 'static) {
         let slots = self.slots.clone();
         let handle = self.tasks.spawn(async move {
             // The semaphore is never closed, and it serves its waiters in order.
-            let Ok(_slot) = slots.acquire_owned().await else { return (id, Err(SESSION_CLOSED.into())) };
-            (id, fetch.await)
+            let _slot = slots.acquire_owned().await.ok()?;
+            fetch.await
         });
         self.running.insert(id, handle);
     }
 
     /// Answers a request that cannot be made, without a place.
-    fn refuse(&mut self, id: u64, reason: &str) {
-        let reason = reason.to_string();
-        let handle = self.tasks.spawn(async move { (id, Err(reason)) });
+    fn refuse(&mut self, get: &Get, reason: &str) {
+        let (id, reason) = (get.id, reason.to_string());
+        let handle = if get.pieces {
+            let parts = self.parts_of(id);
+            self.tasks.spawn(async move {
+                let _ = parts.send(Part::End(Err(reason))).await;
+                None
+            })
+        } else {
+            self.tasks.spawn(async move { Some((id, Err(reason))) })
+        };
         self.running.insert(id, handle);
     }
 
@@ -581,21 +663,34 @@ impl Gets {
 }
 
 /// A resource GET on a stream of the WebTransport connection.
-fn get_on_stream(gets: &mut Gets, connection: &Arc<Connection>, id: u64, path: &str, token: &str) {
-    let request = match resource::request(path, token, 0) {
+fn get_on_stream(gets: &mut Gets, connection: &Arc<Connection>, get: Get) {
+    let request = match resource::request(&get.path, &get.token, 0) {
         Ok(request) => request,
-        Err(reason) => return gets.refuse(id, reason),
+        Err(reason) => return gets.refuse(&get, reason),
     };
     let connection = connection.clone();
-    gets.start(id, async move {
-        resource::fetch(&connection, &request).await.map_err(|e| {
+    // A request lost with the connection says so.
+    let lost = {
+        let connection = connection.clone();
+        move |error: String| {
             if connection.quic_connection().close_reason().is_some() {
                 SESSION_CLOSED.into()
             } else {
-                e
+                error
             }
-        })
-    });
+        }
+    };
+    let id = get.id;
+    if get.pieces {
+        let (parts, stall) = (gets.parts_of(id), gets.stall);
+        gets.start(id, async move {
+            let result = resource::stream(&connection, &request, stall, &parts).await.map_err(lost);
+            let _ = parts.send(Part::End(result)).await;
+            None
+        });
+    } else {
+        gets.start(id, async move { Some((id, resource::fetch(&connection, &request).await.map_err(lost))) });
+    }
 }
 
 struct Session<'a> {
@@ -629,8 +724,33 @@ impl Session<'_> {
 
     fn answer(&mut self, gets: &mut Gets, (id, result): Answer) {
         gets.running.remove(&id);
-        if self.handle.shared.lock().pending.remove(&id) {
+        let wanted = self.handle.shared.lock().pending.remove(&id).is_some();
+        if wanted {
             self.wake = self.sink.resource(self.handle, id, result);
+        }
+    }
+
+    /// One part of a reply in pieces. A cancelled request's parts are dropped.
+    fn part(&mut self, gets: &mut Gets, (id, part): (u64, Part)) {
+        let wanted = if matches!(part, Part::End(_)) {
+            gets.running.remove(&id);
+            self.handle.shared.lock().pending.remove(&id).is_some()
+        } else {
+            self.handle.shared.lock().pending.contains_key(&id)
+        };
+        if !wanted {
+            return;
+        }
+        self.wake = match part {
+            Part::Head(status) => self.sink.resource_head(self.handle, id, status),
+            Part::Piece(bytes) if !bytes.is_empty() => self.sink.resource_piece(self.handle, id, &bytes),
+            Part::Piece(_) => return,
+            Part::End(result) => self.sink.resource_end(self.handle, id, result),
+        };
+        // A wake that is due is served between pieces, so that a body that never lets up holds
+        // nothing off.
+        if self.wake.is_some_and(|at| at <= Instant::now()) {
+            self.woken();
         }
     }
 
@@ -666,7 +786,7 @@ impl Session<'_> {
             Some(Command::Text(text)) => {
                 let _ = texts.send(text);
             }
-            Some(Command::Get { id, path, token }) => get_on_stream(gets, connection, id, &path, &token),
+            Some(Command::Get(get)) => get_on_stream(gets, connection, get),
             Some(Command::Cancel(id)) => gets.cancel(id),
             Some(Command::Close) => return Some(self.asked_close()),
             Some(Command::Stop) | None => return Some(End::Dropped),
@@ -692,8 +812,8 @@ impl Session<'_> {
                         Err(_) => return AudioEnd::NoAnswer,
                     },
                     command = commands.recv() => match command {
-                        Some(Command::Get { id, path, token }) => waiting.push((id, path, token)),
-                        Some(Command::Cancel(id)) => waiting.retain(|(i, ..)| *i != id),
+                        Some(Command::Get(get)) => waiting.push(get),
+                        Some(Command::Cancel(id)) => waiting.retain(|get: &Get| get.id != id),
                         // No text is taken before the session opens.
                         Some(Command::Text(_)) => {}
                         Some(Command::Close | Command::Stop) | None => return shared.requested_end(),
@@ -709,9 +829,9 @@ impl Session<'_> {
         let (events_tx, mut events) = mpsc::channel(1);
         let mut reader = tokio::spawn(read_live(recv, events_tx.clone()));
         tokio::spawn(accept_media(connection.clone(), events_tx));
-        let mut gets = Gets::new(resource::MAX_CONCURRENT);
-        for (id, path, token) in waiting {
-            get_on_stream(&mut gets, &connection, id, &path, &token);
+        let mut gets = Gets::new(resource::MAX_CONCURRENT, target.idle_timeout);
+        for get in waiting {
+            get_on_stream(&mut gets, &connection, get);
         }
         if !shared.ending() {
             shared.set_gate(Gate::Opening);
@@ -774,10 +894,11 @@ impl Session<'_> {
                     break End::Fault(1006, truncate_reason(&error).to_string());
                 }
                 Some(done) = gets.tasks.join_next() => {
-                    if let Ok(answer) = done {
+                    if let Ok(Some(answer)) = done {
                         self.answer(&mut gets, answer);
                     }
                 }
+                Some(part) = gets.parts.recv() => self.part(&mut gets, part),
                 () = sleep_until(wake.unwrap_or_else(Instant::now).into()), if wake.is_some() => self.woken(),
             }
         };
@@ -814,10 +935,11 @@ impl Session<'_> {
                     None => receiving = false,
                 },
                 Some(done) = gets.tasks.join_next() => {
-                    if let Ok(answer) = done {
+                    if let Ok(Some(answer)) = done {
                         self.answer(&mut gets, answer);
                     }
                 }
+                Some(part) = gets.parts.recv() => self.part(&mut gets, part),
                 // A request made now stays pending, and is answered as the session ends.
                 command = commands.recv() => {
                     if matches!(command, Some(Command::Stop) | None) {
@@ -825,6 +947,10 @@ impl Session<'_> {
                     }
                 }
             }
+        }
+        // The last part of a reply can still wait behind its task's end.
+        while let Ok(part) = gets.parts.try_recv() {
+            self.part(&mut gets, part);
         }
         AudioEnd::Closed { code, reason }
     }

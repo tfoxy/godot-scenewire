@@ -6,7 +6,12 @@
 // tones, each at its frequency and level, or silence; and, from the preloaded
 // receiver/tests/audio_mix_probe.c, that _mix never allocates and no audio network thread is left at
 // the quit.
+//
+// A second run over each carrier plays the host's MP3 sample through a relay here that holds back
+// the later part of the file: the sample is heard while its last piece has not arrived, nothing is
+// asked for before the first play or by the second, and the WAV variant is not asked for.
 import { execFileSync, spawn } from "node:child_process";
+import { createSocket, type Socket as Datagrams } from "node:dgram";
 import {
   existsSync,
   mkdirSync,
@@ -14,6 +19,7 @@ import {
   readFileSync,
   writeFileSync,
 } from "node:fs";
+import { type AddressInfo, connect, createServer, type Socket } from "node:net";
 import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
@@ -28,6 +34,13 @@ const VIEW_TOKEN = "5a".repeat(32);
 export const TAKE_HZ = 468.75;
 export const LANE_HZ = 1031.25;
 export const SAMPLE_HZ = 1640;
+/** capture/test/rs_audio_demo_mp3.h: its tone and its file's size. */
+const MP3_HZ = 2250;
+export const MP3_BYTES = 24000;
+/** Of that file what the relay passes while it holds, about 1 s of it. */
+export const MP3_PASSED = 8000;
+/** The least a QUIC datagram that carries a file's bytes in full is: what the relay counts. */
+const FULL_DATAGRAM = 1000;
 export const PEAK = 8231 / 32768;
 /** Below this peak (-60 dBFS) a tone is not there. */
 const SILENT = 0.001;
@@ -212,6 +225,179 @@ function judge(dir: string, rate: number, ok: Ok): void {
 
 type Carrier = "wt" | "ws";
 
+/** What stands between the host and the client in the run of the MP3 sample. */
+interface Relay {
+  port: number;
+  hold(): void;
+  /** Lets what was held go, and answers how much that was: bytes, or datagrams over QUIC. */
+  release(): number;
+  /** Over TCP, the answers that were the MP3 file. */
+  files?: () => number;
+  close(): void;
+}
+
+/** The most of an answer kept to find its header's end; a longer one passes as it is. */
+const HEADER_MOST = 8192;
+
+/**
+ * The WebSocket carrier's one port, socket and asset requests alike. Of an answer that is the MP3
+ * file it passes the header and the first MP3_PASSED bytes, and keeps the rest until release().
+ * A connection carries one answer, which is judged by its header once that is whole.
+ */
+export async function tcpRelay(port: number): Promise<Relay> {
+  const sockets = new Set<Socket>();
+  let kept: (() => void)[] = [];
+  let held = 0;
+  let files = 0;
+  let released = false;
+  const server = createServer((client) => {
+    const host = connect(port, "127.0.0.1");
+    // The answer as far as it has arrived, while its header is not whole.
+    let header: Buffer | undefined = Buffer.alloc(0);
+    // The bytes of the MP3's answer still to pass; no end for any other answer.
+    let budget = Infinity;
+    // Some of this connection's answer is kept, so its end waits too.
+    let keeping = false;
+    for (const [socket, other] of [
+      [client, host],
+      [host, client],
+    ]) {
+      sockets.add(socket);
+      socket.on("error", () => other.destroy());
+      socket.on("close", () => sockets.delete(socket));
+    }
+    client.pipe(host);
+    host.on("end", () => {
+      if (header?.length) client.write(header);
+      if (keeping && !released) kept.push(() => client.end());
+      else client.end();
+    });
+    host.on("data", (chunk: Buffer) => {
+      let data = chunk;
+      if (header) {
+        data = header = Buffer.concat([header, chunk]);
+        const head = data.indexOf("\r\n\r\n");
+        if (head < 0 && data.length < HEADER_MOST) return;
+        header = undefined;
+        const length = /\r\ncontent-length: *(\d+)\r\n/i.exec(
+          data.subarray(0, head + 4).toString("latin1"),
+        );
+        if (Number(length?.[1]) === MP3_BYTES) {
+          files++;
+          budget = head + 4 + MP3_PASSED;
+        }
+      }
+      const now = released ? data.length : Math.min(budget, data.length);
+      budget -= now;
+      if (now > 0) client.write(data.subarray(0, now));
+      if (now === data.length) return;
+      const rest = data.subarray(now);
+      held += rest.length;
+      keeping = true;
+      kept.push(() => client.write(rest));
+    });
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  return {
+    port: (server.address() as AddressInfo).port,
+    hold: () => {},
+    release: () => {
+      released = true;
+      for (const send of kept) send();
+      kept = [];
+      return held;
+    },
+    files: () => files,
+    close: () => {
+      server.close();
+      for (const socket of sockets) socket.destroy();
+    },
+  };
+}
+
+/**
+ * The WebTransport carrier's UDP port. From hold() it passes MP3_PASSED bytes of the host's full
+ * datagrams, which with the lane stopped carry the file, and keeps every full datagram after them
+ * until release(). The small ones of the control stream pass.
+ */
+async function udpRelay(port: number): Promise<Relay> {
+  const front = createSocket("udp4");
+  const backs = new Map<number, Datagrams>();
+  let kept: (() => void)[] = [];
+  let budget = Infinity;
+  front.on("message", (data, from) => {
+    let back = backs.get(from.port);
+    if (!back) {
+      back = createSocket("udp4");
+      backs.set(from.port, back);
+      back.on("message", (answer) => {
+        const pass = () => front.send(answer, from.port, from.address);
+        if (budget === Infinity || answer.length < FULL_DATAGRAM)
+          return void pass();
+        if (kept.length === 0 && answer.length <= budget) {
+          budget -= answer.length;
+          return void pass();
+        }
+        kept.push(pass);
+      });
+    }
+    back.send(data, port, "127.0.0.1");
+  });
+  await new Promise<void>((r) => front.bind(0, "127.0.0.1", r));
+  return {
+    port: front.address().port,
+    hold: () => {
+      budget = MP3_PASSED;
+    },
+    release: () => {
+      budget = Infinity;
+      const held = kept.length;
+      for (const send of kept) send();
+      kept = [];
+      return held;
+    },
+    close: () => {
+      front.close();
+      for (const back of backs.values()) back.close();
+    },
+  };
+}
+
+/** How many seconds of a recording carry the tone at `hz`, within 1 dB, in one stretch. */
+function heard(x: Float32Array, rate: number, hz: number): number {
+  const window = windowOf(rate);
+  let run = 0;
+  let longest = 0;
+  for (const level of levels(x, window, hz, rate)) {
+    run = Math.abs(db(level)) <= 1 ? run + 1 : 0;
+    longest = Math.max(longest, run);
+  }
+  return (longest * (window >> 1)) / rate;
+}
+
+/** The recordings of the run of the MP3 sample. */
+function judgeArriving(dir: string, rate: number, ok: Ok): void {
+  const [held] = channels(join(dir, "held.f32"));
+  const tail = held.subarray(Math.max(0, held.length - Math.round(rate * 0.4)));
+  const loudest = Math.max(0, ...levels(tail, windowOf(rate), MP3_HZ, rate));
+  const before = heard(held, rate, MP3_HZ);
+  ok(
+    held.length >= rate * 2 && before >= 0.3 && loudest < SILENT,
+    `held: the MP3 sounds for ${before.toFixed(2)} s with its later part held back, then stops (last 0.4 s at ${loudest.toExponential(1)})`,
+  );
+  const [released] = channels(join(dir, "released.f32"));
+  const after = heard(released, rate, MP3_HZ);
+  ok(after >= 0.2, `released: it goes on for ${after.toFixed(2)} s`);
+  const [left, right] = channels(join(dir, "again.f32"));
+  const whole = heard(left, rate, MP3_HZ);
+  ok(
+    whole >= 2.8 &&
+      whole <= 3.1 &&
+      left.every((v, i) => Math.abs(v - right[i]) < 1e-4),
+    `again: the whole 3 s sample sounds, both channels alike: ${whole.toFixed(2)} s`,
+  );
+}
+
 /** The lines of the host's that say where it serves a carrier, and what the selftest opens there. */
 const SERVED: Record<
   Carrier,
@@ -250,17 +436,21 @@ export async function audio(dir: string, godot: string, ok: Ok): Promise<void> {
     join(RECEIVER, "tests/audio_mix_probe.c"),
   ]);
   for (const carrier of ["wt", "ws"] as const) {
-    const out = join(dir, carrier);
-    mkdirSync(out);
-    await play(out, carrier, probe, godot, (cond, what) =>
-      ok(cond, `${carrier}: ${what}`),
-    );
+    for (const mp3 of [false, true]) {
+      const name = mp3 ? `${carrier}-mp3` : carrier;
+      const out = join(dir, name);
+      mkdirSync(out);
+      await play(out, carrier, mp3, probe, godot, (cond, what) =>
+        ok(cond, `${name}: ${what}`),
+      );
+    }
   }
 }
 
 async function play(
   dir: string,
   carrier: Carrier,
+  mp3: boolean,
   probe: string,
   godot: string,
   ok: Ok,
@@ -273,6 +463,7 @@ async function play(
     [
       ...served.flags,
       "--audio-demo",
+      ...(mp3 ? ["--audio-demo-mp3"] : []),
       `--audio-commands=${commands}`,
       `--token=${VIEW_TOKEN}`,
       `--evidence-dir=${dir}`,
@@ -283,6 +474,10 @@ async function play(
   const exited = new Promise((r) => host.on("exit", r));
   const stop = () => host.kill("SIGKILL");
   process.on("exit", stop);
+  let relay: Relay | undefined;
+  // The host's lines, in order: what it was asked for and which commands it had read.
+  const events: string[] = [];
+  let held = 0;
   try {
     const values = new Map<string, string>();
     await new Promise<void>((started, failed) => {
@@ -291,6 +486,17 @@ async function play(
         15000,
       );
       createInterface({ input: host.stdout! }).on("line", (line) => {
+        const command = /^RS_AUDIO_COMMAND (\d+)$/.exec(line);
+        if (command) {
+          const word = readFileSync(commands, "utf8").split("\n")[
+            Number(command[1]) - 1
+          ];
+          events.push(word);
+          if (word === "hold") relay?.hold();
+          if (word === "release") held = relay?.release() ?? 0;
+        }
+        if (line.startsWith("RS_AUDIO_ASSET "))
+          events.push(`asked-${line.split(" ")[1]}`);
         const match = served.lines.exec(line);
         if (match) values.set(match[1], match[2]);
         // wt is a port and a certificate, ws a port.
@@ -300,6 +506,13 @@ async function play(
         }
       });
     });
+    if (mp3) {
+      const port = carrier === "wt" ? "WT_PORT" : "PORT";
+      relay = await (carrier === "wt" ? udpRelay : tcpRelay)(
+        Number(values.get(port)),
+      );
+      values.set(port, String(relay.port));
+    }
     const out = join(dir, "recordings");
     mkdirSync(out);
     const logPath = join(dir, "godot.log");
@@ -323,6 +536,7 @@ async function play(
           RS_AUDIO_VIEW_TOKEN: VIEW_TOKEN,
           RS_AUDIO_COMMANDS: commands,
           RS_AUDIO_OUT: out,
+          RS_AUDIO_MP3: mp3 ? "1" : "",
         },
         stdio: ["ignore", log, log],
         timeout: 180000,
@@ -344,7 +558,7 @@ async function play(
         text,
       );
     ok(
-      probed?.[1] === "1" && Number(probed[2]) > 1000,
+      probed?.[1] === "1" && Number(probed[2]) > (mp3 ? 500 : 1000),
       `the probe saw the adapter's allocations over ${probed?.[2] ?? 0} mixes`,
     );
     ok(probed?.[3] === "0", `_mix allocated or freed ${probed?.[3]} times`);
@@ -360,8 +574,29 @@ async function play(
     };
     console.log(`     mix rate ${rate}, lane ${JSON.stringify(lane)}`);
     ok(discarded === 0, `the capture dropped ${discarded} frames`);
-    judge(out, rate, ok);
+    if (!mp3) return judge(out, rate, ok);
+    judgeArriving(out, rate, ok);
+    const first = events.indexOf("mp3");
+    const second = events.indexOf("mp3", first + 1);
+    const asked = events.indexOf("asked-mp3");
+    ok(
+      first >= 0 && second > first && asked > first,
+      `nothing is asked for before the first play: ${events.join(" ")}`,
+    );
+    ok(
+      asked < second &&
+        !events.slice(second).includes("asked-mp3") &&
+        !events.includes("asked-wav"),
+      `the MP3 is asked for by the first play alone, and its WAV never: ${events.join(" ")}`,
+    );
+    ok(
+      held > 0,
+      `the relay held ${held} ${carrier === "wt" ? "datagrams" : "bytes"} back`,
+    );
+    if (relay?.files)
+      ok(relay.files() === 1, `the MP3 file was sent ${relay.files()} times`);
   } finally {
+    relay?.close();
     host.kill("SIGTERM");
     const timer = setTimeout(stop, 10000);
     await exited;

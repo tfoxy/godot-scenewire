@@ -12,11 +12,16 @@ mod render;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-pub use control::{Control, FetchFailure, SampleFetch, SAMPLE_RETRY_MS};
+pub use control::{
+    Control, FetchFailure, SampleFetch, LATE_ONE_SHOT_MS, NEW_SAMPLE_HOLD_MS, SAMPLE_RETRY_MS,
+    SNAPSHOT_HOLD_MS,
+};
 pub use render::Render;
 
+use crate::arriving::Arriving;
 use crate::buses::BusGain;
 use crate::spsc::queue;
+use crate::LoopMode;
 
 /// Commands the queue to the render side holds.
 pub const COMMAND_QUEUE_MAX: usize = 1024;
@@ -64,6 +69,7 @@ pub struct LaneReport {
 
 /// The app's one output gain, which any thread may set while the mixer runs. The mixer moves to
 /// it as it moves to a group gain. 0 mutes; muting stops nothing, so what plays goes on unheard.
+/// A sample voice asks for nothing while it is 0.
 #[derive(Clone)]
 pub struct Volume(Arc<Shared>);
 
@@ -94,13 +100,16 @@ pub struct Counters {
     pub lane_blocks_over_limit: u64,
     /// Sample voices stopped because a command for them found [`SAMPLE_EVENTS_MAX`] taken.
     pub sample_voices_stopped: u64,
-    /// Samples given up until the next reset: not served, or not a WAV that can be read.
+    /// Samples given up until the next reset: not served, or a file that cannot be decoded.
     pub samples_unplayable: u64,
     /// Requests for a sample that brought none and may be made again.
     pub sample_fetches_failed: u64,
     /// Sample voices that stay silent because their sample could not be loaded, or cannot
     /// hold the loop it was registered with.
     pub sample_voices_silent: u64,
+    /// The gaps of sample voices that played a file as far as it had arrived and waited for
+    /// more of it.
+    pub sample_underruns: u64,
     /// Playback epochs started because the command backlog passed [`PENDING_MAX`].
     pub overflow_epochs: u64,
     /// Lane reports that found no room because nothing read them.
@@ -126,6 +135,7 @@ struct Shared {
     frame: AtomicU64,
     voices_refused: AtomicU64,
     sample_voices_refused: AtomicU64,
+    sample_underruns: AtomicU64,
     lane_blocks_late: AtomicU64,
     lane_blocks_over_limit: AtomicU64,
     lane_lead_us: AtomicU64,
@@ -154,13 +164,20 @@ impl Default for GroupState {
 /// reference is dropped there.
 enum Memory {
     Pcm(Arc<[i16]>),
-    /// A sample voice's PCM, which the sample cache shares.
-    Sample(Arc<Vec<i16>>),
+    /// A sample voice's PCM, which the sample cache or a conversion shares.
+    Sample(SamplePcm),
     Groups(#[allow(dead_code)] Arc<[GroupState]>),
     Buses(#[allow(dead_code)] Arc<[BusGain]>),
     Routes(Arc<[Route]>),
     /// The slot holds a sample voice's waiting command, which has no memory of its own.
     Nothing,
+}
+
+/// What a sample voice plays.
+enum SamplePcm {
+    Whole(Arc<Vec<i16>>),
+    /// A sample that was not whole when the voice started.
+    Arriving(Arc<Arriving>),
 }
 
 struct Returned {
@@ -215,11 +232,81 @@ struct Geometry {
     fold: f64,
 }
 
+/// A sample's loop, in output frames: its timeline follows from these and from how much of the
+/// sample there is.
+#[derive(Debug, Clone, Copy)]
+struct LoopPoints {
+    mode: LoopMode,
+    begin: f64,
+    /// None: the sample's end.
+    end: Option<f64>,
+    output_rate: f64,
+}
+
+impl LoopPoints {
+    /// The timeline over `length` frames, which is infinite while the sample's end is not
+    /// known. None for a loop the sample cannot hold.
+    fn geometry(&self, length: f64) -> Option<Geometry> {
+        if self.mode == LoopMode::Disabled {
+            return Some(Geometry {
+                looping: false,
+                loop_start_s: 0.0,
+                loop_end_s: 0.0,
+                loop_start: 0.0,
+                loop_end: 0.0,
+                length,
+                mirror_from: f64::INFINITY,
+                fold: 0.0,
+            });
+        }
+        let begin = self.begin.min(length - 1.0);
+        let end = self.end.map_or(length, |end| end.min(length));
+        if end <= begin {
+            return None;
+        }
+        // Backward and ping-pong loops play as the web client builds them: a second timeline
+        // that reads the sample from its far end.
+        let (start, stop, length, mirror_from, fold) = match self.mode {
+            LoopMode::Backward => (0.0, end - begin, end, 0.0, end - 1.0),
+            LoopMode::Pingpong => {
+                let stop = 2.0 * end - begin;
+                (begin, stop, stop, end, 2.0 * end - 1.0)
+            }
+            _ => (begin, end, length, f64::INFINITY, 0.0),
+        };
+        let rate = self.output_rate;
+        let (loop_start_s, loop_end_s) = (start / rate, stop / rate);
+        Some(Geometry {
+            looping: true,
+            loop_start_s,
+            loop_end_s,
+            loop_start: loop_start_s * rate,
+            // Seconds and back can land a hair past the buffer, where WebAudio stops the loop.
+            loop_end: (loop_end_s * rate).min(length),
+            length,
+            mirror_from,
+            fold,
+        })
+    }
+
+    /// The timeline while `arrived` frames are here, of all there are when `whole`. A loop
+    /// wraps at the end of the file once that is known, or at its own end once that is here.
+    fn geometry_of(&self, arrived: usize, whole: bool) -> Option<Geometry> {
+        if whole {
+            return self.geometry(arrived as f64);
+        }
+        let end = self.end.filter(|end| *end <= arrived as f64);
+        Self { end, ..*self }.geometry(f64::INFINITY)
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 struct SampleSpec {
     serial: u64,
     channels: u8,
     geometry: Geometry,
+    /// The loop's points, for the timeline of a sample that is arriving.
+    points: LoopPoints,
     position_s: f64,
     /// When a playing loop was due to start, from which its lateness is counted.
     due_s: Option<f64>,
@@ -275,7 +362,7 @@ enum Command {
     },
     SampleStart {
         slot: u16,
-        pcm: Arc<Vec<i16>>,
+        pcm: SamplePcm,
         spec: SampleSpec,
     },
     /// Stops a sample voice now.

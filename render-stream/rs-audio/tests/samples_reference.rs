@@ -5,7 +5,7 @@
 use std::collections::{HashMap, HashSet};
 
 use render_stream_audio::{
-    decode_host_text, mixer, Control, HostEvent, HostText, Render, Sha256Hex,
+    decode_host_text, mixer, Control, HostEvent, HostText, Render, Sha256Hex, NEW_SAMPLE_HOLD_MS,
 };
 use serde_json::Value;
 
@@ -73,6 +73,9 @@ impl Run<'_> {
                 .map(|(hash, _)| Sha256Hex::parse(hash).expect("hash"))
                 .expect("fixture");
             self.delivered.insert(hash);
+            // The web engine holds no voice back for the routes after a snapshot. A session
+            // lets go at the next other message about sound, as an FMOD one right after it.
+            self.control.end_snapshot(now_ms);
         } else {
             let text = step["text"].to_string();
             let HostText::Event { at, event } = decode_host_text(&text).expect("host text") else {
@@ -82,6 +85,11 @@ impl Run<'_> {
                 HostEvent::AudioState { godot, .. } => {
                     self.control
                         .godot_snapshot(godot.as_ref().expect("godot"), at.t, now_ms)
+                }
+                // Nor does it wait for a route that may follow a new sample's voice.
+                event @ HostEvent::Sample(_) => {
+                    let registered_ms = now_ms - NEW_SAMPLE_HOLD_MS;
+                    self.control.godot_event(event, at.t, registered_ms)
                 }
                 event => self.control.godot_event(event, at.t, now_ms),
             }

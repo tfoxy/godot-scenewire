@@ -41,7 +41,9 @@ never FMOD banks, engine code, or client-side event/parameter replay.
   warming/reloads, never on the cue path.
 - The product relays opaque, ordered reliable host/seat link messages. Cue
   producers compute keyIds; capture refuses a mismatch with the canonical key.
-  Producer calls are allocation-free and dormant with no connection. Overflow
+  Producer calls are allocation-free. With no connection they send nothing and render no take,
+  and only which loops run is kept, for the next connection (see Running loops): a one-shot cued
+  then is never heard. Overflow
   of the producer ring or pending relay closes all affected audio connections
   `audio-overflow`, so cues cannot silently disappear.
 - The optional host FMOD renderer binds only already-loaded game libraries; a
@@ -57,13 +59,22 @@ never FMOD banks, engine code, or client-side event/parameter replay.
 - Godot registered samples have SHA-256-addressed variants: original MP3 bytes,
   re-muxed Ogg Vorbis, and RIFF PCM16 WAV at native rate/channels as fallback.
   WAV is built on a worker only when a connection lacks the original codec.
+  A client whose decoder fails on an original may fetch the sample's `wav` variant
+  instead, if the host has announced one.
   Assets use `/resources/sha256/<hash>` or WT `0x01`, with view-token bearer
   authorization. They remain served while registered or voiced, plus 30 s.
+- A client may decode and play a variant while its body arrives, over either carriage. Where the
+  next bytes are not there in time the voice is silent until they are, and then goes on without
+  returning to what it has played; the host's `stop` ends it as it ends any voice. The variant's
+  `hash` can be checked only once the last byte is here, so the client bounds what it holds and
+  decodes by the `sample`'s `bytes`, `channels`, `rate` and `length_ms`. On a mismatch, or a body
+  that ends short, it ends the voices that play the variant and keeps nothing of it.
 - Samples have `store: false`, HTTP `Cache-Control: no-store`, and client memory
   lifetime only while referenced if looping, longer than STORE_MAX_MS, or
   started on a NO_STORE_BUSES bus. The bus rule precedes its start message.
   Otherwise HTTP policy is `private, max-age=31536000, immutable`.
   A client may fetch and decode a `store: true` sample on registration and retain its decoded buffer by hash across reconnects; `store: false` samples load only for a voice.
+  A client may also fetch no sample before a voice of it can be heard: before some gain on the voice's way to the output, the client's own included, is not zero.
 - The seat owns voice end via a playback clock integrating pitch and pauses:
   end = start time + remaining frames / (rate × pitch). It answers activity and
   position from that clock and emits exactly one stop, at the first frame
@@ -71,8 +82,10 @@ never FMOD banks, engine code, or client-side event/parameter replay.
 - Without a grant no capture hooks, ring, sender, renderer or audio evidence is
   installed, and the subprotocol is refused. With a grant but no connection,
   Godot hooks do one relaxed load and one O(1) fixed-slab write retaining samples
-  and voices for join snapshots, without allocation, message or timer. Cue calls
-  do one relaxed load and return. Before the first FMOD subscriber the host module remains unloaded.
+  and voices for join snapshots, without allocation, message or timer. A one-shot cue
+  call does one relaxed load and returns. `loop-start`, `loop-stop` and `loop-stop-all`
+  also update which loops run (see Running loops), without allocation or message.
+  Before the first FMOD subscriber the host module remains unloaded.
 - A viewer's Audio toggle opens/closes this connection. The client
   `@scenewire/render-stream-client/audio` subpath exports `openAudioTrack`
   independently of the main entry and tracks subpath. Secure contexts default to Worker transport
@@ -156,8 +169,8 @@ assigned by the seat from 1 upward per run and never reused. They are never Godo
 
 | `type` | Members | Meaning |
 | ------ | ------- | ------- |
-| `audio-state` | `godot: {buses, voices} \| null`, `fmod: {bankset, groups, lanes} \| null` | The snapshot after every `track-ready`, followed by one `sample` per registered or still-playing sample and `voice-volumes` updates restoring every changed route. `buses` is in bus-index order (see Buses below). `voices` entries are `start` members plus `position_s` and `paused`. `godot` is `null` exactly when the `track-ready` that preceded it advertised `godot: false`. |
-| `sample` | `id, variants: [{codec, hash, bytes}], channels, rate, length_ms, loop: {mode, begin, end}, store` | Registration (`register_sample`) or a re-announce (store class changed). `mode` is `disabled\|forward\|pingpong\|backward`. `variants[0]` is the original codec. `begin`/`end` use its units: frames for `wav`, seconds for `mp3`/`ogg-vorbis` (Godot's `loop_offset`). A client selecting the native-rate WAV fallback converts seconds to frames with `round(seconds × rate)`. `sample-variant` carries no loop. |
+| `audio-state` | `godot: {buses, voices} \| null`, `fmod: {bankset, groups, lanes} \| null` | The snapshot after every `track-ready`, followed by one `sample` per registered or still-playing sample and `voice-volumes` updates restoring every changed route. `buses` is in bus-index order (see Buses below). `voices` entries are `start` members plus `position_s` and `paused`. `godot` is `null` exactly when the `track-ready` that preceded it advertised `godot: false`. The running loop cues follow these: see Running loops. |
+| `sample` | `id, variants: [{codec, hash, bytes}], channels, rate, length_ms, loop: {mode, begin, end}, store` | Registration (`register_sample`) or a re-announce (store class changed). `mode` is `disabled\|forward\|pingpong\|backward`. `variants[0]` is the original codec. `begin`/`end` use its units: frames for `wav`, seconds for `mp3`/`ogg-vorbis` (Godot's `loop_offset`), on the timeline of Godot 4.5.1's decoder: an MP3 without the delay and padding its LAME tag names, an Ogg Vorbis file cut to its pages' granule positions. A client selecting the native-rate WAV fallback converts seconds to frames with `round(seconds × rate)`. `sample-variant` carries no loop. |
 | `sample-variant` | `id, codec, hash, bytes` | A lazily built `wav` variant is ready. |
 | `sample-drop` | `id` | `unregister_sample`. While voices retain the sample, defer the drop until immediately after the last voice’s `stop`, including for snapshot recipients; an unannounced sample gets no drop. |
 | `start` | `voice, sample, bus, offset_s, pitch, volumes: [8 floats]` | `start_sample_playback` (the web driver's argument set, `audio_driver_web.cpp:274-299`). `bus` is an integer index; volumes are four linear stereo pairs (L,R × 4 channels). |
@@ -166,7 +179,7 @@ assigned by the seat from 1 upward per run and never reused. They are never Godo
 | `pitch` | `voice, pitch` | `update_sample_playback_pitch_scale`. |
 | `voice-volumes` | `voice, buses: [{bus, v: [8 floats]}]` | `set_sample_playback_bus_volumes_linear`. Bus identities are integer indices; `v` contains four linear stereo pairs. |
 | `bus` | `op: count\|add\|remove\|move\|send\|volume_db\|solo\|mute`, `bus`, `value` | One per `set_sample_bus_*` call, in call order; integer indices and operation-specific values as below. |
-| `cue` | `key_id, key, kind: oneshot\|loop-start\|loop-stop\|loop-stop-all, group, pitch, volume` | A producer cue . Loop kinds only gate a lane's gain on the client. |
+| `cue` | `key_id, key, kind: oneshot\|loop-start\|loop-stop\|loop-stop-all, group, pitch, volume` | A producer cue. Loop kinds only gate a lane's gain on the client. The host also sends `loop-start` and `loop-stop-all` on its own: see Running loops. |
 | `groups` | `gains: {name: gain}, snapshot: bool` | FMOD group gains . |
 | `take-start` | `key_id, stream, frames, bankset` | Before the first take block, only to a connection that lacks the key. |
 | `take-ready` | `key_id, stream, hash` | After the `last` block. `hash` = SHA-256 of the take's canonical WAV (the warm route's name). |
@@ -174,6 +187,20 @@ assigned by the seat from 1 upward per run and never reused. They are never Godo
 | `lanes` | `lanes: [{id, name, group, state: on\|off\|unavailable}]` | Lane state after a subscription change. |
 | `clock` | `c, h` | Reply to a client `clock`: `h` = capture µs at reply. |
 | `track-error` | (track/1) | Before a host close. |
+
+### Running loops
+
+The host keeps which loop cues run, with or without a connection, and says it again where a client
+cannot know:
+
+- **A new connection.** After its opening messages (`audio-state`, then the `sample`s and
+  `voice-volumes`), the host sends that connection alone one `cue` `loop-start`, `pitch` 1 and
+  `volume` 1, for each running loop whose group's gain is not 0. Its `t` is the capture time at
+  sending, not when the loop started.
+- **A gain that rises from 0.** When a group's gain goes from exactly 0 to more, every connection
+  gets the new gain. Then, if the group has had a loop cue since the arm or has a loop running,
+  it gets a `loop-stop-all` for that group, with an empty `key`, and a `loop-start`, `pitch` 1 and
+  `volume` 1, for each of its running loops. A group without loop cues gets the gain alone.
 
 ### Buses
 
@@ -231,7 +258,19 @@ or an end.
   media-clock sync, not a game poll. The offset comes from the minimum-RTT sample. Capture clock
   to `AudioContext` time goes through `getOutputTimestamp()`.
 - **One-shots** (`start` of a non-looping voice, cached `cue`) start as soon as they are handled,
-  from offset 0. This rule applies even to a late one-shot.
+  from offset 0. This rule applies even to a late one-shot. A client that fetched nothing for a
+  one-shot because it could not be heard may leave it out if it could be heard only more than
+  250 ms after it began. The host never sends a one-shot again, to a new connection or after a
+  gain rises.
+- **A snapshot's voices** get their true routes from the `voice-volumes` that follow. A client may
+  wait for them before it fetches for those voices: until the first message about sound that is
+  neither a `sample` nor a `voice-volumes`, or 100 ms after the snapshot. A `clock` reply says
+  nothing of sound and ends no wait.
+- **A new sample's voice** may get its true route the same way: a voice already running reaches a
+  connection as `sample`, `start` and then `voice-volumes`. A client may wait before it fetches for
+  a voice whose `start` it handles less than 10 ms after that sample's first `sample`: until the
+  first message about sound that is none of `sample`, `start`, `pause`, `pitch` or
+  `voice-volumes`, or 10 ms after that `sample`.
 - **Looping voices** that start late start at `offset + lateness`.
 - **Voice-relative commands** (`stop`, `pause`, `pitch`, `voice-volumes`) are scheduled at
   `A + (t − t_start)`, where `A` is the context time the voice actually started. Durations inside

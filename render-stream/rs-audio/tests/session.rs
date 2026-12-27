@@ -13,7 +13,7 @@ use render_stream_audio::{
 use samples::wav;
 use serde_json::{json, Value};
 use session::{
-    config, fmod, id_of, take_block, Client, BANK, CREDENTIAL, HASH, KEY, OTHER_BANK, RATE,
+    config, digest, fmod, id_of, take_block, Client, BANK, CREDENTIAL, HASH, KEY, OTHER_BANK, RATE,
     VIEW_TOKEN,
 };
 
@@ -60,7 +60,10 @@ fn the_hello_goes_first_and_nothing_else_before_the_ready() {
     assert_eq!(sent[0]["type"], "track-hello");
     assert_eq!(sent[0]["credential"], CREDENTIAL);
     assert_eq!(sent[0]["client"], "test");
-    assert_eq!(sent[0]["audio"]["sample_codecs"], json!(["wav"]));
+    assert_eq!(
+        sent[0]["audio"]["sample_codecs"],
+        json!(["ogg-vorbis", "mp3", "wav"])
+    );
     assert_eq!(sent[0]["audio"].get("credit_bytes"), None);
     assert_eq!(client.wake, Some(10_000.0));
     client.advance(9_999.0);
@@ -519,10 +522,16 @@ fn a_take_there_is_no_room_for_plays_is_not_listed_and_comes_again() {
 fn sample_text(client: &mut Client, id: u32, store: bool) {
     client.event(
         "sample",
-        json!({"id": id, "variants": [{"codec": "wav", "hash": HASH, "bytes": 4044}],
+        json!({"id": id, "variants": [{"codec": "wav", "hash": digest(&tone()), "bytes": 4044}],
             "channels": 2, "rate": 48000, "length_ms": 100.0,
             "loop": {"mode": "forward", "begin": 0, "end": 0}, "store": store}),
     );
+}
+
+/// [`sample_text`], and then later than the wait for a new sample's route.
+fn sample_ahead(client: &mut Client, id: u32, store: bool) {
+    sample_text(client, id, store);
+    client.now += render_stream_audio::NEW_SAMPLE_HOLD_MS;
 }
 
 fn voice(voice: u32) -> Value {
@@ -546,9 +555,12 @@ fn a_snapshot_with_voices_playing_fetches_their_samples_and_starts_them() {
     // The snapshot names its samples before registering them.
     assert_eq!(client.wire.gets, []);
     sample_text(&mut client, 1, true);
+    // And its routes may still follow.
+    assert_eq!(client.wire.gets, []);
+    client.advance(client.now + 100.0);
     let get = (
         1,
-        format!("/resources/sha256/{HASH}"),
+        format!("/resources/sha256/{}", digest(&tone())),
         VIEW_TOKEN.to_owned(),
     );
     assert_eq!(client.wire.gets, [get]);
@@ -556,7 +568,8 @@ fn a_snapshot_with_voices_playing_fetches_their_samples_and_starts_them() {
     client.answer(0, 200, &tone());
     assert!(client.play(100));
     client.event("stop", json!({"voice": 1, "reason": "stop"}));
-    client.play(20);
+    // A command keeps its distance from the start, which came 100 ms late.
+    client.play(120);
     assert!(!client.play(20));
     client.assert_open();
 }
@@ -565,7 +578,7 @@ fn a_snapshot_with_voices_playing_fetches_their_samples_and_starts_them() {
 fn a_voice_stopped_before_its_sample_arrives_is_not_heard_past_the_stop() {
     for answer_first in [true, false] {
         let mut client = Client::started();
-        sample_text(&mut client, 1, true);
+        sample_ahead(&mut client, 1, true);
         client.event("start", voice(1));
         if answer_first {
             client.answer(0, 200, &tone());
@@ -583,7 +596,7 @@ fn a_voice_stopped_before_its_sample_arrives_is_not_heard_past_the_stop() {
 #[test]
 fn a_sample_not_to_be_stored_goes_after_its_last_voice() {
     let mut client = Client::started();
-    sample_text(&mut client, 1, false);
+    sample_ahead(&mut client, 1, false);
     assert_eq!(client.wire.gets, [], "it loads only for a voice");
     client.event("start", voice(1));
     client.event("start", voice(2));
@@ -609,7 +622,8 @@ fn a_sample_not_to_be_stored_goes_after_its_last_voice() {
 #[test]
 fn an_answer_nothing_waits_for_is_ignored() {
     let mut client = Client::started();
-    sample_text(&mut client, 1, true);
+    sample_ahead(&mut client, 1, true);
+    client.event("start", voice(1));
     client.closed(End::NoAnswer);
     client.start();
     client.answer(0, 404, &[]);

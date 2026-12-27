@@ -369,3 +369,63 @@ fn the_sample_command_pool_full_and_a_new_epoch() {
     assert_eq!(control.counters().sample_events_in_use, 0);
     assert_eq!(control.counters().slots_in_use, 0);
 }
+
+/// Voices on samples that are still arriving: they start, reach the end of what is here, go on
+/// into chunks made since, learn the file's end, and are dropped, by stopping and by a new
+/// epoch.
+#[test]
+fn voices_on_samples_that_arrive() {
+    let (mut control, mut render) = mixer(48_000);
+    let pcm: Vec<i16> = (0..40_000u32).map(|n| (n % 100 * 50) as i16).collect();
+    let bytes = samples::wav(48_000, 1, &pcm);
+    let file = samples::File {
+        codec: "wav",
+        bytes: &bytes,
+        channels: 1,
+        rate: 48_000,
+        length_ms: 40_000.0 / 48.0,
+    };
+    let loops = [
+        ("disabled", 0.0, 0.0),
+        ("forward", 0.0, 0.0),
+        ("pingpong", 100.0, 3000.0),
+    ];
+    for (id, looping) in (1..).zip(loops) {
+        samples::register_file(&mut control, id, &file, looping, id != 1);
+        start_voice(&mut control, id, id);
+    }
+    let mut sent = [0; 3];
+    // Each piece reaches past a chunk of the buffer, and the voices past the piece.
+    for to in [10_000, 30_000, 60_000, bytes.len()] {
+        for (id, sent) in (1..).zip(&mut sent) {
+            samples::pieces(&mut control, samples::hash(id), &bytes, sent, to, 0.0);
+        }
+        render_clean(&mut render, 200);
+        control.pump();
+    }
+    assert!(control.counters().sample_underruns >= 3);
+    samples::stop(&mut control, 0, 2);
+    render_clean(&mut render, 4);
+    control.reset();
+    render_clean(&mut render, 4);
+    control.pump();
+    assert_eq!(control.counters().slots_in_use, 0);
+
+    // A new epoch while a voice waits for a piece.
+    samples::register_file(&mut control, 4, &file, ("disabled", 0.0, 0.0), true);
+    start_voice(&mut control, 4, 4);
+    let mut sent = 0;
+    samples::pieces(
+        &mut control,
+        samples::hash(4),
+        &bytes,
+        &mut sent,
+        20_000,
+        0.0,
+    );
+    render_clean(&mut render, 200);
+    control.reset();
+    render_clean(&mut render, 4);
+    control.pump();
+    assert_eq!(control.counters().slots_in_use, 0);
+}

@@ -6,8 +6,10 @@ mod common;
 #[path = "common/samples.rs"]
 mod samples;
 
-use common::{fmod, lane_block, Client, BANK, HASH, RATE};
-use render_stream_audio::{End, LaneOutcome, LaneReport, SAMPLE_SLICE_FRAMES};
+use common::{digest, fmod, lane_block, Client, BANK, RATE};
+use render_stream_audio::{
+    decode_wav, End, LaneOutcome, LaneReport, NEW_SAMPLE_HOLD_MS, SAMPLE_SLICE_FRAMES,
+};
 use samples::wav;
 use serde_json::{json, Value};
 
@@ -71,21 +73,46 @@ fn assert_heard((low, high): (f32, f32), levels: f32) {
     );
 }
 
-fn hash(n: u8) -> String {
-    format!("{n:02x}{}", &HASH[2..])
+/// Registers sample `id`, a forward loop over all of [`tone`].
+fn register(client: &mut Client, id: u8, store: bool) {
+    register_asset(client, id, store, &tone());
 }
 
-/// Registers sample `id`, a forward loop over all of its asset [`hash`] of `id`.
-fn register(client: &mut Client, id: u8, store: bool) {
+/// Registers sample `id`, a forward loop over all of `asset`.
+fn register_asset(client: &mut Client, id: u8, store: bool, asset: &[u8]) {
+    register_looping(client, id, "forward", store, asset);
+}
+
+/// An asset that is no WAV is announced as [`tone`].
+fn register_looping(client: &mut Client, id: u8, mode: &str, store: bool, asset: &[u8]) {
+    let (of, bytes) = match decode_wav(asset) {
+        Ok(_) => (asset.to_vec(), asset.len()),
+        Err(_) => (tone(), tone().len()),
+    };
+    let (channels, rate, length_ms) = samples::described(&of);
     client.event(
         "sample",
-        json!({"id": id, "variants": [{"codec": "wav", "hash": hash(id), "bytes": 4044}],
-            "channels": 2, "rate": 48000, "length_ms": 100.0,
-            "loop": {"mode": "forward", "begin": 0, "end": 0}, "store": store}),
+        json!({"id": id, "variants": [{"codec": "wav", "hash": digest(asset), "bytes": bytes}],
+            "channels": channels, "rate": rate, "length_ms": length_ms,
+            "loop": {"mode": mode, "begin": 0, "end": 0}, "store": store}),
     );
 }
 
+/// `asset` told apart from its equals by `n`, in a chunk past the samples that nothing reads.
+fn tagged(n: u8, mut asset: Vec<u8>) -> Vec<u8> {
+    asset.extend_from_slice(b"tag \x02\0\0\0");
+    asset.extend_from_slice(&[n, 0]);
+    asset
+}
+
+/// [`start_at_once`], later than the wait for a new sample's route.
 fn start(client: &mut Client, voice: u32, sample: u8) {
+    client.now += NEW_SAMPLE_HOLD_MS;
+    start_at_once(client, voice, sample);
+}
+
+/// Starts a voice with no time passed since what was last sent.
+fn start_at_once(client: &mut Client, voice: u32, sample: u8) {
     client.event(
         "start",
         json!({"voice": voice, "sample": sample, "bus": 0, "offset_s": 0, "pitch": 1,
@@ -148,7 +175,7 @@ fn a_sample_that_is_not_to_be_had_stays_silent_and_the_music_goes_on() {
         let case = format!("{status} coding {coding}, {} bytes", body.len());
         let mut client = Client::started();
         let mut music = Music::started(&mut client);
-        register(&mut client, 1, true);
+        register_asset(&mut client, 1, true, &body);
         start(&mut client, 1, 1);
         music.alone(&mut client, 5);
         client.reply(0, status, coding, &body);
@@ -156,7 +183,7 @@ fn a_sample_that_is_not_to_be_had_stays_silent_and_the_music_goes_on() {
         music.alone(&mut client, 5);
         // Neither a later voice nor a new registration asks again.
         client.advance(client.now + 2000.0);
-        register(&mut client, 1, true);
+        register_asset(&mut client, 1, true, &body);
         start(&mut client, 2, 1);
         stop(&mut client, 1);
         stop(&mut client, 2);
@@ -174,7 +201,7 @@ fn a_loop_the_sample_cannot_hold_costs_its_voice_alone() {
     let mut music = Music::started(&mut client);
     client.event(
         "sample",
-        json!({"id": 1, "variants": [{"codec": "wav", "hash": hash(1), "bytes": 4044}],
+        json!({"id": 1, "variants": [{"codec": "wav", "hash": digest(&tone()), "bytes": 4044}],
             "channels": 2, "rate": 48000, "length_ms": 100.0,
             "loop": {"mode": "forward", "begin": 900, "end": 10}, "store": true}),
     );
@@ -184,7 +211,7 @@ fn a_loop_the_sample_cannot_hold_costs_its_voice_alone() {
     // The same asset under a registration it can hold.
     client.event(
         "sample",
-        json!({"id": 2, "variants": [{"codec": "wav", "hash": hash(1), "bytes": 4044}],
+        json!({"id": 2, "variants": [{"codec": "wav", "hash": digest(&tone()), "bytes": 4044}],
             "channels": 2, "rate": 48000, "length_ms": 100.0,
             "loop": {"mode": "forward", "begin": 0, "end": 0}, "store": true}),
     );
@@ -198,7 +225,7 @@ fn a_loop_the_sample_cannot_hold_costs_its_voice_alone() {
 fn asks_again_at_a_later_voice(client: &mut Client, music: &mut Music, failed_at_ms: f64) {
     // A voice before then is silent at once; it neither asks nor waits.
     client.advance(failed_at_ms + 999.0);
-    start(client, 2, 1);
+    start_at_once(client, 2, 1);
     assert_eq!(client.wire.gets.len(), 1);
     assert_eq!(counted(client), (0, 1, 2));
     client.advance(failed_at_ms + 1000.0);
@@ -257,6 +284,7 @@ fn a_request_with_no_reply_silences_the_voice_once_the_connection_has_had_its_sa
 fn a_request_with_no_reply_is_not_counted_when_the_connection_ends() {
     let mut client = Client::started();
     register(&mut client, 1, true);
+    start(&mut client, 1, 1);
     client.no_reply(0);
     client.advance(client.now + 100.0);
     let info = client.closed(End::Closed {
@@ -272,6 +300,7 @@ fn a_request_with_no_reply_is_not_counted_when_the_connection_ends() {
 fn a_new_connection_asks_for_a_sample_the_last_one_gave_up() {
     let mut client = Client::started();
     register(&mut client, 1, true);
+    start(&mut client, 1, 1);
     client.reply(0, 404, 0, &[]);
     client.closed(End::NoAnswer);
     client.start();
@@ -281,10 +310,286 @@ fn a_new_connection_asks_for_a_sample_the_last_one_gave_up() {
 }
 
 #[test]
-fn a_voice_waits_for_the_last_slice_of_its_sample() {
+fn a_registration_fetches_nothing_and_a_stored_sample_is_fetched_once() {
     let mut client = Client::started();
     let mut music = Music::started(&mut client);
     register(&mut client, 1, true);
+    music.alone(&mut client, 5);
+    assert_eq!(client.wire.gets.len(), 0);
+    start(&mut client, 1, 1);
+    client.answer(0, 200, &tone());
+    music.and_a_voice(&mut client);
+    stop(&mut client, 1);
+    music.play(&mut client, 4);
+    start(&mut client, 2, 1);
+    music.and_a_voice(&mut client);
+    assert_eq!(client.wire.gets.len(), 1);
+}
+
+/// A route into Master with `gain` into both front channels.
+fn route(gain: u8) -> Value {
+    json!({"voice": 1, "buses": [{"bus": 0, "v": [gain, gain, 0, 0, 0, 0, 0, 0]}]})
+}
+
+/// A new connection whose snapshot holds voice 1 of sample 1, a loop, its route as loud as
+/// the start's volumes say until a `voice-volumes` corrects it.
+fn rejoin(client: &mut Client) {
+    let asked = client.wire.gets.len();
+    client.closed(End::NoAnswer);
+    client.open();
+    client.ready();
+    client.snapshot(
+        json!({"buses": [], "voices": [{"voice": 1, "sample": 1, "bus": 0, "offset_s": 0,
+            "pitch": 1, "volumes": [1, 1, 0, 0, 0, 0, 0, 0], "position_s": 0.05,
+            "paused": false}]}),
+        fmod(BANK),
+    );
+    register(client, 1, true);
+    assert_eq!(client.wire.gets.len(), asked);
+}
+
+#[test]
+fn a_reconnects_voice_corrected_to_silence_asks_for_nothing() {
+    let mut client = Client::started();
+    rejoin(&mut client);
+    client.event("voice-volumes", route(0));
+    client.advance(client.now + 1000.0);
+    assert_eq!(client.wire.gets.len(), 0);
+    // Raised while it still runs.
+    client.event("voice-volumes", route(1));
+    assert_eq!(client.wire.gets.len(), 1);
+}
+
+/// A sample that is stored waits for its route like one that is not.
+#[test]
+fn a_reconnects_voice_of_a_stored_sample_is_not_heard_before_its_route() {
+    for gain in [0, 1] {
+        let mut client = Client::started();
+        register(&mut client, 1, true);
+        start(&mut client, 1, 1);
+        client.answer(0, 200, &tone());
+        assert!(client.play(100));
+        rejoin(&mut client);
+        assert!(!client.play(100), "before the route, {gain}");
+        client.event("voice-volumes", route(gain));
+        client.event("groups", json!({"gains": {}, "snapshot": false}));
+        assert_eq!(client.play(100), gain == 1, "after the route, {gain}");
+    }
+}
+
+/// A snapshot's one-shot has run from where it started in its file, not from the file's start.
+#[test]
+fn a_snapshots_one_shot_is_as_old_as_it_has_played() {
+    for (position_s, asked) in [(0.52, 1), (0.8, 0)] {
+        let mut client = Client::started();
+        client.closed(End::NoAnswer);
+        client.open();
+        client.ready();
+        client.snapshot(
+            json!({"buses": [], "voices": [{"voice": 1, "sample": 1, "bus": 0, "offset_s": 0.5,
+                "pitch": 1, "volumes": [0, 0, 0, 0, 0, 0, 0, 0], "position_s": position_s,
+                "paused": false}]}),
+            fmod(BANK),
+        );
+        register_looping(&mut client, 1, "disabled", true, &tone());
+        client.advance(client.now + 110.0);
+        client.event("voice-volumes", route(1));
+        assert_eq!(client.wire.gets.len(), asked, "{position_s}");
+    }
+}
+
+#[test]
+fn a_snapshots_voice_asks_100_ms_on() {
+    let mut client = Client::started();
+    rejoin(&mut client);
+    let from_ms = client.now;
+    client.advance(from_ms + 99.0);
+    assert_eq!(client.wire.gets.len(), 0);
+    client.advance(from_ms + 100.0);
+    assert_eq!(client.wire.gets.len(), 1);
+}
+
+#[test]
+fn a_snapshots_voice_asks_at_the_first_other_message_about_sound() {
+    let mut client = Client::started();
+    rejoin(&mut client);
+    // A clock reply says nothing of sound: the routes may still follow it.
+    client.text(&json!({"type": "clock", "c": client.now, "h": 0}));
+    assert_eq!(client.wire.gets.len(), 0);
+    client.event("voice-volumes", route(1));
+    assert_eq!(client.wire.gets.len(), 0);
+    client.event("groups", json!({"gains": {}, "snapshot": false}));
+    assert_eq!(client.wire.gets.len(), 1);
+}
+
+#[test]
+fn a_volume_raised_from_zero_is_found_without_a_message() {
+    let mut client = Client::started();
+    let volume = client.session.volume();
+    volume.set(0.0);
+    register(&mut client, 1, true);
+    start(&mut client, 1, 1);
+    client.advance(client.now + 500.0);
+    assert_eq!(client.wire.gets.len(), 0);
+    volume.set(1.0);
+    client.advance(client.now + 100.0);
+    assert_eq!(client.wire.gets.len(), 1);
+}
+
+#[test]
+fn a_volume_raised_from_zero_is_found_while_blocks_arrive() {
+    let mut client = Client::started();
+    let mut music = Music::started(&mut client);
+    // Past the first clock probes: each of their wakes would look at the voice too.
+    music.play(&mut client, 40);
+    assert!(
+        client.wake > Some(client.now + 1000.0),
+        "another timer is due"
+    );
+    let volume = client.session.volume();
+    volume.set(0.0);
+    // A one-shot, which is left out once it began over 250 ms before.
+    register_looping(&mut client, 1, "disabled", true, &tone());
+    start(&mut client, 1, 1);
+    music.play(&mut client, 2);
+    volume.set(1.0);
+    // A block every 10.7 ms replaces the wake each time.
+    music.play(&mut client, 12);
+    assert_eq!(client.wire.gets.len(), 1);
+}
+
+/// A running voice that a first connection's snapshot leaves out follows it: its `sample`, its
+/// `start` and, with the route it really has, its `voice-volumes`.
+#[test]
+fn a_new_samples_voice_waits_10_ms_for_its_route() {
+    for gain in [0, 1] {
+        let mut client = Client::started();
+        register(&mut client, 1, true);
+        start_at_once(&mut client, 1, 1);
+        client.event("voice-volumes", route(gain));
+        let from_ms = client.now;
+        client.advance(from_ms + 9.0);
+        assert_eq!(client.wire.gets.len(), 0, "{gain}");
+        client.advance(from_ms + 10.0);
+        assert_eq!(client.wire.gets.len(), usize::from(gain), "{gain}");
+        client.advance(from_ms + 1000.0);
+        client.event("voice-volumes", route(1));
+        assert_eq!(client.wire.gets.len(), 1, "{gain}");
+    }
+}
+
+#[test]
+fn a_new_samples_voice_asks_at_the_first_message_of_another_kind() {
+    for (kind, members) in [
+        ("groups", json!({"gains": {}, "snapshot": false})),
+        ("stop", json!({"voice": 9, "reason": "stop"})),
+    ] {
+        let mut client = Client::started();
+        register(&mut client, 1, true);
+        start_at_once(&mut client, 1, 1);
+        client.event("pause", json!({"voice": 1, "paused": false}));
+        client.event("pitch", json!({"voice": 1, "pitch": 1}));
+        assert_eq!(client.wire.gets.len(), 0, "{kind}");
+        client.event(kind, members);
+        assert_eq!(client.wire.gets.len(), 1, "{kind}");
+    }
+}
+
+#[test]
+fn a_voice_of_an_older_registration_asks_at_once() {
+    let mut client = Client::started();
+    register(&mut client, 1, true);
+    client.advance(client.now + 11.0);
+    start_at_once(&mut client, 1, 1);
+    assert_eq!(client.wire.gets.len(), 1);
+}
+
+/// Registers sample 1, a loop, as the MP3 `mp3` with the WAV `of` beside it.
+fn register_mp3(client: &mut Client, mp3: &[u8], of: &[u8]) {
+    let (channels, rate, length_ms) = samples::described(of);
+    client.event(
+        "sample",
+        json!({"id": 1, "variants": [
+                {"codec": "mp3", "hash": digest(mp3), "bytes": mp3.len()},
+                {"codec": "wav", "hash": digest(of), "bytes": of.len()}],
+            "channels": channels, "rate": rate, "length_ms": length_ms,
+            "loop": {"mode": "forward", "begin": 0, "end": 0}, "store": true}),
+    );
+}
+
+/// What silences the voice whose MP3 is on its way.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Silenced {
+    Volume,
+    Route,
+    VolumeThenStopped,
+}
+
+#[test]
+fn a_silent_voice_does_not_fetch_the_wav_fallback() {
+    let broken = [0; 400];
+    // A second of which the second half is heard.
+    let half = [vec![0; RATE as usize], vec![8000; RATE as usize]].concat();
+    let of = wav(RATE, 2, &half);
+    for how in [
+        Silenced::Volume,
+        Silenced::Route,
+        Silenced::VolumeThenStopped,
+    ] {
+        let mut client = Client::started();
+        let volume = client.session.volume();
+        register_mp3(&mut client, &broken, &of);
+        start(&mut client, 1, 1);
+        let started_ms = client.now;
+        assert_eq!(client.wire.gets.len(), 1, "{how:?}");
+        match how {
+            Silenced::Route => client.event("voice-volumes", route(0)),
+            _ => volume.set(0.0),
+        }
+        if how == Silenced::VolumeThenStopped {
+            stop(&mut client, 1);
+        }
+        client.answer(0, 200, &broken);
+        // Raised 0.6 s into the loop, in the half that is heard.
+        client.advance(started_ms + 600.0);
+        assert_eq!(client.wire.gets.len(), 1, "{how:?}");
+        match how {
+            Silenced::Route => client.event("voice-volumes", route(1)),
+            _ => volume.set(1.0),
+        }
+        client.advance(client.now + 100.0);
+        if how == Silenced::VolumeThenStopped {
+            assert_eq!(client.wire.gets.len(), 1, "{how:?}");
+            continue;
+        }
+        assert_eq!(client.wire.gets.len(), 2, "{how:?}");
+        client.answer(1, 200, &of);
+        assert!(client.play(100), "not at its position, {how:?}");
+    }
+}
+
+/// The volume is looked at every 100 ms, and once more before a one-shot is too old.
+#[test]
+fn a_one_shot_made_audible_within_250_ms_is_fetched() {
+    for (raised_ms, asked) in [(220.0, 1), (240.0, 1), (260.0, 0)] {
+        let mut client = Client::started();
+        let volume = client.session.volume();
+        register_looping(&mut client, 1, "disabled", true, &tone());
+        client.advance(1000.0);
+        volume.set(0.0);
+        start_at_once(&mut client, 1, 1);
+        client.advance(1000.0 + raised_ms);
+        volume.set(1.0);
+        client.advance(1500.0);
+        assert_eq!(client.wire.gets.len(), asked, "{raised_ms}");
+    }
+}
+
+#[test]
+fn a_voice_waits_for_the_last_slice_of_its_sample() {
+    let mut client = Client::started();
+    let mut music = Music::started(&mut client);
+    register_asset(&mut client, 1, true, &long(1));
     start(&mut client, 1, 1);
     client.reply(0, 200, 0, &long(1));
     for slice in 0..slices(1) {
@@ -302,7 +607,7 @@ fn a_voice_waits_for_the_last_slice_of_its_sample() {
 #[test]
 fn a_lane_block_between_slices_is_not_held_back() {
     let mut client = Client::started();
-    register(&mut client, 1, true);
+    register_asset(&mut client, 1, true, &long(2));
     start(&mut client, 1, 1);
     client.reply(0, 200, 0, &long(2));
     client.wake_now();
@@ -343,29 +648,50 @@ fn wakes_until(client: &mut Client, bytes: usize) -> usize {
 }
 
 #[test]
-fn samples_convert_as_voices_wait_for_them_and_then_as_they_arrived() {
+fn samples_convert_in_the_order_their_voices_wait_for_them() {
     let mut client = Client::started();
-    for id in 1..=4 {
-        register(&mut client, id, true);
+    let asset = |id| tagged(id, long([1, 1, 2, 3][usize::from(id) - 1]));
+    // Voices wait for 4, 2, 1 and 3, and so are the requests made.
+    // A backward loop reads the far end first, so its voice waits for the whole sample.
+    for (voice, id) in [(1, 4), (2, 2), (3, 1), (4, 3)] {
+        register_looping(&mut client, id, "backward", true, &asset(id));
+        start(&mut client, voice, id);
     }
     assert_eq!(client.wire.gets.len(), 4);
-    // Nothing waits for any of them yet: 1, the first to arrive, is begun.
-    for id in [1, 2] {
-        client.reply(id - 1, 200, 0, &long(1));
-    }
+    // 1 arrives alone and is begun.
+    client.reply(2, 200, 0, &asset(1));
     client.wake_now();
-    // Then voices wait, first for 4 and then for 2, while 3 and 4 have yet to arrive.
-    start(&mut client, 1, 4);
-    start(&mut client, 2, 2);
+    // 2's voice waited before 1's.
+    client.reply(1, 200, 0, &asset(2));
     assert_eq!(wakes_until(&mut client, held(1)), slices(1), "2 is whole");
-    client.reply(2, 200, 0, &long(2));
-    client.reply(3, 200, 0, &long(3));
+    client.reply(3, 200, 0, &asset(3));
+    client.reply(0, 200, 0, &asset(4));
     // 4's voice waited first of those left, though 4 arrived last.
     assert_eq!(wakes_until(&mut client, held(4)), slices(3), "4");
-    // Then by arrival: 1 has one slice behind it, and 3 is last.
+    // 1 has one slice behind it, and 3 is last.
     assert_eq!(wakes_until(&mut client, held(5)), slices(1) - 1, "1");
     assert_eq!(wakes_until(&mut client, held(7)), slices(2), "3");
     assert!(client.wake > Some(client.now));
+    client.assert_open();
+}
+
+/// A voice that plays a sample as it arrives no longer waits for it: of those, the one with
+/// the least made of it goes first, so they take turns.
+#[test]
+fn samples_that_play_as_they_arrive_take_turns() {
+    let mut client = Client::started();
+    let asset = |id| tagged(id, long(1));
+    for id in [1, 2] {
+        register_asset(&mut client, id, true, &asset(id));
+        start(&mut client, u32::from(id), id);
+    }
+    client.reply(0, 200, 0, &asset(1));
+    client.wake_now();
+    client.reply(1, 200, 0, &asset(2));
+    // Neither is whole before the other is all but whole.
+    let turns = 2 * slices(1) - 2;
+    assert_eq!(wakes_until(&mut client, held(1)), turns, "the first");
+    assert_eq!(wakes_until(&mut client, held(2)), 1, "the second");
     client.assert_open();
 }
 
@@ -387,7 +713,7 @@ fn a_session_that_ends_drops_a_half_converted_sample() {
     ];
     for (why, end) in endings {
         let mut client = Client::started();
-        register(&mut client, 1, true);
+        register_asset(&mut client, 1, true, &long(2));
         start(&mut client, 1, 1);
         client.reply(0, 200, 0, &long(2));
         client.wake_now();
@@ -403,7 +729,7 @@ fn a_session_that_ends_drops_a_half_converted_sample() {
             client.wake > Some(client.now),
             "{why}: work of the last connection is left"
         );
-        register(&mut client, 1, true);
+        register_asset(&mut client, 1, true, &long(2));
         start(&mut client, 1, 1);
         assert_eq!(client.wire.gets.len(), 2, "{why}");
         client.answer(1, 200, &long(2));
@@ -413,7 +739,8 @@ fn a_session_that_ends_drops_a_half_converted_sample() {
 
     // The owner ends it.
     let mut client = Client::started();
-    register(&mut client, 1, true);
+    register_asset(&mut client, 1, true, &long(2));
+    start(&mut client, 1, 1);
     client.reply(0, 200, 0, &long(2));
     client.wake_now();
     client.session.close(&mut client.wire);
