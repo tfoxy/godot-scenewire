@@ -1919,6 +1919,14 @@ void test_texture_ids_versions_and_payloads() {
                                {1, "canvas_item_add_texture_rect_region",
                                 UnsupportedReason::UnsupportedTexture}},
         "a draw naming an unsupported texture adds unsupported-texture per (op, reason)");
+  // A placeholder has no shape to update: unsupported, and the entry says why, as receivers require.
+  m.texture_2d_update(501, a1, a1_bytes, 0, 3);
+  c = m.snapshot(4, 4);
+  check(texture(c.state, 2)->kind == grc::rs2::TextureKind::Placeholder &&
+            texture(c.state, 2)->status == grc::rs2::TextureStatus::Unsupported &&
+            texture(c.state, 2)->has_reason &&
+            texture(c.state, 2)->reason == grc::rs2::TextureReason::UpdateShapeMismatch,
+        "an updated placeholder: unsupported update-shape-mismatch");
   // An update of a RID never seen created changes nothing.
   m.texture_2d_update(999, a1, a1_bytes, 0, 3);
   check(m.stats().texture_update_unknown == 1, "an unknown update is counted only");

@@ -785,6 +785,11 @@ TextureEntry Mirror::wire_entry(const Texture &texture) {
   }
   if (texture.status == TextureStatus::Freed || texture.kind != TextureKind::Image) {
     // render-stream.md "Textures and variants" field table: placeholders and tombstones carry no shape.
+    // A placeholder that was updated is unsupported, and an unsupported entry states why.
+    if (texture.status == TextureStatus::Unsupported) {
+      out.has_reason = texture.has_reason;
+      out.reason = texture.reason;
+    }
     return out;
   }
   const PayloadCopy &copy = texture.copy;
