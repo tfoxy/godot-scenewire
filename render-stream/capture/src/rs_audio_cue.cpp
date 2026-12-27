@@ -15,8 +15,14 @@ static_assert(sizeof(void *) != 8 || offsetof(grc_audio_cue_v1, key_id) == 40, "
 static_assert(sizeof(void *) != 8 || offsetof(grc_audio_cue_v1, credential) == 48, "grc_audio_cue_v1 layout");
 namespace grc::audio {
 namespace {
-std::atomic<CueIngress *> active_ingress{nullptr}, installed{nullptr};
+// Set while a connection is open; once the storage exists; once an audio arm has granted it.
+std::atomic<CueIngress *> active_ingress{nullptr}, stored_ingress{nullptr}, granted_ingress{nullptr};
 std::atomic<bool> attached{false};
+CueIngress &cue_storage() {
+  static const auto ingress = std::make_unique<CueIngress>();
+  stored_ingress.store(ingress.get(), std::memory_order_release);
+  return *ingress;
+}
 bool group_valid(const char *name, std::size_t len) {
   if ((!name && len) || len > cue_group_bytes) return false;
   for (std::size_t i = 0; i < len; ++i)
@@ -40,14 +46,19 @@ bool key_valid(const char *key, std::size_t len) {
   }
   return true;
 }
+bool same_name(const char *a, std::size_t a_len, const char *b, std::size_t b_len) {
+  return a_len == b_len && (!a_len || std::memcmp(a, b, a_len) == 0);
+}
 int api_active() { return active_ingress.load(std::memory_order_relaxed) != nullptr; }
 int api_cue(std::uint32_t kind, const std::uint8_t *id, const char *key, std::size_t key_len,
     const char *group, std::size_t group_len, std::uint64_t t, float pitch, float volume) {
   auto *ingress = active_ingress.load(std::memory_order_relaxed);
+  // A loop outlasts its cue: a later listener must be told of it, so it is noted while dormant.
+  if (!ingress && kind >= 2 && kind <= 4) ingress = stored_ingress.load(std::memory_order_acquire);
   return ingress ? ingress->cue(kind, id, key, key_len, group, group_len, t, pitch, volume) : 0;
 }
 int api_groups(const grc_audio_gain *gains, std::size_t n, int snapshot) {
-  auto *ingress = installed.load(std::memory_order_acquire);
+  auto *ingress = granted_ingress.load(std::memory_order_acquire);
   return ingress ? ingress->groups(gains, n, snapshot) : 0;
 }
 struct CredentialSlot {
@@ -87,19 +98,20 @@ bool CueRing::push(const CueRecord &record) {
   slot->sequence.store(pos + 1, std::memory_order_release);
   return true;
 }
-bool CueRing::pop(CueRecord &record) {
+bool CueRing::pop(CueRecord &record, std::uint64_t *position) {
   const auto pos = read_.load(std::memory_order_relaxed);
   auto &slot = slots_[pos % cue_ring_slots];
   if (slot.sequence.load(std::memory_order_acquire) != pos + 1) return false;
   record = slot.record;
+  if (position) *position = pos;
   slot.sequence.store(pos + cue_ring_slots, std::memory_order_release);
   read_.store(pos + 1, std::memory_order_relaxed);
   return true;
 }
 CueIngress &grant_cues() {
-  static const auto ingress = std::make_unique<CueIngress>();
-  installed.store(ingress.get(), std::memory_order_release);
-  return *ingress;
+  auto &ingress = cue_storage();
+  granted_ingress.store(&ingress, std::memory_order_release);
+  return ingress;
 }
 bool cue_attached() { return attached.load(std::memory_order_relaxed); }
 int cue_key_id(const char *key, std::size_t len, std::uint8_t *out) {
@@ -138,6 +150,10 @@ int cue_credential(const char *view, std::size_t len, char *out, std::size_t cap
 }
 void CueIngress::bind(void *self, Wake wake) {
   std::lock_guard lock(mu_); self_ = self; wake_ = wake;
+  // A new arm. The producer does not start again with it: the game's loops run on and nothing
+  // reports them a second time, so they are kept. Which groups follow loops is counted anew.
+  for (std::size_t i = 0; i < loop_group_count_; ++i) loop_groups_[i].cued = false;
+  for (std::size_t i = 0; i < loop_count_; ++i) loop_groups_[loops_[i].group].cued = true;
 }
 void CueIngress::unbind() {
   std::lock_guard lock(mu_);
@@ -170,15 +186,89 @@ int CueIngress::cue(std::uint32_t kind, const std::uint8_t *id, const char *key,
   if (key_len) std::memcpy(record.key.data(), key, key_len);
   if (group_len) std::memcpy(record.group.data(), group, group_len);
   std::lock_guard lock(mu_);
+  track(record);  // before anything drops the cue
   if (!open_) return 0;
-  for (std::size_t i = 0; i < group_count_; ++i) {
-    const auto &g = groups_[i];
-    if (g.len == group_len && (!group_len || std::memcmp(g.name.data(), group, group_len) == 0) && g.gain == 0) {
-      dropped_zero_gain_.fetch_add(1, std::memory_order_relaxed);
-      return 0;
-    }
+  if (muted(group, group_len)) {
+    dropped_zero_gain_.fetch_add(1, std::memory_order_relaxed);
+    return 0;
   }
   return enqueue(record) ? 1 : -1;
+}
+bool CueIngress::muted(const char *group, std::size_t len) const {
+  for (std::size_t i = 0; i < group_count_; ++i)
+    if (same_name(groups_[i].name.data(), groups_[i].len, group, len)) return groups_[i].gain == 0;
+  return false;
+}
+std::size_t CueIngress::loop_group(const char *name, std::size_t len) const {
+  std::size_t i = 0;
+  while (i < loop_group_count_ && !same_name(loop_groups_[i].name.data(), loop_groups_[i].len, name, len)) ++i;
+  return i;
+}
+void CueIngress::track(const CueRecord &r) {
+  if (r.kind < 2) return;
+  auto group = loop_group(r.group.data(), r.group_len);
+  if (group == loop_group_count_) {  // a new name
+    if (group < cue_group_slots) ++loop_group_count_;
+    else {
+      // A name without a loop cue since the arm has no loop running: its slot is free to take.
+      for (group = 0; group < cue_group_slots && loop_groups_[group].cued;) ++group;
+      if (group == cue_group_slots) {
+        if (r.kind == 2) loops_full_.fetch_add(1, std::memory_order_relaxed);
+        return;
+      }
+    }
+    loop_groups_[group].len = r.group_len;
+    loop_groups_[group].name = r.group;
+  }
+  loop_groups_[group].cued = true;
+  if (r.kind == 4) {
+    for (std::size_t i = 0; i < loop_count_;)
+      if (loops_[i].group == group) loops_[i] = loops_[--loop_count_];
+      else ++i;
+    return;
+  }
+  std::size_t i = 0;
+  while (i < loop_count_ && (loops_[i].group != group || loops_[i].key_id != r.key_id)) ++i;
+  if (r.kind == 3) {
+    if (i < loop_count_) loops_[i] = loops_[--loop_count_];
+    return;
+  }
+  if (i < loop_count_) return;  // already running
+  if (loop_count_ == cue_loop_slots) { loops_full_.fetch_add(1, std::memory_order_relaxed); return; }
+  auto &loop = loops_[loop_count_++];
+  loop.group = static_cast<std::uint16_t>(group); loop.key_id = r.key_id; loop.key_len = r.key_len;
+  std::memcpy(loop.key.data(), r.key.data(), r.key_len);
+}
+CueRecord CueIngress::loop_start(const Loop &loop, std::uint64_t t_us) const {
+  CueRecord r;  // volume and pitch stay 1
+  r.kind = 2; r.t_us = t_us; r.key_id = loop.key_id; r.key_len = loop.key_len;
+  std::memcpy(r.key.data(), loop.key.data(), loop.key_len);
+  r.group_len = static_cast<std::uint16_t>(loop_groups_[loop.group].len);
+  r.group = loop_groups_[loop.group].name;
+  return r;
+}
+std::uint64_t CueIngress::running_loops(std::vector<CueRecord> &out) const {
+  std::lock_guard lock(mu_);
+  const auto t_us = now_us();
+  for (std::size_t i = 0; i < loop_count_; ++i) {
+    const auto &g = loop_groups_[loops_[i].group];
+    if (!muted(g.name.data(), g.len)) out.push_back(loop_start(loops_[i], t_us));
+  }
+  return ring_.written();  // every push holds mu_
+}
+// The group's gain has left 0. Its cues were dropped while it was there, so a listener starts its
+// loops again. A group without a loop cue is left alone: a stop-all would shut its lanes for good.
+bool CueIngress::reopen(const char *group, std::size_t len) {
+  const auto index = loop_group(group, len);
+  if (index == loop_group_count_ || !loop_groups_[index].cued) return true;
+  CueRecord stop;
+  stop.kind = 4; stop.t_us = now_us(); stop.group_len = static_cast<std::uint16_t>(len);
+  stop.group = loop_groups_[index].name;
+  cue_key_id(nullptr, 0, stop.key_id.data());
+  bool queued = enqueue(stop);
+  for (std::size_t i = 0; i < loop_count_; ++i)
+    if (loops_[i].group == index) queued &= enqueue(loop_start(loops_[i], stop.t_us));
+  return queued;
 }
 int CueIngress::groups(const grc_audio_gain *gains, std::size_t n, int snapshot) {
   if ((!gains && n) || (snapshot != 0 && snapshot != 1)) return -1;
@@ -190,6 +280,8 @@ int CueIngress::groups(const grc_audio_gain *gains, std::size_t n, int snapshot)
   }
   std::lock_guard lock(mu_);
   bool full = false, queued = true;
+  const auto before = groups_;
+  const auto before_count = group_count_;
   if (snapshot) {
     group_count_ = 0;
     if (open_) { CueRecord r; r.snapshot = true; r.t_us = now_us(); queued &= enqueue(r); }
@@ -209,11 +301,15 @@ int CueIngress::groups(const grc_audio_gain *gains, std::size_t n, int snapshot)
       r.key_len = 1; queued &= enqueue(r);
     }
   }
+  // After every gain of this call. A snapshot that leaves a group out raises it to unity.
+  for (std::size_t i = 0; open_ && i < before_count; ++i)
+    if (before[i].gain == 0 && !muted(before[i].name.data(), before[i].len))
+      queued &= reopen(before[i].name.data(), before[i].len);
   return !queued ? -1 : full ? 0 : 1;
 }
-bool CueIngress::pop(CueRecord &record) {
+bool CueIngress::pop(CueRecord &record, std::uint64_t *position) {
   std::lock_guard lock(mu_);
-  while (ring_.pop(record)) if (record.epoch == epoch_) return true;
+  while (ring_.pop(record, position)) if (record.epoch == epoch_) return true;
   return false;
 }
 bool CueIngress::overflow() {
@@ -248,6 +344,7 @@ std::string fmod_snapshot(const std::string &bankset, const std::string &groups,
 extern "C" GRC_EXPORT int grc_audio_cue_get_v1(grc_audio_cue_v1 *out) {
   if (!out) return -1;
   using namespace grc::audio;
+  cue_storage();  // before the producer can report a loop; the cue call itself never allocates
   attached.store(true, std::memory_order_relaxed);
   *out = {GRC_AUDIO_CUE_ABI_VERSION, sizeof(grc_audio_cue_v1), api_active, now_us, api_cue, api_groups, cue_key_id,
           cue_credential};

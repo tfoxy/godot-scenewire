@@ -38,7 +38,10 @@ class Hub : public GodotSink {
 #endif
   bool cue_source() const { return cue_attached(); }
  private:
-  struct Connection { std::set<std::string> have; std::string have_bank; bool have_reset = false; std::uint16_t lanes = 0; };
+  struct Connection {
+    std::set<std::string> have; std::string have_bank; bool have_reset = false; std::uint16_t lanes = 0;
+    std::uint64_t loops_from = 0;  // loop cues before this ring position came with the connection's opening
+  };
   static std::string event(std::string type, std::string members, std::uint64_t at_us = 0);
   void broadcast(const std::string &text);
   void demo(std::uint32_t conn);

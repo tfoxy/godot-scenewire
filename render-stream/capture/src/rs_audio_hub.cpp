@@ -135,6 +135,12 @@ void Hub::opened(std::uint32_t conn, unsigned codecs, std::uint32_t credit_bytes
   }
   for (const auto &[id, text] : samples_) { (void)id; sender_.text(conn, text, true); }
   if (demo_) demo(conn);
+  // The running loops, for this connection alone and after its opening state. mu_ keeps
+  // drain_cues() out, so a loop cue reaches it either here or from the ring, never both.
+  std::vector<CueRecord> loops;
+  loops.reserve(cue_loop_slots);  // nothing allocates while producers wait on the ingress
+  conns_[conn].loops_from = cues_.running_loops(loops);
+  for (const auto &loop : loops) sender_.text(conn, cue_text(loop), true);
 }
 void Hub::removed(std::uint32_t conn) {
   auto source_lock = godot_slab().lock();
@@ -304,7 +310,8 @@ std::string Hub::json() const {
   j.key("ring_high_water").unsigned_integer(cues_.high_water());
   j.key("dropped_zero_gain").unsigned_integer(cues_.dropped_zero_gain());
   j.key("groups_full").unsigned_integer(cues_.groups_full());
-  j.key("groups_refused").unsigned_integer(cues_.groups_refused()).object_end();
+  j.key("groups_refused").unsigned_integer(cues_.groups_refused());
+  j.key("loops_full").unsigned_integer(cues_.loops_full()).object_end();
   j.key("link"); link_.evidence(j);
   std::map<std::string, std::string> paths;
   for (const auto &[id, c] : connections) { (void)id; paths[c.carrier] = c.threaded ? "thread" : "frame"; }
@@ -353,8 +360,11 @@ void Hub::drain_cues() {
     }
   }
   CueRecord record;
-  for (std::size_t n = 0; n < cue_ring_slots && cues_.pop(record); ++n) {
-    broadcast(cue_text(record));
+  std::uint64_t position = 0;
+  for (std::size_t n = 0; n < cue_ring_slots && cues_.pop(record, &position); ++n) {
+    const auto text = cue_text(record);
+    for (const auto &[conn, c] : conns_)
+      if (record.kind < 2 || position >= c.loops_from) sender_.text(conn, text, true);
     if (record.kind) link_.cue(record);
     else link_.groups(cues_.group_snapshot());
   }
