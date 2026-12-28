@@ -572,7 +572,7 @@ if [[ -n "$window" ]]; then
 			exit) [[ "$2" == cleanup ]] && reached=true ;;
 			empty-secret) [[ -n "${dir:-}" && -d "$dir" && -z "${secret:-}" ]] && reached=true ;;
 			private) [[ -n "${secret:-}" && -d "$secret" && ! -d "$secret/evidence" ]] && reached=true ;;
-			relay) [[ "$1" == 'relay_pid="$RIGID3D_RELAY_PID"' ]] && reached=true ;;
+			relay) [[ "$1" == 'relay_pid=$!' ]] && reached=true ;;
 			driver|driver2) [[ "$1" == 'printf -v "${name}_pid" '\''%s'\'' "$!"' && "${name:-}" == "$window" ]] && reached=true ;;
 		esac
 		if "$reached"; then

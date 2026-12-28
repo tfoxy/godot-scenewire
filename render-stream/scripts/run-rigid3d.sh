@@ -266,6 +266,31 @@ wait_exit() {
 	await /dev/null pidfd_wait "$1" "${2:-60}"
 }
 
+# Wait for a complete port line or for the relay to exit, in a job that cleanup can stop.
+wait_relay_port() {
+	exec "$wait_python" -B - "$wait_helper" "$1" "$2" <<'PY'
+from pathlib import Path
+import runpy
+import sys
+
+wait_for = runpy.run_path(sys.argv[1])["wait_for"]
+path = Path(sys.argv[2])
+
+def port_line():
+    try:
+        with path.open("rb") as output:
+            line = output.readline()
+    except FileNotFoundError:
+        return None
+    return line if line.endswith(b"\n") else None
+
+try:
+    wait_for(path.parent, port_line, 10, int(sys.argv[3]))
+except TimeoutError as error:
+    sys.exit(f"relay port: {error}")
+PY
+}
+
 # A caller of stop_child has status and survivors, which these change.
 stop_child() {
 	local -n child_pid="$1" child_status="$2"
@@ -598,12 +623,11 @@ PY
 	view_port="$port"
 	if "$relayed"; then
 		local relay_command=(python3 -B "$relay_script" --port "$port" --out "$dir/relay.jsonl" --start-file "$secret/control/relay-start" "${relay_args[@]}")
-		coproc RIGID3D_RELAY {
-			exec "${relay_command[@]}" 2>"$dir/relay.log"
-		}
-		relay_pid="$RIGID3D_RELAY_PID"
+		"${relay_command[@]}" </dev/null >"$secret/relay-port" 2>"$dir/relay.log" &
+		relay_pid=$!
 		record_command relay "${relay_command[@]}"
-		read -r -t 10 -u "${RIGID3D_RELAY[0]}" view_port
+		await /dev/null wait_relay_port "$secret/relay-port" "$relay_pid"
+		read -r view_port <"$secret/relay-port"
 	fi
 
 	launch_receiver() {

@@ -1707,6 +1707,17 @@ def stub_record(name, argv):
 def stub_relay(args):
     stub_record("relay", ["python3", "-B", __file__, *args])
     start = Path(args[args.index("--start-file") + 1])
+    if os.environ.get("RIGID3D_TEST_RELAY") == "withheld-port":
+        def end(*_):
+            # Cleanup must outlast what is left of the port wait's ten seconds.
+            time.sleep(2)
+            sys.exit(143)
+
+        signal.signal(signal.SIGTERM, end)
+        print(2, end="", flush=True)
+        os.write(9, b"relay port withheld\n")
+        signal.pause()
+        return
     print(2, flush=True)
     stub_wait(start)
     if "--hold" in args:
@@ -3100,6 +3111,33 @@ def lost_wait_cases(directory):
     assert not failures, "\n".join(failures)
 
 
+def relay_port_signal_case(out):
+    begin(out.name)
+    runner = start_runner("commands", out, "live", env={**os.environ, "RIGID3D_TEST_RELAY": "withheld-port"})
+    try:
+        await_line(runner, "relay port withheld")
+        # The incomplete line must not release the wait. Signal near its deadline,
+        # while the relay still has two seconds of cleanup to do.
+        time.sleep(9)
+        assert runner.poll() is None, "runner ended before the signal"
+        assert not (out / "actual-receiver").exists(), "partial port released the wait"
+        started = time.monotonic()
+        runner.terminate()
+        runner.wait(timeout=5)
+        elapsed = time.monotonic() - started
+        assert {path.name for path in out.glob("actual-*")} == {"actual-host", "actual-relay"}, (
+            "a child was launched after the relay port was withheld"
+        )
+        record = assert_cleanup(out, "live", runner, ("host", "receiver"))
+        assert runner.returncode == 130, "wrong interrupted parent status"
+        assert record["exit_codes"]["runner"] == 143, "wrong interrupted leg status"
+        print(f"pass {out.name}: relay port wait interrupted and cleaned up in {elapsed:.3f} s")
+    finally:
+        cleanup_runner(runner)
+        output, _ = runner.communicate()
+        print(output, end="")
+
+
 def window_cases(directory):
     adopt_children()
     failures = []
@@ -3140,6 +3178,7 @@ def window_cases(directory):
                     output, _ = runner.communicate()
                     print(output, end="")
     assert not failures, "\n".join(failures)
+    relay_port_signal_case(directory / "relay-port-SIGTERM-main")
 
 
 def offset_cases(directory):
