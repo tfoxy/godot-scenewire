@@ -325,7 +325,8 @@ pub fn item_claims(
             first_index: ld.first_index,
             index_count: ld.index_count,
             texture,
-            sampler: sampler_bits(filter, repeat, ld.force_repeat),
+            // Only the native receiver asks, and it samples level 0.
+            sampler: sampler_bits(filter, repeat, ld.force_repeat, None),
             blend: eff.blend as u32,
             program: BUILTIN_PROGRAM,
             scissor: viewport,

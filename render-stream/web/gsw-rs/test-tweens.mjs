@@ -19,6 +19,10 @@ writeFileSync(path, callable);
 const require = createRequire(import.meta.url);
 const tests = require(path);
 const names = [
+  "regression_canvas2d_a_refetched_body_is_released_after_its_levels_upload",
+  "regression_canvas2d_a_transcoded_texture_keeps_the_levels_the_worker_sent",
+  "regression_canvas2d_an_inline_body_keeps_its_levels_in_memory",
+  "regression_canvas2d_the_reported_memory_counts_the_levels_in_memory_and_on_the_gpu",
   "regression_a_resync_keeps_the_smallest_texture_limit",
   "regression_ablation_clip_override_walk",
   "regression_ablation_clip_tween_walk",

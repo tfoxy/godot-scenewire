@@ -2779,7 +2779,8 @@ impl GpuMirror {
         use sha2::{Digest, Sha256};
         for op in &list.texture_ops {
             let (kind, id, w, h) = match *op {
-                TextureOp::Size { .. } => continue,
+                // Level 0 is what the mirror compares.
+                TextureOp::Size { .. } | TextureOp::UploadLevels { .. } => continue,
                 TextureOp::Free { id } => {
                     self.textures.remove(&id);
                     continue;

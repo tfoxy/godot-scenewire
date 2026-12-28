@@ -322,7 +322,7 @@ pub(crate) fn replay(
                                     }
                                 }
                             }
-                            TextureOp::Size { id, .. } => {
+                            TextureOp::Size { id, .. } | TextureOp::UploadLevels { id, .. } => {
                                 *revisions.entry(id).or_default() += 1;
                             }
                             TextureOp::UploadCompressed { id, .. }

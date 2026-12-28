@@ -224,7 +224,19 @@ impl Applier {
             }
             return false;
         };
-        let (binding, texs, pending) = self.binding_of::<MODE>(state, &key, info, payloads);
+        let (mut binding, texs, pending) = self.binding_of::<MODE>(state, &key, info, payloads);
+        if self.mips.is_some() {
+            for s in &mut binding.samplers {
+                s.sampler = mips::sampled_levels(
+                    &self.resident,
+                    &mut self.levels.wanted,
+                    payloads,
+                    self.max_texture_side,
+                    s.texture,
+                    s.sampler,
+                );
+            }
+        }
         if MODE != 0 && self.binding_pending[slot as usize] != pending {
             self.binding_pending[slot as usize] = pending;
             pending_changed = true;
@@ -254,6 +266,13 @@ impl Applier {
             &formats,
         );
         self.binding_inputs[slot as usize] = Some((key, texs));
+        // The draws of this slot carry a mark for it, which only the assembly writes.
+        if self.mips.is_some()
+            && mips::samples_lower(&binding)
+                != self.list.bindings.get(slot as usize).is_some_and(mips::samples_lower)
+        {
+            self.lower_changed = true;
+        }
         if self.list.set_binding(slot, binding) {
             self.bindings_changed.push(slot);
         }
@@ -321,12 +340,17 @@ impl Applier {
         let own = info.samplers.iter().map(|s| {
             let linear = s.linear.unwrap_or(true);
             let repeat = s.repeat.unwrap_or(false);
+            let levels = self
+                .mips
+                .filter(|_| s.mipmaps)
+                .map_or(0, |m| m.bits(s.anisotropic));
             let bits = (if linear { Sampler::LINEAR } else { 0 })
                 | if repeat {
                     Sampler::REPEAT
                 } else {
                     Sampler::CLAMP
-                };
+                }
+                | levels;
             let wire = sampler_texture(&by_name, &self.globals, shader, s);
             (s.bound_name().into(), wire, s.default, bits)
         });

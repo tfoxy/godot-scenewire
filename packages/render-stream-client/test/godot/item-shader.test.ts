@@ -197,6 +197,32 @@ describe("transpileGodotItemShader (item-space module)", () => {
     ]);
   });
 
+  it("takes mipmap sampler hints with canvasMaps only", () => {
+    for (const [hint, filter, anisotropic] of [
+      ["filter_nearest_mipmap", "nearest", false],
+      ["filter_linear_mipmap", "linear", false],
+      ["filter_nearest_mipmap_anisotropic", "nearest", true],
+      ["filter_linear_mipmap_anisotropic", "linear", true],
+    ] as const) {
+      const source = `shader_type canvas_item;\nuniform sampler2D n : ${hint};\nvoid fragment() { COLOR = texture(n, UV); }\n`;
+      expect(
+        transpileGodotItemShader(source, { canvasMaps: true }).samplers,
+      ).toEqual([
+        {
+          name: "n",
+          filter,
+          mipmaps: true,
+          ...(anisotropic ? { anisotropic: true } : {}),
+          repeat: null,
+          default: "white",
+        },
+      ]);
+      expect(() => transpileGodotItemShader(source)).toThrow(
+        `sampler "n": hint "${hint}" is not supported`,
+      );
+    }
+  });
+
   it("reads render modes", () => {
     const t = transpileGodotItemShader(
       "shader_type canvas_item;\nrender_mode blend_sub, unshaded;\nvoid fragment() { COLOR.rgb *= 0.5; }\n",

@@ -19,8 +19,9 @@ fn samplers(source: &str, sabotage: bool) -> String {
 }
 
 fn sample_chain(msdf: bool) -> String {
-    // Every draw texture uses one of six sampler objects, with min = mag and no mipmaps.
-    // Only level 0 is read: sampling is independent of derivatives even inside this branch.
+    // A draw this program takes (`slot_eligible`) has one of the six plain sampler objects, with
+    // min = mag and no mipmaps. Only level 0 is read: sampling is independent of derivatives even
+    // inside this branch.
     let mut chain = String::from("  vec4 sampled;\n");
     if msdf {
         chain.push_str("  vec2 msdf_size;\n");

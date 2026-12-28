@@ -31,3 +31,63 @@ tests.damage_limits_reach_executor(new Canvas());
 console.log("PASS damage_limits_reach_executor");
 tests.protocol15_and_24_open_live_sessions(new Canvas());
 console.log("PASS protocol15_and_24_open_live_sessions");
+tests.canvas2d_the_session_grant_sets_the_store_and_a_later_session_without_it_drops_the_levels(
+  new Canvas(),
+);
+console.log(
+  "PASS canvas2d_the_session_grant_sets_the_store_and_a_later_session_without_it_drops_the_levels",
+);
+tests.canvas2d_a_body_the_newest_state_no_longer_names_is_not_fetched(
+  new Canvas(),
+);
+console.log(
+  "PASS canvas2d_a_body_the_newest_state_no_longer_names_is_not_fetched",
+);
+tests.canvas2d_the_memory_budget_counts_the_levels_on_the_gpu(new Canvas());
+console.log("PASS canvas2d_the_memory_budget_counts_the_levels_on_the_gpu");
+tests.canvas2d_a_rebuild_keeps_the_mipmap_sampling_of_the_session(new Canvas());
+console.log("PASS canvas2d_a_rebuild_keeps_the_mipmap_sampling_of_the_session");
+
+// A context that takes every call, so that a draw runs to its end. It has no pixels.
+function drawingCanvas() {
+  const answers = {
+    getParameter: (parameter) =>
+      parameter === 0x1f02 ? "WebGL 2.0" : parameter === 0x0d33 ? 4096 : 16,
+    getShaderParameter: () => true,
+    getProgramParameter: () => true,
+    getShaderInfoLog: () => "",
+    getProgramInfoLog: () => "",
+    checkFramebufferStatus: () => 0x8cd5,
+    getError: () => 0,
+    getExtension: () => null,
+    getSupportedExtensions: () => [],
+    isContextLost: () => false,
+    getUniformBlockIndex: () => 0,
+    getAttribLocation: () => 0,
+  };
+  const gl = new Proxy(new WebGL2RenderingContext(), {
+    get: (target, key) =>
+      answers[key] ??
+      (typeof key === "string" ? () => ({}) : Reflect.get(target, key)),
+  });
+  const canvas = new Canvas();
+  canvas.getContext = () => gl;
+  canvas.width = 640;
+  canvas.height = 360;
+  return canvas;
+}
+
+tests.canvas2d_the_retry_after_an_oversized_upload_takes_the_levels_its_revisit_wants(
+  drawingCanvas(),
+);
+console.log(
+  "PASS canvas2d_the_retry_after_an_oversized_upload_takes_the_levels_its_revisit_wants",
+);
+
+// A lost context whose restore has already happened when the next draw looks.
+const lostCanvas = drawingCanvas();
+tests.canvas2d_a_restored_draw_reports_the_levels_it_uploads(lostCanvas, () => {
+  for (const type of ["webglcontextlost", "webglcontextrestored"])
+    lostCanvas.dispatchEvent(new Event(type, { cancelable: true }));
+});
+console.log("PASS canvas2d_a_restored_draw_reports_the_levels_it_uploads");

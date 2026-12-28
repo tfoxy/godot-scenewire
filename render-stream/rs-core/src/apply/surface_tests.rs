@@ -7,7 +7,7 @@ use super::*;
 use crate::state::*;
 use gsw_canvas_draw_list::{TextureOp, ROOT_SURFACE};
 
-fn item(id: Id, parent: Parent, commands: Commands) -> Item {
+pub(super) fn item(id: Id, parent: Parent, commands: Commands) -> Item {
     Item {
         id,
         origin: Origin::Created,
@@ -38,7 +38,7 @@ fn item(id: Id, parent: Parent, commands: Commands) -> Item {
     }
 }
 
-fn rect(r: [f32; 4]) -> Commands {
+pub(super) fn rect(r: [f32; 4]) -> Commands {
     Commands {
         list: vec![Command::Rect {
             aa: false,
@@ -49,7 +49,7 @@ fn rect(r: [f32; 4]) -> Commands {
     }
 }
 
-fn tex_rect(tex: Id, r: [f32; 4]) -> Commands {
+pub(super) fn tex_rect(tex: Id, r: [f32; 4]) -> Commands {
     Commands {
         list: vec![Command::TextureRect {
             tex: Some(tex),
@@ -62,7 +62,7 @@ fn tex_rect(tex: Id, r: [f32; 4]) -> Commands {
     }
 }
 
-fn texture(id: Id, kind: TextureKind, viewport: Option<Id>, target: Option<Id>) -> Texture {
+pub(super) fn texture(id: Id, kind: TextureKind, viewport: Option<Id>, target: Option<Id>) -> Texture {
     Texture {
         id,
         origin: Origin::Created,
@@ -87,7 +87,7 @@ fn texture(id: Id, kind: TextureKind, viewport: Option<Id>, target: Option<Id>) 
     }
 }
 
-fn canvas(id: Id, root: bool, items: Vec<Id>) -> Canvas {
+pub(super) fn canvas(id: Id, root: bool, items: Vec<Id>) -> Canvas {
     Canvas {
         id,
         origin: Origin::Created,
@@ -101,7 +101,7 @@ fn canvas(id: Id, root: bool, items: Vec<Id>) -> Canvas {
     }
 }
 
-fn surface(id: Id, parent: Id, canvases: &[Id], size: [i64; 2]) -> ViewportSurface {
+pub(super) fn surface(id: Id, parent: Id, canvases: &[Id], size: [i64; 2]) -> ViewportSurface {
     ViewportSurface {
         id,
         origin: Origin::Created,
@@ -135,7 +135,7 @@ fn surface(id: Id, parent: Id, canvases: &[Id], size: [i64; 2]) -> ViewportSurfa
     }
 }
 
-const fn on(canvas: Id) -> Parent {
+pub(super) const fn on(canvas: Id) -> Parent {
     Parent {
         kind: ParentKind::Canvas,
         id: canvas,
@@ -834,6 +834,7 @@ fn image(id: Id, version: i64, byte: u8) -> (Texture, payloads::TexturePixels) {
         refetchable: false,
         released: false,
         level0_bytes: (16) as u64,
+        lower: Default::default(),
         compressed: None,
         half: None,
         floats: None,
@@ -1669,4 +1670,24 @@ fn restore_limit_rechecks_once_coverage_without_advancing_snapshot() {
     a.surfaces.as_mut().unwrap().consumed();
     a.apply(&s, &TxDelta::default(), &store);
     assert_eq!(a.surfaces.as_ref().unwrap().passes().count(), 0);
+}
+
+#[test]
+fn a_pass_draw_that_wants_lower_levels_gets_them_from_the_root() {
+    let mut s = scene();
+    let hash = Hash([7; 32]);
+    let mut t = texture(101, TextureKind::Image, None, None);
+    (t.hash, t.width, t.height, t.mipmaps) = (Some(hash), 8, 8, true);
+    s.textures.insert(101, t);
+    s.items.insert(20, item(20, on(2), tex_rect(101, [2.0, 2.0, 8.0, 8.0])));
+    let mut px = payloads::texture_rgba8("RGBA8", 8, 8, &[255; 256]).unwrap();
+    px.mipmaps = true;
+    let mut store = PayloadStore::default();
+    store.set_lower_levels(true);
+    store.insert(hash, payloads::Decoded::Texture(px.with_lower_levels(&[255; 340])));
+    let mut a = applier();
+    a.apply(&s, &full_delta(&s), &store);
+    a.surfaces.as_mut().unwrap().applier_mut(5).unwrap().want_levels(101);
+    a.settle_levels(&store);
+    assert_eq!(a.list.texture_levels.get(&101), Some(&84));
 }

@@ -130,6 +130,34 @@ fn queue_uploaded(
     }
 }
 
+/// `canvas2d`: before an execute, queue the lower levels the store holds for the textures drawn
+/// with a mipmap filter, and ask the shell for the bodies it no longer holds.
+fn settle_levels(
+    a: &mut Applier,
+    store: &PayloadStore,
+    accepted: Option<&Validator>,
+    fallback: &mut String,
+) {
+    a.settle_levels(store);
+    let mut fetches = a.take_level_fetches();
+    // A body the newest state no longer names leaves with its texture at the next apply.
+    if let Some(v) = accepted {
+        fetches.retain(|h| v.names_contains(h));
+    }
+    if !fetches.is_empty() {
+        append_fallback(fallback, Vec::new(), fetches);
+    }
+}
+
+/// Adds `refused` and `replacements` to the two lines of `take_upload_fallback`'s text.
+fn append_fallback(fallback: &mut String, refused: Vec<Hash>, replacements: Vec<Hash>) {
+    let encode =
+        |hashes: Vec<Hash>| -> String { hashes.into_iter().map(|hash| hash.to_hex()).collect() };
+    let earlier = std::mem::take(fallback);
+    let (r, p) = earlier.split_once('\n').unwrap_or_default();
+    *fallback = format!("{r}{}\n{p}{}", encode(refused), encode(replacements));
+}
+
 fn restore_applier(
     queue: &mut ReleaseQueue,
     a: &mut Applier,
@@ -1697,3 +1725,6 @@ mod trigger_item_tests;
 
 #[cfg(test)]
 mod policy_tests;
+
+#[cfg(test)]
+mod mips_tests;

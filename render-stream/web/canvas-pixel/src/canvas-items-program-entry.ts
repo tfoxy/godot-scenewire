@@ -15,10 +15,12 @@
  */
 
 import { transpileGodotItemShader } from "../../../../packages/render-stream-client/src/godot/shaders/index";
-import { encodePdl1 } from "./canvas-items-cases";
+import { encodePdl1, type TextureSpec } from "./canvas-items-cases";
 import {
+  anisotropyCase,
   programCaseByName,
   programDamageCaseByName,
+  surfaceLevelsCase,
 } from "./canvas-items-program-cases";
 
 interface RustHarness {
@@ -32,6 +34,14 @@ interface RustHarness {
     height: number,
     rgba: Uint8Array,
   ): void;
+  upload_texture_levels(
+    id: number,
+    width: number,
+    height: number,
+    levels: Uint8Array,
+  ): void;
+  alias_surface(texture: number, surface: number): void;
+  execute_surface(surface: number, pdl: Uint8Array): string;
   define_program(id: number, module: string): void;
   define_program_vertex(id: number, module: string, vertex: string): void;
   begin_program(id: number, module: string, vertex: string): void;
@@ -89,6 +99,18 @@ export interface DamageFrame {
   /** Target bytes that differ from the full redraw's. */
   diffBytes: number;
   firstDiff: string;
+  /** The damage-on target at the case's probes. */
+  probes: number[][];
+}
+
+/** What the sampler objects of [`anisotropyCase`] are set to. */
+export interface AnisotropyResult {
+  supported: boolean;
+  /** `MAX_TEXTURE_MAX_ANISOTROPY_EXT`. */
+  limit: number;
+  /** `TEXTURE_MAX_ANISOTROPY_EXT` of each sampler the draws bound, in draw order. */
+  values: number[];
+  glError: number;
 }
 
 export interface ProgramDamageResult {
@@ -107,6 +129,20 @@ function waitFor(canvas: HTMLCanvasElement, event: string): Promise<void> {
   return new Promise((resolve) => {
     canvas.addEventListener(event, () => resolve(), { once: true });
   });
+}
+
+function uploadLevels(harness: RustHarness, t: TextureSpec): void {
+  if (t.lower) harness.upload_texture_levels(t.id, t.width, t.height, t.lower);
+}
+
+function uploadTextures(
+  harness: RustHarness,
+  textures: readonly TextureSpec[],
+): void {
+  for (const t of textures) {
+    harness.upload_texture(t.id, t.width, t.height, t.rgba);
+    uploadLevels(harness, t);
+  }
 }
 
 let rust: RustModule | null = null;
@@ -139,8 +175,7 @@ async function run(
     godot,
   );
   try {
-    for (const t of spec.items.textures)
-      harness.upload_texture(t.id, t.width, t.height, t.rgba);
+    uploadTextures(harness, spec.items.textures);
     harness.load(encodePdl1(spec.items, 0));
     const defineErrors: Record<number, string> = {};
     for (const p of spec.programs) {
@@ -220,9 +255,7 @@ async function run(
       }
       // A restored context lost every texture and needs the whole list again; the async case
       // re-sends the list too, so its second execute draws everything.
-      if (mode !== "async")
-        for (const t of spec.items.textures)
-          harness.upload_texture(t.id, t.width, t.height, t.rgba);
+      if (mode !== "async") uploadTextures(harness, spec.items.textures);
       harness.load(encodePdl1(spec.items, 0));
       bind();
       linking = {
@@ -234,7 +267,14 @@ async function run(
         reports,
       };
     }
-    const stats = JSON.parse(harness.execute()) as Record<string, number>;
+    let stats = JSON.parse(harness.execute()) as Record<string, number>;
+    // The four-slot program links in the background: draw again until it takes its calls.
+    for (let i = 0; spec.slotCalls !== undefined && i < 600; i++) {
+      if (stats.slotFallbacks === 0) break;
+      await nextFrame();
+      harness.load(encodePdl1(spec.items, 0));
+      stats = JSON.parse(harness.execute()) as Record<string, number>;
+    }
     const target = Array.from(harness.read_target());
     const gl = canvas.getContext("webgl2");
     const info = gl?.getExtension("WEBGL_debug_renderer_info");
@@ -277,8 +317,10 @@ async function runDamage(
       godot,
     );
     harness.set_damage(damage);
-    for (const t of spec.items.textures)
+    for (const t of spec.items.textures) {
       harness.upload_texture(t.id, t.width, t.height, t.rgba);
+      if (!spec.lateLevels?.includes(t.id)) uploadLevels(harness, t);
+    }
     return { canvas, harness };
   };
   const on = make(true);
@@ -310,6 +352,10 @@ async function runDamage(
     const frames: DamageFrame[] = [];
     for (let f = 0; f < spec.items.frames.length; f++) {
       const pdl = encodePdl1(spec.items, f);
+      if (f === 1)
+        for (const t of spec.items.textures)
+          if (spec.lateLevels?.includes(t.id))
+            for (const h of [on.harness, off.harness]) uploadLevels(h, t);
       if (f === 0) on.harness.load(pdl);
       else on.harness.update(pdl);
       bind(on.harness);
@@ -336,6 +382,10 @@ async function runDamage(
         damageRegions: stats.damageRegions,
         diffBytes,
         firstDiff,
+        probes: (spec.probes ?? []).map(({ x, y }) => {
+          const i = (y * spec.items.width + x) * 4;
+          return Array.from(partial.slice(i, i + 4));
+        }),
       });
     }
     const gl = on.canvas.getContext("webgl2");
@@ -356,6 +406,78 @@ async function runDamage(
   }
 }
 
+/** Draws [`anisotropyCase`] and reads back the anisotropy of the samplers its draws bound. */
+async function anisotropy(): Promise<AnisotropyResult> {
+  const spec = anisotropyCase();
+  const module = await rustModule();
+  const canvas = document.createElement("canvas");
+  canvas.width = spec.items.width;
+  canvas.height = spec.items.height;
+  document.body.append(canvas);
+  const harness = module.CanvasItemsTestHarness.with_options(canvas, "", true);
+  try {
+    // The executor's own context: a second getContext returns it.
+    const gl = canvas.getContext("webgl2");
+    if (!gl) throw new Error("no context");
+    const ext = gl.getExtension("EXT_texture_filter_anisotropic");
+    const bound: WebGLSampler[] = [];
+    const bind = gl.bindSampler.bind(gl);
+    gl.bindSampler = (unit, sampler) => {
+      if (unit === 0 && sampler) bound.push(sampler);
+      bind(unit, sampler);
+    };
+    uploadTextures(harness, spec.items.textures);
+    harness.load(encodePdl1(spec.items, 0));
+    harness.execute();
+    return {
+      supported: ext !== null,
+      limit: ext ? gl.getParameter(ext.MAX_TEXTURE_MAX_ANISOTROPY_EXT) : 1,
+      values: ext
+        ? bound.map((s) =>
+            gl.getSamplerParameter(s, ext.TEXTURE_MAX_ANISOTROPY_EXT),
+          )
+        : [],
+      glError: harness.gl_error(),
+    };
+  } finally {
+    harness.free();
+    canvas.remove();
+  }
+}
+
+/** Draws [`surfaceLevelsCase`] before and after the levels of its texture arrive: the pixel at
+ *  the middle of the root target each time. */
+async function surfaceLevels(
+  godot = false,
+): Promise<{ before: number[]; after: number[]; glError: number }> {
+  const spec = surfaceLevelsCase();
+  const module = await rustModule();
+  const canvas = document.createElement("canvas");
+  canvas.width = spec.root.width;
+  canvas.height = spec.root.height;
+  document.body.append(canvas);
+  const harness = module.CanvasItemsTestHarness.with_options(canvas, "", godot);
+  try {
+    for (const t of spec.surface.textures)
+      harness.upload_texture(t.id, t.width, t.height, t.rgba);
+    harness.alias_surface(spec.alias, 1);
+    harness.load(encodePdl1(spec.root, 0));
+    const surface = encodePdl1(spec.surface, 0);
+    const middle = (): number[] => {
+      const i = (4 * spec.root.width + 4) * 4;
+      return Array.from(harness.read_target().slice(i, i + 4));
+    };
+    harness.execute_surface(1, surface);
+    const before = middle();
+    for (const t of spec.surface.textures) uploadLevels(harness, t);
+    harness.execute_surface(1, surface);
+    return { before, after: middle(), glError: harness.gl_error() };
+  } finally {
+    harness.free();
+    canvas.remove();
+  }
+}
+
 declare global {
   interface Window {
     __gswCanvasItemsPrograms: {
@@ -369,8 +491,17 @@ declare global {
         godot?: boolean,
         keeps?: boolean,
       ): Promise<ProgramDamageResult>;
+      anisotropy(): Promise<AnisotropyResult>;
+      surfaceLevels(
+        godot?: boolean,
+      ): Promise<{ before: number[]; after: number[]; glError: number }>;
     };
   }
 }
 
-window.__gswCanvasItemsPrograms = { run, runDamage };
+window.__gswCanvasItemsPrograms = {
+  run,
+  runDamage,
+  anisotropy,
+  surfaceLevels,
+};

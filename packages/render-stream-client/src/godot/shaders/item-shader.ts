@@ -189,9 +189,13 @@ export interface ItemShaderSampler {
   name: string;
   /** See `ItemShaderUniform.glslName`. */
   glslName?: string;
-  /** `filter_nearest` / `filter_linear`; null when no filter hint is given (Godot 4.5's
-   *  canvas default is linear: `filter_from_uniform_canvas`, material_storage.cpp:707-715). */
+  /** The filter within a level of `filter_nearest*` / `filter_linear*`; null when no filter
+   *  hint is given (Godot 4.5's canvas default is linear, without mipmaps, whatever the canvas
+   *  item's filter: `filter_from_uniform_canvas`, material_storage.cpp:707-715). */
   filter: "nearest" | "linear" | null;
+  /** A `filter_*_mipmap` hint, and an `_anisotropic` one (`canvasMaps` only; else absent). */
+  mipmaps?: true;
+  anisotropic?: true;
   /** `repeat_enable` / `repeat_disable`; null when no hint is given (the canvas default is
    *  disabled: `repeat_from_uniform_canvas`, material_storage.cpp:691-695). */
   repeat: boolean | null;
@@ -362,6 +366,9 @@ const RENDERER_NAME = /^(a_|u_|v_|gsw_)/;
 // wrapping or the fallback texture.
 const ALLOWED_SAMPLER_HINTS =
   /^(source_color|filter_nearest|filter_linear|repeat_enable|repeat_disable|hint_default_white|hint_default_black|hint_default_transparent|hint_normal|hint_roughness_normal|hint_anisotropy)$/;
+
+/** Accepted with `canvasMaps` (the stream's `canvas2d` grant), which carries the levels. */
+const MIPMAP_HINT = /^filter_(nearest|linear)_mipmap(_anisotropic)?$/;
 
 /** GLES3's unset-sampler texture for a `sampler2D`'s hints (material_storage.cpp:928-953). */
 function samplerDefault(hints: readonly string[]): ItemSamplerDefault {
@@ -818,7 +825,10 @@ export function transpileGodotItemShader(
       );
     }
     for (const hint of d.hints) {
-      if (!ALLOWED_SAMPLER_HINTS.test(hint)) {
+      if (
+        !ALLOWED_SAMPLER_HINTS.test(hint) &&
+        !(options.canvasMaps === true && MIPMAP_HINT.test(hint))
+      ) {
         throw new UnsupportedShaderError(
           `sampler "${sourceName(s.name)}": hint "${hint}" is not supported`,
         );
@@ -830,13 +840,20 @@ export function transpileGodotItemShader(
       );
     }
     if (d.qualifier === "global" && unread(s.name)) continue;
+    const mipmap = d.hints.find((h) => MIPMAP_HINT.test(h));
+    const within = mipmap?.replace(/_mipmap.*/, "");
     samplers.push({
       ...named(s.name),
-      filter: d.hints.includes("filter_nearest")
-        ? "nearest"
-        : d.hints.includes("filter_linear")
-          ? "linear"
-          : null,
+      filter:
+        within === "filter_nearest" || d.hints.includes("filter_nearest")
+          ? "nearest"
+          : within === "filter_linear" || d.hints.includes("filter_linear")
+            ? "linear"
+            : null,
+      ...(mipmap ? { mipmaps: true as const } : {}),
+      ...(mipmap?.endsWith("_anisotropic")
+        ? { anisotropic: true as const }
+        : {}),
       repeat: d.hints.includes("repeat_enable")
         ? true
         : d.hints.includes("repeat_disable")

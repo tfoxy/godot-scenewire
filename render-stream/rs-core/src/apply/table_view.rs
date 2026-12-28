@@ -404,7 +404,20 @@ pub(super) fn absolute_z(parent_z: i64, it: &Item) -> i64 {
     }
 }
 
-pub(super) fn sampler_bits(filter: Filter, repeat: Repeat, force_repeat: bool) -> u32 {
+/// A canvas filter and repeat as [`Sampler`] bits. `mips` is the session's `canvas2d` sampling:
+/// with it a mipmap filter asks for the levels below level 0, which [`mips::sampled_levels`]
+/// takes back for a texture without them.
+pub(super) fn sampler_bits(
+    filter: Filter,
+    repeat: Repeat,
+    force_repeat: bool,
+    mips: Option<mips::MipSampling>,
+) -> u32 {
+    let levels = mips.map_or(0, |m| match filter {
+        Filter::NearestMipmaps | Filter::LinearMipmaps => m.bits(false),
+        Filter::NearestMipmapsAnisotropic | Filter::LinearMipmapsAnisotropic => m.bits(true),
+        _ => 0,
+    });
     let linear = matches!(
         filter,
         Filter::Linear | Filter::LinearMipmaps | Filter::LinearMipmapsAnisotropic
@@ -418,7 +431,7 @@ pub(super) fn sampler_bits(filter: Filter, repeat: Repeat, force_repeat: bool) -
             _ => Sampler::CLAMP,
         }
     };
-    (if linear { Sampler::LINEAR } else { 0 }) | wrap
+    (if linear { Sampler::LINEAR } else { 0 }) | wrap | levels
 }
 
 /// Resolves material state once for the walk and single-item proofs. Diagnostics are returned

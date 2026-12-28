@@ -904,6 +904,11 @@ impl Applier {
             assembled = true;
             self.stats.reassembled = true;
         }
+        if std::mem::take(&mut self.lower_changed) {
+            self.assemble(state, payloads);
+            assembled = true;
+            self.stats.reassembled = true;
+        }
         prof::add(prof::BINDINGS, t);
         self.write_instances(state, payloads);
         self.first = false;

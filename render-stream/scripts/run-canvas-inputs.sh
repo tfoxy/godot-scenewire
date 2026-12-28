@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Canvas inputs runner: records fixtures/canvas-inputs and judges the recordings and the hook log
-# (check-canvas-inputs.ts). No leg measures time.
+# (check-canvas-inputs.ts). With --core, the production browser client then replays the mips and
+# globals-rendered recordings (client-replay-check.ts --canvas-mips). No leg measures time.
 #
 #   capture, refuse-*, globals-unread
 #                      headless
@@ -13,9 +14,13 @@
 #                      canvas2d.tscn, rendered: a headless engine gives every canvas texture the
 #                      null RID, so their maps and shading need a renderer. A private gamescope
 #                      session (lib/gamescope.sh) and Mesa llvmpipe; the GPU draws nothing.
+#   mips-<delivery>, mips-<delivery>-rendered
+#                      mips.tscn under GRC_TEXTURE_DELIVERY passthrough, astc and basis-uastc,
+#                      headless and in the session above (Godot's own picture of it)
+#   mips-off           mips.tscn without GRC_CANVAS2D, headless
 #
 #   bash run-canvas-inputs.sh (--calibration record.json | --abi-table table.json) \
-#     [--extension FILE] [--binary linux_release.x86_64] [--editor FILE] [--out DIR]
+#     [--extension FILE] [--binary linux_release.x86_64] [--editor FILE] [--out DIR] [--core DIR]
 #
 # --extension defaults to the capture build's .gdextension and --binary to the pinned 4.5.1 release
 # template. --out defaults to artifacts/render-stream/canvas-inputs/<binary's folder>/<UTC>/ and
@@ -23,7 +28,10 @@
 # <out>/projects/, so runs of two engine versions can go side by side. --editor FILE imports with
 # that editor binary instead of `mise exec -- godot`, for a --binary of another engine version; the
 # captures then start a copy of --binary inside the fixture copy, without --path (official 4.7.2
-# release templates refuse it), and remove the copy afterwards. Exits non-zero on any miss.
+# release templates refuse it), and remove the copy afterwards. --core is a client core built by
+# packages/render-stream-client/scripts/build-web.sh; the replay draws in headless Chromium with
+# SwiftShader (run client-replay-check.ts with --renderer gpu on the out directory for the GPU).
+# Exits non-zero on any miss.
 
 set -euo pipefail
 
@@ -42,6 +50,7 @@ CALIBRATION=""
 ABI_TABLE=""
 EDITOR_BIN=""
 OUT=""
+CORE=""
 
 while [ "$#" -gt 0 ]; do
 	case "$1" in
@@ -51,6 +60,7 @@ while [ "$#" -gt 0 ]; do
 	--binary) BINARY="${2:-}" ;;
 	--editor) EDITOR_BIN="${2:-}" ;;
 	--out) OUT="${2:-}" ;;
+	--core) CORE="${2:-}" ;;
 	*)
 		echo "run-canvas-inputs: unknown argument: $1" >&2
 		exit 2
@@ -70,6 +80,10 @@ EXTENSION="$(realpath "$EXTENSION")"
 BINARY="$(realpath "$BINARY")"
 [ -z "$CALIBRATION" ] || CALIBRATION="$(realpath "$CALIBRATION")"
 [ -z "$ABI_TABLE" ] || ABI_TABLE="$(realpath "$ABI_TABLE")"
+if [ -n "$CORE" ]; then
+	[ -f "$CORE/build.json" ] || { echo "run-canvas-inputs: not a client core: $CORE" >&2; exit 1; }
+	CORE="$(realpath "$CORE")"
+fi
 [ -z "$EDITOR_BIN" ] || EDITOR_BIN="$(realpath "$EDITOR_BIN")"
 
 if [ -z "$OUT" ]; then
@@ -141,9 +155,11 @@ make_project canvas2d canvas2d.tscn
 make_project early-globals globals.tscn early-globals
 make_project early-listed globals.tscn early-globals
 make_project late-globals canvas_inputs.tscn
+make_project mips mips.tscn
 PROJECT="$OUT/projects/canvas-inputs"
 CANVAS2D_PROJECT="$OUT/projects/canvas2d"
 EARLY_PROJECT="$OUT/projects/early-globals"
+MIPS_PROJECT="$OUT/projects/mips"
 # Listed only after the import, so that the editor does not load the capture.
 cp "$EXTENSION" "$OUT/projects/early-listed/capture.gdextension"
 echo "res://capture.gdextension" >"$OUT/projects/early-listed/.godot/extension_list.cfg"
@@ -212,6 +228,20 @@ canvas2d_leg() {
 	run_rendered "$dir" "${RENDERED_PROJECT:-$CANVAS2D_PROJECT}"
 }
 
+# mips_leg <name> <env word...>: mips.tscn headless, with its resource store.
+mips_leg() {
+	local dir="$OUT/$1"
+	shift
+	CAPTURE_EXTRA_ENV=("${ARM_ENV[@]}" "$@")
+	CAPTURE_FIXTURE_DIR="$MIPS_PROJECT"
+	run_capture "$dir" "" ""
+}
+
+# The frame at which a recording's ASTC and Basis variants are attached: after mips.gd builds its
+# textures and before it quits. The publish waits for the encodes, so no variant is left out.
+MIPS_DELIVERIES=(passthrough astc basis-uastc)
+MIPS_ENV=(GRC_TEXTURE_ENCODE_WAIT_FRAME=24)
+
 headless_leg capture
 headless_leg refuse-value GRC_CANVAS2D=2
 headless_leg refuse-rigid3d GRC_CANVAS2D=1 GRC_RIGID3D=1
@@ -222,6 +252,10 @@ headless_leg globals-unread GRC_GLOBALS=off
 globals_leg globals-headless "$EARLY_PROJECT" GRC_ARM_DEFER_FRAMES=2
 globals_leg globals-listed "$OUT/projects/early-listed" GRC_ARM_DEFER_FRAMES=2 RS_FIXTURE_LISTED=1
 globals_leg globals-late "$OUT/projects/late-globals"
+for delivery in "${MIPS_DELIVERIES[@]}"; do
+	mips_leg "mips-$delivery" GRC_CANVAS2D=1 GRC_TEXTURE_DELIVERY="$delivery" "${MIPS_ENV[@]}"
+done
+mips_leg mips-off GRC_TEXTURE_DELIVERY=passthrough
 
 gs_start 640 360 "$OUT/display"
 canvas2d_leg c2d GRC_CANVAS2D=1
@@ -229,9 +263,20 @@ canvas2d_leg c2d-noviewports GRC_CANVAS2D=1 GRC_VIEWPORTS=off
 canvas2d_leg c2d-off
 RENDERED_PROJECT="$EARLY_PROJECT" canvas2d_leg globals-rendered GRC_CANVAS2D=1 GRC_GLOBALS=project \
 	GRC_ARM_DEFER_FRAMES=2 RS_FIXTURE_STEP_LOG="$OUT/globals-rendered/steps.jsonl"
+for delivery in "${MIPS_DELIVERIES[@]}"; do
+	RENDERED_PROJECT="$MIPS_PROJECT" canvas2d_leg "mips-$delivery-rendered" GRC_CANVAS2D=1 \
+		GRC_TEXTURE_DELIVERY="$delivery" "${MIPS_ENV[@]}" \
+		RS_FIXTURE_STEP_LOG="$OUT/mips-$delivery-rendered/steps.jsonl"
+done
 gs_teardown "$OUT/display"
 [ -z "$EDITOR_BIN" ] || rm -f "$OUT"/projects/*/"${BINARY##*/}"
 
 echo "run-canvas-inputs: checking the recording"
 cd "$REPO_ROOT"
 legs_run_checker mise exec -- pnpm exec tsx --conditions=development "$SCRIPT_DIR/check-canvas-inputs.ts" --out "$OUT"
+
+if [ -n "$CORE" ]; then
+	echo "run-canvas-inputs: replaying in the production client"
+	quiet_run shared "$LEGS_LOG:replay" -- mise exec -- pnpm exec tsx --conditions=development \
+		"$SCRIPT_DIR/client-replay-check.ts" --canvas-mips --source "$OUT" --core "$CORE"
+fi

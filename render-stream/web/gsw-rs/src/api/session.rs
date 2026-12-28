@@ -348,6 +348,14 @@ impl GswRs {
                 applier.inherit_session_residency(old);
             }
         }
+        // `canvas2d`: textures keep their lower levels under the grant alone.
+        let lower_levels = s.canvas2d.is_some();
+        self.payloads.set_lower_levels(lower_levels);
+        self.stage.lower_levels = lower_levels;
+        if !lower_levels {
+            applier.drop_inherited_levels();
+        }
+        applier.set_canvas2d(s.canvas2d.as_ref());
         // A fresh applier will upload from the payload store during the first apply.
         if let Some(watch) = &self.draw_loss {
             watch.take_restored();
@@ -874,6 +882,8 @@ impl GswRs {
         applier.viewports_enabled = !self.opts.no_viewports;
         set_max_texture_side(&mut applier, self.executor.as_ref());
         applier.half_instances = v.session().engine.rendering_method == "gl_compatibility";
+        // `canvas2d`: the session's grant states how its mipmap filters sample.
+        applier.set_canvas2d(v.session().canvas2d.as_ref());
         // GRH: the executor still holds the GPU textures; the fresh applier reconciles against
         // them instead of uploading all of them again. The old applier's other state goes first.
         if let Some(mut old) = self.applier.take() {

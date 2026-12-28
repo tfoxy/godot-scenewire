@@ -153,6 +153,11 @@ impl Applier {
         }
         prof::add(prof::LOWER, t);
         for (s, n) in &lowered.shortcuts {
+            // Under the `canvas2d` grant a mipmap filter samples the levels, and Godot samples
+            // level 0 for any other filter: level 0 stands in for nothing.
+            if *s == lower::Shortcut::MipmapsLevel0 && self.mips.is_some() {
+                continue;
+            }
             *self.shortcut_totals.entry(s.as_str()).or_insert(0) += u64::from(*n);
         }
         self.multimesh_commands += u64::from(lowered.multimesh_drawn);
