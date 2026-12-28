@@ -299,6 +299,100 @@ fn named_are(names: &[&str], n: usize) -> bool {
     found == n
 }
 
+/// The kernel marks a thread PF_EXITING before its joiner wakes, but can list it for a little
+/// longer. Read both the name and exit state from the same stat record.
+fn listed_threads(names: &[&str]) -> Vec<(String, u64)> {
+    let mut listed = Vec::new();
+    for task in std::fs::read_dir("/proc/self/task").expect("list process threads") {
+        let task = task.expect("read process thread directory entry");
+        let path = task.path().join("stat");
+        let stat = match std::fs::read_to_string(&path) {
+            Ok(stat) => stat,
+            // ESRCH (3 on Linux) and NotFound mean the task disappeared while we read it.
+            Err(err) if err.kind() == ErrorKind::NotFound || err.raw_os_error() == Some(3) => {
+                continue;
+            }
+            Err(err) => panic!("read {path:?}: {err}"),
+        };
+        let malformed = || -> ! { panic!("malformed {path:?}: {stat:?}") };
+        let (name, fields) = stat
+            .split_once('(')
+            .and_then(|(_, rest)| rest.rsplit_once(')'))
+            .unwrap_or_else(|| malformed());
+        let mut fields = fields.split_whitespace();
+        let state = fields
+            .next()
+            .filter(|state| state.len() == 1)
+            .unwrap_or_else(|| malformed());
+        // After the state come ppid, pgrp, session, tty_nr and tpgid, then flags.
+        let flags = fields
+            .nth(5)
+            .and_then(|flags| flags.parse::<u64>().ok())
+            .unwrap_or_else(|| malformed());
+        if names.contains(&name) {
+            let tid = task.file_name();
+            listed.push((format!("{name} (tid {tid:?}, state {state})"), flags));
+        }
+    }
+    listed
+}
+
+fn assert_no_thread() {
+    assert_no_named_threads(&[WT_THREAD, WS_THREAD]);
+}
+
+/// Linux and Android can list these tasks; elsewhere the check cannot be made and is taken as
+/// successful.
+fn assert_no_named_threads(names: &[&str]) {
+    if !cfg!(any(target_os = "linux", target_os = "android")) {
+        return;
+    }
+    const PF_EXITING: u64 = 0x4;
+    let mut listed = listed_threads(names);
+    let running: Vec<_> = listed
+        .iter()
+        .filter(|(_, flags)| flags & PF_EXITING == 0)
+        .collect();
+    assert!(running.is_empty(), "thread still running: {running:?}");
+
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while !listed.is_empty() {
+        assert!(
+            Instant::now() < deadline,
+            "threads still listed: {listed:?}"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+        listed = listed_threads(names);
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[test]
+fn thread_check_rejects_running_thread_and_accepts_joined_thread() {
+    let _turn = serial();
+    const NAME: &str = "audio test) x";
+    let (ready, started) = mpsc::channel();
+    let (stop, stopped) = mpsc::channel::<()>();
+    let thread = std::thread::Builder::new()
+        .name(NAME.into())
+        .spawn(move || {
+            ready.send(()).unwrap();
+            let _ = stopped.recv();
+        })
+        .unwrap();
+    started.recv().unwrap();
+    let running = std::panic::catch_unwind(|| assert_no_named_threads(&[NAME]));
+    drop(stop);
+    thread.join().unwrap();
+    let error = running.expect_err("the running thread should be rejected");
+    let message = error.downcast_ref::<String>().unwrap();
+    assert!(
+        message.contains("thread still running") && message.contains(NAME),
+        "{message}"
+    );
+    assert_no_named_threads(&[NAME]);
+}
+
 /// A server that never answers.
 fn silent() -> (UdpSocket, String) {
     let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
@@ -1021,7 +1115,7 @@ fn refused_for_good(mut host: impl AudioHost) {
     }
     assert_eq!(track.state(), STATE_GIVEN_UP);
     assert_eq!(host.opened(), 1, "one connection");
-    assert!(threads_are(0));
+    assert_no_thread();
 }
 
 #[test]
@@ -1082,7 +1176,7 @@ fn an_open_that_cannot_start_is_refused_with_a_reason() {
     refused(url, &hash, "", "", TOKEN);
     let same = refused(url, &hash, "", TOKEN, TOKEN);
     assert!(same.contains("view token"), "{same}");
-    assert!(threads_are(0));
+    assert_no_thread();
 }
 
 #[test]
@@ -1097,7 +1191,7 @@ fn freeing_at_each_state_leaves_no_thread() {
     assert!(connecting.open_with(&url, &any_hash(), 0, "", CREDENTIAL, TOKEN));
     wait("the thread", || threads_are(1));
     drop(connecting);
-    assert!(threads_are(0));
+    assert_no_thread();
 
     let playing = Track::new();
     playing.open(&host);
@@ -1124,7 +1218,7 @@ fn freeing_at_each_state_leaves_no_thread() {
         assert!(mixing.join().unwrap(), "silent without its track");
     });
     drop(playback);
-    assert!(threads_are(0));
+    assert_no_thread();
 
     let waiting = Track::new();
     assert!(waiting.open_with(&url, &any_hash(), 50, "", CREDENTIAL, TOKEN));
@@ -1155,7 +1249,7 @@ fn freeing_at_each_state_leaves_no_thread() {
     drop(old);
     drop(closed);
     drop(new);
-    assert!(threads_are(0));
+    assert_no_thread();
     drop(server);
 }
 
@@ -1174,13 +1268,13 @@ fn shutdown_joins_every_thread_of_the_handles_still_alive() {
     wait("two threads", || threads_are(2));
 
     rsc_audio_shutdown();
-    assert!(threads_are(0));
+    assert_no_thread();
     assert_eq!(live.state(), STATE_CLOSED);
     assert_eq!(connecting.state(), STATE_CLOSED);
     assert_eq!(playback.loudest(2), 0.0);
     assert_eq!(host.closed(), (1000, "client-close".to_string()));
     live.poll();
-    assert!(threads_are(0));
+    assert_no_thread();
     drop(server);
 }
 
@@ -1481,7 +1575,7 @@ fn over_a_websocket_an_open_that_cannot_start_is_refused_with_a_reason() {
         TOKEN,
     );
     assert!(unusable.contains("certificate"), "{unusable}");
-    assert!(threads_are(0));
+    assert_no_thread();
 }
 
 #[test]
@@ -1497,7 +1591,7 @@ fn over_a_websocket_shutdown_and_free_leave_no_thread() {
     assert!(freed.open_websocket_with(&url, &base, 0, "", CREDENTIAL, TOKEN));
     wait("the thread", || named_are(&[WS_THREAD], 1));
     drop(freed);
-    assert!(threads_are(0));
+    assert_no_thread();
 
     let live = Track::new();
     live.open_websocket(&host);
@@ -1509,13 +1603,13 @@ fn over_a_websocket_shutdown_and_free_leave_no_thread() {
     wait("two threads", || named_are(&[WS_THREAD], 2));
 
     rsc_audio_shutdown();
-    assert!(threads_are(0));
+    assert_no_thread();
     assert_eq!(live.state(), STATE_CLOSED);
     assert_eq!(connecting.state(), STATE_CLOSED);
     assert_eq!(playback.loudest(2), 0.0);
     assert_eq!(host.closed(), (1000, "client-close".to_string()));
     live.poll();
-    assert!(threads_are(0));
+    assert_no_thread();
 }
 
 /// The state and reason of a track on `url` whose host says `detail` as its refusal, if any, and
