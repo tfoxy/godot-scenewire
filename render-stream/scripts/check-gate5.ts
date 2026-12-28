@@ -64,46 +64,48 @@ export async function buildGate5Report(
   // the same --out), evaluated by runGate5c and merged into the same report so
   // `--legs g5b,g5c` gives one gate_passed verdict.
   const groups = await readGroups(out);
-  if (groups.run.includes("g5c")) {
+  if (groups.run.includes("g5c") || groups.run.includes("g5f")) {
     const meshExpected = JSON.parse(
       await readFile(
         join(EXPERIMENT_DIR, "fixtures", "gate5-mesh", "expected.json"),
         "utf8",
       ),
     ) as Gate5MeshExpected;
-    const mesh = await runGate5c(out, meshExpected);
-    report.checks.push(...mesh.checks);
-    Object.assign(report.legs, mesh.legs);
-    report.checkpoints.push(...mesh.checkpoints);
-    report.meshes = {
-      ...(report.meshes ?? {}),
-      [meshExpected.fixture]: mesh.meshes,
-    };
-    report.budgets = {
-      ...(report.budgets ?? {}),
-      [meshExpected.fixture]: mesh.budgets,
-    };
-    report.freshness = {
-      ...(report.freshness ?? {}),
-      [meshExpected.fixture]: mesh.freshness,
-    };
-    // runGate5 counts a run without g5b as failed; with g5b run, g5c's checks join the verdict.
-    report.gate_passed =
-      report.gate_passed && mesh.checks.every((c) => c.status === "pass");
-    // G5e: the mesh fixture's wire, receivers and sabotages (needs g5c's legs in the same run).
-    if (groups.run.includes("g5e")) {
-      const g5e = await runGate5e(out, meshExpected, {
-        receiverProjectDir: join(EXPERIMENT_DIR, "receiver"),
-        fixtureProjectDir: join(EXPERIMENT_DIR, "fixtures", "gate5-mesh"),
-      });
-      report.checks.push(...g5e.checks);
-      Object.assign(report.legs, g5e.legs);
-      report.g5e = g5e.report;
+    if (groups.run.includes("g5c")) {
+      const mesh = await runGate5c(out, meshExpected);
+      report.checks.push(...mesh.checks);
+      Object.assign(report.legs, mesh.legs);
+      report.checkpoints.push(...mesh.checkpoints);
+      report.meshes = {
+        ...(report.meshes ?? {}),
+        [meshExpected.fixture]: mesh.meshes,
+      };
+      report.budgets = {
+        ...(report.budgets ?? {}),
+        [meshExpected.fixture]: mesh.budgets,
+      };
+      report.freshness = {
+        ...(report.freshness ?? {}),
+        [meshExpected.fixture]: mesh.freshness,
+      };
+      // runGate5 counts a run without g5b as failed; with g5b run, g5c's checks join the verdict.
       report.gate_passed =
-        report.gate_passed && g5e.checks.every((c) => c.status === "pass");
+        report.gate_passed && mesh.checks.every((c) => c.status === "pass");
+      // G5e: the mesh fixture's wire, receivers and sabotages (needs g5c's legs in the same run).
+      if (groups.run.includes("g5e")) {
+        const g5e = await runGate5e(out, meshExpected, {
+          receiverProjectDir: join(EXPERIMENT_DIR, "receiver"),
+          fixtureProjectDir: join(EXPERIMENT_DIR, "fixtures", "gate5-mesh"),
+        });
+        report.checks.push(...g5e.checks);
+        Object.assign(report.legs, g5e.legs);
+        report.g5e = g5e.report;
+        report.gate_passed =
+          report.gate_passed && g5e.checks.every((c) => c.status === "pass");
+      }
     }
     // G5f: live legs on the mesh fixture (its own reference-live and hosts, under <out>/mesh/;
-    // reads meshExpected.regions only, so it needs g5c in the same run for that, not g5c's legs).
+    // uses meshExpected.regions directly and can be judged on its own).
     if (groups.run.includes("g5f")) {
       const g5f = await runGate5f(out, meshExpected);
       report.checks.push(...g5f.checks);

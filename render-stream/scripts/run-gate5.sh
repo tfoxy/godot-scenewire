@@ -32,8 +32,9 @@
 # with the live shots), live-mesh (host + rendered live receiver, fresh cache), live-mesh-warm (a
 # new host + a new rendered receiver on live-mesh's cache), live-mesh-stall
 # (RS_RECEIVER_STALL=1:2000, step 1) and sabotage-mesh-stale-coalesce (the same stall, host
-# GRC_SABOTAGE=stale-coalesce from step 1's frame); g5f imports both projects itself and does not
-# need g5c's own legs) and g5g (G5g: fixtures/gate5-style under <out>/style/ -- import, capture
+# GRC_SABOTAGE=stale-coalesce from step 1's frame); g5f imports both projects itself and can
+# be judged on its own; a full gate still requires the other groups) and g5g (G5g: fixtures/gate5-style
+# under <out>/style/ -- import, capture
 # (`success` on /4), reference, repeat and armed reference, rendered receivers on both sinks, a
 # headless receiver under strace and the receiver sabotage ignore-nine-patch-axis; it imports
 # receiver/ itself).

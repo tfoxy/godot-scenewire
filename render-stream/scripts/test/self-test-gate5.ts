@@ -27,10 +27,12 @@
 //
 // Exits non-zero if any assertion fails.
 
-import { readFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { buildGate5Report } from "../check-gate5";
 import {
   clipIgnoredCommands,
   type DeriveInput,
@@ -74,6 +76,10 @@ import {
   meshTopology,
   rasterizeItems,
 } from "../lib/geometry-raster";
+import {
+  makeSelfTestTempDir,
+  removeSelfTestTempDir,
+} from "../lib/self-test-temp";
 import { gate5gCases } from "./gate5g-cases";
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
@@ -1353,6 +1359,57 @@ function clipDeriveCases(expected: Gate5Expected): void {
   );
 }
 
+async function standaloneLiveMeshCase(): Promise<void> {
+  const out = makeSelfTestTempDir(join(tmpdir(), "gate5-self-test-"));
+  try {
+    await writeFile(
+      join(out, "legs.json"),
+      JSON.stringify({ groups_run: ["g5f"] }),
+    );
+    const warm = join(out, "mesh", "live-mesh-warm");
+    await mkdir(join(warm, "host", "evidence"), { recursive: true });
+    await mkdir(join(warm, "receiver"), { recursive: true });
+    const summary = join(warm, "host", "evidence", "live-summary.json");
+    await writeFile(summary, JSON.stringify({ resources: { http_gets: 0 } }));
+    await writeFile(
+      join(warm, "receiver", "applied.json"),
+      JSON.stringify({
+        cache: { mode: "warm" },
+        resources_summary: { cache_hits: 0 },
+      }),
+    );
+
+    const report = await buildGate5Report(out);
+    assert(
+      "standalone live mesh group contributes its checks and legs",
+      !!report.g5f &&
+        report.g5f.checks.every((c) => report.checks.includes(c)) &&
+        Object.keys(report.g5f.legs).every(
+          (leg) => report.legs[leg] !== undefined,
+        ),
+    );
+    assert(
+      "standalone live mesh group cannot pass the full gate",
+      !report.gate_passed,
+    );
+    assert(
+      "standalone live mesh warm cache check passes with zero GETs",
+      report.checks.find((c) => c.id === "warm-host-no-gets")?.status ===
+        "pass",
+    );
+    await writeFile(summary, JSON.stringify({ resources: { http_gets: 1 } }));
+    const altered = await buildGate5Report(out);
+    const check = altered.checks.find((c) => c.id === "warm-host-no-gets");
+    assert(
+      "standalone live mesh warm cache check fails with an extra GET",
+      check?.status === "fail" && check.detail.includes("summary 1"),
+      check?.detail,
+    );
+  } finally {
+    removeSelfTestTempDir(out);
+  }
+}
+
 async function main(): Promise<void> {
   const expected = JSON.parse(
     await readFile(
@@ -1377,6 +1434,7 @@ async function main(): Promise<void> {
     ),
   ) as Gate5Expected;
   gate5gCases(assert, style, rastersOf(style));
+  await standaloneLiveMeshCase();
   console.log(
     `\nself-test-gate5: ${assertions - failures}/${assertions} assertions passed`,
   );
