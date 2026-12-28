@@ -13,7 +13,7 @@
 #include "rs2_snapshot.h"
 
 namespace grc {
-namespace rs::rigid3d { class World; }
+namespace rs::rigid3d { class WorldBlock; }
 namespace rs2 {
 
 // The 8-byte render-stream/24 file magic.
@@ -28,10 +28,10 @@ std::vector<std::uint8_t> magic(ProtocolVersion version);
 // ASCII (0x20-0x7E) replaced by '?'.
 std::vector<std::uint8_t> encode_session(const Session &session);
 std::vector<std::uint8_t> encode_transaction(const Transaction &transaction,
-                                             const rs::rigid3d::World *world = nullptr);
+                                             const rs::rigid3d::WorldBlock *world = nullptr);
 struct TransactionForEncoding;
 std::vector<std::uint8_t> encode_transaction(const TransactionForEncoding &transaction,
-                                             const rs::rigid3d::World *world = nullptr);
+                                             const rs::rigid3d::WorldBlock *world = nullptr);
 
 // W11b: an item's `commands` exactly as a
 // transaction encodes them -- the JSON array into `json`, their floats and indices into fresh

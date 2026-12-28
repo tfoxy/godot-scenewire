@@ -263,6 +263,15 @@ impl Validator {
         offset: usize,
         r: ResourceMeta,
     ) -> Result<Accepted, Error> {
+        if self.session.rigid3d_materials {
+            // Every payload of this session is fetched, whatever the record holds.
+            return Err(Error::new(
+                "rigid3d-resource",
+                format!(
+                    "record at offset {offset}: a rigid3d 2 session takes no resource inside the stream"
+                ),
+            ));
+        }
         if self.carried.contains_key(&r.hash) && !self.skipping {
             // /11: "h ∈ C" (C is pruned after every transaction); /2-/10: ever carried. W11d:
             // after a transport skip the host may re-carry a hash a skipped transaction pruned.
@@ -563,6 +572,7 @@ impl Validator {
         if self.session.rigid3d && self.tx.status != Some(TxStatus::Ok) {
             return Err(Error::new("rigid3d-transaction", "rigid3d capture failed"));
         }
+        self.check_rigid3d_payloads(&self.tx, offset)?;
         // TAG1: one branch for a stream without item_meta records.
         if self.item_meta_pending.is_some() || self.item_meta.grant.is_some() {
             self.item_meta_form(offset)?;
@@ -761,6 +771,7 @@ impl Validator {
         self.commit();
         if self.session.rigid3d {
             self.rigid3d_world = self.tx.rigid3d.take();
+            self.rigid3d_named = self.tx.rigid3d_named.take();
         }
         if let Some(registry) = registry {
             self.tween_registry = registry;

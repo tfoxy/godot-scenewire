@@ -30,6 +30,8 @@ pub const T_MATH: u8 = 7;
 pub const T_PACKED: u8 = 8;
 pub const T_RID: u8 = 9;
 pub const T_PACKED_STRINGS: u8 = 10;
+/// A PackedByteArray: u32 length, then the bytes.
+pub const T_BYTES: u8 = 11;
 
 /// GDExtensionVariantType numbers (core/extension/gdextension_interface.h).
 pub mod gd {
@@ -138,6 +140,11 @@ impl Vt {
     }
     pub fn end_array(&mut self, at: usize, n: usize) {
         self.out[at..at + 4].copy_from_slice(&(n as u32).to_le_bytes());
+    }
+    pub fn bytes(&mut self, data: &[u8]) {
+        self.out.push(T_BYTES);
+        self.u32(data.len() as u32);
+        self.out.extend_from_slice(data);
     }
     pub fn strings(&mut self, values: &[&str]) {
         self.out.push(T_PACKED_STRINGS);

@@ -369,7 +369,7 @@ void initialize(void * /*userdata*/, GDExtensionInitializationLevel level) {
   const std::string mode = env_string("GRC_MODE");
   g_state.mode = mode.empty() ? std::string("validate") : mode;
   const std::string rigid3d = env_string("GRC_RIGID3D");
-  g_rearm.rigid3d = rigid3d == "1";
+  g_rearm.rigid3d = rigid3d_version(rigid3d);
   const std::string frames = env_string("GRC_DISARM_AFTER_FRAMES");
   g_state.disarm_after_frames = frames.empty() ? -1 : std::strtoll(frames.c_str(), nullptr, 10);
   const std::string arm_frames = env_string("GRC_ARM_DEFER_FRAMES");  // LATE-SPINE
@@ -460,7 +460,7 @@ void initialize(void * /*userdata*/, GDExtensionInitializationLevel level) {
           g_live.hub->flipbooks().cancel(id, rs::flipbooks::resolve_target, rs::flipbooks::source_alive);
         }, []() {
           return std::this_thread::get_id() == g_api_main && g_state.armed && g_live.hub;
-        }, g_rearm.rigid3d ? api_set_rigid3d_view : nullptr)) {
+        }, g_rearm.rigid3d ? api_set_rigid3d_view : nullptr, g_rearm.rigid3d)) {
       log_line("capture class: " + why);
     }
     // RenderStreamTrack, a script receiver of one track kind.
@@ -482,7 +482,19 @@ void initialize(void * /*userdata*/, GDExtensionInitializationLevel level) {
            " stream=" + (g_stream.path.empty() ? std::string("<off>") : g_stream.path) +
            " live=" + (g_live.listen.empty() ? std::string("<off>") : g_live.listen));
   if (!rigid3d.empty() && !g_rearm.rigid3d) {
-    g_rearm.rigid3d_config_error = "invalid GRC_RIGID3D (expected 1)";
+    g_rearm.rigid3d_config_error = "invalid GRC_RIGID3D (expected 1 or 2)";
+  }
+  // Version 2's stream settings are checked here, per load, before any stream or picture exists.
+  // stream_start reads them again at every arm and applies the same rule.
+  if (g_rearm.rigid3d == 2) {
+    uint64_t inline_max = 0;
+    const bool inline_off =
+        env_non_negative("GRC_RESOURCE_INLINE_MAX_BYTES", 0, &inline_max) && inline_max == 0;
+    // GRC_TEXTURE_PENDING is not judged here: an arm may set it, and stream_start reads it.
+    if (const char *why = rigid3d_settings_refusal(g_rearm.rigid3d, env_string("GRC_LIVE_AUTH"),
+                                                   inline_off, false)) {
+      g_rearm.rigid3d_config_error = why;
+    }
   }
 #if SCENEWIRE_DEV_PATHS
   if (const char *delay = GRC_TEST_SWITCH("GRC_RIGID3D_DELAY_FRAMES");

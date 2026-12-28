@@ -1013,6 +1013,7 @@ ImageFacts read_image(const Ref *image);
 struct ResourcePolicy {
   rs::FormatPolicy formats;
   uint64_t max_payload_bytes = rs::kDefaultMaxPayloadBytes;
+  bool limit_cached_decodes = false;  // see hooks_set_resource_policy
 };
 
 extern ResourcePolicy g_resource_policy;

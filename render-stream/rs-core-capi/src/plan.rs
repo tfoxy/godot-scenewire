@@ -874,6 +874,8 @@ struct SkippedShader {
 
 #[derive(Default)]
 pub struct Planner {
+    /// rigid3d 2: the meshes and textures of the drawn picture's world, set by its apply.
+    pub drawn_world: Vec<Hash>,
     /// Fixed before the first session. Neither regular nor process shaders get a RID.
     pub(crate) parameters_only: bool,
     pub sab: Sabotage,
@@ -1134,7 +1136,8 @@ impl Planner {
 
     /// W11d (render-stream.md "Resource record"): the payload hashes the display draws from
     /// (names(S_d) as this receiver holds it): each resident texture's uploaded hash, each mesh's
-    /// hashed surfaces and each shader's code hash. `Retention::sweep_with` keeps these.
+    /// hashed surfaces, each shader's code hash and `drawn_world`. `Retention::sweep_with` keeps
+    /// these.
     pub fn displayed_hashes(&self) -> std::collections::HashSet<Hash> {
         let mut out = std::collections::HashSet::new();
         out.extend(self.textures.values().filter_map(|t| t.hash));
@@ -1142,6 +1145,7 @@ impl Planner {
             out.extend(m.hashes.iter().copied());
         }
         out.extend(self.shaders.values().filter_map(|s| s.hash));
+        out.extend(self.drawn_world.iter().copied());
         out
     }
 

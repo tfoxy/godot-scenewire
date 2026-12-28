@@ -85,8 +85,11 @@ void hooks_set_validation_log(bool on);
 bool hooks_validation_log();
 
 // GRC_RESOURCE_FORMATS / GRC_RESOURCE_MAX_PAYLOAD_BYTES, set at arm before the
-// texture hook log starts.
-void hooks_set_resource_policy(const rs::FormatPolicy &formats, uint64_t max_payload_bytes);
+// texture hook log starts. `limit_cached_decodes` (rigid3d version 2): a cached decode above the
+// payload limit is not taken, so a warm cache gives the entry an empty one gives. A version 2
+// receiver refuses a picture that names a larger body.
+void hooks_set_resource_policy(const rs::FormatPolicy &formats, uint64_t max_payload_bytes,
+                               bool limit_cached_decodes = false);
 
 // G8kw (rs_texture_worker.h): GRC_TEXTURE_WORKERS, set at arm before the texture hook log starts.
 // The pool itself is started and stopped by entry.cpp; a copy goes to it only while it runs.

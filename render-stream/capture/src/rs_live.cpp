@@ -388,7 +388,7 @@ bool stage_from(const std::string &text, AckStage *out) {
 }  // namespace
 
 bool parse_control(const std::string &text, ControlMessage *out, std::string *error,
-                   ProtocolVersion, bool, bool rigid3d) {
+                   ProtocolVersion, bool, int rigid3d) {
   std::vector<std::pair<std::string, Value>> fields;
   Parser parser(text);
   if (!parser.parse(&fields, error)) {
@@ -452,10 +452,10 @@ bool parse_control(const std::string &text, ControlMessage *out, std::string *er
     if (hello && rigid3d && field.first == "rigid3d") {
       const Value &value = field.second;
       if (value.is_string || value.is_bool || value.is_null || value.is_object ||
-          value.number != 1 || fields.back().first != "rigid3d") {
-        return fail("rigid3d must be integer 1 and last");
+          value.number != static_cast<std::uint64_t>(rigid3d) || fields.back().first != "rigid3d") {
+        return fail("rigid3d must be integer " + std::to_string(rigid3d) + " and last");
       }
-      message.rigid3d = true;
+      message.rigid3d = rigid3d;
       continue;
     }
     if (hello && field.first == "loading_previews") {

@@ -10,6 +10,8 @@
 
 namespace grc::rs::rigid3d {
 
+namespace materials { struct Payload; }  // rs_rigid3d_materials.h
+
 using Pose = std::array<float, 12>;  // Row-major basis, then global origin.
 struct Mesh {
   Pose pose{};
@@ -48,8 +50,28 @@ inline bool valid_pose(const Pose &pose) {
   return std::abs(det - 1.0) <= tolerance;
 }
 
-// Freeze once at registration. The worker only sees a validated, complete wire block.
-class World {
+// What a snapshot and the codec hold of either version's registration: the complete wire block
+// and the bodies it names. A session takes only a world of its own version.
+class WorldBlock {
+ public:
+  const int version;
+  const std::uint64_t generation;
+  // The session limit a version 2 world's bodies were checked against. 0 for version 1.
+  const std::uint64_t max_payload_bytes;
+  const std::vector<std::uint8_t> &bytes() const { return bytes_; }
+  // The bodies the block names, each once: meshes, then textures, in table order. None for
+  // version 1, which holds its quads inline.
+  const std::vector<std::shared_ptr<const materials::Payload>> &payloads() const { return payloads_; }
+
+ protected:
+  WorldBlock(int world_version, std::uint64_t gen, std::uint64_t max_bytes)
+      : version(world_version), generation(gen), max_payload_bytes(max_bytes) {}
+  std::vector<std::uint8_t> bytes_;
+  std::vector<std::shared_ptr<const materials::Payload>> payloads_;
+};
+
+// Version 1. Freeze once at registration. The worker only sees a validated, complete wire block.
+class World : public WorldBlock {
  public:
   static std::shared_ptr<const World> make(const View &view, std::uint64_t generation) {
     if (!generation || view.count > view.meshes.size() || !valid_pose(view.camera) ||
@@ -65,11 +87,8 @@ class World {
     return std::shared_ptr<const World>(new World(view, generation));
   }
 
-  const std::uint64_t generation;
-  const std::vector<std::uint8_t> &bytes() const { return bytes_; }
-
  private:
-  World(const View &view, std::uint64_t gen) : generation(gen) {
+  World(const View &view, std::uint64_t gen) : WorldBlock(1, gen, 0) {
     bytes_.reserve(61 + 103 * view.count);
     auto scalar = [this](float x) {
       const auto bits = std::bit_cast<std::uint32_t>(x);
@@ -89,7 +108,6 @@ class World {
       bytes_.push_back(m.color);
     }
   }
-  std::vector<std::uint8_t> bytes_;
 };
 
 }  // namespace grc::rs::rigid3d

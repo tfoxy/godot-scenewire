@@ -1285,7 +1285,7 @@ pub(super) fn transaction(meta: &[u8], tx: &mut TxMeta) -> O<()> {
         .is_some()
     {
         let count = c.uint()?;
-        if !crate::rigid3d::valid_count(count) {
+        if !tx.valid_rigid3d_count(count) {
             return None;
         }
         c.lit(b"}")?;

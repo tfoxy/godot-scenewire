@@ -203,7 +203,7 @@ void Hub::host_close(Conn &c, std::uint16_t code, const std::string &reason) {
 #endif
 #if SCENEWIRE_DEV_PATHS
   // Text already queued by the socket can still require a closing trace.
-  close_files(c, c.rigid3d);
+  close_files(c, c.rigid3d != 0);
 #endif
   if (observer_) observer_(ConnEvent{ConnEvent::Left, c.s.connection, c.s.version,
       "", "", code, reason.empty() ? "closed-" + std::to_string(code) : reason});

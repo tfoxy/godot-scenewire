@@ -15,14 +15,17 @@ judged="${RIGID3D_TEST_JUDGE:-}"
 if [[ -n "${RIGID3D_TEST_SOURCE:-}$change$judged" ]]; then
 	# A source tree of its own, whose fixture folder also holds files that git does not track.
 	git -C "$root" ls-files -z render-stream/fixtures/rigid3d render-stream/fixtures/rigid3d-adapter render-stream/receiver \
+		render-stream/fixtures/rigid3d-materials \
 		render-stream/scripts/lib/rigid3d-checks.ts |
 		tar -C "$root" -c --null -T - | tar -x -C "$out/staging"
 	git -C "$out/staging" init -q
 	git -C "$out/staging" add render-stream
 	echo '.godot/' >"$out/staging/.gitignore"
 	fixture="$out/staging/render-stream/fixtures/rigid3d"
-	mkdir "$fixture/.godot"
-	touch "$fixture/.godot/uid_cache.bin" "$fixture/untracked.gd"
+	for folder in "$fixture" "$fixture-materials"; do
+		mkdir "$folder/.godot"
+		touch "$folder/.godot/uid_cache.bin" "$folder/untracked.gd"
+	done
 	cd -- "$out/staging"
 else
 	ln -s "$root/render-stream" "$out/staging/render-stream"
@@ -30,7 +33,13 @@ else
 fi
 root="$out/staging"
 legs=(pose)
-if [[ "$mode" == commands ]]; then read -ra legs <<<"$3"; fi
+# "commands" runs whole legs of version 1's scene against stubs, "materials" of the material scene.
+whole=false
+if [[ "$mode" == commands || "$mode" == materials ]]; then whole=true; read -ra legs <<<"$3"; fi
+if [[ "$mode" == materials ]]; then select_scene --scene materials; fi
+# RIGID3D_TEST_LEAVE names a kind of process whose launch leaves a child behind, and
+# RIGID3D_TEST_HELD runs the real relay between a stub host and a receiver that asks for the texture.
+held="${RIGID3D_TEST_HELD:-}"
 # A real obstacle for one cleanup step, only in a leg's first attempt.
 fault="${RIGID3D_TEST_FAULT:-}"
 RIGID3D_MIN_FREE_GB=0
@@ -77,9 +86,11 @@ wait_helper="$script_dir/lib/rigid3d-wait.py"
 process_test="$script_dir/lib/rigid3d-process-selftest.py"
 relay_script="$process_test"
 driver_script="$script_dir/lib/rigid3d-driver.ts"
+probe_script="$process_test" reduce_script="$process_test"
+if [[ -n "$held" ]]; then relay_script="$script_dir/lib/rigid3d-relay.py"; fi
 tsx=(python3 -B "$process_test" --stub-driver)
 export RIGID3D_TEST_OUT="$out"
-if [[ "$mode" == commands ]]; then exec 9>&1; fi
+if "$whole"; then exec 9>&1; fi
 # RIGID3D_TEST_SWEEP changes the search for processes that outlived their launcher: "stuck"
 # cannot signal, "broken" does not run, and "watched" notes each search, checks its order and
 # meets processes that vanish.
@@ -112,6 +123,90 @@ SH
 	wait_python="$out/wait-python"
 	if [[ "$hold" == import ]]; then editor="$out/held-command"; fi
 fi
+# The material legs' order: every wait with its owner, every control file and the probe.
+if [[ "$mode" == materials ]]; then
+	cat >"$out/trace-python" <<'SH'
+#!/usr/bin/env bash
+if [[ "$2" != - ]]; then
+	{ printf 'wait'; printf '\x1f%s' "${@:3}"; printf '\n'; } >>"$RIGID3D_TEST_OUT/trace"
+	if [[ "${RIGID3D_TEST_LEAVE:-}" == wait && "$*" == *'"event":"drained"'* ]]; then
+		sleep "$RIGID3D_TEST_STAND_IN" </dev/null >/dev/null 2>&1 9>&- &
+		echo "$!" >"$RIGID3D_TEST_OUT/leftover"
+	fi
+fi
+exec /usr/bin/python3 "$@"
+SH
+	chmod +x "$out/trace-python"
+	wait_python="$out/trace-python"
+	touch() {
+		if [[ -n "${secret:-}" && "$1" == "$secret"/control/* ]]; then
+			printf 'touch\x1f%s\n' "${1##*/}" >>"$out/trace"
+		fi
+		command touch "$@"
+	}
+fi
+# The stub Godot: runs "${@:2}" with the environment the runner gave this launch, and says which
+# mark that carried.
+stub_godot() {
+	local name="$1"
+	shift
+	env "${GS_GODOT_ENV[@]}" bash -c 'printf %s "${RIGID3D_PROCESS_MARK:-}" >"$1.part"; mv -- "$1.part" "$1"; shift; exec "$@"' \
+		stub "$out/mark-$name" "$@" </dev/null >/dev/null 2>&1 9>&- &
+	GS_LAST_GODOT_PID=$!
+	local limit=$((SECONDS + RIGID3D_TEST_TIMEOUT))
+	until [[ -e "$out/mark-$name" ]]; do
+		((SECONDS < limit)) || exit 1
+		sleep 0.01
+	done
+}
+# The material legs' launches.
+materials_launch() {
+	local observation="${4%/godot.log}" name=host
+	case "$4" in
+		*/receiver/godot.log) name=receiver ;;
+		*/receiver-2/godot.log) name=receiver2 ;;
+	esac
+	if [[ "$name" == host ]]; then
+		cp -R -- "$3" "$out/staged-host"
+		if [[ -n "$held" ]]; then
+			stub_godot host python3 -B "$process_test" --stub-upstream "$secret" "$dir"
+		else
+			python3 -B "$process_test" --stub-records host "$dir" "$secret"
+			stub_godot host python3 -B "$process_test" --stub-wait "$secret/control/finish"
+		fi
+	elif [[ -n "$held" ]]; then
+		stub_godot "$name" python3 -B "$process_test" --stub-holder "$view_port" "$secret/evidence/live-token" "$observation"
+	else
+		python3 -B "$process_test" --stub-records receiver "$observation"
+		if [[ "${observation##*/}" == "${RIGID3D_TEST_BAD_RECEIVER:-none}" ]]; then
+			# A receiver that ends with 3 when the leg ends its view.
+			rm -f -- "$out/bad-receiver-ready"
+			stub_godot "$name" python3 -B -c 'import pathlib, signal, sys
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(3))
+pathlib.Path(sys.argv[1]).touch()
+signal.pause()' "$out/bad-receiver-ready"
+			local limit=$((SECONDS + RIGID3D_TEST_TIMEOUT))
+			until [[ -e "$out/bad-receiver-ready" ]]; do
+				((SECONDS < limit)) || exit 1
+				sleep 0.01
+			done
+		elif [[ "${RIGID3D_TEST_LEAVE:-}" == "$name" ]]; then
+			stub_godot "$name" bash -c 'sleep "$RIGID3D_TEST_STAND_IN" </dev/null >/dev/null 2>&1 &
+echo "$!" >"$RIGID3D_TEST_OUT/leftover"
+exec sleep "$RIGID3D_TEST_STAND_IN"'
+			local limit=$((SECONDS + RIGID3D_TEST_TIMEOUT))
+			until [[ -s "$out/leftover" ]]; do
+				((SECONDS < limit)) || exit 1
+				sleep 0.01
+			done
+		else
+			stub_godot "$name" sleep "$RIGID3D_TEST_STAND_IN"
+		fi
+	fi
+	printf '%s\0' "$2" --path "$3" --rendering-driver opengl3 --display-driver x11 "${@:5}" >"$out/actual-$name"
+	printf '%s\0' "${GS_GODOT_ENV[@]}" >"$out/env-$name"
+	echo "$GS_LAST_GODOT_PID" >"$out/pid-$name"
+}
 # A helper of cleanup's waits, which are the ones of 5 s, that fails without a deadline: "absent"
 # does not start, "error" raises, "killed" dies, and "after-exit" dies only in the wait after
 # KILL of the child that TERM did not end, once that child has ended. Each failure lists its PID.
@@ -317,7 +412,9 @@ gs_launch_godot() {
 	if [[ "$3" == "$secret/host" ]]; then
 		change_at launch
 		if [[ -n "${RIGID3D_TEST_SOURCE:-}" ]]; then (cd -- "$3" && find . -type f | LC_ALL=C sort) >"$out/host-project"; fi
-		if [[ "$mode" == commands ]]; then
+		if [[ "$mode" == materials ]]; then
+			materials_launch "$@"
+		elif [[ "$mode" == commands ]]; then
 			python3 -B "$process_test" --stub-wait "$secret/control/finish" &
 		else
 			sleep "$RIGID3D_TEST_STAND_IN" </dev/null >/dev/null 2>&1 &
@@ -325,7 +422,7 @@ gs_launch_godot() {
 		GS_LAST_GODOT_PID=$!
 		if [[ "$mode" == substitution ]]; then
 			echo '{"status":"listening"}' >"$secret/evidence/live.json"
-		elif [[ "$hold" != value ]]; then
+		elif [[ "$hold" != value && -z "$held" ]]; then
 			echo '{"status":"listening","port":1}' >"$secret/evidence/live.json"
 		fi
 		printf 'test-credential\n' >"$secret/evidence/live-token"
@@ -351,6 +448,8 @@ gs_launch_godot() {
 			} >"$dir/host/host.jsonl"
 			if [[ "$hold" == row || "$hold" == stopped ]]; then : >"$dir/host/host.jsonl"; fi
 		fi
+	elif [[ "$mode" == materials ]]; then
+		materials_launch "$@"
 	elif [[ "$mode" == direct ]]; then
 		false &
 		GS_LAST_GODOT_PID=$!
@@ -492,7 +591,8 @@ if [[ -n "$judged" ]]; then
 	checks_script="$root/render-stream/scripts/lib/rigid3d-checks.ts"
 	cat >"$out/stub-judge" <<'SH'
 #!/usr/bin/env bash
-# <checks script> check <leg> <folder>
+# <checks script> check [--scene materials] <leg> <folder>
+if [[ "$3" == --scene ]]; then set -- "$1" "$2" "${@:5}"; fi
 echo "$3" >>"$RIGID3D_TEST_OUT/judged"
 echo '{"verdict":"pass"}' >"$4/check.json"
 echo "pass records: stub"
@@ -537,6 +637,14 @@ SH
 		if [[ "${1##*/}" == "${RIGID3D_TEST_UNDO:-}" ]]; then git -C "$root" checkout -q -- "$checks_script"; fi
 	}
 	main
+fi
+# main with its arguments parsed, stubbed legs and a judge that prints its command.
+if [[ "$mode" == judge ]]; then
+	prepare_run() { select_scene "$@"; legs=(direct delay); }
+	run_leg() { mkdir -- "$out/$1"; }
+	tsx=(printf '%s\n')
+	checks_script=checks
+	main "${@:3}"
 fi
 # The judge runs in the parent shell, after legs that here only create their directory.
 if [[ "$hold" == judge ]]; then

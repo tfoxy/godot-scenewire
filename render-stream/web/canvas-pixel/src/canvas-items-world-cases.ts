@@ -38,6 +38,8 @@ export interface Frame {
   depth?: { tiles: number[]; draws: number[] };
   /** Both pictures equal those of this shot, byte for byte. */
   sameAs?: number;
+  /** The canvas is judged by the materials model, state 2. */
+  materials?: boolean;
   world?: World;
   /** What a drawn frame shows of the world: one of the textures' colours, or nothing. */
   shows?: keyof typeof TEXELS | "clear";

@@ -261,8 +261,10 @@ pub(super) fn check_session(ck: &mut Ck, meta: Value, blocks: &mut Vec<BlockDesc
     if input_echo && ck.boolean(at("input_echo")) != Some(true) {
         return Err(ck.schema("input_echo must be true"));
     }
+    let rigid3d_version = if rigid3d { ck.int(at("rigid3d")) } else { None };
+    let rigid3d_materials = rigid3d_version == Some(i64::from(crate::rigid3d::MATERIALS_VERSION));
     if rigid3d
-        && (ck.int(at("rigid3d")) != Some(i64::from(crate::rigid3d::VERSION))
+        && ((rigid3d_version != Some(i64::from(crate::rigid3d::VERSION)) && !rigid3d_materials)
             || client_tweens
             || input_echo
             || canvas2d
@@ -585,6 +587,24 @@ pub(super) fn check_session(ck: &mut Ck, meta: Value, blocks: &mut Vec<BlockDesc
     {
         return Err(ck.err("rigid3d-grant", "rigid3d requires a live stream with credit window 1"));
     }
+    // Version 2 names its meshes and textures, so they must be fetched over HTTP.
+    if rigid3d_materials {
+        if resources.inline_max_bytes != 0
+            || resources.fetch != "http"
+            || resources.auth != "bearer"
+        {
+            return Err(ck.err(
+                "rigid3d-grant",
+                "rigid3d 2 requires HTTP resources with inline_max_bytes 0 and bearer auth",
+            ));
+        }
+        if resources.payloads != crate::rigid3d::materials::PAYLOADS {
+            return Err(ck.err(
+                "rigid3d-grant",
+                "rigid3d 2 requires exactly its four resources.payloads",
+            ));
+        }
+    }
 
     let sab_v = at("sabotage");
     let mut sabotage = None;
@@ -693,6 +713,7 @@ pub(super) fn check_session(ck: &mut Ck, meta: Value, blocks: &mut Vec<BlockDesc
         input_echo,
         canvas2d,
         rigid3d,
+        rigid3d_materials,
         loading_previews,
         client_flipbooks,
         viewports,

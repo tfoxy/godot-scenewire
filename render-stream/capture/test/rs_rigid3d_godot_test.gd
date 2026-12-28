@@ -15,6 +15,7 @@ var armed := {}
 var refused := {}
 var samples := {}
 var selected := {}
+var arm_failure := ""  # The settings case only.
 var peer: WebSocketPeer
 var stream := {}
 var seq := 0
@@ -35,9 +36,20 @@ func _run() -> void:
 		_fail("extension load failed")
 		return
 	capture = Engine.get_singleton("RenderStreamCapture")
-	if OS.get_environment("GRC_RIGID3D") == "2":
+	if OS.get_environment("GRC_RIGID3D") == "3":
 		if _refused_load("GRC_RIGID3D"):
 			print("verified invalid mode stays refused")
+			quit()
+		return
+	if OS.get_environment("GRC_RIGID3D") == "2" and OS.get_environment("GRC_LIVE_AUTH") != "token":
+		if _refused_load("GRC_LIVE_AUTH"):
+			print("verified version 2 without token auth stays refused")
+			quit()
+		return
+	if (OS.get_environment("GRC_RIGID3D") == "2"
+			and OS.get_environment("GRC_RESOURCE_INLINE_MAX_BYTES").to_int() > 0):
+		if _refused_load("GRC_RESOURCE_INLINE_MAX_BYTES"):
+			print("verified version 2 with inline payloads stays refused")
 			quit()
 		return
 	if OS.get_environment("GRC_RIGID3D_DELAY_FRAMES") == "invalid":
@@ -46,6 +58,10 @@ func _run() -> void:
 			quit()
 		return
 	if not OS.has_environment("GRC_RIGID3D_DELAY_FRAMES") and not await _reattach():
+		return
+	if (not OS.has_environment("GRC_RIGID3D")
+			and OS.get_environment("RIGID3D_TEST_CASE") == "settings"):
+		await _settings()
 		return
 	if not OS.has_environment("GRC_RIGID3D"):
 		if capture.has_method("set_rigid3d_view") or capture.has_signal("capture_refused"):
@@ -60,9 +76,15 @@ func _run() -> void:
 			or not capture.call("state").get("supports_parameters_only", false)):
 		_fail("missing capture capabilities")
 		return
+	if OS.get_environment("RIGID3D_TEST_CASE") == "settings":
+		await _settings()
+		return
 	capture.connect("armed", func(info: Dictionary): armed = info)
 	capture.connect("disarmed", func(_info: Dictionary): armed = {})
 	capture.connect("arm_failed", func(reason: String): _fail("arm failed: " + reason))
+	if OS.has_environment("RIGID3D_TEST_CASE"):
+		await _registrations(OS.get_environment("RIGID3D_TEST_CASE"))
+		return
 	capture.connect("capture_sample", _sample)
 	capture.connect("capture_selected", func(info: Dictionary): selected = info)
 	capture.connect("capture_refused", func(info: Dictionary): refused = info)
@@ -146,6 +168,114 @@ func _disarm() -> bool:
 			seq = 0
 			return true
 	return _fail("disarm timeout")
+
+
+# Version 2's stream settings are read again at every arm. RIGID3D_SETTING names the one
+# changed after load: before the first arm, and between a disarm and the next arm. Version 1 and a
+# stream without rigid3d arm with any change. GRC_TEXTURE_PENDING=publish is also set at load,
+# which refuses nothing by itself: an arm may still set `hold`. With RIGID3D_AS_ARM_OPTION the game
+# changes nothing: the value arrives as an option of the refused arm, and the next arm has none.
+func _settings() -> void:
+	var setting := OS.get_environment("RIGID3D_SETTING")
+	var changed: String = {"GRC_LIVE_AUTH": "none", "GRC_RESOURCE_INLINE_MAX_BYTES": "1",
+			"GRC_TEXTURE_PENDING": "publish"}[setting]
+	var loaded := OS.get_environment(setting)
+	var as_option := OS.has_environment("RIGID3D_AS_ARM_OPTION")
+	var port := OS.get_environment("GRC_LIVE_LISTEN").get_slice(":", 1).to_int()
+	# Methods, not lambdas. The capture is freed after this script, and a lambda
+	# over a local that it still holds then corrupts the heap at exit.
+	capture.connect("armed", _on_armed)
+	capture.connect("disarmed", _on_disarmed)
+	capture.connect("arm_failed", _on_arm_failed)
+	for turn in ["first arm", "re-arm"]:
+		var refused_options := {}
+		if as_option:
+			refused_options[setting] = changed
+		else:
+			OS.set_environment(setting, changed)
+		if OS.get_environment("GRC_RIGID3D") == "2":
+			var refusal: String = await _arm_outcome(refused_options)
+			if refusal != "listen-refused" or capture.call("state").state != "standby":
+				_fail("%s with %s=%s: expected a refused arm, got %s, state %s" % [
+					turn, setting, changed, refusal, capture.call("state")])
+				return
+			if await _port_answers(port):
+				_fail("%s: a port answers after a refused arm" % turn)
+				return
+			print("verified %s %s refused" % [setting, turn])
+			if not as_option:
+				OS.set_environment(setting, loaded)
+		var options := {}
+		if (not as_option and setting == "GRC_TEXTURE_PENDING"
+				and OS.get_environment("GRC_RIGID3D") == "2"):
+			options[setting] = "hold"
+		var outcome: String = await _arm_outcome(options)
+		if outcome != "armed" or capture.call("state").state != "armed":
+			_fail("%s: expected an open stream, got %s, state %s" % [
+				turn, outcome, capture.call("state")])
+			return
+		if not await _port_answers(port):
+			_fail("%s: the armed stream's port does not answer" % turn)
+			return
+		print("verified %s %s armed" % [setting, turn])
+		if capture.call("disarm", {"linger_ms": 0}) != OK:
+			_fail("disarm refused")
+			return
+		var closed := false
+		for tick in LIMIT:
+			await process_frame
+			if not armed.is_empty():
+				continue
+			if not await _port_answers(port):
+				closed = true
+				break
+		if not closed:
+			_fail("%s: the stream did not close at disarm" % turn)
+			return
+	quit()
+
+
+func _on_armed(info: Dictionary) -> void:
+	armed = info
+
+
+func _on_disarmed(_info: Dictionary) -> void:
+	armed = {}
+
+
+func _on_arm_failed(reason: String) -> void:
+	arm_failure = reason
+
+
+# "armed", the reason the arm failed with, or "timeout".
+func _arm_outcome(options := {}) -> String:
+	armed = {}
+	arm_failure = ""
+	var arm := {"GRC_SHADER_POLICY": "parametersOnly", "GRC_CAPTURE_FRAMES": "1"}
+	arm.merge(options)
+	if capture.call("arm", arm) != OK:
+		return "call refused: %s" % [capture.call("state")]
+	for tick in LIMIT:
+		await process_frame
+		if not armed.is_empty():
+			return "armed"
+		if arm_failure != "":
+			return arm_failure
+	return "timeout"
+
+
+func _port_answers(port: int) -> bool:
+	var tcp := StreamPeerTCP.new()
+	if tcp.connect_to_host("127.0.0.1", port) != OK:
+		return false
+	for tick in LIMIT:
+		tcp.poll()
+		if tcp.get_status() != StreamPeerTCP.STATUS_CONNECTING:
+			break
+		await process_frame
+	var answers := tcp.get_status() == StreamPeerTCP.STATUS_CONNECTED
+	tcp.disconnect_from_host()
+	return answers
 
 
 func _make_scene() -> void:
@@ -656,3 +786,266 @@ func _ordinary() -> bool:
 	print("verified disarm cleared registration")
 	adapter.teardown()
 	return await _disarm()
+
+
+# Version 2's dictionary, given to set_rigid3d_view directly: no adapter, scene or peer.
+func _registrations(kind: String) -> void:
+	if not await _arm():
+		return
+	var ok := false
+	match kind:
+		"views":
+			ok = _version_2_views()
+		"limit":
+			ok = _version_2_limit()
+		"formats":
+			ok = _version_2_formats()
+		"version-1":
+			ok = (_accepts("version 1 view", _view_1())
+					and _refuses("version 2 view on a version 1 host", _view_2())
+					and _accepts("version 1 view after the refusal", _view_1()))
+		_:
+			_fail("unknown case " + kind)
+	if not ok:
+		return
+	if capture.call("disarm", {"linger_ms": 0}) != OK:
+		_fail("disarm refused")
+		return
+	for tick in LIMIT:
+		await process_frame
+		if armed.is_empty():
+			print("verified registrations ", kind)
+			quit()
+			return
+	_fail("disarm timeout")
+
+
+func _accepts(label: String, view: Dictionary) -> bool:
+	var result: int = capture.call("set_rigid3d_view", view)
+	if result != OK:
+		return _fail("%s: refused with %d" % [label, result])
+	return true
+
+
+func _refuses(label: String, view: Dictionary) -> bool:
+	var result: int = capture.call("set_rigid3d_view", view)
+	if result != 31 or capture.call("state").last_refusal != "rigid3d-invalid-view":
+		return _fail("%s: expected an invalid view, got %d" % [label, result])
+	return true
+
+
+func _view_1() -> Dictionary:
+	return {
+		"camera": Transform3D(), "fov": 90.0, "near": 0.1, "far": 20.0,
+		"meshes": [{
+			"transform": Transform3D(Basis(), Vector3(0, 0, -3)),
+			"vertices": _mesh_2().vertices, "indices": PackedInt32Array(INDICES),
+			"color": Color.RED,
+		}],
+	}
+
+
+func _mesh_2() -> Dictionary:
+	return {
+		"vertices": PackedVector3Array([
+			Vector3(-1, 1, 0), Vector3(1, 1, 0), Vector3(1, -1, 0), Vector3(-1, -1, 0),
+		]),
+		"uvs": PackedVector2Array([Vector2(0, 0), Vector2(1, 0), Vector2(1, 1), Vector2(0, 1)]),
+		"indices": PackedInt32Array(INDICES),
+	}
+
+
+func _texture_2(side: int, value: int) -> Dictionary:
+	var pixels := PackedByteArray()
+	pixels.resize(side * side * 4)
+	pixels.fill(value)
+	return {"width": side, "height": side, "data": pixels}
+
+
+func _object_2(x: float, z: float, color: Color, texture: int) -> Dictionary:
+	return {
+		"transform": Transform3D(Basis(), Vector3(x, 0, z)),
+		"mesh": 0, "color": color, "texture": texture,
+	}
+
+
+# One mesh, a flat object and a textured one.
+func _view_2() -> Dictionary:
+	return {
+		"camera": Transform3D(), "fov": 90.0, "near": 0.1, "far": 20.0,
+		"meshes": [_mesh_2()],
+		"textures": [_texture_2(64, 255)],
+		"objects": [_object_2(0, -3, Color.RED, -1), _object_2(2, -5, Color(0, 1, 1), 0)],
+	}
+
+
+func _flat_view_2() -> Dictionary:
+	var view := _view_2()
+	view.textures = []
+	view.objects[1].texture = -1
+	return view
+
+
+func _full_view_2() -> Dictionary:
+	var view := _view_2()
+	view.meshes.append(_mesh_2())
+	view.textures.append(_texture_2(1, 0))
+	view.objects.append(_object_2(-2, -5, Color.WHITE, 1))
+	view.objects.append(_object_2(0, -5, Color.WHITE, -1))
+	view.objects[3].mesh = 1
+	return view
+
+
+# The path runs through Dictionaries and Arrays, which are changed in place.
+func _parent(view: Dictionary, path: Array) -> Variant:
+	var at: Variant = view
+	for key in path.slice(0, -1):
+		at = at[key]
+	return at
+
+
+func _put(view: Dictionary, path: Array, value: Variant) -> void:
+	var parent: Variant = _parent(view, path)
+	parent[path.back()] = value
+
+
+func _drop(view: Dictionary, path: Array) -> void:
+	_parent(view, path).erase(path.back())
+
+
+func _three_meshes(view: Dictionary) -> void:
+	view.meshes = [_mesh_2(), _mesh_2(), _mesh_2()]
+	view.objects.append(_object_2(-2, -5, Color.WHITE, -1))
+	view.objects[1].mesh = 1
+	view.objects[2].mesh = 2
+
+
+func _three_textures(view: Dictionary) -> void:
+	view.textures = [_texture_2(1, 0), _texture_2(1, 1), _texture_2(1, 2)]
+	view.objects.append(_object_2(-2, -5, Color.WHITE, 2))
+	view.objects[0].texture = 1
+
+
+func _five_objects(view: Dictionary) -> void:
+	while view.objects.size() < 5:
+		view.objects.append(_object_2(0, -3, Color.RED, -1))
+
+
+func _vertex(view: Dictionary, point: Vector3) -> void:
+	var points: PackedVector3Array = view.meshes[0].vertices
+	points[0] = point
+	view.meshes[0].vertices = points
+
+
+func _uv(view: Dictionary, uv: Vector2) -> void:
+	var uvs: PackedVector2Array = view.meshes[0].uvs
+	uvs[0] = uv
+	view.meshes[0].uvs = uvs
+
+
+func _vertex_count(view: Dictionary, count: int) -> void:
+	var points := PackedVector3Array()
+	points.resize(count)
+	var uvs := PackedVector2Array()
+	uvs.resize(count)
+	view.meshes[0].vertices = points
+	view.meshes[0].uvs = uvs
+
+
+func _pixel_count(view: Dictionary, count: int) -> void:
+	var pixels := PackedByteArray()
+	pixels.resize(count)
+	view.textures[0].data = pixels
+
+
+func _version_2_views() -> bool:
+	for row in [
+		["a valid view", _view_2()], ["the same view again", _view_2()],
+		["flat objects only", _flat_view_2()], ["two of each and four objects", _full_view_2()],
+		["an empty view", {"camera": Transform3D(), "fov": 90.0, "near": 0.1, "far": 20.0,
+				"meshes": [], "textures": [], "objects": []}],
+	]:
+		if not _accepts(row[0], row[1]):
+			return false
+	print("verified valid version 2 views")
+
+	# One wrong view per rule, each a single change to a valid one.
+	var cases := [
+		["missing key", _drop.bind(["textures"])],
+		["extra key", _put.bind(["light"], 1.0)],
+		["camera type", _put.bind(["camera"], Basis())],
+		["integer field of view", _put.bind(["fov"], 90)],
+		["field of view", _put.bind(["fov"], 89.0)],
+		["near plane", _put.bind(["near"], 0.2)],
+		["far plane", _put.bind(["far"], 21.0)],
+		["three meshes", _three_meshes],
+		["three textures", _three_textures],
+		["five objects", _five_objects],
+		["missing mesh key", _drop.bind(["meshes", 0, "uvs"])],
+		["extra mesh key", _put.bind(["meshes", 0, "normals"], PackedVector3Array())],
+		["vertices type", _put.bind(["meshes", 0, "vertices"], Array(_mesh_2().vertices))],
+		["uvs type", _put.bind(["meshes", 0, "uvs"], Array(_mesh_2().uvs))],
+		["indices type", _put.bind(["meshes", 0, "indices"], Array(INDICES))],
+		["too few vertices", _vertex_count.bind(2)],
+		["too many vertices", _vertex_count.bind(1025)],
+		["UV count", _put.bind(["meshes", 0, "uvs"], PackedVector2Array([Vector2()]))],
+		["vertex beyond 4", _vertex.bind(Vector3(4.5, 0, 0))],
+		["vertex not finite", _vertex.bind(Vector3(NAN, 0, 0))],
+		["UV beyond 1", _uv.bind(Vector2(1.5, 0))],
+		["index count", _put.bind(["meshes", 0, "indices"], PackedInt32Array([0, 1, 2, 0]))],
+		["index past the vertices", _put.bind(["meshes", 0, "indices"], PackedInt32Array([0, 1, 4]))],
+		["negative index", _put.bind(["meshes", 0, "indices"], PackedInt32Array([0, 1, -1]))],
+		["missing texture key", _drop.bind(["textures", 0, "width"])],
+		["texture width 0", _put.bind(["textures", 0, "width"], 0)],
+		["texture height 257", _put.bind(["textures", 0, "height"], 257)],
+		["texture width type", _put.bind(["textures", 0, "width"], 64.0)],
+		["pixel type", _put.bind(["textures", 0, "data"], PackedInt32Array())],
+		["too few pixel bytes", _pixel_count.bind(64 * 64 * 4 - 1)],
+		["no pixel bytes", _pixel_count.bind(0)],
+		["too many pixel bytes", _pixel_count.bind(256 * 256 * 4 + 1)],
+		["missing object key", _drop.bind(["objects", 0, "color"])],
+		["extra object key", _put.bind(["objects", 0, "visible"], true)],
+		["object pose", _put.bind(["objects", 0, "transform"],
+				Transform3D(Basis().scaled(Vector3(2, 1, 1)), Vector3(0, 0, -3)))],
+		["mesh index below 0", _put.bind(["objects", 0, "mesh"], -1)],
+		["mesh index past the list", _put.bind(["objects", 0, "mesh"], 1)],
+		["mesh index type", _put.bind(["objects", 0, "mesh"], 0.0)],
+		["texture index below -1", _put.bind(["objects", 0, "texture"], -2)],
+		["texture index past the list", _put.bind(["objects", 0, "texture"], 1)],
+		["color alpha", _put.bind(["objects", 0, "color"], Color(1, 0, 0, 0.5))],
+		["color component", _put.bind(["objects", 0, "color"], Color(2, 0, 0))],
+		["color type", _put.bind(["objects", 0, "color"], Vector3(1, 0, 0))],
+		["unused mesh", _put.bind(["meshes"], [_mesh_2(), _mesh_2()])],
+		["unused texture", _put.bind(["objects", 1, "texture"], -1)],
+	]
+	for row in cases:
+		var view := _view_2()
+		row[1].call(view)
+		if not _refuses(row[0], view) or not _accepts("after " + row[0], _view_2()):
+			return false
+	print("verified version 2 view rules: ", cases.size())
+	if (not _refuses("version 1 view on a version 2 host", _view_1())
+			or not _accepts("after the version 1 view", _view_2())):
+		return false
+	print("verified version 1 view refused by version 2")
+	return true
+
+
+# GRC_RESOURCE_MAX_PAYLOAD_BYTES=4096: the mesh fits, the 64x64 texture does not.
+func _version_2_limit() -> bool:
+	if (not _accepts("bodies within the limit", _flat_view_2())
+			or not _refuses("a texture above the limit", _view_2())
+			or not _accepts("after the limit refusal", _flat_view_2())):
+		return false
+	print("verified payload limit at registration")
+	return true
+
+
+# GRC_RESOURCE_FORMATS=RGB8: world textures are RGBA8, which the session does not permit.
+func _version_2_formats() -> bool:
+	if (not _accepts("flat objects without RGBA8", _flat_view_2())
+			or not _refuses("a texture without RGBA8", _view_2())
+			or not _accepts("after the format refusal", _flat_view_2())):
+		return false
+	print("verified texture format at registration")
+	return true

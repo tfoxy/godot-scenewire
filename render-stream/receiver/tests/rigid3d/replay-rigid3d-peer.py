@@ -1712,6 +1712,12 @@ def check_timer_closed(leg, rows, peer_rows, report):
         ended(quit_us + TIMER_STUCK_FETCH_TIMEOUT_US + TIMER_MARGIN_US, "the absolute limit")
     elif leg == "timer-lost-refused":
         require(losses[0]["opened_us"] is None, "a replacement connection opened")
+        # The timeout belongs to the replacement, which was never answered and so has no session
+        # (receiver.gd: _start_next_connection, _rigid3d_session_key).
+        ends = [(row["generation"], row["reason"]) for row in rows if row["event"] == "invalidated"]
+        require(ends == [(1, "disconnect"), (2, "live-connect-failed")], f"wrong invalidations: {ends}")
+        require([row["generation"] for row in rows if row["event"] == "session"] == [1],
+                "not one session, of the lost connection")
         ended(losses[0]["lost_us"] + TIMER_CONNECT_TIMEOUT_US, "the connect timeout")
     elif leg == "timer-lost-accept":
         require(any(row["event"] == "sent" and row["label"] == "offered" for row in peer_rows),
@@ -1755,20 +1761,51 @@ def check_lost_end(leg, rows, peer_rows, report):
             "no end record on the replacement")
 
 
-def check_row_pictures(rows):
+def check_row_pictures(rows, version=1):
     """A consumer holds one picture, from its `accepted` row to its `invalidated` row. The receiver
     revokes it before it accepts the next one or writes a session, no row names a picture it does
-    not hold, and it is ready at most once, after its sent `submitted`."""
+    not hold, and it is ready at most once, after its sent `submitted`.
+
+    Version 2 also reads back one frame after a connection's picture ends (`ended_frame`), while it
+    holds a complete picture. The receiver can write that frame for a replacement that closes before
+    its session, over the lost connection's picture and with no revocation of the replacement's own
+    generation. No leg does that, so that row is refused here rather than followed."""
     held, may_ready, read, ended, opened = None, False, set(), set(), 0
+    complete, framed = False, False
     for at, row in enumerate(rows):
         kind, picture = row["event"], (row.get("generation"), row.get("seq"))
         if kind == "session":
             require(picture[0] > opened, f"a second or late session row of generation {picture[0]}")
             opened = picture[0]
+            complete, framed = False, False  # receiver.gd: _begin_session forgets the picture.
         elif picture[0] is not None:
             # Connections only count up, and only a revocation of nothing precedes its session.
-            require(picture[0] == opened or picture[0] > opened and kind == "invalidated" and "seq" not in row,
+            # The frame after a failure that ends a connection still without its session
+            # (receiver.gd: _fail, _rigid3d_session_key) is the last row.
+            drawn = (kind == "ended_frame" and at == len(rows) - 1
+                     and "detail" in rows[at - 1] and "seq" not in rows[at - 1])
+            require(picture[0] == opened
+                    or picture[0] > opened and (kind == "invalidated" and "seq" not in row or drawn),
                     f"{kind} row of generation {picture[0]} without its session")
+        if kind == "ended_frame":
+            # receiver.gd: _watch_rigid3d_end, called at CLOSING and by _fail, once until the next
+            # session. Its frame follows the revocation, or the resync request that a prediction
+            # revocation writes. A row can follow only a frame read back while the receiver runs on:
+            # at CLOSING, whose `disconnect` has no `detail`, or after a resync request. It is a new
+            # session or a revocation of nothing. A failure and the end record are the last of their
+            # session: _fail quits, and nothing reconnects past the end (_end_rigid3d_stream).
+            before = rows[at - 1]
+            after = rows[at + 1] if at + 1 < len(rows) else None
+            require(version == 2 and complete and not framed
+                    and before.get("generation") == picture[0]
+                    and (before["event"] == "resync_sent" or before["event"] == "invalidated"
+                         and before["reason"] not in ("replacement", "quit-after", "prediction"))
+                    and (after is None or (before["event"] == "resync_sent" or before["reason"] == "disconnect")
+                         and "detail" not in before
+                         and (after["event"] == "session"
+                              or after["event"] == "invalidated" and "seq" not in after)),
+                    "no right run writes this ended_frame row")
+            framed = True
         if kind == "accepted":
             require(held is None, f"picture {picture} was accepted before {held} was revoked")
             held, may_ready = picture, False
@@ -1784,7 +1821,12 @@ def check_row_pictures(rows):
                 after = rows[at + 1] if at + 1 < len(rows) else {}
                 if "detail" in row or reason == "quit-after":
                     # The end read with nothing held revokes at once, so no `end` has a `detail`.
-                    written = at == len(rows) - 1 and reason != "end"
+                    # Version 2 reads back the frame drawn after a failure (receiver.gd: _fail),
+                    # so that one row, which version 1 never writes, may follow a failure.
+                    drawn = (version == 2 and "detail" in row and at == len(rows) - 2
+                             and rows[-1]["event"] == "ended_frame"
+                             and rows[-1]["generation"] == row.get("generation"))
+                    written = (at == len(rows) - 1 or drawn) and reason != "end"
                 elif reason == "prediction":
                     written = "detail" in after or (after.get("event") == "resync_sent"
                                                     and after["failed_seq"] == row["failed_seq"])
@@ -1808,7 +1850,7 @@ def check_row_pictures(rows):
                 require(may_ready, f"ready row of {picture} without one unused submitted ACK")
                 may_ready = False
             elif kind == "ack_sent" and row["stage"] == "submitted":
-                may_ready = True
+                may_ready = complete = True
             elif kind == "backlog":
                 # A replay control queues it at once: on receipt, or else once the picture is ready.
                 follows = "accepted" if rows[0].get("replay_control") == "received-backlog" else "ready"
@@ -2554,6 +2596,8 @@ def closed_history(leg):
         add("invalidated", (1, 1), applied_us + 200_000, reason="disconnect")
         ended_us = quit_us + TIMER_STUCK_FETCH_TIMEOUT_US + TIMER_MARGIN_US
     elif leg == "timer-lost-refused":
+        rows.insert(0, dict(event="session", generation=1, observer_us=applied_us - 3000))
+        add("invalidated", (1, 1), lost_us, reason="disconnect")
         ended_us = lost_us + TIMER_CONNECT_TIMEOUT_US
     elif leg == "timer-lost-accept":
         ended_us = losses[0]["opened_us"]
@@ -2561,7 +2605,8 @@ def closed_history(leg):
         ended_us = drawn_us[(2, 1), "ready"]
     else:
         ended_us = quit_us
-    rows.append(dict(event="invalidated", reason=journal_reason(reason), observer_us=ended_us + 10_000))
+    rows.append(dict(event="invalidated", reason=journal_reason(reason), observer_us=ended_us + 10_000,
+                     **(dict(generation=2) if leg == "timer-lost-refused" else {})))
     report = dict(status=status, transactions=[dict(stream=1, seq=1, applied_us=applied_us)], live=dict(
         acks_sent={stage: sum(row.get("stage") == stage for row in rows) for stage in STAGES}))
     if losses:
@@ -2689,6 +2734,9 @@ def closed_self_test(rejected):
             for text in ("no open connection to ws://127.0.0.1:1/replay (state 3, close code -1)", ""):
                 plain = dict(report, failure=dict(report["failure"], detail=text))
                 rejected(lambda: judge(report=plain), "wrong failure detail")
+            rejected(lambda: judge([*rows[:-1], dict(rows[-1], generation=1)]), "wrong invalidations")
+            session = dict(event="session", generation=2, observer_us=rows[-2]["observer_us"])
+            rejected(lambda: judge([*rows[:-1], session, rows[-1]]), "not one session")
         if status == "ok":
             # Settled and ended together, 24 s later than the good run.
             later = report

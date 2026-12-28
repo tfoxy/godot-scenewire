@@ -1567,9 +1567,20 @@ int api_set_rigid3d_view(const cap::ReadRigid3d &read) {
   auto &registration = g_stream.rigid3d;
   if (registration.sampling) return g_api->refuse(44, "capture-sample-read-only");
 
-  const auto view = read();
   const uint64_t generation = registration.generation + (registration.world ? 0 : 1);
-  auto world = view ? rs::rigid3d::World::make(*view, generation) : nullptr;
+  std::shared_ptr<const rs::rigid3d::WorldBlock> world;
+  if (g_rearm.rigid3d == 2) {
+    // The limit and the formats every session of this arm announces (the template's resources_info
+    // of the same policy): a world checked against another limit would be dropped without a word.
+    if (const auto view = read.v2()) {
+      world = rs::rigid3d::materials::register_world(*view, generation,
+                                                     g_stream.policy.max_payload_bytes,
+                                                     g_stream.policy.permitted_formats,
+                                                     registration.world.get());
+    }
+  } else if (const auto view = read.v1()) {
+    world = rs::rigid3d::World::make(*view, generation);
+  }
   ++registration.version;
   if (!world) {
     // Finish prior jobs before returning. No held picture can cross this boundary,

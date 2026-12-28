@@ -534,8 +534,10 @@ pub struct Session {
     pub input_echo: bool,
     /// The `canvas2d` grant (render-stream.md "Canvas 2D").
     pub canvas2d: Option<Canvas2dGrant>,
-    /// Explicit rigid3d version 1 grant.
+    /// Explicit rigid3d grant, of either version.
     pub rigid3d: bool,
+    /// The grant is version 2, whose world block names meshes and textures.
+    pub rigid3d_materials: bool,
     /// /21: opt-in advisory loading previews.
     pub loading_previews: Option<PreviewGrant>,
     pub client_flipbooks: bool,
@@ -979,6 +981,9 @@ pub struct TxMeta {
     pub has_viewport_f32: bool,
     pub(crate) has_rigid3d: bool,
     pub(crate) rigid3d: Option<Box<crate::rigid3d::World>>,
+    /// The session's grant, not a property of one record: [`TxMeta::clear`] keeps it.
+    pub(crate) rigid3d_materials: bool,
+    pub(crate) rigid3d_named: Option<Box<crate::rigid3d::materials::World>>,
 }
 
 impl TxMeta {
@@ -1022,6 +1027,13 @@ impl TxMeta {
         self.has_viewport_f32 = false;
         self.has_rigid3d = false;
         self.rigid3d = None;
+        self.rigid3d_named = None;
+    }
+
+    /// Read the `rigid3d` block of later transactions as version 2. The block carries no version
+    /// of its own, so whoever read the session states it. Off reads version 1.
+    pub fn expect_rigid3d_materials(&mut self, on: bool) {
+        self.rigid3d_materials = on;
     }
 
     /// /12: `pt_f32`'s descriptor, when the transaction lists it.
@@ -1044,6 +1056,14 @@ impl TxMeta {
             TRANSACTION_BLOCK_NAMES.get(i).copied().unwrap_or("?")
         }
     }
+    fn valid_rigid3d_count(&self, count: u64) -> bool {
+        if self.rigid3d_materials {
+            crate::rigid3d::materials::valid_count(count)
+        } else {
+            crate::rigid3d::valid_count(count)
+        }
+    }
+
     fn decode_rigid3d(
         &mut self,
         record: &[u8],
@@ -1052,10 +1072,13 @@ impl TxMeta {
     ) -> Result<(), Error> {
         if self.has_rigid3d {
             let b = blocks.last().unwrap();
-            self.rigid3d = Some(Box::new(crate::rigid3d::decode(
-                &record[b.start..b.start + b.len],
-                offset,
-            )?));
+            let bytes = &record[b.start..b.start + b.len];
+            if self.rigid3d_materials {
+                self.rigid3d_named =
+                    Some(Box::new(crate::rigid3d::materials::decode(bytes, offset)?));
+            } else {
+                self.rigid3d = Some(Box::new(crate::rigid3d::decode(bytes, offset)?));
+            }
         }
         Ok(())
     }

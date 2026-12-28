@@ -3953,6 +3953,12 @@
       "sha256": "e2638e1ea85a8e6de9fd4a6cc1d916a380f0811413d4aad2deecad2433fa1f61",
       "version": 24,
       "error": "rigid3d-grant"
+    },
+    {
+      "file": "canvas2d/invalid/both-grants-materials.rs24",
+      "sha256": "0f18501d227b66c98885e79ff8b8f0d6c10062896d229d371197a4ee69014c98",
+      "version": 24,
+      "error": "rigid3d-grant"
     }
   ],
   "store": [

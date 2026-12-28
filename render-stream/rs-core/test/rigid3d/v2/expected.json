@@ -1,0 +1,240 @@
+{
+  "replay": [
+    {
+      "state": "0",
+      "hud": [0, 1, 0, 1],
+      "camera_yaw": 0,
+      "meshes": [
+        "f3487c725a07bd4e117f55141140a15b08ffcbb7356365065d59f14cbf685417"
+      ],
+      "textures": [],
+      "objects": [
+        {
+          "object": "A",
+          "origin": [0, 0, -3],
+          "color": [1, 0, 0],
+          "texture": null
+        },
+        {
+          "object": "B",
+          "origin": [2, 0, -5],
+          "color": [0, 0, 1],
+          "texture": null
+        }
+      ]
+    },
+    {
+      "state": "1",
+      "hud": [1, 1, 0, 1],
+      "camera_yaw": 0,
+      "meshes": [
+        "f3487c725a07bd4e117f55141140a15b08ffcbb7356365065d59f14cbf685417"
+      ],
+      "textures": [
+        "c5dc70c785c3bdadff313964190fb9fcdc00d47c51542b98e9fa90e8af86c6d3"
+      ],
+      "objects": [
+        {
+          "object": "A",
+          "origin": [0, 0, -3],
+          "color": [1, 1, 1],
+          "texture": "c5dc70c785c3bdadff313964190fb9fcdc00d47c51542b98e9fa90e8af86c6d3"
+        },
+        {
+          "object": "B",
+          "origin": [2, 0, -5],
+          "color": [0, 0, 1],
+          "texture": null
+        }
+      ]
+    },
+    {
+      "state": "2",
+      "hud": [0, 1, 1, 1],
+      "camera_yaw": 0,
+      "meshes": [
+        "f3487c725a07bd4e117f55141140a15b08ffcbb7356365065d59f14cbf685417"
+      ],
+      "textures": [
+        "c5dc70c785c3bdadff313964190fb9fcdc00d47c51542b98e9fa90e8af86c6d3"
+      ],
+      "objects": [
+        {
+          "object": "A",
+          "origin": [0, 0, -3],
+          "color": [1, 1, 1],
+          "texture": "c5dc70c785c3bdadff313964190fb9fcdc00d47c51542b98e9fa90e8af86c6d3"
+        },
+        {
+          "object": "B",
+          "origin": [2, 0, -5],
+          "color": [0, 1, 1],
+          "texture": "c5dc70c785c3bdadff313964190fb9fcdc00d47c51542b98e9fa90e8af86c6d3"
+        }
+      ]
+    },
+    {
+      "state": "3",
+      "hud": [1, 1, 1, 1],
+      "camera_yaw": 0,
+      "meshes": [
+        "f3487c725a07bd4e117f55141140a15b08ffcbb7356365065d59f14cbf685417"
+      ],
+      "textures": [
+        "c5dc70c785c3bdadff313964190fb9fcdc00d47c51542b98e9fa90e8af86c6d3"
+      ],
+      "objects": [
+        {
+          "object": "B",
+          "origin": [2, 0, -5],
+          "color": [0, 1, 1],
+          "texture": "c5dc70c785c3bdadff313964190fb9fcdc00d47c51542b98e9fa90e8af86c6d3"
+        }
+      ]
+    },
+    {
+      "state": "4",
+      "hud": [1, 0, 1, 1],
+      "camera_yaw": 0,
+      "meshes": [
+        "f3487c725a07bd4e117f55141140a15b08ffcbb7356365065d59f14cbf685417"
+      ],
+      "textures": [],
+      "objects": [
+        {
+          "object": "B",
+          "origin": [2, 0, -5],
+          "color": [0, 0, 1],
+          "texture": null
+        }
+      ]
+    }
+  ],
+  "late": [
+    {
+      "state": "2",
+      "hud": [0, 1, 1, 1],
+      "camera_yaw": 0,
+      "meshes": [
+        "f3487c725a07bd4e117f55141140a15b08ffcbb7356365065d59f14cbf685417"
+      ],
+      "textures": [
+        "c5dc70c785c3bdadff313964190fb9fcdc00d47c51542b98e9fa90e8af86c6d3"
+      ],
+      "objects": [
+        {
+          "object": "A",
+          "origin": [0, 0, -3],
+          "color": [1, 1, 1],
+          "texture": "c5dc70c785c3bdadff313964190fb9fcdc00d47c51542b98e9fa90e8af86c6d3"
+        },
+        {
+          "object": "B",
+          "origin": [2, 0, -5],
+          "color": [0, 1, 1],
+          "texture": "c5dc70c785c3bdadff313964190fb9fcdc00d47c51542b98e9fa90e8af86c6d3"
+        }
+      ]
+    }
+  ],
+  "yaw": [
+    {
+      "state": "1",
+      "hud": [1, 1, 0, 1],
+      "camera_yaw": 10,
+      "meshes": [
+        "f3487c725a07bd4e117f55141140a15b08ffcbb7356365065d59f14cbf685417"
+      ],
+      "textures": [
+        "c5dc70c785c3bdadff313964190fb9fcdc00d47c51542b98e9fa90e8af86c6d3"
+      ],
+      "objects": [
+        {
+          "object": "A",
+          "origin": [0, 0, -3],
+          "color": [1, 1, 1],
+          "texture": "c5dc70c785c3bdadff313964190fb9fcdc00d47c51542b98e9fa90e8af86c6d3"
+        },
+        {
+          "object": "B",
+          "origin": [2, 0, -5],
+          "color": [0, 0, 1],
+          "texture": null
+        }
+      ]
+    }
+  ],
+  "retire": [
+    {
+      "state": "0",
+      "hud": [0, 1, 0, 1],
+      "camera_yaw": 0,
+      "meshes": [
+        "f3487c725a07bd4e117f55141140a15b08ffcbb7356365065d59f14cbf685417"
+      ],
+      "textures": [],
+      "objects": [
+        {
+          "object": "A",
+          "origin": [0, 0, -3],
+          "color": [1, 0, 0],
+          "texture": null
+        },
+        {
+          "object": "B",
+          "origin": [2, 0, -5],
+          "color": [0, 0, 1],
+          "texture": null
+        }
+      ]
+    },
+    {
+      "state": "1",
+      "hud": [1, 1, 0, 1],
+      "camera_yaw": 0,
+      "meshes": [
+        "f3487c725a07bd4e117f55141140a15b08ffcbb7356365065d59f14cbf685417"
+      ],
+      "textures": [
+        "c5dc70c785c3bdadff313964190fb9fcdc00d47c51542b98e9fa90e8af86c6d3"
+      ],
+      "objects": [
+        {
+          "object": "A",
+          "origin": [0, 0, -3],
+          "color": [1, 1, 1],
+          "texture": "c5dc70c785c3bdadff313964190fb9fcdc00d47c51542b98e9fa90e8af86c6d3"
+        },
+        {
+          "object": "B",
+          "origin": [2, 0, -5],
+          "color": [0, 0, 1],
+          "texture": null
+        }
+      ]
+    },
+    {
+      "state": "R",
+      "hud": [1, 0.5019607843137255, 0, 1],
+      "camera_yaw": 0,
+      "meshes": [
+        "f3487c725a07bd4e117f55141140a15b08ffcbb7356365065d59f14cbf685417"
+      ],
+      "textures": [],
+      "objects": [
+        {
+          "object": "A",
+          "origin": [0, 0, -3],
+          "color": [1, 0, 0],
+          "texture": null
+        },
+        {
+          "object": "B",
+          "origin": [2, 0, -5],
+          "color": [0, 0, 1],
+          "texture": null
+        }
+      ]
+    }
+  ]
+}

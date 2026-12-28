@@ -103,7 +103,7 @@ struct EngineProfile {
   bool every_slot_required = false;
   // Why the live CanvasTexture storage lookup is refused. Empty: it is allowed.
   std::string_view canvas_storage_refusal = {};
-  // Whether rigid3d (GRC_RIGID3D=1) was tested on this engine; elsewhere it is refused.
+  // Whether rigid3d (GRC_RIGID3D) was tested on this engine; elsewhere every version is refused.
   bool rigid3d = false;
 
   constexpr bool accepts_version(std::string_view version) const {
@@ -123,10 +123,29 @@ struct EngineProfile {
   }
 };
 
-// Why a capture that asks for rigid3d, or not, is refused on `profile`. Empty: it is not.
-inline std::string rigid3d_refusal(const EngineProfile &profile, bool requested) {
-  if (!requested || profile.rigid3d) return {};
+// GRC_RIGID3D as a rigid3d version, 1 or 2. 0 is off: unset, or a value that names neither.
+inline int rigid3d_version(std::string_view setting) {
+  return setting == "1" ? 1 : setting == "2" ? 2 : 0;
+}
+
+// Why a capture that asks for rigid3d `version` (0: none) is refused on `profile`. Empty: it is
+// not.
+inline std::string rigid3d_refusal(const EngineProfile &profile, int version) {
+  if (version == 0 || profile.rigid3d) return {};
   return "rigid3d is not supported on engine " + std::string(profile.id);
+}
+
+// Why the stream settings refuse rigid3d `version`; nullptr when they do not. Version 2 names its
+// bodies and serves them over HTTP to the token's holder, so token auth and out-of-line payloads
+// are part of it. A receiver shows a version 2 picture once it has everything the picture names, so
+// no texture may be published unfinished (GRC_TEXTURE_PENDING=publish).
+inline const char *rigid3d_settings_refusal(int version, std::string_view live_auth,
+                                            bool inline_off, bool publish_pending) {
+  if (version != 2) return nullptr;
+  if (live_auth != "token") return "GRC_RIGID3D=2 requires GRC_LIVE_AUTH=token";
+  if (!inline_off) return "GRC_RIGID3D=2 requires GRC_RESOURCE_INLINE_MAX_BYTES unset or 0";
+  if (publish_pending) return "GRC_RIGID3D=2 requires GRC_TEXTURE_PENDING unset or hold";
+  return nullptr;
 }
 
 // --- Godot 4.5.1 (official, and the MegaDot fork of it) ---------------------------------

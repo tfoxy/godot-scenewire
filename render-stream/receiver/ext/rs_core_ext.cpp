@@ -883,6 +883,13 @@ struct VtReader {
         gd.from[GDEXTENSION_VARIANT_TYPE_RID](out, &r);
         return;
       }
+      case rsc::T_BYTES: {
+        auto [p, len] = raw();
+        PackedArray arr(GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY);
+        arr.fill(p, len, 1);
+        gd.from[GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY](out, &arr.p);
+        return;
+      }
       case rsc::T_PACKED_STRINGS: {
         uint32_t count = u32();
         PackedArray arr(GDEXTENSION_VARIANT_TYPE_PACKED_STRING_ARRAY);
@@ -2063,6 +2070,8 @@ enum Method : int {
   M_INPUT_ECHO,
   M_ENABLE_RIGID3D,
   M_RIGID3D_SUBMITTED,
+  M_ENABLE_RIGID3D_MATERIALS,
+  M_RIGID3D_RESOURCE,
   M_COUNT,
 };
 
@@ -2127,6 +2136,8 @@ constexpr MethodSpec METHODS[M_COUNT] = {
     {"input_echo", 1}, // UTF-8 JSON operation -> String (rs-core input_echo::call)
     {"enable_rigid3d", 0},
     {"rigid3d_submitted", 0},
+    {"enable_rigid3d_materials", 0}, // () -> bool
+    {"rigid3d_resource", 1},         // (hash: String) -> Dictionary, once per decoded resource
 };
 
 void method_call(void *userdata, GDExtensionClassInstancePtr instance, const GDExtensionConstVariantPtr *args,
@@ -2374,6 +2385,15 @@ void method_call(void *userdata, GDExtensionClassInstancePtr instance, const GDE
     case M_RIGID3D_SUBMITTED:
       rsc_rigid3d_submitted(inst->core);
       return;
+    case M_ENABLE_RIGID3D_MATERIALS:
+      ret_bool(ret, rsc_enable_rigid3d_materials(inst->core) == 1);
+      return;
+    case M_RIGID3D_RESOURCE: {
+      std::string hash = arg_string(args[0]);
+      rsc_rigid3d_resource(inst->core, reinterpret_cast<const uint8_t *>(hash.data()), hash.size());
+      vt_variant(inst, static_cast<Variant *>(ret));
+      return;
+    }
     case M_SET_DIGEST_POLICY:
       ret_bool(ret, rsc_set_digest_policy(inst->core, static_cast<int32_t>(arg_int(args[0]))) == 1);
       return;

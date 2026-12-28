@@ -342,8 +342,15 @@ struct VariantRequest {
 // The variants the host has ready for this entry, sorted by encoding (block, uastc, etc1s, astc,
 // astc4096), at most one each: under a mode offering `block`, the request's block variant when it has
 // one (G8kp); under basis-uastc or astc, the request's generated variants whose encodes finished, in
-// that mode's encodings. Never a variant whose hash is the entry's own.
+// that mode's encodings. Never a variant whose hash is the entry's own, nor one above the payload
+// limit.
 std::vector<rs2::TextureVariant> texture_variants(const VariantRequest &request);
+
+// Largest body a variant may name, its opacity map included; 0, the default: no limit. Set at arm,
+// for rigid3d version 2 alone, whose receiver refuses a picture that names a larger body. A variant
+// above the limit is left out of the entry, so its body is not served; an opacity map above it is
+// left off its variant. The entry and its decoded body stay.
+void texture_delivery_set_payload_limit(std::uint64_t max_bytes);
 
 }  // namespace rs
 }  // namespace grc

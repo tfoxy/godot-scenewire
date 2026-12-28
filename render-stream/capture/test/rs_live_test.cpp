@@ -6982,6 +6982,7 @@ void test_preview_duplicate_hashes() {
 }
 
 #include "rs_live_rigid3d_tests.h"
+#include "rs_live_rigid3d_materials_tests.h"
 
 int main(int argc, char **argv) {
   grc::rs13::set_verify_meta(true);  // W13p: predict_meta() == the meta JSON
@@ -7001,6 +7002,7 @@ int main(int argc, char **argv) {
   test_live_basis_scheduling();
   test_astc_live();
   test_rigid3d();
+  test_rigid3d_materials();
   test_preview_demand();
   test_preview_animated_demand();
   test_preview_duplicate_glyph_demand();

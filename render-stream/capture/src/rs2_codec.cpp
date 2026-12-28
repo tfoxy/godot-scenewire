@@ -1,5 +1,5 @@
 #include "rs2_codec.h"
-#include "rs_rigid3d.h"
+#include "rs_rigid3d_materials.h"
 
 #include "rs2_diff.h"
 
@@ -1261,8 +1261,14 @@ std::vector<std::uint8_t> encode_session(const Session &session) {
   m += ",\"resources\":{\"hash\":\"sha256\",";
   // render-stream.md "Session record": "payloads" gains "render-stream-shader/1", sorted ascending:
   // render-stream-mesh/1, render-stream-shader/1, render-stream-texture/1.
+  // A rigid3d version 2 grant adds render-stream-mesh3d/1, in its sorted place.
   m += "\"payloads\":";
-  append_json_string_array(m, {kMeshPayloadSchema, kShaderPayloadSchema, kPayloadSchema});
+  if (session.rigid3d == 2) {
+    append_json_string_array(m, {kMeshPayloadSchema, rs::rigid3d::materials::kMesh3dPayloadSchema,
+                                 kShaderPayloadSchema, kPayloadSchema});
+  } else {
+    append_json_string_array(m, {kMeshPayloadSchema, kShaderPayloadSchema, kPayloadSchema});
+  }
   m += ",\"delivery\":";
   append_json_string(m, to_wire(session.resources.delivery));
   m += ",\"inline_max_bytes\":";
@@ -1383,7 +1389,10 @@ std::vector<std::uint8_t> encode_session(const Session &session) {
   if (session.input_echo) {
     m += ",\"input_echo\":true";
   }
-  if (session.rigid3d) m += ",\"rigid3d\":1";
+  if (session.rigid3d) {
+    m += ",\"rigid3d\":";
+    append_json_int(m, session.rigid3d);
+  }
   if (session.loading_previews) {
     m += ",\"loading_previews\":" + session.loading_previews->json;
   }
@@ -1410,7 +1419,7 @@ std::vector<std::uint8_t> encode_session(const Session &session) {
 
 static std::vector<std::uint8_t> encode_transaction_impl(
     const Transaction &transaction, const std::vector<BorrowedItemEntry> *borrowed_items,
-    const rs::rigid3d::World *world) {
+    const rs::rigid3d::WorldBlock *world) {
   const std::size_t item_count = borrowed_items != nullptr ? borrowed_items->size()
                                                           : transaction.items.size();
   std::string m;
@@ -1768,12 +1777,12 @@ static std::vector<std::uint8_t> encode_transaction_impl(
 }
 
 std::vector<std::uint8_t> encode_transaction(const Transaction &transaction,
-                                             const rs::rigid3d::World *world) {
+                                             const rs::rigid3d::WorldBlock *world) {
   return encode_transaction_impl(transaction, nullptr, world);
 }
 
 std::vector<std::uint8_t> encode_transaction(const TransactionForEncoding &formed,
-                                             const rs::rigid3d::World *world) {
+                                             const rs::rigid3d::WorldBlock *world) {
   return encode_transaction_impl(formed.transaction,
                                  formed.borrowed_items.empty() ? nullptr : &formed.borrowed_items,
                                  world);

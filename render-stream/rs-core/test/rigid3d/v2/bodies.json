@@ -1,0 +1,339 @@
+[
+  {
+    "name": "mesh-plate",
+    "kind": "mesh",
+    "code": null,
+    "entry": {
+      "hash": "f3487c725a07bd4e117f55141140a15b08ffcbb7356365065d59f14cbf685417",
+      "len": 224
+    }
+  },
+  {
+    "name": "mesh-smallest",
+    "kind": "mesh",
+    "code": null,
+    "entry": {
+      "hash": "224d569eecd84929651d93c77b5adf8d898997c72ee1e9d6666dd6666ddd01ad",
+      "len": 88
+    },
+    "positions": [[-4, -4, -4], [4, 4, 4], [4, -4, 0]],
+    "uvs": [[0, 0], [1, 1], [1, 0]],
+    "indices": [0, 1, 2]
+  },
+  {
+    "name": "mesh-largest",
+    "kind": "mesh",
+    "code": null,
+    "entry": {
+      "hash": "3073a99d88cb2679b50e2bc66a1e4b03647d9e0050df967ad187ebdb5d58faa6",
+      "len": 32784
+    },
+    "vertex_count": 1024,
+    "index_count": 3072,
+    "last_position": [2, 1, 0],
+    "last_uv": [0.75, 0.0],
+    "last_index": 1023
+  },
+  {
+    "name": "mesh-magic",
+    "kind": "mesh",
+    "code": "payload-magic",
+    "entry": {
+      "hash": "8ddc9068806b83dc58667e030f022fe2201b301bbbe0817e5ccd17fe25e7f4ab",
+      "len": 88
+    }
+  },
+  {
+    "name": "mesh-header-cut",
+    "kind": "mesh",
+    "code": "payload-length",
+    "entry": {
+      "hash": "7b8e222802e95ecb51c2216815d236c3f740aaa9e3a526490f4cc641e9626277",
+      "len": 15
+    }
+  },
+  {
+    "name": "mesh-2-vertices",
+    "kind": "mesh",
+    "code": "payload-size",
+    "entry": {
+      "hash": "9ecc12d3cf07de38f6358378b9c0721d01345e552f05cb61bd9938a8f3d8496e",
+      "len": 68
+    }
+  },
+  {
+    "name": "mesh-1025-vertices",
+    "kind": "mesh",
+    "code": "payload-size",
+    "entry": {
+      "hash": "9fc549eff79992976de45fd87dad9ae09db44e1220ed38c286a6d0df1d80e900",
+      "len": 20528
+    }
+  },
+  {
+    "name": "mesh-0-indices",
+    "kind": "mesh",
+    "code": "payload-size",
+    "entry": {
+      "hash": "f8192c84d19520851581f59217362d7262640f8b2d820d7f0259c2b944662ab7",
+      "len": 76
+    }
+  },
+  {
+    "name": "mesh-4-indices",
+    "kind": "mesh",
+    "code": "payload-size",
+    "entry": {
+      "hash": "289675b2cb077b5230f810e695a8da194455f650a8ff3647bc5f86b00c2217a5",
+      "len": 92
+    }
+  },
+  {
+    "name": "mesh-3075-indices",
+    "kind": "mesh",
+    "code": "payload-size",
+    "entry": {
+      "hash": "30ee590dc788122c2e0af88d8c0bbca4bd2a43711a1570c977e8508a87dfa9fb",
+      "len": 12376
+    }
+  },
+  {
+    "name": "mesh-one-byte-short",
+    "kind": "mesh",
+    "code": "payload-length",
+    "entry": {
+      "hash": "7a580961def6b4c5e924aeaab121ea4a95966486217bd9c527d2817da72d8bd0",
+      "len": 87
+    }
+  },
+  {
+    "name": "mesh-one-byte-long",
+    "kind": "mesh",
+    "code": "payload-length",
+    "entry": {
+      "hash": "bb6a72e3873a2523af8b40801f5f3248f043fe71f09e968ec44936c6596c46e2",
+      "len": 89
+    }
+  },
+  {
+    "name": "mesh-position-above-4",
+    "kind": "mesh",
+    "code": "payload-value",
+    "entry": {
+      "hash": "3df87360593ab354d9a02bbd5d770bcb39fdad621c018892268c8b2dcbc3cd0f",
+      "len": 88
+    }
+  },
+  {
+    "name": "mesh-position-below-minus-4",
+    "kind": "mesh",
+    "code": "payload-value",
+    "entry": {
+      "hash": "e85544dc8835ba90bbeded348ab4b5c4d33b7f3d85c827ee0030294c7399348c",
+      "len": 88
+    }
+  },
+  {
+    "name": "mesh-position-nan",
+    "kind": "mesh",
+    "code": "payload-value",
+    "entry": {
+      "hash": "bb216edf2b9e6ea59828c185e54b83fec3466c41ad4bdd15c381e0f9d853c2df",
+      "len": 88
+    }
+  },
+  {
+    "name": "mesh-position-infinite",
+    "kind": "mesh",
+    "code": "payload-value",
+    "entry": {
+      "hash": "4731d5eb63c12521db49d2990d8b869e898f43fd399c883f07ca3cce3f1488f3",
+      "len": 88
+    }
+  },
+  {
+    "name": "mesh-uv-above-1",
+    "kind": "mesh",
+    "code": "payload-value",
+    "entry": {
+      "hash": "1d923211535badd9c5c032cc98e6ba46520911f6cc2f5f67027ef1888017ebff",
+      "len": 88
+    }
+  },
+  {
+    "name": "mesh-uv-below-0",
+    "kind": "mesh",
+    "code": "payload-value",
+    "entry": {
+      "hash": "bd0baefb88d0811e1e610ff4ce7e2da0581200c0b429cd04fc86a1e9aaf06dac",
+      "len": 88
+    }
+  },
+  {
+    "name": "mesh-uv-nan",
+    "kind": "mesh",
+    "code": "payload-value",
+    "entry": {
+      "hash": "ff61874337d761e32119702c02f99743b6f43a457c358c11878dcdf0f65c1f88",
+      "len": 88
+    }
+  },
+  {
+    "name": "mesh-index-equals-count",
+    "kind": "mesh",
+    "code": "payload-index",
+    "entry": {
+      "hash": "c00ef42d2ad0279ccdf6fffdb2ad3c5aa4dfd1817da7caa68ee23927dfadcd13",
+      "len": 100
+    }
+  },
+  {
+    "name": "mesh-index-largest-u32",
+    "kind": "mesh",
+    "code": "payload-index",
+    "entry": {
+      "hash": "95ca15a52783dfa67f8e461363140c6da611568a8ca840d39106ba238e59710f",
+      "len": 88
+    }
+  },
+  {
+    "name": "mesh-wrong-bytes",
+    "kind": "mesh",
+    "code": "resource-hash",
+    "entry": {
+      "hash": "f3487c725a07bd4e117f55141140a15b08ffcbb7356365065d59f14cbf685417",
+      "len": 224
+    }
+  },
+  {
+    "name": "mesh-wrong-length",
+    "kind": "mesh",
+    "code": "payload-length",
+    "entry": {
+      "hash": "f3487c725a07bd4e117f55141140a15b08ffcbb7356365065d59f14cbf685417",
+      "len": 224
+    }
+  },
+  {
+    "name": "texture-scene",
+    "kind": "texture",
+    "code": null,
+    "entry": {
+      "hash": "c5dc70c785c3bdadff313964190fb9fcdc00d47c51542b98e9fa90e8af86c6d3",
+      "len": 16496,
+      "width": 64,
+      "height": 64
+    }
+  },
+  {
+    "name": "texture-2x1",
+    "kind": "texture",
+    "code": null,
+    "entry": {
+      "hash": "f1bb0c0c45c77f022b0f5cba072a2fc6f9912696661a2195398f96796e8f2ac5",
+      "len": 114,
+      "width": 2,
+      "height": 1
+    },
+    "pixels": [255, 0, 0, 255, 0, 255, 0, 255]
+  },
+  {
+    "name": "texture-narrower",
+    "kind": "texture",
+    "code": "payload-shape",
+    "entry": {
+      "hash": "f7be387ffa437a796e5a8179ceaa243c37f7ba8139b84c624660d63357f607f0",
+      "len": 8303,
+      "width": 64,
+      "height": 64
+    }
+  },
+  {
+    "name": "texture-shorter",
+    "kind": "texture",
+    "code": "payload-shape",
+    "entry": {
+      "hash": "01f1fdf9344305a1ae80f74f6743b1a4b307b6b5eb1b792e7ebdbc00da5f9675",
+      "len": 8303,
+      "width": 64,
+      "height": 64
+    }
+  },
+  {
+    "name": "texture-sides-swapped",
+    "kind": "texture",
+    "code": "payload-shape",
+    "entry": {
+      "hash": "f1bb0c0c45c77f022b0f5cba072a2fc6f9912696661a2195398f96796e8f2ac5",
+      "len": 114,
+      "width": 1,
+      "height": 2
+    }
+  },
+  {
+    "name": "texture-rgb8",
+    "kind": "texture",
+    "code": "payload-shape",
+    "entry": {
+      "hash": "10888d5342a65115c8bdd65bb96749959bf4ffe4f52016a9d56c6c06084e304b",
+      "len": 12399,
+      "width": 64,
+      "height": 64
+    }
+  },
+  {
+    "name": "texture-mipmaps",
+    "kind": "texture",
+    "code": "payload-shape",
+    "entry": {
+      "hash": "ffda63831d4a4d64fb33c2d397291d02dfb07091d2048096a54b08b7b86d15fb",
+      "len": 21955,
+      "width": 64,
+      "height": 64
+    }
+  },
+  {
+    "name": "texture-is-a-mesh",
+    "kind": "texture",
+    "code": "payload-magic",
+    "entry": {
+      "hash": "f3487c725a07bd4e117f55141140a15b08ffcbb7356365065d59f14cbf685417",
+      "len": 224,
+      "width": 64,
+      "height": 64
+    }
+  },
+  {
+    "name": "texture-data-short",
+    "kind": "texture",
+    "code": "payload-size",
+    "entry": {
+      "hash": "1b441688cdd472377a2941a04985ad7566cbcc7c4298d1f62aaf99af88e3c233",
+      "len": 16492,
+      "width": 64,
+      "height": 64
+    }
+  },
+  {
+    "name": "texture-wrong-bytes",
+    "kind": "texture",
+    "code": "resource-hash",
+    "entry": {
+      "hash": "c5dc70c785c3bdadff313964190fb9fcdc00d47c51542b98e9fa90e8af86c6d3",
+      "len": 16496,
+      "width": 64,
+      "height": 64
+    }
+  },
+  {
+    "name": "texture-wrong-length",
+    "kind": "texture",
+    "code": "payload-length",
+    "entry": {
+      "hash": "c5dc70c785c3bdadff313964190fb9fcdc00d47c51542b98e9fa90e8af86c6d3",
+      "len": 16496,
+      "width": 64,
+      "height": 64
+    }
+  }
+]

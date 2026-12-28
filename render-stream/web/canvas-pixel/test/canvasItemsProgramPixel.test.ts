@@ -44,6 +44,12 @@ import * as esbuild from "esbuild";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import sharp from "../../../../packages/browser-harness/src/sharp";
 import {
+  materialsModel,
+  materialsScene,
+  scoreMaterials,
+} from "../../../scripts/lib/rigid3d-materials-model";
+import { quad } from "../src/canvas-items-cases";
+import {
   buildProgramCases,
   buildProgramDamageCases,
 } from "../src/canvas-items-program-cases";
@@ -54,9 +60,12 @@ import type {
 } from "../src/canvas-items-program-entry";
 import {
   HEIGHT,
+  list,
   model,
+  type Op,
   WIDTH,
   CASES as WORLD_CASES,
+  type WorldCase,
 } from "../src/canvas-items-world-cases";
 import type { Shot, WorldResult } from "../src/canvas-items-world-entry";
 
@@ -79,6 +88,55 @@ const DAMAGE_CASES = buildProgramDamageCases();
 
 let browser: Browser;
 let page: Page;
+
+// The second rigid3d scene's state 2 as world operations, its HUD as a 2D quad, drawn with its
+// objects in the scene's order and then in the reverse one.
+function materialsCase(): WorldCase {
+  const scene = materialsScene("2");
+  // Each panel's corners, clockwise from its top left as seen from the front.
+  const corners = scene.panels.flatMap(({ left, right, z }) => [
+    [left, 1.5, z],
+    [right, 1.5, z],
+    [right, -1.5, z],
+    [left, -1.5, z],
+  ]);
+  const objects = scene.objects.map((object) => ({
+    values: [
+      ...[1, 0, 0, 0, 1, 0, 0, 0, 1],
+      ...object.position,
+      ...object.color.slice(0, 3).map((v) => v / 255),
+    ],
+    mesh: 0,
+    texture: object.textured ? 1 : undefined,
+    cutout: object.textured,
+  }));
+  const [r, g, b, a] = scene.hud.map((v) => v / 255);
+  const color = [r, g, b, a] as const;
+  const colors = [color, color, color, color] as const;
+  const hud = {
+    ...list("rgb10a2", true),
+    width: 640,
+    height: 360,
+    meshes: [quad(308, 148, 24, 12, { colors })],
+  };
+  const camera = [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 90, 0.1, 20];
+  const frame = { square: true, list: hud, materials: true };
+  const ops: Op[] = [
+    {
+      mesh: [
+        corners.flat(),
+        corners.flatMap(([x, y]) => [(x + 1.5) / 3, (1.5 - y) / 3]),
+        scene.panels.flatMap((_, i) =>
+          [0, 1, 2, 0, 2, 3].map((k) => i * 4 + k),
+        ),
+      ],
+    },
+    { texture: [4, scene.texture.flat(2)] },
+    { ...frame, world: { camera, objects } },
+    { ...frame, world: { camera, objects: [...objects].reverse() }, sameAs: 0 },
+  ];
+  return { name: "materials", format: "rgb10a2", godot: true, ops };
+}
 
 async function bundle(entry: string): Promise<string> {
   const result = await esbuild.build({
@@ -348,7 +406,7 @@ describe.skipIf(!ENABLED)(
       let ran = 0;
       afterAll(() => expect(ran, "world cases that ran").toBeGreaterThan(0));
 
-      it.each(WORLD_CASES)("$name", async (spec) => {
+      it.each([...WORLD_CASES, materialsCase()])("$name", async (spec) => {
         ran++;
         const result: WorldResult = await page.evaluate(
           (value) => window.__gswCanvasItemsWorld.run(value),
@@ -385,7 +443,12 @@ describe.skipIf(!ENABLED)(
               expect(shot.stats?.[key], key).toBeGreaterThan(0);
           if (op.sameAs !== undefined)
             expect(same(shot, result.shots[op.sameAs])).toBe(true);
-          if (!op.list)
+          if (op.materials) {
+            const data = Uint8Array.from(shot.canvas);
+            const picture = { ...result.size, data, sha256: "" };
+            const score = scoreMaterials(picture, materialsModel("2"));
+            expect(score.verdict, `op ${step}: ${score.reason}`).toBe("pass");
+          } else if (!op.list)
             for (const pixels of [shot.target, shot.canvas])
               compare(pixels, (x, y) => model(op, x, y), `op ${step}`);
           last = shot;

@@ -15,19 +15,24 @@ import { dirname, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { RawTrack, TRACK_SUBPROTOCOL } from "./raw-track-client";
 import {
-  CLICK_POINTS,
-  clickPictureMatches,
   currentReady,
   type DriverRecord,
   type InputKind,
   isTerminal,
+  type Leg,
   type Picture,
   type PictureRef,
   type Point,
   parseJsonl,
   type ReceiverRecord,
+  RIGID3D_SCENE,
   readPng,
+  SCENES,
+  type Scene,
 } from "./rigid3d-checks";
+
+/** A scene's click gate, under the name that keeps its answers apart. */
+export type Gate = Pick<Scene, "name" | "clickPictureMatches">;
 
 export interface Journal {
   read(): ReceiverRecord[];
@@ -41,6 +46,7 @@ export interface Journal {
     row: ReceiverRecord,
     cache: Map<string, boolean>,
     step: number,
+    gate?: Gate,
   ): Promise<{ hash: string; pass: boolean } | undefined>;
 }
 export interface InputTrack {
@@ -50,6 +56,8 @@ export interface InputTrack {
 }
 export interface DriverOptions {
   plan: "clicks" | "observe" | "no-send";
+  /** The scene and the leg of it to play; without one, a rigid3d click leg. */
+  played?: { scene: Scene; leg: Leg };
   firstSeq?: number;
   sabotage?: "center-stuck";
   pauseAfter?: number;
@@ -79,15 +87,20 @@ function identity(row: ReceiverRecord): string {
 function offset(rows: ReceiverRecord[]): number {
   return rows.at(-1)?.end_offset ?? 0;
 }
+// Two scenes can answer differently about one picture.
+function gateKey(gate: Gate, step: number, hash: string): string {
+  return `${gate.name}:${step}:${hash}`;
+}
 export async function judgeGatePicture(
   picture: Picture,
   cache: Map<string, boolean>,
   step: number,
+  gate: Gate = RIGID3D_SCENE,
 ): Promise<{ hash: string; pass: boolean }> {
-  const key = `${step}:${picture.sha256}`;
+  const key = gateKey(gate, step, picture.sha256);
   let pass = cache.get(key);
   if (pass === undefined) {
-    pass = clickPictureMatches(picture, step);
+    pass = gate.clickPictureMatches(picture, step);
     cache.set(key, pass);
   }
   return { hash: picture.sha256, pass };
@@ -123,6 +136,16 @@ export async function drive(
   const scores = new Map<string, boolean>();
   let after = 0;
   let step = 0;
+  // Rigid3d's click legs share one script, so "live" stands for any of them.
+  const { scene, leg } = options.played ?? {
+    scene: RIGID3D_SCENE,
+    leg: "live" as const,
+  };
+  const { points, finalStep, pressDuringWait } = scene.script(leg);
+  /** Where the press during a wait aims, while it is due. */
+  let waitPress: Point | undefined;
+  /** The rows on which the gate of the last send decided. */
+  let gateRows: ReceiverRecord[] = [];
   const note = (event: string, details: Partial<DriverRecord> = {}) =>
     emit({ event, ordinal: ++ordinal, ...details });
   const read = () => {
@@ -144,7 +167,7 @@ export async function drive(
   const consider = async (row: ReceiverRecord) => {
     const key = `${step}:${identity(row)}:${row.end_offset}`;
     if (considered.has(key)) return considered.get(key);
-    const result = await journal.picture(row, scores, step);
+    const result = await journal.picture(row, scores, step, scene);
     note("consider", {
       ready: ref(row),
       step,
@@ -161,6 +184,7 @@ export async function drive(
     for (;;) {
       const revision = journal.revision();
       const rows = read();
+      if (waitPress) pressOnWait(rows, waitPress);
       const row = currentReady(rows);
       if (
         row &&
@@ -200,6 +224,7 @@ export async function drive(
     position?: Point,
   ): boolean {
     const rows = read();
+    gateRows = rows;
     if (!track?.alive()) throw new Stop("inconclusive", "input track closed");
     const now = currentReady(rows);
     const same = now && row && identity(now) === identity(row);
@@ -251,6 +276,46 @@ export async function drive(
     count++;
     return true;
   }
+  /**
+   * Once a picture newer than the last ready one is recorded as waiting, with
+   * one of its waiting frames, presses on that last one. The gate of every press
+   * has to refuse it, and only that refusal is recorded: a wait that ends before
+   * the press is tried leaves no row, which the judge and the runner require.
+   */
+  function pressOnWait(rows: ReceiverRecord[], position: Point): void {
+    const last = rows.filter((r) => r.event === "ready").at(-1);
+    const waits =
+      last &&
+      rows.some(
+        (r) =>
+          r.event === "waiting" &&
+          (r.seq ?? 0) > (last.seq ?? 0) &&
+          rows.some(
+            (f) => f.event === "waiting_frame" && identity(f) === identity(r),
+          ),
+      );
+    if (!waits) return;
+    if (send("down", last, position)) {
+      held = last;
+      send("up", last, position);
+      held = undefined;
+      throw new Stop(
+        "inconclusive",
+        "a press went out while a newer picture waited for its resources",
+      );
+    }
+    // A line that is still being written closes the gate by itself, so the
+    // press is tried again at the next look.
+    if (journal.unfinished()) return;
+    waitPress = undefined;
+    // A newer ready picture ended the wait before the gate was asked.
+    if (currentReady(gateRows)) return;
+    note("refused", {
+      kind: "down",
+      position,
+      journal_offset: offset(gateRows),
+    });
+  }
   try {
     if (options.plan === "observe" || options.plan === "no-send") {
       let checked = options.plan === "observe";
@@ -288,9 +353,9 @@ export async function drive(
       read();
     });
     send("hello");
-    for (; step < CLICK_POINTS.length; step++) {
+    for (; step < points.length; step++) {
       const point: Point =
-        options.sabotage === "center-stuck" ? [320, 180] : CLICK_POINTS[step];
+        options.sabotage === "center-stuck" ? [320, 180] : points[step];
       let row = await ready();
       while (!send("move", row, point)) row = await ready();
       // Re-read synchronously before the press. A revoked picture cannot license it,
@@ -309,11 +374,18 @@ export async function drive(
       send("up", row, point);
       held = undefined;
       after = row.end_offset ?? 0;
-      step++;
+      const clicked = step + 1;
+      // A scene may go on by itself after its last click, so that click waits
+      // for the step the leg ends in.
+      step = clicked === points.length ? finalStep : clicked;
       resetDeadline();
+      if (pressDuringWait?.afterClick === clicked)
+        waitPress = pressDuringWait.position;
       // Give the host's release/physics/post-draw barrier time to close before
       // the next press or the runner's pause action. Use only delivered pictures.
       const next = await ready(10);
+      waitPress = undefined;
+      step = clicked;
       if (options.pauseAfter === step) {
         used.add(identity(next));
         note("paused", {
@@ -458,6 +530,7 @@ export class FileJournal implements Journal {
     row: ReceiverRecord,
     cache: Map<string, boolean>,
     step: number,
+    gate: Gate = RIGID3D_SCENE,
   ) {
     const name = `draw-${row.generation}-${row.seq}.png`;
     const path = resolve(this.directory, name);
@@ -485,10 +558,10 @@ export class FileJournal implements Journal {
       const hash = createHash("sha256")
         .update(readFileSync(path))
         .digest("hex");
-      const known = cache.get(`${step}:${hash}`);
+      const known = cache.get(gateKey(gate, step, hash));
       if (known !== undefined) return { hash, pass: known };
       const picture = await readPng(path);
-      if (picture) return judgeGatePicture(picture, cache, step);
+      if (picture) return judgeGatePicture(picture, cache, step, gate);
     } catch {
       /* Missing picture is never permission to send. */
     }
@@ -512,6 +585,17 @@ async function main() {
   const dir = resolve(arg("--observations"));
   const out = arg("--out");
   const resume = arg("--resume-file", "");
+  const given = (name: string) => (argv.includes(name) ? arg(name) : undefined);
+  const sceneName = given("--scene");
+  let played: DriverOptions["played"];
+  // Without either option the driver plays a rigid3d click leg.
+  if (sceneName !== undefined || given("--leg") !== undefined) {
+    const scene = await SCENES.get(sceneName ?? RIGID3D_SCENE.name)?.();
+    if (!scene) throw new Error("unknown scene");
+    const leg = arg("--leg") as Leg;
+    if (!scene.legs.all.includes(leg)) throw new Error("unknown leg");
+    played = { scene, leg };
+  }
   const journal = new FileJournal(dir, resume || undefined);
   try {
     const result = await drive(
@@ -569,6 +653,7 @@ async function main() {
       (row) => appendFileSync(out, `${JSON.stringify(row)}\n`),
       {
         plan,
+        played,
         firstSeq: Number(arg("--first-seq", "1")),
         sabotage:
           arg("--sabotage", "") === "center-stuck" ? "center-stuck" : undefined,

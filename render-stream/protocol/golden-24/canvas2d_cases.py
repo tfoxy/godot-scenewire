@@ -184,7 +184,7 @@ def plain_transaction(seq, base, cur):
 
 
 def session(number, *, grant=SAMPLING, live=False, echo=False, viewports="on",
-            delivery="out-of-band", snap=(False, False), rigid3d=False):
+            delivery="out-of-band", snap=(False, False), rigid3d=0):
     meta, blocks = case_session(particles.g9.session_record(
         f"{number:032x}", "websocket" if live else "file", "patch", f"{number + 256:032x}",
         delivery=delivery, adoption=None, decode="off", mode="rgba", encoder=None,
@@ -197,8 +197,14 @@ def session(number, *, grant=SAMPLING, live=False, echo=False, viewports="on",
     if grant is not None:
         grants["canvas2d"] = dict(grant)
     if rigid3d:
-        grants["rigid3d"] = 1
+        grants["rigid3d"] = rigid3d
         blocks[0] = g6.f32s([0.0, 0.0, 0.0, 1.0])
+    if rigid3d == 2:
+        # What version 2 also requires, so that only `canvas2d` is wrong with such a grant.
+        meta["resources"].update(auth="bearer", payloads=[
+            "render-stream-mesh/1", "render-stream-mesh3d/1",
+            "render-stream-shader/1", "render-stream-texture/1",
+        ])
     return before(meta, "blocks", grants), blocks
 
 
@@ -662,7 +668,9 @@ def _session_errors(suite):
     meta = before({k: v for k, v in meta.items() if k != "input_echo"}, "blocks",
                   {"input_echo": True})
     add("grant-before-input-echo", "meta-schema", (meta, blocks))
-    add("both-grants", "rigid3d-grant", session(SMALL, live=True, viewports="on", rigid3d=True))
+    add("both-grants", "rigid3d-grant", session(SMALL, live=True, viewports="on", rigid3d=1))
+    add("both-grants-materials", "rigid3d-grant",
+        session(SMALL, live=True, viewports="on", rigid3d=2))
 
 
 # ------------------------------------------------------------------------------- hello vectors
@@ -678,6 +686,11 @@ def _control(suite):
         "hello-canvas2d-version": hello(canvas2d=2),
         "hello-canvas2d-boolean": hello(canvas2d=True),
         "hello-canvas2d-after-preview": hello(loading_previews=preview, canvas2d=1),
+        # A whole rigid3d version 2 offer, with `canvas2d` added.
+        "hello-canvas2d-rigid3d-materials": hello(
+            credit_stage="submitted", presentation_backing_h=360, presentation_css_h=360,
+            texture_encodings="decoded", gpu_formats="none", canvas2d=1, rigid3d=2,
+        ),
     }
     # No index lists these: the shared hello suite is also the capture's, which lacks the key.
     for group, entries in (("valid", valid), ("invalid", invalid)):

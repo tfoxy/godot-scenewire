@@ -219,9 +219,11 @@ int hooks_offmain_inflight() { return g_offmain_inflight.load(std::memory_order_
 
 void hooks_set_main_thread() { g_main_thread = std::this_thread::get_id(); }
 
-void hooks_set_resource_policy(const rs::FormatPolicy &formats, uint64_t max_payload_bytes) {
+void hooks_set_resource_policy(const rs::FormatPolicy &formats, uint64_t max_payload_bytes,
+                               bool limit_cached_decodes) {
   g_resource_policy.formats = formats;
   g_resource_policy.max_payload_bytes = max_payload_bytes;
+  g_resource_policy.limit_cached_decodes = limit_cached_decodes;
 }
 
 void hooks_set_texture_workers(const rs::TextureWorkerConfig &config) {

@@ -9,16 +9,57 @@ extends RefCounted
 ## caller's responsibility and needs rendered checks.
 ## Overlapping quads of different colors in the same plane are also the caller's
 ## responsibility. Their draw order is not sent, so the receiver may show either.
+##
+## An adapter freed without teardown() clears the view it registered. The capture
+## takes no clear while a `capture_sample` handler runs or off the main thread. In
+## a handler the adapter clears at the main thread's next flush of deferred calls,
+## and the picture whose handler was running, captured before, may still be sent.
+## From another thread, a resource loading thread included, the clear is left for
+## the main thread, which runs it at the next SceneTree `process_frame`. One more
+## picture can be captured with the old view, since the frame can be past that
+## signal already. Accepted registrations are numbered per capture, so a late
+## clear never removes a newer one, by this adapter or another. A view registered
+## with set_rigid3d_view directly, beside an adapter, has no number: a late clear
+## can remove it. When its capture has been freed, an adapter makes no call to it:
+## notify_changed() refuses with "missing capture", and teardown() and a `changed`
+## signal forget only the adapter's own state.
+
+# The capture's metadata holding the number of the last accepted registration.
+const VIEW_NUMBER := &"rigid3d_view_number"
+
+# Calls left by threads other than the main one, for _run_queued. A Callable
+# holds its object by id, so an adapter is not kept alive, and the capture is an
+# engine-owned Object, which a reference here does not keep alive either.
+static var _queued: Array[Callable] = []
+static var _queued_mutex := Mutex.new()
+
 var last_refusal := ""
 var _capture: Object
 var _camera: Camera3D
 var _meshes: Array[MeshInstance3D] = []
 var _material_defaults := StandardMaterial3D.new()
 var _geometry_defaults := {}
+# The number of this adapter's last accepted registration, 0 before the first.
+var _view_number := 0
+# Keeps the script of the static _clear_view alive for a deferred call.
+var _script: Script
 
 
 func _init(capture: Object) -> void:
+	# Every RenderStreamCapture object drives the one registration, but the number
+	# is kept on an object, so all adapters use the engine's singleton.
+	if (is_instance_valid(capture) and capture.get_class() == "RenderStreamCapture"
+			and Engine.has_singleton("RenderStreamCapture")):
+		capture = Engine.get_singleton("RenderStreamCapture")
 	_capture = capture
+	_script = get_script()
+
+
+# Freed without teardown(). `self` is null here, as nothing can reference a dying
+# object, so only members and static functions work.
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_PREDELETE and _view_number > 0:
+		_clear_view(_capture, _view_number, _script)
 
 
 func register_view(camera: Variant, meshes: Array) -> bool:
@@ -37,6 +78,8 @@ func register_view(camera: Variant, meshes: Array) -> bool:
 
 
 func notify_changed() -> bool:
+	if not is_instance_valid(_capture):
+		return _refuse("missing capture")
 	if not is_instance_valid(_camera) or not _camera.is_inside_tree():
 		return _refuse("missing camera")
 	# Subclasses can draw or move in ways that the base class does not report.
@@ -134,12 +177,63 @@ func notify_changed() -> bool:
 		"fov": _camera.fov, "near": _camera.near, "far": _camera.far,
 		"meshes": surfaces,
 	})
-	if result != OK:
-		_clear()
-		last_refusal = "capture refused view (%d)" % result
-		return false
-	last_refusal = ""
-	return true
+	return _accept_view(result)
+
+
+# Takes the capture's answer to a registration.
+func _accept_view(result: int) -> bool:
+	if result == OK:
+		# Accepted on the main thread only. The connection stays for the life of
+		# the process: it holds no object, and the tree is freed before scripts.
+		var tree := Engine.get_main_loop() as SceneTree
+		if not tree.process_frame.is_connected(_run_queued):
+			tree.process_frame.connect(_run_queued)
+		_view_number = _capture.get_meta(VIEW_NUMBER, 0) + 1
+		_capture.set_meta(VIEW_NUMBER, _view_number)
+		last_refusal = ""
+		return true
+	_clear()
+	last_refusal = "capture refused view (%d)" % result
+	# With 44 and 2 the capture keeps the previous view, which may be this adapter's.
+	if (result == 44 or result == 2) and _view_number > 0:
+		_clear_view(_capture, _view_number, _script)
+	return false
+
+
+# Clears the capture's view unless a registration numbered after `number` replaced
+# it. Static, with all it uses passed in: it serves a dying adapter, and a
+# call left for later must outlive one. `keep` only holds the script for that call.
+# `capture` is untyped because it can be freed first, and a typed argument refuses
+# a freed object at the call, before is_instance_valid can judge it.
+static func _clear_view(capture: Variant, number: int, keep: Script) -> void:
+	if OS.get_thread_caller_id() != OS.get_main_thread_id():
+		_queue(_clear_view.bind(capture, number, keep))
+		return
+	if (not is_instance_valid(capture) or capture.get_meta(VIEW_NUMBER, 0) != number
+			or capture.call("set_rigid3d_view", {}) != 44):
+		return
+	_clear_view.bind(capture, number, keep).call_deferred()
+
+
+# Leaves a call for the main thread. call_deferred cannot do that: a thread that
+# loads a resource has a queue of its own, which it flushes itself.
+static func _queue(queued: Callable) -> void:
+	_queued_mutex.lock()
+	_queued.append(queued)
+	_queued_mutex.unlock()
+
+
+# Runs on the main thread at each process_frame and hands the calls to its
+# deferred calls, which the tree runs right after the signal, before the frame is
+# captured. There the engine skips the call of a freed adapter and reports a
+# refused one.
+static func _run_queued() -> void:
+	_queued_mutex.lock()
+	var calls := _queued.duplicate()
+	_queued.clear()
+	_queued_mutex.unlock()
+	for queued in calls:
+		queued.call_deferred()
 
 
 func _unsupported_pose(node: Node3D) -> String:
@@ -218,7 +312,8 @@ func _clear() -> void:
 
 func teardown() -> void:
 	_clear()
-	_capture.call("set_rigid3d_view", {})
+	if is_instance_valid(_capture):
+		_clear_view(_capture, _capture.get_meta(VIEW_NUMBER, 0), _script)
 
 
 func _refuse(reason: String) -> bool:

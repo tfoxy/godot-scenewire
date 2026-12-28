@@ -17,6 +17,7 @@ std::mutex g_policy_mutex;
 DeliveryPolicy g_policy;
 std::atomic<bool> g_block_enabled{false};
 std::atomic<bool> g_opacity_enabled{false};
+std::atomic<std::uint64_t> g_payload_limit{0};
 std::mutex g_stats_mutex;
 DeliveryStats g_stats;
 std::atomic<bool> g_basis_enabled{false};
@@ -255,7 +256,19 @@ std::vector<rs2::TextureVariant> texture_variants(const VariantRequest &request)
     variant.opacity_payload_bytes = made.opacity_payload_bytes;
     out.push_back(std::move(variant));
   }
+  if (const std::uint64_t limit = g_payload_limit.load(); limit != 0) {
+    std::erase_if(out, [limit](const rs2::TextureVariant &v) { return v.payload_bytes > limit; });
+    for (rs2::TextureVariant &v : out) {
+      if (v.opacity_payload_bytes <= limit) continue;
+      v.opacity_hash.clear();
+      v.opacity_payload_bytes = 0;
+    }
+  }
   return out;
+}
+
+void texture_delivery_set_payload_limit(std::uint64_t max_bytes) {
+  g_payload_limit.store(max_bytes);
 }
 
 bool parse_basis_config(const char *level, const char *min_px, const char *workers,

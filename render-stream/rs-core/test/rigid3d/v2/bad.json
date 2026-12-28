@@ -1,0 +1,242 @@
+[
+  {
+    "name": "version-3",
+    "kind": "session",
+    "code": "rigid3d-grant"
+  },
+  {
+    "name": "version-1-at-a-version-2-receiver",
+    "kind": "session",
+    "code": "rigid3d-grant"
+  },
+  {
+    "name": "payload-missing",
+    "kind": "session",
+    "code": "rigid3d-grant"
+  },
+  {
+    "name": "payload-extra",
+    "kind": "session",
+    "code": "rigid3d-grant"
+  },
+  {
+    "name": "payload-doubled",
+    "kind": "session",
+    "code": "rigid3d-grant"
+  },
+  {
+    "name": "payload-out-of-order",
+    "kind": "session",
+    "code": "meta-schema"
+  },
+  {
+    "name": "inline-delivery",
+    "kind": "session",
+    "code": "rigid3d-grant"
+  },
+  {
+    "name": "mixed-delivery",
+    "kind": "session",
+    "code": "rigid3d-grant"
+  },
+  {
+    "name": "directory-fetch",
+    "kind": "session",
+    "code": "rigid3d-grant"
+  },
+  {
+    "name": "no-bearer-auth",
+    "kind": "session",
+    "code": "rigid3d-grant"
+  },
+  {
+    "name": "credit-window-2",
+    "kind": "session",
+    "code": "rigid3d-grant"
+  },
+  {
+    "name": "file-stream",
+    "kind": "session",
+    "code": "rigid3d-grant"
+  },
+  {
+    "name": "presentation-800x600",
+    "kind": "session",
+    "code": "rigid3d-grant"
+  },
+  {
+    "name": "clear-color-red",
+    "kind": "session",
+    "code": "rigid3d-grant"
+  },
+  {
+    "name": "block-short",
+    "kind": "transaction",
+    "code": "rigid3d-count"
+  },
+  {
+    "name": "block-long",
+    "kind": "transaction",
+    "code": "rigid3d-count"
+  },
+  {
+    "name": "block-of-version-1",
+    "kind": "transaction",
+    "code": "rigid3d-count"
+  },
+  {
+    "name": "counts-do-not-fill-the-block",
+    "kind": "transaction",
+    "code": "rigid3d-world"
+  },
+  {
+    "name": "three-meshes",
+    "kind": "transaction",
+    "code": "rigid3d-world"
+  },
+  {
+    "name": "three-textures",
+    "kind": "transaction",
+    "code": "rigid3d-world"
+  },
+  {
+    "name": "five-objects",
+    "kind": "transaction",
+    "code": "rigid3d-world"
+  },
+  {
+    "name": "camera-scaled",
+    "kind": "transaction",
+    "code": "rigid3d-world"
+  },
+  {
+    "name": "camera-fov",
+    "kind": "transaction",
+    "code": "rigid3d-world"
+  },
+  {
+    "name": "object-scaled",
+    "kind": "transaction",
+    "code": "rigid3d-world"
+  },
+  {
+    "name": "object-origin-outside",
+    "kind": "transaction",
+    "code": "rigid3d-world"
+  },
+  {
+    "name": "duplicate-mesh",
+    "kind": "transaction",
+    "code": "rigid3d-world"
+  },
+  {
+    "name": "duplicate-texture",
+    "kind": "transaction",
+    "code": "rigid3d-world"
+  },
+  {
+    "name": "unused-mesh",
+    "kind": "transaction",
+    "code": "rigid3d-world"
+  },
+  {
+    "name": "unused-texture",
+    "kind": "transaction",
+    "code": "rigid3d-world"
+  },
+  {
+    "name": "mesh-order",
+    "kind": "transaction",
+    "code": "rigid3d-world"
+  },
+  {
+    "name": "texture-order",
+    "kind": "transaction",
+    "code": "rigid3d-world"
+  },
+  {
+    "name": "mesh-index-range",
+    "kind": "transaction",
+    "code": "rigid3d-world"
+  },
+  {
+    "name": "material-kind-0",
+    "kind": "transaction",
+    "code": "rigid3d-world"
+  },
+  {
+    "name": "material-kind-3",
+    "kind": "transaction",
+    "code": "rigid3d-world"
+  },
+  {
+    "name": "color-above-1",
+    "kind": "transaction",
+    "code": "rigid3d-world"
+  },
+  {
+    "name": "color-negative",
+    "kind": "transaction",
+    "code": "rigid3d-world"
+  },
+  {
+    "name": "color-nan",
+    "kind": "transaction",
+    "code": "rigid3d-world"
+  },
+  {
+    "name": "flat-with-texture",
+    "kind": "transaction",
+    "code": "rigid3d-world"
+  },
+  {
+    "name": "cutout-without-texture",
+    "kind": "transaction",
+    "code": "rigid3d-world"
+  },
+  {
+    "name": "texture-index-range",
+    "kind": "transaction",
+    "code": "rigid3d-world"
+  },
+  {
+    "name": "texture-width-0",
+    "kind": "transaction",
+    "code": "rigid3d-world"
+  },
+  {
+    "name": "texture-width-257",
+    "kind": "transaction",
+    "code": "rigid3d-world"
+  },
+  {
+    "name": "texture-height-0",
+    "kind": "transaction",
+    "code": "rigid3d-world"
+  },
+  {
+    "name": "texture-height-257",
+    "kind": "transaction",
+    "code": "rigid3d-world"
+  },
+  {
+    "name": "mesh-over-max-payload",
+    "kind": "transaction",
+    "code": "rigid3d-world"
+  },
+  {
+    "name": "texture-over-max-payload",
+    "kind": "transaction",
+    "code": "rigid3d-world"
+  },
+  {
+    "name": "world-missing",
+    "kind": "transaction",
+    "code": "rigid3d-transaction"
+  },
+  {
+    "name": "capture-failure",
+    "kind": "transaction",
+    "code": "rigid3d-transaction"
+  }
+]

@@ -7,6 +7,7 @@ import ctypes
 import errno
 import fcntl
 import hashlib
+import http.server
 import importlib.util
 import json
 import os
@@ -17,6 +18,7 @@ import runpy
 import select
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import termios
@@ -1620,6 +1622,8 @@ def stub_wait(marker):
 def stub_record(name, argv):
     out = Path(os.environ["RIGID3D_TEST_OUT"])
     (out / f"actual-{name}").write_bytes(b"\0".join(os.fsencode(arg) for arg in argv) + b"\0")
+    (out / f"pid-{name}").write_text(f"{os.getpid()}\n")
+    (out / f"mark-{name}").write_text(os.environ.get("RIGID3D_PROCESS_MARK", ""))
     with (out / "children").open("a") as children:
         children.write(f"{os.getpid()}\n")
 
@@ -1629,6 +1633,8 @@ def stub_relay(args):
     start = Path(args[args.index("--start-file") + 1])
     print(2, flush=True)
     stub_wait(start)
+    if "--hold" in args:
+        Path(args[args.index("--out") + 1]).write_text('{"ordinal":1,"t_us":1,"event":"hold"}\n')
     if "--late-ack" in args:
         out = Path(os.environ["RIGID3D_TEST_OUT"])
         if os.environ.get("RIGID3D_TEST_INCONCLUSIVE") and not (out / "attempts").exists():
@@ -1733,6 +1739,68 @@ def stub_search(*arguments):
     os.listdir, os.pidfd_open, builtins.open = listing, hold, environ
     sys.argv = ["-", *arguments]
     exec(compile(program, "<search>", "exec"), {"__name__": "__main__"})
+
+
+def stub_leave(kind):
+    """The process of this kind leaves a child behind, which only the leg's mark can find."""
+    if os.environ.get("RIGID3D_TEST_LEAVE") == kind:
+        child = subprocess.Popen(["sleep", str(STAND_IN)], stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        (Path(os.environ["RIGID3D_TEST_OUT"]) / "leftover").write_text(f"{child.pid}\n")
+
+
+def stub_reduce(args):
+    """The real reduction, with the leftover of its kind."""
+    stub_leave("reducer")
+    sys.argv = [str(HERE / "rigid3d-probe.py"), "reduce", *args]
+    runpy.run_path(sys.argv[0], run_name="__main__")
+
+
+def stub_upstream(secret, leg_dir):
+    """A host behind the real relay: the WebSocket upgrade and any resource."""
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(8)
+    json_lines(Path(leg_dir) / "host/host.jsonl", [dict(event="selected", version=1, seq=11, stream_id="s")])
+    live = Path(secret) / "evidence/live.json"
+    live.with_suffix(".part").write_text(
+        json.dumps(dict(status="listening", port=listener.getsockname()[1])) + "\n")
+    live.with_suffix(".part").replace(live)
+
+    def serve(client):
+        with client:
+            request = b""
+            while not request.endswith(b"\r\n\r\n"):
+                part = client.recv(1)
+                if not part:
+                    return
+                request += part
+            if b"upgrade: websocket" in request.lower():
+                client.sendall(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n\r\n")
+                while client.recv(4096):
+                    pass
+            else:
+                client.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nbody")
+
+    while True:
+        client, _ = listener.accept()
+        threading.Thread(target=serve, args=(client,), daemon=True).start()
+
+
+def stub_holder(port, credential, observations):
+    """A receiver that opens the WebSocket through the relay and asks for the texture."""
+    json_lines(Path(observations) / "observations.jsonl", [dict(event="policies")])
+    token = Path(credential)
+    live = socket.create_connection(("127.0.0.1", int(port)), TIMEOUT)
+    live.sendall(b"GET /render-stream HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\n\r\n")
+    deadline = time.monotonic() + TIMEOUT
+    while not token.exists():
+        assert time.monotonic() < deadline, "no credential file"
+        time.sleep(0.01)
+    asking = socket.create_connection(("127.0.0.1", int(port)), TIMEOUT)
+    asking.sendall(f"GET /resources/sha256/{TEXTURE} HTTP/1.1\r\nHost: localhost\r\n"
+                   f"Authorization: Bearer {token.read_text().strip()}\r\n\r\n".encode())
+    signal.pause()
 
 
 def reap_ended(group):
@@ -1913,7 +1981,9 @@ def stub_driver(args):
         stub_wait(out.parent / "unused-release")
     if os.environ.get("RIGID3D_TEST_WINDOW") == name:
         stub_wait(out.parent / "unused-release")
-    out.write_text('{"event":"paused"}\n{"event":"stopped"}\n{"event":"complete"}\n')
+    refused = '{"event":"refused"}\n' if args[-1] == "delay" else ""
+    out.write_text('{"event":"paused"}\n{"event":"stopped"}\n' + refused + '{"event":"complete"}\n')
+    stub_leave(name)
     if os.environ.get("RIGID3D_TEST_LAUNCHER"):
         stub_launcher(os.environ["RIGID3D_TEST_LAUNCHER"], out.parent, args[args.index("--credential-file") + 1])
     if args[args.index("--plan") + 1] != "clicks":
@@ -2018,6 +2088,641 @@ def command_cases(directory):
             failures.append(f"{leg}: {error}")
         finally:
             cleanup_runner(runner)
+    assert not failures, "\n".join(failures)
+
+
+MESH = "f3487c725a07bd4e117f55141140a15b08ffcbb7356365065d59f14cbf685417"
+TEXTURE = "c5dc70c785c3bdadff313964190fb9fcdc00d47c51542b98e9fa90e8af86c6d3"
+OTHER = "0" * 64
+
+
+def log_row(frame, op, digest=None, http_status=None, **extra):
+    """A row of the host's resource log, with fields the reduction must not copy."""
+    return dict(frame=frame, t_us=frame * 1000, thread="main", op=op, id=7, rid="4294967296",
+                reason="current", hash=digest, conn=1, http_status=http_status, **extra)
+
+
+def json_lines(path, rows, mode="w"):
+    with path.open(mode) as out:
+        out.writelines(json.dumps(row) + "\n" for row in rows)
+
+
+def read_lines(path):
+    return [json.loads(line) for line in path.read_text().splitlines()]
+
+
+def resource(ordinal, op, digest, frame, status=None):
+    return dict(ordinal=ordinal, event="resource", op=op, hash=digest, frame=frame, status=status)
+
+
+# The stub host's log, and what of it a leg may copy.
+STUB_LOG = [
+    log_row(68, "pin", MESH), log_row(69, "http-get", MESH, 200),
+    log_row(70, "texture_2d_create", OTHER), log_row(71, "canvas_item_add_rect"),
+    log_row(72, "texture_2d_create", TEXTURE, status="applied", source="test-credential"),
+    log_row(72, "pin", TEXTURE), log_row(75, "http-get", TEXTURE, 200),
+    log_row(90, "http-get", None, 204, method="OPTIONS"), log_row(100, "retire", TEXTURE),
+]
+STUB_REDUCED = [
+    resource(1, "pin", MESH, 68), resource(2, "http-get", MESH, 69, 200),
+    resource(3, "texture_2d_create", TEXTURE, 72), resource(4, "pin", TEXTURE, 72),
+    resource(5, "http-get", TEXTURE, 75, 200), resource(6, "http-get", "", 90, 204),
+    resource(7, "retire", TEXTURE, 100),
+]
+
+
+def stub_records(side, directory, secret=None):
+    """Everything the material legs wait for, in the formats the real writers use."""
+    if side == "receiver":
+        ready = [dict(event="ready", seq=seq) for seq in range(1, 21)]
+        waiting = [dict(event="waiting_frame", same=same) for same in [None] * 2 + [True] * 30]
+        json_lines(directory / "observations.jsonl", [dict(event="policies"), *waiting, *ready])
+        return
+    retired = dict(event="state", cause="retire")
+    # The sequence number differs from the version, so a wait has to read it.
+    selected = [dict(event="selected", version=version, seq=version + 10, stream_id="s")
+                for version in range(1, 6)]
+    json_lines(directory / "host/host.jsonl",
+               [*selected, *[dict(event="closed", ok=True)] * 4, dict(event="drained", ok=True),
+                retired, *[dict(event="sample")] * 35])
+    ack = dict(frame=141, t_us=1, event="ack", stream_id="s", receiver_t_us=1, ignored=None)
+    json_lines(directory / "tap/live-1.jsonl",
+               [dict(ack, seq=version + 10, stage=stage, credited=stage == "submitted")
+                for version in range(1, 5) for stage in ("received", "submitted")])
+    json_lines(Path(secret) / "evidence/resources.jsonl", STUB_LOG)
+
+
+def stub_probe(args):
+    stub_record("probe", ["python3", "-B", __file__, "probe", *args])
+    stub_leave("probe")
+    out = Path(os.environ["RIGID3D_TEST_OUT"])
+    with (out / "trace").open("a") as trace:
+        trace.write("probe\n")
+    evidence = Path(args[args.index("--credential-file") + 1]).parent
+    answers = [(TEXTURE, 404), (MESH, 200)]
+    json_lines(Path(args[args.index("--out") + 1]),
+               [dict(ordinal=i, event="probe", hash=digest, status=status)
+                for i, (digest, status) in enumerate(answers, 1)])
+    json_lines(evidence / "resources.jsonl",
+               [log_row(120, "http-get", digest, status) for digest, status in answers], "a")
+
+
+def material_trace(out, private, leg_dir):
+    """The leg's recorded waits, control files and probe, with processes by name."""
+    owners = {(out / f"pid-{name}").read_text().strip(): name
+              for name in ("host", "receiver", "receiver2", "relay", "driver", "driver2")
+              if (out / f"pid-{name}").exists()}
+
+    def short(path):
+        return path.replace(private, "<private>").replace(leg_dir, "<leg>")
+
+    steps = []
+    for line in (out / "trace").read_text().splitlines():
+        kind, *fields = line.split("\x1f")
+        if kind != "wait":
+            steps.append((kind, *fields))
+            continue
+        path, *rest = fields
+        options = {}
+        args = iter(rest)
+        for name in args:
+            key = name.removeprefix("--").replace("-", "_")
+            if name in ("--object", "--file", "--end-after-ready"):
+                options[key] = True
+                continue
+            value = next(args)
+            if name in ("--match", "--after"):
+                options[key] = json.loads(value)
+            else:
+                options[key] = owners.get(value, value) if name == "--pid" else int(value)
+        steps.append(("wait", short(path), options))
+    return steps
+
+
+def expected_trace(leg):
+    """The plan's order of each material leg."""
+    host, receiver = "<leg>/host/host.jsonl", "<leg>/receiver/observations.jsonl"
+    second, log = "<leg>/receiver-2/observations.jsonl", "<private>/evidence/resources.jsonl"
+
+    def wait(path, pid, match=None, **options):
+        if match is not None:
+            options["match"] = match
+        return ("wait", path, dict(options, pid=pid))
+
+    def touch(name):
+        return ("touch", name)
+
+    complete = wait("<leg>/driver.jsonl", "driver", {"event": "complete"})
+    barrier = [touch("barrier"), wait(host, "host", {"event": "drained", "ok": True})]
+    retired = {"op": "retire", "hash": TEXTURE}
+    probes = [wait(log, "host", retired), ("probe",)] + [
+        wait(log, "host", {"op": "http-get", "hash": digest, "http_status": status}, after=retired)
+        for digest, status in ((TEXTURE, 404), (MESH, 200))]
+    end = wait(receiver, "receiver", end_after_ready=True)
+    hold = wait("<leg>/relay.jsonl", "relay", {"event": "hold"})
+
+    def closed(count):
+        return wait(host, "host", {"event": "closed", "ok": True}, count=count)
+
+    def picture(version):
+        return [wait(host, "host", {"event": "selected", "version": version}),
+                wait(receiver, "receiver", {"event": "ready", "seq": version + 10})]
+
+    def played(count):
+        return [complete, closed(count), *barrier, *probes, end, touch("finish")]
+
+    observed = [*picture(5), *barrier, touch("observed"), *probes, end, touch("finish")]
+
+    state = {"event": "state", "cause": "retire"}
+    steps = {
+        "direct": lambda: played(4),
+        "local-reference": lambda: [closed(4), *observed],
+        "no-send": lambda: [complete, *barrier, touch("observed"), end, touch("finish")],
+        "delay": lambda: [
+            hold, wait(receiver, "receiver", {"event": "waiting_frame", "same": True}, count=30),
+            wait("<leg>/driver.jsonl", "driver", {"event": "refused"}), touch("release"), *played(4)],
+        "retire": lambda: [
+            hold, touch("retire"), wait(host, "host", state),
+            wait(host, "host", {"event": "sample"}, after=state, count=35), touch("release"), *played(1)],
+        "late-join": lambda: [
+            complete, closed(2), *barrier, end, wait(second, "receiver2", {"event": "policies"}),
+            wait(second, "receiver2", {"event": "ready"}, count=10), touch("observed"),
+            wait(second, "receiver2", end_after_ready=True), touch("finish")],
+        # One advance per state, each after the credited acknowledgement of the state before.
+        "pose": lambda: [
+            step for version in range(1, 5) for step in (
+                wait(host, "host", {"event": "selected", "version": version}),
+                wait("<leg>/tap/live-1.jsonl", "host",
+                     {"event": "ack", "stage": "submitted", "seq": version + 10, "credited": True}),
+                touch("advance"))
+        ] + observed,
+    }[leg]()
+    prologue = [
+        wait("<private>/evidence/live.json", "host", {"status": "listening"}, object=True),
+        wait("<private>/evidence/live-token", "host", file=True),
+        wait("<private>/evidence/live-track-input-token", "host", file=True),
+        wait(receiver, "receiver", {"event": "policies"}),
+        touch("relay-start"),
+    ]
+    return prologue + steps
+
+
+def material_leg_case(out, leg):
+    relayed = leg in ("local-reference", "no-send", "delay", "retire")
+    held = leg in ("delay", "retire")
+    joins = leg == "late-join"
+    probed = leg in ("direct", "local-reference", "delay", "retire", "pose")
+    out.mkdir(parents=True)
+    runner = start_runner("materials", out, leg)
+    try:
+        output, _ = runner.communicate(timeout=20)
+        assert runner.returncode == 0, f"runner exit {runner.returncode}:\n{output}"
+        record = assert_cleanup(out, leg, runner, ("host", "receiver"))
+        leg_dir = out / leg
+        actual = {path.name.removeprefix("actual-"): os.fsdecode(path.read_bytes()).rstrip("\0").split("\0")
+                  for path in out.glob("actual-*")}
+        names = {"host", "receiver", "driver"}
+        names |= {"relay"} if relayed else set()
+        names |= {"receiver2", "driver2"} if joins else set()
+        names |= {"probe"} if probed else set()
+        assert actual.keys() == names, f"launched {sorted(actual)}"
+        private = str(Path(actual["host"][2]).parent)
+        # Every process the leg started carried the leg's mark.
+        marks = {path.name.removeprefix("mark-"): path.read_text() for path in out.glob("mark-*")}
+        assert marks == dict.fromkeys(names, Path(private).name), f"marks {marks}"
+
+        def redact(arg):
+            return (arg.replace(private + "/evidence/live-track-input-token", "<input-credential-file>")
+                    .replace(private + "/evidence/live-token", "<receiver-credential-file>")
+                    .replace(private, "<private>"))
+
+        assert record["commands"] == {name: [redact(a) for a in argv] for name, argv in actual.items()}, (
+            "recorded commands differ from the launched ones")
+
+        def short(name):
+            return [redact(a).replace(str(leg_dir), "<leg>") for a in actual[name]]
+
+        steps = material_trace(out, private, str(leg_dir))
+        expected = expected_trace(leg)
+        for index, pair in enumerate(zip(steps, expected)):
+            assert pair[0] == pair[1], f"step {index}: {pair[0]}, expected {pair[1]}"
+        assert len(steps) == len(expected), f"{len(steps)} steps, expected {len(expected)}"
+
+        host = actual["host"]
+        options = {"local-reference": ["--local-input"], "pose": ["--camera-pose=0,0,0,0,0,0"]}
+        assert host[host.index("--") + 1:] == options.get(leg, []), f"host options {host}"
+        for name in ("receiver", "receiver2") if joins else ("receiver",):
+            assert actual[name][-1] == "--rigid3d=2", f"{name} options {actual[name]}"
+
+        def environment(name):
+            rows = (out / f"env-{name}").read_bytes().decode().rstrip("\0").split("\0")
+            keys = [row.partition("=")[0] for row in rows]
+            assert len(keys) == len(set(keys)), f"{name} environment repeats a name"
+            return dict(row.partition("=")[::2] for row in rows)
+
+        env = environment("host")
+        for key, value in (("GRC_RIGID3D", "2"), ("GRC_RESOURCE_HINTS", "off"), ("GRC_HOOK_LOG", "on"),
+                           ("GRC_STREAM_VERSION", "24"), ("GRC_LIVE_TRACKS", "input")):
+            assert env.get(key) == value, f"host {key}={env.get(key)}"
+        caches = []
+        for name in ("receiver", "receiver2") if joins else ("receiver",):
+            env = environment(name)
+            assert env.get("RS_RECEIVER_FETCH_TIMEOUT_MS") == ("60000" if held else None), f"{name} deadline"
+            assert env["RS_RECEIVER_URL"] == f"ws://127.0.0.1:{2 if relayed else 1}/render-stream"
+            caches.append(env["RS_RECEIVER_CACHE_DIR"])
+        assert len(set(caches)) == len(caches), "receivers share a cache folder"
+
+        if relayed:
+            relay = ["--port", "1", "--out", "<leg>/relay.jsonl", "--start-file",
+                     "<private>/control/relay-start"]
+            release = ["--release-file", "<private>/control/release"]
+            if leg == "delay":
+                relay += ["--hold", f"response:{TEXTURE}", *release, "--observations", "<leg>/receiver",
+                          "--driver-log", "<leg>/driver.jsonl"]
+            if leg == "retire":
+                relay += ["--hold", f"request:{TEXTURE}", *release, "--host-log", "<leg>/host/host.jsonl"]
+            assert short("relay")[3:] == [*relay, "--resources"], f"relay options {short('relay')}"
+
+        plan = {"local-reference": "observe", "pose": "observe", "no-send": "no-send"}.get(leg, "clicks")
+        drivers = [("driver", "<leg>/receiver", "<leg>/driver.jsonl", plan)]
+        if joins:
+            drivers.append(("driver2", "<leg>/receiver-2", "<leg>/receiver-2/observer-driver.jsonl", "observe"))
+        for name, observations, log, mode in drivers:
+            resume = [] if mode == "clicks" else ["--resume-file", "<private>/control/observed"]
+            assert short(name)[5:] == [
+                "--observations", observations, "--port", "1", "--credential-file",
+                "<input-credential-file>", "--out", log, "--plan", mode, "--first-seq", "1", *resume,
+                "--scene", "materials", "--leg", leg], f"{name} options {short(name)}"
+
+        if probed:
+            assert short("probe")[3:] == [
+                "probe", "--port", "1", "--credential-file", "<receiver-credential-file>", "--out",
+                "<leg>/probe.jsonl", TEXTURE, MESH], f"probe options {short('probe')}"
+        assert (leg_dir / "probe.jsonl").exists() == probed, "probe record"
+        reduced = list(STUB_REDUCED)
+        if probed:
+            reduced += [resource(8, "http-get", TEXTURE, 120, 404), resource(9, "http-get", MESH, 120, 200)]
+        assert read_lines(leg_dir / "host-resources.jsonl") == reduced, "reduced host log differs"
+
+        expected_options = dict(receiver_control="", filler_wire_bytes=None, scene="materials",
+                                resource_hints="off")
+        if held:
+            expected_options["fetch_timeout_ms"] = 60000
+        if leg == "pose":
+            expected_options["camera_pose"] = "0,0,0,0,0,0"
+        assert record["options"] == expected_options, f"leg.json options {record['options']}"
+        codes = dict(host=0, receiver=143, driver=0, runner=0)
+        codes.update(dict(relay=0) if relayed else {})
+        codes.update(dict(receiver2=143, driver2=0) if joins else {})
+        assert record["exit_codes"] == codes, f"exit codes {record['exit_codes']}"
+        for path in leg_dir.rglob("*"):
+            if path.is_file():
+                data = path.read_bytes()
+                assert not any(text in data for text in (b"test-credential", b"test-input-credential")), (
+                    f"credential in {path.name}")
+
+        root = HERE.parents[2]
+        project = out / "staged-host"
+        sources = {"project.godot": "rigid3d-materials", "materials.gd": "rigid3d-materials",
+                   "materials.tscn": "rigid3d-materials", "rigid3d.gd": "rigid3d", "loader.gd": "rigid3d",
+                   "adapter.gd": "rigid3d-adapter", "adapter_v2.gd": "rigid3d-adapter"}
+        for name, fixture in sources.items():
+            source = root / "render-stream/fixtures" / fixture / name
+            assert (project / name).read_bytes() == source.read_bytes(), f"staged {name} is not {fixture}'s"
+        assert not (project / "rigid3d.tscn").exists(), "version 1's scene staged"
+        print(f"pass material leg {leg}: {len(steps)} ordered steps")
+    finally:
+        cleanup_runner(runner)
+
+
+def material_bad_receiver_case(out, leg, receiver, key):
+    out.mkdir(parents=True)
+    runner = start_runner("materials", out, leg, env=dict(os.environ, RIGID3D_TEST_BAD_RECEIVER=receiver))
+    try:
+        output, _ = runner.communicate(timeout=20)
+        record = assert_cleanup(out, leg, runner, ("host", "receiver"))
+        assert record["exit_codes"][key] == 3, f"{key} exit {record['exit_codes'][key]}"
+        assert runner.returncode != 0, f"leg passed with {key} exit 3:\n{output}"
+        print(f"pass material leg {leg} fails when {key} ends with 3")
+    finally:
+        cleanup_runner(runner)
+
+
+def material_argument_cases(directory):
+    runner = HERE.parent / "run-rigid3d.sh"
+    root = HERE.parents[2]
+    out = root / "artifacts/rigid3d-selftest-never-created"
+    materials = ["--scene", "materials"]
+    paths = ["/bin/true", "/bin/true", str(out)]
+    pose = "the pose leg, which is among the default legs, needs RIGID3D_CAMERA_POSE"
+    takes = "rigid3d: --scene takes materials, before the binaries"
+    env = {key: value for key, value in os.environ.items() if key != "RIGID3D_CAMERA_POSE"}
+
+    def refusal(*args, camera=None):
+        result = subprocess.run(["bash", str(runner), *args], capture_output=True, text=True, timeout=TIMEOUT,
+                                env=env if camera is None else {**env, "RIGID3D_CAMERA_POSE": camera})
+        assert result.returncode == 2, f"{args}: exit {result.returncode}: {result.stderr}"
+        return result.stderr.splitlines()
+
+    def usage(lines):
+        return len(lines) == 2 and lines[0].startswith("usage: ") and lines[1] == pose and "--scene" not in lines[0]
+
+    # Version 1 refuses as it did, with its own usage and no word of another scene.
+    assert usage(refusal()), refusal()
+    for leg in ("retire", "late-join"):
+        assert refusal(*paths, leg) == [f"unknown rigid3d leg: {leg}"]
+    # The option without a value, with an unknown one, and after or between the paths.
+    for args in (["--scene"], ["--scene", "other", *paths, "direct"]):
+        lines = refusal(*args)
+        assert lines[0] == takes and usage(lines[1:]), f"{args}: {lines}"
+    assert refusal(*paths, "--scene", "materials") == ["unknown rigid3d leg: --scene"]
+    assert usage(refusal("/bin/true", "--scene", "materials", "/bin/true", str(out)))
+    assert usage(refusal(*materials, *materials, *paths))
+    for leg in ("fault-none", "live"):
+        assert refusal(*materials, *paths, leg) == [f"unknown rigid3d leg: {leg}"]
+    # A known leg gets as far as the binaries' digests.
+    for leg in ("direct", "local-reference", "no-send", "delay", "retire", "late-join", "pose"):
+        lines = refusal(*materials, *paths, leg, camera="1,0,0,0,0,0")
+        assert lines[0].startswith("wrong binary hash"), f"{leg}: {lines}"
+    # The pose leg is among materials' default legs too.
+    for args in ([*paths, "pose"], paths):
+        lines = refusal(*materials, *args)
+        assert len(lines) == 1 and "the pose leg needs RIGID3D_CAMERA_POSE" in lines[0], f"{args}: {lines}"
+    assert not out.exists(), "argument case created an output folder"
+    print("pass material arguments: the scene option, leg names and version 1's usage")
+    for name, scene in (("version1", []), ("materials", materials)):
+        out = directory / f"judge-{name}"
+        out.mkdir(parents=True)
+        result = subprocess.run(
+            ["bash", str(HERE / "rigid3d-runner-selftest.sh"), "judge", str(out), *scene],
+            capture_output=True, text=True, timeout=TIMEOUT)
+        assert result.returncode == 0, f"{name} judge: {result.stdout}{result.stderr}"
+        for leg in ("direct", "delay"):
+            command = (out / leg / "check.log").read_text().split("\n")[:-1]
+            assert command == ["checks", "check", *scene, leg, str(out / leg)], f"{name} judge: {command}"
+    print("pass material judge command, and version 1's unchanged")
+
+
+def material_probe_cases(directory):
+    directory.mkdir(parents=True)
+    script = HERE / "rigid3d-probe.py"
+    requests = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_GET(self):
+            requests.append((self.path, self.headers["Authorization"], self.client_address))
+            status = 401 if self.headers["Authorization"] != "Bearer test-credential" else (
+                404 if self.path.endswith(TEXTURE) else 200)
+            self.send_response(status)
+            self.send_header("Content-Length", "15")
+            self.end_headers()
+            self.wfile.write(b"test-body-bytes")
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.daemon_threads = True
+    thread = threading.Thread(target=server.serve_forever)
+    thread.start()
+
+    def probe(credential, out, port=None):
+        token = directory / "token"
+        token.write_text(credential)
+        return subprocess.run(
+            [sys.executable, "-B", str(script), "probe", "--port", str(port or server.server_port),
+             "--credential-file", str(token), "--out", str(out), TEXTURE, MESH],
+            capture_output=True, text=True, timeout=TIMEOUT)
+
+    try:
+        out = directory / "probe.jsonl"
+        result = probe("test-credential\n", out)
+        assert result.returncode == 0 and not result.stdout and not result.stderr, result.stderr
+        assert read_lines(out) == [dict(ordinal=1, event="probe", hash=TEXTURE, status=404),
+                                   dict(ordinal=2, event="probe", hash=MESH, status=200)]
+        assert [(path, auth) for path, auth, _ in requests] == [
+            (f"/resources/sha256/{digest}", "Bearer test-credential") for digest in (TEXTURE, MESH)]
+        assert requests[0][2] != requests[1][2], "the probes shared a connection"
+        print("pass probe: 404 and 200 on two connections, nothing printed")
+        # The HTTP library quotes a header it refuses.
+        result = probe("test-\ncredential", directory / "refused.jsonl")
+        assert result.returncode == 1 and result.stderr == "rigid3d-probe: ValueError\n", result.stderr
+        assert "test-" not in result.stdout + result.stderr and len(requests) == 2
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(TIMEOUT)
+    result = probe("test-credential", directory / "closed.jsonl", port=server.server_port)
+    assert result.returncode == 1 and result.stderr == "rigid3d-probe: ConnectionRefusedError\n", result.stderr
+    print("pass probe failures name only the error's type")
+
+
+def material_reduction_cases(directory):
+    directory.mkdir(parents=True)
+    script = HERE / "rigid3d-probe.py"
+    log = directory / "resources.jsonl"
+    json_lines(log, STUB_LOG)
+
+    def reduce(out):
+        return subprocess.run([sys.executable, "-B", str(script), "reduce", str(log), str(out),
+                               "--texture", TEXTURE], capture_output=True, text=True, timeout=TIMEOUT)
+
+    out = directory / "host-resources.jsonl"
+    result = reduce(out)
+    assert result.returncode == 0 and not result.stdout and not result.stderr, result.stderr
+    assert read_lines(out) == STUB_REDUCED, read_lines(out)
+    assert "test-credential" not in out.read_text()
+    print("pass reduction: served set and texture rows, named fields only")
+    with log.open("a") as rows:
+        rows.write('{"frame":130,"op":"retire"')
+    result = reduce(directory / "truncated.jsonl")
+    assert result.returncode == 1 and not (directory / "truncated.jsonl").exists(), result.stderr
+    print("pass reduction refuses a log with an incomplete row")
+
+
+def material_reference_case(out):
+    """Direct's verdict reads local-reference, so a record of that one which says changed refuses both."""
+    runner = start_runner("materials", out, "direct", env={
+        **os.environ, "RIGID3D_TEST_JUDGE": "local-reference direct", "RIGID3D_TEST_CHANGED": "local-reference"})
+    try:
+        output, _ = runner.communicate(timeout=TIMEOUT)
+        assert runner.returncode == 1, f"runner exit {runner.returncode}:\n{output}"
+        assert ("direct: not judged: the record of local-reference, its reference, says that "
+                "the build or source changed") in output, output
+        assert not (out / "judged").exists(), "a refused leg was judged"
+        print("pass material judge refuses direct when local-reference's record says changed")
+    finally:
+        cleanup_runner(runner)
+
+
+def material_record_case(out):
+    """Version 1's leg.json says nothing of another scene, and only its drivers carry a mark."""
+    runner = start_runner("commands", out, "live")
+    try:
+        output, _ = runner.communicate(timeout=TIMEOUT)
+        record = assert_cleanup(out, "live", runner, ("host", "receiver"))
+        assert runner.returncode == 0, f"runner exit {runner.returncode}:\n{output}"
+        assert list(record) == ["leg", "binaries", "capture_sha256", "receiver_sha256", "source_sha256",
+                                "source_tree", "commands", "options", "exit_codes"], list(record)
+        assert record["options"] == dict(receiver_control="", filler_wire_bytes=None), record["options"]
+        relay, driver = ((out / f"mark-{name}").read_text() for name in ("relay", "driver"))
+        assert not relay and driver.startswith("rigid3d-run."), f"marks: relay {relay!r}, driver {driver!r}"
+        print("pass material option leaves version 1's record and marks as they were")
+    finally:
+        cleanup_runner(runner)
+
+
+def material_staged_case(out):
+    """The host project holds the tracked fixture files of both scenes and no other."""
+    runner = start_runner("materials", out, "no-send", env={**os.environ, "RIGID3D_TEST_SOURCE": "1"})
+    try:
+        output, _ = runner.communicate(timeout=TIMEOUT)
+        assert_cleanup(out, "no-send", runner, ("host", "receiver"))
+        assert runner.returncode == 0, f"the leg failed:\n{output}"
+        fixture = out / "staging/render-stream/fixtures/rigid3d-materials"
+        assert (fixture / ".godot/uid_cache.bin").is_file() and (fixture / "untracked.gd").is_file()
+        copied = (out / "host-project").read_text().splitlines()
+        tracked = ["./adapter.gd", "./adapter_v2.gd", "./loader.gd", "./materials.gd", "./materials.tscn",
+                   "./project.godot", "./rigid3d.gd"]
+        assert copied == tracked, f"the host project holds {copied}"
+        print("pass material leg stages the tracked fixture files only")
+    finally:
+        cleanup_runner(runner)
+
+
+def material_leftover_case(out, kind, leg):
+    """A process of one kind leaves a child behind, which only the leg's mark can find."""
+    out.mkdir(parents=True)
+    runner = start_runner("materials", out, leg, env={**os.environ, "RIGID3D_TEST_LEAVE": kind})
+    try:
+        output, _ = runner.communicate(timeout=TIMEOUT)
+        left = int((out / "leftover").read_text())
+        reap_ended(runner.pid)
+        assert f"ended process {left}, which outlived its launcher" in output, (
+            f"the {kind}'s child was not ended:\n{output}")
+        assert not Path(f"/proc/{left}").exists(), "the child is still there"
+        assert runner.returncode == 0, f"runner exit {runner.returncode}:\n{output}"
+        assert_cleanup(out, leg, runner, ("host", "receiver"))
+        print(f"pass material leftover of the {kind} is ended")
+    finally:
+        cleanup_runner(runner)
+
+
+def material_gone_reader_case(out, leg, extra, status):
+    """A leg whose output has no reader ends with the status it has with one."""
+    results = []
+    for gone in (False, True):
+        folder = out / ("gone" if gone else "read")
+        folder.mkdir(parents=True)
+        env = {**os.environ, **extra}
+        if gone:
+            reader, writer = os.pipe()
+            os.close(reader)
+            runner = subprocess.Popen(
+                ["bash", str(HERE / "rigid3d-runner-selftest.sh"), "materials", str(folder), leg],
+                stdout=writer, stderr=writer, start_new_session=True, env=env)
+            os.close(writer)
+        else:
+            runner = start_runner("materials", folder, leg, env=env)
+        try:
+            output = runner.communicate(timeout=TIMEOUT)[0]
+            reap_ended(runner.pid)
+            record = assert_cleanup(folder, leg, runner, ("host", "receiver"))
+            results.append((runner.returncode, record["exit_codes"]))
+        finally:
+            cleanup_runner(runner)
+    assert results[0] == results[1], f"with a reader {results[0]}, without {results[1]}"
+    assert results[0][0] == status, f"runner exit {results[0][0]}, expected {status}: {output}"
+    print(f"pass material {leg} exit {status} with and without a reader")
+
+
+def whole_rows(path):
+    data = path.read_bytes()
+    assert not data or data.endswith(b"\n"), f"{path.name} ends in a part of a row"
+    return [json.loads(line) for line in data.splitlines()]
+
+
+def material_held_case(out, leg, target, number, status, leg_statuses):
+    """A signal while the real relay holds a request for the texture."""
+    out.mkdir(parents=True)
+    runner = start_runner("materials", out, leg, env={**os.environ, "RIGID3D_TEST_HELD": "1"})
+    try:
+        relay = out / leg / "relay.jsonl"
+        deadline = time.monotonic() + TIMEOUT
+        while not (relay.exists() and b'"event": "hold"' in relay.read_bytes()):
+            assert runner.poll() is None and time.monotonic() < deadline, "the relay never held the request"
+            time.sleep(0.02)
+        # The relay can hold before the driver has written its journal, which is read below. The
+        # runner owns the driver's launch, and the driver its journal.
+        wait_for = runpy.run_path(str(HERE / "rigid3d-wait.py"))["wait_for"]
+        launched = out / "pid-driver"
+        wait_for(out, lambda: launched.exists() and launched.read_text().endswith("\n"), TIMEOUT, runner.pid)
+        journal = out / leg / "driver.jsonl"
+        wait_for(journal.parent, lambda: journal.exists() and b'"complete"}\n' in journal.read_bytes(),
+                 TIMEOUT, int(launched.read_text()))
+        if target == "group":
+            os.killpg(runner.pid, number)
+        else:
+            runner.send_signal(number)
+        output, _ = runner.communicate(timeout=30)
+        reap_ended(runner.pid)
+        record = assert_cleanup(out, leg, runner, ("host", "receiver"))
+        assert runner.returncode == status, f"runner exit {runner.returncode}, expected {status}:\n{output}"
+        assert record["exit_codes"]["runner"] in leg_statuses, record["exit_codes"]
+        rows = whole_rows(relay)
+        assert [row["ordinal"] for row in rows] == list(range(1, len(rows) + 1)), "relay ordinals"
+        events = [row["event"] for row in rows]
+        assert events.count("hold") == 1 and "release" not in events, events
+        point = "response" if leg == "delay" else "request"
+        assert next(row for row in rows if row["event"] == "hold")["point"] == point
+        for journal in ("host/host.jsonl", "driver.jsonl"):
+            whole_rows(out / leg / journal)
+        for path in (out / leg).rglob("*"):
+            if path.is_file():
+                data = path.read_bytes()
+                assert not any(text in data for text in (b"test-credential", b"test-input-credential")), (
+                    f"credential in {path.name}")
+        print(f"pass material {leg}: signal {number} to the {target} while the request is held")
+    finally:
+        cleanup_runner(runner)
+
+
+def material_cases(directory):
+    adopt_children()
+    directory.mkdir(parents=True, exist_ok=True)
+    cases = [("probe", material_probe_cases, ()), ("reduction", material_reduction_cases, ()),
+             ("arguments", material_argument_cases, ()), ("reference", material_reference_case, ()),
+             ("record", material_record_case, ()), ("staged", material_staged_case, ())]
+    cases += [(leg, material_leg_case, (leg,))
+              for leg in ("direct", "local-reference", "no-send", "delay", "retire", "late-join", "pose")]
+    cases += [(f"bad-{key}", material_bad_receiver_case, (leg, receiver, key))
+              for leg, receiver, key in (("direct", "receiver", "receiver"),
+                                         ("late-join", "receiver-2", "receiver2"))]
+    cases += [(f"left-{kind}", material_leftover_case, (kind, leg))
+              for kind, leg in (("probe", "direct"), ("reducer", "direct"), ("wait", "direct"),
+                                ("receiver2", "late-join"), ("driver2", "late-join"))]
+    cases += [("gone-delay", material_gone_reader_case, ("delay", {}, 0)),
+              ("gone-bad-receiver2", material_gone_reader_case,
+               ("late-join", {"RIGID3D_TEST_BAD_RECEIVER": "receiver-2"}, 1))]
+    # A HUP to the group also ends the relay without its own handling.
+    cases += [(f"held-{leg}-{target}-{number.name}", material_held_case, (leg, target, number, status, legs))
+              for leg, target, number, status, legs in (
+                  ("delay", "runner", signal.SIGTERM, 130, (143,)),
+                  ("delay", "group", signal.SIGHUP, 129, (129, 143)),
+                  ("retire", "group", signal.SIGTERM, 130, (143,)),
+                  ("retire", "group", signal.SIGINT, 130, (130, 143)))]
+    failures = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+        running = {pool.submit(pooled, name, case, directory / name, *arguments): name
+                   for name, case, arguments in cases}
+        for future in concurrent.futures.as_completed(running):
+            try:
+                future.result()
+            except (AssertionError, OSError, ValueError, KeyError, subprocess.TimeoutExpired) as error:
+                failures.append(f"{running[future]}: {error}")
+                print(f"fail {failures[-1]}")
     assert not failures, "\n".join(failures)
 
 
@@ -2441,6 +3146,19 @@ if __name__ == "__main__":
     if sys.argv[1] == "--stub-left-child":
         stub_left_child(*sys.argv[2:])
         sys.exit(0)
+    if sys.argv[1] == "--stub-records":
+        stub_records(sys.argv[2], Path(sys.argv[3]), *sys.argv[4:])
+        sys.exit(0)
+    if sys.argv[1] == "--stub-upstream":
+        stub_upstream(*sys.argv[2:])
+    if sys.argv[1] == "--stub-holder":
+        stub_holder(*sys.argv[2:])
+    if sys.argv[1] == "probe":
+        stub_probe(sys.argv[2:])
+        sys.exit(0)
+    if sys.argv[1] == "reduce":
+        stub_reduce(sys.argv[2:])
+        sys.exit(0)
     if sys.argv[1] == "--stub-search":
         stub_search(*sys.argv[2:])
         sys.exit(0)
@@ -2451,7 +3169,8 @@ if __name__ == "__main__":
              "offsets": offset_cases, "cleanup": cleanup_failure_cases,
              "deadline": deadline_cases, "staged": staged_cases, "repeated": repeated_cases,
              "camera": camera_cases, "hangup": hangup_cases,
-             "identity": identity_cases, "sweep": sweep_cases, "leftover": leftover_cases, "hang": hang_case}
+             "identity": identity_cases, "sweep": sweep_cases, "leftover": leftover_cases, "materials": material_cases,
+             "hang": hang_case}
     groups = [name for name in cases if name not in ("offsets", "hang")]
     if sys.argv[1] == "--groups":
         print("\n".join(groups))

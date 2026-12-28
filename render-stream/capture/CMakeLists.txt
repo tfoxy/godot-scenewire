@@ -899,7 +899,7 @@ set_tests_properties(rs_flipbooks_godot PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 4
 grc_add_test(NAME rs_rigid3d_godot COMMAND bash
   ${CMAKE_CURRENT_SOURCE_DIR}/test/rs_rigid3d_godot_test.sh
   ${CMAKE_CURRENT_BINARY_DIR}/render_stream_capture.gdextension)
-set_tests_properties(rs_rigid3d_godot PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 105 LABELS dev-paths)
+set_tests_properties(rs_rigid3d_godot PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300 LABELS dev-paths)
 grc_add_test(NAME rs_stream_version_godot COMMAND bash
   ${CMAKE_CURRENT_SOURCE_DIR}/test/rs_stream_version_godot_test.sh
   ${CMAKE_CURRENT_BINARY_DIR}/render_stream_capture.gdextension)

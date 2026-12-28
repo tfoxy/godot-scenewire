@@ -248,6 +248,7 @@
       "paths": [
         "render-stream/fixtures/rigid3d-adapter/**",
         "render-stream/fixtures/rigid3d/**",
+        "render-stream/fixtures/rigid3d-materials/**",
         "render-stream/scripts/*rigid3d*",
         "render-stream/scripts/lib/*rigid3d*"
       ],

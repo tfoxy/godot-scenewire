@@ -46,8 +46,12 @@ void Hub::set_rigid3d_generation(std::uint64_t generation) {
 }
 
 bool Hub::eligible_world(const Conn &c, const rs::Captured &snapshot) const {
-  return snapshot.rigid3d && snapshot.rigid3d->generation == rigid3d_generation_ &&
-         snapshot.state.frame >= c.hello_frame && snapshot.state.failures.empty();
+  const auto &world = snapshot.rigid3d;
+  if (!world || world->version != c.rigid3d || world->generation != rigid3d_generation_ ||
+      snapshot.state.frame < c.hello_frame || !snapshot.state.failures.empty()) return false;
+  // A version 2 world was checked against one payload limit, which must be the session's.
+  const Session &session = c.state == State::AwaitHello ? template_ : c.session;
+  return world->version == 1 || world->max_payload_bytes == session.resources.max_payload_bytes;
 }
 
 void Hub::begin_presentation_change() {
@@ -196,6 +200,15 @@ void Hub::on_frame_shared(std::uint64_t frame, std::uint64_t now_ns,
       if (c.state == State::AwaitHello && !rigid3d_window(template_)) {
         protocol_error(c, "rigid3d requires a plain 640x360 window and opaque black clear", frame,
                        now_ns);
+        continue;
+      }
+      // Version 2 sends every body out of band. With an inline threshold above 0 the session
+      // would carry resource records, which its receiver refuses.
+      if (c.state == State::AwaitHello && c.rigid3d == 2 &&
+          (template_.resources.fetch != Fetch::Http || template_.resources.auth != Auth::Bearer ||
+           template_.resources.inline_max_bytes != 0)) {
+        protocol_error(c, "rigid3d 2 requires HTTP resources, bearer auth and no inline payloads",
+                       frame, now_ns);
         continue;
       }
       // A null snapshot still participates in credit and coalescing. A

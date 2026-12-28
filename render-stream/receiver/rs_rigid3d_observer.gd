@@ -14,6 +14,13 @@ var append_failure: Dictionary = {}
 var replay_short_write_event: String = ""
 var replay_short_write_seq: int = 0
 var replay_short_png_seq: int = 0
+## Version 2 (`keeps_pictures`, off for version 1, which keeps no image past its readback): the
+## last post-draw readback, the one of the last picture whose `submitted` was sent, and whether a
+## frame of the current wait already differed from it.
+var keeps_pictures: bool = false
+var _read: Image
+var _complete: Image
+var _differed: bool = false
 
 
 func open(directory: String) -> Error:
@@ -86,9 +93,11 @@ func readback(viewport: Viewport, picture: Dictionary) -> String:
 	var generation: int = picture["generation"]
 	var seq: int = picture["seq"]
 	var path: String = _directory.path_join("draw-%d-%d.png" % [generation, seq])
-	var image: Image = viewport.get_texture().get_image()
+	var image: Image = _frame_of(viewport)
 	if image == null or image.is_empty() or image.get_size() != RsRigid3DView.SIZE:
 		return ""
+	if keeps_pictures:
+		_read = image
 	var encoded: PackedByteArray = image.save_png_to_buffer()
 	if encoded.is_empty():
 		return ""
@@ -110,6 +119,82 @@ func readback(viewport: Viewport, picture: Dictionary) -> String:
 			DirAccess.remove_absolute(path)
 		return ""
 	return path
+
+
+## The pixels `viewport` holds (a self-test stands in: a headless run has none).
+func _frame_of(viewport: Viewport) -> Image:
+	return viewport.get_texture().get_image()
+
+
+## Version 2: the picture read back last has had its `submitted` sent: it is now the last
+## complete one.
+func complete() -> void:
+	_complete = _read
+
+
+## Version 2: the canvas this reference showed is gone (a new session).
+func forget_complete() -> void:
+	_read = null
+	_complete = null
+
+
+## Version 2: `picture` waits for the payloads `hashes`.
+func waiting(picture: Dictionary, hashes: Array[String]) -> bool:
+	_differed = false
+	return event("waiting", picture, {"hashes": hashes})
+
+
+## Version 2: a GET for a payload `picture` waits for has finished, well or not. A wait's rows
+## are written together once all its requests have ended, so a stopped or failed wait may lack
+## rows of requests that did finish. `status` is the HTTP status, or null without one.
+## `verified` false means no body, or one whose hash did not match; true alone does not prove
+## the hash was compared: a body can be refused before that, and then the connection ends.
+## The row holds no URL, header or token.
+func fetched(picture: Dictionary, hash_name: String, status: Variant, verified: bool) -> bool:
+	return event("fetched", picture, {"hash": hash_name, "status": status, "verified": verified})
+
+
+## Version 2: one frame drawn while `picture` waits. `same` says whether the whole viewport
+## equals the last complete picture byte for byte, or is null before there is one. The first
+## frame of a wait that differs is saved beside that picture.
+func waiting_frame(viewport: Viewport, picture: Dictionary) -> bool:
+	var image: Image = viewport.get_texture().get_image()
+	if image == null or image.is_empty():
+		return false
+	var fields: Dictionary = {"drawn_frame": Engine.get_frames_drawn(), "same": null}
+	if _complete != null:
+		var same: bool = image.get_size() == _complete.get_size() \
+				and image.get_format() == _complete.get_format() and image.get_data() == _complete.get_data()
+		fields["same"] = same
+		if not same and not _differed:
+			_differed = true
+			var generation: int = picture["generation"]
+			var seq: int = picture["seq"]
+			var path: String = _directory.path_join("waiting-differs-%d-%d.png" % [generation, seq])
+			var reference: String = _directory.path_join("waiting-complete-%d-%d.png" % [generation, seq])
+			if image.save_png(path) != OK or _complete.save_png(reference) != OK:
+				return false
+			fields["png"] = path
+			fields["complete_png"] = reference
+	return event("waiting_frame", picture, fields)
+
+
+## Version 2: the first frame drawn after the connection's picture ended. `same` says whether
+## the whole viewport still equals the last complete picture; the frame is saved either way.
+## Without a complete picture there is nothing to compare, and no row.
+func ended_frame(viewport: Viewport, session: Dictionary) -> bool:
+	if _complete == null:
+		return true
+	var image: Image = viewport.get_texture().get_image()
+	if image == null or image.is_empty():
+		return false
+	var generation: int = session["generation"]
+	var path: String = _directory.path_join("ended-%d.png" % generation)
+	if image.save_png(path) != OK:
+		return false
+	var same: bool = image.get_size() == _complete.get_size() \
+			and image.get_format() == _complete.get_format() and image.get_data() == _complete.get_data()
+	return event("ended_frame", session, {"drawn_frame": Engine.get_frames_drawn(), "same": same, "png": path})
 
 
 func ready(picture: Dictionary, path: String) -> bool:

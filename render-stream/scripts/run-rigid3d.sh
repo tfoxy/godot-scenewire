@@ -4,18 +4,32 @@ set -euo pipefail
 umask 077
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 root="$(cd -- "$script_dir/../.." && pwd -P)"
+# Version 1's scene has no name. A leading --scene takes another one.
+scene="" scene_args=()
+select_scene() {
+	scene="" scene_args=()
+	if [[ "${1:-}" != --scene ]]; then return; fi
+	if [[ "${2:-}" != materials ]]; then
+		echo "rigid3d: --scene takes materials, before the binaries" >&2
+		usage
+	fi
+	scene=materials scene_args=(--scene materials)
+}
 prepare_run() {
-	release="${1:-}"
-	editor="${2:-}"
-	out="${3:-}"
 	usage() {
 		echo "usage: $0 /absolute/godot-release /absolute/godot-editor $root/artifacts/<new-run> [leg ...]" >&2
 		echo "the pose leg, which is among the default legs, needs RIGID3D_CAMERA_POSE" >&2
 		exit 2
 	}
+	select_scene "$@"
+	if [[ -n "$scene" ]]; then shift 2; fi
+	release="${1:-}"
+	editor="${2:-}"
+	out="${3:-}"
 	[[ $# -ge 3 && "$release" == /* && "$editor" == /* && "$out" == /* ]] || usage
 	shift 3
 	all_legs=(direct live local-reference no-send delay fault-none fault-submit fault-draw fault-malformed fault-disconnect invalid-camera invalid-geometry late-ack-close late-ack-end center-stuck pose unarmed-peer)
+	if [[ -n "$scene" ]]; then all_legs=("${materials_legs[@]}"); fi
 	legs=("${all_legs[@]}")
 	if [[ $# -gt 0 ]]; then legs=("$@"); fi
 	local -A named=()
@@ -114,6 +128,8 @@ PY
 	wait_helper="$script_dir/lib/rigid3d-wait.py"
 	relay_script="$script_dir/lib/rigid3d-relay.py"
 	driver_script="$script_dir/lib/rigid3d-driver.ts"
+	probe_script="$script_dir/lib/rigid3d-probe.py"
+	reduce_script="$probe_script"
 	checks_script="$script_dir/lib/rigid3d-checks.ts"
 	tsx=(mise exec -- pnpm exec tsx --conditions=development)
 	cd -- "$root"
@@ -307,7 +323,7 @@ run_leg() {
 	changed=""
 	local host_display="" host_gs_pid="" host_gs_sid="" receiver_display="" receiver_gs_pid="" receiver_gs_sid=""
 	host_started=false receiver_started=false quiet_held=false
-	plan=clicks first_seq=1 control="" reconnect=0 sabotage="" pause_after=0
+	plan=clicks first_seq=1 control="" reconnect=0 sabotage="" pause_after=0 fetch_timeout=""
 	local host_args=() extra_host=() relay_args=() driver_args=() receiver_args=()
 	# A log that contains a credential is removed from the evidence before the private directory is erased.
 	# A search that did not finish is a failure, not evidence without matches.
@@ -341,13 +357,13 @@ run_leg() {
 	}
 	# Records cleanup's status, so it is written again when a later step changes that.
 	write_record() {
-		python3 -B - "$dir/leg.json" "$leg" "$release" "$editor" "$release_hash" "$editor_hash" "$capture_hash" "$receiver_hash" "$source_hash" "$source_tree" "$control" "$filler_bytes" "$pose" "$host_status" "$receiver_status" "$receiver2_status" "$relay_status" "$driver_status" "$driver2_status" "$status" "$secret" "$changed" "${command_args[@]}" <<'PY'
+		python3 -B - "$dir/leg.json" "$leg" "$release" "$editor" "$release_hash" "$editor_hash" "$capture_hash" "$receiver_hash" "$source_hash" "$source_tree" "$control" "$filler_bytes" "$pose" "$host_status" "$receiver_status" "$receiver2_status" "$relay_status" "$driver_status" "$driver2_status" "$status" "$secret" "$changed" "$scene" "$fetch_timeout" "${command_args[@]}" <<'PY'
 import json
 from pathlib import Path
 import sys
 (path, leg, release, editor, release_hash, editor_hash, capture, receiver, source, source_tree,
  control, filler, pose, host, receiver1, receiver2, relay, driver, driver2, status, secret, changed,
- *argv) = sys.argv[1:]
+ scene, fetch_timeout, *argv) = sys.argv[1:]
 
 def redact(arg):
     if not secret:
@@ -373,6 +389,10 @@ data = dict(leg=leg, binaries=dict(release=release, editor=editor, release_sha25
             exit_codes=exit_codes)
 if leg == "pose":
     data["options"]["camera_pose"] = pose
+if scene:
+    data["options"].update(scene=scene, resource_hints="off")
+if fetch_timeout:
+    data["options"]["fetch_timeout_ms"] = int(fetch_timeout)
 if changed:
     data["changed_during_run"] = changed.split()
 Path(path).write_text(json.dumps(data, indent=2) + "\n")
@@ -459,7 +479,10 @@ PY
 	mkdir -- "$secret"
 	mkdir -p "$secret"/{evidence,host,receiver,control,host-xdg,receiver-xdg} "$dir"/{host,receiver,tap}
 
-	case "$leg" in
+	local relayed=true receiver_flag=--rigid3d hook_log=off
+	if [[ "$leg" == direct || "$leg" == pose ]]; then relayed=false; fi
+	case "${scene:+$scene:}$leg" in
+		materials:*) materials_configure ;;
 		local-reference) host_args+=(--local-input); plan=observe ;;
 		no-send) plan=no-send ;;
 		pose) host_args+=("--camera-pose=$pose"); plan=observe ;;
@@ -488,8 +511,12 @@ PY
 	quiet_acquire shared "run-rigid3d:$leg"
 	trap ':' PIPE
 	# Copy tracked fixture files only. The import below builds the project's cache.
-	git ls-files -z render-stream/fixtures/rigid3d | tar -c --null -T - | tar -x -C "$secret/host" --strip-components=3
-	cp -- "$root/render-stream/fixtures/rigid3d-adapter/adapter.gd" "$secret/host/"
+	if [[ -n "$scene" ]]; then
+		materials_stage_host
+	else
+		git ls-files -z render-stream/fixtures/rigid3d | tar -c --null -T - | tar -x -C "$secret/host" --strip-components=3
+		cp -- "$root/render-stream/fixtures/rigid3d-adapter/adapter.gd" "$secret/host/"
+	fi
 	# Copy tracked receiver files only, excluding the source project's import cache.
 	git ls-files -z render-stream/receiver | tar -c --null -T - | tar -x -C "$secret"
 	# The isolated receiver project lives under this private staging directory.
@@ -507,6 +534,8 @@ PY
 	}
 	# The import editors and the drivers carry this mark, by which cleanup finds what they leave.
 	launch_mark="${secret##*/}"
+	# Every process that a leg of another scene starts carries it, so what one leaves is found.
+	if [[ -n "$scene" ]]; then local -x RIGID3D_PROCESS_MARK="$launch_mark"; fi
 	for project in host receiver; do
 		GS_GODOT_ENV=()
 		gs_strip_env_args
@@ -519,14 +548,18 @@ PY
 	GS_GODOT_ENV=(
 		"XDG_CONFIG_HOME=$secret/host-xdg/config" "XDG_DATA_HOME=$secret/host-xdg/data" "XDG_CACHE_HOME=$secret/host-xdg/cache"
 		"RS_RIGID3D_HOST_DIR=$dir/host" "RS_RIGID3D_CONTROL_DIR=$secret/control"
-		"GRC_EXTENSION=$extension" GRC_MODE=standby GRC_HOOK_LOG=off GRC_ADOPT=arm
+		"GRC_EXTENSION=$extension" GRC_MODE=standby "GRC_HOOK_LOG=$hook_log" GRC_ADOPT=arm
 		"GRC_CALIBRATION=$root/render-stream/calibration/godot-4.5.1-stable-linux-release.json"
 		"GRC_EVIDENCE_DIR=$secret/evidence" "GRC_LIVE_TAP_DIR=$dir/tap"
 		GRC_LIVE_LISTEN=127.0.0.1:0 GRC_STREAM_VERSION=24 GRC_ROOT_SIZE=presentation:640x360
 		GRC_LIVE_AUTH=token GRC_LIVE_TRACKS=input GRC_LIVE_TRACK_INPUT_INJECT=reference
 		GRC_LIVE_CREDIT_WINDOW_MAX=1 "${extra_host[@]}"
 	)
-	if [[ "$leg" != unarmed-peer ]]; then GS_GODOT_ENV+=(GRC_RIGID3D=1); fi
+	if [[ -n "$scene" ]]; then
+		GS_GODOT_ENV+=(GRC_RIGID3D=2 GRC_RESOURCE_HINTS=off)
+	elif [[ "$leg" != unarmed-peer ]]; then
+		GS_GODOT_ENV+=(GRC_RIGID3D=1)
+	fi
 	launch_game() {
 		local name="$1" display="$2" project="$3" log="$4"
 		shift 4
@@ -552,7 +585,7 @@ PY
 	gs_start 640 360 "$dir/receiver-display"
 	receiver_display="$GS_DISPLAY"; receiver_gs_pid="$GS_PID"; receiver_gs_sid="$GS_SID"
 	view_port="$port"
-	if [[ "$leg" != direct && "$leg" != pose ]]; then
+	if "$relayed"; then
 		local relay_command=(python3 -B "$relay_script" --port "$port" --out "$dir/relay.jsonl" --start-file "$secret/control/relay-start" "${relay_args[@]}")
 		coproc RIGID3D_RELAY {
 			exec "${relay_command[@]}" 2>"$dir/relay.log"
@@ -574,7 +607,8 @@ PY
 		)
 		if [[ "$reconnect" == 1 ]]; then GS_GODOT_ENV+=(RS_RECEIVER_RECONNECT_ON_LOSS=1); fi
 		if [[ -n "$filler_bytes" ]]; then GS_GODOT_ENV+=("RS_RECEIVER_RIGID3D_FILLER_WIRE_BYTES=$filler_bytes"); fi
-		launch_game "$name" "$receiver_display" "$secret/receiver" "$observation/godot.log" --rigid3d
+		if [[ -n "$fetch_timeout" ]]; then GS_GODOT_ENV+=("RS_RECEIVER_FETCH_TIMEOUT_MS=$fetch_timeout"); fi
+		launch_game "$name" "$receiver_display" "$secret/receiver" "$observation/godot.log" "$receiver_flag"
 	}
 	launch_receiver receiver "$dir/receiver"
 	# Before its first journal row the child may still be starting, without its final environment.
@@ -589,6 +623,7 @@ PY
 		if [[ -n "$sabotage" ]]; then driver_args+=(--sabotage "$sabotage"); fi
 		if [[ "$mode" != clicks ]]; then driver_args+=(--resume-file "$secret/control/observed"); fi
 		if [[ "$pause_after" != 0 ]]; then driver_args+=(--pause-after "$pause_after" --resume-file "$secret/control/resume"); fi
+		if [[ -n "$scene" ]]; then driver_args+=("${scene_args[@]}" --leg "$leg"); fi
 		local command=("${tsx[@]}" "$driver_script" "${driver_args[@]}")
 		RIGID3D_PROCESS_MARK="$launch_mark" "${command[@]}" >"$observation/driver.log" 2>&1 &
 		printf -v "${name}_pid" '%s' "$!"
@@ -615,6 +650,18 @@ PY
 		touch "$secret/control/barrier"
 		wait_row "$host_log" --match '{"event":"drained","ok":true}' --pid "$host_pid"
 	}
+	# A new receiver with an empty cache joins after the first one has ended.
+	join_second_receiver() {
+		launch_receiver receiver2 "$dir/receiver-2"
+		wait_row "$dir/receiver-2/observations.jsonl" --match '{"event":"policies"}' --pid "$receiver2_pid"
+		gs_verify_display_ownership "$receiver_display" "$receiver_gs_pid" "$receiver_gs_sid" "$receiver2_pid" "$dir/receiver-2/display-ownership.json"
+		launch_driver driver2 "$dir/receiver-2" observe "$dir/receiver-2/observer-driver.jsonl"
+		wait_row "$dir/receiver-2/observations.jsonl" --match '{"event":"ready"}' --count 10 --pid "$receiver2_pid"
+		stop_observer driver2
+		wait_row "$dir/receiver-2/observations.jsonl" --end-after-ready --pid "$receiver2_pid"
+		wait_exit "$receiver2_pid" 10
+		reap receiver2_pid receiver2_status
+	}
 	if [[ "$pause_after" != 0 ]]; then
 		wait_row "$driver_log" --match '{"event":"paused"}' --pid "$driver_pid"
 		wait_row "$host_log" --match '{"event":"closed","ok":true}' --pid "$host_pid"
@@ -626,7 +673,8 @@ PY
 		wait_row "$host_log" --match '{"event":"sample"}' --after '{"event":"state","cause":"register"}' --pid "$host_pid"
 		touch "$secret/control/resume"
 	fi
-	case "$leg" in
+	case "${scene:+$scene:}$leg" in
+		materials:*) materials_leg ;;
 		late-ack-*)
 			# The relay itself requests finish only after measuring the partial write.
 			# A failed measurement exits the relay and leaves its requested retry size.
@@ -680,15 +728,7 @@ PY
 			barrier
 			if [[ "$leg" == direct ]]; then
 				end_view
-				launch_receiver receiver2 "$dir/receiver-2"
-				wait_row "$dir/receiver-2/observations.jsonl" --match '{"event":"policies"}' --pid "$receiver2_pid"
-				gs_verify_display_ownership "$receiver_display" "$receiver_gs_pid" "$receiver_gs_sid" "$receiver2_pid" "$dir/receiver-2/display-ownership.json"
-				launch_driver driver2 "$dir/receiver-2" observe "$dir/receiver-2/observer-driver.jsonl"
-				wait_row "$dir/receiver-2/observations.jsonl" --match '{"event":"ready"}' --count 10 --pid "$receiver2_pid"
-				stop_observer driver2
-				wait_row "$dir/receiver-2/observations.jsonl" --end-after-ready --pid "$receiver2_pid"
-				wait_exit "$receiver2_pid" 10
-				reap receiver2_pid receiver2_status
+				join_second_receiver
 			elif [[ "$leg" == live ]]; then
 				touch "$secret/control/cut"
 				wait_row "$observations" --match '{"event":"ready","generation":2}' --count 10 --pid "$receiver_pid"
@@ -699,6 +739,7 @@ PY
 	esac
 	wait_exit "$host_pid" 60
 	reap host_pid host_status
+	if [[ -n "$scene" ]]; then materials_reduce; fi
 	if [[ -n "$receiver_pid" ]]; then
 		wait_exit "$receiver_pid" 60
 		reap receiver_pid receiver_status
@@ -716,7 +757,9 @@ PY
 		reap relay_pid relay_status
 	fi
 	[[ "$host_status" == 0 && ( "$driver_status" == null || "$driver_status" == 0 ) && ( "$driver2_status" == null || "$driver2_status" == 0 ) && ( "$relay_status" == null || "$relay_status" == 0 ) ]]
-	case "$leg" in
+	case "${scene:+$scene:}$leg" in
+		materials:late-join) [[ "$receiver_status" == 143 && "$receiver2_status" == 143 ]] ;;
+		materials:*) [[ "$receiver_status" == 143 ]] ;;
 		fault-submit|fault-draw|fault-malformed|fault-disconnect|unarmed-peer|late-ack-close) [[ "$receiver_status" == 3 ]] ;;
 		late-ack-end) [[ "$receiver_status" == 0 || "$receiver_status" == 3 ]] ;;
 		direct) [[ "$receiver_status" == 143 && "$receiver2_status" == 143 ]] ;;
@@ -726,13 +769,17 @@ PY
 
 # shellcheck source=lib/rigid3d-legs.sh
 source "$script_dir/lib/rigid3d-legs.sh"
+# shellcheck source=lib/rigid3d-materials-legs.sh
+source "$script_dir/lib/rigid3d-materials-legs.sh"
 main() {
 	prepare_run "$@"
 	run_rigid3d_legs
 	# Judge after all legs, including direct's comparison to the relayed live leg.
 	# The judge is part of the source. judging names the leg whose verdict is not yet known to
 	# come from the judge the run started with.
-	local leg judge_changes="" refusal status=0
+	local leg judge_changes="" refusal status=0 reference=live
+	# The leg whose record direct's verdict also reads.
+	if [[ -n "$scene" ]]; then reference=local-reference; fi
 	judging=""
 	# The reader of the output can be gone without a HUP. No write to it may end the runner
 	# before a verdict that has to go is removed.
@@ -741,8 +788,8 @@ main() {
 		refusal=""
 		if leg_changed "$out/$leg"; then
 			refusal="its record says that the build or source changed"
-		elif [[ "$leg" == direct ]] && leg_changed "$out/live"; then
-			refusal="the record of live, its reference, says that the build or source changed"
+		elif [[ "$leg" == direct ]] && leg_changed "$out/$reference"; then
+			refusal="the record of $reference, its reference, says that the build or source changed"
 		else
 			judge_changes="${judge_changes:-$(identity_changes)}"
 			[[ -z "$judge_changes" ]] || refusal="changed since the run started: $judge_changes"
@@ -754,7 +801,7 @@ main() {
 			check_status=0
 			judging="$out/$leg" judge_mark="judge.$BASHPID.$RANDOM.$RANDOM"
 			# A job, so that the leg loop's signal trap runs while the judge works.
-			RIGID3D_PROCESS_MARK="$judge_mark" "${tsx[@]}" "$checks_script" check "$leg" "$out/$leg" >"$out/$leg/check.log" 2>&1 &
+			RIGID3D_PROCESS_MARK="$judge_mark" "${tsx[@]}" "$checks_script" check "${scene_args[@]}" "$leg" "$out/$leg" >"$out/$leg/check.log" 2>&1 &
 			wait "$!" || check_status=$?
 			# A judge ended by a signal can leave processes that would write its verdict later.
 			if ((check_status > 128)); then

@@ -759,6 +759,7 @@ pub struct Validator {
     skipped_tx: i64,
     session: Session,
     rigid3d_world: Option<Box<crate::rigid3d::World>>,
+    rigid3d_named: Option<Box<crate::rigid3d::materials::World>>,
     preview: Option<meta::LoadingPreview>,
     preview_name_removals: u64,
     snap_declared: bool,
@@ -903,7 +904,7 @@ impl Validator {
     /// `createRecordingValidator`'s session step: decodes the session record and checks
     /// `missing-session`, `root-canvas` and (/6) `viewport-entry`'s host-size rule.
     pub fn new(session_record: &[u8], offset: usize, opts: Options) -> Result<Validator, Error> {
-        Self::new_session(session_record, offset, opts, false)
+        Self::new_session(session_record, offset, opts, None)
     }
 
     /// Build a native validator after explicitly offering rigid3d version 1 in hello.
@@ -915,14 +916,31 @@ impl Validator {
     ) -> Result<Validator, Error> {
         opts.item_meta = ItemMetaAsk::NotAsked;
         opts.canvas2d = false;
-        Self::new_session(session_record, offset, opts, true)
+        Self::new_session(session_record, offset, opts, Some(crate::rigid3d::VERSION))
+    }
+
+    /// [`Validator::new_rigid3d`] for a receiver that offered version 2. Neither constructor
+    /// accepts the other version's grant.
+    pub fn new_rigid3d_materials(
+        session_record: &[u8],
+        offset: usize,
+        mut opts: Options,
+    ) -> Result<Validator, Error> {
+        opts.item_meta = ItemMetaAsk::NotAsked;
+        opts.canvas2d = false;
+        Self::new_session(
+            session_record,
+            offset,
+            opts,
+            Some(crate::rigid3d::MATERIALS_VERSION),
+        )
     }
 
     fn new_session(
         session_record: &[u8],
         offset: usize,
         opts: Options,
-        rigid3d_offered: bool,
+        rigid3d_offered: Option<u32>,
     ) -> Result<Validator, Error> {
         let mut bufs = DecodeBufs::default();
         let mut tx = TxMeta::default();
@@ -957,14 +975,20 @@ impl Validator {
                 "this consumer does not take the canvas2d grant",
             ));
         }
-        if session.rigid3d != rigid3d_offered {
-            let detail = if rigid3d_offered {
-                "required rigid3d grant is missing"
-            } else {
-                "unsolicited rigid3d grant"
+        let granted = session.rigid3d.then_some(if session.rigid3d_materials {
+            crate::rigid3d::MATERIALS_VERSION
+        } else {
+            crate::rigid3d::VERSION
+        });
+        if granted != rigid3d_offered {
+            let detail = match (rigid3d_offered, granted) {
+                (Some(_), None) => "required rigid3d grant is missing",
+                (None, _) => "unsolicited rigid3d grant",
+                _ => "rigid3d grant has another version than the offer",
             };
             return Err(Error::new("rigid3d-grant", detail));
         }
+        tx.expect_rigid3d_materials(session.rigid3d_materials);
         if session.rigid3d && session.clear_color != [0.0, 0.0, 0.0, 1.0] {
             return Err(Error::new(
                 "rigid3d-grant",
@@ -1052,6 +1076,7 @@ impl Validator {
             skipped_tx: 0,
             session,
             rigid3d_world: None,
+            rigid3d_named: None,
             preview: None,
             preview_name_removals: 0,
             snap_declared,
@@ -1213,6 +1238,67 @@ impl Validator {
     /// World of the last accepted picture. A new session starts without a picture.
     pub fn rigid3d_world(&self) -> Option<&crate::rigid3d::World> {
         self.rigid3d_world.as_deref()
+    }
+
+    /// rigid3d 2: the session's `max_payload_bytes`, the most any payload of a picture may
+    /// have. `None` in every other session.
+    pub fn rigid3d_payload_limit(&self) -> Option<i64> {
+        self.session
+            .rigid3d_materials
+            .then_some(self.session.resources.max_payload_bytes)
+    }
+
+    /// rigid3d 2: every payload `tx` declares, in its world and in its 2D tables, is at most
+    /// [`Validator::rigid3d_payload_limit`], and a world that names a texture needs a session
+    /// that permits RGBA8, the format of a world texture. What depends on the session and so is
+    /// not the decoder's to check: `accept` runs it, and so does a receiver that decodes a
+    /// transaction it holds back without accepting it. Every other session passes.
+    pub fn check_rigid3d_payloads(&self, tx: &TxMeta, offset: usize) -> Result<(), Error> {
+        let Some(max) = self.rigid3d_payload_limit() else {
+            return Ok(());
+        };
+        let refused = |what: &str| {
+            Err(Error::new(
+                "rigid3d-world",
+                format!("record at offset {offset}: a {what} payload exceeds max_payload_bytes"),
+            ))
+        };
+        if let Some(world) = &tx.rigid3d_named {
+            if world.payload_lengths().any(|len| i64::from(len) > max) {
+                return refused("named");
+            }
+            let permitted = &self.session.resources.permitted_formats;
+            if !world.textures.is_empty() && !permitted.iter().any(|f| f == "RGBA8") {
+                return Err(Error::new(
+                    "rigid3d-world",
+                    format!(
+                        "record at offset {offset}: the world names a texture and \
+                         permitted_formats has no RGBA8"
+                    ),
+                ));
+            }
+        }
+        let textures = tx.textures.iter().flat_map(|t| {
+            let variants = t.variants.iter().flat_map(|v| {
+                let opacity = v.opacity.map(|(_, n)| i64::try_from(n).unwrap_or(i64::MAX));
+                std::iter::once(v.payload_bytes).chain(opacity)
+            });
+            std::iter::once(t.payload_bytes).chain(variants)
+        });
+        let surfaces = tx
+            .meshes
+            .iter()
+            .flat_map(|m| m.surfaces.iter().map(|s| s.payload_bytes));
+        let shaders = tx.shaders.iter().map(|s| s.payload_bytes);
+        if textures.chain(surfaces).chain(shaders).any(|n| n > max) {
+            return refused("declared");
+        }
+        Ok(())
+    }
+
+    /// The accepted version 2 world, whose meshes and textures are names, not bytes.
+    pub fn rigid3d_materials_world(&self) -> Option<&crate::rigid3d::materials::World> {
+        self.rigid3d_named.as_deref()
     }
 
     /// What the last accepted transaction changed.

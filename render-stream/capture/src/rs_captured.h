@@ -77,8 +77,9 @@ class PayloadBytes : public PageBytes {
   }
 };
 using PayloadPtr = std::shared_ptr<const PayloadBytes>;
-// Content hash (64 lowercase hex) -> the complete render-stream-texture/1 or
-// render-stream-mesh/1 payload. a persistent, copy-on-write map
+// Content hash (64 lowercase hex) -> the complete payload: render-stream-texture/1,
+// render-stream-mesh/1, render-stream-shader/1 or a rigid3d world's render-stream-mesh3d/1.
+// a persistent, copy-on-write map
 // (rs_shared_map.h), so a snapshot whose payloads did not move shares the previous one's map, and
 // the serving and budget code walks two maps over their differing chunks only. Its weight() is
 // payload_map_bytes().
@@ -159,10 +160,10 @@ struct PendingTexture {
 };
 
 namespace flipbooks { struct Frame; }
-namespace rigid3d { class World; }
+namespace rigid3d { class WorldBlock; }
 
 struct Captured {
-  std::shared_ptr<const rigid3d::World> rigid3d;
+  std::shared_ptr<const rigid3d::WorldBlock> rigid3d;
   std::shared_ptr<const tweens::Frame> tweens;  // Main-thread poses and Godot frame time.
   std::optional<std::uint64_t> flipbook_time_us;
   std::uint64_t flipbook_grant_epoch = 0;

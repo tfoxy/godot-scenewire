@@ -68,6 +68,10 @@ void rsc_set_digest_deferred(RsCore *h, int32_t on);
 int32_t rsc_enable_parameters_only(RsCore *h);
 int32_t rsc_enable_rigid3d(RsCore *h);
 void rsc_rigid3d_submitted(RsCore *h);
+// rigid3d 2: selected like rsc_enable_rigid3d, and one of the two for the receiver's life.
+int32_t rsc_enable_rigid3d_materials(RsCore *h);
+// rigid3d 2: a world resource's decoded arrays into vt, once; an empty Dictionary otherwise.
+void rsc_rigid3d_resource(RsCore *h, const uint8_t *hash, size_t hlen);
 // Next session: 0 inline, 1 deferred, 2 never. Returns 0 for an invalid policy.
 int32_t rsc_set_digest_policy(RsCore *h, int32_t policy);
 int32_t rsc_record_digest(RsCore *h, const uint8_t *data, size_t len, size_t offset);
@@ -369,5 +373,6 @@ constexpr uint8_t T_MATH = 7;
 constexpr uint8_t T_PACKED = 8;
 constexpr uint8_t T_RID = 9;
 constexpr uint8_t T_PACKED_STRINGS = 10;
+constexpr uint8_t T_BYTES = 11;
 
 }  // namespace rsc

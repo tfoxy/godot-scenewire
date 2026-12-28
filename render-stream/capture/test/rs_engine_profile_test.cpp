@@ -96,6 +96,27 @@ int main() {
   for (const EngineProfile *profile : kEngineProfiles) {
     check(rigid3d_refusal(*profile, false).empty(), "2D is refused by no engine profile");
   }
+  // Version 2 is refused as version 1 is, from the GRC_RIGID3D value the capture reads.
+  check(rigid3d_version("1") == 1 && rigid3d_version("2") == 2 && rigid3d_version("") == 0 &&
+            rigid3d_version("3") == 0,
+        "GRC_RIGID3D values");
+  check(rigid3d_refusal(kGodot451, rigid3d_version("2")).empty(), "rigid3d 2 on 4.5.1");
+  check(rigid3d_refusal(kGodot472, rigid3d_version("2")) ==
+            "rigid3d is not supported on engine 4.7.2",
+        "rigid3d 2 on 4.7.2");
+  check(fork && rigid3d_refusal(*fork, rigid3d_version("2")) ==
+                    "rigid3d is not supported on engine 4.7.2-e8990dcbf06a",
+        "rigid3d 2 on the fork of 4.7.2");
+  // Version 2's stream settings. Version 1 and a stream without rigid3d take any of them.
+  check(rigid3d_settings_refusal(2, "token", true, false) == nullptr, "rigid3d 2 settings");
+  const char *publish = rigid3d_settings_refusal(2, "token", true, true);
+  check(publish != nullptr &&
+            std::strcmp(publish, "GRC_RIGID3D=2 requires GRC_TEXTURE_PENDING unset or hold") == 0,
+        "rigid3d 2 refuses published unfinished textures");
+  for (const int version : {0, 1}) {
+    check(rigid3d_settings_refusal(version, "none", false, true) == nullptr,
+          "no settings refusal below rigid3d 2");
+  }
 
   // The explicit list is the old range.
   for (std::int64_t format = -1; format < 64; ++format) {

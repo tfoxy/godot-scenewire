@@ -1,8 +1,12 @@
-//! The bounded native rigid3d version 1 transaction block.
+//! The bounded native rigid3d transaction block. Version 1 carries its quads inline; version 2
+//! ([`materials`]) names meshes and textures that are fetched by hash.
 
 use crate::wire::{Error, F32s};
 
+pub mod materials;
+
 pub(crate) const VERSION: u32 = 1;
+pub(crate) const MATERIALS_VERSION: u32 = 2;
 pub(crate) const SIZE: [i64; 2] = [640, 360];
 const CAMERA_BYTES: usize = 61;
 const MESH_BYTES: usize = 103;

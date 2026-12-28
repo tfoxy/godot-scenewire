@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Loopback WebSocket relay for the rigid3d fixture, including one-shot controls."""
+"""Loopback WebSocket relay for the rigid3d fixture, including one-shot controls.
+
+With --resources the same port also carries the receiver's resource requests, and
+--hold keeps one of them back until a release file appears.
+"""
 import argparse
 import collections
 import hashlib
@@ -8,6 +12,8 @@ import io
 import json
 import os
 from pathlib import Path
+import queue
+import re
 import signal
 import socket
 import struct
@@ -23,6 +29,10 @@ WAIT_SPEC.loader.exec_module(wait_helpers)
 UP = "receiver-to-host"
 DOWN = "host-to-receiver"
 MAGIC = b"GRSO\r\n\x1a\n"
+RESOURCE = re.compile(rb"GET /resources/sha256/([0-9a-f]{64}) HTTP/1\.[01]")
+HOLD_SECONDS = 60
+END_SECONDS = 1
+METHODS = ("CONNECT", "DELETE", "GET", "HEAD", "OPTIONS", "PATCH", "POST", "PUT", "TRACE")
 
 
 def now_us():
@@ -538,6 +548,355 @@ class Relay:
                     raise RuntimeError(self.errors[0])
 
 
+class ResourceError(Exception):
+    """A fault of a resource connection. The text never quotes the peer's bytes."""
+
+
+def header_fields(lines):
+    fields = {}
+    for line in lines:
+        name, _, value = line.partition(b":")
+        fields[name.strip().lower()] = value.strip()
+    return fields
+
+
+def request_header(sock):
+    """The next request's header, or None if the peer closed between requests."""
+    try:
+        data = bytearray(sock.recv(1))
+    except ConnectionResetError:
+        return None
+    if not data:
+        return None
+    try:
+        while not data.endswith(b"\r\n\r\n"):
+            data.extend(exact(sock, 1))
+            if len(data) > 65536:
+                raise ResourceError("oversized request")
+    except (EOFError, ConnectionResetError):
+        raise ResourceError("a request was cut short") from None
+    return bytes(data)
+
+
+def resource_hash(header):
+    line = header.split(b"\r\n", 1)[0]
+    match = RESOURCE.fullmatch(line)
+    if match:
+        return match[1].decode()
+    method = line.split(b" ", 1)[0].decode("ascii", "replace")
+    raise ResourceError(f"unexpected {method} request" if method in METHODS
+                        else "unexpected request")
+
+
+def upgrade(header):
+    fields = header_fields(header.split(b"\r\n")[1:])
+    return fields.get(b"upgrade", b"").lower() == b"websocket"
+
+
+def answer_line(sock):
+    data = bytearray()
+    while not data.endswith(b"\r\n"):
+        data.extend(exact(sock, 1))
+        if len(data) > 65536:
+            raise ResourceError("oversized line in the host's answer")
+    return bytes(data)
+
+
+def read_answer(host):
+    """The whole answer as sent, its status and whether it closes the connection."""
+    try:
+        head = http_header(host)
+        lines = head[:-4].split(b"\r\n")
+        status = re.match(rb"HTTP/1\.[01] ([0-9]{3})(?: |$)", lines[0])
+        if not status:
+            raise ResourceError("the host's answer has no HTTP status")
+        fields = header_fields(lines[1:])
+        coding = fields.get(b"transfer-encoding")
+        body = bytearray()
+        if coding is not None and coding.lower() == b"chunked":
+            while True:
+                line = answer_line(host)
+                body += line
+                size = re.match(rb"([0-9a-fA-F]+)(?:;[^\r\n]*)?\r\n", line)
+                if not size:
+                    raise ResourceError("bad chunk size in the host's answer")
+                length = int(size[1], 16)
+                if not length:
+                    break
+                chunk = exact(host, length + 2)
+                if not chunk.endswith(b"\r\n"):
+                    raise ResourceError("bad chunk end in the host's answer")
+                body += chunk
+            line = b""
+            while line != b"\r\n":
+                line = answer_line(host)
+                body += line
+        elif coding is None and fields.get(b"content-length", b"").isdigit():
+            body += exact(host, int(fields[b"content-length"]))
+        else:
+            raise ResourceError("the host's answer has neither a length nor chunks")
+    except (EOFError, ConnectionResetError):
+        raise ResourceError("the host's answer was cut short") from None
+    closes = b"close" in [token.strip().lower()
+                          for token in fields.get(b"connection", b"").split(b",")]
+    return head + bytes(body), int(status[1]), closes
+
+
+def last_ordinal(path):
+    """The ordinal of the last complete row, or 0 with none."""
+    rows = wait_helpers.records(path)
+    return rows[-1]["ordinal"] if rows else 0
+
+
+class Prefetched:
+    """A socket whose first bytes have already been read off it."""
+
+    def __init__(self, sock, data):
+        self.sock = sock
+        self.data = data
+
+    def recv(self, count):
+        if not self.data:
+            return self.sock.recv(count)
+        part, self.data = self.data[:count], self.data[count:]
+        return part
+
+    def __getattr__(self, name):
+        return getattr(self.sock, name)
+
+
+class ResourceRelay(Relay):
+    """One WebSocket, and beside it the resource requests, on one port.
+
+    Only the WebSocket is a numbered connection: the rows of resource requests
+    carry no connection number. Threads of the requests can outlive the journal,
+    so every write of a row is under self.end, and none follows close_journal.
+    The signal handler runs on the main thread and takes self.end and self.lock,
+    so nothing else on that thread may write the journal.
+    """
+
+    def __init__(self, args, log):
+        super().__init__(args, log)
+        self.state = threading.Lock()
+        self.websocket = queue.Queue()
+        self.websocket_seen = False
+        self.stopping = False
+        self.peers = {}  # thread of an accepted socket -> socket
+        self.hold_claimed = False
+        self.hold_begun = False
+        self.holder = None
+        self.end = threading.RLock()
+        self.ended = False
+
+    def note(self, event, **fields):
+        # Held over both halves: a closing or a signal writes this row whole or not at all.
+        with self.end:
+            super().note(event, **fields)
+
+    def reserve(self, event, **fields):
+        with self.end:
+            if self.ended:
+                # Takes no ordinal and is never written.
+                return SimpleNamespace(resolved=False, row=dict(t_us=now_us(), event=event, **fields))
+            return super().reserve(event, **fields)
+
+    def resolve(self, slot):
+        with self.end:
+            if not self.ended:
+                super().resolve(slot)
+
+    def terminate(self, number, frame):
+        self.end.acquire()  # held to the end, after a closing or a row under way
+        super().terminate(number, frame)
+
+    def close_journal(self):
+        """Write every resolved row and let none follow.
+
+        A row still reserved is left out, so a row behind it shows its ordinal as missing.
+        """
+        with self.end, self.lock:
+            while self.pending:
+                slot = self.pending.popleft()
+                if slot.resolved:
+                    print(json.dumps(slot.row), file=self.log, flush=True)
+            self.ended = True
+
+    def serve(self):
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen(16)
+            print(listener.getsockname()[1], flush=True)
+            if self.args.start_file:
+                wait_helpers.wait_for(self.args.start_file.parent, self.args.start_file.exists, 60)
+            acceptor = threading.Thread(target=self.accept, args=(listener,), daemon=True)
+            acceptor.start()
+            try:
+                self.serve_websocket()
+            finally:
+                self.stop_resources(listener, acceptor)
+        if self.errors:
+            raise RuntimeError(self.errors[0])
+
+    def serve_websocket(self):
+        try:
+            client, header = self.websocket.get(timeout=60)
+        except queue.Empty:
+            raise RuntimeError("no WebSocket connection within 60 s") from None
+        with client, socket.create_connection(("127.0.0.1", self.args.port), timeout=60) as host:
+            client.settimeout(60)
+            for sock in (client, host):
+                sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            self.bridge(Prefetched(client, header), host)
+
+    def accept(self, listener):
+        while True:
+            try:
+                client, _ = listener.accept()
+            except OSError:
+                return
+            with self.state:
+                if self.stopping:
+                    client.close()
+                    return
+                thread = threading.Thread(target=self.handle_peer, args=(client,), daemon=True)
+                self.peers[thread] = client
+                thread.start()
+
+    def handle_peer(self, client):
+        keep = False
+        try:
+            client.settimeout(None)
+            client.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            header = request_header(client)
+            if header is None:
+                return
+            if upgrade(header):
+                with self.state:
+                    if self.websocket_seen:
+                        raise ResourceError("a second WebSocket connection")
+                    self.websocket_seen = keep = True
+                    del self.peers[threading.current_thread()]
+                self.websocket.put((client, header))
+                return
+            while header is not None and not self.resource(client, header):
+                header = request_header(client)
+        except ResourceError as error:
+            self.errors.append(f"resource connection: {error}")
+        except Exception as error:
+            # An unforeseen exception's text could quote the peer's bytes.
+            self.errors.append(f"resource connection: {type(error).__name__}")
+        finally:
+            if not keep:
+                client.close()
+
+    def resource(self, client, header):
+        """Serve one request. True if the answer closes the connection."""
+        digest = resource_hash(header)
+        point = self.claim_hold(digest)
+        self.note("http-request", method="GET", hash=digest)
+        if point == "request":
+            self.hold(point, digest)
+        with socket.create_connection(("127.0.0.1", self.args.port), timeout=60) as host:
+            host.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            host.sendall(header)
+            answer, status, closes = read_answer(host)
+        if point == "response":
+            self.hold(point, digest)
+        self.note("http-response", hash=digest, status=status)
+        client.sendall(answer)
+        return closes
+
+    def claim_hold(self, digest):
+        """Where to hold this request: only the first one for the held hash is held."""
+        with self.state:
+            if self.hold_claimed or not self.args.hold or self.args.hold[1] != digest:
+                return None
+            self.hold_claimed = True
+            return self.args.hold[0]
+
+    def hold(self, point, digest):
+        self.holder = threading.current_thread()
+        self.hold_begun = True
+        self.note("hold", hash=digest, point=point)
+        try:
+            wait_helpers.wait_for(self.args.release_file.parent, self.args.release_file.exists,
+                                  HOLD_SECONDS)
+        except TimeoutError:
+            raise ResourceError("the hold's release file did not appear in time") from None
+        # A request whose release was seen is under way: a WebSocket that ends from here on waits
+        # for its answer. So this comes before the row that says so.
+        self.holder = None
+        self.note("release", hash=digest, point=point, **self.on_record(point))
+
+    def on_record(self, point):
+        """How far the other journals had got when the release was seen."""
+        if point == "request":
+            return {"host_ordinal": last_ordinal(self.args.host_log)}
+        journal = self.args.observations / "observations.jsonl"
+        rows = journal.read_bytes() if journal.exists() else b""
+        # The same count as the driver's and the judge's: bytes through the last newline.
+        return {"journal_offset": rows.rfind(b"\n") + 1,
+                "driver_ordinal": last_ordinal(self.args.driver_log)}
+
+    def stop_resources(self, listener, acceptor):
+        with self.state:
+            self.stopping = True
+        listener.shutdown(socket.SHUT_RDWR)
+        acceptor.join(END_SECONDS)
+        with self.state:
+            peers = dict(self.peers)
+        holder = self.holder
+        if holder:
+            self.errors.append("the WebSocket ended during a hold")
+            peers.pop(holder, None)
+        # An idle connection now reads its end; a request under way may still finish.
+        for client in peers.values():
+            try:
+                client.shutdown(socket.SHUT_RD)
+            except OSError:
+                pass
+        deadline = time.monotonic() + END_SECONDS
+        for thread in peers:
+            thread.join(max(0, deadline - time.monotonic()))
+        if any(thread.is_alive() for thread in peers):
+            self.errors.append("a resource request was unanswered when the WebSocket ended")
+        if self.args.hold and not self.hold_begun:
+            self.errors.append("the hold asked for never happened")
+        # On a thread of its own: the signal handler would wait for a lock the main thread held.
+        closer = threading.Thread(target=self.close_journal)
+        closer.start()
+        closer.join()
+
+
+def check_resources(parser, args):
+    """Refuse options that do not go together, and split --hold into point and hash."""
+    if not args.resources:
+        if any(value is not None
+               for value in (args.hold, args.release_file, args.driver_log, args.host_log)):
+            parser.error("the hold options need --resources")
+        return
+    if args.fault or args.cut_file or args.late_ack:
+        parser.error("--resources cannot be combined with --fault, --cut-file or --late-ack")
+    point = None
+    if args.hold is not None:
+        point, _, digest = args.hold.partition(":")
+        if point not in ("request", "response") or not re.fullmatch("[0-9a-f]{64}", digest):
+            parser.error("invalid hold")
+        if not args.release_file:
+            parser.error("a hold needs --release-file")
+        if point == "request" and not args.host_log:
+            parser.error("a request hold needs --host-log")
+        if point == "response" and not (args.observations and args.driver_log):
+            parser.error("a response hold needs --observations and --driver-log")
+        args.hold = (point, digest)
+    elif args.release_file:
+        parser.error("--release-file needs --hold")
+    if args.driver_log and point != "response":
+        parser.error("--driver-log is only for a response hold")
+    if args.host_log and point != "request":
+        parser.error("--host-log is only for a request hold")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, required=True)
@@ -551,6 +910,13 @@ def main():
     parser.add_argument("--observations", type=Path)
     parser.add_argument("--finish-file", type=Path)
     parser.add_argument("--tap", type=Path)
+    parser.add_argument("--resources", action="store_true",
+                        help="also pass resource requests on the port, beside the one WebSocket")
+    parser.add_argument("--hold", metavar="POINT:SHA256",
+                        help="hold the first request for this resource: request or response")
+    parser.add_argument("--release-file", type=Path, help="the hold ends once this file exists")
+    parser.add_argument("--driver-log", type=Path, help="the driver's journal, for a response hold")
+    parser.add_argument("--host-log", type=Path, help="the host's journal, for a request hold")
     args = parser.parse_args()
     if args.late_ack and not (args.observations and args.finish_file and args.tap):
         parser.error("late acknowledgement requires observation, finish and tap paths")
@@ -560,8 +926,9 @@ def main():
             parser.error("invalid fault")
     if sum(bool(v) for v in (args.fault, args.cut_file, args.late_ack)) > 1:
         parser.error("select at most one control")
+    check_resources(parser, args)
     with args.out.open("x") as log:
-        relay = Relay(args, log)
+        relay = (ResourceRelay if args.resources else Relay)(args, log)
         signal.signal(signal.SIGTERM, relay.terminate)
         relay.serve()
 

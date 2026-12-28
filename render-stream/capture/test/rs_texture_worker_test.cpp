@@ -587,6 +587,55 @@ void test_astc_mirror() {
   texture_delivery_set_policy(DeliveryPolicy());
 }
 
+// A generated form above the payload limit is left off its entry, neither it nor its opacity map is
+// among the snapshot's bodies, and its pending name goes once the encode has settled.
+void test_astc_over_limit() {
+  using namespace grc::rs;
+  BasisConfig config;
+  config.codec = GeneratedCodec::Astc;
+  config.astc_opacity = true;
+  config.min_px = 1;
+  texture_delivery_set_basis(true, config);
+  DeliveryPolicy policy;
+  policy.mode = "astc";
+  texture_delivery_set_policy(policy);
+  Mirror mirror;
+  mirror.set_root(kRootViewport, kRootCanvas, kRootXform);
+  BasisJobPtr queued;
+  // Forms are named pending by a live-only stream, and only while a viewer wants them.
+  mirror.set_basis_submit([&queued](const BasisJobPtr &job) { queued = job; return true; }, true);
+  mirror.update_live_basis_demand(BasisDemand::from_hello("astc,decoded", "astc", "gsw-canvas", "astc"));
+  PayloadPtr bytes;
+  const auto copy = ramp_copy(16, 16, 9, 255, &bytes);
+  mirror.texture_2d_create(400, copy, bytes, 1);
+  drawing_item(&mirror, 600, 400, 1);
+  mirror.service_basis(true, false);
+  check(queued && mirror.snapshot(1, 1).state.textures[0].pending_astc,
+        "the form is named pending while its encode runs");
+  if (queued) {
+    run_basis_job(queued.get(), config);
+    const auto &out = queued->outcome();
+    check(out.ok && out.body != nullptr && !out.opacity.hash.empty(), "the encode makes a form");
+    if (out.body != nullptr) {
+      texture_delivery_set_payload_limit(out.body->identity_size() - 1);
+      check(mirror.service_basis(true, false) == 1 &&
+                mirror.basis_prepare_result(400) == BasisResult::Encoded,
+            "the finished encode settles although its form is above the limit");
+      const auto frame = mirror.snapshot(2, 2);
+      const auto &entry = frame.state.textures[0];
+      check(entry.hash == copy.hash && entry.variants.empty() && !entry.pending_astc &&
+                !entry.pending_astc4096,
+            "the entry keeps its decoded body, offers no form and names none pending");
+      check(frame.payloads.count(copy.hash) == 1 && frame.payloads.count(out.hash) == 0 &&
+                frame.payloads.count(out.opacity.hash) == 0,
+            "no body of the left-out form is served");
+    }
+  }
+  texture_delivery_set_payload_limit(0);
+  texture_delivery_set_basis(false, BasisConfig());
+  texture_delivery_set_policy(DeliveryPolicy());
+}
+
 void test_basis_prepare_result() {
   using namespace grc::rs;
   BasisConfig config;
@@ -1257,6 +1306,7 @@ int main() {
   test_astc_reduced_jobs();
   test_astc_reduced_eager();
   test_astc_mirror();
+  test_astc_over_limit();
   test_basis_prepare_result();
   test_live_basis_copy_settlement();
   test_live_basis_obsolete_work();

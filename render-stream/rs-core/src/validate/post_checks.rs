@@ -85,6 +85,12 @@ impl Validator {
                 shader_names(s, inline_max, &mut |h, r| add(h, r, false, 1));
             }
         }
+        // rigid3d 2: the world's payloads are named as the tables' are, and are never inline.
+        for (world, by) in [(&self.rigid3d_named, -1), (&self.tx.rigid3d_named, 1)] {
+            for hash in world.iter().flat_map(|w| w.hashes()) {
+                add(hash, false, false, by);
+            }
+        }
         // W11d: the records before a transport skip named skipped states (transport_skip).
         let since_tx: &[Hash] = if self.skipping { &[] } else { &self.since_tx };
         for h in since_tx {

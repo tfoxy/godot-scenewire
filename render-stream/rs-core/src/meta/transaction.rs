@@ -862,7 +862,7 @@ pub(super) fn check_transaction(ck: &mut Ck, meta: Value, tx: &mut TxMeta) -> Re
         n += 1;
     }
     ck.blocks(blocks, &names[..n], Some(&types_buf[..n]), &mut tx.blocks)?;
-    if tx.has_rigid3d && !crate::rigid3d::valid_count(tx.blocks[n - 1].count) {
+    if tx.has_rigid3d && !tx.valid_rigid3d_count(tx.blocks[n - 1].count) {
         return Err(ck.err("rigid3d-count", "invalid rigid3d descriptor count"));
     }
     Ok(())

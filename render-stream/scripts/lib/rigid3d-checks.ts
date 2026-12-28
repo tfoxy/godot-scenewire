@@ -11,7 +11,15 @@ import {
 import { pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { decodePngRgba } from "./gate-minus1-checks";
-import { amended, guardTranscript, Judgment, known } from "./rigid3d-records";
+import {
+  amended,
+  type GuardRecords,
+  guardTranscript,
+  Judgment,
+  journalTable,
+  known,
+  type Table,
+} from "./rigid3d-records";
 
 export type Point = [number, number];
 export type Vec3 = [number, number, number];
@@ -38,7 +46,9 @@ export type Leg =
   | "late-ack-end"
   | "center-stuck"
   | "pose"
-  | "unarmed-peer";
+  | "unarmed-peer"
+  | "retire"
+  | "late-join";
 
 export interface PictureRef {
   run: string;
@@ -51,11 +61,14 @@ export interface MeshPose {
   color: 1 | 2;
   pose: Pose;
 }
-export interface WorldValues {
+/** What the world of every scene holds, and the judge itself reads. */
+export interface SceneWorld {
   camera: Pose;
+  hud: Rgba;
+}
+export interface WorldValues extends SceneWorld {
   front: Pose | null;
   rear: Pose;
-  hud: Rgba;
 }
 
 interface MeshGeometry {
@@ -137,6 +150,8 @@ export interface ReceiverRecord {
   viewport?: Point;
   camera?: Pose;
   meshes?: MeshPose[];
+  /** The objects of a scene that names more than a pose; the scene types it. */
+  objects?: unknown;
   png?: string;
   stage?: AckStage;
   sent_us?: number;
@@ -300,8 +315,8 @@ const FRAME_FIELDS = [
 // The receiver's deadline for a queued submitted ACK.
 const SUBMIT_TIMEOUT_US = 5_000_000;
 
-// Every event the relay writes.
-const RELAY_EVENTS: ReadonlySet<unknown> = new Set([
+// Every event the relay writes for any scene. A scene adds what it alone has.
+export const RELAY_EVENTS: ReadonlySet<unknown> = new Set([
   "frame",
   "undelivered",
   "truncated",
@@ -314,7 +329,7 @@ const RELAY_EVENTS: ReadonlySet<unknown> = new Set([
 
 /**
  * Every event receiver.gd and rs_rigid3d_observer.gd write to a receiver
- * journal. Another protocol version adds its events here.
+ * journal for any scene. Another protocol version's scene adds its own.
  */
 export const RECEIVER_EVENTS: ReadonlySet<string> = new Set([
   "policies",
@@ -372,6 +387,10 @@ export interface Transcript {
   pictureFlaws?: PictureFlaw[];
   /** The capture summary lists a connection that has no tap journal. */
   unloggedConnection?: boolean;
+  /** What the scene's `readRecords` returned. */
+  sceneRecords?: unknown;
+  /** The run the scene compares this leg with. */
+  sibling?: Transcript;
 }
 export interface PictureFlaw {
   verdict: "fail" | "unknown";
@@ -417,7 +436,7 @@ const YELLOW: Rgba = [255, 255, 0, 255];
 const WHITE: Rgba = [255, 255, 255, 255];
 const CYAN: Rgba = [0, 255, 255, 255];
 const MAGENTA: Rgba = [255, 0, 255, 255];
-const HUD_RECT = [308, 148, 332, 160] as const;
+export const HUD_RECT = [308, 148, 332, 160] as const;
 const DEFAULT_CAMERA: CameraArgument = [0, 0, 0, 0, 0, 0];
 const PALETTE = [BLACK, RED, BLUE, GREEN, YELLOW, WHITE, CYAN, MAGENTA];
 const COLOR_TOLERANCE = 8;
@@ -426,7 +445,7 @@ const EDGE_TOLERANCE = 2;
 // edgeShown accepts a color change within EDGE_TOLERANCE of an edge point, and
 // pixel centers place a change up to half a pixel diagonal off its edge: a
 // straight edge of any direction is sure to survive this shift.
-const PERMITTED_SHIFT = EDGE_TOLERANCE - Math.SQRT1_2;
+export const PERMITTED_SHIFT = EDGE_TOLERANCE - Math.SQRT1_2;
 // The search for such a shift splits no rectangle of shifts with both half sides
 // this or less. It accepts what is left of one if its middle explains the picture
 // with the content's rounding grown by the larger half side, so that rounding in
@@ -435,7 +454,7 @@ const PERMITTED_SHIFT = EDGE_TOLERANCE - Math.SQRT1_2;
 // than 0.00003 px over CENTER_ROUNDING.
 const SHIFT_LIMIT = 0.00001;
 // How far from a pixel center, in x and y, a renderer may sample that pixel.
-const CENTER_ROUNDING = 0.01;
+export const CENTER_ROUNDING = 0.01;
 // A pixel whose center lies farther than this from an edge point cannot change
 // whether a picture shows that point. edgeShown compares neighbor pixels whose
 // midpoint lies within EDGE_TOLERANCE (their centers within 2.5 px), and reads
@@ -443,6 +462,10 @@ const CENTER_ROUNDING = 0.01;
 const SEARCH_RADIUS = 3;
 // An edge point with more colorings of the tied pixels around it is not judged.
 const MAX_COLORINGS = 1 << 14;
+
+function countWord(count: number): string {
+  return ["no", "one", "two", "three", "four"][count] ?? String(count);
+}
 
 function translated(x: number, y: number, z: number): Pose {
   return [
@@ -493,7 +516,7 @@ function dot(a: Vec3, b: Vec3): number {
 function subtract(a: Vec3, b: Vec3): Vec3 {
   return [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
 }
-function hudContains(x: number, y: number): boolean {
+export function hudContains(x: number, y: number): boolean {
   return (
     x >= HUD_RECT[0] && x < HUD_RECT[2] && y >= HUD_RECT[1] && y < HUD_RECT[3]
   );
@@ -557,26 +580,29 @@ function clipDepth(polygon: Vec3[], depth: number, near: boolean): Vec3[] {
   }
   return result;
 }
-function project(world: WorldValues, mesh: Pose | null, half: number): Point[] {
-  if (!mesh || world.camera[3][2] <= mesh[3][2]) return [];
-  const polygon: Vec3[] = [
-    [-half, -half],
-    [half, -half],
-    [half, half],
-    [-half, half],
-  ].map(([x, y]) => {
-    const p = subtract(
-      [mesh[3][0] + x, mesh[3][1] + y, mesh[3][2]],
-      world.camera[3],
-    );
-    return [
-      dot(p, world.camera[0]),
-      dot(p, world.camera[1]),
-      -dot(p, world.camera[2]),
-    ];
+/** A convex polygon of the world in the picture, cut at the near and far limits. */
+export function projectPolygon(
+  camera: Pose,
+  corners: readonly Vec3[],
+): Point[] {
+  const polygon = corners.map((corner): Vec3 => {
+    const p = subtract(corner, camera[3]);
+    return [dot(p, camera[0]), dot(p, camera[1]), -dot(p, camera[2])];
   });
   return clipDepth(clipDepth(polygon, 0.1, true), 20, false).map(
     ([x, y, z]) => [320 + (180 * x) / z, 180 - (180 * y) / z],
+  );
+}
+function project(world: WorldValues, mesh: Pose | null, half: number): Point[] {
+  if (!mesh || world.camera[3][2] <= mesh[3][2]) return [];
+  return projectPolygon(
+    world.camera,
+    [
+      [-half, -half],
+      [half, -half],
+      [half, half],
+      [-half, half],
+    ].map(([x, y]) => [mesh[3][0] + x, mesh[3][1] + y, mesh[3][2]]),
   );
 }
 function cross(a: Point, b: Point): number {
@@ -954,7 +980,7 @@ function someShift(
  * How many whole pixels in x and y from its place a picture draws the HUD, or
  * nothing when the pixels of the HUD's color are not one rectangle of its size.
  */
-function hudMove(
+export function hudMove(
   picture: Pick<Picture, "data">,
   color: Rgba,
 ): Point | undefined {
@@ -975,38 +1001,77 @@ function hudMove(
     ? [x0 - left, y0 - top]
     : undefined;
 }
+/** A pixel center, and what the 3D content has to draw there. */
+export type ShiftPixel<T> = readonly [x: number, y: number, shows: T];
+/** A place where a picture can have the HUD. */
+export interface HudPlace<T> {
+  /** Whole pixels from the HUD's own place. */
+  moved: Point;
+  /**
+   * The pixels beside the HUD at this place that a shift can change. The search
+   * reorders them.
+   */
+  pixels: ShiftPixel<T>[];
+}
+/**
+ * Whether one permitted shift of the 3D content draws every pixel of one of the
+ * places, `content` saying whether the content has what a pixel shows within
+ * `half` of a point. The content is rounded pixel by pixel, the moved HUD as a
+ * whole, by one offset of up to CENTER_ROUNDING in x and in y. A HUD (kx, ky)
+ * whole pixels from its place moved along, by a shift within half a pixel and
+ * that rounding of (kx, ky), and only those shifts are searched; one in its
+ * place may also have stayed there, under any shift.
+ */
+export function drawnShifted<T>(
+  places: readonly HudPlace<T>[],
+  content: (shows: T, at: Point, half: number) => boolean,
+): boolean {
+  const r = CENTER_ROUNDING;
+  return places.some(({ moved, pixels }) => {
+    const stayed = moved[0] === 0 && moved[1] === 0;
+    // The shifts along one axis under which the HUD can be at this place.
+    const range = (k: number): [number, number] =>
+      stayed
+        ? [-PERMITTED_SHIFT, PERMITTED_SHIFT]
+        : [
+            Math.max(k - 0.5 - r, -PERMITTED_SHIFT),
+            Math.min(k + 0.5 + r, PERMITTED_SHIFT),
+          ];
+    return someShift(range(moved[0]), range(moved[1]), (dx, dy, half) => {
+      const failed = pixels.findIndex(
+        ([x, y, shows]) => !content(shows, [x - dx, y - dy], half),
+      );
+      // The pixel that ruled this shift out likely rules out the next one too.
+      if (failed > 0) pixels.unshift(...pixels.splice(failed, 1));
+      return failed < 0;
+    });
+  });
+}
 /**
  * Whether a picture is the model's own with the 3D content drawn shifted by one
  * permitted shift, and the HUD either left in place or moved along: one shift and
- * one place of the HUD for every pixel that such a shift can change. The content
- * is rounded pixel by pixel, the moved HUD as a whole, by one offset of up to
- * CENTER_ROUNDING in x and in y. No quad has a HUD color, so the picture itself
- * says where the HUD is (hudMove), or no shift draws the picture. A HUD found
- * (kx, ky) whole pixels from its place moved along, by a shift within half a
- * pixel and that rounding of (kx, ky), and only those shifts are searched; one
- * found in its place may also have stayed there, under any shift. `first` are
- * pixels likely to differ.
+ * one place of the HUD for every pixel that such a shift can change. No quad has
+ * a HUD color, so the picture itself says where the HUD is (hudMove), or no shift
+ * draws the picture. `first` are pixels likely to differ.
  */
-function drawnShifted(
+function modelDrawnShifted(
   picture: Pick<Picture, "data">,
   { world, interiors }: Pick<Model, "world" | "interiors">,
   first: number[],
 ): boolean {
   const moved = hudMove(picture, world.hud);
   if (!moved) return false;
-  const stayed = moved[0] === 0 && moved[1] === 0;
   const edges = visibleEdges(world, false);
   const hud = PALETTE.findIndex((c) => c.every((v, i) => v === world.hud[i]));
   const pixels = new Set(first);
   for (let i = 0; i < interiors.length; i++) if (!interiors[i]) pixels.add(i);
-  const near = [...pixels].map(
-    (i) =>
-      [
-        (i % WIDTH) + 0.5,
-        Math.floor(i / WIDTH) + 0.5,
-        pixelColor(picture.data, i),
-      ] as const,
-  );
+  const near: ShiftPixel<number>[] = [];
+  for (const i of pixels) {
+    const color = pixelColor(picture.data, i);
+    // The HUD's pixels are all of its color and no others are (hudMove).
+    if (color !== hud)
+      near.push([(i % WIDTH) + 0.5, Math.floor(i / WIDTH) + 0.5, color]);
+  }
   // Whether the 3D content has a color within `half` of a point.
   const content = (color: number, at: Point, half: number) =>
     color === sceneIndex(world, ...at) ||
@@ -1014,29 +1079,11 @@ function drawnShifted(
       (e) =>
         (e.left === color || e.right === color) && meetsSquare(e, at, half),
     );
-  const r = CENTER_ROUNDING;
-  // The shifts along one axis under which the HUD can be where it was found.
-  const range = (k: number): [number, number] =>
-    stayed
-      ? [-PERMITTED_SHIFT, PERMITTED_SHIFT]
-      : [
-          Math.max(k - 0.5 - r, -PERMITTED_SHIFT),
-          Math.min(k + 0.5 + r, PERMITTED_SHIFT),
-        ];
-  return someShift(range(moved[0]), range(moved[1]), (dx, dy, half) => {
-    // The HUD's pixels are all of its color and no others are (hudMove).
-    const failed = near.findIndex(
-      ([x, y, color]) =>
-        color !== hud && !content(color, [x - dx, y - dy], half),
-    );
-    // The pixel that ruled this shift out likely rules out the next one too.
-    if (failed > 0) near.unshift(...near.splice(failed, 1));
-    return failed < 0;
-  });
+  return drawnShifted([{ moved, pixels: near }], content);
 }
 /**
  * The edge mismatches of a picture. With the interior pixels agreeing, there are
- * none when drawnShifted finds one permitted shift that draws the whole picture:
+ * none when modelDrawnShifted finds one permitted shift that draws the whole picture:
  * edge points judged one by one would let each edge lie off in its own
  * direction. Otherwise the count is of the edge points whose color change the
  * picture misses, and at least 1, since a wrong picture can miss none. A right
@@ -1062,7 +1109,9 @@ function edgeMismatches(
   const first = missed.flatMap(({ point }) =>
     pixelsNear(point, EDGE_TOLERANCE),
   );
-  return drawnShifted(picture, model, first) ? 0 : Math.max(missed.length, 1);
+  return modelDrawnShifted(picture, model, first)
+    ? 0
+    : Math.max(missed.length, 1);
 }
 /**
  * Whether the judge would refuse the model's own picture without a quad: an
@@ -1139,7 +1188,7 @@ export function modelRgba(model: Pick<Model, "pixels">): Uint8Array {
   });
   return data;
 }
-function matches(data: Uint8Array, index: number, color: Rgba): boolean {
+export function matches(data: Uint8Array, index: number, color: Rgba): boolean {
   return color.every(
     (v, i) => Math.abs(v - data[index * 4 + i]) <= COLOR_TOLERANCE,
   );
@@ -1173,13 +1222,15 @@ export function clickPictureMatches(picture: Picture, step: number): boolean {
   );
 }
 
-function need(value: unknown, reason: string): asserts value {
+/** Missing evidence: the verdict is unknown. */
+export function need(value: unknown, reason: string): asserts value {
   if (!value) throw new Judgment("unknown", reason);
 }
-function requireFact(value: unknown, reason: string): asserts value {
+/** Contradicting evidence: the verdict is fail. */
+export function requireFact(value: unknown, reason: string): asserts value {
   if (!value) throw new Judgment("fail", reason);
 }
-function finite(value: unknown): value is number {
+export function finite(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value);
 }
 function isCount(value: unknown): boolean {
@@ -1191,7 +1242,7 @@ function barrierFlags(row: HostRecord): unknown[] {
     (flag) => known(row, flag),
   );
 }
-function poseValid(value: unknown): value is Pose {
+export function poseValid(value: unknown): value is Pose {
   return (
     Array.isArray(value) &&
     value.length === 4 &&
@@ -1201,7 +1252,7 @@ function poseValid(value: unknown): value is Pose {
     )
   );
 }
-function samePose(a: Pose | null, b: Pose | null): boolean {
+export function samePose(a: Pose | null, b: Pose | null): boolean {
   if (a === null || b === null) return a === b;
   return a.every((column, i) =>
     column.every(
@@ -1476,6 +1527,25 @@ function sameMeshes(a: MeshPose[], b: MeshPose[]): boolean {
   );
 }
 
+const LEGS: readonly Leg[] = [
+  "direct",
+  "live",
+  "local-reference",
+  "no-send",
+  "delay",
+  "fault-none",
+  "fault-submit",
+  "fault-draw",
+  "fault-malformed",
+  "fault-disconnect",
+  "invalid-camera",
+  "invalid-geometry",
+  "late-ack-close",
+  "late-ack-end",
+  "center-stuck",
+  "pose",
+  "unarmed-peer",
+];
 const CLICK_LEGS = new Set<Leg>([
   "direct",
   "live",
@@ -1531,7 +1601,7 @@ interface StateExpectation {
   row: HostRecord;
   step: number;
   valid: boolean;
-  world: WorldValues;
+  world: SceneWorld;
 }
 interface PictureJoin {
   accepted: ReceiverRecord;
@@ -1737,10 +1807,281 @@ function finalSendAtDisarm(records: LiveRecord[], row: LiveRecord): boolean {
   );
 }
 
-/** Immutable models and scores keyed by world, step and picture content hash. */
+/** Where the host's state rows stand: the step, and whether the view is valid. */
+export interface SceneStep {
+  step: number;
+  valid: boolean;
+}
+/** What a leg's script asks of a run. */
+export interface LegScript {
+  /** The leg's clicks in order, and the object each one must hit. */
+  points: readonly Point[];
+  recipients: readonly string[];
+  /** The step the leg ends in. */
+  finalStep: number;
+  /** The steps whose pictures a leg without a fault must present. */
+  shows: readonly number[];
+  /**
+   * A press that the driver tries after click `afterClick`, once a newer picture
+   * waits for its resources. It aims at the last ready picture, and the gate of
+   * every press has to refuse it.
+   */
+  pressDuringWait?: { afterClick: number; position: Point };
+}
+/**
+ * What a picture says about the state it should show, of the whole picture or
+ * of one region. The two answers give different verdicts, so they are two
+ * questions: no rule can read an open one as a contradiction.
+ */
+export interface PictureVerdict {
+  /** What contradicts the state. The only answer that fails a leg. */
+  fault(region?: string): string | undefined;
+  /** What this picture cannot show: unknown, unless something else fails. */
+  open(region?: string): string | undefined;
+}
+export type PictureScorer = (picture: Picture, step: number) => PictureVerdict;
+
+/** A leg's JSONL files, and those of each receiver's observations. */
+export interface RecordPaths {
+  journals: string[];
+  receiver?: string;
+  receiver2?: string;
+}
+export type SceneCheck = [name: string, run: () => string | Promise<string>];
+/** What a scene's own checks take from the judge. */
+export type SceneJudge = Pick<
+  Judge,
+  | "leg"
+  | "transcript"
+  | "pictureCache"
+  | "observations"
+  | "sends"
+  | "host"
+  | "scene"
+  | "state"
+  | "joined"
+  | "picture"
+  | "score"
+  | "presses"
+  | "connection"
+>;
+
+/**
+ * What the judge takes from the scene of a run. A scene is the fixture's content
+ * with the protocol version that carries it. Identity, order, acknowledgement and
+ * input rules belong to the Judge. A scene only receives worlds it built.
+ */
+export interface Scene {
+  /** Keeps one scene's models and scores apart from another's. */
+  name: string;
+  legs: {
+    all: readonly Leg[];
+    /** The driver clicks, and the run has to reach the last scripted state. */
+    click: ReadonlySet<Leg>;
+    /** The host leaves a labeled first picture before the initial state. */
+    prelude: ReadonlySet<Leg>;
+    /** A fault ends the leg before any gesture. */
+    fault: ReadonlySet<Leg>;
+    /** The host's view turns invalid for a while, and is refused. */
+    invalid: ReadonlySet<Leg>;
+    /** An acknowledgement is still on its way when the connection ends. */
+    late: ReadonlySet<Leg>;
+    /** The receiver connects to the host without the relay. */
+    unrelayed: ReadonlySet<Leg>;
+    /**
+     * A second receiver joins, watched by its own observer driver, after a
+     * drained barrier has closed the first one's input.
+     */
+    secondReceiver: ReadonlySet<Leg>;
+    /** Delivery is held back, past samples that differ. */
+    delayed: ReadonlySet<Leg>;
+  };
+  /** The leg whose pictures must equal those of the run in `../live`. */
+  comparedWithLive?: Leg;
+  /** Leg `of` is compared with the run in `../<leg>`. */
+  sibling?: { leg: Leg; of: Leg };
+  /** The fields that the rows of the scene's journals carry. */
+  table: Table;
+  /** Every event the scene's relay writes. */
+  relayEvents: ReadonlySet<unknown>;
+  /** Every event the scene's receivers write. */
+  receiverEvents: ReadonlySet<string>;
+  /**
+   * Further receiver events whose row names a picture, each held to the whole
+   * identity of its acceptance. A `png` on one was saved for diagnosis and is
+   * never the drawn picture.
+   */
+  pictureRowEvents: ReadonlySet<string>;
+  /**
+   * The filename of the PNG that a receiver row names, or undefined when a
+   * number that is part of it is not one.
+   */
+  pngName(row: ReceiverRecord): string | undefined;
+  script(leg: Leg): LegScript;
+  /** The causes of the host's state rows on the leg, in order. */
+  causes(leg: Leg): readonly string[];
+  stepBeforeStart(leg: Leg): number;
+  /** Where the state row, one of the leg's causes, leaves the host. */
+  stepAfter(row: HostRecord, from: SceneStep, leg: Leg): SceneStep;
+  /** The highest step the driver may consider. */
+  maxStep: number;
+  /** A step as a report names it. */
+  stepName(step: number): string;
+  /** Whether a state row is the change that a press made. */
+  byPress(row: HostRecord): boolean;
+  expectedWorld(step: number, pose: CameraArgument): SceneWorld;
+  /** The world a host state or sample row read from its nodes. */
+  worldOf(row: HostRecord): SceneWorld;
+  sameWorld(a: SceneWorld, b: SceneWorld): boolean;
+  /** Whether both the HUD and the 3D part differ. */
+  layersChanged(a: SceneWorld, b: SceneWorld): boolean;
+  /**
+   * Judges the content that the host's sample and state rows record. `verify`
+   * holds a rule's unknown back, so that a later contradiction still fails.
+   */
+  checkContent(
+    host: readonly HostRecord[],
+    worldAt: (version: number | undefined) => SceneWorld,
+    leg: Leg,
+    verify: (rule: () => void) => void,
+  ): void;
+  /** The receiver row field that holds the objects, and its value. */
+  placementField: keyof ReceiverRecord;
+  placement(row: ReceiverRecord): unknown;
+  placementMatches(row: ReceiverRecord, world: SceneWorld): boolean;
+  samePlacement(a: ReceiverRecord, b: ReceiverRecord): boolean;
+  scorer(world: SceneWorld): PictureScorer;
+  /** Check names, each with the region of a picture that it judges. */
+  regions: readonly (readonly [string, string])[];
+  /** Whether the picture shows the step well enough to be clicked. */
+  clickPictureMatches(picture: Picture, step: number): boolean;
+  /** Records that only this scene writes, for its `checks`. */
+  readRecords?(paths: RecordPaths): Promise<unknown>;
+  /** What `readRecords` returned, with its rows behind the table's reader. */
+  guardRecords?: GuardRecords;
+  /**
+   * Whether a count of the host's rows says nothing about a journal that has
+   * none, so that the count is unknown and not a contradiction.
+   */
+  countsNeedHostRows?: boolean;
+  /**
+   * A failure that the records prove whatever became of the driver: a driver
+   * that ended early does not turn it into unknown.
+   */
+  standingFault?(judge: SceneJudge): string | undefined;
+  /** The checks that only this scene has. */
+  checks?(judge: SceneJudge): SceneCheck[];
+}
+
+/** Version 1: a front and a rear mesh, each with one pose. */
+export const RIGID3D_SCENE: Scene = {
+  name: "rigid3d",
+  legs: {
+    all: LEGS,
+    click: CLICK_LEGS,
+    prelude: PRELUDE_LEGS,
+    fault: FAULT_LEGS,
+    invalid: INVALID_LEGS,
+    late: LATE_LEGS,
+    unrelayed: new Set<Leg>(["direct", "pose"]),
+    secondReceiver: new Set<Leg>(["direct"]),
+    delayed: new Set<Leg>(["delay"]),
+  },
+  comparedWithLive: "direct",
+  table: journalTable({
+    world: ["rear:a rear_mesh:o", "front:a? front_mesh:o?"],
+    picture: "meshes:a",
+  }),
+  relayEvents: RELAY_EVENTS,
+  receiverEvents: RECEIVER_EVENTS,
+  pictureRowEvents: new Set(),
+  pngName: (row) =>
+    finite(row.generation) && finite(row.seq)
+      ? `draw-${row.generation}-${row.seq}.png`
+      : undefined,
+  script(leg) {
+    const clicks = CLICK_LEGS.has(leg);
+    return {
+      points: CLICK_POINTS,
+      recipients: ["front", "rear", "front"],
+      finalStep: clicks ? 3 : 0,
+      shows: clicks ? [0, 1, 2, 3] : [0],
+    };
+  },
+  causes: stateCauses,
+  stepBeforeStart: (leg) => (PRELUDE_LEGS.has(leg) ? -2 : -1),
+  stepAfter(row, { step, valid }) {
+    if (row.cause!.startsWith("invalidate-")) return { step, valid: false };
+    if (row.cause === "register") return { step, valid: true };
+    return { step: row.cause === "restore" ? step : step + 1, valid };
+  },
+  maxStep: 3,
+  stepName: String,
+  byPress: () => true,
+  expectedWorld,
+  worldOf,
+  sameWorld,
+  layersChanged: (a: WorldValues, b: WorldValues) =>
+    !sameColor(b.hud, a.hud) &&
+    (!samePose(b.camera, a.camera) ||
+      !samePose(b.front, a.front) ||
+      !samePose(b.rear, a.rear)),
+  checkContent(host, worldAt, leg, verify) {
+    for (const row of host) {
+      if (row.event !== "sample" && row.event !== "state") continue;
+      const world = worldAt(row.version) as WorldValues;
+      verify(() =>
+        checkGeometry(
+          row.front_mesh!,
+          world.front ? 0.5 : null,
+          leg === "invalid-geometry" &&
+            row.event === "state" &&
+            row.cause === "invalidate-geometry",
+          `${row.event} front geometry`,
+        ),
+      );
+      verify(() =>
+        checkGeometry(row.rear_mesh!, 2, false, `${row.event} rear geometry`),
+      );
+    }
+  },
+  placementField: "meshes",
+  placement: (row) => row.meshes,
+  placementMatches: (row, world: WorldValues) =>
+    sameMeshes(row.meshes!, expectedMesh(world)),
+  samePlacement: (a, b) => sameMeshes(a.meshes!, b.meshes!),
+  scorer(world: WorldValues) {
+    const model = makeModel(world);
+    return (picture, step) => {
+      const scores = scorePicture(picture, model, step);
+      return {
+        fault: (region) =>
+          (
+            region
+              ? scores[region as Region] === 0
+              : scores.interior === 0 && scores.edges === 0
+          )
+            ? undefined
+            : `${JSON.stringify(scores)} mismatches`,
+        // An open quad is a doubt about the whole picture, not about a region.
+        open: (region) => (region ? undefined : scores.unresolved),
+      };
+    };
+  },
+  regions: [
+    ["depth-order", "depth"],
+    ["camera-pose", "camera"],
+    ["stale-placement", "placement"],
+    ["hud", "hud"],
+    ["layer-association", "association"],
+  ],
+  clickPictureMatches,
+};
+
+/** Immutable models and scores keyed by scene, world, step and picture hash. */
 export class PictureScoreCache {
-  readonly models = new Map<string, Model>();
-  readonly scores = new Map<string, Scores>();
+  readonly models = new Map<string, PictureScorer>();
+  readonly scores = new Map<string, PictureVerdict>();
 }
 
 /** Every array is in its own journal order; never sort the two track callbacks together. */
@@ -1753,6 +2094,7 @@ class Judge {
   private stateCache?: Map<number, StateExpectation>;
   private joins = new Map<string, PictureJoin>();
   private imageHashes = new Map<string, string>();
+  private readonly script: LegScript;
   /** Every row behind the guarded reader; no rule reads the raw transcript. */
   readonly transcript: Transcript;
   /** Fields that some row of the transcript lacks. */
@@ -1761,8 +2103,14 @@ class Judge {
     readonly leg: Leg,
     raw: Transcript,
     readonly pictureCache: PictureScoreCache,
+    readonly scene: Scene,
   ) {
-    ({ transcript: this.transcript, gaps: this.gaps } = guardTranscript(raw));
+    ({ transcript: this.transcript, gaps: this.gaps } = guardTranscript(
+      raw,
+      scene.table,
+      scene.guardRecords,
+    ));
+    this.script = scene.script(leg);
     this.host = this.transcript.host;
     this.observations = [
       ...this.transcript.receiver,
@@ -1775,7 +2123,7 @@ class Judge {
     if (this.stateCache) return this.stateCache;
     const result = new Map<number, StateExpectation>();
     need(this.stateRows.length, "no host state records");
-    let step = PRELUDE_LEGS.has(this.leg) ? -2 : -1;
+    let step = this.scene.stepBeforeStart(this.leg);
     let valid = true;
     const start = this.host.find((r) => r.event === "start");
     const pose = this.leg === "pose" ? start?.pose : DEFAULT_CAMERA;
@@ -1783,7 +2131,7 @@ class Judge {
       pose && pose.length === 6 && pose.every(finite),
       "missing host camera argument",
     );
-    const causes = stateCauses(this.leg);
+    const causes = this.scene.causes(this.leg);
     let priorVersion = 0;
     for (const [index, row] of this.stateRows.entries()) {
       requireFact(
@@ -1796,14 +2144,12 @@ class Judge {
         row.cause === causes[index],
         `unlisted state ${row.version}, cause ${row.cause}`,
       );
-      if (row.cause!.startsWith("invalidate-")) valid = false;
-      else if (row.cause === "register") valid = true;
-      else if (row.cause !== "restore") step++;
+      ({ step, valid } = this.scene.stepAfter(row, { step, valid }, this.leg));
       result.set(row.version!, {
         row,
         step,
         valid,
-        world: expectedWorld(step, pose),
+        world: this.scene.expectedWorld(step, pose),
       });
     }
     this.stateCache = result;
@@ -2032,7 +2378,7 @@ class Judge {
           "capture closer disagrees with summary",
         );
       if (
-        (LATE_LEGS.has(this.leg) || this.leg === "unarmed-peer") &&
+        (this.scene.legs.late.has(this.leg) || this.leg === "unarmed-peer") &&
         summaryClose?.reason !== undefined
       )
         requireFact(
@@ -2182,9 +2528,9 @@ class Judge {
   async score(
     path: string | undefined,
     state: StateExpectation,
-  ): Promise<Scores> {
+  ): Promise<PictureVerdict> {
     need(path, "missing PNG path");
-    const worldKey = JSON.stringify(state.world);
+    const worldKey = `${this.scene.name}:${JSON.stringify(state.world)}`;
     const cachedHash = this.imageHashes.get(path);
     if (cachedHash) {
       const result = this.pictureCache.scores.get(
@@ -2196,12 +2542,12 @@ class Judge {
     const cacheKey = `${worldKey}:${state.step}:${picture.sha256}`;
     const cached = this.pictureCache.scores.get(cacheKey);
     if (cached) return cached;
-    let model = this.pictureCache.models.get(worldKey);
-    if (!model) {
-      model = makeModel(state.world);
-      this.pictureCache.models.set(worldKey, model);
+    let scorer = this.pictureCache.models.get(worldKey);
+    if (!scorer) {
+      scorer = this.scene.scorer(state.world);
+      this.pictureCache.models.set(worldKey, scorer);
     }
-    const score = scorePicture(picture, model, state.step);
+    const score = scorer(picture, state.step);
     this.pictureCache.scores.set(cacheKey, score);
     return score;
   }
@@ -2213,9 +2559,12 @@ class Judge {
   ready(): ReceiverRecord[] {
     return this.observations.filter((r) => r.event === "ready");
   }
-  async pixels(side: "host" | "receiver", region?: Region): Promise<string> {
+  private async pixels(
+    side: "host" | "receiver",
+    region: string | undefined,
+  ): Promise<{ summary: string; unresolved: string }> {
     let count = 0;
-    // A fault in any picture still fails; only then does an open quad count.
+    // The first picture left open. It counts only when nothing has failed.
     let unresolved = "";
     if (side === "host") {
       const pngs = this.host.filter((r) => r.event === "png");
@@ -2230,15 +2579,11 @@ class Judge {
       for (const row of pngs) {
         const state = this.state(row.version);
         if (!state.valid) continue; // refusal has a separate magenta HUD check
-        const scores = await this.score(row.path, state);
-        requireFact(
-          region
-            ? scores[region] === 0
-            : scores.interior === 0 && scores.edges === 0,
-          `host version ${row.version}: ${JSON.stringify(scores)} mismatches`,
-        );
-        if (!region && scores.unresolved)
-          unresolved ||= `host version ${row.version}: ${scores.unresolved}`;
+        const score = await this.score(row.path, state);
+        const fault = score.fault(region);
+        requireFact(!fault, `host version ${row.version}: ${fault}`);
+        const open = score.open(region);
+        if (open) unresolved ||= `host version ${row.version}: ${open}`;
         count++;
       }
     } else {
@@ -2250,20 +2595,32 @@ class Judge {
           state.valid,
           `receiver presented invalid registration version ${state.row.version}`,
         );
-        const scores = await this.score(row.png, state);
-        requireFact(
-          region
-            ? scores[region] === 0
-            : scores.interior === 0 && scores.edges === 0,
-          `receiver ${key(pictureRef(row))}: ${JSON.stringify(scores)} mismatches`,
-        );
-        if (!region && scores.unresolved)
-          unresolved ||= `receiver ${key(pictureRef(row))}: ${scores.unresolved}`;
+        const score = await this.score(row.png, state);
+        const fault = score.fault(region);
+        requireFact(!fault, `receiver ${key(pictureRef(row))}: ${fault}`);
+        const open = score.open(region);
+        if (open) unresolved ||= `receiver ${key(pictureRef(row))}: ${open}`;
         count++;
       }
     }
-    need(!unresolved, unresolved);
-    return `${count} ${side} pictures match ${region ?? "interiors and visible edges"}`;
+    return {
+      summary: `${count} ${side} pictures match ${region ?? "interiors and visible edges"}`,
+      unresolved,
+    };
+  }
+  /**
+   * Judges each side in turn. A fault in any picture of any side fails, and only
+   * then does a picture left open make the check unknown.
+   */
+  async pictures(
+    sides: readonly ("host" | "receiver")[],
+    region?: string,
+  ): Promise<string> {
+    const results = [];
+    for (const side of sides) results.push(await this.pixels(side, region));
+    const unresolved = results.find((r) => r.unresolved)?.unresolved;
+    need(!unresolved, unresolved ?? "");
+    return results.map((r) => r.summary).join("; ");
   }
 
   journalOrdinals(): string {
@@ -2296,9 +2653,9 @@ class Judge {
     return "every journal has contiguous ordinals starting at one";
   }
   journalTopology(): string {
-    if (this.leg === "direct" || this.leg === "pose")
+    if (this.scene.legs.unrelayed.has(this.leg))
       requireFact(!this.transcript.relay, "unexpected relay journal");
-    if (this.leg === "direct") {
+    if (this.scene.legs.secondReceiver.has(this.leg)) {
       need(
         this.transcript.receiver2?.length,
         "missing second receiver journal",
@@ -2317,7 +2674,7 @@ class Judge {
     return "journal topology matches the fixture leg";
   }
   relayPairs(): string {
-    if (this.leg === "direct" || this.leg === "pose")
+    if (this.scene.legs.unrelayed.has(this.leg))
       return "leg uses a direct connection";
     const relay = this.transcript.relay;
     need(relay?.length, "missing relay journal");
@@ -2524,13 +2881,13 @@ class Judge {
     // Every rule picks rows by event, so a row under another name is read by
     // none. Judged last: a contradiction among the named rows still fails.
     need(
-      relay.every((row) => RELAY_EVENTS.has(row.event)),
+      relay.every((row) => this.scene.relayEvents.has(row.event)),
       "unknown relay event name",
     );
     return "relay frames pair in each direction with only the declared exceptions";
   }
   relayLeg(): string {
-    if (this.leg === "direct" || this.leg === "pose")
+    if (this.scene.legs.unrelayed.has(this.leg))
       return "leg uses a direct connection";
     const relay = this.transcript.relay;
     need(relay?.length, "missing relay journal");
@@ -2548,7 +2905,7 @@ class Judge {
         requireFact(this.leg === "live", "unexpected relay cut marker");
       if (row.event === "submit_prefix" || row.event === "resume")
         requireFact(
-          LATE_LEGS.has(this.leg),
+          this.scene.legs.late.has(this.leg),
           "unexpected relay late ACK marker",
         );
       const frame = row.event === "frame" || row.event === "undelivered";
@@ -2970,7 +3327,7 @@ class Judge {
   // until a later row registers or invalidates by name, the side a refusal is on,
   // and so `registered`, is undefined.
   unwindowedRefusals(): { row: HostRecord; registered: boolean | undefined }[] {
-    const invalidation = INVALID_LEGS.has(this.leg)
+    const invalidation = this.scene.legs.invalid.has(this.leg)
       ? this.leg.replace("invalid-", "invalidate-")
       : undefined;
     const rows = [];
@@ -3149,14 +3506,14 @@ class Judge {
       armed.shader_mode === "parametersOnly" && armed.capture_frames,
       "wrong active arm policy",
     );
-    if (this.leg === "direct")
+    if (this.scene.legs.secondReceiver.has(this.leg))
       need(this.transcript.receiver2, "missing receiver policy observation");
     const replayControl =
       this.leg === "fault-submit"
         ? "send-failure"
         : this.leg === "fault-draw"
           ? "draw-failure"
-          : LATE_LEGS.has(this.leg)
+          : this.scene.legs.late.has(this.leg)
             ? "submit-partial-peer-close"
             : "";
     const journals = [
@@ -3378,7 +3735,7 @@ class Judge {
     }
     this.selectionSends();
     // After every contradiction above: a history cut short must not pass.
-    const causes = stateCauses(this.leg);
+    const causes = this.scene.causes(this.leg);
     need(
       this.stateRows.length >= causes.length,
       `missing host state ${causes[this.stateRows.length]}`,
@@ -3479,7 +3836,10 @@ class Judge {
         // ACK stages are words of ack_sent: a row under one as its event name
         // is under an unknown name, not a second stage row. A name that is no
         // text stays with the code below.
-        if (typeof row.event === "string" && !RECEIVER_EVENTS.has(row.event))
+        if (
+          typeof row.event === "string" &&
+          !this.scene.receiverEvents.has(row.event)
+        )
           continue;
         let stage = row.event;
         if (stage === "ack_sent") {
@@ -3545,7 +3905,7 @@ class Judge {
     for (const { event } of this.observations)
       if (typeof event === "string" && event !== "")
         need(
-          RECEIVER_EVENTS.has(event),
+          this.scene.receiverEvents.has(event),
           `unknown receiver event name ${JSON.stringify(event)}`,
         );
     return "observed receiver stages follow acceptance, received, applied, draw and submitted order";
@@ -3721,6 +4081,7 @@ class Judge {
       "submit_deadline_held",
       "submit_aborted",
       "submit_unresolved",
+      ...this.scene.pictureRowEvents,
     ]);
     const fields = [
       "frame",
@@ -3729,7 +4090,7 @@ class Judge {
       "record_sha256",
       "viewport",
       "camera",
-      "meshes",
+      this.scene.placementField,
     ] as const;
     for (const rows of [
       this.transcript.receiver,
@@ -3753,7 +4114,7 @@ class Judge {
             row.frame != null ||
             row.record_sha256 != null ||
             row.camera != null ||
-            row.meshes != null ||
+            this.scene.placement(row) != null ||
             row.png != null);
         if (!pictureEvents.has(row.event) && !conditionalPicture) continue;
         for (const field of [
@@ -3787,7 +4148,11 @@ class Judge {
             `receiver metadata disagrees on ${field} for ${row.event} ${id}`,
           );
         }
-        if (row.png != null && row.event !== "draw") {
+        if (
+          row.png != null &&
+          row.event !== "draw" &&
+          !this.scene.pictureRowEvents.has(row.event)
+        ) {
           const draw = draws.get(id);
           need(draw?.png, `missing receiver draw PNG for ${id}`);
           requireFact(
@@ -4041,7 +4406,10 @@ class Judge {
         lastFrame = row.frame;
         requireFact(
           this.state(current.version).valid &&
-            sameWorld(worldOf(row), worldOf(current)),
+            this.scene.sameWorld(
+              this.scene.worldOf(row),
+              this.scene.worldOf(current),
+            ),
           "source sample world disagrees with current state",
         );
         samples.set(id, row);
@@ -4086,8 +4454,8 @@ class Judge {
     return "all source samples identify the current host state and their retained disposition";
   }
   worldBinding(): string {
-    // Every state and sample row carries both live meshes. Absent geometry is
-    // unknown, held back so that a contradiction anywhere here still fails.
+    // Every state and sample row carries the scene's live content. What a row
+    // lacks is unknown, held back so that a contradiction anywhere here fails.
     const missing: string[] = [];
     const verify = (run: () => void) => {
       try {
@@ -4098,39 +4466,28 @@ class Judge {
         missing.push(error.message);
       }
     };
-    for (const row of this.host) {
-      if (row.event !== "sample" && row.event !== "state") continue;
-      const state = this.state(row.version);
-      verify(() =>
-        checkGeometry(
-          row.front_mesh!,
-          state.world.front ? 0.5 : null,
-          this.leg === "invalid-geometry" &&
-            row.event === "state" &&
-            row.cause === "invalidate-geometry",
-          `${row.event} front geometry`,
-        ),
-      );
-      verify(() =>
-        checkGeometry(row.rear_mesh!, 2, false, `${row.event} rear geometry`),
-      );
-    }
+    this.scene.checkContent(
+      this.host,
+      (version) => this.state(version).world,
+      this.leg,
+      verify,
+    );
     const accepted = this.observations.filter((r) => r.event === "accepted");
     need(accepted.length, "no accepted world poses");
     for (const row of accepted) {
       const joined = this.joined(row);
       need(
-        poseValid(row.camera) && Array.isArray(row.meshes),
+        poseValid(row.camera) && Array.isArray(this.scene.placement(row)),
         `missing accepted poses ${row.seq}`,
       );
-      const sample = worldOf(joined.sample);
+      const sample = this.scene.worldOf(joined.sample);
       requireFact(
-        joined.state.valid && sameWorld(sample, joined.state.world),
-        `actual sample ${joined.sample.frame} differs from scripted state ${joined.state.step}`,
+        joined.state.valid && this.scene.sameWorld(sample, joined.state.world),
+        `actual sample ${joined.sample.frame} differs from scripted state ${this.scene.stepName(joined.state.step)}`,
       );
       requireFact(
         samePose(row.camera, sample.camera) &&
-          sameMeshes(row.meshes, expectedMesh(sample)),
+          this.scene.placementMatches(row, sample),
         `accepted world differs from actual sample ${row.seq}`,
       );
       requireFact(
@@ -4141,12 +4498,12 @@ class Judge {
         samePicture(r, pictureRef(row)),
       )) {
         need(
-          poseValid(later.camera) && Array.isArray(later.meshes),
+          poseValid(later.camera) && Array.isArray(this.scene.placement(later)),
           `missing presented pose ${row.seq}`,
         );
         requireFact(
           samePose(row.camera, later.camera) &&
-            sameMeshes(row.meshes, later.meshes),
+            this.scene.samePlacement(row, later),
           `presented metadata differs from acceptance ${row.seq}`,
         );
       }
@@ -4154,7 +4511,7 @@ class Judge {
     for (const state of this.states().values())
       if (state.valid) {
         requireFact(
-          sameWorld(worldOf(state.row), state.world),
+          this.scene.sameWorld(this.scene.worldOf(state.row), state.world),
           `host state ${state.row.version} differs from scripted state`,
         );
         need(
@@ -4193,32 +4550,41 @@ class Judge {
     return "host PNGs follow their state records and identify their post-draw frames";
   }
   transitions(): string {
-    const expectedLast = CLICK_LEGS.has(this.leg) ? 3 : 0;
+    const expectedLast = this.script.finalStep;
+    const clicks = this.scene.legs.click.has(this.leg);
     const valid = [...this.states().values()].filter((s) => s.valid);
     requireFact(
       valid.every((s) => s.step <= expectedLast),
       "host changed to an unrequested state",
     );
-    if (CLICK_LEGS.has(this.leg))
-      requireFact(valid.at(-1)?.step === 3, "missing scripted host transition");
+    if (clicks)
+      requireFact(
+        valid.at(-1)?.step === expectedLast,
+        "missing scripted host transition",
+      );
     let previous = -2;
     const seen = new Set<number>();
+    const name = (step: number) => this.scene.stepName(step);
     for (const row of this.presented()) {
       const state = this.joined(row).state;
       requireFact(
         state.valid && state.step >= previous && state.step <= expectedLast,
-        `unlisted or regressed presented state ${state.step} after ${previous}`,
+        `unlisted or regressed presented state ${name(state.step)} after ${name(previous)}`,
       );
       previous = state.step;
       seen.add(state.step);
     }
     need(seen.size, "no presented transitions");
-    if (CLICK_LEGS.has(this.leg))
-      for (let step = 0; step <= 3; step++)
-        need(seen.has(step), `missing presented state ${step}`);
-    else if (!FAULT_LEGS.has(this.leg))
+    const needShown = () => {
+      for (const step of this.script.shows)
+        need(seen.has(step), `missing presented state ${name(step)}`);
+    };
+    if (clicks) needShown();
+    else if (!this.scene.legs.fault.has(this.leg)) {
       need(seen.has(0), "missing initial picture");
-    return `presented state order ${[...seen].join(", ")}`;
+      needShown();
+    }
+    return `presented state order ${[...seen].map(name).join(", ")}`;
   }
 
   /**
@@ -4273,7 +4639,10 @@ class Judge {
         this.host.some((r) => r.event === "end"),
         "missing host end for zero payloads",
       );
-      requireFact(!CLICK_LEGS.has(this.leg), "click leg sent no payloads");
+      requireFact(
+        !this.scene.legs.click.has(this.leg),
+        "click leg sent no payloads",
+      );
       return "no track payloads";
     }
     need(
@@ -4380,10 +4749,10 @@ class Judge {
   /**
    * With a pick that lacks a boolean pressed, the count and order of the presses
    * cannot be enforced. Fails only what no reading of such picks explains: the
-   * classified presses must be an ordered part of the three scripted ones, and
+   * classified presses must be an ordered part of the leg's scripted ones, and
    * the other picks must be able to supply the rest. A transition of "none" says
-   * the pick changed nothing, so it is none of those three. With `countChanges`
-   * the state history must also hold the three scripted transitions.
+   * the pick changed nothing, so it is none of those. With `countChanges` the
+   * state history must also hold the scripted transitions.
    */
   private unclassifiedPresses(
     centerStuck: boolean,
@@ -4391,21 +4760,23 @@ class Judge {
   ): never {
     const presses = this.presses();
     const unclassified = this.unclassifiedPicks();
+    const { points, recipients } = this.script;
+    const count = points.length;
     requireFact(
       presses.length +
         unclassified.filter((r) => known(r, "transition") !== "none").length >=
-        3,
-      "fewer than 3 picks for 3 scripted presses",
+        count,
+      `fewer than ${count} picks for ${count} scripted presses`,
     );
     // A pick that changed state can only be a press.
     requireFact(
       presses.length +
         unclassified.filter((r) => finite(known(r, "transition"))).length <=
-        3,
-      "more than 3 picks are presses or changed state",
+        count,
+      `more than ${count} picks are presses or changed state`,
     );
     const fits = (press: HostRecord, slot: number, state?: HostRecord) => {
-      const point = centerStuck && slot === 2 ? [320, 180] : CLICK_POINTS[slot];
+      const point = centerStuck && slot === 2 ? [320, 180] : points[slot];
       const recipient = known(press, "recipient");
       // A field one of the two rows lacks contradicts nothing.
       const transition = known(press, "transition");
@@ -4418,8 +4789,7 @@ class Judge {
       };
       return (
         transition !== "none" &&
-        (recipient === undefined ||
-          recipient === ["front", "rear", "front"][slot]) &&
+        (recipient === undefined || recipient === recipients[slot]) &&
         (!finite(button) || button === 1) &&
         (!Array.isArray(position) ||
           position.length !== 2 ||
@@ -4442,10 +4812,10 @@ class Judge {
     const ordered = (changed: StateExpectation[]) => {
       let slot = 0;
       for (const press of certain) {
-        while (slot < 3 && !fits(press, slot, changed[slot]?.row)) slot++;
+        while (slot < count && !fits(press, slot, changed[slot]?.row)) slot++;
         requireFact(
-          slot < 3,
-          "classified presses are not an ordered part of the scripted three",
+          slot < count,
+          `classified presses are not an ordered part of the scripted ${countWord(count)}`,
         );
         slot++;
       }
@@ -4456,8 +4826,8 @@ class Judge {
     const changed = this.changedStates();
     if (countChanges)
       requireFact(
-        changed.length === 3,
-        `expected 3 transitions, got ${changed.length}`,
+        changed.length === count,
+        `expected ${count} transitions, got ${changed.length}`,
       );
     ordered(changed);
     throw new Judgment(
@@ -4469,7 +4839,10 @@ class Judge {
     const states = [...this.states().values()];
     return states.filter(
       (s, i) =>
-        s.valid && s.step > 0 && (i === 0 || s.step > states[i - 1].step),
+        s.valid &&
+        s.step > 0 &&
+        (i === 0 || s.step > states[i - 1].step) &&
+        this.scene.byPress(s.row),
     );
   }
   coordinates(
@@ -4486,15 +4859,15 @@ class Judge {
       this.unclassifiedPresses(centerStuck);
     need(rows.length, `missing ${side} observations`);
     const perGesture = side === "pick" ? 1 : 3;
+    const { points } = this.script;
     requireFact(
-      rows.length === CLICK_POINTS.length * perGesture,
-      `expected ${CLICK_POINTS.length * perGesture} ${side} observations, got ${rows.length}`,
+      rows.length === points.length * perGesture,
+      `expected ${points.length * perGesture} ${side} observations, got ${rows.length}`,
     );
     for (let i = 0; i < rows.length; i++) {
       const row = rows[i];
       const gesture = Math.floor(i / perGesture);
-      const point =
-        centerStuck && gesture === 2 ? [320, 180] : CLICK_POINTS[gesture];
+      const point = centerStuck && gesture === 2 ? [320, 180] : points[gesture];
       need(
         Array.isArray(row.position) &&
           row.position.length === 2 &&
@@ -4546,19 +4919,26 @@ class Judge {
     }
     return `${count} release picks match release ingress in order`;
   }
+  /** Before a count of host rows is compared with the script's. */
+  private needCountable(): void {
+    if (this.scene.countsNeedHostRows)
+      need(this.host.length, "no host records");
+  }
   recipients(): string {
+    this.needCountable();
     if (this.unclassifiedPicks().length)
       this.unclassifiedPresses(this.leg === "center-stuck");
     const actual = this.presses();
+    const { recipients } = this.script;
     requireFact(
-      actual.length === 3,
-      `expected 3 collision presses, got ${actual.length}`,
+      actual.length === recipients.length,
+      `expected ${recipients.length} collision presses, got ${actual.length}`,
     );
     requireFact(
-      actual.every((r, i) => r.recipient === ["front", "rear", "front"][i]),
+      actual.every((r, i) => r.recipient === recipients[i]),
       `collision order ${actual.map((r) => r.recipient).join(",")}`,
     );
-    return "front, rear, front";
+    return recipients.join(", ");
   }
   oneTransition(): string {
     const presses = this.presses();
@@ -4573,8 +4953,9 @@ class Judge {
     requireFact(!nonPress.length, "non-press pick changed state");
     if (this.unclassifiedPicks().length)
       this.unclassifiedPresses(this.leg === "center-stuck", true);
+    const count = this.script.points.length;
     // Read leniently, so that a field one press lacks hides no other's fault.
-    if (presses.length === 3) {
+    if (presses.length === count) {
       for (const [i, press] of presses.entries())
         requireFact(
           known(press, "transition") !== "none",
@@ -4590,8 +4971,8 @@ class Judge {
     }
     const changed = this.changedStates();
     requireFact(
-      presses.length === 3 && changed.length === 3,
-      `expected 3 presses and 3 transitions, got ${presses.length} and ${changed.length}`,
+      presses.length === count && changed.length === count,
+      `expected ${count} presses and ${count} transitions, got ${presses.length} and ${changed.length}`,
     );
     // A press without its button is unknown; a wrong one has failed above.
     for (const [i, press] of presses.entries()) {
@@ -4603,10 +4984,10 @@ class Judge {
     const downs = this.ingress().filter((r) => this.ingressKind(r) === "down");
     const closes = this.host.filter((r) => r.event === "closed");
     need(
-      downs.length === 3 && closes.length === 3,
+      downs.length === count && closes.length === count,
       "missing down ingress or gesture closure",
     );
-    for (let i = 0; i < 3; i++) {
+    for (let i = 0; i < count; i++) {
       requireFact(
         presses[i].transition === changed[i].row.version,
         `press ${i + 1} changed wrong state version`,
@@ -4627,10 +5008,12 @@ class Judge {
     return "one state change per actual collision press";
   }
   neutralRelease(): string {
+    this.needCountable();
     const ingress = this.ingress();
+    const count = this.script.points.length;
     requireFact(
-      ingress.length === 9,
-      `expected 9 ordinary ingress events, got ${ingress.length}`,
+      ingress.length === 3 * count,
+      `expected ${3 * count} ordinary ingress events, got ${ingress.length}`,
     );
     for (let i = 0; i < ingress.length; i++)
       requireFact(
@@ -4640,12 +5023,12 @@ class Judge {
     if (this.leg !== "local-reference") {
       const sends = this.gestureSends();
       requireFact(
-        sends.length === 9 &&
+        sends.length === 3 * count &&
           sends.every((r, i) => r.kind === ["move", "down", "up"][i % 3]),
-        "outbound gesture order is not move/down/up three times",
+        `outbound gesture order is not move/down/up ${countWord(count)} times`,
       );
     }
-    return "three disjoint down/up pairs leave the button released";
+    return `${countWord(count)} disjoint down/up pairs leave the button released`;
   }
   barrier(row: HostRecord | undefined): void {
     need(row, "missing closure barrier");
@@ -4859,8 +5242,9 @@ class Judge {
   releaseClosures(): string {
     const closes = this.host.filter((r) => r.event === "closed");
     const releases = this.ingress().filter((r) => this.ingressKind(r) === "up");
+    const count = this.script.points.length;
     need(
-      closes.length === 3 && releases.length === 3,
+      closes.length === count && releases.length === count,
       "missing gesture closure or release ingress",
     );
     const downs = this.ingress().filter((r) => this.ingressKind(r) === "down");
@@ -4877,13 +5261,13 @@ class Judge {
     };
     const unordered = (what: string) =>
       late.push(`${what}: missing evidence to judge the order`);
-    for (let i = 0; i < 3; i++) {
+    for (let i = 0; i < count; i++) {
       const row = closes[i],
         release = releases[i];
       // A press that reaches the host before a closure is written leaves it
       // neither neutral nor ok; the order rule below judges that press.
       const pressed =
-        i < 2 &&
+        i < count - 1 &&
         this.leg !== "local-reference" &&
         !!downs[i + 1] &&
         before(downs[i + 1], row) !== false &&
@@ -4902,7 +5286,7 @@ class Judge {
       );
       if (before(release, row) === undefined || !framed)
         unordered(`closure ${i + 1} and its release`);
-      if (i < 2) {
+      if (i < count - 1) {
         need(downs[i + 1], "missing subsequent ingress press");
         const closedFirst = before(row, downs[i + 1]);
         const label = `press ${i + 2} preceded closure ${i + 1}`;
@@ -4940,8 +5324,11 @@ class Judge {
         (r.kind === "move" || r.kind === "down" || r.kind === "up"),
     );
     if (this.leg !== "local-reference" || gestures.length) {
-      need(gestures.length >= 9, "missing gesture track callbacks");
-      requireFact(gestures.length === 9, "extra gesture track callbacks");
+      need(gestures.length >= 3 * count, "missing gesture track callbacks");
+      requireFact(
+        gestures.length === 3 * count,
+        "extra gesture track callbacks",
+      );
     }
     // After the count, which a gap in the order must not hide.
     gestures.sort(
@@ -4986,15 +5373,16 @@ class Judge {
         }
       }
     }
-    if (this.leg === "direct") {
+    if (this.scene.legs.secondReceiver.has(this.leg)) {
       const drains = this.host.filter((r) => r.event === "drained");
-      const drained = drains.find((r) => before(closes[2], r));
-      const unplaced = drains.find((r) => before(closes[2], r) === undefined);
+      const last = closes[count - 1];
+      const drained = drains.find((r) => before(last, r));
+      const unplaced = drains.find((r) => before(last, r) === undefined);
       this.barrier(drained ?? unplaced);
-      if (!drained && unplaced) unordered("closure 3 and the drain");
+      if (!drained && unplaced) unordered(`closure ${count} and the drain`);
     }
     if (late.length) throw new Judgment("unknown", late[0]);
-    return "three release/flush/physics/deferred/post-draw closures";
+    return `${countWord(count)} release/flush/physics/deferred/post-draw closures`;
   }
   prefix(record: DriverRecord): ReceiverRecord[] {
     // The primary driver reads only the primary receiver journal.
@@ -5051,10 +5439,12 @@ class Judge {
     }
   }
   async finalClickPicture(): Promise<void> {
+    const last = this.script.finalStep;
+    const step = `step ${this.scene.stepName(last)}`;
     const rows = this.transcript.driver;
     const up = this.sends.filter((r) => r.kind === "up").at(-1);
     const bye = this.sends.find((r) => r.kind === "bye");
-    need(up && bye, "missing last release or bye for step 3 consideration");
+    need(up && bye, `missing last release or bye for ${step} consideration`);
     requireFact(
       up.ordinal < bye.ordinal && rows.indexOf(up) < rows.indexOf(bye),
       "bye preceded last release",
@@ -5064,7 +5454,7 @@ class Judge {
       .filter(
         (r) =>
           r.event === "consider" &&
-          r.step === 3 &&
+          r.step === last &&
           r.ordinal > up.ordinal &&
           r.ordinal < bye.ordinal,
       );
@@ -5072,18 +5462,19 @@ class Judge {
     if (!considered) {
       requireFact(
         !considers.some((r) => r.verdict === "fail"),
-        "step 3 consideration rejected the final picture",
+        `${step} consideration rejected the final picture`,
       );
       requireFact(
         !rows.some(
-          (r) => r.event === "consider" && r.step === 3 && r.verdict === "pass",
+          (r) =>
+            r.event === "consider" && r.step === last && r.verdict === "pass",
         ),
-        "step 3 consideration was outside the release-to-bye driver records",
+        `${step} consideration was outside the release-to-bye driver records`,
       );
     }
     need(
       considered,
-      "missing favorable step 3 consideration after last release",
+      `missing favorable ${step} consideration after last release`,
     );
     need(
       considered.ready?.run &&
@@ -5091,7 +5482,7 @@ class Judge {
         considered.ready.stream_id &&
         finite(considered.ready.seq) &&
         considered.png_sha256,
-      "missing step 3 consideration picture identity or PNG hash",
+      `missing ${step} consideration picture identity or PNG hash`,
     );
     const run = this.transcript.receiver[0]?.run;
     need(run, "missing primary receiver run");
@@ -5101,7 +5492,7 @@ class Judge {
         (bye.ready?.run ?? bye.run ?? run) === run &&
         considered.journal_offset! > up.journal_offset! &&
         considered.journal_offset! <= bye.journal_offset!,
-      "step 3 consideration is outside the release-to-bye observation prefix",
+      `${step} consideration is outside the release-to-bye observation prefix`,
     );
     needReadyEvidence(this.prefix(considered), considered.ready);
     const ready = currentReady(this.prefix(considered));
@@ -5109,15 +5500,15 @@ class Judge {
       ready &&
         samePicture(ready, considered.ready) &&
         ready.end_offset! > up.journal_offset!,
-      "step 3 picture was not a current ready newer than the last release in the driver prefix",
+      `${step} picture was not a current ready newer than the last release in the driver prefix`,
     );
     requireFact(
       (await this.hash(ready.png)) === considered.png_sha256,
-      "step 3 PNG hash differs from the driver verdict",
+      `${step} PNG hash differs from the driver verdict`,
     );
     requireFact(
-      clickPictureMatches(await this.picture(ready.png), 3),
-      "step 3 picture does not match the final click state",
+      this.scene.clickPictureMatches(await this.picture(ready.png), last),
+      `${step} picture does not match the final click state`,
     );
   }
   driverRuns(): void {
@@ -5214,7 +5605,7 @@ class Judge {
             samePicture(ready, ref) &&
             Number.isSafeInteger(row.step) &&
             row.step! >= 0 &&
-            row.step! <= 3,
+            row.step! <= this.scene.maxStep,
           "driver consideration disagrees with ready observation boundary or step",
         );
         requireFact(
@@ -5240,7 +5631,9 @@ class Judge {
         );
         requireFact(
           row.verdict ===
-            (clickPictureMatches(picture, row.step!) ? "pass" : "fail"),
+            (this.scene.clickPictureMatches(picture, row.step!)
+              ? "pass"
+              : "fail"),
           "driver consideration verdict disagrees with PNG gate",
         );
       }
@@ -5347,7 +5740,7 @@ class Judge {
         );
         const picture = await this.picture(current.png);
         requireFact(
-          clickPictureMatches(picture, gesture),
+          this.scene.clickPictureMatches(picture, gesture),
           `payload ${send.seq} was licensed by the wrong picture for gesture ${gesture + 1}`,
         );
         if (send.kind === "down") {
@@ -5396,7 +5789,7 @@ class Judge {
     }
     this.helloAfterReady();
     this.driverObservations();
-    if (FAULT_LEGS.has(this.leg)) {
+    if (this.scene.legs.fault.has(this.leg)) {
       requireFact(
         !this.gestureSends().some((r) => r.kind === "down"),
         "fault-before-gesture leg emitted a press",
@@ -5726,7 +6119,7 @@ class Judge {
     const picture = await this.picture(first.png);
     requireFact(
       picture.sha256 === considered.png_sha256 &&
-        clickPictureMatches(picture, 0),
+        this.scene.clickPictureMatches(picture, 0),
       "no-send verdict does not match the first picture",
     );
   }
@@ -5738,7 +6131,9 @@ class Judge {
       "unexpected gesture or host input effect",
     );
     requireFact(
-      [...this.states().values()].every((r) => r.step <= 0),
+      [...this.states().values()].every(
+        (r) => r.step <= 0 || !this.scene.byPress(r.row),
+      ),
       "unexpected press-caused state transition",
     );
     if (this.leg === "no-send" || this.leg === "pose") {
@@ -5790,7 +6185,7 @@ class Judge {
       );
       if (sent.delivery_frame === sent.sample_frame) continue;
       unequal = true;
-      const old = worldOf(sample);
+      const old = this.scene.worldOf(sample);
       const newer = this.host
         .filter(
           (r) =>
@@ -5799,21 +6194,12 @@ class Judge {
             r.frame! < sent.delivery_frame! &&
             r.session_id === sample.session_id,
         )
-        .find((r) => {
-          const actual = worldOf(r);
-          return (
-            !sameColor(actual.hud, old.hud) &&
-            (!samePose(actual.camera, old.camera) ||
-              !samePose(actual.front, old.front) ||
-              !samePose(actual.rear, old.rear))
-          );
-        });
+        .find((r) => this.scene.layersChanged(old, this.scene.worldOf(r)));
       if (!newer) continue;
       const score = await this.score(ready.png, joined.state);
-      requireFact(
-        score.interior === 0 && score.edges === 0,
-        "delayed picture mixes old and new layers",
-      );
+      requireFact(!score.fault(), "delayed picture mixes old and new layers");
+      const open = score.open();
+      need(!open, open ?? "");
       return `sample frame ${sent.sample_frame}, newer sample ${newer.frame}, delivery frame ${sent.delivery_frame}; older world and HUD match`;
     }
     requireFact(unequal, "all delivery and sample frames are equal");
@@ -5878,7 +6264,9 @@ class Judge {
       const first = closes[0];
       // With closures absent, a row after the invalidation may be a later one.
       need(
-        first && (first.ordinal < invalid.ordinal || closes.length >= 3),
+        first &&
+          (first.ordinal < invalid.ordinal ||
+            closes.length >= this.script.points.length),
         "missing first gesture closure before invalidation",
       );
       this.barrier(first);
@@ -5892,7 +6280,8 @@ class Judge {
       invalidated: boolean,
       label: string,
     ) => {
-      const expected = this.state(invalid.version).world;
+      // The meshes of the invalid legs, which only a scene that has them runs.
+      const expected = this.state(invalid.version).world as WorldValues;
       verify(() => {
         requireFact(
           cameraLeg && invalidated
@@ -6703,7 +7092,7 @@ class Judge {
     // A row under no name the receiver writes may be a replay poll: what
     // compares a poll with its neighbour needs every name.
     const everyRowNamed = this.observations.every((r) =>
-      RECEIVER_EVENTS.has(r.event),
+      this.scene.receiverEvents.has(r.event),
     );
     // Nothing is sent or polled between the waiting row and the first replay
     // poll, or between two replay polls.
@@ -6974,13 +7363,13 @@ class Judge {
   reconnect(): string {
     const first = this.transcript.receiver.find((r) => r.event === "ready");
     need(first, "missing first receiver ready picture");
-    const secondRows =
-      this.leg === "direct"
-        ? this.transcript.receiver2
-        : this.transcript.receiver.filter(
-            (r) =>
-              r.generation !== undefined && r.generation !== first.generation,
-          );
+    const second = this.scene.legs.secondReceiver.has(this.leg);
+    const secondRows = second
+      ? this.transcript.receiver2
+      : this.transcript.receiver.filter(
+          (r) =>
+            r.generation !== undefined && r.generation !== first.generation,
+        );
     need(secondRows?.length, "missing second receiver/session journal");
     const accepted = secondRows.find((r) => r.event === "accepted");
     requireFact(accepted, "second receiver did not accept a fresh full first");
@@ -6996,11 +7385,11 @@ class Judge {
     need(ready, "missing ready second full");
     requireFact(
       samePicture(ready, pictureRef(accepted)) &&
-        this.joined(ready).state.step === 3,
+        this.joined(ready).state.step === this.script.finalStep,
       "second receiver did not present the fresh full of the last state",
     );
     const closure = this.host
-      .filter((r) => r.event === (this.leg === "direct" ? "drained" : "closed"))
+      .filter((r) => r.event === (second ? "drained" : "closed"))
       .at(-1);
     need(closure, "missing last closure before reconnect");
     requireFact(
@@ -7140,7 +7529,7 @@ class Judge {
         return picture;
       },
     };
-    const live = new Judge("live", reference, this.pictureCache);
+    const live = new Judge("live", reference, this.pictureCache, this.scene);
     const hashes = async (judge: Judge, side: "host" | "receiver") => {
       const byStep = new Map<number, Set<string>>();
       const rows =
@@ -7155,8 +7544,8 @@ class Judge {
         if (!state.valid) continue;
         const score = await judge.score(path, state);
         requireFact(
-          score.interior === 0 && score.edges === 0,
-          `${side} ${judge.leg} state ${state.step} does not match the model`,
+          !score.fault(),
+          `${side} ${judge.leg} state ${this.scene.stepName(state.step)} does not match the model`,
         );
         const set = byStep.get(state.step) ?? new Set<string>();
         set.add(await judge.hash(path));
@@ -7167,21 +7556,26 @@ class Judge {
     for (const side of ["host", "receiver"] as const) {
       const directHashes = await hashes(this, side),
         liveHashes = await hashes(live, side);
-      for (let step = 0; step <= 3; step++) {
+      for (let step = 0; step <= this.script.finalStep; step++) {
         const a = directHashes.get(step),
           b = liveHashes.get(step);
         need(
           a?.size && b?.size,
-          `missing ${side} state ${step} PNG for equivalence`,
+          `missing ${side} state ${this.scene.stepName(step)} PNG for equivalence`,
         );
         requireFact(
           a.size === 1 && b.size === 1 && [...a][0] === [...b][0],
-          `${side} state ${step} PNG bytes differ across direct and live`,
+          `${side} state ${this.scene.stepName(step)} PNG bytes differ across direct and live`,
         );
       }
     }
     // Matching pictures prove nothing against a reference that does not pass.
-    const own = await checkLeg("live", reference, this.pictureCache);
+    const own = await checkLeg(
+      "live",
+      reference,
+      this.pictureCache,
+      this.scene,
+    );
     need(
       own.verdict === "pass",
       `live reference does not pass: ${own.checks
@@ -7189,7 +7583,7 @@ class Judge {
         .map((c) => `${c.name} ${c.verdict}: ${c.reason}`)
         .join("; ")}`,
     );
-    return "all four states have byte-identical host PNGs and byte-identical receiver PNGs across direct and live";
+    return `all ${countWord(this.script.finalStep + 1)} states have byte-identical host PNGs and byte-identical receiver PNGs across direct and live`;
   }
   unarmedRefusal(): string {
     requireFact(!this.stateRows.length, "unarmed host registered a view");
@@ -7258,8 +7652,9 @@ export async function checkLeg(
   leg: Leg,
   transcript: Transcript,
   pictureCache = new PictureScoreCache(),
+  scene = RIGID3D_SCENE,
 ): Promise<CheckReport> {
-  const judge = new Judge(leg, transcript, pictureCache);
+  const judge = new Judge(leg, transcript, pictureCache, scene);
   const checks: Check[] = [];
   async function check(
     name: string,
@@ -7305,24 +7700,13 @@ export async function checkLeg(
       // Listed only when it does not pass, so a posed run reports as before.
       if (checks.at(-1)?.verdict === "pass") checks.pop();
     }
-    await check("receiver-pixels", () => judge.pixels("receiver"));
-    await check("host-pixels", () => judge.pixels("host"));
-    for (const [name, region] of [
-      ["depth-order", "depth"],
-      ["camera-pose", "camera"],
-      ["stale-placement", "placement"],
-      ["hud", "hud"],
-      ["layer-association", "association"],
-    ] as const) {
-      await check(
-        name,
-        async () =>
-          `${await judge.pixels("host", region)}; ${await judge.pixels("receiver", region)}`,
-      );
-    }
+    await check("receiver-pixels", () => judge.pictures(["receiver"]));
+    await check("host-pixels", () => judge.pictures(["host"]));
+    for (const [name, region] of scene.regions)
+      await check(name, () => judge.pictures(["host", "receiver"], region));
     await check("transitions", () => judge.transitions());
     if (leg !== "pose") await check("track-pairs", () => judge.trackPairs());
-    if (CLICK_LEGS.has(leg)) {
+    if (scene.legs.click.has(leg)) {
       if (leg !== "local-reference")
         await check("outbound-coordinates", () =>
           judge.coordinates("outbound"),
@@ -7343,17 +7727,20 @@ export async function checkLeg(
     await check("release-picks", () => judge.releasePicks());
     if (leg !== "pose" && leg !== "local-reference")
       await check("no-input-after-fault", () => judge.noInputAfterFault());
-    if (leg === "delay") await check("delay", () => judge.delay());
-    if (INVALID_LEGS.has(leg)) {
+    if (scene.legs.delayed.has(leg)) await check("delay", () => judge.delay());
+    if (scene.legs.invalid.has(leg)) {
       await check("refusal", () => judge.refusal());
       await check("recovery", () => judge.recovery());
       await check("pause-single-use", () => judge.pauseSingleUse());
     }
-    if (LATE_LEGS.has(leg)) await check("late-ack", () => judge.lateAck());
-    if (leg === "direct" || leg === "live")
+    if (scene.legs.late.has(leg))
+      await check("late-ack", () => judge.lateAck());
+    if (scene.legs.secondReceiver.has(leg) || leg === "live")
       await check("reconnect", () => judge.reconnect());
-    if (leg === "direct")
+    if (leg === scene.comparedWithLive)
       await check("direct-matches-live", () => judge.directMatchesLive());
+    for (const [name, run] of scene.checks?.(judge) ?? [])
+      await check(name, run);
   }
   const timedOut = [
     ...judge.transcript.driver,
@@ -7427,7 +7814,7 @@ export async function checkLeg(
         judge.transcript.driver,
         judge.transcript.receiver,
         "primary driver",
-        FAULT_LEGS.has(leg) ? "stopped" : "complete",
+        scene.legs.fault.has(leg) ? "stopped" : "complete",
         leg === "pose" || leg === "local-reference" || leg === "no-send",
       );
     else
@@ -7435,7 +7822,7 @@ export async function checkLeg(
         !judge.transcript.driver.length && !judge.transcript.driver2?.length,
         "unarmed peer must have no driver records",
       );
-    if (leg === "direct")
+    if (scene.legs.secondReceiver.has(leg))
       checkDriver(
         judge.transcript.driver2,
         judge.transcript.receiver2,
@@ -7443,7 +7830,7 @@ export async function checkLeg(
         "complete",
         true,
       );
-    if (CLICK_LEGS.has(leg) && leg !== "local-reference")
+    if (scene.legs.click.has(leg) && leg !== "local-reference")
       await judge.finalClickPicture();
     return "host end and final driver records agree with recorded payload counts";
   });
@@ -7465,34 +7852,37 @@ export async function checkLeg(
     "ingress-coordinates",
     "pick-coordinates",
   ]);
-  // Of all findings, only a host fault outranks a driver timeout.
-  const verdict: Verdict = judge.hostFault()
-    ? "fail"
-    : timedOut
-      ? "unknown"
-      : leg === "center-stuck"
-        ? checks.some((c) => c.verdict === "fail" && !sabotage.has(c.name))
-          ? "fail"
-          : checks.some((c) => c.verdict === "unknown")
-            ? "unknown"
-            : [...sabotage].every((name) =>
-                  checks.some((c) => c.name === name),
-                ) &&
-                checks.every(
-                  (c) => c.verdict === (sabotage.has(c.name) ? "fail" : "pass"),
-                )
-              ? "pass"
-              : "fail"
-        : checks.some((c) => c.verdict === "fail")
-          ? "fail"
-          : checks.some((c) => c.verdict === "unknown")
-            ? "unknown"
-            : "pass";
+  // Of all findings, only a host fault and what the scene says stands
+  // without the driver outrank a driver timeout.
+  const verdict: Verdict =
+    judge.hostFault() || scene.standingFault?.(judge)
+      ? "fail"
+      : timedOut
+        ? "unknown"
+        : leg === "center-stuck"
+          ? checks.some((c) => c.verdict === "fail" && !sabotage.has(c.name))
+            ? "fail"
+            : checks.some((c) => c.verdict === "unknown")
+              ? "unknown"
+              : [...sabotage].every((name) =>
+                    checks.some((c) => c.name === name),
+                  ) &&
+                  checks.every(
+                    (c) =>
+                      c.verdict === (sabotage.has(c.name) ? "fail" : "pass"),
+                  )
+                ? "pass"
+                : "fail"
+          : checks.some((c) => c.verdict === "fail")
+            ? "fail"
+            : checks.some((c) => c.verdict === "unknown")
+              ? "unknown"
+              : "pass";
   return {
     leg,
     verdict,
     checks,
-    ...(LATE_LEGS.has(leg) ? { late_ack_order: judge.lateOrder } : {}),
+    ...(scene.legs.late.has(leg) ? { late_ack_order: judge.lateOrder } : {}),
   };
 }
 
@@ -7578,6 +7968,7 @@ export async function readPng(path: string): Promise<Picture | undefined> {
 export async function readLeg(
   directory: string,
   leg: Leg,
+  scene = RIGID3D_SCENE,
 ): Promise<Transcript> {
   directory = resolve(directory);
   const paths = await findJournals(directory);
@@ -7610,14 +8001,7 @@ export async function readLeg(
     const rows = await readRecords<ReceiverRecord>(path);
     for (const row of rows)
       if (row.png != null && row.png !== "" && path)
-        row.png = attachPath(
-          dirname(path),
-          row.png,
-          finite(row.generation) && finite(row.seq)
-            ? `draw-${row.generation}-${row.seq}.png`
-            : undefined,
-          flaws,
-        );
+        row.png = attachPath(dirname(path), row.png, scene.pngName(row), flaws);
     return rows;
   };
   const summaryPath = find("live-summary.json");
@@ -7695,46 +8079,74 @@ export async function readLeg(
       }
     },
   };
-  if (leg === "direct") {
+  if (leg === scene.comparedWithLive) {
     try {
-      const relayed = await readLeg(join(dirname(directory), "live"), "live");
+      const relayed = await readLeg(
+        join(dirname(directory), "live"),
+        "live",
+        scene,
+      );
       // A live leg whose own pictures are in doubt is no reference.
       if (!relayed.pictureFlaws) result.relayedLive = relayed;
     } catch {
       /* A direct-only run is incomplete until the ordinary live leg exists. */
     }
   }
+  if (scene.readRecords)
+    result.sceneRecords = await scene.readRecords({
+      journals: paths,
+      receiver: firstPath,
+      receiver2: secondPath,
+    });
+  if (scene.sibling?.of === leg) {
+    try {
+      result.sibling = await readLeg(
+        join(dirname(directory), scene.sibling.leg),
+        scene.sibling.leg,
+        scene,
+      );
+    } catch {
+      /* The leg is incomplete until the one it is compared with exists. */
+    }
+  }
   return result;
 }
-const LEGS: readonly Leg[] = [
-  "direct",
-  "live",
-  "local-reference",
-  "no-send",
-  "delay",
-  "fault-none",
-  "fault-submit",
-  "fault-draw",
-  "fault-malformed",
-  "fault-disconnect",
-  "invalid-camera",
-  "invalid-geometry",
-  "late-ack-close",
-  "late-ack-end",
-  "center-stuck",
-  "pose",
-  "unarmed-peer",
-];
+/**
+ * The scenes by the name `--scene` takes, here and in the driver; without it a
+ * run is rigid3d's. Loaded on request, because a scene's module imports this one.
+ */
+export const SCENES = new Map<string, () => Promise<Scene>>([
+  ["rigid3d", async () => RIGID3D_SCENE],
+  [
+    "materials",
+    async () => (await import("./rigid3d-materials-scene")).MATERIALS_SCENE,
+  ],
+]);
 async function main(): Promise<void> {
-  const [command, leg, directory] = process.argv.slice(2);
-  if (command !== "check" || !LEGS.includes(leg as Leg) || !directory) {
-    console.error("usage: rigid3d-checks.ts check <leg> <dir>");
+  const args = process.argv.slice(2);
+  const named = args[1] === "--scene" ? args.splice(1, 2)[1] : undefined;
+  const scene =
+    named === undefined ? RIGID3D_SCENE : await SCENES.get(named)?.();
+  const [command, leg, directory] = args;
+  if (
+    command !== "check" ||
+    !scene?.legs.all.includes(leg as Leg) ||
+    !directory
+  ) {
+    console.error(
+      "usage: rigid3d-checks.ts check [--scene rigid3d|materials] <leg> <dir>",
+    );
     process.exitCode = 2;
     return;
   }
   let report: CheckReport;
   try {
-    report = await checkLeg(leg as Leg, await readLeg(directory, leg as Leg));
+    report = await checkLeg(
+      leg as Leg,
+      await readLeg(directory, leg as Leg, scene),
+      undefined,
+      scene,
+    );
   } catch (error) {
     report = {
       leg: leg as Leg,
@@ -7755,4 +8167,5 @@ if (
   process.argv[1] &&
   import.meta.url === pathToFileURL(resolve(process.argv[1])).href
 )
-  await main();
+  // Not awaited: a scene's import of this module waits for it to be loaded.
+  void main();

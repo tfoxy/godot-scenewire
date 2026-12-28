@@ -10,6 +10,7 @@
 #include <limits>
 
 #include "rs_rigid3d.h"
+#include "rs_rigid3d_materials.h"
 
 namespace grc::rs2 {
 struct Rigid3dTestAccess {
@@ -40,7 +41,7 @@ Session rigid_session() {
 
 LiveConfig rigid_config() {
   LiveConfig cfg;
-  cfg.rigid3d = true;
+  cfg.rigid3d = 1;
   return cfg;
 }
 
@@ -177,6 +178,51 @@ void test_rigid_negotiation(const std::string &hello) {
     bad = rigid_session();
     change(bad);
     reject(hello, rigid_config(), bad, "ws");
+  }
+  // Version 2 answers to the same window rule. Its session here is granted on the plain window,
+  // so each change alone refuses it.
+  auto granted = rigid_session();
+  granted.resources.fetch = Fetch::Http;
+  granted.resources.has_http_path = true;
+  granted.resources.http_path = "/resources/sha256/";
+  granted.resources.auth = Auth::Bearer;
+  granted.resources.inline_max_bytes = 0;
+  auto config_2 = rigid_config();
+  config_2.rigid3d = 2;
+  const auto hello_2 = rigid_vector("v2/hello.txt");
+  rigid::materials::View empty;
+  empty.camera = rigid_view().camera;
+  empty.fov = 90;
+  empty.near_clip = 0.1f;
+  empty.far_clip = 20;
+  auto picture = rigid_picture(1, 10);
+  rigid::attach_world(picture, rigid::materials::World::make(empty, 1,
+                                                             granted.resources.max_payload_bytes));
+  auto offer_2 = [&](const Session &session, bool plain) {
+    FakeTransport t;
+    Hub hub(&t, config_2, session);
+    hub.set_rigid3d_generation(1);
+    rigid_open(hub, hello_2);
+    rigid_frame(hub, picture, 10);
+    const auto closes = t.of(Sent::Close);
+    const auto errors = t.of(Sent::Text);
+    if (plain) {
+      check(t.of(Sent::Binary).size() == 2 && closes.empty() && errors.empty(),
+            "version 2 is granted on the plain window");
+    } else {
+      check(t.of(Sent::Binary).empty() && closes.size() == 1 && closes[0].code == 1002 &&
+            errors.size() == 1 && has(errors[0].text, "rigid3d requires a plain 640x360 window"),
+            "version 2 gets no session on another window");
+    }
+  };
+  offer_2(granted, true);
+  std::vector<void (*)(Session &)> refused_2(std::begin(window_changes), std::end(window_changes));
+  refused_2.push_back([](Session &s) { s.viewport.presentation_size[0] = 641; });
+  refused_2.push_back([](Session &s) { s.clear_color[3] = 0; });
+  for (const auto change : refused_2) {
+    auto other = granted;
+    change(other);
+    offer_2(other, false);
   }
   const std::pair<std::string, std::string> changes[] = {
       {R"(,"rigid3d":1)", ""}, {R"("rigid3d":1)", R"("rigid3d":1,"rigid3d":1)"},

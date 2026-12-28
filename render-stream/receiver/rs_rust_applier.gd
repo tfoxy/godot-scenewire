@@ -75,6 +75,8 @@ var _root_canvas: RID
 
 var _core: Object = null
 var _rigid3d_enabled: bool = false
+## rigid3d version 2 was offered: a refused record advances no counter.
+var _rigid3d_materials: bool = false
 ## needed()'s answer for the stream as it stands (receiver.gd asks before fetching and again at
 ## apply); dropped whenever a record is accepted or the applier changes residency.
 var _need: Dictionary = {}
@@ -133,6 +135,21 @@ func enable_rigid3d() -> bool:
 	if not _rigid3d_enabled:
 		_rigid3d_enabled = _core.has_method("enable_rigid3d") and _core.call("enable_rigid3d") == true
 	return _rigid3d_enabled
+
+
+## enable_rigid3d() for version 2, whose world names meshes and textures.
+func enable_rigid3d_materials() -> bool:
+	if not _rigid3d_enabled:
+		_rigid3d_enabled = _core.has_method("enable_rigid3d_materials") and _core.call("enable_rigid3d_materials") == true
+		_rigid3d_materials = _rigid3d_enabled
+	return _rigid3d_enabled
+
+
+## Version 2: the decoded arrays of one world resource, once. {} when the core does not hold it
+## or it was already read.
+func rigid3d_resource(hash_name: String) -> Dictionary:
+	var out: Dictionary = _core.call("rigid3d_resource", hash_name)
+	return out
 
 
 func rigid3d_submitted() -> void:
@@ -213,7 +230,7 @@ func record_digest(data: PackedByteArray, offset: int) -> String:
 ## One record after the session (accept_session()'s shape).
 func accept(data: PackedByteArray, offset: int) -> Dictionary:
 	var out: Dictionary = _core.call("accept", data, offset)
-	if out["kind"] == "transaction":
+	if out["kind"] == "transaction" and not (_rigid3d_materials and _has_errors(out)):
 		var record: Dictionary = out["record"]
 		var meta: Dictionary = record["meta"]
 		var seq: int = meta["seq"]
@@ -221,6 +238,11 @@ func accept(data: PackedByteArray, offset: int) -> Dictionary:
 		transactions += 1
 		_need = {}
 	return out
+
+
+static func _has_errors(out: Dictionary) -> bool:
+	var errors: PackedStringArray = out["errors"]
+	return not errors.is_empty()
 
 
 ## The last resource record's verified inline payload.

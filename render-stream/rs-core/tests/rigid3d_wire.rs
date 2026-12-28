@@ -9,6 +9,7 @@ use render_stream_core::{
 use serde_json::{json, Value};
 
 const REPLAY: &[u8] = include_bytes!("../test/rigid3d/replay.rs24");
+const REPLAY_V2: &[u8] = include_bytes!("../test/rigid3d/v2/replay.rs24");
 const RECONNECT: &[u8] = include_bytes!("../test/rigid3d/reconnect.rs24");
 const YAW: &[u8] = include_bytes!("../test/rigid3d/yaw.rs24");
 const HELLO: &str = include_str!("../test/rigid3d/hello.txt");
@@ -109,7 +110,7 @@ fn hello_exact_bytes_and_incompatible_offers() {
     for (key, value) in [
         ("rigid3d", json!(true)),
         ("rigid3d", json!("1")),
-        ("rigid3d", json!(2)),
+        ("rigid3d", json!(3)),
         ("receiverKind", json!("gsw-canvas")),
         ("creditStage", json!("applied")),
         ("creditWindow", json!(2)),
@@ -181,7 +182,7 @@ fn grant_requires_explicit_native_constructor() {
     for (key, value) in [
         ("rigid3d", json!(true)),
         ("rigid3d", json!("1")),
-        ("rigid3d", json!(2)),
+        ("rigid3d", json!(3)),
         ("client_tweens", json!(true)),
         ("input_echo", json!(true)),
         ("loading_previews", json!({"page":16,"region":0})),
@@ -388,6 +389,76 @@ fn grant_accepts_the_session_a_real_host_sends() {
     let viewport = &validator.session().viewport;
     assert_eq!(viewport.stretch.aspect, "keep");
     assert_eq!(viewport.root_size_policy, "presentation");
+}
+
+/// Every change to the window or the clear color that the tests above refuse under the version 1
+/// grant is refused under the version 2 grant too. The unchanged session is a valid grant, so
+/// each refusal is the change's own.
+#[test]
+fn version_2_grant_requires_the_same_window() {
+    let session = records(REPLAY_V2)[0];
+    let grant = |session: &[u8]| Validator::new_rigid3d_materials(session, 0, opts());
+    let valid = grant(session).unwrap();
+    assert!(valid.session().rigid3d && valid.session().rigid3d_materials);
+    let real = edit(session, |meta, _| {
+        meta["viewport"]["stretch"]["aspect"] = json!("keep");
+        meta["viewport"]["root_size_policy"] = json!("presentation");
+    });
+    grant(&real).unwrap();
+
+    let resized = edit(session, |meta, _| {
+        for field in ["logical_size", "presentation_size", "host_window_size"] {
+            meta["viewport"][field] = json!([800, 600]);
+        }
+    });
+    let resized = with_block(&resized, "host_visible_rect", &[0.0, 0.0, 800.0, 600.0]);
+    let mut cases = vec![("presentation_size", resized)];
+    for (field, size) in [
+        ("presentation_size", [641, 360]),
+        ("logical_size", [800, 600]),
+        ("host_window_size", [800, 600]),
+    ] {
+        cases.push((field, with_viewport(session, field, json!(size))));
+    }
+    for mode in ["canvas_items", "viewport"] {
+        let changed = edit(session, |meta, _| {
+            meta["viewport"]["stretch"]["mode"] = json!(mode);
+        });
+        cases.push(("stretch", changed));
+    }
+    for scale in [2.0, f32::NAN] {
+        let changed = with_block(session, "content_scale_factor", &[scale]);
+        cases.push(("content_scale_factor", changed));
+    }
+    for rect in [
+        [1.0, 0.0, 640.0, 360.0],
+        [0.0, 1.0, 640.0, 360.0],
+        [f32::NAN, 0.0, 640.0, 360.0],
+        [0.0, 0.0, 641.0, 360.0],
+    ] {
+        let changed = with_block(session, "host_visible_rect", &rect);
+        cases.push(("host_visible_rect", changed));
+    }
+    for name in ["root_canvas_xform", "host_final_xform"] {
+        for xform in [
+            [1.0, 0.0, 0.0, 1.0, 1.0, 0.0],
+            [2.0, 0.0, 0.0, 2.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0, 1.0, 0.0, f32::NAN],
+        ] {
+            cases.push((name, with_block(session, name, &xform)));
+        }
+    }
+    for red in [1.0, f32::NAN] {
+        let changed = with_block(session, "clear_color", &[red, 0.0, 0.0, 1.0]);
+        cases.push(("clear_color", changed));
+    }
+    for (i, (field, changed)) in cases.iter().enumerate() {
+        let error = grant(changed)
+            .err()
+            .unwrap_or_else(|| panic!("case {i} ({field}) accepted"));
+        assert_eq!(error.code, "rigid3d-grant", "case {i} ({field}): {error}");
+        assert!(error.detail.contains(field), "case {i} ({field}): {error}");
+    }
 }
 
 #[test]

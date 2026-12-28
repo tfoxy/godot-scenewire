@@ -19,6 +19,9 @@ extends RefCounted
 ## Errors are render-stream "<code>: <detail>" strings with the gate 2 replay-failure codes:
 ## resource-unavailable, resource-hash-mismatch, resource-invalid, cache-not-fresh.
 ##
+## rigid3d version 2 keeps its world meshes, render-stream-mesh3d/1 (GRG1) payloads, as
+## `sha256/<hash>.grg` (`mesh3d`); its world textures are ordinary `.grt` payloads.
+##
 ## Since G5e (render-stream.md "Mesh payload") the same cache holds render-stream-mesh/1 (GRM1)
 ## surface payloads: their files are `sha256/<hash>.grm` (here and in the store) and the callers
 ## say which kind a hash is (`mesh`).
@@ -44,6 +47,9 @@ extends RefCounted
 ## (obtain() and add_fetched() each complete a fetch in one call), so no separate "pinned by an
 ## in-progress fetch" bookkeeping is needed here. `no_evict` (RS_RECEIVER_SABOTAGE=no-evict)
 ## disables both budgets so a soak's residency-bounded check can fail on purpose.
+## A rigid3d version 2 receiver also holds (hold()) every hash its incoming and drawn pictures
+## name, until the retention rule releases it: neither budget evicts those, so both budgets may
+## be exceeded by exactly these payloads.
 ## Inline payloads the core forbids fetching are also protected from memory eviction, including
 ## newly carried records that arrive before the next needed set. These pins can exceed the budget.
 ## `evictions_memory`, `evictions_disk` and `refetch_after_evict` count what happened.
@@ -51,6 +57,8 @@ extends RefCounted
 const CACHE_SUBDIR: String = "sha256"
 ## render-stream-mesh/1's GRM1 magic (render-stream.md "Mesh payload").
 const GRM1_MAGIC_HEX: String = "47524d310d0a1a0a"
+## render-stream-mesh3d/1's GRG1 magic (render-stream.md "3D mesh payload").
+const GRG1_MAGIC_HEX: String = "475247310d0a1a0a"
 
 var dir: String = ""
 var mode: String = "fresh"
@@ -120,6 +128,9 @@ var _access_counter: int = 0
 ## This transaction's needed set (set_needed()): hashes eviction must not
 ## touch. Replaced, never accumulated, on every call.
 var _needed: Dictionary[String, bool] = {}
+## rigid3d version 2 only (hold()): hashes neither budget evicts until release(). Empty in every
+## other receiver.
+var _held: Dictionary[String, bool] = {}
 ## Every hash ever evicted from memory or disk, so a later re-fetch from the origin can be
 ## counted as a refetch_after_evict (not just an ordinary first-time fetch).
 var _ever_evicted: Dictionary[String, bool] = {}
@@ -175,7 +186,7 @@ static func _has_any_entry(path: String) -> bool:
 	return listing.get_files().size() > 0 or listing.get_directories().size() > 0
 
 
-## The number of payload files (.grt/.grm/.grp/.ktx2). Constant time; no filesystem I/O.
+## The number of payload files (.grt/.grm/.grg/.grp/.ktx2). Constant time; no filesystem I/O.
 func entries() -> int:
 	return _disk_entries
 
@@ -197,7 +208,8 @@ func _staged_bytes(path: String) -> int:
 
 
 static func _is_payload_file(file_name: String) -> bool:
-	return file_name.ends_with(".grt") or file_name.ends_with(".grm") or file_name.ends_with(".grp") or file_name.ends_with(".ktx2")
+	return file_name.ends_with(".grt") or file_name.ends_with(".grm") or file_name.ends_with(".grg") \
+			or file_name.ends_with(".grp") or file_name.ends_with(".ktx2")
 
 
 ## G6s: the number of payloads held in memory, and their total decoded-source byte length
@@ -219,6 +231,19 @@ func set_needed(hashes: Array) -> void:
 	_needed.clear()
 	for value: Variant in hashes:
 		_needed[value] = true
+
+
+## rigid3d version 2: adds `hashes` to those neither budget evicts. The receiver calls it with
+## what a picture needs before the first of those payloads is inserted; release() and
+## clear_held() let them go.
+func hold(hashes: Array) -> void:
+	for value: Variant in hashes:
+		_held[value] = true
+
+
+## rigid3d version 2: a new session holds nothing of the old one.
+func clear_held() -> void:
+	_held.clear()
 
 
 ## G6s LRU bookkeeping: bumps the shared counter and records `hash`'s new position in `order`.
@@ -250,7 +275,7 @@ func _evict_memory_over_budget() -> void:
 	for hash: String in _memory_order:
 		if total <= memory_budget_bytes:
 			break
-		if _needed.has(hash) or _must_retain_inline(hash) or not _lengths.has(hash):
+		if _needed.has(hash) or _held.has(hash) or _must_retain_inline(hash) or not _lengths.has(hash):
 			continue
 		victims.append(hash)
 		total -= _lengths[hash]
@@ -296,7 +321,7 @@ func _evict_disk_over_budget() -> void:
 		if total <= cache_budget_bytes:
 			break
 		var hash: String = entry["hash"]
-		if _needed.has(hash):
+		if _needed.has(hash) or _held.has(hash):
 			continue
 		var victim_name: String = entry["name"]
 		if DirAccess.remove_absolute(base.path_join(victim_name)) != OK:
@@ -346,19 +371,28 @@ static func is_ktx2_payload(payload: PackedByteArray) -> bool:
 	return payload.size() >= 12 and payload.slice(0, 12).hex_encode() == KTX2_IDENTIFIER_HEX
 
 
-## A payload's kind by its magic: "mesh" (GRM1), "shader" (GRP1) or "texture".
+## True when `payload` starts with the GRG1 magic (a rigid3d version 2 world mesh).
+static func is_mesh3d_payload(payload: PackedByteArray) -> bool:
+	return payload.size() >= 8 and payload.slice(0, 8).hex_encode() == GRG1_MAGIC_HEX
+
+
+## A payload's kind by its magic: "mesh" (GRM1), "mesh3d" (GRG1), "shader" (GRP1) or "texture".
 static func payload_kind(payload: PackedByteArray) -> String:
 	if is_mesh_payload(payload):
 		return "mesh"
+	if is_mesh3d_payload(payload):
+		return "mesh3d"
 	if is_shader_payload(payload):
 		return "shader"
 	return "texture"
 
 
 ## The file name a payload has in a cache or store directory: `<hash>.grm` for a mesh surface,
-## `<hash>.grp` for shader code (G55d), `<hash>.ktx2` for a KTX2 variant (G8ku), `<hash>.grt` for a
-## texture.
-static func file_name(hash: String, mesh: bool, shader: bool = false, ktx2: bool = false) -> String:
+## `<hash>.grp` for shader code (G55d), `<hash>.ktx2` for a KTX2 variant (G8ku), `<hash>.grg` for a
+## rigid3d world mesh, `<hash>.grt` for a texture.
+static func file_name(hash: String, mesh: bool, shader: bool = false, ktx2: bool = false, mesh3d: bool = false) -> String:
+	if mesh3d:
+		return hash + ".grg"
 	if shader:
 		return hash + ".grp"
 	if ktx2:
@@ -368,10 +402,10 @@ static func file_name(hash: String, mesh: bool, shader: bool = false, ktx2: bool
 
 ## Whether the cache directory holds a file for `hash` (a hit for obtain(), unless ignore_cache).
 ## `mesh`: the hash names a mesh surface (G5e); `shader`: GRP1 shader code (G55d).
-func cache_has(hash: String, mesh: bool = false, shader: bool = false, ktx2: bool = false) -> bool:
+func cache_has(hash: String, mesh: bool = false, shader: bool = false, ktx2: bool = false, mesh3d: bool = false) -> bool:
 	if parameters_only and shader:
 		return false
-	return dir != "" and FileAccess.file_exists(dir.path_join(CACHE_SUBDIR).path_join(file_name(hash, mesh, shader, ktx2)))
+	return dir != "" and FileAccess.file_exists(dir.path_join(CACHE_SUBDIR).path_join(file_name(hash, mesh, shader, ktx2, mesh3d)))
 
 
 ## A `withheld` shader's code from the operator-local library:
@@ -426,6 +460,7 @@ var released_bytes: int = 0
 
 
 func release(hash: String) -> void:
+	_held.erase(hash)
 	if not _memory.has(hash):
 		return
 	_memory_total -= _lengths[hash]
@@ -523,7 +558,7 @@ static func _kept(payload: PackedByteArray) -> Dictionary:
 ## A cache hit is a read of the cache; a miss (or ignore_cache) is a fetch from the store
 ## directory, verified, decoded and written to the cache. `mesh`: the hash names a mesh surface
 ## (G5e), whose files are `<hash>.grm`; `shader`: GRP1 shader code (G55d), `<hash>.grp`.
-func obtain(hash: String, mesh: bool = false, shader: bool = false, ktx2: bool = false) -> Dictionary:
+func obtain(hash: String, mesh: bool = false, shader: bool = false, ktx2: bool = false, mesh3d: bool = false) -> Dictionary:
 	if parameters_only and shader:
 		return {"error": RsWire.err("resource-invalid", "unexpected shader lookup"), "verified": false, "source": "none", "bytes": 0, "start_us": 0, "end_us": 0}
 	var out: Dictionary = {"error": "", "source": "memory", "bytes": 0, "verified": true, "start_us": 0, "end_us": 0}
@@ -531,7 +566,7 @@ func obtain(hash: String, mesh: bool = false, shader: bool = false, ktx2: bool =
 		out["bytes"] = _lengths[hash]
 		_touch(_memory_order, hash)
 		return out
-	var cached: String = dir.path_join(CACHE_SUBDIR).path_join(file_name(hash, mesh, shader, ktx2)) if dir != "" else ""
+	var cached: String = dir.path_join(CACHE_SUBDIR).path_join(file_name(hash, mesh, shader, ktx2, mesh3d)) if dir != "" else ""
 	if cached != "" and not ignore_cache and FileAccess.file_exists(cached):
 		var cache_bytes: PackedByteArray = FileAccess.get_file_as_bytes(cached)
 		out["source"] = "cache"
@@ -552,7 +587,7 @@ func obtain(hash: String, mesh: bool = false, shader: bool = false, ktx2: bool =
 		out["verified"] = false
 		out["error"] = RsWire.err("resource-unavailable", "payload %s is not in memory or the cache, and RS_RECEIVER_STORE_DIR is unset" % hash)
 		return out
-	var origin: String = store_dir.path_join(CACHE_SUBDIR).path_join(file_name(hash, mesh, shader, ktx2))
+	var origin: String = store_dir.path_join(CACHE_SUBDIR).path_join(file_name(hash, mesh, shader, ktx2, mesh3d))
 	if not FileAccess.file_exists(origin):
 		out["end_us"] = Time.get_ticks_usec()
 		out["verified"] = false
@@ -580,10 +615,12 @@ func obtain(hash: String, mesh: bool = false, shader: bool = false, ktx2: bool =
 
 
 ## Writes a verified payload to the cache: a temporary file, then a rename (`.grm` for a GRM1
-## payload, `.grp` for a GRP1 one, `.ktx2` for a KTX2 file (G8ku), `.grt` otherwise).
+## payload, `.grg` for a GRG1 one, `.grp` for a GRP1 one, `.ktx2` for a KTX2 file (G8ku), `.grt`
+## otherwise).
 func _write_cache(hash: String, payload: PackedByteArray) -> String:
 	var base: String = dir.path_join(CACHE_SUBDIR)
-	var final_path: String = base.path_join(file_name(hash, is_mesh_payload(payload), is_shader_payload(payload), is_ktx2_payload(payload)))
+	var final_path: String = base.path_join(file_name(hash, is_mesh_payload(payload), is_shader_payload(payload),
+			is_ktx2_payload(payload), is_mesh3d_payload(payload)))
 	var existed: bool = FileAccess.file_exists(final_path)
 	var previous_bytes: int = _file_bytes(final_path) if existed else 0
 	var temp_path: String = base.path_join(".%s.tmp" % hash)

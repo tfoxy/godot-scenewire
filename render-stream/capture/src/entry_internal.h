@@ -206,7 +206,7 @@ struct State {
 
 // Main-thread registration. Only the immutable world is shared with formation.
 struct Rigid3dRegistration {
-  std::shared_ptr<const rs::rigid3d::World> world;
+  std::shared_ptr<const rs::rigid3d::WorldBlock> world;
   uint64_t generation = 0;
   uint64_t version = 0;
   bool sampling = false;
@@ -447,7 +447,7 @@ struct HintState {
 // k >= 2 writes its evidence under GRC_EVIDENCE_DIR/arm-<k>/ and its recordings (and resource
 // store) as <path>.arm-<k>, so a re-arm never overwrites what an earlier arm wrote.
 struct Rearm {
-  bool rigid3d = false;
+  int rigid3d = 0;  // GRC_RIGID3D: the version, 1 or 2; 0 is off.
   const char *rigid3d_config_error = nullptr;  // Per load, survives detach and standby rebuilds.
 #if SCENEWIRE_DEV_PATHS
   uint64_t rigid3d_delay_frames = 0;

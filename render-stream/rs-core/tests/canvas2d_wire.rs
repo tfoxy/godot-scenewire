@@ -139,6 +139,14 @@ fn a_consumer_that_does_not_take_the_grant_refuses_the_session() {
             code(Validator::new_rigid3d(session, first.offset, options())),
             Some("canvas2d-grant")
         );
+        assert_eq!(
+            code(Validator::new_rigid3d_materials(
+                session,
+                first.offset,
+                options()
+            )),
+            Some("canvas2d-grant")
+        );
         assert_eq!(code(Validator::new(session, first.offset, options())), None);
     }
 }

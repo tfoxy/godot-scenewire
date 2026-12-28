@@ -140,10 +140,10 @@ impl HelloParams {
             out["canvas2d"] = 1.into();
         }
         if let Some(version) = f.get("rigid3d") {
-            use crate::rigid3d::{SIZE, VERSION};
-            if json_integer(version, u64::from(VERSION)) != Some(u64::from(VERSION)) {
-                return Err("render-stream client: rigid3d must be 1".into());
-            }
+            use crate::rigid3d::{MATERIALS_VERSION, SIZE, VERSION};
+            let version = json_integer(version, u64::from(MATERIALS_VERSION))
+                .filter(|v| *v >= u64::from(VERSION))
+                .ok_or("render-stream client: rigid3d must be 1 or 2")?;
             if out["receiver_kind"] != "native"
                 || out["credit_stage"] != "submitted"
                 || window != 1
@@ -164,7 +164,7 @@ impl HelloParams {
             {
                 return Err("render-stream client: incompatible rigid3d hello profile".into());
             }
-            out["rigid3d"] = VERSION.into();
+            out["rigid3d"] = version.into();
         }
         if let Some(request) = f.get("loadingPreviews") {
             let keys: Vec<_> = request.as_object().map(|m| m.keys().map(String::as_str).collect()).unwrap_or_default();
@@ -652,19 +652,22 @@ mod tests {
 
     #[test]
     fn hello_canvas2d_excludes_rigid3d() {
-        use crate::rigid3d::SIZE;
-        let mut facts = json!({
-            "protocol": 24, "creditWindow": 1, "token": null, "receiverKind": "native",
-            "creditStage": "submitted", "backing": SIZE, "css": SIZE, "dprMilli": 1000,
-            "liveCoding": "", "rigid3d": 1,
-        });
+        use crate::rigid3d::{MATERIALS_VERSION, SIZE, VERSION};
         let encode = |facts: &Value| HelloParams { facts: facts.clone() }.encode();
-        encode(&facts).unwrap();
-        facts["canvas2d"] = 1.into();
-        assert_eq!(
-            encode(&facts).unwrap_err(),
-            "render-stream client: incompatible rigid3d hello profile"
-        );
+        for version in [MATERIALS_VERSION, VERSION] {
+            let mut facts = json!({
+                "protocol": 24, "creditWindow": 1, "token": null, "receiverKind": "native",
+                "creditStage": "submitted", "backing": SIZE, "css": SIZE, "dprMilli": 1000,
+                "liveCoding": "", "rigid3d": version,
+            });
+            encode(&facts).unwrap();
+            facts["canvas2d"] = 1.into();
+            assert_eq!(
+                encode(&facts),
+                Err("render-stream client: incompatible rigid3d hello profile".into()),
+                "version {version}"
+            );
+        }
     }
 
     #[test]

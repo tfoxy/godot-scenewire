@@ -23,6 +23,7 @@ pub mod ops;
 pub mod plan;
 pub mod skip_readers;
 pub mod vt;
+mod world;
 pub mod wt;
 
 use crate::core::Core;
@@ -348,6 +349,24 @@ pub extern "C" fn rsc_enable_parameters_only(h: *mut RsCore) -> i32 {
 #[no_mangle]
 pub extern "C" fn rsc_enable_rigid3d(h: *mut RsCore) -> i32 {
     guard(h, 0, |c| i32::from(c.enable_rigid3d()))
+}
+
+/// [`rsc_enable_rigid3d`] for version 2, whose world names meshes and textures. One version for
+/// the receiver's life: 0 after the other was selected.
+#[no_mangle]
+pub extern "C" fn rsc_enable_rigid3d_materials(h: *mut RsCore) -> i32 {
+    guard(h, 0, |c| i32::from(c.enable_rigid3d_materials()))
+}
+
+/// rigid3d 2: the decoded arrays of the world resource `hash` (hex) into vt, once; an empty
+/// Dictionary when it is not held or was already read.
+///
+/// # Safety
+/// `hash` points to `hlen` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn rsc_rigid3d_resource(h: *mut RsCore, hash: *const u8, hlen: usize) {
+    let hash = text(hash, hlen).to_string();
+    guard(h, (), |c| c.rigid3d_resource(&hash));
 }
 
 /// Return the native rigid3d picture credit after a successful submitted send.

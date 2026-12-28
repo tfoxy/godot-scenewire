@@ -59,6 +59,7 @@
 #include "rs_resource_log.h"
 #include "rs_hints.h"
 #include "rs_resource_store.h"
+#include "rs_rigid3d_materials.h"
 #include "rs_root_query.h"
 #include "rs_shader_clock.h"
 #include "rs_standby.h"
@@ -457,16 +458,57 @@ void stream_publish(uint64_t frame) {
     if (g_live.hub) g_live.hub->on_frame(frame, monotonic_ns(), nullptr, epoch, 0);
     return;
   }
+  const auto map_refs = [](const std::vector<rs::PayloadMap> &maps) {
+    std::vector<const rs::PayloadMap *> refs;
+    refs.reserve(maps.size());
+    for (const auto &map : maps) {
+      refs.push_back(&map);
+    }
+    return refs;
+  };
+  const auto retire = [&](const rs::Captured &current, uint64_t at,
+                          std::vector<rs::ServeEvent> *events) {
+    const auto outstanding = g_live.hub->outstanding_serving_payloads();
+    g_live.served->retire(current.serving_payloads(), map_refs(outstanding), at, events);
+  };
+#if SCENEWIRE_DEV_PATHS
+  const auto log_serve_events = [&](const std::vector<rs::ServeEvent> &events) {
+    rs::TapContext ctx;
+    ctx.frame = frame;
+    ctx.t_ns = monotonic_ns();
+    ctx.main_thread = true;
+    for (const rs::ServeEvent &e : events) {
+      rs::resource_log().serve_event(ctx, e.op, e.hash, e.bytes, e.reason, 0, -1, e.sabotage);
+    }
+  };
+#endif
   const uint64_t t0 = monotonic_ns();
   rs::Captured snapshot = rs::mirror_snapshot(0, frame);
   if (g_rearm.rigid3d) {
-    snapshot.rigid3d = g_stream.rigid3d.world;
+    rs::rigid3d::attach_world(snapshot, g_stream.rigid3d.world);
     // Both counters advance monotonically within an arm. Camera-only updates
     // must mark the same pending target as changes to the canvas.
     epoch += g_stream.rigid3d.version;
     if (!snapshot.rigid3d || !snapshot.state.failures.empty()) {
       // This is a completed attempt. Do not sample or publish a partial picture.
       g_live.hub->on_frame(frame, monotonic_ns(), nullptr, epoch, 0);
+      if (g_rearm.rigid3d == 2 && serving) {
+        // No picture is sent from here, for a missing view or for a capture failure, which
+        // lasts for the whole arm. The retire after a publication is therefore not reached:
+        // keep exactly what a sent or pending picture names. The current map is left empty
+        // because retire() serves all it is given, and this snapshot holds bodies that no
+        // picture names and that the budget check below has not seen.
+        const auto outstanding = g_live.hub->outstanding_serving_payloads();
+        std::vector<rs::ServeEvent> *serve_events = nullptr;
+#if SCENEWIRE_DEV_PATHS
+        std::vector<rs::ServeEvent> events;
+        if (rs::resource_log().wants_lines()) serve_events = &events;
+#endif
+        g_live.served->retire(rs::PayloadMap{}, map_refs(outstanding), frame, serve_events);
+#if SCENEWIRE_DEV_PATHS
+        log_serve_events(events);
+#endif
+      }
       cap::gd_capture_emit({"capture_refused", {cap::Value::Object{
           {"session_id", g_api_arm.session_id}, {"frame", std::int64_t(frame)},
           {"reason", snapshot.rigid3d ? "capture-failure" : "rigid3d-invalid-view"}}}});
@@ -581,19 +623,6 @@ void stream_publish(uint64_t frame) {
   if (g_live.hub && g_live.hub->has_flipbook_viewer()) {
     snapshot.flipbook_view = g_live.hub->flipbooks().project(snapshot);
   }
-  const auto map_refs = [](const std::vector<rs::PayloadMap> &maps) {
-    std::vector<const rs::PayloadMap *> refs;
-    refs.reserve(maps.size());
-    for (const auto &map : maps) {
-      refs.push_back(&map);
-    }
-    return refs;
-  };
-  const auto retire = [&](const rs::Captured &current, uint64_t at,
-                          std::vector<rs::ServeEvent> *events) {
-    const auto outstanding = g_live.hub->outstanding_serving_payloads();
-    g_live.served->retire(current.serving_payloads(), map_refs(outstanding), at, events);
-  };
   // Account for raw backing in the capture and outstanding states, plus distinct HTTP bodies
   // retained from previous publications.
   {
@@ -711,13 +740,7 @@ void stream_publish(uint64_t frame) {
         g_hc_shadow_budget = g_live.served->shadow_failure();  // HC4b: serving's own oracle
       }
 #if SCENEWIRE_DEV_PATHS
-      rs::TapContext ctx;
-      ctx.frame = frame;
-      ctx.t_ns = monotonic_ns();
-      ctx.main_thread = true;
-      for (const rs::ServeEvent &e : events) {
-        rs::resource_log().serve_event(ctx, e.op, e.hash, e.bytes, e.reason, 0, -1, e.sabotage);
-      }
+      log_serve_events(events);
 #endif
     }
   }

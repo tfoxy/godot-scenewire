@@ -15,6 +15,16 @@ extends RefCounted
 ## connection errors and attempts exceeding `timeout_ms` stop the queue. Verification, decoding and the
 ## cache are RsResourceCache's (add_fetched), never this class's.
 ##
+## `no_second_try` (off by default; a rigid3d version 2 receiver sets it): a stale keep-alive gets
+## no fresh connection, so the first timeout or lost connection stops the queue, HTTP 408 and 429
+## are failures, and the backoff after a 503 keeps the deadline of the hash's first request.
+##
+## `max_body_bytes` (0: off; a rigid3d version 2 receiver sets the session's max_payload_bytes):
+## no body may be longer, whether as declared by Content-Length, as received (a coded body too)
+## or as decoded. The first two stop the read before the bytes are kept. A 200 over the limit is
+## `resource-invalid`. A chunked response is checked per HTTP chunk, which HTTPClient holds whole
+## (at most 16 MiB) before handing it over.
+##
 ## G8kz (render-stream.md "Out-of-band resources"): a native fetcher sends
 ## `Accept-Encoding: <accept_encoding>` ("zstd, gzip" by default; "" sends none) and decodes a
 ## 200 whose `Content-Encoding` is zstd or gzip with PackedByteArray.decompress_dynamic
@@ -64,6 +74,8 @@ var timeout_ms: int = 10000
 var delay_ms: int = 0
 ## HTTPClient never follows Location. Strict callers reject at headers, before reading a body.
 var reject_redirects: bool = false
+var no_second_try: bool = false
+var max_body_bytes: int = 0
 var auth_token: String = ""
 ## G8kz: the Accept-Encoding value sent by the native HTTPClient path ("" = none).
 var accept_encoding: String = "zstd, gzip"
@@ -144,6 +156,12 @@ func retain_needed(misses: Array[String]) -> void:
 			cancel()
 
 
+## Forgets the completed bodies; each result keeps everything else.
+func drop_bodies() -> void:
+	for result: Dictionary in results:
+		result["data"] = PackedByteArray()
+
+
 ## TCP connections made so far (1 while keep-alive holds).
 func connects() -> int:
 	return _connects
@@ -205,11 +223,13 @@ func _fail(detail: String) -> void:
 
 ## Starts the current fetch: on the open connection if it is still connected, else a new one.
 func _issue() -> void:
-	if _current["start_us"] == 0:
+	var first: bool = _current["start_us"] == 0
+	if first:
 		_current["start_us"] = Time.get_ticks_usec()
 	_reused = false
 	_http_poll_error = OK
-	_deadline_msec = Time.get_ticks_msec() + timeout_ms
+	if first or not no_second_try:
+		_deadline_msec = Time.get_ticks_msec() + timeout_ms
 	if _wt != null:
 		_wt_id = _wt.call("request_resource", path_prefix + str(_current["hash"]), auth_token, accept_encoding)
 		_phase = "requesting"
@@ -235,7 +255,7 @@ func _issue() -> void:
 ## HTTPClient hides partial headers. A GET on a reused socket is safe to repeat
 ## until the header block is complete. The new socket cannot take this path again.
 func _request_failed(detail: String) -> void:
-	if not _reused:
+	if not _reused or no_second_try:
 		_fail(detail)
 		return
 	_client.close()
@@ -293,7 +313,9 @@ func _poll_once() -> bool:
 	if _phase == "idle":
 		return true
 	if _phase == "delay" or _phase == "retry":
-		if Time.get_ticks_msec() >= _delay_until_msec:
+		if no_second_try and _phase == "retry" and Time.get_ticks_msec() > _deadline_msec:
+			_fail("GET %s%s: no complete response within %d ms (RS_RECEIVER_FETCH_TIMEOUT_MS)" % [path_prefix, _current["hash"], timeout_ms])
+		elif Time.get_ticks_msec() >= _delay_until_msec:
 			_issue()
 		return done()
 	if Time.get_ticks_msec() > _deadline_msec:
@@ -325,12 +347,16 @@ func _poll_once() -> bool:
 		"requesting":
 			if status == HTTPClient.STATUS_BODY or status == HTTPClient.STATUS_CONNECTED:
 				var code: int = _client.get_response_code()
-				if code in [408, 429, 503]:
+				if code == 503 or (code in [408, 429] and not no_second_try):
 					_backoff(code)
 					return false
 				_headers_ready()
 				if reject_redirects and code >= 300 and code < 400:
 					_fail("resource redirect rejected (HTTP %d)" % code)
+					return true
+				var declared: int = _current["body_length"]
+				if max_body_bytes > 0 and declared > max_body_bytes:
+					_fail_oversize("Content-Length %d" % declared)
 					return true
 				_phase = "body"
 				_read_body(status)
@@ -417,6 +443,9 @@ func _read_body(status: HTTPClient.Status) -> void:
 		var chunk: PackedByteArray = _client.read_response_body_chunk()
 		if chunk.size() > 0:
 			var data: PackedByteArray = _current["data"]
+			if max_body_bytes > 0 and data.size() + chunk.size() > max_body_bytes:
+				_fail_oversize("a body of over %d bytes" % max_body_bytes)
+				return
 			data.append_array(chunk)
 			_current["data"] = data
 		if _client.get_status() != HTTPClient.STATUS_BODY:
@@ -460,6 +489,17 @@ func _complete() -> void:
 	_next()
 
 
+## A body longer than max_body_bytes. Another status than 200 is reported as itself.
+func _fail_oversize(what: String) -> void:
+	var hash: String = _current["hash"]
+	var code: int = _current["status"]
+	_current["data"] = PackedByteArray()
+	if code != 200:
+		_fail("GET %s%s answered HTTP %d" % [path_prefix, hash, code])
+		return
+	_fail_invalid("GET %s%s: %s, over the session's max_payload_bytes %d" % [path_prefix, hash, what, max_body_bytes])
+
+
 ## G8kz: decodes the current 200's body per its Content-Encoding (the native HTTPClient path).
 ## Returns false after _fail() when the coding is not one this fetcher asked for or the body does
 ## not decode.
@@ -481,17 +521,24 @@ func _decode_content_encoding() -> bool:
 	var start_us: int = Time.get_ticks_usec()
 	var coded: PackedByteArray = _current["data"]
 	var plain: PackedByteArray = PackedByteArray()
+	var ceiling: int = mini(max_body_bytes, MAX_DECODED_BYTES) if max_body_bytes > 0 else MAX_DECODED_BYTES
 	if mode == FileAccess.COMPRESSION_ZSTD:
 		var size: int = zstd_content_size(coded)
-		if size > 0 and size <= MAX_DECODED_BYTES:
+		if max_body_bytes > 0 and size > ceiling:
+			_fail_oversize("a Content-Encoding %s body that decodes to %d bytes" % [coding, size])
+			return false
+		if size > 0 and size <= ceiling:
 			plain = coded.decompress(size, mode)
 			if plain.size() != size:
 				plain = PackedByteArray()
 	else:
-		plain = coded.decompress_dynamic(MAX_DECODED_BYTES, mode)
+		plain = coded.decompress_dynamic(ceiling, mode)
 	_current["decode_us"] = Time.get_ticks_usec() - start_us
 	if plain.is_empty():
-		_fail_invalid("GET %s%s: the Content-Encoding %s body (%d B) does not decode" % [path_prefix, hash, coding, coded.size()])
+		if max_body_bytes > 0:
+			_current["data"] = PackedByteArray()
+		var over: String = " within max_payload_bytes %d" % max_body_bytes if max_body_bytes > 0 else ""
+		_fail_invalid("GET %s%s: the Content-Encoding %s body (%d B) does not decode%s" % [path_prefix, hash, coding, coded.size(), over])
 		return false
 	_current["data"] = plain
 	_current["bytes"] = plain.size()

@@ -769,7 +769,8 @@ void stream_start() {
       }
       return;
     }
-    hooks_set_resource_policy(formats, max_payload_bytes);
+    hooks_set_resource_policy(formats, max_payload_bytes, g_rearm.rigid3d == 2);
+    rs::texture_delivery_set_payload_limit(g_rearm.rigid3d == 2 ? max_payload_bytes : 0);
     // Transactions carry the host shader clock once a hooked or adopted shader uses TIME.
     // See render-stream.md "Transaction record".
     hooks_set_shader_time_carried(true);
@@ -838,6 +839,13 @@ void stream_start() {
       live_ok = false;
       why = "GRC_LIVE_TAP_DIR must be absolute";
 #endif
+    } else if (const char *refusal = rigid3d_settings_refusal(
+                   g_rearm.rigid3d, auth_mode, g_stream.policy.inline_max_bytes == 0,
+                   g_stream.workers.publish_pending)) {
+      // The load check again, on the values that configure this arm's listener: a process that
+      // changed them after load must not serve version 2 without its token.
+      live_ok = false;
+      why = refusal;
     } else if (g_stream.policy.inline_max_bytes > kLiveInlineMaxBytes) {
       // Inline records over live share the credit window with the
       // transaction, so the threshold is capped at 1 MiB; bigger payloads go over HTTP.

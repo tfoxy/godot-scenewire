@@ -22,6 +22,9 @@ from types import SimpleNamespace
 # expects to expire, is a number at its place.
 TIMEOUT = 60
 RELAY = Path(__file__).with_name("rigid3d-relay.py")
+WAIT_SPEC = importlib.util.spec_from_file_location("rigid3d_wait", RELAY.with_name("rigid3d-wait.py"))
+wait_helpers = importlib.util.module_from_spec(WAIT_SPEC)
+WAIT_SPEC.loader.exec_module(wait_helpers)
 REQUEST = b"GET /live HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\n\r\n"
 RESPONSE = b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n\r\n"
 
@@ -107,12 +110,12 @@ def stop_suite(*_):
     os._exit(124)
 
 
-def run_case(directory, name, test, *args, failure=None):
+def run_case(directory, name, test, *args, failure=None, secret=None):
     begin(f"relay {name}")
     log = directory / f"relay-{name}.jsonl"
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
-        listener.listen(2)
+        listener.listen(8)
         listener.settimeout(TIMEOUT)
         process = subprocess.Popen(
             [sys.executable, "-B", str(RELAY), "--port", str(listener.getsockname()[1]),
@@ -123,7 +126,9 @@ def run_case(directory, name, test, *args, failure=None):
             assert select.select([process.stdout], [], [], TIMEOUT)[0], "relay port timeout"
             port = int(process.stdout.readline())
             test(Peers(listener, port))
-            _, stderr = process.communicate(timeout=TIMEOUT)
+            stdout, stderr = process.communicate(timeout=TIMEOUT)
+            if secret is not None:
+                assert secret not in stdout + stderr + log.read_text(), "relay wrote a secret"
             if failure is None:
                 assert process.returncode == 0, stderr
             else:
@@ -135,6 +140,584 @@ def run_case(directory, name, test, *args, failure=None):
     rows = [json.loads(line) for line in log.read_text().splitlines()]
     assert [row["ordinal"] for row in rows] == list(range(1, len(rows) + 1))
     return rows
+
+
+TOKEN = "fixture-resource-token"
+PLATE = "0a" * 32
+TEXTURE = "1b" * 32
+
+
+def get(digest, token=TOKEN):
+    return (f"GET /resources/sha256/{digest} HTTP/1.1\r\nHost: localhost\r\n"
+            f"Authorization: Bearer {token}\r\n\r\n").encode()
+
+
+def reply(body, status="200 OK", *headers):
+    lines = [f"HTTP/1.1 {status}", f"Content-Length: {len(body)}", *headers]
+    return "\r\n".join(lines).encode() + b"\r\n\r\n" + body
+
+
+def resource_rows(rows):
+    """The rows beside the WebSocket's, without the two fields that vary."""
+    return [{k: v for k, v in row.items() if k not in ("ordinal", "t_us")}
+            for row in rows if row["event"] != "frame"]
+
+
+def requested(digest):
+    return {"event": "http-request", "method": "GET", "hash": digest}
+
+
+def answered(digest, status=200):
+    return {"event": "http-response", "hash": digest, "status": status}
+
+
+@contextmanager
+def websocket(peers):
+    """The one WebSocket, its upgrade carrying a token the relay must not write."""
+    request = REQUEST[:-2] + f"Authorization: Bearer {TOKEN}\r\n\r\n".encode()
+    with socket.create_connection(("127.0.0.1", peers.port), TIMEOUT) as client:
+        client.sendall(request)
+        host, _ = peers.listener.accept()
+        with host:
+            host.settimeout(TIMEOUT)
+            assert exact(host, len(request)) == request, "relay changed the upgrade"
+            transfer(host, client, RESPONSE)
+            yield client, host
+
+
+def asking(peers):
+    return socket.create_connection(("127.0.0.1", peers.port), TIMEOUT)
+
+
+@contextmanager
+def asked(peers, client, request):
+    """Send a request and give the host's side of the connection the relay opens for it."""
+    client.sendall(request)
+    host, _ = peers.listener.accept()
+    with host:
+        host.settimeout(TIMEOUT)
+        assert exact(host, len(request)) == request, "relay changed the request"
+        yield host
+
+
+def exchange(peers, client, request, answer):
+    with asked(peers, client, request) as host:
+        transfer(host, client, answer)
+        ended(host)
+
+
+def run_resources(directory, name, test, *args, failure=None):
+    return run_case(directory, name, test, "--resources", *args, failure=failure, secret=TOKEN)
+
+
+def pass_through(directory):
+    plate = reply(b"plate-bytes\x00\xff")
+    texture = reply(b"t" * 200000)
+
+    def test(peers):
+        with websocket(peers) as (client, host):
+            # Connections are accepted in order, so an answer on the last one shows all three.
+            with asking(peers) as first, asking(peers) as idle, asking(peers) as second:
+                exchange(peers, first, get(PLATE), plate)
+                transfer(host, client, transaction(1))
+                exchange(peers, first, get(TEXTURE), texture)
+                transfer(client, host, ack(1))
+                exchange(peers, second, get(PLATE), plate)
+                # One idle connection the receiver closes, the others the relay does.
+                first.shutdown(socket.SHUT_WR)
+                ended(first)
+                transfer(host, client, transaction(2))
+                client.close()
+                host.close()
+                ended(second)
+                ended(idle)
+
+    rows = run_resources(directory, "resources pass through", test)
+    assert resource_rows(rows) == [
+        requested(PLATE), answered(PLATE), requested(TEXTURE), answered(TEXTURE),
+        requested(PLATE), answered(PLATE),
+    ], resource_rows(rows)
+    assert [row["side"] for row in rows if row.get("record") == "transaction"] == [
+        "received", "forwarded"] * 2
+
+
+def chunked_and_404(directory):
+    chunked = (b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+               b"5;note=1\r\nfirst\r\n10\r\n" + b"x" * 16 + b"\r\n0\r\nX-Trailer: 1\r\n\r\n")
+    missing = reply(b"not found", "404 Not Found", "Connection: close")
+
+    def test(peers):
+        with websocket(peers):
+            with asking(peers) as client:
+                with asked(peers, client, get(PLATE)) as host:
+                    # The relay reads the answer whole before it passes any of it on.
+                    host.sendall(chunked[:-2])
+                    assert not select.select([client], [], [], 0.1)[0], "relay passed on a part"
+                    host.sendall(chunked[-2:])
+                    assert exact(client, len(chunked)) == chunked
+                exchange(peers, client, get(TEXTURE), missing)
+                ended(client)
+
+    rows = run_resources(directory, "resources chunked and 404", test)
+    assert resource_rows(rows) == [
+        requested(PLATE), answered(PLATE), requested(TEXTURE), answered(TEXTURE, 404),
+    ], resource_rows(rows)
+
+
+def bad_answers(directory):
+    whole = reply(b"texture-bytes")
+    cases = (
+        ("cut length", whole[:-1], "the host's answer was cut short"),
+        ("cut chunks", b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nfirst\r\n",
+         "the host's answer was cut short"),
+        ("no length", b"HTTP/1.1 200 OK\r\n\r\nabc", "neither a length nor chunks"),
+    )
+    for name, answer, failure in cases:
+        def test(peers, answer=answer):
+            with websocket(peers):
+                with asking(peers) as client:
+                    with asked(peers, client, get(TEXTURE)) as host:
+                        host.sendall(answer)
+                        try:
+                            host.shutdown(socket.SHUT_WR)
+                        except OSError:
+                            pass  # The relay may refuse an answer at its header and drop it.
+                        assert client.recv(65536) == b"", "relay passed on a bad answer"
+
+        rows = run_resources(directory, f"resources answer with {name}", test, failure=failure)
+        assert resource_rows(rows) == [requested(TEXTURE)], resource_rows(rows)
+
+
+def bad_requests(directory):
+    path = f"GET /resources/sha256/{TEXTURE.upper()}?token={TOKEN} HTTP/1.1\r\n\r\n"
+    cases = (
+        ("path", path.encode(), "unexpected GET request"),
+        ("method", f"POST /{TOKEN} HTTP/1.1\r\n\r\n".encode(), "unexpected POST request"),
+        ("name", f"{TOKEN} / HTTP/1.1\r\n\r\n".encode(), "resource connection: unexpected request"),
+        ("cut", get(TEXTURE)[:-2], "a request was cut short"),
+        ("second", REQUEST, "a second WebSocket connection"),
+    )
+    for name, request, failure in cases:
+        def test(peers, request=request, name=name):
+            with websocket(peers):
+                with asking(peers) as client:
+                    client.sendall(request)
+                    if name == "cut":
+                        client.shutdown(socket.SHUT_WR)
+                    ended(client)
+
+        rows = run_resources(directory, f"resources bad request {name}", test, failure=failure)
+        assert not resource_rows(rows), resource_rows(rows)
+
+
+def logged(directory, name, event):
+    """Wait for the relay to have written a row of this event."""
+    log = directory / f"relay-{name}.jsonl"
+    wait_helpers.wait_for(directory, lambda: any(
+        row["event"] == event for row in wait_helpers.records(log)), TIMEOUT)
+
+
+def quiet(sock, message):
+    assert not select.select([sock], [], [], 0.2)[0], message
+
+
+def held_row(event, point, **record):
+    return {"event": event, "hash": TEXTURE, "point": point, **record}
+
+
+def request_hold(directory):
+    name = "resources hold of the request"
+    release = directory / "release-request"
+    host_log = directory / "host-request.jsonl"
+    host_log.write_bytes(b'{"ordinal":1}\n{"ordinal":2}\n')
+    texture = reply(b"texture-bytes")
+
+    def test(peers):
+        with websocket(peers) as (client, host):
+            with asking(peers) as held, asking(peers) as other:
+                held.sendall(get(TEXTURE))
+                logged(directory, name, "hold")
+                quiet(peers.listener, "the host was contacted before the release")
+                exchange(peers, other, get(PLATE), reply(b"plate-bytes"))
+                # Only the first request for the hash is held.
+                exchange(peers, other, get(TEXTURE), texture)
+                transfer(host, client, transaction(1))
+                transfer(client, host, ack(1))
+                quiet(held, "the held request was answered before the release")
+                with host_log.open("ab") as rows:
+                    rows.write(b'{"ordinal":3}\n{"ordinal":4')
+                release.touch()
+                server, _ = peers.listener.accept()
+                with server:
+                    server.settimeout(TIMEOUT)
+                    assert exact(server, len(get(TEXTURE))) == get(TEXTURE)
+                    transfer(server, held, texture)
+
+    rows = run_resources(directory, name, test, "--hold", f"request:{TEXTURE}",
+                         "--release-file", str(release), "--host-log", str(host_log))
+    assert resource_rows(rows) == [
+        requested(TEXTURE), held_row("hold", "request"), requested(PLATE), answered(PLATE),
+        requested(TEXTURE), answered(TEXTURE),
+        held_row("release", "request", host_ordinal=3), answered(TEXTURE),
+    ], resource_rows(rows)
+
+
+def response_hold(directory):
+    name = "resources hold of the response"
+    release = directory / "release-response"
+    observations = directory / "observations-response"
+    observations.mkdir()
+    journal = observations / "observations.jsonl"
+    journal.write_bytes(b'{"event":"waiting"}\n')
+    driver_log = directory / "driver-response.jsonl"
+    driver_log.write_bytes(b'{"ordinal":1}\n')
+    complete = b'{"event":"waiting"}\n{"event":"waiting_frame"}\n'
+    texture = reply(b"texture-bytes")
+
+    def test(peers):
+        with websocket(peers) as (client, host):
+            with asking(peers) as held:
+                with asked(peers, held, get(TEXTURE)) as server:
+                    server.sendall(texture[:-1])
+                    time.sleep(0.2)
+                    assert '"hold"' not in (directory / f"relay-{name}.jsonl").read_text(), (
+                        "the hold began before the host had answered")
+                    server.sendall(texture[-1:])
+                    logged(directory, name, "hold")
+                    ended(server)
+                quiet(held, "the answer reached the receiver before the release")
+                transfer(host, client, transaction(1))
+                transfer(client, host, ack(1))
+                journal.write_bytes(complete + b'{"event":"waiting_frame"')
+                with driver_log.open("ab") as rows:
+                    rows.write(b'{"ordinal":2}\n{"ordinal":3')
+                release.touch()
+                assert exact(held, len(texture)) == texture
+
+    rows = run_resources(directory, name, test, "--hold", f"response:{TEXTURE}",
+                         "--release-file", str(release), "--observations", str(observations),
+                         "--driver-log", str(driver_log))
+    assert resource_rows(rows) == [
+        requested(TEXTURE), held_row("hold", "response"),
+        held_row("release", "response", journal_offset=len(complete), driver_ordinal=2),
+        answered(TEXTURE),
+    ], resource_rows(rows)
+
+
+def hold_never_happened(directory):
+    def test(peers):
+        with websocket(peers):
+            with asking(peers) as client:
+                exchange(peers, client, get(PLATE), reply(b"plate-bytes"))
+
+    rows = run_resources(directory, "resources hold never happened", test,
+                         "--hold", f"request:{TEXTURE}", "--release-file",
+                         str(directory / "release-never"), "--host-log", str(directory / "none"),
+                         failure="the hold asked for never happened")
+    assert resource_rows(rows) == [requested(PLATE), answered(PLATE)], resource_rows(rows)
+
+
+def ends_during_hold(directory):
+    name = "resources end during a hold"
+
+    def test(peers):
+        with asking(peers) as held:
+            with websocket(peers):
+                held.sendall(get(TEXTURE))
+                logged(directory, name, "hold")
+
+    rows = run_resources(directory, name, test, "--hold", f"request:{TEXTURE}",
+                         "--release-file", str(directory / "release-ended"),
+                         "--host-log", str(directory / "none"),
+                         failure="the WebSocket ended during a hold")
+    assert resource_rows(rows) == [requested(TEXTURE), held_row("hold", "request")], (
+        resource_rows(rows))
+
+
+def ends_after_a_release(directory):
+    """The release's row is out and the request's thread is not yet past it when the
+    WebSocket ends: that request is under way, not held."""
+    module = load()
+    # The peer is let go by the wait for it; this wait only ends a hang.
+    module.END_SECONDS = TIMEOUT
+    held, released, going, waited_for = (threading.Event() for _ in range(4))
+
+    class Stopped(module.ResourceRelay):
+        def note(self, event, **fields):
+            super().note(event, **fields)
+            if event == "hold":
+                held.set()
+            if event != "release":
+                return
+            peer = threading.current_thread()
+            join = peer.join
+
+            def waited(timeout=None):
+                waited_for.set()
+                going.set()
+                join(timeout)
+
+            peer.join = waited
+            released.set()
+            assert going.wait(TIMEOUT), "the peer was never let go"
+
+    name = "end-after-release"
+    release = directory / f"release-{name}"
+    path = directory / f"relay-{name}.jsonl"
+    answer = reply(b"texture-bytes")
+    with socket.socket() as upstream, socket.socket() as listener, path.open("x") as log:
+        for sock in (upstream, listener):
+            sock.bind(("127.0.0.1", 0))
+            sock.listen(4)
+            sock.settimeout(TIMEOUT)
+        relay = Stopped(SimpleNamespace(
+            port=upstream.getsockname()[1], hold=("request", TEXTURE), release_file=release,
+            host_log=directory / "none", cut_file=None, cut_wait=TIMEOUT, late_ack=None,
+            fault=None, finish_file=None, start_file=None, tap=None), log)
+        acceptor = threading.Thread(target=relay.accept, args=(listener,), daemon=True)
+        acceptor.start()
+
+        def serve():
+            try:
+                relay.serve_websocket()
+                relay.stop_resources(listener, acceptor)
+            finally:
+                # A relay that did not wait for the peer has closed its journal by now.
+                going.set()
+
+        serving = threading.Thread(target=serve, daemon=True)
+        serving.start()
+        peers = SimpleNamespace(port=listener.getsockname()[1], listener=upstream)
+        with asking(peers) as client:
+            with websocket(peers):
+                client.sendall(get(TEXTURE))
+                assert held.wait(TIMEOUT), "no hold"
+                release.touch()
+                assert released.wait(TIMEOUT), "no release"
+            with upstream.accept()[0] as host:
+                host.settimeout(TIMEOUT)
+                assert exact(host, len(get(TEXTURE))) == get(TEXTURE)
+                host.sendall(answer)
+                assert exact(client, len(answer)) == answer
+            serving.join(TIMEOUT)
+            assert not serving.is_alive(), "the relay did not end"
+            assert relay.errors == [], relay.errors
+            assert waited_for.is_set(), "the relay did not wait for the released request"
+            ended(client)
+    rows = rows_of(path)
+    assert [row["event"] for row in rows] == [
+        "http-request", "hold", "release", "http-response"], rows
+
+
+def ends_unanswered(directory):
+    def test(peers):
+        with asking(peers) as client:
+            with websocket(peers) as (receiver, upstream):
+                client.sendall(get(TEXTURE))
+                server, _ = peers.listener.accept()
+                with server:
+                    server.settimeout(TIMEOUT)
+                    assert exact(server, len(get(TEXTURE))) == get(TEXTURE)
+                    receiver.close()
+                    upstream.close()
+                    ended(client)
+
+    rows = run_resources(directory, "resources end unanswered", test,
+                         failure="a resource request was unanswered when the WebSocket ended")
+    assert resource_rows(rows) == [requested(TEXTURE)], resource_rows(rows)
+
+
+def refused_options(directory):
+    request = ["--hold", f"request:{TEXTURE}", "--release-file", "release"]
+    response = ["--hold", f"response:{TEXTURE}", "--release-file", "release"]
+    host_log, driver_log = ["--host-log", "host"], ["--driver-log", "driver"]
+    observations = ["--observations", "observations"]
+    combined = "--resources cannot be combined with"
+    cases = [
+        (["--resources", "--fault", "drop:1"], combined),
+        (["--resources", "--cut-file", "cut"], combined),
+        (["--resources", "--late-ack", "end", *observations, "--finish-file", "finish",
+          "--tap", "tap"], combined),
+        ([*request, *host_log], "need --resources"),
+        (["--release-file", "release"], "need --resources"),
+        (driver_log, "need --resources"),
+        (host_log, "need --resources"),
+        (["--resources", "--hold", f"middle:{TEXTURE}", "--release-file", "release"],
+         "invalid hold"),
+        (["--resources", "--hold", "request:1b", "--release-file", "release", *host_log],
+         "invalid hold"),
+        (["--resources", "--hold", f"request:{TEXTURE}", *host_log],
+         "a hold needs --release-file"),
+        (["--resources", "--release-file", "release"], "--release-file needs --hold"),
+        (["--resources", *request], "a request hold needs --host-log"),
+        (["--resources", *response, *driver_log], "needs --observations and --driver-log"),
+        (["--resources", *response, *observations], "needs --observations and --driver-log"),
+        (["--resources", *driver_log], "--driver-log is only for a response hold"),
+        (["--resources", *request, *host_log, *driver_log],
+         "--driver-log is only for a response hold"),
+        (["--resources", *response, *observations, *driver_log, *host_log],
+         "--host-log is only for a request hold"),
+    ]
+    for index, (options, message) in enumerate(cases):
+        log = directory / f"relay-refused-{index}.jsonl"
+        result = subprocess.run(
+            [sys.executable, "-B", str(RELAY), "--port", "1", "--out", str(log), *options],
+            capture_output=True, text=True, timeout=TIMEOUT)
+        assert result.returncode == 2 and message in result.stderr, (options, result.stderr)
+        assert not log.exists() and not result.stdout, f"relay started with {options}"
+
+
+def numbered_connections(directory):
+    """The WebSocket is connection 1 with resource requests before and beside it."""
+    def test(peers):
+        with asking(peers) as early:
+            exchange(peers, early, get(PLATE), reply(b"plate-bytes"))
+            with websocket(peers) as (client, host):
+                transfer(host, client, transaction(1))
+                transfer(client, host, ack(1))
+                exchange(peers, early, get(TEXTURE), reply(b"texture-bytes"))
+
+    rows = run_resources(directory, "resources are not numbered connections", test)
+    frames = [(row["side"], row["connection"]) for row in rows if row["event"] == "frame"]
+    assert frames == [("received", 1), ("forwarded", 1)] * 2, frames
+    # Whole rows are compared, so a connection number on a resource row would differ.
+    assert resource_rows(rows) == [
+        requested(PLATE), answered(PLATE), requested(TEXTURE), answered(TEXTURE),
+    ], resource_rows(rows)
+
+
+def reserved_before_the_close(directory):
+    """A row still reserved when the journal closes is never written, and no later call raises."""
+    module = load()
+    path = directory / "relay-reserved-before-the-close.jsonl"
+    wire = module.Frame(b"\x82\x04", b"", b"body")
+    closed = []
+
+    def close(relay):
+        def send(data):
+            relay.note("hold", hash=TEXTURE, point="request")  # behind the delivery under way
+            relay.close_journal()
+            closed.append(path.read_bytes())
+        return send
+
+    def fail(data):
+        raise OSError("test send failure")
+
+    near, far = socket.socketpair()
+    with near, far, path.open("x") as log:
+        relay = module.ResourceRelay(SimpleNamespace(), log)
+        relay.connection = 1
+        relay.forward(Tapped(near, send=close(relay)), wire, DOWN)
+        assert exact(far, len(wire.wire)) == wire.wire
+        rows = [json.loads(line) for line in closed[0].splitlines()]
+        # Ordinal 1 is the delivery under way.
+        assert [(row["event"], row["ordinal"]) for row in rows] == [("hold", 2)], rows
+        try:
+            relay.forward(Tapped(near, send=fail), wire, DOWN)
+        except OSError as error:
+            assert str(error) == "test send failure", error
+        else:
+            raise AssertionError("the send's failure was lost")
+        relay.received(wire, UP)
+        relay.discard(wire, UP)
+        relay.truncated(UP, 1)
+        relay.note("release", hash=TEXTURE, point="request")
+        assert path.read_bytes() == closed[0], "a row was written after the close"
+    # The relay closes the file when it ends, under a thread it gave up on too.
+    relay.note("release", hash=TEXTURE, point="request")
+    relay.discard(wire, UP)
+    assert path.read_bytes() == closed[0]
+
+
+@contextmanager
+def started(directory, name, *args):
+    """A relay that a case ends by itself: its process and its peers."""
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(8)
+        listener.settimeout(TIMEOUT)
+        process = subprocess.Popen(
+            [sys.executable, "-B", str(RELAY), "--port", str(listener.getsockname()[1]),
+             "--out", str(directory / f"relay-{name}.jsonl"), *args],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        try:
+            assert select.select([process.stdout], [], [], TIMEOUT)[0], "relay port timeout"
+            yield process, Peers(listener, int(process.stdout.readline()))
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.communicate(timeout=TIMEOUT)
+
+
+def signalled(process):
+    """SIGTERM, and the relay's own end by it."""
+    process.send_signal(signal.SIGTERM)
+    # 3 s: the relay writes its rows and ends in time. The runner sends KILL after 5 s.
+    _, stderr = process.communicate(timeout=3)
+    assert process.returncode == -signal.SIGTERM, (process.returncode, stderr)
+
+
+def whole_rows(path):
+    data = path.read_bytes()
+    assert data.endswith(b"\n"), "the journal ends inside a row"
+    return [json.loads(line) for line in data.splitlines()]
+
+
+def terminated_during_hold(directory):
+    name = "resources terminated during a hold"
+    log = directory / f"relay-{name}.jsonl"
+    with started(directory, name, "--resources", "--hold", f"request:{TEXTURE}", "--release-file",
+                 str(directory / "release-terminated"), "--host-log", str(directory / "none")
+                 ) as (process, peers):
+        with websocket(peers) as (client, host):
+            transfer(host, client, transaction(1))
+            transfer(client, host, ack(1))
+            with asking(peers) as held:
+                held.sendall(get(TEXTURE))
+                logged(directory, name, "hold")
+                signalled(process)
+    rows = whole_rows(log)
+    assert [row["ordinal"] for row in rows] == list(range(1, len(rows) + 1)), rows
+    assert resource_rows(rows) == [requested(TEXTURE), held_row("hold", "request")], (
+        resource_rows(rows))
+
+
+def terminated_behind_a_delivery(directory):
+    """SIGTERM writes the resource rows behind a delivery under way."""
+    name = "resources terminated behind a delivery"
+    held = frame(2, b"x" * (16 << 20))  # more than the sockets buffer while nothing reads it
+    with started(directory, name, "--resources") as (process, peers):
+        with websocket(peers) as (client, host):
+            host.sendall(held)
+            assert select.select([client], [], [], TIMEOUT)[0], "relay did not begin the delivery"
+            with asking(peers) as asker:
+                # The answer arrives, so both of its rows are reserved.
+                exchange(peers, asker, get(PLATE), reply(b"plate-bytes"))
+                signalled(process)
+    rows = whole_rows(directory / f"relay-{name}.jsonl")
+    # Ordinal 2 is the delivery under way.
+    assert [(row["event"], row["ordinal"]) for row in rows] == [
+        ("frame", 1), ("http-request", 3), ("http-response", 4)], rows
+
+
+RESOURCE_CASES = {
+    "resources are not numbered connections": numbered_connections,
+    "resources row reserved before the close": reserved_before_the_close,
+    "resources terminated during a hold": terminated_during_hold,
+    "resources terminated behind a delivery": terminated_behind_a_delivery,
+    "resources hold never happened": hold_never_happened,
+    "resources end during a hold": ends_during_hold,
+    "resources end after a release": ends_after_a_release,
+    "resources end with a request unanswered": ends_unanswered,
+    "resources options refused": refused_options,
+    "resources hold of the request": request_hold,
+    "resources hold of the response": response_hold,
+    "resources pass through": pass_through,
+    "resources chunked answer and 404": chunked_and_404,
+    "resources bad answers fail": bad_answers,
+    "resources bad requests fail": bad_requests,
+}
 
 
 def load():
@@ -1034,7 +1617,11 @@ def main(directory):
     abandoned_hold(directory)
     begin("relay ended_by_signal")
     ended_by_signal(directory)
-    print("21 relay cases passed")
+    for name, case in RESOURCE_CASES.items():
+        begin(f"relay {name}")
+        case(directory)
+        print(f"pass relay {name}")
+    print(f"{21 + len(RESOURCE_CASES)} relay cases passed")
 
 
 if __name__ == "__main__":

@@ -308,6 +308,11 @@ const RIGID3D_QUIT_CONTEXT: String = "the quit timer had ended the session; "
 const RIGID3D_REPLAY_FILLER_BYTES: int = 16_384
 const RIGID3D_REPLAY_MAX_FILLER_FRAMES: int = 512
 const RIGID3D_REPLAY_TIMEOUT_HIGH_WATER: int = 3 * 1024 * 1024
+## The `mixed-wait` control: after this many plain waiting frames, the HUD of the next picture
+## over the old one for one drawn frame.
+const RIGID3D_REPLAY_MIXED_AFTER_FRAMES: int = 3
+const RIGID3D_REPLAY_MIXED_RECT := Rect2(308, 148, 24, 12)
+const RIGID3D_REPLAY_MIXED_COLOR := Color(1, 1, 0)
 ## RS_RECEIVER_RECONNECT_ON_LOSS: the most lost connections one run reconnects after.
 const LOSS_RECONNECTS_MAX: int = 3
 
@@ -556,18 +561,52 @@ var _rigid3d_replay_partial_wire_bytes: int = 0
 var _rigid3d_replay_deadline_held: bool = false
 var _rigid3d_replay_submit_waiting: bool = false
 var _rigid3d_replay_resume_path: String = ""
+## 0 for an ordinary receiver, 1 for `--rigid3d`, 2 for `--rigid3d=2`.
+var _rigid3d_version: int = 0
+var _rigid3d_option_error: String = ""
+## Version 2: the post-draw watcher of a picture that waits for payloads.
+var _rigid3d_wait_draw: Callable
+var _rigid3d_end_watched: bool = false
+## Version 2, `mixed-wait` control only: the waiting frames still to record before the item that
+## covers the old HUD is added (-1 without the control), and that item while it exists.
+var _rigid3d_replay_mixed_frames: int = -1
+var _rigid3d_replay_mixed_item: RID
 
 
 func _init() -> void:
-	if OS.get_cmdline_user_args().has("--rigid3d"):
+	_parse_rigid3d_option()
+	if _rigid3d_version != 0:
 		parameters_only = true
 		reject_resource_redirects = true
 		_rigid3d = RsRigid3DView.new()
 
 
+## `--rigid3d` is version 1 and `--rigid3d=2` version 2. _ready() refuses any other value, and
+## both forms together.
+func _parse_rigid3d_option() -> void:
+	var offers := PackedStringArray()
+	for arg: String in OS.get_cmdline_user_args():
+		if (arg == "--rigid3d" or arg.begins_with("--rigid3d=")) and not offers.has(arg):
+			offers.append(arg)
+	if offers.is_empty():
+		return
+	if offers.size() == 1 and offers[0] == "--rigid3d":
+		_rigid3d_version = 1
+	elif offers.size() == 1 and offers[0] == "--rigid3d=2":
+		_rigid3d_version = 2
+	else:
+		_rigid3d_option_error = "rigid3d takes --rigid3d (version 1) or --rigid3d=2 (version 2), got %s" % " ".join(offers)
+
+
 func _ready() -> void:
 	set_process(false)
 	var mode: String = RsConfig.get_env("RS_RECEIVER_MODE").strip_edges()
+	if _rigid3d_option_error != "":
+		_log("error: %s" % _rigid3d_option_error)
+		_quit(EXIT_USAGE)
+		return
+	if _rigid3d != null:
+		_log("rigid3d version %d" % _rigid3d_version)
 	if _rigid3d != null and (mode != "live" or not parameters_only or not reject_resource_redirects):
 		_log("error: rigid3d requires live mode, parameters_only and reject_resource_redirects")
 		_quit(EXIT_USAGE)
@@ -853,6 +892,10 @@ func _open_cache() -> bool:
 		"entries_after": null,
 		"bytes_after": null,
 	}
+	if _rigid3d_version == 2:
+		# What the replay's budget legs check they ran with.
+		_cache_report["memory_budget_bytes"] = _cache.memory_budget_bytes
+		_cache_report["cache_budget_bytes"] = _cache.cache_budget_bytes
 	_report["cache"] = _cache_report
 	if error != "":
 		_fail_with_error(null, error)
@@ -890,9 +933,11 @@ func _obtain_needed(stream_index: int, seq: int, resources: Dictionary) -> Strin
 	var mesh_hashes: Array = need["mesh_hashes"]
 	var shader_hashes: Array = need["shader_hashes"]
 	var ktx2_hashes: Array = need["ktx2_hashes"] if need.has("ktx2_hashes") else []
+	var mesh3d_hashes: Array = need["rigid3d_meshes"] if need.has("rigid3d_meshes") else []
 	# eviction must not touch any
 	# of these while this loop is making them available, one call at a time, below.
 	_cache.set_needed(hashes)
+	_hold_rigid3d_needs(hashes)
 	var fetch_us: int = RsWire.as_int(resources["fetch_us"])
 	for value: Variant in hashes:
 		var hash: String = value
@@ -903,7 +948,8 @@ func _obtain_needed(stream_index: int, seq: int, resources: Dictionary) -> Strin
 		var mesh: bool = mesh_hashes.has(hash)
 		var shader: bool = shader_hashes.has(hash)
 		var ktx2: bool = ktx2_hashes.has(hash)
-		var will_fetch: bool = _cache.ignore_cache or not _cache.cache_has(hash, mesh, shader, ktx2)
+		var mesh3d: bool = mesh3d_hashes.has(hash)
+		var will_fetch: bool = _cache.ignore_cache or not _cache.cache_has(hash, mesh, shader, ktx2, mesh3d)
 		if will_fetch:
 			# W11d: inline-fetch-zero, before a read from the origin (the store directory).
 			var refused: String = _applier.check_fetch(hash)
@@ -912,7 +958,7 @@ func _obtain_needed(stream_index: int, seq: int, resources: Dictionary) -> Strin
 				return refused
 		if will_fetch and _fetch_delay_ms > 0:
 			OS.delay_msec(_fetch_delay_ms)
-		var got: Dictionary = _cache.obtain(hash, mesh, shader, ktx2)
+		var got: Dictionary = _cache.obtain(hash, mesh, shader, ktx2, mesh3d)
 		var source: String = got["source"]
 		var got_bytes: int = got["bytes"]
 		if source == "cache":
@@ -976,7 +1022,9 @@ static func _empty_resources() -> Dictionary:
 
 ## Fetches what the resolved state needs, then applies it. Returns {ok: bool, stats} (ok false
 ## after failing the replay at `seq`).
-func _fetch_and_apply(stream_index: int, seq: int, prefetched: Dictionary = {}) -> Dictionary:
+## `prepare`, when given, runs once everything is obtained and before the canvas changes; it
+## returns "" or "<code>: <detail>".
+func _fetch_and_apply(stream_index: int, seq: int, prefetched: Dictionary = {}, prepare: Callable = Callable()) -> Dictionary:
 	var resources: Dictionary = _empty_resources()
 	for key: String in ["fetched", "fetched_bytes", "fetch_us", "shader_payload_fetches"]:
 		if prefetched.has(key):
@@ -998,6 +1046,11 @@ func _fetch_and_apply(stream_index: int, seq: int, prefetched: Dictionary = {}) 
 		error = _obtain_needed(stream_index, seq, resources)
 		if error != "":
 			_fail_with_error(seq, error)
+			return {"ok": false, "stats": {}}
+	if prepare.is_valid():
+		var unprepared: String = prepare.call()
+		if unprepared != "":
+			_fail_with_error(seq, unprepared)
 			return {"ok": false, "stats": {}}
 	if _perf != null:
 		# The whole fetch stage for this transaction, including HTTP fetches live mode may have
@@ -1175,6 +1228,8 @@ func _begin_session(accepted: Dictionary) -> bool:
 		if materials.get("shader_policy") != "params" or not _rigid3d_policies_active():
 			_fail(null, "rigid3d-policy", "the rigid3d session requires active parameters-only and redirect refusal")
 			return false
+		_rigid3d_observer.forget_complete()
+		_rigid3d_end_watched = false
 		if not _rigid3d_observer.event("session", _rigid3d_session_key()):
 			_fail(null, "rigid3d-observer", "could not record session")
 			return false
@@ -1238,8 +1293,12 @@ func _begin_session(accepted: Dictionary) -> bool:
 				_fail(null, "resource-unavailable", "descriptor resourceBase must be an HTTP(S) origin or path prefix")
 				return false
 		_fetcher.reject_redirects = reject_resource_redirects
+		_fetcher.no_second_try = _rigid3d_version == 2
+		if _rigid3d_version == 2:
+			_fetcher.max_body_bytes = RsWire.as_int(resources_meta["max_payload_bytes"])
 		_fetcher.accept_encoding = _accept_encoding
 	var blocks: Array = record["blocks"]
+	_cache.clear_held()
 	_applier.sabotage = _sabotage + (";ablate=" + _ablate if _ablate != "" else "")
 	_applier.begin_session()
 	_log("session %s stream %s (%s, %s) applied (%d RS calls)" % [meta["session_id"], stream_meta["stream_id"], stream_meta["transport"], stream_meta["encoding"], _applier.rs_calls])
@@ -1894,9 +1953,17 @@ func _configure_rigid3d(stage: String, display_server: String) -> bool:
 	_texture_encodings = "decoded"
 	_gpu_format_mask.assign(GPU_FAMILIES)
 	var control: String = RsConfig.get_env("RS_RECEIVER_RIGID3D_REPLAY")
+	if _rigid3d_version == 2 and control in ["reverse", "no-depth"]:
+		_log("error: rigid3d replay control %s applies to version 1 only" % control)
+		return false
 	match control:
 		"", "normal", "end-with-picture":
 			pass
+		"mixed-wait":
+			if _rigid3d_version != 2:
+				_log("error: rigid3d replay control %s applies to version 2 only" % control)
+				return false
+			_rigid3d_replay_mixed_frames = RIGID3D_REPLAY_MIXED_AFTER_FRAMES
 		"reverse":
 			_rigid3d.reverse_order = true
 		"no-depth":
@@ -1939,6 +2006,7 @@ func _configure_rigid3d(stage: String, display_server: String) -> bool:
 		_log("error: cannot open rigid3d observation directory (%s)" % error_string(opened))
 		return false
 	_rigid3d_observer = observer
+	observer.keeps_pictures = _rigid3d_version == 2
 	if control == "ready-short-write-failure":
 		observer.replay_short_write_event = "ready"
 		observer.replay_short_write_seq = 2
@@ -2216,6 +2284,7 @@ func _process_live() -> void:
 				if not _rigid3d_picture.is_empty() and not _revoke_rigid3d("disconnect"):
 					_fail(null, "rigid3d-observer", "could not record disconnect")
 					return
+				_watch_rigid3d_end()
 				_rigid3d.clear()
 				_applier.dispose()
 			return
@@ -2463,6 +2532,7 @@ func _start_next_connection() -> void:
 	_pending_apply = {}
 	_fallback_due = false
 	if _fetcher != null:
+		_drop_rigid3d_bodies()
 		_fetcher.cancel()
 	_session_seen = false
 	_stream_id = ""
@@ -2822,14 +2892,32 @@ func _http_misses() -> Array[String]:
 	var mesh_hashes: Array = need["mesh_hashes"]
 	var shader_hashes: Array = need["shader_hashes"]
 	var ktx2_hashes: Array = need["ktx2_hashes"] if need.has("ktx2_hashes") else []
-	for value: Variant in need["hashes"]:
+	var mesh3d_hashes: Array = need["rigid3d_meshes"] if need.has("rigid3d_meshes") else []
+	var needed_hashes: Array = need["hashes"]
+	_hold_rigid3d_needs(needed_hashes)
+	for value: Variant in needed_hashes:
 		var hash: String = value
 		if _cache.has_in_memory(hash):
 			continue
-		if not _cache.ignore_cache and _cache.cache_has(hash, mesh_hashes.has(hash), shader_hashes.has(hash), ktx2_hashes.has(hash)):
+		if not _cache.ignore_cache and _cache.cache_has(hash, mesh_hashes.has(hash), shader_hashes.has(hash),
+				ktx2_hashes.has(hash), mesh3d_hashes.has(hash)):
 			continue
 		out.append(hash)
 	return out
+
+
+## Version 2: the fetcher's completed bodies do not outlive the connection's picture.
+func _drop_rigid3d_bodies() -> void:
+	if _rigid3d_version == 2 and _fetcher != null:
+		_fetcher.drop_bodies()
+
+
+## Version 2: neither cache budget may evict what the incoming picture needs or the drawn one
+## names. Every payload is needed here before its bytes are first inserted, and stays held until
+## the core releases it (_take_released): the drawn picture names it until its replacement.
+func _hold_rigid3d_needs(hashes: Array) -> void:
+	if _rigid3d_version == 2:
+		_cache.hold(hashes)
 
 
 ## Applies `entry` once every payload it needs is available; until then its HTTP fetches run
@@ -2853,6 +2941,8 @@ func _begin_apply(entry: Dictionary, meta: Dictionary, resources: Dictionary) ->
 			return
 	if not misses.is_empty():
 		_pending_apply = {"entry": entry, "meta": meta, "resources": resources}
+		if _rigid3d_version == 2 and not _watch_rigid3d_wait(misses):
+			return
 		_fetcher.start(misses)
 		_poll_fetches()
 		return
@@ -2912,10 +3002,20 @@ func _poll_fetches() -> void:
 				resources["shader_payload_fetches"] = RsWire.as_int(resources.get("shader_payload_fetches", 0)) + 1
 			error = _cache.add_fetched(hash, body, "GET %s" % hash)
 			fetch_entry["verified"] = not error.begins_with("resource-hash-mismatch")
+			if _rigid3d_version == 2:
+				# The cache owns the payload now; a released one must not live on here.
+				result["data"] = PackedByteArray()
 		# G6s: dropped under RS_RECEIVER_LOG=summary (fetch_entry is still mutated above, just
 		# never kept). P3-HX: the row log snapshots a row, so it is appended once it is final.
 		if _log_mode != "summary":
 			_fetches.append(fetch_entry)
+		# Version 2: a receiver stopped from outside writes no applied.json, so the journal
+		# gets the row too.
+		if _rigid3d_version == 2 and _rigid3d_observer != null:
+			var verified: bool = fetch_entry["verified"]
+			if not _rigid3d_observer.fetched(_rigid3d_picture, hash, result["status"], verified):
+				_fail(seq, "rigid3d-observer", "could not record a finished fetch")
+				return
 		if error != "":
 			_fail_with_error(seq, error)
 			return
@@ -2949,16 +3049,25 @@ func _poll_fetches() -> void:
 func _finish_apply(entry: Dictionary, meta: Dictionary, prefetched: Dictionary) -> void:
 	var seq_applied: int = entry["seq"]
 	var staged: Node3D
+	var world: Dictionary = {}
+	var prepare: Callable = Callable()
+	var prepared: Array[Node3D] = []
 	if _rigid3d != null:
+		_stop_rigid3d_wait()
 		if not _rigid3d_policies_active():
 			_fail(seq_applied, "rigid3d-policy", "receiver policies changed before apply")
 			return
-		var world: Dictionary = meta.get("rigid3d", {})
-		staged = _rigid3d.stage(world)
-		if staged == null:
-			_fail(seq_applied, "rigid3d-apply", "failed to stage accepted world")
-			return
-	var applied: Dictionary = _fetch_and_apply(_conn_index, seq_applied, prefetched)
+		world = meta.get("rigid3d", {})
+		if _rigid3d_version == 2:
+			prepare = _prepare_rigid3d_materials.bind(world, prepared)
+		else:
+			staged = _rigid3d.stage(world)
+			if staged == null:
+				_fail(seq_applied, "rigid3d-apply", "failed to stage accepted world")
+				return
+	var applied: Dictionary = _fetch_and_apply(_conn_index, seq_applied, prefetched, prepare)
+	if not prepared.is_empty():
+		staged = prepared[0]
 	if not applied["ok"]:
 		if staged != null:
 			staged.free()
@@ -2971,7 +3080,14 @@ func _finish_apply(entry: Dictionary, meta: Dictionary, prefetched: Dictionary) 
 			staged.free()
 			_fail(seq_applied, "rigid3d-apply", "injected failure after canvas apply")
 			return
-		_rigid3d.replace(self, staged)
+		if _rigid3d_version == 2:
+			_rigid3d.replace_materials(self, staged)
+			_rigid3d.retain(world)
+			if not _rigid3d_observer.event("live", _rigid3d_picture, _rigid3d.live_rows(world)):
+				_fail(seq_applied, "rigid3d-observer", "could not record the live resources")
+				return
+		else:
+			_rigid3d.replace(self, staged)
 	var stats: Dictionary = applied["stats"]
 	var now_us: int = Time.get_ticks_usec()
 	entry["applied_us"] = now_us
@@ -3137,16 +3253,24 @@ func _accept_rigid3d_picture(entry: Dictionary, meta: Dictionary) -> bool:
 		return false
 	var world: Dictionary = meta["rigid3d"]
 	var camera_pose: Array = world["camera"]
-	var meshes: Array = world["meshes"]
+	var list: String = "objects" if _rigid3d_version == 2 else "meshes"
+	var placed: Array = world[list]
 	var poses: Array[Dictionary] = []
-	for mesh: Dictionary in meshes:
-		var mesh_pose: Array = mesh["pose"]
-		poses.append({"color": mesh["color"], "pose": _rigid3d_pose_values(mesh_pose)})
+	for object: Dictionary in placed:
+		var object_pose: Array = object["pose"]
+		if _rigid3d_version == 2:
+			var color: Color = object["color"]
+			poses.append({
+				"mesh": object["mesh"], "material": object["material"], "color": [color.r, color.g, color.b],
+				"texture": object["texture"], "pose": _rigid3d_pose_values(object_pose),
+			})
+		else:
+			poses.append({"color": object["color"], "pose": _rigid3d_pose_values(object_pose)})
 	_rigid3d_picture = _rigid3d_session_key()
 	_rigid3d_picture.merge({
 		"seq": seq, "frame": entry["frame"], "encoding": entry["encoding"],
 		"record_sha256": entry["record_sha256"], "viewport": [640, 360],
-		"camera": _rigid3d_pose_values(camera_pose), "meshes": poses,
+		"camera": _rigid3d_pose_values(camera_pose), list: poses,
 	})
 	if not _rigid3d_observer.event("accepted", _rigid3d_picture):
 		_fail(seq, "rigid3d-observer", "could not record accepted picture")
@@ -3189,6 +3313,8 @@ func _record_rigid3d_submit(now_us: int) -> bool:
 	_rigid3d_submit_drained = true
 	_rigid3d_submit_entry["submitted_us"] = now_us
 	_rigid3d_submit_entry["submitted_process_frame"] = Engine.get_process_frames()
+	# The send succeeded: the picture read back after its draw is now the last complete one.
+	_rigid3d_observer.complete()
 	return _journal_rigid3d_ack("submitted", now_us)
 
 
@@ -3227,7 +3353,101 @@ func _abort_rigid3d_submit() -> bool:
 	return recorded
 
 
+## Version 2: builds the meshes and textures the picture needs and the view does not hold, then
+## its detached scene, into `staged`. Returns "" or "<code>: <detail>".
+func _prepare_rigid3d_materials(world: Dictionary, staged: Array[Node3D]) -> String:
+	var objects: Array = world["objects"]
+	for object: Dictionary in objects:
+		for kind: String in ["mesh", "texture"]:
+			var hash_name: String = object[kind]
+			if hash_name == "" or (_rigid3d.has_mesh(hash_name) if kind == "mesh" else _rigid3d.has_texture(hash_name)):
+				continue
+			# Empty when the payload was staged before the accepted world named it.
+			var body: Dictionary = _applier.rigid3d_resource(hash_name)
+			if body.is_empty() and _cache.has_in_memory(hash_name):
+				var refused: String = _applier.stage(hash_name, _cache.raw(hash_name))
+				if refused != "":
+					return refused
+				body = _applier.rigid3d_resource(hash_name)
+			if body.is_empty():
+				return RsWire.err("resource-unavailable", "payload %s is needed and has no decoded body" % hash_name)
+			if not (_rigid3d.add_mesh(hash_name, body) if kind == "mesh" else _rigid3d.add_texture(hash_name, body)):
+				return RsWire.err("rigid3d-apply", "failed to build the %s of payload %s" % [kind, hash_name])
+	var scene: Node3D = _rigid3d.stage_materials(world)
+	if scene == null:
+		return RsWire.err("rigid3d-apply", "failed to stage accepted world")
+	staged.append(scene)
+	return ""
+
+
+## Version 2: records that the accepted picture waits for `hashes`, then every frame drawn until
+## it is applied or the connection's picture ends. Without the observer nothing is read back.
+func _watch_rigid3d_wait(hashes: Array[String]) -> bool:
+	if _rigid3d_observer == null or not _rigid3d_wait_draw.is_null():
+		return true
+	if not _rigid3d_observer.waiting(_rigid3d_picture, hashes):
+		_fail(_rigid3d_picture.get("seq"), "rigid3d-observer", "could not record the waiting picture")
+		return false
+	_rigid3d_wait_draw = _after_rigid3d_wait_draw.bind(_conn_index)
+	RenderingServer.frame_post_draw.connect(_rigid3d_wait_draw)
+	return true
+
+
+func _after_rigid3d_wait_draw(generation: int) -> void:
+	if _finished or generation != _conn_index or _rigid3d_picture.is_empty():
+		return
+	if not _rigid3d_observer.waiting_frame(get_viewport(), _rigid3d_picture):
+		_fail(_rigid3d_picture.get("seq"), "rigid3d-observer", "could not record a waiting frame")
+		return
+	_step_rigid3d_replay_mixed()
+
+
+## The `mixed-wait` control, after a waiting frame's row: the item added here is in the next
+## drawn frame only. A picture that has no plain waiting frame yet has nothing to mix with.
+func _step_rigid3d_replay_mixed() -> void:
+	if _rigid3d_replay_mixed_item.is_valid():
+		_free_rigid3d_replay_mixed()
+		return
+	if _rigid3d_replay_mixed_frames <= 0 or _rigid3d_picture.get("seq") == 1:
+		return
+	_rigid3d_replay_mixed_frames -= 1
+	if _rigid3d_replay_mixed_frames > 0:
+		return
+	_rigid3d_replay_mixed_item = RenderingServer.canvas_item_create()
+	RenderingServer.canvas_item_set_parent(_rigid3d_replay_mixed_item, get_viewport().find_world_2d().canvas)
+	RenderingServer.canvas_item_set_z_index(_rigid3d_replay_mixed_item, RenderingServer.CANVAS_ITEM_Z_MAX)
+	RenderingServer.canvas_item_add_rect(_rigid3d_replay_mixed_item, RIGID3D_REPLAY_MIXED_RECT, RIGID3D_REPLAY_MIXED_COLOR)
+
+
+## Version 2 with the observer: the connection's picture is about to be cleared. The next frame
+## drawn gets a row saying whether it still shows the last complete picture.
+func _watch_rigid3d_end() -> void:
+	if _rigid3d_version != 2 or _rigid3d_observer == null or _rigid3d_end_watched:
+		return
+	_rigid3d_end_watched = true
+	RenderingServer.frame_post_draw.connect(_after_rigid3d_end_draw, CONNECT_ONE_SHOT)
+
+
+func _after_rigid3d_end_draw() -> void:
+	if not _rigid3d_observer.ended_frame(get_viewport(), _rigid3d_session_key()):
+		_log("error: could not record the frame drawn after the picture ended")
+
+
+func _free_rigid3d_replay_mixed() -> void:
+	if _rigid3d_replay_mixed_item.is_valid():
+		RenderingServer.free_rid(_rigid3d_replay_mixed_item)
+		_rigid3d_replay_mixed_item = RID()
+
+
+func _stop_rigid3d_wait() -> void:
+	if not _rigid3d_wait_draw.is_null() and RenderingServer.frame_post_draw.is_connected(_rigid3d_wait_draw):
+		RenderingServer.frame_post_draw.disconnect(_rigid3d_wait_draw)
+	_rigid3d_wait_draw = Callable()
+	_free_rigid3d_replay_mixed()
+
+
 func _cancel_rigid3d_draw() -> bool:
+	_stop_rigid3d_wait()
 	var recorded: bool = _abort_rigid3d_submit()
 	if not _rigid3d_post_draw.is_null() and RenderingServer.frame_post_draw.is_connected(_rigid3d_post_draw):
 		RenderingServer.frame_post_draw.disconnect(_rigid3d_post_draw)
@@ -3630,7 +3850,8 @@ func _accept_session(data: PackedByteArray, offset: int) -> Dictionary:
 		return {"kind": "error", "errors": PackedStringArray(["unsupported: movement requires a compatible receiver core"])}
 	if parameters_only and not _applier.enable_parameters_only():
 		return {"kind": "error", "errors": PackedStringArray(["unsupported: parametersOnly requires a compatible receiver core"])}
-	if _rigid3d != null and (not _rigid3d_policies_active() or not _applier.enable_rigid3d()):
+	if _rigid3d != null and (not _rigid3d_policies_active()
+			or not (_applier.enable_rigid3d_materials() if _rigid3d_version == 2 else _applier.enable_rigid3d())):
 		return {"kind": "error", "errors": PackedStringArray(["rigid3d-policy: native core or receiver policies unavailable"])}
 	return _applier.accept_session(data, offset)
 
@@ -3778,6 +3999,7 @@ func _fail_with_error(seq: Variant, error: String) -> void:
 
 
 func _fail(seq: Variant, reason: String, detail: String) -> void:
+	_drop_rigid3d_bodies()
 	if _rigid3d_observer != null:
 		if not _cancel_rigid3d_draw():
 			_log("error: could not record submitted ACK outcome")
@@ -3787,6 +4009,7 @@ func _fail(seq: Variant, reason: String, detail: String) -> void:
 		if not _rigid3d_observer.append_failure.is_empty():
 			_report["rigid3d_observation_failure"] = _rigid3d_observer.append_failure
 			_report["rigid3d_observation_failure"]["readiness_cleared"] = _rigid3d_observer.current().is_empty()
+		_watch_rigid3d_end()
 		_rigid3d.clear()
 		if _fetcher != null:
 			_fetcher.cancel()
@@ -3950,6 +4173,7 @@ func _exit_tree() -> void:
 
 
 func _dispose_applier() -> void:
+	_drop_rigid3d_bodies()
 	if _client != null:
 		_client.end_input_echo()
 	if _applier != null:
@@ -4203,7 +4427,7 @@ func _send_rigid3d_hello() -> bool:
 		return false
 	var offer: Dictionary = parsed
 	if offer.get("type") != "hello" \
-			or offer.get("protocol") != "render-stream/%d" % RsWire.VERSION or offer.get("rigid3d") != 1:
+			or offer.get("protocol") != "render-stream/%d" % RsWire.VERSION or offer.get("rigid3d") != _rigid3d_version:
 		_fail(null, "rigid3d-hello", "native encoder rejected the rigid3d offer")
 		return false
 	# The poll that completes the upgrade can also receive frames. A binary
@@ -4243,7 +4467,7 @@ func _native_hello_facts() -> Dictionary:
 	if _rigid3d != null:
 		facts.erase("itemMeta")
 		facts.erase("inputEcho")
-		facts["rigid3d"] = 1
+		facts["rigid3d"] = _rigid3d_version
 	return facts
 
 

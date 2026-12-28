@@ -397,24 +397,30 @@ rs::PayloadCopy derive_decoded(const rs::PayloadCopy &copy, rs::DecodeRequest re
       if (expected >= 0 && target < rs::image_format_count() &&
           g_resource_policy.formats.permitted[target] &&
           rs::payload_size(meta, static_cast<uint64_t>(expected)) == data.size()) {
-        rs::PayloadCopy out = copy;
-        out.status = "ok";
-        out.decode_ns = 0;
-        out.copy_ns = 0;
-        out.hash_ns = 0;
-        out.hash = hash;
-        out.payload_bytes = static_cast<int64_t>(data.size());
-        out.source_format = copy.format;
-        out.format = target;
-        out.data_bytes = expected;
-        out.source_key = key.source;
-        out.cache_outcome = "hit";
-        out.decoder_unproven = !rs::texture_format_decoded(copy.format);
-        *bytes = std::make_shared<rs::PayloadBytes>(std::move(data));
-        *handled = true;
-        return out;
+        if (g_resource_policy.limit_cached_decodes &&
+            data.size() > g_resource_policy.max_payload_bytes) {
+          outcome = "miss";  // as with no file: the decode below refuses it as payload-too-large
+        } else {
+          rs::PayloadCopy out = copy;
+          out.status = "ok";
+          out.decode_ns = 0;
+          out.copy_ns = 0;
+          out.hash_ns = 0;
+          out.hash = hash;
+          out.payload_bytes = static_cast<int64_t>(data.size());
+          out.source_format = copy.format;
+          out.format = target;
+          out.data_bytes = expected;
+          out.source_key = key.source;
+          out.cache_outcome = "hit";
+          out.decoder_unproven = !rs::texture_format_decoded(copy.format);
+          *bytes = std::make_shared<rs::PayloadBytes>(std::move(data));
+          *handled = true;
+          return out;
+        }
+      } else {
+        outcome = "corrupt";  // a file that verifies but is not this decode's payload: derive again
       }
-      outcome = "corrupt";  // a file that verifies but is not this decode's payload: derive again
     }
   }
   const rs::DecodeResult decoded = rs::texture_decode(request);

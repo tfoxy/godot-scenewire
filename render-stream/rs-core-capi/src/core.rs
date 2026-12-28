@@ -10,6 +10,7 @@ use crate::mm::MmStore;
 use crate::ops::OpBuf;
 use crate::plan::{Library, Needed, Payloads, Planner, Sabotage};
 use crate::vt::{gd, Vt};
+use crate::world;
 use render_stream_core::apply::dynamic::{body_sha256, DynamicMeshes};
 use render_stream_core::apply::overrides::PickOrder;
 use render_stream_core::apply::pick_snapshot::{PickSnapshot, PickSnapshotCache};
@@ -63,11 +64,17 @@ fn peek_transaction(record: &[u8]) -> Option<(i64, bool)> {
     Some((seq, rest.starts_with(b"full\"")))
 }
 
+const RIGID3D_QUADS: u32 = 1;
+const RIGID3D_MATERIALS: u32 = 2;
+
 #[derive(Default)]
 pub struct Core {
     validator: Option<Validator>,
-    rigid3d_enabled: bool,
+    /// The rigid3d version the receiver offered in hello; `None` for an ordinary receiver.
+    rigid3d_offered: Option<u32>,
     rigid3d_pending: bool,
+    /// rigid3d 2: the world's decoded meshes and textures.
+    rigid3d_resources: world::Resources,
     /// GUI filters are client-owned; native picking has no drawn-order fallback.
     hit_filters: HashMap<u32, u8>,
     pick_snapshot: PickSnapshotCache,
@@ -179,23 +186,23 @@ fn err_text(e: &Error) -> String {
     format!("{}: {}", e.code, e.detail)
 }
 
-fn write_rigid3d(v: &mut Vt, world: &render_stream_core::rigid3d::World) {
-    use render_stream_core::rigid3d::{Color, Pose};
-
-    // Godot's Basis constructor takes columns. Keep the decoded values and transpose once here.
-    fn pose(v: &mut Vt, pose: &Pose) {
-        v.array(4);
-        for column in 0..3 {
-            let [x, y, z] = pose.basis.map(|row| f64::from(row[column]));
-            v.math_f(gd::VECTOR3, &[x, y, z]);
-        }
-        let [x, y, z] = pose.origin.map(f64::from);
+/// Godot's Basis constructor takes columns. Keep the decoded values and transpose once here.
+pub(crate) fn write_pose(v: &mut Vt, pose: &render_stream_core::rigid3d::Pose) {
+    v.array(4);
+    for column in 0..3 {
+        let [x, y, z] = pose.basis.map(|row| f64::from(row[column]));
         v.math_f(gd::VECTOR3, &[x, y, z]);
     }
+    let [x, y, z] = pose.origin.map(f64::from);
+    v.math_f(gd::VECTOR3, &[x, y, z]);
+}
+
+fn write_rigid3d(v: &mut Vt, world: &render_stream_core::rigid3d::World) {
+    use render_stream_core::rigid3d::Color;
 
     v.dict(5);
     v.key("camera");
-    pose(v, &world.camera);
+    write_pose(v, &world.camera);
     v.key("fov");
     v.float(f64::from(world.fov_degrees));
     v.key("near");
@@ -207,7 +214,7 @@ fn write_rigid3d(v: &mut Vt, world: &render_stream_core::rigid3d::World) {
     for mesh in &world.meshes {
         v.dict(4);
         v.key("pose");
-        pose(v, &mesh.pose);
+        write_pose(v, &mesh.pose);
         v.key("vertices");
         v.array(mesh.vertices.len());
         for vertex in mesh.vertices {
@@ -251,11 +258,50 @@ impl Core {
 
     /// Rigid3d uses the locked-down native profile and may only be enabled before negotiation.
     pub fn enable_rigid3d(&mut self) -> bool {
-        if !self.planner.parameters_only || self.validator.is_some() || self.movement.is_some() {
+        self.offer_rigid3d(RIGID3D_QUADS)
+    }
+
+    /// [`Core::enable_rigid3d`] for version 2, whose world names meshes and textures.
+    pub fn enable_rigid3d_materials(&mut self) -> bool {
+        self.offer_rigid3d(RIGID3D_MATERIALS)
+    }
+
+    /// One version for the receiver's life: its hello offers one.
+    fn offer_rigid3d(&mut self, version: u32) -> bool {
+        if !self.planner.parameters_only
+            || self.validator.is_some()
+            || self.movement.is_some()
+            || self.rigid3d_offered.is_some_and(|v| v != version)
+        {
             return false;
         }
-        self.rigid3d_enabled = true;
+        self.rigid3d_offered = Some(version);
         true
+    }
+
+    /// rigid3d 2: the decoded arrays of one world resource into `vt`, once.
+    pub fn rigid3d_resource(&mut self, hash_hex: &str) {
+        match Hash::from_hex(hash_hex) {
+            Some(h) => self.rigid3d_resources.read(&h, &mut self.vt),
+            None => {
+                self.vt.clear();
+                self.vt.dict(0);
+            }
+        }
+    }
+
+    /// Decodes `bytes` if the newest accepted world names `h`: `Ok(false)` when it does not.
+    fn decode_world(&mut self, h: Hash, bytes: &[u8]) -> Result<bool, String> {
+        let Some(named) = self
+            .validator
+            .as_ref()
+            .and_then(Validator::rigid3d_materials_world)
+        else {
+            return Ok(false);
+        };
+        self.rigid3d_resources
+            .decode(named, h, bytes)
+            .map_err(|e| format!("resource-invalid: payload {}: {}", h.to_hex(), err_text(&e)))
     }
 
     /// Called by the native receiver only after its submitted ACK send succeeds.
@@ -355,6 +401,8 @@ impl Core {
         let decode_failed = {
             let mut bufs = DecodeBufs::default();
             let mut tx = TxMeta::default();
+            // The world block's layout is the grant's.
+            tx.expect_rigid3d_materials(self.rigid3d_offered == Some(RIGID3D_MATERIALS));
             meta::decode_record(record, offset, wire::LATEST, &mut bufs, &mut tx).is_err()
         };
         let parsed: Option<serde_json::Value> = wire::frame(record, offset)
@@ -399,6 +447,8 @@ impl Core {
     pub fn session(&mut self, data: &[u8], offset: usize, version: u8) -> i32 {
         self.validator = None;
         self.rigid3d_pending = false;
+        self.rigid3d_resources.clear();
+        self.planner.drawn_world.clear();
         if let Some(movement) = &mut self.movement {
             movement.invalidate();
         }
@@ -453,10 +503,10 @@ impl Core {
                 Default::default()
             },
         };
-        let session = if self.rigid3d_enabled {
-            Validator::new_rigid3d(record, offset, opts)
-        } else {
-            Validator::new(record, offset, opts)
+        let session = match self.rigid3d_offered {
+            Some(RIGID3D_MATERIALS) => Validator::new_rigid3d_materials(record, offset, opts),
+            Some(_) => Validator::new_rigid3d(record, offset, opts),
+            None => Validator::new(record, offset, opts),
         };
         let mut validator = match session {
             Ok(v) => v,
@@ -569,7 +619,7 @@ impl Core {
             }
         };
         let mut rigid3d_recovery_tx = None;
-        if self.rigid3d_enabled {
+        if self.rigid3d_offered.is_some() {
             if data.len() - offset != record.len() {
                 let error = Error::new("live-framing", "expected exactly one record per message");
                 self.write_failure(record, offset, &error);
@@ -579,6 +629,7 @@ impl Core {
                 // Decode before replacing a picture or holding a patch. This enforces credit
                 // and validates worlds even for patches that will be skipped during recovery.
                 let mut tx = TxMeta::default();
+                tx.expect_rigid3d_materials(self.rigid3d_offered == Some(RIGID3D_MATERIALS));
                 let result = meta::decode_record(
                     record, offset, wire::LATEST, &mut DecodeBufs::default(), &mut tx,
                 );
@@ -591,10 +642,19 @@ impl Core {
                     {
                         Some(Error::new("rigid3d-transaction", "recovery transaction requires a complete world and successful capture"))
                     }
-                    Ok(meta::Decoded::Transaction) => {
-                        rigid3d_recovery_tx = Some((tx.seq, tx.is_full()));
-                        None
-                    }
+                    // What accept() would check against the session, for a patch it
+                    // never sees.
+                    Ok(meta::Decoded::Transaction) => match self
+                        .validator
+                        .as_ref()
+                        .map_or(Ok(()), |v| v.check_rigid3d_payloads(&tx, offset))
+                    {
+                        Ok(()) => {
+                            rigid3d_recovery_tx = Some((tx.seq, tx.is_full()));
+                            None
+                        }
+                        Err(error) => Some(error),
+                    },
                     Err(error) => Some(error),
                     _ => None,
                 };
@@ -606,7 +666,7 @@ impl Core {
         }
         // W13d: while a `predict-check` failure awaits its full transaction, patches are held.
         if self.predict_await_full {
-            let transaction = if self.rigid3d_enabled {
+            let transaction = if self.rigid3d_offered.is_some() {
                 rigid3d_recovery_tx
             } else {
                 peek_transaction(record)
@@ -676,7 +736,7 @@ impl Core {
                 return KIND_ERROR;
             }
         }
-        if self.rigid3d_enabled && matches!(accepted, Accepted::Transaction) {
+        if self.rigid3d_offered.is_some() && matches!(accepted, Accepted::Transaction) {
             self.rigid3d_pending = true;
         }
         let validator = self.validator.as_ref().unwrap();
@@ -806,7 +866,8 @@ impl Core {
                 self.planner.touched.merge(validator.delta());
                 let st = validator.state();
                 let world = validator.rigid3d_world();
-                v.dict(7 + usize::from(world.is_some()));
+                let named = validator.rigid3d_materials_world();
+                v.dict(7 + usize::from(world.is_some() || named.is_some()));
                 v.key("type");
                 v.str("transaction");
                 v.key("seq");
@@ -840,6 +901,10 @@ impl Core {
                 if let Some(world) = world {
                     v.key("rigid3d");
                     write_rigid3d(v, world);
+                }
+                if let Some(named) = named {
+                    v.key("rigid3d");
+                    world::write_picture(v, named);
                 }
             }
         }
@@ -1040,13 +1105,47 @@ impl Core {
     /// there are any, `variant_hashes` (every variant chosen that `check_variant` must pass).
     pub fn needed(&mut self) {
         let n = self.needed_raw();
+        // rigid3d 2: what the newest world names and this core does not hold.
+        let materials = self.rigid3d_offered == Some(RIGID3D_MATERIALS);
+        let missing = self
+            .validator
+            .as_ref()
+            .and_then(Validator::rigid3d_materials_world)
+            .map(|w| w.needed(|h| self.rigid3d_resources.holds(h)))
+            .unwrap_or_default();
+        let meshes = missing
+            .meshes
+            .iter()
+            .map(|m| Hash(m.hash))
+            .collect::<Vec<_>>();
+        let textures = missing
+            .textures
+            .iter()
+            .map(|t| Hash(t.hash))
+            .collect::<Vec<_>>();
+        // One fetch for a hash the 2D tables need too, or the world names twice.
+        let mut hashes = n.hashes.clone();
+        for h in meshes.iter().chain(&textures) {
+            if !hashes.contains(h) {
+                hashes.push(*h);
+            }
+        }
         let v = &mut self.vt;
         v.clear();
-        v.dict(6 + usize::from(!n.variant_hashes.is_empty()));
+        v.dict(6 + usize::from(!n.variant_hashes.is_empty()) + 2 * usize::from(materials));
         v.key("hashes");
-        v.array(n.hashes.len());
-        for h in &n.hashes {
+        v.array(hashes.len());
+        for h in &hashes {
             v.str(&h.to_hex());
+        }
+        if materials {
+            for (key, list) in [("rigid3d_meshes", &meshes), ("rigid3d_textures", &textures)] {
+                v.key(key);
+                v.array(list.len());
+                for h in list.iter() {
+                    v.str(&h.to_hex());
+                }
+            }
         }
         v.key("ids");
         v.array(n.texture_ids.len());
@@ -1107,7 +1206,7 @@ impl Core {
     /// The SHA-256 check against `hash_hex` (`resource-hash-mismatch`) and the decode by magic
     /// (`resource-invalid`): what `stage` and an unstaged `provide` both run. Err is
     /// "<code>: <detail>".
-    fn verify(&self, hash_hex: &str, bytes: &[u8]) -> Result<Hash, String> {
+    fn verify(&mut self, hash_hex: &str, bytes: &[u8]) -> Result<Hash, String> {
         let Some(h) = Hash::from_hex(hash_hex) else {
             return Err(format!(
                 "resource-unavailable: {hash_hex:?} is not a sha256 hex name"
@@ -1119,6 +1218,11 @@ impl Core {
                 bytes.len()
             ));
         }
+        // rigid3d 2: a payload the world names is checked against its world entry instead.
+        if self.decode_world(h, bytes)? {
+            return Ok(h);
+        }
+        self.check_payload_limit(h, bytes.len())?;
         let decoded = match payload::payload_kind(bytes, wire::LATEST) {
             PayloadKind::Texture => payload::decode_texture(bytes).map(|_| ()),
             PayloadKind::Mesh => payload::decode_mesh(bytes).map(|_| ()),
@@ -1136,6 +1240,22 @@ impl Core {
             ));
         }
         Ok(h)
+    }
+
+    /// rigid3d 2: no payload body is longer than the session's `max_payload_bytes`. A world
+    /// payload is held to its entry's length, which is within it.
+    fn check_payload_limit(&self, h: Hash, len: usize) -> Result<(), String> {
+        let limit = self
+            .validator
+            .as_ref()
+            .and_then(Validator::rigid3d_payload_limit);
+        match limit {
+            Some(max) if len as u64 > max.unsigned_abs() => Err(format!(
+                "resource-invalid: payload {}: {len} bytes, over the session's max_payload_bytes {max}",
+                h.to_hex()
+            )),
+            _ => Ok(()),
+        }
     }
 
     /// G7o3 (D31): a payload as it arrives, ahead of the transaction that uses it: verified and
@@ -1178,6 +1298,11 @@ impl Core {
     pub fn provide(&mut self, hash_hex: &str, bytes: &[u8]) -> Result<(), String> {
         if let Some(h) = Hash::from_hex(hash_hex) {
             if let Some(staged) = self.staged.remove(&h) {
+                // Staged for the 2D tables, possibly before the world named it.
+                if !self.decode_world(h, &staged)? {
+                    // Possibly staged under another session's limit.
+                    self.check_payload_limit(h, staged.len())?;
+                }
                 self.provided.insert(h, staged);
                 self.payloads.provided_staged += 1;
                 return Ok(());
@@ -1212,6 +1337,9 @@ impl Core {
         let Some(v) = self.validator.as_ref() else {
             return Err("missing-session: apply before a session".into());
         };
+        // rigid3d 2: nothing of the picture changes until the whole world is decoded.
+        let named = v.rigid3d_materials_world();
+        let world_ready = named.map_or(Ok(()), |w| self.rigid3d_resources.check(w));
         let payloads = Payloads {
             provided: &self.provided,
             library: &self.library,
@@ -1219,10 +1347,17 @@ impl Core {
             multimeshes: &self.multimeshes,
             particle_emits: &self.particle_emits,
         };
-        let r = self
-            .planner
-            .apply(v.state(), &payloads, &mut self.ops, &mut self.vt);
+        let r = world_ready.and_then(|()| {
+            self.planner
+                .apply(v.state(), &payloads, &mut self.ops, &mut self.vt)
+        });
         if r.is_ok() {
+            // This picture is now the drawn one: its names replace the last picture's.
+            if let Some(named) = named {
+                self.planner.drawn_world = named.hashes().collect();
+                let drawn = self.planner.drawn_world.iter().copied().collect();
+                self.rigid3d_resources.retain(&drawn);
+            }
             if let Some(movement) = &mut self.movement {
                 movement.applied();
                 movement.capture_native_bounds(v.state(), v.flipbook_begins().map(|b| b.item), |id| {
@@ -1242,6 +1377,8 @@ impl Core {
     /// RsApplier.dispose(): frees every RID the applier made; returns how many.
     pub fn dispose(&mut self) -> i64 {
         self.ops.clear();
+        self.rigid3d_resources.clear();
+        self.planner.drawn_world.clear();
         self.planner.dispose(&mut self.ops)
     }
 

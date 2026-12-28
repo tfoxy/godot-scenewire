@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs, { appendFileSync, readFileSync } from "node:fs";
 import {
   copyFile,
@@ -12,7 +13,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
-import { dirname, join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { promisify } from "node:util";
 import sharp from "../../packages/browser-harness/src/sharp";
 import {
@@ -26,6 +27,9 @@ import {
   expectedWorld,
   HEIGHT,
   type HostRecord,
+  hudContains,
+  hudMove,
+  isTerminal,
   type Leg,
   type LiveConnection,
   makeModel,
@@ -33,11 +37,15 @@ import {
   type Picture,
   type PictureRef,
   PictureScoreCache,
+  type Point,
   parseJsonl,
   type ReceiverRecord,
   type RelayRecord,
+  type Rgba,
+  RIGID3D_SCENE,
   readLeg,
   readPng,
+  type Scene,
   sceneIndex,
   scorePicture,
   type Transcript,
@@ -49,10 +57,43 @@ import {
   type DriverOptions,
   drive,
   FileJournal,
+  type Gate,
   type Journal,
   judgeGatePicture,
 } from "./lib/rigid3d-driver";
-import { TABLE } from "./lib/rigid3d-records";
+import {
+  type MaterialsObservation,
+  type MaterialsRecords,
+  type MaterialsRelayRecord,
+  type ProbeRow,
+  type ResourceRow,
+  readMaterialsRecords,
+  type StreamMeta,
+} from "./lib/rigid3d-materials-checks";
+import {
+  drawMaterials,
+  MATERIALS_CLICK_POINTS,
+  type MaterialsModel,
+  type MaterialsScene,
+  type MaterialsState,
+  materialsClickPictureMatches,
+  materialsModel,
+  materialsScene,
+  scoreMaterials,
+} from "./lib/rigid3d-materials-model";
+import {
+  MATERIALS_SCENE,
+  type MaterialsHostObject,
+  type MaterialsHostRecord,
+  type MaterialsPlacement,
+  type MaterialsReceiverRecord,
+} from "./lib/rigid3d-materials-scene";
+import {
+  guardTranscript,
+  journalTable,
+  nullableFields,
+  type Journal as RowJournal,
+} from "./lib/rigid3d-records";
 
 // Limits that only end a hang, also on a loaded machine. A limit that a case is about, and one that
 // a case expects to expire, is a number at its place.
@@ -133,6 +174,12 @@ class Pictures {
           data[i + 2] = 255;
         }
       }
+    return this.write(key, data);
+  }
+  /** Stores a drawn picture once under `key`. */
+  async write(key: string, data: Uint8Array): Promise<string> {
+    const stored = this.paths.get(key);
+    if (stored) return stored;
     const path = await this.save(data);
     this.paths.set(key, path);
     return path;
@@ -190,17 +237,17 @@ class Builder {
   readonly driver2: DriverRecord[] = [];
   readonly live: LiveConnection[] = [];
   readonly relay: RelayRecord[] = [];
-  private primary = true;
+  protected primary = true;
   private generation = 1;
   private stream = "stream-1";
-  private version = 0;
-  private step = 0;
-  private frame = 10;
+  protected version = 0;
+  protected step = 0;
+  protected frame = 10;
   private seq = 0;
-  private inputSeq = -1;
+  protected inputSeq = -1;
   private sourceOrdinal = 0;
-  private current?: ReceiverRecord;
-  private now = 1000;
+  protected current?: ReceiverRecord;
+  protected now = 1000;
   private state!: WorldValues;
   /** Further pictures delivered after each gesture's own, by gesture. */
   waits: number[] = [];
@@ -244,7 +291,7 @@ class Builder {
   private get offset(): number {
     return this.receiver.at(-1)?.end_offset ?? 0;
   }
-  private ref(row: ReceiverRecord): PictureRef {
+  protected ref(row: ReceiverRecord): PictureRef {
     assert(row.generation && row.stream_id && row.seq);
     return {
       run: row.run,
@@ -266,14 +313,50 @@ class Builder {
     this.driver.push(row);
     return row;
   }
-  private get connection(): LiveConnection {
+  protected get connection(): LiveConnection {
     const c = this.live.at(-1);
     assert(c);
     return c;
   }
+  protected get secondReceiver(): boolean {
+    return this.leg === "direct";
+  }
+  protected get unrelayed(): boolean {
+    return this.leg === "direct" || this.leg === "pose";
+  }
+  /** The point of click `step` and the object it hits. */
+  protected click(step: number): {
+    point: [number, number];
+    recipient: string;
+  } {
+    const point: [number, number] = [...CLICK_POINTS[step]];
+    if (this.leg === "center-stuck" && step === 2) point[0] = 320;
+    return { point, recipient: step === 1 ? "rear" : "front" };
+  }
+  /** What a receiver row reports of a sample. */
+  protected placed(sample: HostRecord): Partial<ReceiverRecord> {
+    assert(sample.camera && sample.rear);
+    return {
+      camera: sample.camera,
+      meshes: [
+        ...(sample.front ? [{ color: 1 as const, pose: sample.front }] : []),
+        { color: 2, pose: sample.rear },
+      ],
+    };
+  }
+  /** The receiver's picture of a sample. */
+  protected drawn(sample: HostRecord): Promise<string> {
+    assert(sample.camera && sample.rear && sample.hud);
+    return this.pictures.image({
+      camera: sample.camera,
+      front: sample.front ?? null,
+      rear: sample.rear,
+      hud: sample.hud,
+    });
+  }
   connect(second = false): void {
     if (second) {
-      this.primary = this.leg !== "direct";
+      this.primary = !this.secondReceiver;
       this.generation = this.primary ? 2 : 1;
       this.stream = "stream-2";
       this.seq = 0;
@@ -390,13 +473,7 @@ class Builder {
     mode: "ready" | "draw" | "accepted" | "malformed" = "ready",
     deliveryFrame = sample.frame,
   ): Promise<ReceiverRecord | undefined> {
-    assert(
-      sample.frame &&
-        sample.version &&
-        sample.camera &&
-        sample.rear &&
-        sample.hud,
-    );
+    assert(sample.frame && sample.version);
     this.frame = Math.max(this.frame, deliveryFrame ?? this.frame);
     deliveryFrame = this.frame;
     const seq = ++this.seq;
@@ -441,11 +518,7 @@ class Builder {
       encoding,
       record_sha256: `record-${this.stream}-${seq}`,
       viewport: [WIDTH, HEIGHT],
-      camera: sample.camera,
-      meshes: [
-        ...(sample.front ? [{ color: 1 as const, pose: sample.front }] : []),
-        { color: 2, pose: sample.rear },
-      ],
+      ...this.placed(sample),
     };
     const accepted = this.obs("accepted", picture);
     for (const stage of ["received", "applied"] as const) {
@@ -462,12 +535,7 @@ class Builder {
       });
     }
     if (mode === "accepted") return accepted;
-    const png = await this.pictures.image({
-      camera: sample.camera,
-      front: sample.front ?? null,
-      rear: sample.rear,
-      hud: sample.hud,
-    });
+    const png = await this.drawn(sample);
     const draw = this.obs("draw", { ...picture, png });
     if (mode === "draw") return draw;
     this.obs("ack_sent", { ...picture, stage: "submitted", sent_us: this.now });
@@ -485,7 +553,7 @@ class Builder {
     return this.current;
   }
   // The driver judges a picture once for each step, at the offset of its row.
-  private consider(ready: ReceiverRecord, step: number): void {
+  protected consider(ready: ReceiverRecord, step: number): void {
     if (
       this.driver.some(
         (r) =>
@@ -503,14 +571,16 @@ class Builder {
       verdict: "pass",
     });
   }
-  private track(
+  /** The input epoch of the transcript's payloads. */
+  protected readonly epoch: number = 19;
+  protected track(
     kind: DriverRecord["kind"],
     position?: [number, number],
     ready?: ReceiverRecord,
   ): void {
     assert(kind);
     const source = 1,
-      epoch = 19,
+      epoch = this.epoch,
       seq = ++this.inputSeq,
       source_ordinal = ++this.sourceOrdinal;
     if (ready && kind !== "up") this.consider(ready, this.step);
@@ -534,8 +604,7 @@ class Builder {
   async gesture(step: number): Promise<void> {
     let ready = this.current;
     assert(ready);
-    const point: [number, number] = [...CLICK_POINTS[step]];
-    if (this.leg === "center-stuck" && step === 2) point[0] = 320;
+    const { point, recipient } = this.click(step);
     if (this.leg !== "local-reference" && this.inputSeq < 0) {
       this.record("track_opened", { source: 1 });
       this.consider(ready, this.step);
@@ -563,7 +632,7 @@ class Builder {
     }
     await this.stateChange(step + 1, "pick", false, () =>
       this.record("pick", {
-        recipient: step === 1 ? "rear" : "front",
+        recipient,
         button: 1,
         pressed: true,
         position: point,
@@ -1082,7 +1151,7 @@ class Builder {
     this.record("end", { reason: "disarmed" });
   }
   private relayEvidence(): RelayRecord[] {
-    if (this.leg === "direct" || this.leg === "pose") return [];
+    if (this.unrelayed) return [];
     const rows: RelayRecord[] = [];
     const addPair = (row: RelayRecord) => {
       rows.push({ ...row, side: "received" }, { ...row, side: "forwarded" });
@@ -1300,12 +1369,4115 @@ class Builder {
 }
 
 function copy(transcript: Transcript): Transcript {
-  const { readPicture, relayedLive, ...data } = transcript;
-  return { ...structuredClone(data), readPicture, relayedLive };
+  const { readPicture, relayedLive, sibling, ...data } = transcript;
+  return { ...structuredClone(data), readPicture, relayedLive, sibling };
 }
 function required<T>(value: T | undefined): T {
   assert(value !== undefined);
   return value;
+}
+
+/** An example pose of this test's own, with a shift and all three angles. */
+const EXAMPLE_CAMERA: CameraArgument = [0.4, 0.2, 0.3, 6, -4, 3];
+
+/**
+ * A second, simple renderer of the second scene: each pixel sampled at its
+ * center less the shift of what it can show there, and the HUD drawn `hud`
+ * whole pixels from its place.
+ */
+function renderShifted(
+  state: MaterialsState,
+  camera: CameraArgument,
+  shift: Point | ((x: number, object: "A" | "B") => Point),
+  hud: Point = [0, 0],
+): Uint8Array {
+  const scene = materialsScene(state);
+  const [right, up, back, origin] = cameraPose(camera);
+  const data = new Uint8Array(WIDTH * HEIGHT * 4);
+  for (let j = 0; j < HEIGHT; j++)
+    for (let i = 0; i < WIDTH; i++) {
+      const at = (j * WIDTH + i) * 4;
+      if (hudContains(i + 0.5 - hud[0], j + 0.5 - hud[1])) {
+        data.set(scene.hud, at);
+        continue;
+      }
+      let color: Rgba = [0, 0, 0, 255];
+      let nearest = Infinity;
+      for (const object of scene.objects) {
+        const [dx, dy] =
+          typeof shift === "function"
+            ? shift(i + 0.5, object.name)
+            : (shift as Point);
+        const sx = (i + 0.5 - dx - 320) / 180;
+        const sy = (180 - (j + 0.5 - dy)) / 180;
+        const ray = [0, 1, 2].map((k) => right[k] * sx + up[k] * sy - back[k]);
+        if (ray[2] >= 0) continue;
+        for (const panel of scene.panels) {
+          const t = (object.position[2] + panel.z - origin[2]) / ray[2];
+          if (t < 0.1 || t > 20 || t >= nearest) continue;
+          const x = origin[0] + ray[0] * t - object.position[0];
+          const y = origin[1] + ray[1] * t - object.position[1];
+          if (x < panel.left || x > panel.right || Math.abs(y) > 1.5) continue;
+          let shown = object.color;
+          if (object.textured) {
+            const column = Math.min(3, Math.floor((x + 1.5) / 0.75));
+            const row = Math.min(3, Math.floor((1.5 - y) / 0.75));
+            const texel = scene.texture[row][column];
+            if (texel[3] < 128) continue;
+            shown = texel.map((v, k) =>
+              Math.round((v * object.color[k]) / 255),
+            ) as Rgba;
+          }
+          [nearest, color] = [t, shown];
+        }
+      }
+      data.set(color, at);
+    }
+  return data;
+}
+
+/**
+ * A counted pixel that the content can draw, beside the HUD or uncovered by a
+ * HUD moved along, has the one color that every shift draws.
+ */
+function assertCountedAlike(model: MaterialsModel, label: string) {
+  // Under the HUD also when it is moved a pixel in any direction.
+  const covered = (i: number) =>
+    [-1, 1].every((kx) =>
+      [-1, 1].every((ky) =>
+        hudContains((i % WIDTH) + 0.5 - kx, Math.floor(i / WIDTH) + 0.5 - ky),
+      ),
+    );
+  const other = model.counted.findIndex(
+    (counted, i) =>
+      !!counted &&
+      !covered(i) &&
+      !model.content.alike[i]?.every((v, c) => v === model.pixels[i * 4 + c]),
+  );
+  assert.equal(other, -1, `${label}: a counted pixel that a shift can change`);
+}
+
+// A side between two regions moved one pixel to the right: pixels of `into`
+// right of one of `from` take its color.
+function sideMoved(
+  model: MaterialsModel,
+  from: string,
+  into: string,
+): Uint8Array {
+  const out = Uint8Array.from(model.pixels);
+  let count = 0;
+  for (let i = 1; i < model.regions.length; i++)
+    if (
+      model.names[model.regions[i]] === into &&
+      model.names[model.regions[i - 1]] === from
+    ) {
+      out.set(model.pixels.subarray((i - 1) * 4, i * 4), i * 4);
+      count++;
+    }
+  assert(count > 20, `${from} | ${into}: ${count} pixels`);
+  return out;
+}
+
+/**
+ * The edge rule of the second scene: what one permitted shift does not draw is
+ * refused, also where every counted pixel is right.
+ */
+function checkMaterialsEdges(): void {
+  const states: readonly MaterialsState[] = ["0", "1", "2", "3", "4", "R"];
+  const picture = (data: Uint8Array): Picture => ({
+    width: WIDTH,
+    height: HEIGHT,
+    data,
+    sha256: "",
+  });
+  const edge = /no permitted shift of the 3D content draws the whole picture$/;
+  // Each of these read "pass" by the counted pixels, which all agree.
+  const refused = (label: string, model: MaterialsModel, data: Uint8Array) => {
+    assert.equal(model.unknown, undefined, label);
+    const score = scoreMaterials(picture(data), model);
+    assert.deepEqual([score.verdict, score.differing], ["fail", 0], label);
+    assert.match(score.reason!, edge, label);
+    console.log(`fail materials edges -> ${label}`);
+  };
+  const same = (a: Uint8Array, b: Uint8Array) => Buffer.from(a).equals(b);
+  // The content's edges averaged over three pixels, the HUD left crisp.
+  const blended = (data: Uint8Array) => {
+    const out = Uint8Array.from(data);
+    for (let y = 1; y < HEIGHT - 1; y++)
+      for (let x = 1; x < WIDTH - 1; x++) {
+        if (hudContains(x + 0.5, y + 0.5)) continue;
+        for (let c = 0; c < 3; c++) {
+          let sum = 0;
+          for (let v = -1; v <= 1; v++)
+            for (let u = -1; u <= 1; u++)
+              sum += data[((y + v) * WIDTH + x + u) * 4 + c];
+          out[(y * WIDTH + x) * 4 + c] = Math.round(sum / 9);
+        }
+      }
+    return out;
+  };
+  const ordinary: CameraArgument = [0, 0, 0, 0, 0, 0];
+  for (const [pose, camera] of [
+    ["ordinary camera", ordinary],
+    ["example pose", EXAMPLE_CAMERA],
+  ] as const)
+    for (const state of states) {
+      const label = `${pose}, state ${state}`;
+      const model = materialsModel(state, camera);
+      assertCountedAlike(model, label);
+      const right = renderShifted(state, camera, [0, 0]);
+      assert.equal(
+        scoreMaterials(picture(right), model).verdict,
+        "pass",
+        label,
+      );
+      // The most that is permitted, with the HUD left or moved along.
+      for (let eighth = 0; eighth < 8; eighth++) {
+        const angle = (eighth * Math.PI) / 4;
+        const shift: Point = [1.29 * Math.cos(angle), 1.29 * Math.sin(angle)];
+        const along: Point = [Math.round(shift[0]), Math.round(shift[1])];
+        for (const hud of [[0, 0] as Point, along]) {
+          const score = scoreMaterials(
+            picture(renderShifted(state, camera, shift, hud)),
+            model,
+          );
+          assert.equal(
+            score.verdict,
+            "pass",
+            `${label} moved ${eighth * 45} degrees, HUD ${hud}: ${score.reason}`,
+          );
+        }
+      }
+      // Where the content has the HUD's color, the picture does not say where
+      // the HUD is, as it does for the first scene.
+      assert.deepEqual(
+        hudMove(picture(right), materialsScene(state).hud),
+        state === "1" || state === "2" ? undefined : [0, 0],
+        `${label}: HUD place by color`,
+      );
+      if (state === "3" || state === "4") continue;
+
+      const wrong = (name: string, data: Uint8Array) => {
+        assert(!same(data, right), `${label} ${name} changes nothing`);
+        refused(`${label}: ${name}`, model, data);
+      };
+      wrong("moved by 2 pixels", renderShifted(state, camera, [2, 2], [2, 2]));
+      wrong("moved by 1.6 pixels in x", renderShifted(state, camera, [1.6, 0]));
+      wrong("moved by 1.6 pixels in y", renderShifted(state, camera, [0, 1.6]));
+      wrong("edges blended over three pixels", blended(right));
+      wrong(
+        "halves moved apart",
+        renderShifted(state, camera, (x) => [x < WIDTH / 2 ? -2 : 2, 0]),
+      );
+      const wideHud = Uint8Array.from(right);
+      for (let y = 148; y < 160; y++)
+        wideHud.set(materialsScene(state).hud, (y * WIDTH + 332) * 4);
+      wrong("HUD one pixel too wide", wideHud);
+
+      // Changes of one pixel along sides of one direction.
+      const small: [string, Uint8Array, number][] = [1, -1].map((dx) => [
+        `B alone moved by ${dx} pixel`,
+        renderShifted(state, camera, (_x, object) => [
+          object === "B" ? dx : 0,
+          0,
+        ]),
+        dx,
+      ]);
+      if (state === "1" || state === "2")
+        small.push(
+          [
+            "a block border moved by 1 pixel",
+            sideMoved(model, "A col 0 row 0", "A col 1 row 0"),
+            1,
+          ],
+          [
+            "a hole 1 pixel too wide",
+            sideMoved(model, "A hole col 2 row 1", "A col 3 row 1"),
+            1,
+          ],
+        );
+      for (const [name, data, dx] of small) {
+        if (camera === EXAMPLE_CAMERA) {
+          wrong(name, data);
+          continue;
+        }
+        // A limit, not a wanted answer: at the ordinary camera every side lies
+        // between two pixel columns, so under a shift of half a pixel every
+        // pixel next to one can show either side. The second renderer draws
+        // each such picture with that shift and its rounding, pixel by pixel.
+        // The example pose refuses these changes, which says nothing of every
+        // other pose.
+        assert(!same(data, right), `${label} ${name} changes nothing`);
+        const rounded = [0.49, 0.51].map((half) =>
+          renderShifted(state, camera, [half * dx, 0]),
+        );
+        const pixels = new Uint32Array(data.buffer);
+        const [a, b] = rounded.map((r) => new Uint32Array(r.buffer));
+        assert(
+          pixels.every((v, i) => v === a[i] || v === b[i]),
+          `${label} ${name}: not drawn by half a pixel`,
+        );
+        assert.equal(
+          scoreMaterials(picture(data), model).verdict,
+          "pass",
+          `${label} ${name}`,
+        );
+        console.log(
+          `pass materials edges -> ${label}: ${name}, as a shift of half a pixel draws it`,
+        );
+      }
+    }
+
+  // The line in which A's two panels meet shows no background, though neither
+  // panel alone covers a square across it.
+  for (const state of ["1", "2"] as const) {
+    const model = materialsModel(state);
+    for (const x of [319, 320]) {
+      const data = Uint8Array.from(model.pixels);
+      for (let y = 0; y < HEIGHT; y++) {
+        const i = y * WIDTH + x;
+        if (!model.counted[i] && model.drawn[i])
+          data.set([0, 0, 0, 255], i * 4);
+      }
+      refused(`state ${state}: a black line at x ${x}`, model, data);
+    }
+  }
+
+  // At one pose from each of two seeds, where no side lies on whole pixels, the
+  // right pictures below keep the verdict that their counted pixels give them,
+  // and the changes of one pixel below are refused.
+  for (const [seed, state] of [
+    [11, "1"],
+    [11, "2"],
+    [31, "1"],
+    [31, "2"],
+  ] as const) {
+    const camera = randomCamera(seed);
+    const label = `random pose of seed ${seed}, state ${state}`;
+    const model = materialsModel(state, camera);
+    const right = renderShifted(state, camera, [0, 0]);
+    assert(same(right, model.pixels), `${label}: the model's own picture`);
+    for (const shift of [
+      [0, 0],
+      [-0.9, 0.9],
+      [1.2, -0.4],
+    ] as Point[]) {
+      const hud: Point = [Math.round(shift[0]), Math.round(shift[1])];
+      const score = scoreMaterials(
+        picture(renderShifted(state, camera, shift, hud)),
+        model,
+      );
+      assert.deepEqual(
+        [score.verdict, score.differing],
+        ["pass", 0],
+        `${label} moved by ${shift}: ${score.reason}`,
+      );
+    }
+    for (const [name, data] of [
+      [
+        "A alone moved by 1 pixel",
+        renderShifted(state, camera, (_x, object) => [
+          0,
+          object === "A" ? 1 : 0,
+        ]),
+      ],
+      [
+        "B alone moved by 1 pixel",
+        renderShifted(state, camera, (_x, object) => [
+          object === "B" ? 1 : 0,
+          0,
+        ]),
+      ],
+      [
+        "a block border moved by 1 pixel",
+        sideMoved(model, "A col 0 row 0", "A col 1 row 0"),
+      ],
+      [
+        "a hole 1 pixel too wide",
+        sideMoved(model, "A hole col 2 row 1", "A col 3 row 1"),
+      ],
+    ] as const) {
+      assert(!same(data, right), `${label} ${name} changes nothing`);
+      refused(`${label}: ${name}`, model, data);
+    }
+  }
+
+  // Under a right shift at these poses, pixels show a color that the unshifted
+  // picture does not have around them: content from beyond its border, and the
+  // gap that opens at the plate's step. Such pixels do not count, and a wrong
+  // picture at the same pose is still refused.
+  const shifted: [string, MaterialsState, CameraArgument, Point, Point][] = [
+    [
+      "content beyond the picture's border",
+      "1",
+      [0.117, -0.013, -0.649, 3.035, 2.111, 9.908],
+      [0.884, -0.897],
+      [0, 0],
+    ],
+    [
+      "a gap at the plate's step",
+      "0",
+      [-0.004, 0.026, -0.367, 0.04, 3.279, -8.222],
+      [-0.548, 0.555],
+      [-1, 1],
+    ],
+  ];
+  for (const [cause, state, camera, shift, hud] of shifted) {
+    const model = materialsModel(state, camera);
+    assertCountedAlike(model, cause);
+    const score = scoreMaterials(
+      picture(renderShifted(state, camera, shift, hud)),
+      model,
+    );
+    assert.deepEqual(
+      [score.verdict, score.differing],
+      ["pass", 0],
+      `${cause}: ${score.reason}`,
+    );
+    console.log(`pass materials edges -> ${cause}, under a permitted shift`);
+    refused(
+      `${cause}: B alone moved by 1 pixel`,
+      model,
+      renderShifted(state, camera, (_x, object) => [object === "B" ? 1 : 0, 0]),
+    );
+  }
+
+  // Here a block of the HUD's color begins just under the HUD's right edge. A
+  // HUD moved a pixel left uncovers its last column over the block before it, so
+  // that column does not count. It is still judged.
+  const cause = "another color under the HUD's edge";
+  const camera: CameraArgument = [0.5806, 0.7, 0, 0, 0, 0];
+  const model = materialsModel("1", camera);
+  assertCountedAlike(model, cause);
+  const right = renderShifted("1", camera, [-0.6, 0], [-1, 0]);
+  const score = scoreMaterials(picture(right), model);
+  assert.deepEqual(
+    [score.verdict, score.differing],
+    ["pass", 0],
+    `${cause}: ${score.reason}`,
+  );
+  console.log(`pass materials edges -> ${cause}, under a permitted shift`);
+  const black = Uint8Array.from(right);
+  for (let y = 150; y < 158; y++)
+    black.set([0, 0, 0, 255], (y * WIDTH + 331) * 4);
+  refused(`${cause}: the uncovered column black`, model, black);
+}
+
+/**
+ * A pose around the ordinary camera, the first that a seed gives: a shift and
+ * all three angles, none of them round.
+ */
+function randomCamera(seed: number): CameraArgument {
+  // The generator mulberry32.
+  let a = seed;
+  const next = () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  const within = (limit: number) =>
+    Math.round((next() * 2 - 1) * limit * 1000) / 1000;
+  return [
+    within(0.8),
+    within(0.5),
+    within(0.8),
+    within(10),
+    within(7),
+    within(10),
+  ];
+}
+
+/** The picture model of the second scene, on synthetic pictures. */
+function checkMaterialsModel(): void {
+  const states: readonly MaterialsState[] = ["0", "1", "2", "3", "4", "R"];
+  const picture = (data: Uint8Array): Picture => ({
+    width: WIDTH,
+    height: HEIGHT,
+    data,
+    sha256: "",
+  });
+  const models = new Map(states.map((s) => [s, materialsModel(s)]));
+  const model = (state: MaterialsState) => required(models.get(state));
+
+  // Regions that the scene's states and geometry leave visible.
+  const blocks = (object: string, columns: number[]) =>
+    [0, 1, 2, 3].flatMap((row) =>
+      columns.map((column) =>
+        (column === 2 && row === 1) || (column === 0 && row === 3)
+          ? `${object} hole col ${column} row ${row}`
+          : `${object} col ${column} row ${row}`,
+      ),
+    );
+  const a = blocks("A", [0, 1, 2, 3]);
+  const visible: Record<MaterialsState, string[]> = {
+    "0": ["A flat", "B flat"],
+    "1": [...a, "B flat"],
+    // A hides columns 0 and 1 of B, and all but two pixels of column 2.
+    "2": [...a, ...blocks("B", [2, 3])],
+    "3": blocks("B", [0, 1, 2, 3]),
+    "4": ["B flat"],
+    R: ["A flat", "B flat"],
+  };
+  for (const state of states) {
+    const { countedPerRegion, unknown } = model(state);
+    assert.equal(unknown, undefined, state);
+    assert.deepEqual(
+      Object.keys(countedPerRegion).sort(),
+      [...visible[state], "background", "hud"].sort(),
+      `state ${state} regions`,
+    );
+    for (const [name, counted] of Object.entries(countedPerRegion))
+      assert.equal(
+        counted >= 100,
+        !(state === "2" && /^B (hole )?col 2 /.test(name)),
+        `state ${state} ${name}: ${counted} counted`,
+      );
+    const score = scoreMaterials(
+      picture(drawMaterials(materialsScene(state)).pixels),
+      model(state),
+    );
+    assert.equal(score.verdict, "pass", `state ${state}: ${score.reason}`);
+  }
+
+  // What each click must find under it, in the state it is made in.
+  const clicked = (["0", "1", "2", "3"] as const).map((state, click) => {
+    const [x, y] = MATERIALS_CLICK_POINTS[click];
+    const { counted, drawn, names, regions } = model(state);
+    const i = y * WIDTH + x;
+    assert(counted[i], `click ${click + 1} is not on a counted pixel`);
+    return [drawn[i], names[regions[i]].replace(/ col .*/, "")];
+  });
+  assert.deepEqual(clicked, [
+    ["A", "A flat"],
+    ["B", "A hole"],
+    ["A", "A"],
+    ["B", "B"],
+  ]);
+  for (const state of ["0", "1", "2", "3", "4"] as const)
+    for (const shown of states)
+      assert.equal(
+        materialsClickPictureMatches(picture(model(shown).pixels), state),
+        // State R differs from state 0 only in its HUD.
+        shown === state,
+        `click gate of state ${state} on state ${shown}`,
+      );
+
+  const moved = (data: Uint8Array, dx: number, dy: number) => {
+    const out = new Uint8Array(data.length);
+    for (let y = 0; y < HEIGHT; y++)
+      for (let x = 0; x < WIDTH; x++) {
+        const from =
+          Math.min(HEIGHT - 1, Math.max(0, y - dy)) * WIDTH +
+          Math.min(WIDTH - 1, Math.max(0, x - dx));
+        out.set(data.subarray(from * 4, from * 4 + 4), (y * WIDTH + x) * 4);
+      }
+    return out;
+  };
+  for (const state of states)
+    for (const [dx, dy] of [
+      [1, 0],
+      [-1, 0],
+      [0, 1],
+      [0, -1],
+    ]) {
+      const score = scoreMaterials(
+        picture(moved(model(state).pixels, dx, dy)),
+        model(state),
+      );
+      assert.equal(score.verdict, "pass", `state ${state} moved ${dx},${dy}`);
+    }
+
+  // Each altered picture is refused in the regions that it alters.
+  const refused = (
+    label: string,
+    state: MaterialsState,
+    data: Uint8Array,
+    expected: RegExp | string[],
+    against: MaterialsModel = model(state),
+  ) => {
+    const score = scoreMaterials(picture(data), against);
+    const names = Object.entries(score.regions)
+      .filter(([, region]) => region.differing)
+      .map(([name]) => name)
+      .sort();
+    assert.equal(score.verdict, "fail", label);
+    assert.equal(
+      score.differing,
+      Object.values(score.regions).reduce((n, r) => n + r.differing, 0),
+      label,
+    );
+    if (Array.isArray(expected)) assert.deepEqual(names, expected, label);
+    else for (const name of names) assert.match(name, expected, label);
+    console.log(`fail materials model -> ${label}: ${score.differing} pixels`);
+  };
+  const altered = (
+    state: MaterialsState,
+    change: (scene: MaterialsScene) => Partial<MaterialsScene>,
+  ) => {
+    const scene = materialsScene(state);
+    return drawMaterials({ ...scene, ...change(scene) }).pixels;
+  };
+  const painted = (state: MaterialsState, region: string, from: Uint8Array) => {
+    const out = model(state).pixels.slice();
+    const { names, regions } = model(state);
+    const wanted = names.indexOf(region);
+    assert(wanted >= 0, `no region ${region}`);
+    regions.forEach((index, i) => {
+      if (index === wanted) out.set(from.subarray(i * 4, i * 4 + 4), i * 4);
+    });
+    return out;
+  };
+  const filled = (scene: MaterialsScene) => ({
+    texture: scene.texture.map((row) =>
+      row.map(([r, g, b]): [number, number, number, number] => [r, g, b, 255]),
+    ),
+  });
+  refused("holes filled on A", "1", altered("1", filled), [
+    "A hole col 0 row 3",
+    "A hole col 2 row 1",
+  ]);
+  refused("holes filled on B", "3", altered("3", filled), [
+    "B hole col 0 row 3",
+    "B hole col 2 row 1",
+  ]);
+  for (const [state, object] of [
+    ["1", /^A /],
+    ["3", /^(B |background$)/],
+  ] as const) {
+    refused(
+      `U flipped in state ${state}`,
+      state,
+      altered(state, (s) => ({
+        texture: s.texture.map((row) => [...row].reverse()),
+      })),
+      object,
+    );
+    refused(
+      `V flipped in state ${state}`,
+      state,
+      altered(state, (s) => ({ texture: [...s.texture].reverse() })),
+      object,
+    );
+  }
+  const swapped = (s: MaterialsScene) => ({
+    objects: s.objects.map((object, i) => ({
+      ...object,
+      color: s.objects[1 - i].color,
+    })),
+  });
+  refused("flat colors of A and B swapped", "0", altered("0", swapped), [
+    "A flat",
+    "B flat",
+  ]);
+  refused("tints of A and B swapped", "2", altered("2", swapped), /^[AB] /);
+  refused(
+    "texture drawn as flat color",
+    "1",
+    altered("1", (s) => ({
+      objects: s.objects.map((object) => ({ ...object, textured: false })),
+    })),
+    /^A /,
+  );
+  for (const [state, before] of [
+    ["1", "0"],
+    ["2", "1"],
+    ["3", "2"],
+    ["4", "3"],
+    ["R", "1"],
+  ] as const)
+    refused(
+      `HUD of the state before ${state}`,
+      state,
+      painted(state, "hud", model(before).pixels),
+      ["hud"],
+    );
+  for (const [state, before, expected] of [
+    ["1", "0", /^A /],
+    ["2", "1", /^(A hole|B) /],
+    ["3", "2", /^(B |background$)/],
+    ["4", "3", /^(B flat|background)$/],
+    ["R", "1", /^A /],
+  ] as const)
+    refused(
+      `3D of the state before ${state} with its HUD`,
+      state,
+      altered(before, () => ({ hud: materialsScene(state).hud })),
+      expected,
+    );
+  const only = (name: string) =>
+    altered("0", (s) => ({
+      objects: s.objects.filter((object) => object.name === name),
+    }));
+  const behind = only("B");
+  const front = only("A");
+  const bOverA = model("0").drawn.flatMap((_, i) =>
+    behind[i * 4 + 2] === 255 && front[i * 4] === 255 ? [i] : [],
+  );
+  assert(bOverA.length);
+  const wrongDepth = model("0").pixels.slice();
+  for (const i of bOverA)
+    wrongDepth.set(behind.subarray(i * 4, i * 4 + 4), i * 4);
+  refused("A and B in the wrong depth order", "0", wrongDepth, ["A flat"]);
+  refused(
+    "plate without its step",
+    "0",
+    altered("0", (s) => ({
+      panels: s.panels.map((panel) => ({ ...panel, z: 0 })),
+    })),
+    ["A flat", "B flat"],
+  );
+  const example = EXAMPLE_CAMERA;
+  for (const state of ["0", "1"] as const) {
+    const posed = materialsModel(state, example);
+    assert.equal(posed.unknown, undefined);
+    assert.equal(
+      scoreMaterials(picture(posed.pixels), posed).verdict,
+      "pass",
+      `example pose, state ${state}`,
+    );
+    refused(
+      `camera pose ignored in state ${state}`,
+      state,
+      model(state).pixels,
+      /^(A |B |background$)/,
+      posed,
+    );
+  }
+  const otherColor = new Uint8Array(model("0").pixels.length).fill(255);
+  for (const [state, region] of [
+    ["1", "A col 1 row 2"],
+    ["3", "B col 2 row 2"],
+  ] as const)
+    refused(
+      `one block of one color wrong: ${region}`,
+      state,
+      painted(state, region, otherColor),
+      [region],
+    );
+  for (const state of states)
+    refused(
+      `everything moved by 4 pixels in state ${state}`,
+      state,
+      moved(model(state).pixels, 4, 4),
+      /./,
+    );
+
+  // A view that shows a block as a thin strip: the block has pixels, none of
+  // which counts, while other blocks of its object are counted.
+  const grazing = materialsModel("1", [5.16, 0, 0, 0, 0, 0]);
+  const strip = grazing.names.indexOf("A col 2 row 0");
+  assert(strip >= 0);
+  assert.equal(grazing.countedPerRegion["A col 2 row 0"], 0);
+  const correct = scoreMaterials(picture(grazing.pixels), grazing);
+  assert.equal(correct.verdict, "unknown");
+  assert.match(correct.reason!, /pixels of .*, under 100$/);
+  const marked = Uint8Array.from(grazing.pixels);
+  marked[grazing.counted.indexOf(1) * 4] ^= 255;
+  assert.equal(scoreMaterials(picture(marked), grazing).verdict, "fail");
+  console.log("unknown materials model -> a visible block is barely counted");
+
+  // A camera that looks away sees no object, so no picture can pass.
+  for (const [state, object] of [
+    ["0", "A"],
+    ["3", "B"],
+  ] as const) {
+    const away = materialsModel(state, [0, 0, 0, 180, 0, 0]);
+    assert.equal(away.countedPerRegion.hud, 160);
+    const score = scoreMaterials(picture(away.pixels), away);
+    assert.deepEqual(
+      [score.verdict, score.reason],
+      ["unknown", `the model counts no pixel of ${object}`],
+    );
+    console.log(`unknown materials model -> looking away in state ${state}`);
+  }
+}
+
+// The second scene's records, from its own copy of the state table and of what
+// the fixture builds, so that a slip in the judge's tables shows.
+type Shown = [textured: boolean, color: [number, number, number]];
+const MATERIALS_STATES: Record<
+  string,
+  { a: Shown | null; b: Shown; hud: [number, number, number, number] }
+> = {
+  "0": {
+    a: [false, [1, 0, 0]],
+    b: [false, [0, 0, 1]],
+    hud: [0, 255, 0, 255],
+  },
+  "1": {
+    a: [true, [1, 1, 1]],
+    b: [false, [0, 0, 1]],
+    hud: [255, 255, 0, 255],
+  },
+  "2": {
+    a: [true, [1, 1, 1]],
+    b: [true, [0, 1, 1]],
+    hud: [0, 255, 255, 255],
+  },
+  "3": { a: null, b: [true, [0, 1, 1]], hud: [255, 255, 255, 255] },
+  "4": { a: null, b: [false, [0, 0, 1]], hud: [255, 0, 255, 255] },
+  R: {
+    a: [false, [1, 0, 0]],
+    b: [false, [0, 0, 1]],
+    hud: [255, 128, 0, 255],
+  },
+};
+const PLATE_VERTICES: [number, number, number][] = [
+  [-1.5, 1.5, 0],
+  [0, 1.5, 0],
+  [0, -1.5, 0],
+  [-1.5, -1.5, 0],
+  [0, 1.5, 0.5],
+  [1.5, 1.5, 0.5],
+  [1.5, -1.5, 0.5],
+  [0, -1.5, 0.5],
+];
+// RGB per block, row by row; blocks 6 and 12 are the holes.
+const BLOCKS = [
+  "ff8000 00ff00 8000ff ffff00",
+  "0080ff ff0080 ff00ff ffffff",
+  "80ff00 ff00ff 00ff80 c0c0c0",
+  "ff00ff 0000ff ff4040 4040ff",
+].map((row) => row.split(" "));
+function blockPixels(): Buffer {
+  const pixels = Buffer.alloc(64 * 64 * 4);
+  for (let y = 0; y < 64; y++)
+    for (let x = 0; x < 64; x++) {
+      const row = y >> 4,
+        column = x >> 4;
+      const alpha =
+        (row === 1 && column === 2) || (row === 3 && column === 0)
+          ? "00"
+          : "ff";
+      pixels.write(`${BLOCKS[row][column]}${alpha}`, (y * 64 + x) * 4, "hex");
+    }
+  return pixels;
+}
+
+function materialsObject(
+  name: "A" | "B",
+  [textured, color]: Shown,
+): MaterialsHostObject {
+  const own = name === "B" && !textured;
+  return {
+    pose: [
+      [1, 0, 0],
+      [0, 1, 0],
+      [0, 0, 1],
+      name === "A" ? [0, 0, -3] : [2, 0, -5],
+    ],
+    mesh_id: "9001",
+    material_source: own ? "own" : "override",
+    material_id: textured ? (name === "A" ? "3" : "4") : own ? "1" : "2",
+    kind: textured ? "cutout" : "flat",
+    color: [...color, 1],
+    texture_id: textured ? "9002" : null,
+    holes_pickable: !textured,
+  };
+}
+
+const PLATE_HASH = "a".repeat(64);
+const TEXTURE_HASH = "b".repeat(64);
+
+/** A receiver's `live` row: what it holds once it has the picture's resources. */
+function liveRow(objects: MaterialsPlacement[]) {
+  return {
+    live_meshes: [PLATE_HASH],
+    live_textures: objects.some((o) => o.material === 2) ? [TEXTURE_HASH] : [],
+    live_objects: objects.map((object) => {
+      const cutout = object.material === 2;
+      return {
+        mesh: PLATE_HASH,
+        mesh_id: "mesh-1",
+        texture: object.texture,
+        texture_id: cutout ? "texture-1" : null,
+        material_id: `${object.pose[3][0]}-${object.material}`,
+      };
+    }),
+  };
+}
+
+/** What one receiver of the second scene writes besides its observations. */
+interface ReceiverEvidence {
+  /** The payloads it holds. */
+  fetched: Set<string>;
+  stream: StreamMeta[];
+  complete: boolean;
+}
+const receiverEvidence = (): ReceiverEvidence => ({
+  fetched: new Set(),
+  stream: [{ type: "session" }],
+  complete: false,
+});
+
+class MaterialsBuilder extends Builder {
+  private shown = "0";
+  private readonly evidence = [receiverEvidence(), receiverEvidence()];
+  /** The host's resource log, and the runner's probes of the host. */
+  private readonly resourceLog: ResourceRow[] = [];
+  private readonly probes: ProbeRow[] = [];
+  private retired = false;
+  protected override readonly epoch = 1;
+  /** The click the driver is making, and how many it has made. */
+  private pressing = 0;
+  private clicked = 0;
+  constructor(
+    leg: Leg,
+    pictures: Pictures,
+    // Leg pose starts away from the ordinary camera, as the judge requires.
+    private readonly argument: CameraArgument = leg === "pose"
+      ? EXAMPLE_CAMERA
+      : [0, 0, 0, 0, 0, 0],
+    /** Pictures after each click beyond the first; the driver waits for ten. */
+    private readonly further = 0,
+  ) {
+    super(leg, pictures);
+  }
+  /** The states that leg pose's host goes on to, one `advance` each. */
+  protected get advances(): readonly number[] {
+    return [1, 2, 3, 4];
+  }
+  override async gesture(step: number): Promise<void> {
+    this.pressing = step;
+    await super.gesture(step);
+    this.clicked = step + 1;
+    for (let i = 0; i < this.further; i++) await this.deliver(this.sample());
+  }
+  /** The driver's rows as it writes them: its steps, and one verdict a picture. */
+  override driverEvent(
+    event: string,
+    extra: Partial<DriverRecord> = {},
+  ): DriverRecord {
+    if (event === "consider") {
+      const seen = this.driver.find(
+        (r) =>
+          r.event === event &&
+          r.step === extra.step &&
+          r.ready?.stream_id === extra.ready?.stream_id &&
+          r.ready?.seq === extra.ready?.seq,
+      );
+      if (seen) return seen;
+    }
+    if (event === "send") {
+      const step = extra.kind === "bye" ? this.clicked : this.pressing;
+      return super.driverEvent(event, { ...extra, step });
+    }
+    if (event === "complete") {
+      // Under local input the clicks are not the driver's, which only observes.
+      const step = this.leg === "local-reference" ? 0 : this.clicked;
+      return super.driverEvent(event, { ...extra, step });
+    }
+    return super.driverEvent(event, extra);
+  }
+  protected override get secondReceiver(): boolean {
+    return MATERIALS_SCENE.legs.secondReceiver.has(this.leg);
+  }
+  protected override get unrelayed(): boolean {
+    return MATERIALS_SCENE.legs.unrelayed.has(this.leg);
+  }
+  protected override click(step: number) {
+    return {
+      point: [...MATERIALS_CLICK_POINTS[step]] as [number, number],
+      recipient: MATERIALS_SCENE.script(this.leg).recipients[step],
+    };
+  }
+  override obs(
+    event: string,
+    extra: Partial<ReceiverRecord> = {},
+  ): ReceiverRecord {
+    if (event === "ack_sent" && extra.stage) {
+      const { stage, sent_us: _, ...picture } = extra;
+      // Resources are asked for after the receipt and before the apply.
+      if (stage === "applied") this.resources(picture);
+      if (stage === "submitted") this.own.complete = true;
+    }
+    return super.obs(event, extra);
+  }
+  private get own(): ReceiverEvidence {
+    return this.evidence[this.primary ? 0 : 1];
+  }
+  private served(op: string, hash: string, status: number | null = null): void {
+    this.resourceLog.push({
+      ordinal: this.resourceLog.length + 1,
+      event: "resource",
+      op,
+      hash,
+      frame: this.frame,
+      status,
+    });
+  }
+  /** The host lets T go as it sends the first picture of the final state. */
+  override async deliver(
+    sample: HostRecord,
+    mode: "ready" | "draw" | "accepted" | "malformed" = "ready",
+    deliveryFrame = sample.frame,
+  ): Promise<ReceiverRecord | undefined> {
+    const { scene_state } = sample as MaterialsHostRecord;
+    const final = MATERIALS_SCENE.stepName(
+      MATERIALS_SCENE.script(this.leg).finalStep,
+    );
+    if (
+      !this.retired &&
+      scene_state === final &&
+      (final === "4" || final === "R")
+    ) {
+      this.retired = true;
+      this.frame = Math.max(this.frame, deliveryFrame ?? this.frame);
+      this.served("retire", TEXTURE_HASH);
+    }
+    return super.deliver(sample, mode, deliveryFrame);
+  }
+  /** The runner asks the host for both payloads after T was let go. */
+  private probeAfterRetire(): void {
+    for (const [hash, status] of [
+      [TEXTURE_HASH, 404],
+      [PLATE_HASH, 200],
+    ] as const) {
+      this.served("http-get", hash, status);
+      this.probes.push({
+        ordinal: this.probes.length + 1,
+        event: "probe",
+        hash,
+        status,
+      });
+    }
+  }
+  private relayRow(row: Partial<MaterialsRelayRecord> & { event: string }) {
+    const full = { ordinal: 0, t_us: ++this.now, ...row };
+    this.relay.push(full);
+  }
+  private resources(picture: Partial<ReceiverRecord>): void {
+    const { fetched, stream } = this.own;
+    const { objects } = picture as MaterialsReceiverRecord;
+    assert(objects);
+    stream.push({
+      type: "transaction",
+      seq: picture.seq,
+      textures: [],
+      blocks: [{ name: "rigid3d", type: "u8", count: 225 }],
+    });
+    const textured = objects.some((o) => o.material === 2);
+    const missing = [PLATE_HASH, ...(textured ? [TEXTURE_HASH] : [])].filter(
+      (hash) => !fetched.has(hash),
+    );
+    if (missing.length) this.wait(picture, missing);
+    this.obs("live", {
+      ...picture,
+      ...liveRow(objects),
+    } as Partial<ReceiverRecord>);
+  }
+  private wait(picture: Partial<ReceiverRecord>, missing: string[]): void {
+    const relayed = !this.unrelayed && this.primary;
+    this.obs("waiting", {
+      ...picture,
+      hashes: missing,
+    } as Partial<ReceiverRecord>);
+    const texture = missing.includes(TEXTURE_HASH);
+    const held = this.leg === "delay" && texture;
+    // Leg retire holds the request itself; `drawn` lets it go.
+    const unsent = this.leg === "retire" && texture;
+    for (const hash of missing) {
+      if (!unsent) this.served("http-get", hash, 200);
+      if (!relayed) continue;
+      this.relayRow({ event: "http-request", method: "GET", hash });
+      if (held) this.relayRow({ event: "hold", hash, point: "response" });
+      if (unsent) this.relayRow({ event: "hold", hash, point: "request" });
+    }
+    const same = this.own.complete ? true : null;
+    for (let i = 0; i < (held ? 30 : 2); i++)
+      this.obs("waiting_frame", {
+        ...picture,
+        drawn_frame: i + 1,
+        same,
+      } as Partial<ReceiverRecord>);
+    if (held)
+      this.driverEvent("refused", {
+        kind: "down",
+        position: this.click(1).point,
+      });
+    for (const hash of missing) {
+      if (!relayed || unsent) continue;
+      if (held) this.release(hash, "response");
+      this.relayRow({ event: "http-response", hash, status: 200 });
+    }
+    // Written together, once every request of the wait has ended.
+    for (const hash of missing) {
+      this.own.fetched.add(hash);
+      this.obs("fetched", {
+        ...picture,
+        hash,
+        status: 200,
+        verified: true,
+      } as Partial<ReceiverRecord>);
+    }
+  }
+  private release(hash: string, point: "request" | "response"): void {
+    this.relayRow({
+      event: "release",
+      hash,
+      point,
+      journal_offset: this.receiver.at(-1)!.end_offset,
+      driver_ordinal: this.driver.length,
+      host_ordinal: this.host.length,
+    });
+  }
+  override transcript(): Transcript {
+    const [first, second] = this.evidence;
+    const sceneRecords: MaterialsRecords = {
+      resources: this.resourceLog,
+      probes: this.probes,
+      stream: first.stream,
+      ...(this.secondReceiver ? { stream2: second.stream } : {}),
+    };
+    return { ...super.transcript(), sceneRecords };
+  }
+  protected override placed(row: HostRecord): Partial<ReceiverRecord> {
+    const { camera, a, b } = row as MaterialsHostRecord;
+    assert(camera && b);
+    const objects: MaterialsPlacement[] = [a, b]
+      .filter((object) => !!object)
+      .map((object) => ({
+        mesh: PLATE_HASH,
+        material: object.kind === "cutout" ? 2 : 1,
+        color: [object.color[0], object.color[1], object.color[2]],
+        texture: object.kind === "cutout" ? TEXTURE_HASH : "",
+        pose: object.pose,
+      }));
+    return { camera, objects };
+  }
+  protected override async drawn(row: HostRecord): Promise<string> {
+    const state = (row as MaterialsHostRecord).scene_state as MaterialsState;
+    if (this.leg === "retire" && state === "1") await this.retireWhileHeld();
+    return this.picture(state);
+  }
+  /** State R is captured while the request for T waits at the relay. */
+  private async retireWhileHeld(): Promise<void> {
+    await this.stateChange(
+      MATERIALS_SCENE.script("retire").finalStep,
+      "retire",
+    );
+    for (let i = 0; i < 30; i++) this.sample();
+    this.release(TEXTURE_HASH, "request");
+    this.served("http-get", TEXTURE_HASH, 200);
+    this.relayRow({ event: "http-response", hash: TEXTURE_HASH, status: 200 });
+  }
+  picture(state: MaterialsState): Promise<string> {
+    return this.pictures.write(
+      JSON.stringify([state, this.argument]),
+      drawMaterials(materialsScene(state), this.argument).pixels,
+    );
+  }
+  protected get shownState(): string {
+    return this.shown;
+  }
+  private get world(): Partial<MaterialsHostRecord> {
+    const { a, b, hud } = MATERIALS_STATES[this.shown];
+    return {
+      scene_state: this.shown,
+      camera: cameraPose(this.argument),
+      a: a && materialsObject("A", a),
+      b: materialsObject("B", b),
+      hud,
+    };
+  }
+  override async stateChange(
+    step: number,
+    cause: string,
+    _invalid = false,
+    // The host writes a row between a state and its picture: the pick.
+    after?: () => void,
+  ): Promise<void> {
+    this.step = step;
+    this.version++;
+    this.shown = MATERIALS_SCENE.stepName(step);
+    const row: Partial<MaterialsHostRecord> = {
+      version: this.version,
+      cause,
+      ...this.world,
+      adapter_result: true,
+    };
+    this.record("state", row);
+    after?.();
+    if (step === 0) this.served("pin", PLATE_HASH);
+    const path = await this.picture(this.shown as MaterialsState);
+    this.record("png", { version: this.version, frame: this.frame, path });
+  }
+  override sample(): HostRecord {
+    this.frame++;
+    // T is served from the first captured picture that uses it.
+    if (
+      ["1", "2", "3"].includes(this.shown) &&
+      !this.resourceLog.some((r) => r.op === "pin" && r.hash === TEXTURE_HASH)
+    )
+      this.served("pin", TEXTURE_HASH);
+    return this.record("sample", {
+      session_id: "session",
+      frame: this.frame,
+      version: this.version,
+      ...this.world,
+    } as Partial<HostRecord>);
+  }
+  override async start(): Promise<void> {
+    const start: Partial<MaterialsHostRecord> = {
+      binary_version: "4.5.1-stable (official)",
+      pose: this.argument,
+      options: { local_input: this.leg === "local-reference" },
+      start_state: "0",
+      grc_rigid3d: "2",
+      grc_resource_hints: "off",
+      supports_parameters_only: true,
+      capture_sample: true,
+      capture_selected: true,
+      capture_refused: true,
+      set_rigid3d_view: true,
+    };
+    this.record("start", start);
+    const content: Partial<MaterialsHostRecord> = {
+      vertices: PLATE_VERTICES,
+      uvs: PLATE_VERTICES.map(([x, y]) => [(x + 1.5) / 3, (1.5 - y) / 3]),
+      indices: [0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7],
+      texture_size: [64, 64],
+      texture_sha256: createHash("sha256").update(blockPixels()).digest("hex"),
+      mesh_id: "9001",
+      texture_id: "9002",
+      material_ids: { own: "1", red: "2", textured_a: "3", textured_b: "4" },
+    };
+    this.record("content", content);
+    this.record("armed", {
+      shader_mode: "parametersOnly",
+      capture_frames: true,
+    });
+    this.connect();
+    await this.stateChange(0, "initial");
+  }
+  private observe(event: string): void {
+    assert(this.current);
+    this.driverEvent(event, {
+      ready: this.ref(this.current),
+      step: this.step,
+      png_sha256: this.pictures.hash(this.current.png!),
+      verdict: "pass",
+    });
+  }
+  override async run(): Promise<Transcript> {
+    await this.start();
+    await this.deliver(this.sample());
+    const clicks = MATERIALS_SCENE.legs.click.has(this.leg)
+      ? MATERIALS_SCENE.script(this.leg).points.length
+      : 0;
+    for (let step = 0; step < clicks; step++) await this.gesture(step);
+    if (this.leg === "pose")
+      for (const step of this.advances) {
+        await this.stateChange(step, "advance");
+        await this.deliver(this.sample());
+      }
+    if (this.leg === "retire") await this.deliver(this.sample());
+    const final = MATERIALS_SCENE.stepName(
+      MATERIALS_SCENE.script(this.leg).finalStep,
+    );
+    if (final === "4" || final === "R") this.probeAfterRetire();
+    if (clicks && this.leg !== "local-reference") {
+      this.consider(required(this.current), this.step);
+      this.track("bye");
+    }
+    if (this.leg === "no-send") this.observe("consider");
+    this.driverEvent("complete", {
+      count: this.driver.filter((r) => r.event === "send").length,
+      ...(this.leg === "no-send" ? { ready: this.ref(this.current!) } : {}),
+    });
+    this.drained();
+    if (this.leg === "late-join") {
+      this.connection.records.push({
+        event: "close",
+        frame: this.frame,
+        t_us: this.host.at(-1)!.us,
+        closed_by: "receiver",
+        code: 1000,
+        reason: "peer closed",
+      });
+      this.connect(true);
+      await this.deliver(this.sample());
+      this.driver2.push({
+        event: "complete",
+        ordinal: 1,
+        step: 0,
+        count: 0,
+        journal_offset: this.receiver2.at(-1)?.end_offset,
+      });
+    }
+    this.end();
+    return this.transcript();
+  }
+}
+
+/** Every leg of the second scene passes, and each altered run fails its rule. */
+async function checkMaterialsRecords(directory: string): Promise<void> {
+  // Framed as a received stream: magic, then length, meta length, meta, blocks.
+  const record = (meta: StreamMeta) => {
+    const json = Buffer.from(JSON.stringify(meta));
+    const bytes = Buffer.alloc(8 + json.length + 4);
+    bytes.writeUInt32LE(bytes.length - 4, 0);
+    bytes.writeUInt32LE(json.length, 4);
+    json.copy(bytes, 8);
+    return bytes;
+  };
+  const metas: StreamMeta[] = [
+    { type: "session" },
+    { type: "transaction", seq: 1, textures: [{ hash: TEXTURE_HASH }] },
+  ];
+  const stream = Buffer.concat([
+    Buffer.from("GRSO\r\n\x1a\n", "latin1"),
+    ...metas.map(record),
+  ]);
+  const receiver = join(directory, "observations.jsonl");
+  const read = () => readMaterialsRecords({ journals: [], receiver });
+  await writeFile(join(directory, "received.rs24"), stream);
+  const whole = await read();
+  assert.deepEqual(whole.stream, metas);
+  await writeFile(join(directory, "received.rs24"), stream.subarray(0, -1));
+  assert.equal((await read()).stream, undefined);
+  // A whole frame whose meta is no JSON object is no stream either.
+  for (const meta of [[], 5]) {
+    const framed = record(meta as unknown as StreamMeta);
+    await writeFile(
+      join(directory, "received.rs24"),
+      Buffer.concat([stream, framed]),
+    );
+    assert.equal((await read()).stream, undefined);
+  }
+  const broken = record({ type: "session" });
+  broken[8] = 0;
+  await writeFile(
+    join(directory, "received.rs24"),
+    Buffer.concat([stream, broken]),
+  );
+  assert.equal((await read()).stream, undefined);
+  await rm(join(directory, "received.rs24"));
+  assert.equal((await read()).stream, undefined);
+  console.log("pass materials received stream framing");
+  await checkMaterialsReading(directory, stream);
+}
+
+/** `readLeg` gives the second scene its records and the leg it compares with. */
+async function checkMaterialsReading(
+  directory: string,
+  stream: Buffer,
+): Promise<void> {
+  const root = join(directory, "materials-run");
+  const lines = (...rows: object[]) =>
+    rows.map((row) => `${JSON.stringify(row)}\n`).join("");
+  const resource = { ordinal: 1, event: "resource", op: "pin" };
+  const probe = { ordinal: 1, event: "probe", status: 404 };
+  for (const leg of ["direct", "local-reference"]) {
+    for (const receiver of ["receiver", "receiver-2"]) {
+      const at = join(root, leg, receiver);
+      await mkdir(at, { recursive: true });
+      await writeFile(join(at, "observations.jsonl"), "");
+      await writeFile(join(at, "received.rs24"), stream);
+    }
+    await writeFile(
+      join(root, leg, "host-resources.jsonl"),
+      lines({ ...resource, hash: leg }),
+    );
+    await writeFile(join(root, leg, "probe.jsonl"), lines(probe));
+  }
+  const read = (leg: Leg) => readLeg(join(root, leg), leg, MATERIALS_SCENE);
+  const direct = await read("direct");
+  const records = direct.sceneRecords as MaterialsRecords;
+  const hashes = (t: Transcript) =>
+    (t.sceneRecords as MaterialsRecords).resources?.map((r) => r.hash);
+  assert.deepEqual(hashes(direct), ["direct"]);
+  assert.deepEqual(hashes(required(direct.sibling)), ["local-reference"]);
+  assert.equal(records.probes?.[0].status, 404);
+  for (const metas of [records.stream, records.stream2])
+    assert.equal(metas?.length, 2);
+  assert.equal((await read("local-reference")).sibling, undefined);
+  await rm(join(root, "local-reference"), { recursive: true });
+  assert.equal((await read("direct")).sibling, undefined);
+  console.log("pass materials leg records and sibling");
+}
+
+/** The judge's own program takes the scene by name. */
+async function checkMaterialsCommandLine(directory: string): Promise<void> {
+  const root = await mkdtemp(join(directory, "materials-cli-"));
+  const judge = (...args: string[]) =>
+    new Promise<{ code: unknown; stdout: string; stderr: string }>(
+      (resolve) => {
+        execFile(
+          process.execPath,
+          [
+            ...process.execArgv,
+            join(import.meta.dirname, "lib/rigid3d-checks.ts"),
+            "check",
+            ...args,
+          ],
+          { encoding: "utf8", timeout: 120_000 },
+          (error, stdout, stderr) =>
+            resolve({ code: error ? error.code : 0, stdout, stderr }),
+        );
+      },
+    );
+  // No records: not a pass, and the report has the named scene's own check.
+  const named = await judge("--scene", "materials", "direct", root);
+  assert.notEqual(named.code, 0, named.stderr);
+  assert.match(named.stdout, /^unknown resource-requests: /m);
+  // An empty folder has no count to contradict in this scene. Version 1
+  // says "fail" there, as before.
+  for (const name of ["recipients", "neutral-release"]) {
+    assert.match(named.stdout, new RegExp(`^unknown ${name}: `, "m"));
+    assert.doesNotMatch(named.stdout, new RegExp(`^fail ${name}: `, "m"));
+  }
+  const first = await judge("direct", root);
+  for (const name of ["recipients", "neutral-release"])
+    assert.match(first.stdout, new RegExp(`^fail ${name}: `, "m"));
+  // A leg the scene does not have, and a scene nobody knows.
+  for (const args of [
+    ["--scene", "materials", "live", root],
+    ["--scene", "other", "direct", root],
+    ["retire", root],
+  ]) {
+    const refused = await judge(...args);
+    assert.equal(refused.code, 2, args.join(" "));
+    assert.match(refused.stderr, /^usage: /, args.join(" "));
+  }
+  console.log("pass materials command line");
+}
+
+async function checkMaterialsJudge(
+  pictures: Pictures,
+  scores: PictureScoreCache,
+): Promise<void> {
+  await checkMaterialsRecords(pictures.directory);
+  await checkMaterialsCommandLine(pictures.directory);
+  const check = (leg: Leg, transcript: Transcript) =>
+    checkLeg(leg, transcript, scores, MATERIALS_SCENE);
+  const baseline = new Map<Leg, Transcript>();
+  for (const leg of MATERIALS_SCENE.legs.all)
+    baseline.set(leg, await new MaterialsBuilder(leg, pictures).run());
+  // What `readLeg` gives the leg that is compared with another.
+  required(baseline.get("direct")).sibling = required(
+    baseline.get("local-reference"),
+  );
+  for (const [leg, transcript] of baseline) {
+    const report = await check(leg, transcript);
+    assert.deepEqual(
+      report.checks.filter((c) => c.verdict !== "pass"),
+      [],
+      `materials ${leg}`,
+    );
+    console.log(`pass materials ${leg} (${report.checks.length} checks)`);
+  }
+  // A `fetched` row holds what a receiver's journal holds, and nothing else.
+  const synthetic = required(
+    required(baseline.get("direct")).receiver.find(
+      (r) => r.event === "fetched",
+    ),
+  );
+  assert.deepEqual(
+    Object.keys(synthetic)
+      .filter((key) => key !== "end_offset")
+      .sort(),
+    [
+      "camera",
+      "encoding",
+      "event",
+      "frame",
+      "generation",
+      "hash",
+      "objects",
+      "observer_us",
+      "ordinal",
+      "process_frame",
+      "record_sha256",
+      "run",
+      "seq",
+      "session_id",
+      "status",
+      "stream_id",
+      "verified",
+      "viewport",
+    ],
+  );
+  // Looking away from both objects, no picture can be told from an empty one.
+  const away: CameraArgument = [0, 0, 0, 180, 0, 0];
+  const builder = new MaterialsBuilder("pose", pictures, away);
+  baseline.set("pose", await builder.run());
+  const wrongPicture = await builder.picture("2");
+  const rows = (t: Transcript) => t.host as MaterialsHostRecord[];
+  const start = (t: Transcript) => required(rows(t)[0]);
+  const content = (t: Transcript) =>
+    required(rows(t).find((r) => r.event === "content"));
+  const state = (t: Transcript, version: number) =>
+    required(rows(t).find((r) => r.event === "state" && r.version === version));
+  const controls: [
+    label: string,
+    leg: Leg,
+    name: string,
+    verdict: Verdict,
+    reason: RegExp,
+    change: (t: Transcript) => void | Promise<void>,
+  ][] = [
+    [
+      "retire by a pick",
+      "retire",
+      "transitions",
+      "fail",
+      /unlisted state 3, cause pick/,
+      (t) => {
+        state(t, 3).cause = "pick";
+      },
+    ],
+    [
+      "a click replaced by the control",
+      "direct",
+      "transitions",
+      "fail",
+      /unlisted state 2, cause advance/,
+      (t) => {
+        state(t, 2).cause = "advance";
+      },
+    ],
+    [
+      "state R in leg direct",
+      "direct",
+      "transitions",
+      "fail",
+      /unlisted state 6, cause retire/,
+      (t) => {
+        t.host.push({
+          ...state(t, 5),
+          version: 6,
+          cause: "retire",
+          scene_state: "R",
+          ordinal: t.host.length + 1,
+        } as HostRecord);
+      },
+    ],
+    [
+      "a wrong sample in state R",
+      "retire",
+      "world-binding",
+      "fail",
+      /differs from scripted state R/,
+      (t) => {
+        required(
+          rows(t)
+            .filter((r) => r.event === "sample")
+            .at(-1),
+        ).hud = [1, 1, 1, 1];
+      },
+    ],
+    [
+      "click through the hole hits A",
+      "direct",
+      "recipients",
+      "fail",
+      /collision order A,A,A,B/,
+      (t) => {
+        const press = t.host.filter((r) => r.event === "pick")[1];
+        press.recipient = "A";
+      },
+    ],
+    [
+      "A present in state 3",
+      "direct",
+      "world-binding",
+      "fail",
+      /differs from scripted state 3|host state 4 differs/,
+      (t) => {
+        for (const row of rows(t))
+          if (row.version === 4 && row.scene_state)
+            row.a = materialsObject("A", [true, [1, 1, 1]]);
+      },
+    ],
+    [
+      "materials shared",
+      "direct",
+      "world-binding",
+      "fail",
+      /object B has another material/,
+      (t) => {
+        state(t, 3).b!.material_id = "3";
+      },
+    ],
+    [
+      "hints on",
+      "direct",
+      "world-binding",
+      "fail",
+      /GRC_RESOURCE_HINTS=on/,
+      (t) => {
+        start(t).grc_resource_hints = "on";
+      },
+    ],
+    [
+      "start state",
+      "no-send",
+      "world-binding",
+      "fail",
+      /started in state 1/,
+      (t) => {
+        start(t).start_state = "1";
+      },
+    ],
+    [
+      "a block changed in the content hash",
+      "direct",
+      "world-binding",
+      "fail",
+      /pixels differ from the block table/,
+      (t) => {
+        const pixels = blockPixels();
+        pixels[0] ^= 1;
+        content(t).texture_sha256 = createHash("sha256")
+          .update(pixels)
+          .digest("hex");
+      },
+    ],
+    [
+      "a panel covered twice",
+      "direct",
+      "world-binding",
+      "fail",
+      /do not cover both panels/,
+      (t) => {
+        content(t).indices = [0, 1, 2, 0, 1, 2, 4, 5, 6, 4, 6, 7];
+      },
+    ],
+    [
+      "no content row",
+      "direct",
+      "world-binding",
+      "unknown",
+      /missing host content record/,
+      (t) => {
+        content(t).event = "note";
+      },
+    ],
+    [
+      "receiver colors of A and B swapped",
+      "direct",
+      "world-binding",
+      "fail",
+      /accepted world differs/,
+      (t) => {
+        for (const row of t.receiver as MaterialsReceiverRecord[]) {
+          if (row.seq !== 1 || !row.objects) continue;
+          const [a, b] = row.objects;
+          row.objects = [
+            { ...a, color: b.color },
+            { ...b, color: a.color },
+          ];
+        }
+      },
+    ],
+    [
+      "late join without a second receiver",
+      "late-join",
+      "journal-topology",
+      "unknown",
+      /missing second receiver journal/,
+      (t) => {
+        delete t.receiver2;
+      },
+    ],
+    [
+      "pose looking away",
+      "pose",
+      "receiver-pixels",
+      "unknown",
+      /counts no pixel of A/,
+      () => {},
+    ],
+    [
+      // The first picture can only be unknown; the later, wrong one fails.
+      "a wrong picture after unknown ones",
+      "pose",
+      "receiver-pixels",
+      "fail",
+      /counted pixels differ/,
+      (t) => {
+        const draw = required(
+          t.receiver.filter((r) => r.event === "draw").at(-1),
+        );
+        for (const row of t.receiver)
+          if (row.seq === draw.seq && row.png) row.png = wrongPicture;
+      },
+    ],
+  ];
+  const records = (t: Transcript) => t.sceneRecords as MaterialsRecords;
+  const relayed = (t: Transcript, event: string, hash = TEXTURE_HASH) =>
+    required(
+      (t.relay as MaterialsRelayRecord[]).find(
+        (r) => r.event === event && r.hash === hash,
+      ),
+    );
+  const transaction = (t: Transcript) =>
+    required(records(t).stream?.find((m) => m.type === "transaction"));
+  const received = (t: Transcript, event: string) =>
+    t.receiver.filter((r) => r.event === event) as MaterialsObservation[];
+  const fetched = (t: Transcript) => required(received(t, "fetched")[0]);
+  // One more finished request, in place of a waiting frame of the first wait.
+  const extraFetch = (t: Transcript, hash: string) =>
+    Object.assign(required(received(t, "waiting_frame")[1]), {
+      event: "fetched",
+      hash,
+      status: 200,
+      verified: true,
+    });
+  controls.push(
+    [
+      "a hash requested twice",
+      "direct",
+      "resource-requests",
+      "fail",
+      /receiver requested P 2 times/,
+      (t) => {
+        extraFetch(t, PLATE_HASH);
+      },
+    ],
+    [
+      "a hash requested twice through the relay",
+      "local-reference",
+      "resource-requests",
+      "fail",
+      /the relay requested T 2 times/,
+      (t) => {
+        t.relay!.push({ ...relayed(t, "http-request") });
+      },
+    ],
+    [
+      "the texture asked for where no state needs it",
+      "no-send",
+      "resource-requests",
+      "fail",
+      /which no state of it needs/,
+      (t) => {
+        extraFetch(t, TEXTURE_HASH);
+      },
+    ],
+    [
+      "a second receiver that asked for nothing",
+      "late-join",
+      "resource-requests",
+      "unknown",
+      /no request for P on second receiver/,
+      (t) => {
+        for (const row of t.receiver2!)
+          if (row.event === "waiting" || row.event === "fetched")
+            row.event = "note";
+      },
+    ],
+    [
+      "a fetch that answered 404",
+      "direct",
+      "resource-requests",
+      "fail",
+      /receiver fetch answered 404/,
+      (t) => {
+        fetched(t).status = 404;
+      },
+    ],
+    [
+      "a payload that was not verified",
+      "direct",
+      "resource-requests",
+      "fail",
+      /answered 200, verified false/,
+      (t) => {
+        fetched(t).verified = false;
+      },
+    ],
+    [
+      "a fetched row without its verdict",
+      "direct",
+      "resource-requests",
+      "unknown",
+      /missing receiver\/fetched field verified/,
+      (t) => {
+        delete fetched(t).verified;
+      },
+    ],
+    [
+      "a waited payload without a fetched row",
+      "direct",
+      "resource-requests",
+      "unknown",
+      /no receiver fetched row for .*, which picture 2 waited for/,
+      (t) => {
+        // P was fetched for picture 1, so the request counts still hold.
+        received(t, "waiting")[1].hashes!.push(PLATE_HASH);
+      },
+    ],
+    [
+      "a fetched picture that was never drawn",
+      "direct",
+      "resource-requests",
+      "unknown",
+      /picture 2 fetched a payload and was never drawn/,
+      (t) => {
+        const { seq } = received(t, "waiting")[1];
+        for (const row of t.receiver)
+          if (row.seq === seq && ["draw", "ready"].includes(row.event))
+            row.event = "note";
+      },
+    ],
+    [
+      "a resource inside the stream",
+      "direct",
+      "resource-requests",
+      "fail",
+      /received a resource inside the stream/,
+      (t) => {
+        records(t).stream!.push({ type: "resource" });
+      },
+    ],
+    [
+      "a world block of 468 bytes",
+      "direct",
+      "resource-requests",
+      "fail",
+      /world block of 468 bytes, over 467/,
+      (t) => {
+        transaction(t).blocks![0].count = 468;
+      },
+    ],
+    [
+      "a transaction without a world block",
+      "direct",
+      "resource-requests",
+      "fail",
+      /ends without a world block/,
+      (t) => {
+        transaction(t).blocks = [{ name: "mesh_u8", type: "u8", count: 0 }];
+      },
+    ],
+    [
+      "a received stream that lacks a picture",
+      "direct",
+      "resource-requests",
+      "unknown",
+      /received stream lacks picture/,
+      (t) => {
+        records(t).stream!.pop();
+      },
+    ],
+    [
+      "a waiting frame that differs",
+      "direct",
+      "waiting-frames",
+      "fail",
+      /differs from the last complete picture/,
+      (t) => {
+        required(
+          received(t, "waiting_frame").find((r) => r.same === true),
+        ).same = false;
+      },
+    ],
+    [
+      "a comparison before the first picture",
+      "direct",
+      "waiting-frames",
+      "fail",
+      /compares although no picture was complete/,
+      (t) => {
+        received(t, "waiting_frame")[0].same = true;
+      },
+    ],
+    [
+      "a request without a wait",
+      "direct",
+      "waiting-frames",
+      "unknown",
+      /no receiver waiting row/,
+      (t) => {
+        received(t, "waiting")[0].event = "note";
+      },
+    ],
+    [
+      "a press during a wait",
+      "direct",
+      "waiting-frames",
+      "fail",
+      /a press was sent while picture 2 waited/,
+      (t) => {
+        const down = required(
+          t.driver.find((r) => r.event === "send" && r.kind === "down"),
+        );
+        down.journal_offset = received(t, "waiting")[1].end_offset;
+      },
+    ],
+    [
+      "only 29 waiting frames",
+      "delay",
+      "waiting-frames",
+      "fail",
+      /only 29 waiting frames/,
+      (t) => {
+        required(
+          received(t, "waiting_frame")
+            .filter((r) => r.same === true)
+            .at(-1),
+        ).event = "note";
+      },
+    ],
+    [
+      "no refused press",
+      "delay",
+      "waiting-frames",
+      "unknown",
+      /no refused press/,
+      (t) => {
+        required(t.driver.find((r) => r.event === "refused")).event = "note";
+      },
+    ],
+    [
+      "T passed on before the release",
+      "delay",
+      "waiting-frames",
+      "fail",
+      /reached the receiver before the relay let it go/,
+      (t) => {
+        relayed(t, "http-response").ordinal = relayed(t, "hold").ordinal;
+      },
+    ],
+    [
+      "no release",
+      "delay",
+      "waiting-frames",
+      "unknown",
+      /missing relay hold or release/,
+      (t) => {
+        relayed(t, "release").event = "note";
+      },
+    ],
+    [
+      "a release that does not say what was on record",
+      "delay",
+      "waiting-frames",
+      "unknown",
+      /does not say what was on record/,
+      (t) => {
+        delete relayed(t, "release").journal_offset;
+      },
+    ],
+  );
+  // The rows of the receiver's first picture that waited, by their kind.
+  const waited = (t: Transcript, event: string, stage?: string) => {
+    const { seq } = received(t, "waiting")[0];
+    return required(
+      received(t, event).find((r) => r.seq === seq && r.stage === stage),
+    );
+  };
+  controls.push(
+    [
+      "applied before the fetch ended",
+      "direct",
+      "resource-requests",
+      "fail",
+      /has a fetched row outside its wait/,
+      (t) => {
+        const applied = waited(t, "ack_sent", "applied");
+        const fetch = waited(t, "fetched");
+        [applied.ordinal, fetch.ordinal] = [fetch.ordinal, applied.ordinal];
+      },
+    ],
+    [
+      "a waiting frame after applied",
+      "direct",
+      "resource-requests",
+      "fail",
+      /has a waiting_frame row outside its wait/,
+      (t) => {
+        waited(t, "waiting_frame").ordinal =
+          waited(t, "ack_sent", "applied").ordinal + 0.5;
+      },
+    ],
+    [
+      "a wait before the receipt",
+      "direct",
+      "resource-requests",
+      "fail",
+      /did not wait between its receipt and its apply/,
+      (t) => {
+        waited(t, "ack_sent", "received").ordinal =
+          waited(t, "waiting").ordinal + 0.5;
+      },
+    ],
+    [
+      "a waited picture without its apply",
+      "direct",
+      "resource-requests",
+      "unknown",
+      /missing receiver receipt or apply/,
+      (t) => {
+        waited(t, "ack_sent", "applied").event = "note";
+      },
+    ],
+  );
+  const resources = (t: Transcript) => required(records(t).resources);
+  const append = (t: Transcript, op: string) =>
+    resources(t).push({
+      ...resources(t).at(-1)!,
+      ordinal: resources(t).length + 1,
+      op,
+      hash: TEXTURE_HASH,
+      status: null,
+    });
+  const logged = (t: Transcript, op: string, hash = TEXTURE_HASH) =>
+    required(resources(t).find((r) => r.op === op && r.hash === hash));
+  // The live row of the receiver's picture of state `step` in a click leg.
+  const live = (t: Transcript, step: number) =>
+    required(received(t, "live")[step]);
+  controls.push(
+    [
+      "T missing from the live textures at state 3",
+      "direct",
+      "live-resources",
+      "fail",
+      /state 3: live textures are not exactly T/,
+      (t) => {
+        live(t, 3).live_textures = [];
+      },
+    ],
+    [
+      "a texture kept in state 4",
+      "direct",
+      "live-resources",
+      "fail",
+      /state 4: live textures are not exactly none/,
+      (t) => {
+        live(t, 4).live_textures = [TEXTURE_HASH];
+      },
+    ],
+    [
+      "a material shared by both objects",
+      "direct",
+      "live-resources",
+      "fail",
+      /objects share a material/,
+      (t) => {
+        const [a, b] = live(t, 2).live_objects!;
+        b.material_id = a.material_id;
+      },
+    ],
+    [
+      "the mesh built again",
+      "direct",
+      "live-resources",
+      "fail",
+      /built the mesh again while it was in use/,
+      (t) => {
+        for (const object of live(t, 2).live_objects!)
+          object.mesh_id = "mesh-2";
+      },
+    ],
+    [
+      "a texture per object",
+      "direct",
+      "live-resources",
+      "fail",
+      /the texture is not shared/,
+      (t) => {
+        live(t, 2).live_objects![1].texture_id = "texture-2";
+      },
+    ],
+    [
+      "no live row of a picture",
+      "direct",
+      "live-resources",
+      "unknown",
+      /no receiver live row for picture 3/,
+      (t) => {
+        live(t, 2).event = "note";
+      },
+    ],
+    [
+      "T still served at state 4",
+      "direct",
+      "live-resources",
+      "fail",
+      /T is still served after state 4/,
+      (t) => {
+        logged(t, "retire").op = "pin";
+      },
+    ],
+    [
+      "T not served in state 2",
+      "late-join",
+      "live-resources",
+      "fail",
+      /T is not served at frame/,
+      (t) => {
+        append(t, "retire");
+        resources(t).at(-1)!.frame = logged(t, "pin").frame;
+      },
+    ],
+    [
+      "T named by the 2D side in the host log",
+      "direct",
+      "live-resources",
+      "fail",
+      /the 2D side names T \(texture_2d_create/,
+      (t) => {
+        append(t, "texture_2d_create");
+      },
+    ],
+    [
+      "T named by a 2D table of the stream",
+      "direct",
+      "live-resources",
+      "fail",
+      /the 2D side names T \(receiver transaction/,
+      (t) => {
+        transaction(t).textures = [{ hash: TEXTURE_HASH }];
+      },
+    ],
+    [
+      "a 2D row for T where no picture is textured",
+      "no-send",
+      "live-resources",
+      "fail",
+      /the 2D side names T \(texture_2d_create/,
+      (t) => {
+        append(t, "texture_2d_create");
+      },
+    ],
+    [
+      "a pin of T where no picture is textured",
+      "no-send",
+      "live-resources",
+      "fail",
+      /which is not P, was served/,
+      (t) => {
+        append(t, "pin");
+      },
+    ],
+    [
+      "T in a 2D table where no picture is textured",
+      "no-send",
+      "live-resources",
+      "fail",
+      /the 2D side names an image \(receiver transaction/,
+      (t) => {
+        transaction(t).textures = [{ hash: TEXTURE_HASH }];
+      },
+    ],
+    [
+      "a gap in the host resource rows",
+      "direct",
+      "live-resources",
+      "unknown",
+      /host resource ordinal gap/,
+      (t) => {
+        resources(t).splice(1, 1);
+      },
+    ],
+    [
+      "no host resource rows",
+      "direct",
+      "live-resources",
+      "unknown",
+      /missing host resource rows/,
+      (t) => {
+        delete records(t).resources;
+      },
+    ],
+    [
+      "probe answer missing",
+      "direct",
+      "live-resources",
+      "unknown",
+      /missing probe answer for T/,
+      (t) => {
+        records(t).probes!.shift();
+      },
+    ],
+    [
+      "T still answered to the probe",
+      "delay",
+      "live-resources",
+      "fail",
+      /probe of T answered 200, not 404/,
+      (t) => {
+        records(t).probes![0].status = 200;
+      },
+    ],
+    [
+      "no 404 in the host log after the retire",
+      "local-reference",
+      "live-resources",
+      "unknown",
+      /the host log has no 404 for T after T was retired/,
+      (t) => {
+        required(resources(t).find((r) => r.status === 404)).status = 200;
+      },
+    ],
+    [
+      "only 29 frames of state R before the release",
+      "retire",
+      "live-resources",
+      "fail",
+      /only 29 frames of state R/,
+      (t) => {
+        const samples = t.host.filter(
+          (r) =>
+            r.event === "sample" &&
+            (r as MaterialsHostRecord).scene_state === "R",
+        );
+        relayed(t, "release").host_ordinal = samples[28].ordinal;
+      },
+    ],
+    [
+      "state 1 acknowledged before the release",
+      "retire",
+      "live-resources",
+      "fail",
+      /acknowledged before the held request went on/,
+      (t) => {
+        relayed(t, "release").t_us = Number.MAX_SAFE_INTEGER;
+      },
+    ],
+    [
+      "the held request answered 404",
+      "retire",
+      "live-resources",
+      "fail",
+      /the host answered 404 to the held request/,
+      (t) => {
+        logged(t, "http-get").status = 404;
+      },
+    ],
+    [
+      "a release without the host's ordinal",
+      "retire",
+      "live-resources",
+      "unknown",
+      /does not say what was on record/,
+      (t) => {
+        delete relayed(t, "release").host_ordinal;
+      },
+    ],
+  );
+  const sampleFrame = (t: Transcript, state: string) =>
+    required(
+      rows(t).find((r) => r.event === "sample" && r.scene_state === state),
+    ).frame!;
+  // The tap row that sent the first captured picture of `state`.
+  const firstSend = (t: Transcript, state: string) =>
+    required(
+      t.live[0].records.find(
+        (r) => r.sent?.sample_frame === sampleFrame(t, state),
+      ),
+    );
+  controls.push(
+    [
+      "T retired a frame early, state 1 being the last picture sent",
+      "retire",
+      "live-resources",
+      "fail",
+      /T was retired at frame/,
+      (t) => {
+        logged(t, "retire").frame--;
+      },
+    ],
+    [
+      "T retired some frames late",
+      "direct",
+      "live-resources",
+      "fail",
+      /T was retired at frame/,
+      (t) => {
+        logged(t, "retire").frame += 5;
+      },
+    ],
+    [
+      "T served during state 0",
+      "direct",
+      "live-resources",
+      "fail",
+      /T was first served at frame/,
+      (t) => {
+        logged(t, "pin").frame = sampleFrame(t, "0");
+      },
+    ],
+    [
+      "no sent row of the first picture of state 4",
+      "direct",
+      "live-resources",
+      "unknown",
+      /missing (live sent record|sent row)/,
+      (t) => {
+        firstSend(t, "4").sent = null;
+      },
+    ],
+    [
+      // The receiver never took that picture, so only the gap shows that it
+      // was sent. Without it the late retire would agree with the next one.
+      "a late retire behind a missing sent row",
+      "direct",
+      "live-resources",
+      "unknown",
+      /missing sent row after picture/,
+      (t) => {
+        const first = firstSend(t, "4");
+        const { seq } = first.sent!;
+        const frame = first.frame! + 10;
+        t.live[0].records.push({
+          ...first,
+          frame,
+          sent: { ...first.sent!, seq: seq + 1, delivery_frame: frame },
+        });
+        first.sent = null;
+        t.receiver = t.receiver.filter((r) => r.seq !== seq);
+        logged(t, "retire").frame = frame;
+      },
+    ],
+  );
+  // State 2 with one block of the texture in another color, with one pixel
+  // changed that the model does not count, and with the 3D content moved by one
+  // permitted pixel.
+  const table = structuredClone(materialsScene("2"));
+  (table.texture as Rgba[][])[0][0] = [0, 0, 0, 255];
+  const oneBlock = await pictures.write(
+    "one block different",
+    drawMaterials(table).pixels,
+  );
+  const model = materialsModel("2");
+  const uncounted = model.counted.indexOf(0);
+  assert(uncounted >= 0);
+  const onePixel = Uint8Array.from(model.pixels);
+  onePixel[uncounted * 4] ^= 255;
+  const onePixelPicture = await pictures.write("one edge pixel", onePixel);
+  const movedPicture = await pictures.write(
+    "moved by one pixel",
+    renderShifted("2", [0, 0, 0, 0, 0, 0], [1, 0]),
+  );
+  const joinedPictures = (t: Transcript, path: string) => {
+    for (const row of t.receiver2!) if (row.png) row.png = path;
+  };
+  const reference = (t: Transcript) => {
+    t.sibling = copy(required(t.sibling));
+    return t.sibling;
+  };
+  const holePress = (t: Transcript) =>
+    required(t.host.filter((r) => r.event === "pick")[1]);
+  controls.push(
+    [
+      "a late join one block different",
+      "late-join",
+      "late-join",
+      "fail",
+      /counted pixels differ/,
+      (t) => {
+        joinedPictures(t, oneBlock);
+      },
+    ],
+    [
+      "a late join one uncounted pixel different",
+      "late-join",
+      "late-join",
+      "fail",
+      /no permitted shift of the 3D content/,
+      (t) => {
+        joinedPictures(t, onePixelPicture);
+      },
+    ],
+    [
+      "a late join moved by one permitted pixel",
+      "late-join",
+      "late-join",
+      "fail",
+      /differs from continuous play/,
+      (t) => {
+        joinedPictures(t, movedPicture);
+      },
+    ],
+    [
+      "a late join without a complete picture",
+      "late-join",
+      "late-join",
+      "unknown",
+      /missing a complete picture/,
+      (t) => {
+        for (const row of t.receiver2!)
+          if (row.event === "ready") row.event = "note";
+      },
+    ],
+    [
+      "the hole click recorded as hitting A",
+      "direct",
+      "hole-click",
+      "fail",
+      /hit A here and B in the local reference/,
+      (t) => {
+        holePress(t).recipient = "A";
+      },
+    ],
+    [
+      "the local reference's hole click hit A",
+      "direct",
+      "hole-click",
+      "fail",
+      /hit B here and A in the local reference/,
+      (t) => {
+        holePress(reference(t)).recipient = "A";
+      },
+    ],
+    [
+      "no local reference",
+      "direct",
+      "hole-click",
+      "unknown",
+      /missing sibling leg local-reference/,
+      (t) => {
+        delete t.sibling;
+      },
+    ],
+    [
+      "a local reference that does not pass",
+      "direct",
+      "hole-click",
+      "unknown",
+      /local reference does not pass/,
+      (t) => {
+        const other = reference(t);
+        other.host = other.host.filter((r) => r.event !== "end");
+      },
+    ],
+  );
+  for (const [label, leg, name, verdict, reason, change] of controls) {
+    const transcript = copy(required(baseline.get(leg)));
+    await change(transcript);
+    const report = await check(leg, transcript);
+    const checked = report.checks.find((c) => c.name === name);
+    assert.equal(
+      checked?.verdict,
+      verdict,
+      `${label}: ${JSON.stringify(checked ?? report)}`,
+    );
+    assert.match(checked.reason, reason, label);
+    assert.notEqual(report.verdict, "pass", label);
+    console.log(`${verdict} materials ${label} -> ${name}`);
+  }
+  // The receiver saves a waiting frame that differs under its own name. The leg
+  // loader reads that row, and only the waiting check refuses it.
+  const at = join(pictures.directory, "differing-waiting-frame");
+  const journalDirectory = join(at, "receiver");
+  await mkdir(journalDirectory, { recursive: true });
+  const transcript = copy(required(baseline.get("direct")));
+  const index = transcript.receiver.findIndex(
+    (r) =>
+      r.event === "waiting_frame" && (r as MaterialsObservation).same === true,
+  );
+  const row = required(transcript.receiver[index]);
+  const saved = (kind: string) =>
+    join(journalDirectory, `waiting-${kind}-${row.generation}-${row.seq}.png`);
+  await writeFile(
+    join(journalDirectory, "observations.jsonl"),
+    `${JSON.stringify({ ...row, same: false, png: saved("differs"), complete_png: saved("complete") })}\n`,
+  );
+  const loaded = await readLeg(at, "direct", MATERIALS_SCENE);
+  transcript.receiver[index] = {
+    ...required(loaded.receiver[0]),
+    end_offset: row.end_offset,
+  };
+  const report = await check("direct", transcript);
+  const refused = report.checks.filter((c) => c.verdict !== "pass");
+  assert.deepEqual(
+    refused.map((c) => [c.name, c.verdict]),
+    [["waiting-frames", "fail"]],
+    JSON.stringify(refused),
+  );
+  assert.match(refused[0].reason, /differs from the last complete picture/);
+  console.log(
+    "fail materials a saved differing waiting frame -> waiting-frames",
+  );
+  await checkMaterialsStreamEvidence(baseline, check);
+  await checkMaterialsRecordEvidence(baseline, check);
+  await checkMaterialsIncompleteRuns(pictures, baseline, check);
+  await checkMaterialsPictureIdentity(baseline, check, wrongPicture);
+  await checkMaterialsPose(pictures, check);
+  await checkMaterialsStandingContradictions(baseline, check);
+  await checkMaterialsRemainingRows(baseline, check);
+}
+
+/** Where a run's records stop: before a sample, or before its delivery. */
+class CutMaterialsBuilder extends MaterialsBuilder {
+  private static readonly CUT = new Error("the records stop here");
+  constructor(
+    leg: Leg,
+    pictures: Pictures,
+    private readonly stops: (
+      at: "sample" | "deliver",
+      state: string,
+    ) => boolean,
+  ) {
+    super(leg, pictures);
+  }
+  private stopAt(at: "sample" | "deliver", state: string): void {
+    if (this.stops(at, state)) throw CutMaterialsBuilder.CUT;
+  }
+  override sample(): HostRecord {
+    this.stopAt("sample", this.shownState);
+    return super.sample();
+  }
+  override async deliver(
+    sample: HostRecord,
+    mode: "ready" | "draw" | "accepted" | "malformed" = "ready",
+    deliveryFrame = sample.frame,
+  ): Promise<ReceiverRecord | undefined> {
+    this.stopAt(
+      "deliver",
+      required((sample as MaterialsHostRecord).scene_state),
+    );
+    return super.deliver(sample, mode, deliveryFrame);
+  }
+  async cut(): Promise<Transcript> {
+    await assert.rejects(this.run(), CutMaterialsBuilder.CUT);
+    return this.transcript();
+  }
+}
+
+/** A leg pose run whose host goes on to these states instead. */
+class PoseStepsBuilder extends MaterialsBuilder {
+  constructor(
+    pictures: Pictures,
+    private readonly steps: readonly number[],
+  ) {
+    super("pose", pictures);
+  }
+  protected override get advances(): readonly number[] {
+    return this.steps;
+  }
+}
+
+/**
+ * Leg pose: the host goes through states 0 to 4 at a turned camera, where the
+ * edge rule refuses what it lets pass at the ordinary one. The controls show the
+ * refusal at the example pose, which says nothing of every other pose.
+ */
+async function checkMaterialsPose(
+  pictures: Pictures,
+  check: CheckMaterials,
+): Promise<void> {
+  const right = await new MaterialsBuilder("pose", pictures).run();
+  assert.deepEqual(
+    (right.host as MaterialsHostRecord[])
+      .filter((r) => r.event === "state")
+      .map((r) => [r.scene_state, r.cause]),
+    [
+      ["0", "initial"],
+      ["1", "advance"],
+      ["2", "advance"],
+      ["3", "advance"],
+      ["4", "advance"],
+    ],
+  );
+  for (const state of ["0", "1", "2", "3", "4"] as const)
+    assert.equal(
+      materialsModel(state, EXAMPLE_CAMERA).unknown,
+      undefined,
+      `example pose, state ${state}`,
+    );
+  const whole = await check("pose", copy(right));
+  const named = (report: CheckReport, name: string) =>
+    required(report.checks.find((c) => c.name === name));
+  assert.equal(whole.verdict, "pass", JSON.stringify(whole));
+  assert.equal(
+    named(whole, "transitions").reason,
+    "presented state order 0, 1, 2, 3, 4",
+  );
+  console.log("pass materials pose through states 0 to 4");
+
+  // T goes with state 4, so this leg asks the host for both payloads too.
+  await expectMaterials(
+    check,
+    new Map([["pose", right]]),
+    "T still served after state 4 of the pose leg",
+    "pose",
+    "live-resources",
+    "fail",
+    /probe of T answered 200, not 404/,
+    (t) => {
+      const { probes } = t.sceneRecords as MaterialsRecords;
+      required(probes?.find((p) => p.hash === TEXTURE_HASH)).status = 200;
+    },
+  );
+
+  for (const [label, steps, name, reason] of [
+    [
+      "state 3 missing from the pose run",
+      [1, 2, 4],
+      "world-binding",
+      /object B has another material/,
+    ],
+    [
+      "state 2 repeated in the pose run",
+      [1, 2, 2, 3, 4],
+      "world-binding",
+      /unlisted state 6, cause advance/,
+    ],
+    [
+      "states 2 and 3 of the pose run out of order",
+      [1, 3, 2, 4],
+      "world-binding",
+      /differs from scripted state 2/,
+    ],
+  ] as const) {
+    const report = await check(
+      "pose",
+      await new PoseStepsBuilder(pictures, steps).run(),
+    );
+    const checked = named(report, name);
+    assert.equal(report.verdict, "fail", `${label}: ${JSON.stringify(report)}`);
+    assert.equal(checked.verdict, "fail", `${label}: ${checked.reason}`);
+    assert.match(checked.reason, reason, `${label}: ${checked.reason}`);
+    console.log(`fail materials ${label} -> ${name}: ${checked.reason}`);
+  }
+
+  // Records that stop before state 4 is captured leave the leg open: before the
+  // host went on to it, and after.
+  for (const [state, name, reason] of [
+    ["3", "sample-join", /missing host state advance/],
+    ["4", "live-resources", /no picture of state 4 is on record as sent/],
+  ] as const) {
+    const label = `a pose run cut off in state ${state}`;
+    const cut = await new CutMaterialsBuilder(
+      "pose",
+      pictures,
+      (_, at) => at === state,
+    ).cut();
+    const report = await check("pose", cut);
+    assert.equal(
+      report.verdict,
+      "unknown",
+      `${label}: ${JSON.stringify(report)}`,
+    );
+    const checked = named(report, name);
+    assert.equal(checked.verdict, "unknown", `${label}: ${checked.reason}`);
+    assert.match(checked.reason, reason, `${label}: ${checked.reason}`);
+    console.log(`unknown materials ${label} -> ${name}`);
+  }
+
+  // The receiver's picture of one state replaced, in an otherwise right run.
+  const builder = new MaterialsBuilder("pose", pictures);
+  const replaced = async (
+    label: string,
+    state: MaterialsState,
+    data: Uint8Array,
+  ): Promise<CheckReport> => {
+    const before = await builder.picture(state);
+    const after = await pictures.write(label, data);
+    const t = copy(right);
+    const rows = t.receiver.filter((r) => r.png === before);
+    assert(rows.length, `${label}: no picture of state ${state}`);
+    assert(
+      !Buffer.from(data).equals(materialsModel(state, EXAMPLE_CAMERA).pixels),
+      `${label} changes nothing`,
+    );
+    for (const row of rows) row.png = after;
+    return check("pose", t);
+  };
+  const bMoved = (state: MaterialsState, dx: number) =>
+    renderShifted(state, EXAMPLE_CAMERA, (_x, object) => [
+      object === "B" ? dx : 0,
+      0,
+    ]);
+  const refused = async (
+    label: string,
+    state: MaterialsState,
+    data: Uint8Array,
+  ) => {
+    const report = await replaced(label, state, data);
+    assert.equal(report.verdict, "fail", `${label}: ${JSON.stringify(report)}`);
+    const failed = report.checks.filter((c) => c.verdict === "fail");
+    assert.deepEqual(
+      failed.map((c) => c.name),
+      ["receiver-pixels"],
+      `${label}: ${JSON.stringify(failed)}`,
+    );
+    assert.match(
+      failed[0].reason,
+      /no permitted shift of the 3D content draws the whole picture$/,
+      label,
+    );
+    console.log(`fail materials ${label} -> receiver-pixels`);
+  };
+  for (const state of ["0", "1", "2"] as const)
+    for (const dx of [1, -1])
+      await refused(
+        `posed state ${state}: B alone moved by ${dx} pixel`,
+        state,
+        bMoved(state, dx),
+      );
+  // A block border of the texture and the side of a hole, on the object that
+  // shows both at this pose: A in states 1 and 2, B in state 3.
+  for (const [state, object] of [
+    ["1", "A"],
+    ["2", "A"],
+    ["3", "B"],
+  ] as const) {
+    const model = materialsModel(state, EXAMPLE_CAMERA);
+    await refused(
+      `posed state ${state}: a block border of ${object} moved by 1 pixel`,
+      state,
+      sideMoved(model, `${object} col 0 row 0`, `${object} col 1 row 0`),
+    );
+    await refused(
+      `posed state ${state}: a hole of ${object} 1 pixel too wide`,
+      state,
+      sideMoved(model, `${object} hole col 2 row 1`, `${object} col 3 row 1`),
+    );
+  }
+  // A limit, not a wanted answer: in states 3 and 4 B is all of the content, so
+  // one permitted shift draws B moved by 1 pixel, and the picture cannot be
+  // told from a right one.
+  for (const state of ["3", "4"] as const)
+    for (const dx of [1, -1]) {
+      const label = `posed state ${state}: B alone moved by ${dx} pixel`;
+      const report = await replaced(label, state, bMoved(state, dx));
+      assert.equal(
+        report.verdict,
+        "pass",
+        `${label}: ${JSON.stringify(report)}`,
+      );
+      console.log(`pass materials ${label}, as a shift of all content`);
+    }
+}
+
+/** A run whose first picture of state 1 was coalesced: sampled and never sent. */
+class CoalescedMaterialsBuilder extends MaterialsBuilder {
+  private coalesced = false;
+  override sample(): HostRecord {
+    if (this.shownState === "1" && !this.coalesced) {
+      this.coalesced = true;
+      super.sample();
+    }
+    return super.sample();
+  }
+}
+
+/**
+ * Records that stop early or lack a row read "unknown", and a contradiction
+ * that stands without the missing row still reads "fail".
+ */
+async function checkMaterialsIncompleteRuns(
+  pictures: Pictures,
+  baseline: Map<Leg, Transcript>,
+  check: CheckMaterials,
+): Promise<void> {
+  const rows = (t: Transcript) => t.host as MaterialsHostRecord[];
+  const records = (t: Transcript) => t.sceneRecords as MaterialsRecords;
+  const resources = (t: Transcript) => required(records(t).resources);
+  const logged = (t: Transcript, op: string) =>
+    required(resources(t).find((r) => r.op === op && r.hash === TEXTURE_HASH));
+  const samples = (t: Transcript, state: string) =>
+    rows(t).filter((r) => r.event === "sample" && r.scene_state === state);
+  const sends = (t: Transcript, state: string) => {
+    const frames = new Set(samples(t, state).map((r) => r.frame));
+    return t.live[0].records.filter((r) => frames.has(r.sent?.sample_frame));
+  };
+  const without = (t: Transcript, row: object) => {
+    for (const list of ["host", "receiver"] as const) {
+      const at = (t[list] as object[]).indexOf(row);
+      if (at >= 0) return void t[list].splice(at, 1);
+    }
+    assert.fail("no such row");
+  };
+  // The rows of the picture that waited for T.
+  const waitedForT = (t: Transcript, event: string, stage?: string) => {
+    const receiver = t.receiver as MaterialsObservation[];
+    const { seq } = required(
+      receiver.find(
+        (r) => r.event === "waiting" && r.hashes?.includes(TEXTURE_HASH),
+      ),
+    );
+    return required(
+      receiver.find(
+        (r) => r.event === event && r.seq === seq && r.stage === stage,
+      ),
+    );
+  };
+  const fetchedT = (t: Transcript) => waitedForT(t, "fetched");
+  const late = (t: Transcript) => {
+    waitedForT(t, "waiting_frame").ordinal =
+      waitedForT(t, "ack_sent", "applied").ordinal + 0.5;
+  };
+  const answerT = (t: Transcript) => {
+    required(
+      required(records(t).probes).find((p) => p.hash === TEXTURE_HASH),
+    ).status = 200;
+    required(resources(t).find((r) => r.status === 404)).status = 200;
+  };
+  const noDeliveryFrame = (t: Transcript) => {
+    delete required(sends(t, "4")[0]).sent!.delivery_frame;
+  };
+
+  // A run cut off after state 4 is shown and before it is captured, and one cut
+  // off before the receiver accepted its first textured picture.
+  const cuts = new Map<Leg, Transcript>([
+    [
+      "direct",
+      await new CutMaterialsBuilder(
+        "direct",
+        pictures,
+        (_, state) => state === "4",
+      ).cut(),
+    ],
+    [
+      "pose",
+      await new CutMaterialsBuilder(
+        "pose",
+        pictures,
+        (at, state) => at === "deliver" && state === "1",
+      ).cut(),
+    ],
+  ]);
+  await expectMaterials(
+    check,
+    cuts,
+    "records that stop before state 4 is captured",
+    "direct",
+    "live-resources",
+    "unknown",
+    /no picture of state 4 is on record as sent/,
+    () => {},
+  );
+  await expectMaterials(
+    check,
+    cuts,
+    "a pose run cut off before its first textured picture",
+    "pose",
+    "live-resources",
+    "unknown",
+    /no accepted picture names the texture/,
+    () => {},
+  );
+
+  const coalesced = new Map<Leg, Transcript>([
+    ["direct", await new CoalescedMaterialsBuilder("direct", pictures).run()],
+  ]);
+  coalesced.get("direct")!.sibling = required(baseline.get("local-reference"));
+  const whole = await check("direct", required(coalesced.get("direct")));
+  assert.equal(whole.verdict, "pass", JSON.stringify(whole));
+  const loseSample = (t: Transcript) =>
+    without(t, required(samples(t, "1")[0]));
+  await expectMaterials(
+    check,
+    coalesced,
+    "a lost first sample of state 1",
+    "direct",
+    "live-resources",
+    "unknown",
+    /T was first served at frame/,
+    loseSample,
+  );
+  await expectMaterials(
+    check,
+    coalesced,
+    "a pin in state 0 beside a lost sample",
+    "direct",
+    "live-resources",
+    "fail",
+    /T was first served at frame/,
+    (t) => {
+      logged(t, "pin").frame = samples(t, "0")[0].frame!;
+      loseSample(t);
+    },
+  );
+
+  // With a further picture after each click, the next press reads a later
+  // ready picture, so only the wait rule sees the lost row.
+  const further = new Map<Leg, Transcript>([
+    [
+      "direct",
+      await new MaterialsBuilder("direct", pictures, undefined, 1).run(),
+    ],
+  ]);
+  further.get("direct")!.sibling = required(baseline.get("local-reference"));
+  await expectMaterials(
+    check,
+    further,
+    "the ready row of a picture that waited lost",
+    "direct",
+    "waiting-frames",
+    "unknown",
+    /a press was sent while picture/,
+    (t) => without(t, waitedForT(t, "ready")),
+  );
+
+  const cases: [
+    label: string,
+    leg: Leg,
+    name: string,
+    verdict: Verdict,
+    reason: RegExp,
+    change: (t: Transcript) => void,
+  ][] = [
+    [
+      "no delivery frame of state 4",
+      "direct",
+      "live-resources",
+      "unknown",
+      /missing send frames of picture/,
+      noDeliveryFrame,
+    ],
+    [
+      "T answered 200 and no delivery frame",
+      "direct",
+      "live-resources",
+      "fail",
+      /probe of T answered 200/,
+      (t) => {
+        noDeliveryFrame(t);
+        answerT(t);
+      },
+    ],
+    [
+      "T served again and no delivery frame",
+      "direct",
+      "live-resources",
+      "fail",
+      /T was served again/,
+      (t) => {
+        noDeliveryFrame(t);
+        const last = required(resources(t).at(-1));
+        resources(t).push({
+          ...logged(t, "pin"),
+          ordinal: last.ordinal + 1,
+          frame: last.frame,
+        });
+      },
+    ],
+    [
+      "T still served and no delivery frame",
+      "direct",
+      "live-resources",
+      "fail",
+      /T is still served after state 4/,
+      (t) => {
+        noDeliveryFrame(t);
+        logged(t, "retire").op = "pin";
+      },
+    ],
+    [
+      "a fetched row without its ordinal",
+      "direct",
+      "resource-requests",
+      "unknown",
+      /field ordinal/,
+      (t) => {
+        delete (fetchedT(t) as unknown as RecordRow).ordinal;
+      },
+    ],
+    [
+      "a waiting row without its ordinal",
+      "direct",
+      "resource-requests",
+      "unknown",
+      /field ordinal/,
+      (t) => {
+        delete (waitedForT(t, "waiting") as unknown as RecordRow).ordinal;
+      },
+    ],
+    [
+      "no fetched row of T",
+      "delay",
+      "resource-requests",
+      "unknown",
+      /no request for T/,
+      (t) => without(t, fetchedT(t)),
+    ],
+    [
+      "a waiting frame after applied beside a lost fetched row",
+      "delay",
+      "resource-requests",
+      "fail",
+      /has a waiting_frame row outside its wait/,
+      (t) => {
+        late(t);
+        without(t, fetchedT(t));
+      },
+    ],
+    [
+      "a waiting frame after applied, its wait without an ordinal",
+      "delay",
+      "resource-requests",
+      "fail",
+      /has a waiting_frame row outside its wait/,
+      (t) => {
+        late(t);
+        delete (waitedForT(t, "waiting") as unknown as RecordRow).ordinal;
+      },
+    ],
+    [
+      "too few waiting frames where rows are lost",
+      "delay",
+      "waiting-frames",
+      "unknown",
+      /only 29 waiting frames/,
+      (t) => {
+        const held = t.receiver.filter(
+          (r) =>
+            r.event === "waiting_frame" &&
+            (r as MaterialsObservation).same === true,
+        );
+        // Not the last one: the refused press was read at its end.
+        without(t, required(held[10]));
+      },
+    ],
+    [
+      "the only submitted row before a wait lost",
+      "direct",
+      "waiting-frames",
+      "unknown",
+      /compares although no picture was complete/,
+      (t) => {
+        without(
+          t,
+          required(
+            t.receiver.find(
+              (r) => r.event === "ack_sent" && r.stage === "submitted",
+            ),
+          ),
+        );
+      },
+    ],
+    [
+      "too few frames of state R where rows are lost",
+      "retire",
+      "live-resources",
+      "unknown",
+      /only 29 frames of state R/,
+      (t) => without(t, required(samples(t, "R")[3])),
+    ],
+  ];
+  for (const [label, leg, name, verdict, reason, change] of cases)
+    await expectMaterials(
+      check,
+      baseline,
+      label,
+      leg,
+      name,
+      verdict,
+      reason,
+      change,
+    );
+}
+
+/**
+ * The rows of a wait name the picture that waited, whole. A picture the
+ * receiver saved for diagnosis is never scored as the drawn one.
+ */
+async function checkMaterialsPictureIdentity(
+  baseline: Map<Leg, Transcript>,
+  check: CheckMaterials,
+  wrongPicture: string,
+): Promise<void> {
+  const row = (t: Transcript, event: string) =>
+    required(t.receiver.find((r) => r.event === event)) as unknown as RecordRow;
+  for (const event of ["waiting", "waiting_frame", "fetched", "live"])
+    for (const [field, value] of [
+      ["frame", 999_999],
+      ["record_sha256", "0".repeat(64)],
+    ] as const)
+      await expectMaterials(
+        check,
+        baseline,
+        `a ${event} row with another ${field}`,
+        "direct",
+        "receiver-metadata",
+        "fail",
+        new RegExp(`disagrees on ${field} for ${event}`),
+        (t) => {
+          row(t, event)[field] = value;
+        },
+      );
+  const transcript = copy(required(baseline.get("direct")));
+  row(transcript, "waiting_frame").png = wrongPicture;
+  const last = required(transcript.receiver.at(-1));
+  const shown = required(transcript.receiver.find((r) => r.event === "ready"));
+  transcript.receiver.push({
+    ...Object.fromEntries(
+      (
+        [
+          "observer_us",
+          "process_frame",
+          "run",
+          "generation",
+          "session_id",
+          "stream_id",
+        ] as const
+      ).map((field) => [field, (shown as unknown as RecordRow)[field]]),
+    ),
+    event: "ended_frame",
+    ordinal: last.ordinal + 1,
+    end_offset: last.end_offset! + 1,
+    drawn_frame: 1,
+    same: true,
+    png: wrongPicture,
+  } as unknown as ReceiverRecord);
+  const report = await check("direct", transcript);
+  assert.deepEqual(
+    report.checks.filter((c) => c.verdict !== "pass"),
+    [],
+    "a diagnostic picture was judged as a drawn one",
+  );
+  console.log("pass materials diagnostic pictures are not the drawn ones");
+}
+
+/**
+ * A contradiction stands beside a driver timeout or a gap in a log, and a row
+ * that is lost contradicts nothing.
+ */
+async function checkMaterialsStandingContradictions(
+  baseline: Map<Leg, Transcript>,
+  check: CheckMaterials,
+): Promise<void> {
+  const frames = (rows: ReceiverRecord[] | undefined) =>
+    required(rows).filter(
+      (r) => r.event === "waiting_frame",
+    ) as MaterialsObservation[];
+  const timeOut = (t: Transcript) =>
+    Object.assign(required(t.driver.at(-1)), {
+      event: "inconclusive",
+      reason: "transition deadline",
+    });
+  // The driver stopped waiting for its next picture, so only what stands
+  // without it can fail the leg.
+  const stopped: [
+    label: string,
+    leg: Leg,
+    verdict: Verdict,
+    change: (t: Transcript) => void,
+  ][] = [
+    ["a timeout", "delay", "unknown", () => {}],
+    [
+      "a timeout and a frame without its comparison",
+      "delay",
+      "unknown",
+      (t) => {
+        delete required(frames(t.receiver).find((r) => r.same === true)).same;
+      },
+    ],
+    [
+      "a timeout and a differing waiting frame",
+      "delay",
+      "fail",
+      (t) => {
+        required(frames(t.receiver).find((r) => r.same === true)).same = false;
+      },
+    ],
+    [
+      "a timeout and a differing frame of the second receiver",
+      "late-join",
+      "fail",
+      (t) => {
+        frames(t.receiver2)[0].same = false;
+      },
+    ],
+  ];
+  for (const [label, leg, verdict, change] of stopped) {
+    const transcript = copy(required(baseline.get(leg)));
+    timeOut(transcript);
+    change(transcript);
+    const report = await check(leg, transcript);
+    assert.equal(
+      report.verdict,
+      verdict,
+      `${label}: ${JSON.stringify(report)}`,
+    );
+    if (verdict === "fail")
+      assert.match(
+        required(report.checks.find((c) => c.name === "waiting-frames")).reason,
+        /receiver waiting frame \d+ (of picture \d+ differs|compares although)/,
+        label,
+      );
+    console.log(`${verdict} materials ${label}`);
+  }
+  const expect = (
+    label: string,
+    leg: Leg,
+    name: string,
+    verdict: Verdict,
+    reason: RegExp,
+    change: (t: Transcript) => void,
+  ) =>
+    expectMaterials(check, baseline, label, leg, name, verdict, reason, change);
+  // A row that keeps its ordinal and lost its event is lost.
+  const lose = (row: object) => {
+    delete (row as RecordRow).event;
+  };
+  await expect(
+    "the acknowledgement that completed a picture lost its event",
+    "delay",
+    "waiting-frames",
+    "unknown",
+    /compares although no picture was complete/,
+    (t) => {
+      lose(
+        required(
+          t.receiver.find(
+            (r) => r.event === "ack_sent" && r.stage === "submitted",
+          ),
+        ),
+      );
+    },
+  );
+  // An empty event name is no event.
+  const blank = (row: object) => {
+    (row as RecordRow).event = "";
+  };
+  await expect(
+    "a waiting frame with an empty event",
+    "delay",
+    "waiting-frames",
+    "unknown",
+    /only 29 waiting frames/,
+    (t) => {
+      blank(
+        required(
+          frames(t.receiver)
+            .filter((r) => r.same === true)
+            .at(-1),
+        ),
+      );
+    },
+  );
+  await expect(
+    "a frame of state R with an empty event",
+    "retire",
+    "live-resources",
+    "unknown",
+    /only 29 frames of state R/,
+    (t) => {
+      blank(
+        required(
+          t.host.find(
+            (r) =>
+              r.event === "sample" &&
+              (r as MaterialsHostRecord).scene_state === "R",
+          ),
+        ),
+      );
+    },
+  );
+  // A frame that differs is named although one of its numbers is lost.
+  const first = (t: Transcript) =>
+    required(frames(t.receiver).find((r) => r.same === true));
+  const differs = (t: Transcript, lost: "ordinal" | "seq") => {
+    const frame = first(t);
+    frame.same = false;
+    delete (frame as unknown as RecordRow)[lost];
+  };
+  for (const [kind, then] of [
+    ["", () => {}],
+    [" beside a timeout", timeOut],
+  ] as const)
+    await expect(
+      `a differing waiting frame without its ordinal${kind}`,
+      "delay",
+      "waiting-frames",
+      "fail",
+      /^receiver waiting frame at row \d+ of picture 2 differs from the last complete picture$/,
+      (t) => {
+        differs(t, "ordinal");
+        then(t);
+      },
+    );
+  await expect(
+    "a differing waiting frame without its picture's number",
+    "delay",
+    "waiting-frames",
+    "fail",
+    /^receiver waiting frame \d+ differs from the last complete picture$/,
+    (t) => differs(t, "seq"),
+  );
+  const equal = copy(required(baseline.get("delay")));
+  delete (first(equal) as unknown as RecordRow).ordinal;
+  const unnumbered = await check("delay", equal);
+  assert.equal(unnumbered.verdict, "unknown", JSON.stringify(unnumbered));
+  console.log("unknown materials an equal waiting frame without its ordinal");
+  await expect(
+    "a waiting frame lost its event",
+    "delay",
+    "waiting-frames",
+    "unknown",
+    /only 29 waiting frames/,
+    (t) => {
+      lose(
+        required(
+          frames(t.receiver)
+            .filter((r) => r.same === true)
+            .at(-1),
+        ),
+      );
+    },
+  );
+  await expect(
+    "the frame that first served T lost its event",
+    "pose",
+    "live-resources",
+    "unknown",
+    /missing sample/,
+    (t) => {
+      const pin = required(
+        (t.sceneRecords as MaterialsRecords).resources?.find(
+          (r) => r.op === "pin" && r.hash === TEXTURE_HASH,
+        ),
+      );
+      lose(
+        required(
+          t.host.find((r) => r.event === "sample" && r.frame === pin.frame),
+        ),
+      );
+    },
+  );
+  await expect(
+    "a frame of state R lost its event",
+    "retire",
+    "live-resources",
+    "unknown",
+    /only 29 frames of state R/,
+    (t) => {
+      lose(
+        required(
+          t.host.find(
+            (r) =>
+              r.event === "sample" &&
+              (r as MaterialsHostRecord).scene_state === "R",
+          ),
+        ),
+      );
+    },
+  );
+  // The release read the journal up to T's fetched row, and the file then lost
+  // two of the frames before that row.
+  const reread = (rows: ReceiverRecord[]) =>
+    parseJsonl<ReceiverRecord>(
+      Buffer.from(
+        rows
+          .map(({ end_offset: _, ...row }) => `${JSON.stringify(row)}\n`)
+          .join(""),
+      ),
+    );
+  const shortened = copy(required(baseline.get("delay")));
+  const at = shortened.receiver.indexOf(
+    required(
+      shortened.receiver.find(
+        (r) =>
+          r.event === "fetched" &&
+          (r as MaterialsObservation).hash === TEXTURE_HASH,
+      ),
+    ),
+  );
+  required(
+    (shortened.relay as MaterialsRelayRecord[]).find(
+      (r) => r.event === "release",
+    ),
+  ).journal_offset = shortened.receiver[at - 1].end_offset;
+  shortened.receiver = reread(shortened.receiver);
+  const heldOf = (report: CheckReport) =>
+    required(report.checks.find((c) => c.name === "waiting-frames"));
+  const whole = await check("delay", shortened);
+  assert.equal(whole.verdict, "pass", JSON.stringify(whole));
+  for (const row of frames(shortened.receiver).slice(0, 2))
+    shortened.receiver.splice(shortened.receiver.indexOf(row), 1);
+  shortened.receiver = reread(shortened.receiver);
+  const moved = heldOf(await check("delay", shortened));
+  assert.equal(moved.verdict, "unknown", JSON.stringify(moved));
+  assert.equal(moved.reason, "T was fetched before the relay let it go");
+  console.log("unknown materials a release read before two lost rows");
+
+  // P's answer to the probe is on record without the host's log.
+  const probeOfPlate = (t: Transcript, status: unknown) => {
+    const answer = required(
+      (t.sceneRecords as MaterialsRecords).probes?.find(
+        (r) => r.hash === PLATE_HASH,
+      ),
+    ) as unknown as RecordRow;
+    answer.status = status;
+  };
+  const noLog = (t: Transcript) => {
+    delete (t.sceneRecords as MaterialsRecords).resources;
+  };
+  for (const leg of ["direct", "retire", "pose", "local-reference"] as const) {
+    await expect(
+      `P refused to the probe of ${leg} without the host's log`,
+      leg,
+      "live-resources",
+      "fail",
+      /^probe of P answered 404, not 200$/,
+      (t) => {
+        noLog(t);
+        probeOfPlate(t, 404);
+      },
+    );
+    await expect(
+      `no status for P from the probe of ${leg} without the host's log`,
+      leg,
+      "live-resources",
+      "unknown",
+      /missing host resource rows/,
+      (t) => {
+        noLog(t);
+        probeOfPlate(t, null);
+      },
+    );
+    await expect(
+      `the host's log of ${leg} missing alone`,
+      leg,
+      "live-resources",
+      "unknown",
+      /missing host resource rows/,
+      noLog,
+    );
+  }
+
+  // A resource log that is not whole still shows what its rows say.
+  const logged = (t: Transcript) =>
+    required((t.sceneRecords as MaterialsRecords).resources);
+  const add = (t: Transcript, op: "pin" | "retire") => {
+    const rows = logged(t);
+    const retire = required(rows.find((r) => r.op === "retire"));
+    rows.push({ ...retire, op, ordinal: rows.length + 1 });
+  };
+  const incomplete = (t: Transcript) => {
+    delete (logged(t)[0] as unknown as RecordRow).status;
+  };
+  const skipped = (t: Transcript) => {
+    for (const row of logged(t).slice(1)) row.ordinal++;
+  };
+  await expect(
+    "an incomplete resource row alone",
+    "retire",
+    "live-resources",
+    "unknown",
+    /field status/,
+    incomplete,
+  );
+  await expect(
+    "a gap in the resource rows alone",
+    "retire",
+    "live-resources",
+    "unknown",
+    /host resource ordinal gap/,
+    skipped,
+  );
+  for (const [kind, damage] of [
+    ["an incomplete row", incomplete],
+    ["a gap", skipped],
+  ] as const) {
+    await expect(
+      `T retired twice beside ${kind}`,
+      "retire",
+      "live-resources",
+      "fail",
+      /T was retired more than once/,
+      (t) => {
+        add(t, "retire");
+        damage(t);
+      },
+    );
+    await expect(
+      `T served after its retire beside ${kind}`,
+      "retire",
+      "live-resources",
+      "fail",
+      /T was served again after it was retired/,
+      (t) => {
+        add(t, "pin");
+        damage(t);
+      },
+    );
+  }
+}
+
+/**
+ * What the rows that are left contradict is refused, and the same field damaged
+ * contradicts nothing.
+ */
+async function checkMaterialsRemainingRows(
+  baseline: Map<Leg, Transcript>,
+  check: CheckMaterials,
+): Promise<void> {
+  const expect = (
+    label: string,
+    leg: Leg,
+    name: string,
+    verdict: Verdict,
+    reason: RegExp,
+    change: (t: Transcript) => void,
+  ) =>
+    expectMaterials(check, baseline, label, leg, name, verdict, reason, change);
+  const of = (t: Transcript, event: string) =>
+    t.receiver.filter((r) => r.event === event) as MaterialsObservation[];
+  const waitFor = (t: Transcript, hash: string) =>
+    required(of(t, "waiting").find((r) => r.hashes?.includes(hash)));
+  // The first picture is flat: it names the mesh and no texture.
+  const exchanged = (t: Transcript) => {
+    const other = (hash: string) =>
+      hash === TEXTURE_HASH ? PLATE_HASH : TEXTURE_HASH;
+    for (const row of [...of(t, "waiting"), ...of(t, "fetched")]) {
+      if (row.hashes) row.hashes = row.hashes.map(other);
+      if (row.hash) row.hash = other(row.hash);
+    }
+  };
+  await expect(
+    "a picture that waited for what it does not name",
+    "late-join",
+    "resource-requests",
+    "fail",
+    /waited for [0-9a-f]{8}, which it does not name/,
+    exchanged,
+  );
+  await expect(
+    "a wait with a damaged hash",
+    "late-join",
+    "resource-requests",
+    "unknown",
+    /no receiver fetched row for x/,
+    (t) => {
+      of(t, "waiting")[0].hashes = ["x"];
+    },
+  );
+  // The release, as if the relay had read the journal after T was fetched.
+  const release = (t: Transcript) =>
+    required(
+      (t.relay as MaterialsRelayRecord[]).find((r) => r.event === "release"),
+    );
+  await expect(
+    "T fetched before its release",
+    "delay",
+    "waiting-frames",
+    "fail",
+    /T was fetched before the relay let it go/,
+    (t) => {
+      release(t).journal_offset = required(
+        of(t, "fetched").find((r) => r.hash === TEXTURE_HASH),
+      ).end_offset;
+    },
+  );
+  await expect(
+    "a release with a damaged journal length",
+    "delay",
+    "waiting-frames",
+    "unknown",
+    /does not say what was on record/,
+    (t) => {
+      release(t).journal_offset = "x" as unknown as number;
+    },
+  );
+  const saved = (t: Transcript, same: unknown) => {
+    const frame = required(
+      of(t, "waiting_frame").find((r) => r.same === true),
+    ) as unknown as RecordRow;
+    Object.assign(frame, {
+      same,
+      png: "differs.png",
+      complete_png: "complete.png",
+    });
+  };
+  await expect(
+    "a frame that reads equal and was saved as differing",
+    "direct",
+    "waiting-frames",
+    "fail",
+    /reads equal and was saved as differing/,
+    (t) => saved(t, true),
+  );
+  await expect(
+    "a saved frame with a damaged comparison",
+    "direct",
+    "waiting-frames",
+    "unknown",
+    /field same/,
+    (t) => saved(t, "x"),
+  );
+  // Every frame of the wait for T, with the number of its first.
+  const oneFrame = (t: Transcript) => {
+    const { seq } = waitFor(t, TEXTURE_HASH);
+    const frames = of(t, "waiting_frame").filter((r) => r.seq === seq);
+    const first = (frames[0] as unknown as RecordRow).drawn_frame;
+    for (const row of frames) (row as unknown as RecordRow).drawn_frame = first;
+    return frames as unknown as RecordRow[];
+  };
+  await expect(
+    "thirty rows of one drawn frame",
+    "delay",
+    "waiting-frames",
+    "fail",
+    /only 1 waiting frames/,
+    (t) => void oneFrame(t),
+  );
+  await expect(
+    "one of those rows without its frame number",
+    "delay",
+    "waiting-frames",
+    "unknown",
+    /only 1 waiting frames/,
+    (t) => {
+      delete oneFrame(t)[1].drawn_frame;
+    },
+  );
+  const length = (count: number) => (t: Transcript) => {
+    const { stream2 } = t.sceneRecords as MaterialsRecords;
+    const meta = required(stream2?.find((m) => m.type === "transaction"));
+    required(meta.blocks?.at(-1)).count = count;
+  };
+  for (const count of [-1, 0.5])
+    await expect(
+      `a world block of ${count} bytes`,
+      "late-join",
+      "resource-requests",
+      "unknown",
+      /world block without a length/,
+      length(count),
+    );
+  await expect(
+    "a world block over its limit by a fraction",
+    "late-join",
+    "resource-requests",
+    "fail",
+    /world block of 467\.5 bytes, over/,
+    length(467.5),
+  );
+  const objectsOf = (t: Transcript) =>
+    of(t, "live").map((r) => required(r.live_objects));
+  await expect(
+    "an empty texture id",
+    "direct",
+    "live-resources",
+    "unknown",
+    /an empty mesh or texture id is no identity/,
+    (t) => {
+      required(
+        objectsOf(t).find(
+          (objects) =>
+            objects.length === 2 && objects.every((o) => o.texture_id),
+        ),
+      )[1].texture_id = "";
+    },
+  );
+  await expect(
+    "an empty material id",
+    "late-join",
+    "live-resources",
+    "unknown",
+    /an empty material id is no identity/,
+    (t) => {
+      const [row] = required(t.receiver2).filter(
+        (r) => r.event === "live",
+      ) as MaterialsObservation[];
+      required(row.live_objects)[1].material_id = "";
+    },
+  );
+  await expect(
+    "empty material ids throughout",
+    "direct",
+    "live-resources",
+    "unknown",
+    /an empty material id is no identity/,
+    (t) => {
+      for (const object of objectsOf(t).flat()) object.material_id = "";
+    },
+  );
+  await expect(
+    "two objects with one material",
+    "direct",
+    "live-resources",
+    "fail",
+    /objects share a material/,
+    (t) => {
+      const objects = required(
+        objectsOf(t).find((objects) => objects.length === 2),
+      );
+      objects[1].material_id = objects[0].material_id;
+    },
+  );
+  await expect(
+    "empty mesh ids throughout",
+    "direct",
+    "live-resources",
+    "unknown",
+    /an empty mesh or texture id is no identity/,
+    (t) => {
+      for (const object of objectsOf(t).flat()) object.mesh_id = "";
+    },
+  );
+}
+
+/** The rows of the resource log, the runner's requests and the relay. */
+async function checkMaterialsRecordEvidence(
+  baseline: Map<Leg, Transcript>,
+  check: CheckMaterials,
+): Promise<void> {
+  const records = (t: Transcript) => t.sceneRecords as MaterialsRecords;
+  const journals: [string, (t: Transcript) => readonly object[]][] = [
+    ["resources", (t) => required(records(t).resources)],
+    ["probes", (t) => required(records(t).probes)],
+    ["relay", (t) => t.relay ?? []],
+  ];
+  for (const [journal, rowsOf] of journals)
+    await sweepMaterialsFields(check, baseline, journal, rowsOf);
+  // The builder's runs end with no picture still shown, so give one the row.
+  const ended = copy(required(baseline.get("direct")));
+  const last = required(ended.receiver.at(-1)) as unknown as RecordRow;
+  const shown = required(
+    ended.receiver.filter((r) => r.event === "ready").at(-1),
+  ) as unknown as RecordRow;
+  ended.receiver.push({
+    ...Object.fromEntries(
+      [
+        "observer_us",
+        "process_frame",
+        "run",
+        "generation",
+        "session_id",
+        "stream_id",
+      ].map((field) => [field, shown[field]]),
+    ),
+    event: "ended_frame",
+    ordinal: (last.ordinal as number) + 1,
+    end_offset: (last.end_offset as number) + 1,
+    drawn_frame: 1,
+    same: true,
+    png: "ended.png",
+  } as unknown as ReceiverRecord);
+  assert.equal((await check("direct", ended)).verdict, "pass");
+  const rowRuns = new Map<Leg, Transcript>([...baseline, ["direct", ended]]);
+  await sweepMaterialsFields(check, rowRuns, "host", (t) => t.host);
+  await sweepMaterialsFields(check, rowRuns, "receiver", (t) => t.receiver);
+  await sweepMaterialsFields(check, rowRuns, "driver", (t) => t.driver);
+  await checkMaterialsElements(baseline, check);
+  await checkMaterialsSibling(baseline, check);
+}
+
+/** The compared leg's records are read through the same guard. */
+async function checkMaterialsSibling(
+  baseline: Map<Leg, Transcript>,
+  check: CheckMaterials,
+): Promise<void> {
+  const firstPick = (t: Transcript) =>
+    required(
+      t.host.find((r) => r.event === "pick" && r.pressed === true),
+    ) as unknown as RecordRow;
+  // `copy` shares the compared leg, so a case that damages it takes its own.
+  const reference = (t: Transcript) => {
+    t.sibling = copy(required(t.sibling));
+    return t.sibling;
+  };
+  const cases: [string, RegExp, (t: Transcript) => void][] = [
+    [
+      "a pick without pressed",
+      /field pressed/,
+      (t) => {
+        delete firstPick(t).pressed;
+      },
+    ],
+    [
+      "a local reference pick without pressed",
+      /missing host\/pick field pressed/,
+      (t) => {
+        delete firstPick(reference(t)).pressed;
+      },
+    ],
+    [
+      "a local reference resource row without its hash",
+      /local reference does not pass/,
+      (t) => {
+        const { resources } = reference(t).sceneRecords as MaterialsRecords;
+        delete (required(resources?.[0]) as unknown as RecordRow).hash;
+      },
+    ],
+    [
+      "a local reference stream transaction without textures",
+      /local reference does not pass/,
+      (t) => {
+        const { stream } = reference(t).sceneRecords as MaterialsRecords;
+        delete required(stream?.find((m) => m.type === "transaction")).textures;
+      },
+    ],
+  ];
+  for (const [label, reason, change] of cases)
+    await expectMaterials(
+      check,
+      baseline,
+      label,
+      "direct",
+      "hole-click",
+      "unknown",
+      reason,
+      change,
+    );
+}
+
+/** A damaged element of an array or object that a rule reads. */
+async function checkMaterialsElements(
+  baseline: Map<Leg, Transcript>,
+  check: CheckMaterials,
+): Promise<void> {
+  const receiver = (t: Transcript) =>
+    t.receiver as unknown as (RecordRow & { event: string })[];
+  const row = (t: Transcript, event: string) =>
+    required(receiver(t).find((r) => r.event === event));
+  const content = (t: Transcript) =>
+    required(
+      (t.host as MaterialsHostRecord[]).find((r) => r.event === "content"),
+    ) as unknown as {
+      vertices: unknown[];
+      material_ids: RecordRow;
+    };
+  // Every row of the first accepted picture that lists its objects, so that no
+  // row contradicts another.
+  const placed = (t: Transcript, damage: (objects: unknown[]) => void) => {
+    const { seq } = row(t, "accepted");
+    for (const r of receiver(t))
+      if (r.seq === seq && Array.isArray(r.objects)) {
+        r.objects = structuredClone(r.objects);
+        damage(r.objects as unknown[]);
+      }
+  };
+  const live = (t: Transcript) =>
+    row(t, "live") as unknown as {
+      live_meshes: unknown[];
+      live_textures: unknown[];
+      live_objects: (RecordRow | null)[];
+    };
+  const cases: [string, string, RegExp, (t: Transcript) => void][] = [
+    [
+      "a waited hash that is a number",
+      "resource-requests",
+      /incomplete receiver waiting row/,
+      (t) => {
+        (row(t, "waiting").hashes as unknown[])[0] = 5;
+      },
+    ],
+    [
+      "a live mesh that is a number",
+      "live-resources",
+      /incomplete receiver live row/,
+      (t) => {
+        live(t).live_meshes[0] = 5;
+      },
+    ],
+    [
+      "a live texture that is null",
+      "live-resources",
+      /incomplete receiver live row/,
+      (t) => {
+        live(t).live_textures.push(null);
+      },
+    ],
+    [
+      "a live object that is null",
+      "live-resources",
+      /incomplete receiver live row/,
+      (t) => {
+        live(t).live_objects[0] = null;
+      },
+    ],
+    [
+      "a live object without its mesh",
+      "live-resources",
+      /object 0 has no identities/,
+      (t) => {
+        delete live(t).live_objects[0]!.mesh;
+      },
+    ],
+    [
+      "an accepted object that is null",
+      "world-binding",
+      /incomplete accepted object/,
+      (t) => {
+        placed(t, (objects) => {
+          objects[0] = null;
+        });
+      },
+    ],
+    [
+      "an accepted object without its mesh",
+      "world-binding",
+      /incomplete accepted object/,
+      (t) => {
+        placed(t, (objects) => {
+          delete (objects[0] as RecordRow).mesh;
+        });
+      },
+    ],
+    [
+      "an accepted object without its pose",
+      "world-binding",
+      /incomplete accepted object/,
+      (t) => {
+        placed(t, (objects) => {
+          delete (objects[0] as RecordRow).pose;
+        });
+      },
+    ],
+    [
+      "a material id that is a number",
+      "world-binding",
+      /missing host content record/,
+      (t) => {
+        content(t).material_ids.red = 5;
+      },
+    ],
+    [
+      "a plate vertex that is null",
+      "world-binding",
+      /missing host content record/,
+      (t) => {
+        content(t).vertices[0] = null;
+      },
+    ],
+  ];
+  for (const [label, name, reason, change] of cases)
+    await expectMaterials(
+      check,
+      baseline,
+      label,
+      "direct",
+      name,
+      "unknown",
+      reason,
+      change,
+    );
+  // A whole object that contradicts stands beside a damaged one.
+  await expectMaterials(
+    check,
+    baseline,
+    "a wrong accepted object beside a null one",
+    "direct",
+    "world-binding",
+    "fail",
+    /accepted world differs|named more than one/,
+    (t) => {
+      placed(t, (objects) => {
+        objects[0] = null;
+        (objects[1] as RecordRow).color = [0.5, 0.5, 0.5];
+      });
+    },
+  );
+}
+
+type CheckMaterials = (leg: Leg, t: Transcript) => Promise<CheckReport>;
+type RecordRow = Record<string, unknown>;
+
+/** One altered record set, the check that answers and what it says. */
+async function expectMaterials(
+  check: CheckMaterials,
+  baseline: Map<Leg, Transcript>,
+  label: string,
+  leg: Leg,
+  name: string,
+  verdict: Verdict,
+  reason: RegExp,
+  change: (t: Transcript) => void,
+): Promise<void> {
+  const transcript = copy(required(baseline.get(leg)));
+  change(transcript);
+  const report = await check(leg, transcript);
+  const checked = report.checks.find((c) => c.name === name);
+  assert.equal(
+    checked?.verdict,
+    verdict,
+    `${label}: ${JSON.stringify(checked ?? report)}`,
+  );
+  const failed = report.checks.filter((c) => c.verdict === "fail");
+  assert.equal(
+    report.verdict,
+    verdict,
+    `${label}: report ${JSON.stringify(failed)}`,
+  );
+  assert.match(checked.reason, reason, `${label}: ${checked.reason}`);
+  console.log(`${verdict} materials ${label} -> ${name}`);
+}
+
+/** Listed row kinds that no right run of the builder writes. */
+const unwritten = [
+  "host/refused",
+  "receiver/submit_unresolved",
+  "receiver/submit_waiting",
+  "receiver/submit_race_poll",
+];
+
+/**
+ * Each field of a row kind that only this scene's table lists, gone, null and
+ * of another type: a gap that the table reports, and no pass once it is gone.
+ */
+async function sweepMaterialsFields(
+  check: CheckMaterials,
+  baseline: Map<Leg, Transcript>,
+  journal: string,
+  rowsOf: (t: Transcript) => readonly object[],
+): Promise<void> {
+  const stream = journal === "stream";
+  const nullable = new Set(nullableFields(MATERIALS_SCENE.table));
+  const events = required(
+    MATERIALS_SCENE.table[journal as keyof typeof MATERIALS_SCENE.table],
+  );
+  const version1: Partial<Record<string, Record<string, string>>> = TABLE;
+  let swept = 0;
+  for (const [kind, entries] of Object.entries(events)) {
+    const old = new Set(version1[journal]?.[kind]?.split(" "));
+    const fields = entries.split(" ").filter((entry) => !old.has(entry));
+    if (!fields.length) continue;
+    const key = stream ? "type" : "event";
+    const find = (t: Transcript) =>
+      (rowsOf(t) as RecordRow[]).find((r) => r[key] === kind);
+    const run = [...baseline].find(([, t]) => find(t));
+    // No right run writes such a row; the table holds it all the same.
+    if (!run) {
+      assert(
+        unwritten.includes(`${journal}/${kind}`),
+        `no ${journal} row ${kind}`,
+      );
+      continue;
+    }
+    const [leg, base] = run;
+    for (const entry of [...fields, ...(stream ? [`${key}:s`] : [])]) {
+      const [field, type] = entry.split(":");
+      const gap =
+        field === key && stream
+          ? `${journal} field ${field}`
+          : `${journal}/${kind} field ${field}`;
+      const wrong = type.startsWith("s") ? 5 : type === "t" ? true : "x";
+      for (const [damage, found] of [
+        ["gone", "missing"],
+        ["null", "missing"],
+        ["other", "invalid"],
+      ] as const) {
+        if (damage === "null" && nullable.has(`${journal}/${kind} ${field}`))
+          continue;
+        const transcript = copy(base);
+        const row = required(find(transcript));
+        if (damage === "gone") delete row[field];
+        else row[field] = damage === "null" ? null : wrong;
+        const label = `${journal}/${kind} ${field} ${damage}`;
+        const { gaps } = guardTranscript(
+          transcript,
+          MATERIALS_SCENE.table,
+          MATERIALS_SCENE.guardRecords,
+        );
+        assert(gaps.includes(`${found} ${gap}`), `${label}: ${gaps}`);
+        swept++;
+        if (damage !== "gone") continue;
+        const report = await check(leg, transcript);
+        assert.equal(report.verdict, "unknown", `${label}: report`);
+      }
+    }
+  }
+  assert(swept, `no ${journal} field swept`);
+  console.log(`unknown materials ${journal} fields: ${swept} damaged`);
+}
+
+/** The received stream of each receiver is read through the same guard. */
+async function checkMaterialsStreamEvidence(
+  baseline: Map<Leg, Transcript>,
+  check: CheckMaterials,
+): Promise<void> {
+  const leg = required(
+    MATERIALS_SCENE.legs.all.find((l) =>
+      MATERIALS_SCENE.legs.secondReceiver.has(l),
+    ),
+  );
+  for (const [side, which] of [
+    ["stream", "direct"],
+    ["stream2", leg],
+  ] as const) {
+    const metas = (t: Transcript) =>
+      required((t.sceneRecords as MaterialsRecords)[side]) as RecordRow[];
+    const transactions = (t: Transcript) =>
+      metas(t).filter((m) => m.type === "transaction");
+    const first = (t: Transcript) => required(transactions(t)[0]);
+    const own = new Map([[which, required(baseline.get(which))]]);
+    await sweepMaterialsFields(check, own, "stream", metas);
+    const cases = [
+      [
+        "a transaction without textures",
+        "live-resources",
+        "unknown",
+        /field textures/,
+        (t: Transcript) => {
+          delete first(t).textures;
+        },
+      ],
+      [
+        "a transaction without blocks",
+        "resource-requests",
+        "unknown",
+        /field blocks/,
+        (t: Transcript) => {
+          delete first(t).blocks;
+        },
+      ],
+      [
+        "a texture entry without a hash",
+        "live-resources",
+        "unknown",
+        /texture table entry without a hash/,
+        (t: Transcript) => {
+          first(t).textures = [{}];
+        },
+      ],
+      [
+        "a texture entry that is null",
+        "live-resources",
+        "unknown",
+        /texture table entry without a hash/,
+        (t: Transcript) => {
+          first(t).textures = [null];
+        },
+      ],
+      [
+        "a block that is null",
+        "resource-requests",
+        "unknown",
+        /without a name and type/,
+        (t: Transcript) => {
+          first(t).blocks = [null];
+        },
+      ],
+      [
+        "T named beside a transaction without textures",
+        "live-resources",
+        "fail",
+        /the 2D side names/,
+        (t: Transcript) => {
+          metas(t).push({
+            ...first(t),
+            textures: [{ hash: TEXTURE_HASH }],
+          });
+          delete first(t).textures;
+        },
+      ],
+      [
+        "a resource inside a stream with a transaction without blocks",
+        "resource-requests",
+        "fail",
+        /received a resource inside the stream/,
+        (t: Transcript) => {
+          delete first(t).blocks;
+          metas(t).push({ type: "resource" });
+        },
+      ],
+    ] as const;
+    for (const [label, name, verdict, reason, change] of cases)
+      await expectMaterials(
+        check,
+        baseline,
+        `${side}: ${label}`,
+        which,
+        name,
+        verdict,
+        reason,
+        change,
+      );
+  }
 }
 
 /**
@@ -5359,6 +9531,8 @@ const OCCASIONAL_ROWS: Record<string, (t: Transcript) => void> = {
   },
 };
 
+const TABLE = RIGID3D_SCENE.table;
+
 /**
  * Rows that lack evidence. Every field of the judge's table is taken from a row
  * of its kind, set to null where null is no value, and given a value of another
@@ -5368,7 +9542,7 @@ async function recordControls(
   baseline: Map<Leg, Transcript>,
   scores: PictureScoreCache,
 ): Promise<number> {
-  type Rows = Record<keyof typeof TABLE, object[]>;
+  type Rows = Record<RowJournal, object[]>;
   const rows = (t: Transcript): Rows => ({
     host: t.host,
     receiver: [...t.receiver, ...(t.receiver2 ?? [])],
@@ -5377,7 +9551,8 @@ async function recordControls(
     relay: t.relay ?? [],
   });
   let passed = 0;
-  for (const journal of Object.keys(TABLE) as (keyof typeof TABLE)[])
+  // Version 1 has the judge's journals and no records of its own.
+  for (const journal of Object.keys(TABLE) as RowJournal[])
     for (const [kind, fields] of Object.entries(TABLE[journal]))
       for (const [field, type] of fields.split(" ").map((f) => f.split(":"))) {
         type Damage = [
@@ -5480,6 +9655,462 @@ async function recordControls(
       console.log(`fail ${label}: ${checked?.reason}`);
     });
   }
+  return passed;
+}
+
+/**
+ * The table and the event lists are the scene's, given with each judging. A
+ * second scene with one more field and one more event of each list stands for
+ * another protocol version.
+ */
+async function sceneControls(
+  baseline: Map<Leg, Transcript>,
+  scores: PictureScoreCache,
+  directory: string,
+): Promise<number> {
+  const table = journalTable({
+    world: ["rear:a rear_mesh:o scene_state:o", "front:a? front_mesh:o?"],
+    picture: "meshes:a",
+  });
+  const fields =
+    "missing host/state field scene_state; missing host/sample field scene_state";
+  const reasons = (report: CheckReport) =>
+    report.checks
+      .filter((c) => c.verdict !== "pass")
+      .map((c) => `${c.name} ${c.verdict}: ${c.reason}`);
+  let passed = 0;
+
+  const events =
+    "scene: a leg and its reference take their events from the scene";
+  if (selected(events))
+    await focusedCheck(events, async () => {
+      const other = {
+        ...RIGID3D_SCENE,
+        relayEvents: new Set([...RIGID3D_SCENE.relayEvents, "hold"]),
+        receiverEvents: new Set([...RIGID3D_SCENE.receiverEvents, "waiting"]),
+      };
+      const live = copy(required(baseline.get("live")));
+      const last = required(live.receiver.at(-1));
+      const row = {
+        event: "waiting",
+        ordinal: last.ordinal + 1,
+        observer_us: last.observer_us,
+        process_frame: last.process_frame,
+        run: last.run,
+      } as unknown as ReceiverRecord;
+      row.end_offset =
+        required(last.end_offset) +
+        Buffer.byteLength(`${JSON.stringify(row)}\n`);
+      live.receiver.push(row);
+      const relay = required(live.relay);
+      const { ordinal, t_us } = required(relay.at(-1));
+      relay.push({ event: "hold", ordinal: ordinal + 1, t_us } as RelayRecord);
+      const direct = copy(required(baseline.get("direct")));
+      direct.relayedLive = live;
+      const unnamed = [
+        "relay-pair unknown: unknown relay event name",
+        'receiver-stages unknown: unknown receiver event name "waiting"',
+      ];
+      assert.deepEqual(
+        reasons(await checkLeg("live", live, scores)),
+        unnamed,
+        events,
+      );
+      assert.deepEqual(
+        reasons(await checkLeg("live", live, scores, other)),
+        [],
+        events,
+      );
+      assert.deepEqual(
+        reasons(await checkLeg("direct", direct, scores, other)),
+        [],
+        events,
+      );
+      assert.deepEqual(
+        reasons(await checkLeg("direct", direct, scores)),
+        [
+          `direct-matches-live unknown: live reference does not pass: ${unnamed.join("; ")}`,
+        ],
+        events,
+      );
+      passed++;
+      console.log(`pass ${events}`);
+    });
+
+  const own = "scene: each table answers for its own fields";
+  if (selected(own))
+    await focusedCheck(own, async () => {
+      const live = copy(required(baseline.get("live")));
+      const other = { ...RIGID3D_SCENE, table };
+      // One process judges the same rows under both, in either order.
+      for (const scene of [other, RIGID3D_SCENE, other]) {
+        const report = await checkLeg("live", live, scores, scene);
+        assert.equal(
+          report.checks.find((c) => c.name === "records")?.reason,
+          scene === other ? fields : undefined,
+          own,
+        );
+      }
+      // Rows already read under one table are read again under another.
+      const first = guardTranscript(
+        copy(required(baseline.get("live"))),
+        RIGID3D_SCENE.table,
+      );
+      const second = guardTranscript(first.transcript, table);
+      assert.equal(second.gaps.join("; "), fields, own);
+      const state = ({ transcript }: typeof first) =>
+        required(transcript.host.find((r) => r.event === "state")) as {
+          scene_state?: unknown;
+        };
+      assert.equal(state(first).scene_state, undefined, own);
+      assert.throws(
+        () => state(second).scene_state,
+        /^Error: missing host\/state field scene_state$/,
+        own,
+      );
+      const third = guardTranscript(second.transcript, RIGID3D_SCENE.table);
+      assert.deepEqual(third.gaps, [], own);
+      assert.equal(third.transcript.host[0], first.transcript.host[0], own);
+      passed++;
+      console.log(`pass ${own}`);
+    });
+
+  // A second scene differs from version 1 in the member a case is about. It has
+  // a name of its own wherever it judges pictures otherwise.
+  const judged = async (leg: Leg, over: Partial<Scene>): Promise<CheckReport> =>
+    checkLeg(leg, copy(required(baseline.get(leg))), scores, {
+      ...RIGID3D_SCENE,
+      ...over,
+    });
+  const answering = (
+    name: string,
+    fault: string | undefined,
+    open: string | undefined,
+  ): Partial<Scene> => ({
+    name,
+    scorer: () => () => ({ fault: () => fault, open: () => open }),
+  });
+  const scene = async (label: string, test: () => Promise<void>) => {
+    if (!selected(label)) return;
+    await focusedCheck(label, async () => {
+      await test();
+      passed++;
+      console.log(`pass ${label}`);
+    });
+  };
+
+  const unsure = "scene: what a picture cannot show is unknown, never a fault";
+  await scene(unsure, async () => {
+    const over = answering("unsure", undefined, "cannot tell");
+    for (const leg of ["live", "direct", "delay"] as const) {
+      const report = await judged(leg, over);
+      assert.equal(report.verdict, "unknown", unsure);
+      const open = report.checks.filter((c) => c.verdict !== "pass");
+      assert(open.length, unsure);
+      for (const check of open) {
+        assert.equal(check.verdict, "unknown", `${unsure}: ${check.name}`);
+        assert.match(check.reason, /cannot tell/, `${unsure}: ${check.name}`);
+      }
+      // A passing check is not among those, so the delayed picture's is named.
+      if (leg === "delay") {
+        const delayed = report.checks.find((c) => c.name === "delay");
+        assert.equal(delayed?.verdict, "unknown", `${unsure}: delay`);
+        assert.equal(delayed?.reason, "cannot tell", `${unsure}: delay`);
+      }
+    }
+  });
+
+  const wrong = "scene: a fault fails the delayed and the compared pictures";
+  await scene(wrong, async () => {
+    const over = answering("wrong", "not this", undefined);
+    const reason = async (leg: Leg, name: string) =>
+      reasons(await judged(leg, over)).find((r) => r.startsWith(`${name} `));
+    assert.equal(
+      await reason("delay", "delay"),
+      "delay fail: delayed picture mixes old and new layers",
+      wrong,
+    );
+    assert.equal(
+      await reason("direct", "direct-matches-live"),
+      "direct-matches-live fail: host direct state 0 does not match the model",
+      wrong,
+    );
+  });
+
+  const across = "scene: an open host region does not hide a receiver fault";
+  await scene(across, async () => {
+    // The receiver shows the host's pictures under hashes of its own, so one
+    // scorer can answer for each side.
+    const transcript = copy(required(baseline.get("live")));
+    const { readPicture } = transcript;
+    const mark = "receiver:";
+    transcript.readPicture = async (path) => {
+      if (!path.startsWith(mark)) return readPicture(path);
+      const picture = required(await readPicture(path.slice(mark.length)));
+      return { ...picture, sha256: `${mark}${picture.sha256}` };
+    };
+    for (const row of transcript.receiver)
+      if (row.png) row.png = `${mark}${row.png}`;
+    for (const row of transcript.driver)
+      if (row.png_sha256) row.png_sha256 = `${mark}${row.png_sha256}`;
+    const sided = async (name: string, wrong: string | undefined) =>
+      reasons(
+        await checkLeg("live", copy(transcript), scores, {
+          ...RIGID3D_SCENE,
+          name,
+          scorer: () => (picture) => {
+            const received = picture.sha256.startsWith(mark);
+            return {
+              fault: (region) => (region && received ? wrong : undefined),
+              open: (region) =>
+                region && !received ? "cannot tell" : undefined,
+            };
+          },
+        }),
+      );
+    // Every check of a region, and only those, with the side its reason names.
+    const each = (verdict: string, side: string) =>
+      RIGID3D_SCENE.regions.map(
+        ([name]) => new RegExp(`^${name} ${verdict}: ${side}`),
+      );
+    const expect = async (got: string[], patterns: RegExp[]) => {
+      assert.equal(got.length, patterns.length, `${across}: ${got.join("; ")}`);
+      for (const [i, reason] of got.entries())
+        assert.match(reason, patterns[i]!, `${across}: ${reason}`);
+    };
+    await expect(
+      await sided("one-side-wrong", "wrong there"),
+      each("fail", "receiver .+: wrong there$"),
+    );
+    await expect(
+      await sided("one-side-right", undefined),
+      each("unknown", "host version \\d+: cannot tell$"),
+    );
+  });
+
+  const apart = "scene: one cache keeps the scores of two scenes apart";
+  await scene(apart, async () => {
+    const over = answering("apart", "not this", undefined);
+    assert.equal((await judged("live", {})).verdict, "pass", apart);
+    assert.equal((await judged("live", over)).verdict, "fail", apart);
+    assert.equal((await judged("live", {})).verdict, "pass", apart);
+  });
+
+  const clicks = "scene: the script gives the clicks and what they hit";
+  await scene(clicks, async () => {
+    const report = await judged("live", {
+      script(leg) {
+        const script = RIGID3D_SCENE.script(leg);
+        return {
+          ...script,
+          points: script.points.slice(0, 2),
+          recipients: script.recipients.slice(0, 2),
+        };
+      },
+    });
+    assert.deepEqual(
+      reasons(report),
+      [
+        "outbound-coordinates fail: expected 6 outbound observations, got 9",
+        "ingress-coordinates fail: expected 6 ingress observations, got 9",
+        "pick-coordinates fail: expected 2 pick observations, got 3",
+        "recipients fail: expected 2 collision presses, got 3",
+        "one-transition-per-press fail: expected 2 presses and 2 transitions, got 3 and 3",
+        "neutral-release fail: expected 6 ordinary ingress events, got 9",
+        "closure unknown: missing gesture closure or release ingress",
+      ],
+      clicks,
+    );
+  });
+
+  const ends = "scene: the script gives the step a leg ends in";
+  await scene(ends, async () => {
+    const report = await judged("live", {
+      script: (leg) => ({
+        ...RIGID3D_SCENE.script(leg),
+        finalStep: 2,
+        shows: [0, 1, 2],
+      }),
+    });
+    assert.deepEqual(
+      reasons(report),
+      [
+        "transitions fail: host changed to an unrequested state",
+        "reconnect fail: second receiver did not present the fresh full of the last state",
+        "completion fail: step 2 consideration was outside the release-to-bye driver records",
+      ],
+      ends,
+    );
+  });
+
+  // Each member alone, and what the judge of the live leg then answers.
+  const members: [string, Partial<Scene>, string[]][] = [
+    [
+      "unrelayed legs",
+      { legs: { ...RIGID3D_SCENE.legs, unrelayed: new Set<Leg>(["live"]) } },
+      ["journal-topology fail: unexpected relay journal"],
+    ],
+    [
+      "delayed legs",
+      { legs: { ...RIGID3D_SCENE.legs, delayed: new Set<Leg>(["live"]) } },
+      ["delay fail: all delivery and sample frames are equal"],
+    ],
+    [
+      "causes",
+      { causes: (leg) => [...RIGID3D_SCENE.causes(leg), "pick"] },
+      ["sample-join unknown: missing host state pick"],
+    ],
+    [
+      "changes by a press",
+      { byPress: () => false },
+      [
+        "one-transition-per-press fail: expected 3 presses and 3 transitions, got 3 and 0",
+      ],
+    ],
+    [
+      "placement against the world",
+      { placementMatches: () => false },
+      ["world-binding fail: accepted world differs from actual sample 1"],
+    ],
+    [
+      "placement against acceptance",
+      { samePlacement: () => false },
+      ["world-binding fail: presented metadata differs from acceptance 1"],
+    ],
+    [
+      "highest step",
+      { maxStep: 2 },
+      [
+        "no-input-after-fault fail: driver consideration disagrees with ready observation boundary or step",
+      ],
+    ],
+  ];
+  for (const [member, over, expected] of members) {
+    const label = `scene: the judge asks for the ${member}`;
+    await scene(label, async () => {
+      assert.deepEqual(reasons(await judged("live", over)), expected, label);
+    });
+  }
+
+  const second = "scene: the judge asks for the legs with a second receiver";
+  await scene(second, async () => {
+    const live = copy(required(baseline.get("live")));
+    const drain = required(live.host.find((r) => r.event === "drained"));
+    live.host = live.host.filter((r) => r !== drain);
+    for (const row of live.host) if (row.ordinal > drain.ordinal) row.ordinal--;
+    assert.equal(
+      (await checkLeg("live", live, scores)).verdict,
+      "pass",
+      second,
+    );
+    const report = await checkLeg("live", live, scores, {
+      ...RIGID3D_SCENE,
+      legs: { ...RIGID3D_SCENE.legs, secondReceiver: new Set<Leg>(["live"]) },
+    });
+    assert.deepEqual(
+      reasons(report),
+      [
+        "journal-topology unknown: missing second receiver journal",
+        "policies unknown: missing receiver policy observation",
+        "closure unknown: missing closure barrier",
+        "reconnect unknown: missing second receiver/session journal",
+        "completion unknown: missing second observer final record",
+      ],
+      second,
+    );
+  });
+
+  const gate = "scene: the judge asks for the click gate";
+  await scene(gate, async () => {
+    // Refuses the last step alone, which no payload was licensed by.
+    const late: Partial<Scene> = {
+      clickPictureMatches: (picture, step) =>
+        step < 3 && RIGID3D_SCENE.clickPictureMatches(picture, step),
+    };
+    assert.deepEqual(
+      reasons(await judged("live", late)),
+      [
+        "no-input-after-fault fail: driver consideration verdict disagrees with PNG gate",
+        "completion fail: step 3 picture does not match the final click state",
+      ],
+      gate,
+    );
+    const never: Partial<Scene> = { clickPictureMatches: () => false };
+    assert.equal(
+      reasons(await judged("live", never))[0],
+      "no-input-after-fault fail: payload 1 was licensed by the wrong picture for gesture 1",
+      gate,
+    );
+    assert.equal(
+      reasons(await judged("no-send", never))[0],
+      "no-send-effects fail: no-send verdict does not match the first picture",
+      gate,
+    );
+  });
+
+  const listed = "scene: step names, regions and checks are the scene's";
+  await scene(listed, async () => {
+    const report = await judged("live", {
+      stepName: (step) => `s${step}`,
+      regions: [["only-hud", "hud"]],
+      checks: (judge) => [
+        ["own-check", () => `${judge.presses().length} presses`],
+      ],
+    });
+    assert.equal(report.verdict, "pass", listed);
+    const named = new Map(report.checks.map((c) => [c.name, c.reason]));
+    assert.equal(
+      named.get("transitions"),
+      "presented state order s0, s1, s2, s3",
+      listed,
+    );
+    assert(named.has("only-hud") && !named.has("depth-order"), listed);
+    assert.equal(named.get("own-check"), "3 presses", listed);
+    const uncompared = await judged("direct", {
+      comparedWithLive: undefined,
+    });
+    assert(
+      !uncompared.checks.some((c) => c.name === "direct-matches-live"),
+      listed,
+    );
+  });
+
+  const read = "scene: a leg is read with the scene's records and other runs";
+  await scene(read, async () => {
+    const root = join(directory, "scene-read");
+    for (const leg of ["live", "no-send", "local-reference"]) {
+      await mkdir(join(root, leg), { recursive: true });
+      await writeFile(join(root, leg, "host.jsonl"), "");
+    }
+    const other: Scene = {
+      ...RIGID3D_SCENE,
+      comparedWithLive: "no-send",
+      sibling: { leg: "local-reference", of: "no-send" },
+      readRecords: async ({ journals }) =>
+        journals.map((path) => relative(root, path)),
+    };
+    const read1 = await readLeg(join(root, "no-send"), "no-send", other);
+    assert.deepEqual(read1.sceneRecords, ["no-send/host.jsonl"], read);
+    assert.deepEqual(
+      read1.relayedLive?.sceneRecords,
+      ["live/host.jsonl"],
+      read,
+    );
+    assert.deepEqual(
+      read1.sibling?.sceneRecords,
+      ["local-reference/host.jsonl"],
+      read,
+    );
+    const plain = await readLeg(join(root, "no-send"), "no-send");
+    assert(
+      !plain.relayedLive && !plain.sibling && !("sceneRecords" in plain),
+      read,
+    );
+    await rm(join(root, "local-reference"), { recursive: true });
+    const alone = await readLeg(join(root, "no-send"), "no-send", other);
+    assert.equal(alone.sibling, undefined, read);
+    await rm(root, { recursive: true });
+  });
   return passed;
 }
 
@@ -7064,6 +11695,40 @@ async function run(directory: string): Promise<Pictures> {
     );
     console.log(`pass baseline ${leg} (${result.checks.length} checks)`);
   }
+  if (selected("scene argument")) {
+    // The judge takes what a run must show from the scene it is given.
+    const { script } = RIGID3D_SCENE;
+    const swapped: Scene = {
+      ...RIGID3D_SCENE,
+      script: (leg) => ({
+        ...script(leg),
+        recipients: ["rear", "front", "rear"],
+      }),
+    };
+    await focusedCheck("scene argument", async () => {
+      const report = await checkLeg(
+        "local-reference",
+        required(baseline.get("local-reference")),
+        scores,
+        swapped,
+      );
+      assert.deepEqual(
+        report.checks
+          .filter((c) => c.verdict !== "pass")
+          .map((c) => [c.name, c.verdict, c.reason]),
+        [["recipients", "fail", "collision order front,rear,front"]],
+      );
+      console.log("fail scene argument -> recipients of another scene");
+    });
+  }
+  if (selected("materials model"))
+    await focusedCheck("materials model", checkMaterialsModel);
+  if (selected("materials edges"))
+    await focusedCheck("materials edges", checkMaterialsEdges);
+  if (selected("materials judge"))
+    await focusedCheck("materials judge", () =>
+      checkMaterialsJudge(pictures, scores),
+    );
   let controls = await evidenceRuleControls(baseline, scores, pictures);
   controls += await recordControls(baseline, scores);
   controls += await gapControls(baseline, scores, pictures);
@@ -7071,6 +11736,7 @@ async function run(directory: string): Promise<Pictures> {
   controls += await shiftControls();
   controls += await ackRuleControls(baseline, scores);
   controls += await orderControls(baseline, scores);
+  controls += await sceneControls(baseline, scores, directory);
   /**
    * One altered record set and what it must answer. `change` edits a copy of
    * the leg's baseline. `verdict` is that of the check `name`, whose reason
@@ -17295,9 +21961,16 @@ class ScriptJournal implements Journal {
     return row;
   }
   publish(step: number) {
+    this.accept();
+    return this.complete(step);
+  }
+  /** The first rows of a new picture, which `complete` makes ready. */
+  accept() {
     if (this.seq) this.append("invalidated", { reason: "replacement" });
     this.seq++;
     this.append("accepted", { frame: this.seq });
+  }
+  complete(step: number) {
     this.append("ack_sent", { frame: this.seq, stage: "submitted" });
     return this.append("ready", { frame: this.seq, png: this.paths[step] });
   }
@@ -17311,11 +21984,13 @@ class ScriptJournal implements Journal {
     row: ReceiverRecord,
     cache: Map<string, boolean>,
     step: number,
+    gate?: Gate,
   ) {
     return judgeGatePicture(
       required(await this.pictures.read(required(row.png))),
       cache,
       step,
+      gate,
     );
   }
 }
@@ -17562,6 +22237,11 @@ async function journalReaderCases(pictures: Pictures) {
         whole(bytes.subarray(0, end)),
         `after byte ${end}`,
       );
+      assert.equal(
+        journal.unfinished(),
+        bytes[end - 1] !== 10,
+        `unfinished after byte ${end}`,
+      );
       start = end;
     }
   }
@@ -17603,6 +22283,65 @@ async function journalReaderCases(pictures: Pictures) {
       syncBuiltinESMExports();
     }
   });
+
+  await reader("short reads after a cached offset", async (journal, file) => {
+    await writeFile(file, lines({ event: "session" }, { note: "é € 𝄞" }));
+    assert.equal(journal.read().length, 2);
+    const real = fs.readSync;
+    let calls = 0;
+    // Written from inside the next read, after it has taken the file's size.
+    let meanwhile = "";
+    fs.readSync = ((
+      fd: number,
+      buffer: NodeJS.ArrayBufferView,
+      offset: number,
+      length: number,
+      position: number,
+    ) => {
+      calls++;
+      const count = real(fd, buffer, offset, Math.min(length, 7), position);
+      appendFileSync(file, meanwhile);
+      meanwhile = "";
+      return count;
+    }) as typeof fs.readSync;
+    syncBuiltinESMExports();
+    try {
+      for (let piece = 0; piece < 3; piece++) {
+        appendFileSync(file, content);
+        const sized = await readFile(file);
+        const before = calls;
+        meanwhile = `il"}\n${lines({ event: "ready", piece })}`;
+        assert.deepEqual(journal.read(), whole(sized), `piece ${piece}`);
+        assert.equal(journal.unfinished(), true, `piece ${piece}`);
+        assert.ok(calls - before > content.length / 7, `${calls} reads`);
+        const all = whole(await readFile(file));
+        assert.deepEqual(journal.read(), all, `after piece ${piece}`);
+        assert.equal(journal.unfinished(), false, `after piece ${piece}`);
+      }
+    } finally {
+      fs.readSync = real;
+      syncBuiltinESMExports();
+    }
+  });
+
+  await reader(
+    "an unfinished line after a cached offset",
+    async (journal, file) => {
+      const kept = lines({ event: "session" }, { event: "ready" });
+      await writeFile(file, kept);
+      assert.deepEqual(journal.read(), whole(Buffer.from(kept)));
+      assert.equal(journal.unfinished(), false);
+      appendFileSync(file, '{"event":"revo');
+      // Again with nothing new: the half line is still there.
+      for (const read of ["first", "second"]) {
+        assert.deepEqual(journal.read(), whole(Buffer.from(kept)), read);
+        assert.equal(journal.unfinished(), true, read);
+      }
+      appendFileSync(file, 'ked"}\n');
+      assert.deepEqual(journal.read(), whole(await readFile(file)));
+      assert.equal(journal.unfinished(), false);
+    },
+  );
 
   await reader("an array handed out stays", async (journal, file) => {
     await writeFile(file, lines({ event: "session" }));
@@ -17655,6 +22394,26 @@ async function journalReaderCases(pictures: Pictures) {
       await writeFile(file, rows("new", 5));
     }),
   );
+
+  await reader("a file seen missing that comes back", async (journal, file) => {
+    const identity = () => {
+      const { dev, ino, birthtimeNs } = fs.statSync(file, { bigint: true });
+      return { dev, ino, birthtimeNs };
+    };
+    await writeFile(file, `${rows("old", 3)}{"half`);
+    assert.equal(journal.read().length, 3);
+    assert.equal(journal.unfinished(), true);
+    const first = identity();
+    await rename(file, `${file}.away`);
+    assert.deepEqual(journal.read(), []);
+    assert.equal(journal.unfinished(), false);
+    // Rewritten in place while away: the same file, longer, and nothing kept fits it.
+    await writeFile(`${file}.away`, rows("new", 5));
+    await rename(`${file}.away`, file);
+    assert.deepEqual(identity(), first);
+    assert.deepEqual(journal.read(), whole(await readFile(file)));
+    assert.equal(journal.unfinished(), false);
+  });
 
   await reader("a malformed line", async (journal, file) => {
     const good = lines({ event: "session" }, { event: "accepted" });
@@ -18096,6 +22855,136 @@ async function cutJournalCases(pictures: Pictures) {
       assert(!records.some((r) => r.event === "superseded"));
     },
   );
+}
+
+/** The driver takes its clicks and its picture gate from the scene it plays. */
+async function sceneDriverCases(pictures: Pictures) {
+  const paths: string[] = [];
+  for (let step = 0; step <= 3; step++)
+    paths.push(await pictures.image(expectedWorld(step)));
+  const scene = async (label: string, test: () => Promise<void>) => {
+    if (!selected(label)) return;
+    await focusedCheck(label, async () => {
+      await test();
+      console.log(`pass ${label}`);
+    });
+  };
+
+  const played = "scene: the driver plays the scene's script and asks its gate";
+  await scene(played, async () => {
+    // Two clicks, and a last state that the leg reaches by itself.
+    const points: Point[] = [
+      [100, 90],
+      [200, 95],
+    ];
+    const after = [1, 3];
+    const legs: Leg[] = [];
+    const asked: number[] = [];
+    const other: Scene = {
+      ...RIGID3D_SCENE,
+      name: "two-clicks",
+      script(leg) {
+        legs.push(leg);
+        return {
+          points,
+          recipients: ["front", "rear"],
+          finalStep: 3,
+          shows: [0, 1, 3],
+        };
+      },
+      clickPictureMatches(picture, step) {
+        asked.push(step);
+        return RIGID3D_SCENE.clickPictureMatches(picture, step);
+      },
+    };
+    const journal = new ScriptJournal(pictures, paths);
+    journal.publish(0);
+    let released = 0;
+    const result = await recordDrive(
+      journal,
+      {
+        plan: "clicks",
+        transitionMs: HANG_MS,
+        played: { scene: other, leg: "delay" },
+      },
+      {
+        sent(payload) {
+          if (payloadKind(payload) !== "up") return;
+          const state = required(after[released++]);
+          // The match, and the ten further pictures that follow a release.
+          for (let i = 0; i <= 10; i++)
+            journal.pending.push(() => journal.publish(state));
+        },
+      },
+    );
+    assert.equal(result.result, "complete", played);
+    assert.deepEqual(
+      result.payloads.map(payloadKind),
+      ["hello", "move", "down", "up", "move", "down", "up", "bye"],
+      played,
+    );
+    assert.deepEqual(
+      result.payloads
+        .filter((p) => payloadKind(p) === "down")
+        .map((p) => p.events?.[0]?.position),
+      points,
+      played,
+    );
+    assert.deepEqual(legs, ["delay"], played);
+    // The last click's pictures are judged as the step the leg ends in.
+    assert.deepEqual([...new Set(asked)], [0, 1, 3], played);
+    assert.equal(result.records.at(-1)?.step, points.length, played);
+  });
+
+  const kept = "scene: a gate's answer is kept for its scene alone";
+  await scene(kept, async () => {
+    const never: Gate = { name: "never", clickPictureMatches: () => false };
+    const picture = required(await pictures.read(required(paths[0])));
+    const answers = async (ask: (gate?: Gate) => Promise<unknown>) => {
+      assert.deepEqual(
+        [await ask(), await ask(never), await ask()],
+        [true, false, true],
+        kept,
+      );
+    };
+    const cache = new Map<string, boolean>();
+    await answers(
+      async (gate) => (await judgeGatePicture(picture, cache, 0, gate)).pass,
+    );
+
+    const folder = await mkdtemp(join(pictures.directory, "scene-gate-"));
+    const png = "draw-1-1.png";
+    await copyFile(required(paths[0]), join(folder, png));
+    await writeFile(
+      join(folder, "observations.jsonl"),
+      ["draw", "ready"]
+        .map((event, i) =>
+          JSON.stringify({
+            event,
+            run: "run",
+            generation: 1,
+            stream_id: "stream",
+            session_id: "session",
+            seq: 1,
+            frame: 1,
+            ordinal: i + 1,
+            png,
+          }),
+        )
+        .map((line) => `${line}\n`)
+        .join(""),
+    );
+    const journal = new FileJournal(folder);
+    try {
+      const row = required(journal.read().at(-1));
+      const stored = new Map<string, boolean>();
+      await answers(
+        async (gate) => (await journal.picture(row, stored, 0, gate))?.pass,
+      );
+    } finally {
+      journal.close();
+    }
+  });
 }
 
 async function driverCases(pictures: Pictures, timeoutMs: number) {
@@ -18675,6 +23564,627 @@ async function unknownFocusCase() {
   console.log("pass an unknown focus name ends nonzero");
 }
 
+function replayed(pictures: Pictures, journal: ReceiverRecord[]): Journal {
+  // The runner ends a driver before the stream does.
+  const end = journal.findIndex(isTerminal);
+  const rows = end < 0 ? journal : journal.slice(0, end);
+  let shown = 0;
+  return {
+    read: () => rows.slice(0, shown),
+    revision: () => shown,
+    // The runner's signal to an observer, once everything is on record.
+    resumed: () => shown === rows.length,
+    async changed(revision, timeoutMs) {
+      if (revision !== shown) return;
+      if (shown < rows.length) shown++;
+      else await new Promise((resolve) => setTimeout(resolve, timeoutMs));
+    },
+    unfinished: () => false,
+    async picture(row, cache, step, gate) {
+      const picture = required(await pictures.read(required(row.png)));
+      return judgeGatePicture(picture, cache, step, gate);
+    },
+  };
+}
+
+/** What a driver row says, without what depends on when it was written. */
+const rowShapes = (rows: DriverRecord[]) =>
+  rows
+    .filter((row) => row.event !== "consider")
+    .map((row) => ({
+      event: row.event,
+      kind: row.kind,
+      seq: row.seq,
+      epoch: row.epoch,
+      step: row.step,
+      position: row.position,
+      count: row.count,
+      fields: Object.keys(JSON.parse(JSON.stringify(row))).sort(),
+    }));
+
+/** Materials' pictures at the default camera, by the driver's step. */
+async function materialsStatePictures(pictures: Pictures): Promise<string[]> {
+  const paths: string[] = [];
+  for (const state of ["0", "1", "2", "3", "4", "R"] as const)
+    paths.push(
+      await pictures.write(
+        JSON.stringify([state, [0, 0, 0, 0, 0, 0]]),
+        drawMaterials(materialsScene(state)).pixels,
+      ),
+    );
+  return paths;
+}
+
+const RETIRED_STEP = 5;
+const clickKinds = (clicks: number) => [
+  "hello",
+  ...Array.from({ length: clicks }, () => ["move", "down", "up"]).flat(),
+  "bye",
+];
+/** One new picture for each of the driver's waits. */
+const show = (journal: ScriptJournal, step: number, pictures = 11) =>
+  Array.from({ length: pictures }, () => () => {
+    journal.publish(step);
+  });
+
+async function materialsDriverCases(pictures: Pictures, timeoutMs: number) {
+  const paths = await materialsStatePictures(pictures);
+  const played = (leg: Leg) => ({ scene: MATERIALS_SCENE, leg });
+  /** Plays `leg`; `react` answers each release with what the receiver shows. */
+  const play = (
+    leg: Leg,
+    react: (journal: ScriptJournal, click: number) => (() => void)[],
+    transitionMs = 5_000,
+  ) => {
+    const journal = new ScriptJournal(pictures, paths);
+    journal.publish(0);
+    let clicks = 0;
+    return recordDrive(
+      journal,
+      { plan: "clicks", played: played(leg), transitionMs },
+      {
+        sent(payload) {
+          if (payloadKind(payload) === "up")
+            journal.pending.push(...react(journal, ++clicks));
+        },
+      },
+    );
+  };
+  const check = async (label: string, test: () => Promise<void>) => {
+    if (!selected(`materials driver: ${label}`)) return;
+    await focusedCheck(`materials driver: ${label}`, async () => {
+      await test();
+      console.log(`pass materials driver: ${label}`);
+    });
+  };
+  for (const [leg, clicks] of [
+    ["direct", 4],
+    ["delay", 4],
+    ["late-join", 2],
+    ["retire", 1],
+  ] as const)
+    await check(`${leg} clicks ${clicks} times`, async () => {
+      const result = await play(leg, (journal, click) =>
+        leg === "retire"
+          ? [...show(journal, 1, 1), ...show(journal, RETIRED_STEP)]
+          : show(journal, click),
+      );
+      assert.equal(result.result, "complete");
+      assert.deepEqual(result.payloads.map(payloadKind), clickKinds(clicks));
+      assert.deepEqual(
+        result.payloads
+          .flatMap((payload) => payload.events ?? [])
+          .map((event) => event.position),
+        MATERIALS_CLICK_POINTS.slice(0, clicks).flatMap((point) =>
+          Array(3).fill([...point]),
+        ),
+      );
+      const bye = required(result.records.find((r) => r.kind === "bye"));
+      assert.equal(bye.step, clicks);
+      assert.equal(result.records.at(-1)?.step, clicks);
+      const up = result.records.filter((r) => r.kind === "up").at(-1);
+      const last = leg === "retire" ? RETIRED_STEP : clicks;
+      const after = result.records.filter(
+        (r) => r.event === "consider" && r.ordinal > required(up).ordinal,
+      );
+      assert(after.every((r) => r.step === last));
+      assert.deepEqual(
+        after.map((r) => r.verdict),
+        // Leg retire shows state 1 once, and the driver does not wait for it.
+        [...(leg === "retire" ? ["fail"] : []), ...Array(11).fill("pass")],
+      );
+    });
+  await check("state 1 does not complete retire", async () => {
+    const result = await play(
+      "retire",
+      (journal) => show(journal, 1),
+      timeoutMs,
+    );
+    assert.equal(result.result, "inconclusive");
+    assert.equal(result.records.at(-1)?.reason, "transition deadline");
+    assert.deepEqual(result.payloads.map(payloadKind), [
+      "hello",
+      "move",
+      "down",
+      "up",
+    ]);
+  });
+  /**
+   * The rows of a picture that waits for a resource, one list per wait of the
+   * driver: what its first read finds, then a waiting frame, then the picture.
+   */
+  const waits = (
+    journal: ScriptJournal,
+    step: number,
+    { waiting = true, frames = 3 } = {},
+  ) => [
+    () => {
+      journal.accept();
+      if (waiting)
+        journal.append("waiting", { hashes: ["t"] } as Partial<ReceiverRecord>);
+    },
+    ...Array.from({ length: frames }, () => () => {
+      journal.append("waiting_frame");
+    }),
+    () => {
+      journal.complete(step);
+    },
+    ...show(journal, step, 10),
+  ];
+  /** Leg delay's first picture after click `held` waits; the others do not. */
+  const delayed =
+    (held: number, options?: Parameters<typeof waits>[2]) =>
+    (journal: ScriptJournal, click: number) =>
+      click === held ? waits(journal, click, options) : show(journal, click);
+  const refusals = (records: DriverRecord[]) =>
+    records.filter((r) => r.event === "refused");
+  await check("delay presses once during the wait", async () => {
+    let journal: ScriptJournal | undefined;
+    const result = await play("delay", (shown, click) => {
+      journal = shown;
+      return delayed(1)(shown, click);
+    });
+    assert.equal(result.result, "complete");
+    assert.deepEqual(result.payloads.map(payloadKind), clickKinds(4));
+    const rows = required(journal).rows;
+    const frame = required(rows.find((r) => r.event === "waiting_frame"));
+    assert.deepEqual(
+      refusals(result.records).map((r) => ({ ...r, ordinal: 0 })),
+      [
+        {
+          event: "refused",
+          ordinal: 0,
+          kind: "down",
+          position: MATERIALS_CLICK_POINTS[1],
+          journal_offset: frame.end_offset,
+        },
+      ],
+    );
+    const sent = result.records.filter((r) => r.event === "send");
+    const [refused] = refusals(result.records);
+    // After the first release and before the second click.
+    assert(refused.ordinal > sent[3].ordinal);
+    assert(refused.ordinal < sent[4].ordinal);
+  });
+  for (const [label, leg, react] of [
+    [
+      "no waiting row, no refused press",
+      "delay",
+      delayed(1, { waiting: false }),
+    ],
+    ["no waiting frame, no refused press", "delay", delayed(1, { frames: 0 })],
+    ["only the wait after the first click", "delay", delayed(2)],
+    ["no press during a wait outside delay", "direct", delayed(1)],
+    [
+      "a picture that became ready gets no press",
+      "delay",
+      (journal: ScriptJournal, click: number) => {
+        if (click !== 1) return show(journal, click);
+        // The driver finds the whole wait and the ready picture in one read.
+        const [accept, frame, complete, ...further] = waits(journal, click, {
+          frames: 1,
+        });
+        return [
+          () => {
+            accept();
+            frame();
+            complete();
+          },
+          ...further,
+        ];
+      },
+    ],
+  ] as const)
+    await check(label, async () => {
+      const result = await play(leg, react);
+      assert.equal(result.result, "complete");
+      assert.deepEqual(result.payloads.map(payloadKind), clickKinds(4));
+      assert.deepEqual(refusals(result.records), []);
+    });
+  // The driver runs on each leg's receiver journal, and the judge reads its rows
+  // in place of the synthetic ones.
+  const scores = new PictureScoreCache();
+  const transcripts = async (leg: Leg) =>
+    new MaterialsBuilder(leg, pictures, undefined, 10).run();
+  for (const leg of MATERIALS_SCENE.legs.all)
+    await check(`the judge accepts its rows in leg ${leg}`, async () => {
+      const transcript = await transcripts(leg);
+      if (leg === "direct")
+        transcript.sibling = await transcripts("local-reference");
+      const run = async (
+        plan: DriverOptions["plan"],
+        rows: ReceiverRecord[],
+      ) => {
+        const { result, records } = await recordDrive(
+          replayed(pictures, rows),
+          {
+            plan,
+            played: played(leg),
+            transitionMs: 5_000,
+          },
+        );
+        assert.equal(result, "complete");
+        // The rows as the driver's file holds them.
+        return JSON.parse(JSON.stringify(records)) as DriverRecord[];
+      };
+      const synthetic = transcript.driver;
+      transcript.driver = await run(
+        MATERIALS_SCENE.legs.click.has(leg) && leg !== "local-reference"
+          ? "clicks"
+          : leg === "no-send"
+            ? "no-send"
+            : "observe",
+        transcript.receiver,
+      );
+      assert.deepEqual(rowShapes(transcript.driver), rowShapes(synthetic));
+      if (leg === "late-join") {
+        const observer = transcript.driver2!;
+        transcript.driver2 = await run("observe", transcript.receiver2!);
+        assert.deepEqual(rowShapes(transcript.driver2), rowShapes(observer));
+      }
+      // The relay reads the driver's last row when it lets T go.
+      const refused = transcript.driver.filter((r) => r.event === "refused");
+      assert.equal(refused.length, leg === "delay" ? 1 : 0);
+      for (const row of (transcript.relay ?? []) as MaterialsRelayRecord[])
+        if (leg === "delay" && row.event === "release")
+          row.driver_ordinal = refused[0].ordinal;
+      const report = await checkLeg(leg, transcript, scores, MATERIALS_SCENE);
+      assert.deepEqual(
+        report.checks.filter((c) => c.verdict !== "pass"),
+        [],
+      );
+    });
+  /** A receiver's files with one ready picture, as the runner leaves them. */
+  const onDisk = async (image: string) => {
+    const root = await mkdtemp(join(pictures.directory, "materials-driver-"));
+    await copyFile(image, join(root, "draw-1-1.png"));
+    const picture = {
+      run: "script",
+      generation: 1,
+      session_id: "session",
+      stream_id: "stream",
+      seq: 1,
+      frame: 1,
+    };
+    let journal = "";
+    for (const [i, row] of [
+      { event: "session" },
+      { event: "accepted" },
+      { event: "draw", png: "draw-1-1.png" },
+      { event: "ack_sent", stage: "submitted" },
+      { event: "ready", png: "draw-1-1.png" },
+    ].entries())
+      journal += `${JSON.stringify({ ...picture, ...row, ordinal: i + 1 })}\n`;
+    await writeFile(join(root, "observations.jsonl"), journal);
+    const resume = join(root, "observed");
+    await writeFile(resume, "");
+    return { root, resume };
+  };
+  await check("command line judges state 0", async () => {
+    const { root, resume } = await onDisk(paths[0]);
+    const out = join(root, "driver.jsonl");
+    await promisify(execFile)(
+      process.execPath,
+      [
+        ...process.execArgv,
+        join(import.meta.dirname, "lib/rigid3d-driver.ts"),
+        ...["--plan", "no-send", "--scene", "materials", "--leg", "no-send"],
+        ...["--observations", root, "--out", out, "--resume-file", resume],
+      ],
+      { timeout: 60_000 },
+    );
+    const rows = (await readFile(out, "utf8"))
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as DriverRecord);
+    assert.deepEqual(
+      rows.map((r) => [r.event, r.step, r.verdict]),
+      [
+        ["consider", 0, "pass"],
+        ["complete", 0, undefined],
+      ],
+    );
+  });
+  // Rigid3d's picture of state 0, which its own gate accepts.
+  await check("the journal's files take the scene's test", async () => {
+    const { root, resume } = await onDisk(
+      await pictures.image(expectedWorld(0)),
+    );
+    const journal = new FileJournal(root, resume);
+    const rows: DriverRecord[] = [];
+    try {
+      const result = await drive(
+        journal,
+        () => assert.fail("no-send opened a track"),
+        (row) => rows.push(row),
+        { plan: "no-send", played: played("no-send"), transitionMs: timeoutMs },
+      );
+      assert.equal(result, "inconclusive");
+    } finally {
+      journal.close();
+    }
+    assert.deepEqual(
+      rows.map((r) => [r.event, r.verdict]),
+      [
+        ["consider", "fail"],
+        ["inconclusive", undefined],
+      ],
+    );
+  });
+  /** A wait whose picture nothing accepted: the ready one is still current. */
+  const unrevoked = (journal: ScriptJournal) => {
+    const seq = required(journal.rows.at(-1)?.seq) + 1;
+    return [
+      () => {
+        journal.append("waiting", { seq });
+      },
+      () => {
+        journal.append("waiting_frame", { seq });
+      },
+    ];
+  };
+  await check("a press that goes out stops the run", async () => {
+    const result = await play("delay", (journal) => unrevoked(journal));
+    assert.equal(result.result, "inconclusive");
+    assert.equal(
+      result.records.at(-1)?.reason,
+      "a press went out while a newer picture waited for its resources",
+    );
+    // The press is released, and nothing else is clicked.
+    assert.deepEqual(result.payloads.map(payloadKind), [
+      "hello",
+      ...["move", "down", "up"],
+      ...["down", "up"],
+    ]);
+    assert.deepEqual(refusals(result.records), []);
+    assert(!result.records.some((r) => r.event === "complete"));
+  });
+  await check("the judge refuses a press that went out", async () => {
+    const transcript = await transcripts("delay");
+    // The same journal, but nothing revokes the picture before the one that
+    // waits after the first click.
+    const { receiver } = transcript;
+    const ready = receiver.findIndex((r) => r.event === "ready");
+    const waiting = required(
+      receiver.slice(ready).find((r) => r.event === "waiting"),
+    );
+    const before = (r: ReceiverRecord) => r.end_offset! < waiting.end_offset!;
+    const since = receiver.indexOf(
+      receiver.filter((r) => r.event === "ready" && before(r)).at(-1)!,
+    );
+    const open = receiver.filter(
+      (r, i) =>
+        !(
+          i > since &&
+          before(r) &&
+          (r.event === "invalidated" || r.event === "accepted")
+        ),
+    );
+    const { result, records } = await recordDrive(replayed(pictures, open), {
+      plan: "clicks",
+      played: played("delay"),
+      transitionMs: 5_000,
+    });
+    assert.equal(result, "inconclusive");
+    assert.match(records.at(-1)!.reason!, /^a press went out/);
+    transcript.driver = JSON.parse(JSON.stringify(records)) as DriverRecord[];
+    const report = await checkLeg("delay", transcript, scores, MATERIALS_SCENE);
+    assert.deepEqual(
+      report.checks.find((c) => c.name === "waiting-frames"),
+      {
+        name: "waiting-frames",
+        verdict: "fail",
+        reason: "a press was sent while picture 2 waited for its resources",
+      },
+    );
+    // Whole rows prove the press, so the driver's early end does not hold the
+    // report at unknown. A lost row could make a wait look open.
+    assert.equal(report.verdict, "fail");
+    const lost = copy(transcript);
+    lost.receiver = lost.receiver.filter((r) => r.event !== "ready");
+    const unproven = await checkLeg("delay", lost, scores, MATERIALS_SCENE);
+    assert.equal(unproven.verdict, "unknown");
+  });
+  await check("a partial line is not the refusal", async () => {
+    let journal: ScriptJournal | undefined;
+    let cut = false;
+    const result = await play("delay", (shown, click) => {
+      if (click !== 1) return show(shown, click);
+      journal = shown;
+      shown.unfinished = () => cut;
+      const [accept, , , complete, ...further] = waits(shown, click);
+      return [
+        accept,
+        () => {
+          cut = true;
+          shown.append("waiting_frame");
+        },
+        () => {
+          cut = false;
+          shown.append("waiting_frame");
+        },
+        complete,
+        ...further,
+      ];
+    });
+    assert.equal(result.result, "complete");
+    const whole = required(journal).rows.filter(
+      (r) => r.event === "waiting_frame",
+    )[1];
+    assert.deepEqual(
+      refusals(result.records).map((r) => r.journal_offset),
+      [whole.end_offset],
+    );
+  });
+  await check("a wait that ends as the gate is asked", async () => {
+    const result = await play("delay", (journal, click) => {
+      if (click !== 1) return show(journal, click);
+      const [accept, frame, , ...further] = waits(journal, click, {
+        frames: 1,
+      });
+      return [
+        accept,
+        () => {
+          frame();
+          // The picture becomes ready between the driver's look and the gate's.
+          const read = journal.read.bind(journal);
+          let reads = 0;
+          journal.read = () => {
+            if (++reads === 2) journal.complete(click);
+            return read();
+          };
+        },
+        ...further,
+      ];
+    });
+    assert.equal(result.result, "complete");
+    assert.deepEqual(result.payloads.map(payloadKind), clickKinds(4));
+    assert.deepEqual(refusals(result.records), []);
+  });
+  await check("rigid3d's delay leg presses during no wait", async () => {
+    const worlds: string[] = [];
+    for (let step = 0; step <= 3; step++)
+      worlds.push(await pictures.image(expectedWorld(step)));
+    const journal = new ScriptJournal(pictures, worlds);
+    journal.publish(0);
+    let clicks = 0;
+    const result = await recordDrive(
+      journal,
+      {
+        plan: "clicks",
+        played: { scene: RIGID3D_SCENE, leg: "delay" },
+        transitionMs: 5_000,
+      },
+      {
+        sent(payload) {
+          if (payloadKind(payload) === "up")
+            journal.pending.push(
+              ...(++clicks === 1
+                ? waits(journal, clicks)
+                : show(journal, clicks)),
+            );
+        },
+      },
+    );
+    assert.equal(result.result, "complete");
+    assert(journal.rows.some((r) => r.event === "waiting_frame"));
+    assert.deepEqual(result.payloads.map(payloadKind), clickKinds(3));
+    assert.deepEqual(refusals(result.records), []);
+  });
+  /** The command line's driver on a receiver's files, without its track. */
+  const command = (root: string, resume: string, ...args: string[]) =>
+    promisify(execFile)(
+      process.execPath,
+      [
+        ...process.execArgv,
+        join(import.meta.dirname, "lib/rigid3d-driver.ts"),
+        ...["--plan", "no-send", "--observations", root],
+        ...["--out", join(root, "driver.jsonl"), "--resume-file", resume],
+        ...args,
+      ],
+      { timeout: 60_000 },
+    );
+  await check("command line without a scene is rigid3d's", async () => {
+    for (const args of [
+      [],
+      ["--leg", "live"],
+      ["--scene", "rigid3d", "--leg", "no-send"],
+    ]) {
+      const { root, resume } = await onDisk(
+        await pictures.image(expectedWorld(0)),
+      );
+      await command(root, resume, ...args);
+      const rows = (await readFile(join(root, "driver.jsonl"), "utf8"))
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line) as DriverRecord);
+      assert.deepEqual(
+        rows.map((r) => [r.event, r.verdict]),
+        [
+          ["consider", "pass"],
+          ["complete", undefined],
+        ],
+        args.join(" "),
+      );
+    }
+  });
+  await check("command line asks the named scene's gate", async () => {
+    // Rigid3d's gate accepts this picture, and materials' does not.
+    const { root, resume } = await onDisk(
+      await pictures.image(expectedWorld(0)),
+    );
+    const out = join(root, "driver.jsonl");
+    const written = () => (fs.existsSync(out) ? readFileSync(out, "utf8") : "");
+    let judged = () => {};
+    const first = new Promise<void>((resolve) => {
+      judged = resolve;
+    });
+    const watcher = fs.watch(root, () => {
+      if (written().includes("\n")) judged();
+    });
+    const running = command(
+      root,
+      resume,
+      ...["--scene", "materials", "--leg", "no-send"],
+    );
+    // The driver waits on for a matching picture, so it is ended once it has
+    // judged this one.
+    const ended = running.then(
+      () => {},
+      () => {},
+    );
+    await Promise.race([first, ended]);
+    watcher.close();
+    running.child.kill();
+    await ended;
+    const row = JSON.parse(written().split("\n")[0]) as DriverRecord;
+    assert.deepEqual([row.event, row.verdict], ["consider", "fail"]);
+  });
+  await check("command line refuses other scenes and legs", async () => {
+    const { root, resume } = await onDisk(paths[0]);
+    for (const [args, reason] of [
+      [["--scene", "other", "--leg", "delay"], /unknown scene/],
+      [["--scene", "materials", "--leg", "live"], /unknown leg/],
+      [["--leg", "retire"], /unknown leg/],
+      [["--scene", "materials"], /missing --leg/],
+      [["--scene"], /missing --scene/],
+      [["--leg"], /missing --leg/],
+    ] as const)
+      await assert.rejects(
+        command(root, resume, ...args),
+        (error: { code?: number; stderr?: string }) => {
+          assert.equal(error.code, 1, args.join(" "));
+          assert.match(error.stderr!, reason, args.join(" "));
+          return true;
+        },
+      );
+    // Refused before anything is written.
+    await assert.rejects(readFile(join(root, "driver.jsonl")), {
+      code: "ENOENT",
+    });
+  });
+}
+
 // No Godot is needed. Keep the synthetic PNGs only for this run.
 const scratch = join(import.meta.dirname, "../../.local");
 await mkdir(scratch, { recursive: true });
@@ -18686,6 +24196,8 @@ try {
   await fileJournalCases(pictures);
   await journalReaderCases(pictures);
   await cutJournalCases(pictures);
+  await sceneDriverCases(pictures);
+  await materialsDriverCases(pictures, 200);
   if (selected("stopped suite")) await stoppedSuiteCase(directory);
   if (focus && !matched) throw new Error(`no case matches focus ${focus}`);
   if (focusedFailures.length)
@@ -18719,6 +24231,7 @@ try {
         ["windows"],
         ["held", "lost"],
         ["cleanup"],
+        ["materials"],
       ].map((cases) => ({
         // Use the same Linux process APIs as the fixture runner.
         command: "/usr/bin/python3",
