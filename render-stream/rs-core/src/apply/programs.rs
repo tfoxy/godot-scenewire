@@ -550,17 +550,148 @@ pub fn without_subparticles(code: &str) -> Option<String> {
     }
 }
 
-/// Sampler-gating switches in declaration order, with each bool array flattened. This is also a
-/// stable per-material variant key; unrelated material parameters do not enter it.
+/// The text of [`curl_3d`](loop_turbulence) that `ParticleProcessMaterial` generates, and the
+/// helper it calls. Only this meaning is replaced.
+const CURL_3D: &str = "
+vec3 noise_3x(vec4 p) {
+	float s = noise(p);
+	float s1 = noise(p + vec4(vec3(0.0), 1.7320508 * 2048.333333));
+	float s2 = noise(p - vec4(vec3(0.0), 1.7320508 * 2048.333333));
+	vec3 c = vec3(s, s1, s2);
+	return c;
+}
+vec3 curl_3d(vec4 p, float c) {
+	float epsilon = 0.001 + c;
+	vec4 dx = vec4(epsilon, 0.0, 0.0, 0.0);
+	vec4 dy = vec4(0.0, epsilon, 0.0, 0.0);
+	vec4 dz = vec4(0.0, 0.0, epsilon, 0.0);
+	vec3 x0 = noise_3x(p - dx).xyz;
+	vec3 x1 = noise_3x(p + dx).xyz;
+	vec3 y0 = noise_3x(p - dy).xyz;
+	vec3 y1 = noise_3x(p + dy).xyz;
+	vec3 z0 = noise_3x(p - dz).xyz;
+	vec3 z1 = noise_3x(p + dz).xyz;
+	float x = (y1.z - y0.z) - (z1.y - z0.y);
+	float y = (z1.x - z0.x) - (x1.z - x0.z);
+	float z = (x1.y - x0.y) - (y1.x - y0.x);
+	return normalize(vec3(x, y, z));
+}";
+
+/// The same noise in one loop: `rs_curl_n[k]` is x0, x1, y0, y1, z0, z1. The curl never reads the
+/// component of a sample's own axis, so 12 of the 18 are taken. The uniform keeps the count unknown
+/// to the compiler, which would otherwise unroll the loop into the inlined copies this replaces.
+/// The names cannot meet the shader's own uniforms, which a local may not redefine.
+const CURL_3D_LOOP: &str = "vec3 curl_3d(vec4 p, float c) {
+	float epsilon = 0.001 + c;
+	vec3 rs_curl_n[6];
+	int rs_curl_count = turbulence_noise_scale < -1.0e30 ? 11 : 12;
+	for (int rs_curl_i = 0; rs_curl_i < rs_curl_count; rs_curl_i++) {
+		int rs_curl_k = rs_curl_i / 2;
+		int rs_curl_axis = rs_curl_k / 2;
+		int rs_curl_j = (rs_curl_axis + 1 + (rs_curl_i & 1)) % 3;
+		vec4 rs_curl_d = vec4(0.0);
+		rs_curl_d[rs_curl_axis] = epsilon;
+		vec4 rs_curl_p = (rs_curl_k & 1) == 0 ? p - rs_curl_d : p + rs_curl_d;
+		if (rs_curl_j == 1) {
+			rs_curl_p += vec4(vec3(0.0), 1.7320508 * 2048.333333);
+		} else if (rs_curl_j == 2) {
+			rs_curl_p -= vec4(vec3(0.0), 1.7320508 * 2048.333333);
+		}
+		rs_curl_n[rs_curl_k][rs_curl_j] = noise(rs_curl_p);
+	}
+	float x = (rs_curl_n[3].z - rs_curl_n[2].z) - (rs_curl_n[5].y - rs_curl_n[4].y);
+	float y = (rs_curl_n[5].x - rs_curl_n[4].x) - (rs_curl_n[1].z - rs_curl_n[0].z);
+	float z = (rs_curl_n[1].y - rs_curl_n[0].y) - (rs_curl_n[3].x - rs_curl_n[2].x);
+	return normalize(vec3(x, y, z));
+}";
+
+/// `code` (a `particles` shader) with `ParticleProcessMaterial`'s turbulence noise computed in a
+/// loop. Written out, its 4D noise is inlined for every sample, which some GLES3 drivers are very slow
+/// to compile. `None` unless the code holds exactly the generated functions
+/// (white space and comments aside) and declares the uniform the loop reads before them.
+pub fn loop_turbulence(code: &str) -> Option<String> {
+    use super::particles::switch_tokens;
+    if !code.contains("curl_3d") || code.contains("rs_curl_") {
+        return None;
+    }
+    let toks = switch_tokens(code);
+    let known = switch_tokens(CURL_3D);
+    let at = toks
+        .windows(known.len())
+        .position(|w| w[0].1 == 0 && w.iter().zip(&known).all(|(a, b)| a.0 == b.0))?;
+    toks[..at].windows(4).find(|w| {
+        w[0].1 == 0
+            && w.iter()
+                .map(|t| t.0)
+                .eq(["uniform", "float", "turbulence_noise_scale", ";"])
+    })?;
+    let curl = known.windows(2).position(|w| w[1].0 == "curl_3d")?;
+    let start = toks[at + curl].2;
+    let end = toks[at + known.len() - 1].2 + 1;
+    Some([&code[..start], CURL_3D_LOOP, &code[end..]].concat())
+}
+
+/// Sampler-gating switches in declaration order, with each bool array flattened: the values a
+/// material sets, or the switches a shared shader allows (its variant key). Unrelated material
+/// parameters do not enter it.
 pub type ProcessSwitchValues = Vec<(String, Vec<bool>)>;
 
-/// Owned sampler-switch declaration, including its source range for folding.
+/// The curve and ramp samplers a shared process shader may allow. GLES3 guarantees 16 vertex
+/// samplers, and `ParticleProcessMaterial` code can reach four whatever its switches are: the
+/// emission points and normals, the orbit curve (its 3D path) and the engine's height field.
+pub const MAX_SHARED_SAMPLERS: usize = 12;
+
+/// Every sampler `ParticleProcessMaterial` code declares, one per switch besides those above and
+/// [`UNREAD_SAMPLER`]. A shader with any other sampler may read more than its switches tell, so it is
+/// never shared. That each of these is read behind its own switch only is taken from the generator.
+const PROCESS_SAMPLERS: &[&str] = &[
+    "emission_texture_normal",
+    "emission_texture_points",
+    "emission_texture_color",
+    "color_ramp",
+    "color_initial_ramp",
+    "alpha_curve",
+    "emission_curve",
+    "linear_velocity_texture",
+    "orbit_velocity_curve",
+    "angular_velocity_texture",
+    "linear_accel_texture",
+    "radial_accel_texture",
+    "tangent_accel_texture",
+    "damping_texture",
+    "angle_texture",
+    "scale_curve",
+    "hue_rot_curve",
+    "animation_speed_curve",
+    "animation_offset_curve",
+    "radial_velocity_curve",
+    "scale_over_velocity_curve",
+    "directional_velocity_curve",
+    "velocity_limit_curve",
+    "turbulence_influence_over_life",
+    "turbulence_color_ramp",
+];
+
+/// Declared by the generator and never read, so that no switch counts it.
+const UNREAD_SAMPLER: &str = "turbulence_color_ramp";
+
+/// `PARAM_ORBIT_VELOCITY`: its curve is one of the four samplers counted for every program.
+const ORBIT: usize = 2;
+
+/// Prefix of the constants that say which switches a shared shader allows.
+const MAY: &str = "rs_may_";
+
+/// Owned sampler-switch declaration, with the source ranges [`write_process_switches`] rewrites.
 #[derive(Debug)]
 pub struct ProcessSwitchDecl {
     name: String,
     range: std::ops::Range<usize>,
-    array: bool,
+    /// The declared values as a parameter, for an array.
+    default_array: Option<Param>,
     defaults: Vec<bool>,
+    /// Every read of the switch, an array's with its index. `None`, for every switch of a shader
+    /// alike, when the shader cannot be shared: each set of values then gets its own text.
+    uses: Option<Vec<std::ops::Range<usize>>>,
 }
 
 /// Parse once when process code changes. Unsupported declarations retain the original shader.
@@ -663,9 +794,78 @@ pub fn process_switch_decls(code: &str) -> Option<Vec<ProcessSwitchDecl>> {
         out.push(ProcessSwitchDecl {
             name: name.to_owned(),
             range: start..toks[end].2 + 1,
-            array,
+            default_array: array.then(|| Param {
+                name: name.into(),
+                ty: VariantType::PackedInt32Array,
+                value: ParamValue::Flat(
+                    defaults.iter().map(|on| f64::from(u8::from(*on))).collect(),
+                ),
+            }),
             defaults,
+            uses: process_switch_uses(&toks, end, name, array),
         });
+    }
+    let shared = out.iter().all(|decl| decl.uses.is_some())
+        // Newer engines read global parameters from a texture, one more than the limit counts.
+        && !toks.iter().any(|t| t.0.starts_with(MAY) || t.0 == "global")
+        && toks.iter().filter(|t| t.0 == UNREAD_SAMPLER).count() <= 1
+        && (0..toks.len())
+            .filter(|i| toks[*i].0 == "uniform")
+            .all(|i| {
+                // An optional precision, the type and the name; an array would take several units.
+                let word = |at: usize| toks.get(at).map_or("", |t| t.0);
+                let at = i + 1 + usize::from(matches!(word(i + 1), "lowp" | "mediump" | "highp"));
+                !word(at).contains("sampler")
+                    || (word(at) == "sampler2D"
+                        && PROCESS_SAMPLERS.contains(&word(at + 1))
+                        && word(at + 2) != "[")
+            });
+    if !shared {
+        out.iter_mut().for_each(|decl| decl.uses = None);
+    }
+    Some(out)
+}
+
+/// The reads of switch `name` after token `from`. `None` when one cannot be guarded in place: a
+/// second declaration of the name, a write, or an array read that is not one plain element.
+fn process_switch_uses(
+    toks: &[(&str, i32, usize)],
+    from: usize,
+    name: &str,
+    array: bool,
+) -> Option<Vec<std::ops::Range<usize>>> {
+    let word = |t: &str| t.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_');
+    let mut out = Vec::new();
+    let mut in_struct = None;
+    for i in from..toks.len() {
+        let (token, depth, start) = toks[i];
+        if token == "struct" {
+            in_struct = Some(depth);
+        } else if token == "}" && in_struct == Some(depth) {
+            in_struct = None;
+        }
+        if token != name || toks[i - 1].0 == "." {
+            continue;
+        }
+        let before = toks[i - 1].0;
+        if in_struct.is_some()
+            || before == "]"
+            || (word(before) && !matches!(before, "return" | "else"))
+        {
+            return None;
+        }
+        let last = if array {
+            if toks.get(i + 1)?.0 != "[" || !word(toks.get(i + 2)?.0) || toks.get(i + 3)?.0 != "]" {
+                return None;
+            }
+            i + 3
+        } else {
+            i
+        };
+        if toks.get(last + 1)?.0 == "=" && toks.get(last + 2)?.0 != "=" {
+            return None;
+        }
+        out.push(start..toks[last].2 + toks[last].0.len());
     }
     Some(out)
 }
@@ -707,71 +907,121 @@ pub fn process_switch_values_from_decls(
         .collect()
 }
 
-/// Compare only switch values with a retained variant key, without allocating.
-pub fn process_switch_values_match(
+/// Whether a process shader written for `allowed` draws a material with these parameters: a shared
+/// one when it allows every switch the material turns on, any other when the values are the same.
+/// Reads cached declarations only, without allocating.
+pub fn process_switches_fit(
     decls: &[ProcessSwitchDecl],
     params: &[Param],
-    values: &ProcessSwitchValues,
+    allowed: &ProcessSwitchValues,
 ) -> bool {
-    decls.len() == values.len()
-        && decls.iter().zip(values).all(|(decl, (name, values))| {
+    decls.len() == allowed.len()
+        && decls.iter().zip(allowed).all(|(decl, (name, allowed))| {
             let source = param(params, &decl.name).and_then(|p| numbers(&p.value));
             name == &decl.name
-                && values.len() == decl.defaults.len()
-                && values.iter().enumerate().all(|(i, value)| {
-                    *value
-                        == match source {
-                            Some(v) => v.get(i).is_some_and(|x| *x != 0.0),
-                            None => decl.defaults[i],
-                        }
+                && allowed.len() == decl.defaults.len()
+                && allowed.iter().enumerate().all(|(i, allowed)| {
+                    let on = match source {
+                        Some(v) => v.get(i).is_some_and(|x| *x != 0.0),
+                        None => decl.defaults[i],
+                    };
+                    on == *allowed || (*allowed && decl.uses.is_some())
                 })
         })
 }
 
-/// Replace sampler-gating process uniforms with constants so GLES3 can discard unused sampler
-/// branches. Only declarations change; uses and unrelated switches retain their original code.
-/// `values` comes from [`process_switch_values`]. Missing entries use declared defaults (else
-/// zero). `None` means there are no switches to fold, or a declaration cannot be resolved safely.
-pub fn fold_process_switches(code: &str, values: &ProcessSwitchValues) -> Option<String> {
-    fold_process_switches_from_decls(code, &process_switch_decls(code)?, values)
+/// The switch arrays these parameters leave out, with their declared values, for a shared shader.
+/// They must be sent: a GLES3 material that loses a boolean array keeps some of its old elements.
+pub fn unset_switch_arrays<'a>(
+    decls: &'a [ProcessSwitchDecl],
+    params: &'a [Param],
+) -> impl Iterator<Item = &'a Param> {
+    decls
+        .iter()
+        .filter(|decl| decl.uses.is_some())
+        .filter_map(|decl| decl.default_array.as_ref())
+        .filter(|p| param(params, &p.name).is_none_or(|p| matches!(p.value, ParamValue::Nil)))
 }
 
-/// Fold using declarations parsed from this exact source, without scanning it again.
-pub fn fold_process_switches_from_decls(
+/// The switches a new process shader allows: those `needed`, joined by each of the `known`
+/// materials' sets that still fits in [`MAX_SHARED_SAMPLERS`], in order. A material that needs more
+/// than that gets exactly its own, as does every material of a shader that cannot be shared.
+pub fn shared_process_switches(
+    decls: &[ProcessSwitchDecl],
+    needed: ProcessSwitchValues,
+    known: impl Iterator<Item = ProcessSwitchValues>,
+) -> ProcessSwitchValues {
+    if decls.iter().any(|decl| decl.uses.is_none()) {
+        return needed;
+    }
+    // Turbulence has no sampler of its own.
+    let samplers = |values: &ProcessSwitchValues| {
+        values
+            .iter()
+            .filter(|(name, _)| name != "turbulence_enabled")
+            .flat_map(|(name, v)| v.iter().enumerate().map(move |(i, on)| (name, i, *on)))
+            .filter(|(name, i, on)| *on && !(*name == "use_tex_param" && *i == ORBIT))
+            .count()
+    };
+    let mut allowed = needed;
+    for values in known {
+        let mut wider = allowed.clone();
+        for ((_, into), (_, from)) in wider.iter_mut().zip(&values) {
+            for (into, from) in into.iter_mut().zip(from) {
+                *into |= from;
+            }
+        }
+        if samplers(&wider) <= MAX_SHARED_SAMPLERS {
+            allowed = wider;
+        }
+    }
+    allowed
+}
+
+/// `code` limited to the sampler-gating switches in `allowed`, so a GLES3 linker drops the samplers
+/// behind the others. In a shared shader the switches stay uniforms and every read is guarded by a
+/// constant: one text serves every material that [fits](process_switches_fit). Otherwise the
+/// switches themselves become constants, and only their declarations change. `decls` must be parsed
+/// from this exact source. `None` when there is no switch or `allowed` has another shape.
+pub fn write_process_switches(
     code: &str,
     decls: &[ProcessSwitchDecl],
-    values: &ProcessSwitchValues,
+    allowed: &ProcessSwitchValues,
 ) -> Option<String> {
-    if decls.is_empty() {
+    if decls.is_empty() || decls.len() != allowed.len() {
         return None;
     }
-    let mut out = String::with_capacity(code.len());
-    let mut last = 0;
-    for decl in decls {
-        let value = values
-            .iter()
-            .find(|(n, _)| n == &decl.name)
-            .map(|(_, v)| v)
-            .unwrap_or(&decl.defaults);
-        if value.len() != decl.defaults.len() {
+    let mut edits: Vec<(std::ops::Range<usize>, String)> = Vec::new();
+    for (decl, (name, allowed)) in decls.iter().zip(allowed) {
+        if name != &decl.name || allowed.len() != decl.defaults.len() {
             return None;
         }
-        out.push_str(&code[last..decl.range.start]);
-        out.push_str(&format!("const bool {}", decl.name));
-        if decl.array {
-            out.push_str(&format!("[{}] = bool[{}](", value.len(), value.len()));
-            out.push_str(
-                &value
-                    .iter()
-                    .map(bool::to_string)
-                    .collect::<Vec<_>>()
-                    .join(", "),
-            );
-            out.push_str(");");
-        } else {
-            out.push_str(&format!(" = {};", value[0]));
+        let constant = |name: &str| {
+            if decl.default_array.is_none() {
+                return format!("const bool {name} = {};", allowed[0]);
+            }
+            let n = allowed.len();
+            let values: Vec<_> = allowed.iter().map(bool::to_string).collect();
+            format!("const bool {name}[{n}] = bool[{n}]({});", values.join(", "))
+        };
+        let Some(uses) = &decl.uses else {
+            edits.push((decl.range.clone(), constant(name)));
+            continue;
+        };
+        let end = decl.range.end;
+        edits.push((end..end, format!(" {}", constant(&format!("{MAY}{name}")))));
+        for at in uses {
+            let read = &code[at.clone()];
+            edits.push((at.clone(), format!("({MAY}{read} && {read})")));
         }
-        last = decl.range.end;
+    }
+    edits.sort_by_key(|(at, _)| at.start);
+    let mut out = String::with_capacity(code.len() + 4096);
+    let mut last = 0;
+    for (at, text) in edits {
+        out.push_str(&code[last..at.start]);
+        out.push_str(&text);
+        last = at.end;
     }
     out.push_str(&code[last..]);
     Some(out)

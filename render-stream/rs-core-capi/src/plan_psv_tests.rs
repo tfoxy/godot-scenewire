@@ -143,6 +143,46 @@ fn vulkan_matches_pre_psv_bytes() {
 }
 
 // VARIANT TESTS
+// Eighteen textures, so that two materials can need more switches than one variant may allow.
+// No material reads TIME, so an apply visits only what changed.
+const WIDE: &str = r#"shader_type particles;
+uniform bool use_tex_param[18];
+uniform bool use_color_ramp;
+uniform float strength = 1.0;
+uniform sampler2D scale_curve;
+void process() {
+    if (use_tex_param[0]) { COLOR *= texture(scale_curve, vec2(0.5)); }
+}
+"#;
+
+/// `CODE` with a sampler `ParticleProcessMaterial` declares: a shader that can be shared.
+fn shareable() -> String {
+    CODE.replace("sampler2D curve", "sampler2D scale_curve")
+        .replace("texture(curve", "texture(scale_curve")
+}
+
+fn textures(on: std::ops::Range<usize>) -> ParamValue {
+    ParamValue::Flat(
+        (0..18)
+            .map(|i| f64::from(u8::from(on.contains(&i))))
+            .collect(),
+    )
+}
+
+fn set_textures(st: &mut ResolvedState, material: Id, on: std::ops::Range<usize>) {
+    st.materials.get_mut(&material).unwrap().params[0].value = textures(on);
+}
+
+/// 101 and 103 share a variant; 102 needs more than fits beside them.
+fn wide_state() -> ResolvedState {
+    let mut st = state();
+    st.shaders.get_mut(&10).unwrap().uses.clear();
+    set_textures(&mut st, 101, 0..1);
+    set_textures(&mut st, 102, 1..14);
+    set_textures(&mut st, 103, 0..1);
+    st
+}
+
 fn gl() -> Planner {
     let mut planner = Planner::new();
     planner.gl_compatibility = true;
@@ -150,13 +190,38 @@ fn gl() -> Planner {
 }
 
 #[test]
-fn two_vectors_share_equal_values_and_skip_folded_params() {
+fn materials_share_one_variant_and_keep_their_switches() {
     let st = state();
+    let mut planner = gl();
+    let (ops, c) = reconcile(&mut planner, &st, &shareable(), &Touched::default());
+    assert_eq!(c.process_variants_created, 1);
+    assert_eq!(c.process_variants_resident, 1);
+    assert_eq!(planner.process_variants.values().next().unwrap().refs, 3);
+    let shaders: BTreeSet<_> = planner.materials.values().map(|m| m.shader).collect();
+    assert_eq!(shaders.len(), 1);
+    assert_eq!(
+        c.param_sets, 9,
+        "switches, strength and host time, per material"
+    );
+    let text = String::from_utf8_lossy(&ops.arena);
+    assert!(text.contains(
+        "uniform bool use_tex_param[2]; const bool rs_may_use_tex_param[2] = bool[2](true, false);"
+    ));
+    assert!(text.contains("const bool rs_may_use_color_ramp = true;"));
+    assert!(!text.contains("texture(scale_curve, vec2(TIME))"));
+    assert!(text.contains(render_stream_core::apply::programs::NO_SUBPARTICLE_FN));
+    let (ops, c) = reconcile(&mut planner, &st, &shareable(), &Touched::default());
+    assert_eq!(c.process_variants_created, 0);
+    assert_eq!(c.process_variants_freed, 0);
+    assert!(ops.words.is_empty());
+}
+
+#[test]
+fn a_shader_with_its_own_samplers_keeps_one_variant_per_set() {
+    let mut st = state();
     let mut planner = gl();
     let (ops, c) = reconcile(&mut planner, &st, CODE, &Touched::default());
     assert_eq!(c.process_variants_created, 2);
-    assert_eq!(c.process_variants_resident, 2);
-    assert_eq!(planner.process_variants.len(), 2);
     assert_eq!(
         planner.materials[&101].shader,
         planner.materials[&103].shader
@@ -165,38 +230,106 @@ fn two_vectors_share_equal_values_and_skip_folded_params() {
         planner.materials[&101].shader,
         planner.materials[&102].shader
     );
-    assert_eq!(
-        planner
-            .process_variants
-            .values()
-            .map(|v| v.refs)
-            .sum::<usize>(),
-        3
-    );
-    assert_eq!(c.param_sets, 6, "only strength and host time, per material");
-    for material in planner.materials.values() {
-        assert!(!material.params.iter().any(|p| &*p.0 == "use_tex_param"));
-    }
     let text = String::from_utf8_lossy(&ops.arena);
     assert!(text.contains("const bool use_tex_param[2] = bool[2](true, false);"));
     assert!(text.contains("const bool use_tex_param[2] = bool[2](false, false);"));
-    assert!(text.contains("const bool use_color_ramp = true;"));
-    assert!(!text.contains("texture(curve, vec2(TIME))"));
-    assert!(text.contains(render_stream_core::apply::programs::NO_SUBPARTICLE_FN));
-    let (ops, c) = reconcile(&mut planner, &st, CODE, &Touched::default());
-    assert_eq!(c.process_variants_created, 0);
-    assert_eq!(c.process_variants_freed, 0);
-    assert!(ops.words.is_empty());
+    assert!(!text.contains("rs_may_"));
+    st.materials.get_mut(&102).unwrap().params[0].value = ParamValue::Flat(vec![0.0, 0.0]);
+    let (_, c) = reconcile(&mut planner, &st, CODE, &change_material(102));
+    assert_eq!(
+        (c.process_variants_created, c.process_variants_freed),
+        (0, 1)
+    );
 }
 
 #[test]
-fn switch_change_rebinds_and_frees_only_after_last_reference() {
+fn a_switch_array_that_goes_away_is_sent_with_its_defaults() {
+    for nil in [false, true] {
+        let mut st = wide_state();
+        let mut planner = gl();
+        reconcile(&mut planner, &st, WIDE, &Touched::default());
+        let shader = planner.materials[&102].shader;
+        let params = &mut st.materials.get_mut(&102).unwrap().params;
+        if nil {
+            params[0].value = ParamValue::Nil;
+        } else {
+            params.remove(0);
+        }
+        let (ops, c) = reconcile(&mut planner, &st, WIDE, &change_material(102));
+        assert_eq!(
+            planner.materials[&102].shader, shader,
+            "the variant still fits"
+        );
+        assert_eq!(c.param_sets, 1);
+        let sent = &ops.words[ops.words.len() - 6..];
+        assert_eq!(sent[0], Op::MaterialSetParam as u32);
+        let value = &ops.arena[sent[4] as usize..(sent[4] + sent[5]) as usize];
+        assert!(value.len() > 18 * 4, "an array, not nil: {value:?}");
+        assert!(value[value.len() - 18 * 4..].iter().all(|b| *b == 0));
+        let (ops, _) = reconcile(&mut planner, &st, WIDE, &change_material(102));
+        assert!(ops.words.is_empty(), "sent once");
+    }
+}
+
+#[test]
+fn a_subset_reuses_the_variant_and_a_new_switch_makes_one() {
     let mut st = state();
     let mut planner = gl();
-    reconcile(&mut planner, &st, CODE, &Touched::default());
+    reconcile(&mut planner, &st, &shareable(), &Touched::default());
+    let first = planner.materials[&102].shader;
+    // Turning a switch off, or on for another material, only sends the parameter.
+    for (id, on) in [(102, 0.0), (103, 1.0)] {
+        st.materials.get_mut(&id).unwrap().params[0].value = ParamValue::Flat(vec![on, 0.0]);
+        let (_, c) = reconcile(&mut planner, &st, &shareable(), &change_material(id));
+        assert_eq!(c.process_variants_created + c.process_variants_freed, 0);
+        assert_eq!((c.material_shader_sets, c.param_sets), (0, 1));
+    }
+    st.materials.get_mut(&102).unwrap().params[0].value = ParamValue::Flat(vec![0.0, 1.0]);
+    let (_, c) = reconcile(&mut planner, &st, &shareable(), &change_material(102));
+    assert_eq!(
+        (c.process_variants_created, c.process_variants_freed),
+        (1, 0)
+    );
+    assert_ne!(planner.materials[&102].shader, first);
+    assert_eq!(
+        planner.materials[&101].shader, first,
+        "a held variant that fits stays"
+    );
+    // The new one allows what the other materials use, so it serves them too.
+    let widest = planner.materials[&102].process_variant.clone().unwrap().1;
+    assert_eq!(widest[0].1, [true, true]);
+}
+
+#[test]
+fn a_variant_never_allows_more_than_the_limit_beyond_what_one_material_needs() {
+    let mut planner = gl();
+    let (_, c) = reconcile(&mut planner, &wide_state(), WIDE, &Touched::default());
+    assert_eq!(c.process_variants_created, 2);
+    assert_eq!(
+        planner.materials[&101].shader,
+        planner.materials[&103].shader
+    );
+    assert_ne!(
+        planner.materials[&101].shader,
+        planner.materials[&102].shader
+    );
+    let mut st = wide_state();
+    set_textures(&mut st, 102, 1..17);
+    let mut planner = gl();
+    reconcile(&mut planner, &st, WIDE, &Touched::default());
+    let own = planner.materials[&102].process_variant.clone().unwrap().1;
+    assert_eq!(own[0].1.iter().filter(|on| **on).count(), 16);
+    assert!(!own[0].1[0]);
+}
+
+#[test]
+fn a_variant_is_freed_only_after_its_last_reference() {
+    let mut st = wide_state();
+    let mut planner = gl();
+    reconcile(&mut planner, &st, WIDE, &Touched::default());
     let old = planner.materials[&102].shader.unwrap();
-    st.materials.get_mut(&102).unwrap().params[0].value = ParamValue::Flat(vec![0.0, 0.0]);
-    let (ops, c) = reconcile(&mut planner, &st, CODE, &change_material(102));
+    set_textures(&mut st, 102, 0..1);
+    let (ops, c) = reconcile(&mut planner, &st, WIDE, &change_material(102));
     assert_eq!(c.process_variants_created, 0);
     assert_eq!(c.process_variants_freed, 1);
     assert_eq!(c.process_variants_resident, -1);
@@ -207,20 +340,20 @@ fn switch_change_rebinds_and_frees_only_after_last_reference() {
         &ops.words[ops.words.len() - 2..],
         &[Op::FreeRid as u32, RidRef::Shader(old).word()]
     );
-    st.materials.get_mut(&101).unwrap().params[0].value = ParamValue::Flat(vec![0.0, 1.0]);
-    let (_, c) = reconcile(&mut planner, &st, CODE, &change_material(101));
+    set_textures(&mut st, 101, 1..14);
+    let (_, c) = reconcile(&mut planner, &st, WIDE, &change_material(101));
     assert_eq!(c.process_variants_created, 1);
     assert_eq!(
         c.process_variants_freed, 0,
-        "two materials still use the old vector"
+        "two materials still use the other"
     );
 }
 
 #[test]
 fn replacement_invalidates_all_variants_and_dispose_frees_every_rid() {
-    let mut st = state();
+    let mut st = wide_state();
     let mut planner = gl();
-    reconcile(&mut planner, &st, CODE, &Touched::default());
+    reconcile(&mut planner, &st, WIDE, &Touched::default());
     let old: BTreeSet<_> = planner
         .process_variants
         .values()
@@ -229,7 +362,7 @@ fn replacement_invalidates_all_variants_and_dispose_frees_every_rid() {
     st.shaders.get_mut(&10).unwrap().hash = Some(Hash([2; 32]));
     let mut touched = Touched::default();
     touched.shaders.insert(10);
-    let (ops, c) = reconcile(&mut planner, &st, &format!("{CODE}\n// new code"), &touched);
+    let (ops, c) = reconcile(&mut planner, &st, &format!("{WIDE}\n// new code"), &touched);
     assert_eq!(c.process_variants_freed, 2);
     assert_eq!(c.process_variants_created, 2);
     assert_eq!(c.process_variants_resident, 0);
@@ -272,15 +405,15 @@ fn replacement_invalidates_all_variants_and_dispose_frees_every_rid() {
 
 #[test]
 fn removed_materials_release_references_and_sabotage_restores_uniforms() {
-    let mut st = state();
+    let mut st = wide_state();
     let mut planner = gl();
-    reconcile(&mut planner, &st, CODE, &Touched::default());
+    reconcile(&mut planner, &st, WIDE, &Touched::default());
     st.materials.remove(&102);
-    let (_, c) = reconcile(&mut planner, &st, CODE, &change_material(102));
+    let (_, c) = reconcile(&mut planner, &st, WIDE, &change_material(102));
     assert_eq!(c.process_variants_freed, 1);
     assert_eq!(c.process_variants_resident, -1);
     planner.sab = Sabotage::parse("no-process-variants");
-    let (_, c) = reconcile(&mut planner, &st, CODE, &Touched::default());
+    let (_, c) = reconcile(&mut planner, &st, WIDE, &Touched::default());
     assert_eq!(c.process_variants_freed, 1);
     assert_eq!(c.process_variants_resident, -1);
     assert!(planner.process_variants.is_empty());
@@ -292,15 +425,24 @@ fn removed_materials_release_references_and_sabotage_restores_uniforms() {
 
 #[test]
 fn delta_and_full_scan_emit_identical_variant_streams() {
-    let mut st = state();
+    let mut st = wide_state();
     let mut delta = gl();
     let mut full = gl();
     full.full_scan = true;
-    for index in 0..4 {
-        st.materials.get_mut(&102).unwrap().params[0].value =
-            ParamValue::Flat(vec![(index % 2) as f64, 0.0]);
-        let (a, _) = reconcile(&mut delta, &st, CODE, &change_material(102));
-        let (b, _) = reconcile(&mut full, &st, CODE, &change_material(102));
+    // The full scan visits every material, the delta one: the choice may not depend on it.
+    for (id, on) in [
+        (102, 1..14),
+        (102, 0..1),
+        (101, 14..16),
+        (103, 2..9),
+        (102, 1..14),
+        (101, 0..14),
+        (103, 9..18),
+        (101, 3..4),
+    ] {
+        set_textures(&mut st, id, on);
+        let (a, _) = reconcile(&mut delta, &st, WIDE, &change_material(id));
+        let (b, _) = reconcile(&mut full, &st, WIDE, &change_material(id));
         assert_eq!(a.words, b.words);
         assert_eq!(a.arena, b.arena);
     }
@@ -314,8 +456,8 @@ fn different_base_shaders_never_share_variants() {
     st.shaders.insert(20, other);
     st.materials.get_mut(&103).unwrap().shader = Some(20);
     let mut planner = gl();
-    let (_, c) = reconcile(&mut planner, &st, CODE, &Touched::default());
-    assert_eq!(c.process_variants_created, 3);
+    let (_, c) = reconcile(&mut planner, &st, &shareable(), &Touched::default());
+    assert_eq!(c.process_variants_created, 2);
     assert_ne!(
         planner.materials[&101].shader,
         planner.materials[&103].shader
@@ -345,8 +487,8 @@ fn omitted_switch_rebinds_to_default_and_resets_previously_sent_uniform() {
 }
 
 #[test]
-fn folded_switch_clears_previously_sent_uniform_across_code_changes() {
-    for supplied_when_folded in [false, true] {
+fn removed_switch_is_reset_across_code_changes() {
+    for supplied in [false, true] {
         let mut st = state();
         st.materials.remove(&102);
         st.materials.remove(&103);
@@ -365,24 +507,28 @@ fn folded_switch_clears_previously_sent_uniform_across_code_changes() {
             .iter()
             .any(|p| &*p.0 == "use_color_ramp"));
 
-        if !supplied_when_folded {
+        if !supplied {
             st.materials.get_mut(&101).unwrap().params.clear();
         }
         st.shaders.get_mut(&10).unwrap().hash = Some(Hash([2; 32]));
         let mut touched = change_material(101);
         touched.shaders.insert(10);
-        let folded =
+        let shared =
             "shader_type particles; uniform bool use_color_ramp = false; void process() {}";
-        let (second, c) = reconcile(&mut planner, &st, folded, &touched);
+        let (second, c) = reconcile(&mut planner, &st, shared, &touched);
         assert_eq!(c.process_variants_created, 1);
         assert_eq!(
-            c.param_sets, 1,
-            "count the nil reset of the previously sent switch"
+            c.param_sets,
+            i64::from(!supplied),
+            "only a removed switch is reset"
         );
-        assert!(!planner.materials[&101]
-            .params
-            .iter()
-            .any(|p| &*p.0 == "use_color_ramp"));
+        assert_eq!(
+            planner.materials[&101]
+                .params
+                .iter()
+                .any(|p| &*p.0 == "use_color_ramp"),
+            supplied
+        );
 
         st.materials.get_mut(&101).unwrap().params.clear();
         st.shaders.get_mut(&10).unwrap().hash = Some(Hash([3; 32]));
@@ -400,7 +546,7 @@ fn folded_switch_clears_previously_sent_uniform_across_code_changes() {
         });
         assert!(
             has_reset,
-            "a previously sent switch needs a nil reset (supplied={supplied_when_folded})"
+            "a previously sent switch needs a nil reset (supplied={supplied})"
         );
         assert!(planner.process_variants.is_empty());
     }
@@ -408,9 +554,9 @@ fn folded_switch_clears_previously_sent_uniform_across_code_changes() {
 
 #[test]
 fn shader_removal_frees_every_variant() {
-    let st = state();
+    let st = wide_state();
     let mut planner = gl();
-    reconcile(&mut planner, &st, CODE, &Touched::default());
+    reconcile(&mut planner, &st, WIDE, &Touched::default());
     let mut c = Counters::default();
     planner.free_shader(10, &mut OpBuf::default(), &mut c);
     assert_eq!(c.process_variants_freed, 2);
@@ -423,7 +569,7 @@ fn shader_removal_frees_every_variant() {
 
 #[test]
 fn default_texture_changes_reach_all_existing_variants() {
-    let mut st = state();
+    let mut st = wide_state();
     st.shaders
         .get_mut(&10)
         .unwrap()
@@ -434,59 +580,58 @@ fn default_texture_changes_reach_all_existing_variants() {
             tex: 900,
         });
     let mut planner = gl();
-    let (_, c) = reconcile(&mut planner, &st, CODE, &Touched::default());
+    let (_, c) = reconcile(&mut planner, &st, WIDE, &Touched::default());
     assert_eq!(c.default_texture_sets, 3, "base plus both variants");
     st.shaders.get_mut(&10).unwrap().default_textures.clear();
-    let (_, c) = reconcile(&mut planner, &st, CODE, &Touched::default());
+    let (_, c) = reconcile(&mut planner, &st, WIDE, &Touched::default());
     assert_eq!(c.default_texture_sets, 3, "clear base plus both variants");
     assert_eq!(c.process_variants_created, 0);
 }
 
 #[test]
-fn gl_op_stream_contains_folded_constants() {
+fn gl_op_stream_contains_guard_constants() {
     let mut planner = Planner::new();
     planner.gl_compatibility = true;
-    let (ops, _) = reconcile(&mut planner, &state(), CODE, &Touched::default());
+    let (ops, _) = reconcile(&mut planner, &state(), &shareable(), &Touched::default());
     let code = String::from_utf8_lossy(&ops.arena);
-    assert!(code.contains("const bool use_tex_param[2] = bool[2](true, false);"));
-    assert!(code.contains("const bool use_color_ramp = true;"));
+    assert!(code.contains("const bool rs_may_use_tex_param[2] = bool[2](true, false);"));
+    assert!(code.contains("const bool rs_may_use_color_ramp = true;"));
 }
 
 #[test]
-fn gl_matches_original_psv_bytes() {
+fn gl_matches_pinned_bytes() {
     let mut st = state();
     let mut planner = gl();
-    let (first, _) = reconcile(&mut planner, &st, CODE, &Touched::default());
+    let (first, _) = reconcile(&mut planner, &st, &shareable(), &Touched::default());
     st.materials.get_mut(&102).unwrap().params[0].value = ParamValue::Flat(vec![0.0, 1.0]);
-    let (changed, _) = reconcile(&mut planner, &st, CODE, &change_material(102));
-    assert_eq!(
-        digest(&first),
-        "7d5088c1b2d9d8031181f35eaccd0ff4ed83b63b5841a693994d111639dc1650"
-    );
-    assert_eq!(
-        digest(&changed),
-        "66a362e278c69a70e9a721fca976d4c0da93b38bfe3bac11d20ccadb35462a95"
-    );
+    let (changed, _) = reconcile(&mut planner, &st, &shareable(), &change_material(102));
+    // Every op word and arena byte, shader texts included.
+    assert_eq!([digest(&first), digest(&changed)], [
+            "144081c7d3895d8e9d991465ea61e56666f0c8211b019d209e5e1942b781037d",
+            "5d3d0f69f7eca02a1d66087f00dd068f38fc6efa8e158ea9e4766540309b3649"
+        ]);
 }
 
 #[test]
 fn steady_visits_use_cached_declarations_and_values() {
-    let st = state();
-    let mut planner = gl();
-    reconcile(&mut planner, &st, CODE, &Touched::default());
-    // Poison the retained source: only creating a new variant may read/tokenise it.
-    // Existing variants must resolve through the cached declarations and values.
-    planner.shaders.get_mut(&10).unwrap().process_code =
-        Some("uniform bool use_tex_param[UNKNOWN];".into());
-    let mut touched = Touched::default();
-    touched.materials.extend(st.materials.keys().copied());
-    let (ops, c) = reconcile(&mut planner, &st, CODE, &touched);
-    assert!(
-        ops.words.is_empty(),
-        "steady visits must not read process code"
-    );
-    assert_eq!(c.process_variants_created, 0);
-    assert_eq!(c.process_variants_freed, 0);
+    for code in [CODE.to_owned(), shareable()] {
+        let st = state();
+        let mut planner = gl();
+        reconcile(&mut planner, &st, &code, &Touched::default());
+        // Poison the retained source: only creating a new variant may read/tokenise it.
+        // Existing variants must resolve through the cached declarations and values.
+        planner.shaders.get_mut(&10).unwrap().process_code =
+            Some("uniform bool use_tex_param[UNKNOWN];".into());
+        let mut touched = Touched::default();
+        touched.materials.extend(st.materials.keys().copied());
+        let (ops, c) = reconcile(&mut planner, &st, &code, &touched);
+        assert!(
+            ops.words.is_empty(),
+            "steady visits must not read process code"
+        );
+        assert_eq!(c.process_variants_created, 0);
+        assert_eq!(c.process_variants_freed, 0);
+    }
 }
 
 /// Local CPU microbenchmark, independent of any renderer or frame pacing.

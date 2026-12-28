@@ -21,8 +21,9 @@ use crate::vt::{gd, Vt};
 use render_stream_core::apply::dynamic::DynamicMeshes;
 use render_stream_core::apply::payloads::MeshGeometry;
 use render_stream_core::apply::programs::{
-    fold_process_switches_from_decls, process_switch_decls, process_switch_values_from_decls,
-    process_switch_values_match, ProcessSwitchDecl, ProcessSwitchValues,
+    process_switch_decls, process_switch_values_from_decls, process_switches_fit,
+    shared_process_switches, unset_switch_arrays, write_process_switches, ProcessSwitchDecl,
+    ProcessSwitchValues,
 };
 use render_stream_core::delivery::DeliveryPrefs;
 use render_stream_core::payload::{self, MeshPayload, TexturePayload};
@@ -665,12 +666,13 @@ struct ShaderM {
     template: Option<Builtin>,
     /// "<name>/<index>" -> (name, index, texture serial), in insertion order.
     defaults: Vec<(String, Box<str>, i64, u64)>,
-    /// Rewritten process code, retained only for GLES3 shaders with foldable switches.
+    /// Rewritten process code, retained only for GLES3 shaders with sampler switches.
     process_code: Option<String>,
     /// Owned declarations whose source ranges address the retained rewritten process code.
     process_switches: Vec<ProcessSwitchDecl>,
 }
 
+/// A process shader and the sampler switches its variant allows.
 type ProcessVariantKey = (Id, ProcessSwitchValues);
 
 struct ProcessVariantM {

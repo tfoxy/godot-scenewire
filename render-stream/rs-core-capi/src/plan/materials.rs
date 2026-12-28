@@ -114,22 +114,36 @@ impl Planner {
         let entry = self.shaders.get(&shader)?;
         let code = entry.process_code.as_deref()?;
         if let Some(key) = self.materials[&material].process_variant.as_ref() {
-            if key.0 == shader
-                && process_switch_values_match(&entry.process_switches, params, &key.1)
-            {
+            if key.0 == shader && process_switches_fit(&entry.process_switches, params, &key.1) {
                 return Some(self.process_variants[key].handle);
             }
         }
-        let values = process_switch_values_from_decls(&entry.process_switches, params);
-        let key = (shader, values);
+        // Any variant that fits this material draws it. A new one also allows the switches of the
+        // shader's other materials where it can, so that few programs are ever compiled. Both choices read
+        // the state and the live variants only, never which materials this apply visits.
+        let decls = &entry.process_switches;
+        let fits = self
+            .process_variants
+            .keys()
+            .find(|k| k.0 == shader && process_switches_fit(decls, params, &k.1))
+            .cloned();
+        let key = fits.unwrap_or_else(|| {
+            let known = st
+                .materials
+                .values()
+                .filter(|m| m.status == EntryStatus::Ok && m.shader == Some(shader))
+                .map(|m| process_switch_values_from_decls(decls, &m.params));
+            let needed = process_switch_values_from_decls(decls, params);
+            (shader, shared_process_switches(decls, needed, known))
+        });
         if !self.process_variants.contains_key(&key) {
-            let folded = fold_process_switches_from_decls(code, &entry.process_switches, &key.1)?;
+            let limited = write_process_switches(code, decls, &key.1)?;
             let handle = self.handle(4);
             ops.op(Op::ShaderCreate, 1);
             ops.u(handle);
             ops.op(Op::ShaderSetCode, 1);
             ops.rid(RidRef::Shader(handle));
-            ops.bytes(folded.as_bytes());
+            ops.bytes(limited.as_bytes());
             for d in &st.shaders[&shader].default_textures {
                 let (rid, _) = self.texture_rid(st, d.tex);
                 ops.op(Op::ShaderSetDefaultTexture, 1);
@@ -285,6 +299,19 @@ impl Planner {
                                 stubbed = s;
                                 c.shaders_subparticles_stubbed += 1;
                                 stubbed.as_str()
+                            }
+                            None => code,
+                        }
+                    }
+                    _ => code,
+                };
+                let looped;
+                let code = match (self.gl_compatibility, e.mode) {
+                    (true, Some(ShaderMode::Particles)) => {
+                        match render_stream_core::apply::programs::loop_turbulence(code) {
+                            Some(s) => {
+                                looped = s;
+                                looped.as_str()
                             }
                             None => code,
                         }
@@ -563,7 +590,8 @@ impl Planner {
             if self.sab.stale_param && !is_new {
                 continue;
             }
-            let mut wanted: BTreeSet<&str> = BTreeSet::new();
+            let mut wanted: BTreeSet<&str> = e.params.iter().map(|p| &*p.name).collect();
+            let repeated = wanted.len() < e.params.len();
             // PFB: a RendererRD host's particles shader read its colour uniforms linearized.
             let linear = self.gl_compatibility
                 && self.host_linear_colors
@@ -572,29 +600,15 @@ impl Planner {
                     .shader
                     .and_then(|s| st.shaders.get(&s))
                     .is_some_and(|s| s.mode == Some(ShaderMode::Particles));
-            for (i, p) in e.params.iter().enumerate() {
+            let limited = self.materials[&id].process_variant.as_ref();
+            let decls = limited.map_or(&[][..], |key| &self.shaders[&key.0].process_switches);
+            let unset: Vec<_> = unset_switch_arrays(decls, &e.params).collect();
+            let given = e
+                .params
+                .iter()
+                .filter(|p| !unset.iter().any(|array| array.name == p.name));
+            for (i, p) in given.chain(unset.iter().copied()).enumerate() {
                 wanted.insert(&p.name);
-                if self.materials[&id]
-                    .process_variant
-                    .as_ref()
-                    .is_some_and(|key| key.1.iter().any(|(name, _)| name == &*p.name))
-                {
-                    // Godot retains material parameters across shader rebinds. Clear any value
-                    // we sent before folding, so it cannot override a later shader's default.
-                    if self.materials[&id].params.iter().any(|x| x.0 == p.name) {
-                        ops.op(Op::MaterialSetParam, 1);
-                        ops.rid(RidRef::Material(h));
-                        ops.bytes(p.name.as_bytes());
-                        ops.bytes(&[crate::vt::T_NIL]);
-                        c.param_sets += 1;
-                    }
-                    self.materials
-                        .get_mut(&id)
-                        .unwrap()
-                        .params
-                        .retain(|x| x.0 != p.name);
-                    continue;
-                }
                 let converted;
                 let p = match &p.value {
                     ParamValue::Flat(v) if linear && p.ty == VariantType::Color => {
@@ -612,7 +626,7 @@ impl Planner {
                     _ => p,
                 };
                 let m = &self.materials[&id];
-                // Held names usually follow the entry order; folded switches can shift them.
+                // Held names usually follow the entry order; a parameter that came or went shifts them.
                 let at = if m.params.get(i).is_some_and(|x| x.0 == p.name) {
                     Some(i)
                 } else {
@@ -680,7 +694,7 @@ impl Planner {
                 }
             }
             // MRA: what decides whether a later apply must visit this material again.
-            if timed || wanted.len() < e.params.len() {
+            if timed || repeated {
                 self.mat_walk.always.insert(id);
             } else {
                 self.mat_walk.always.remove(&id);
