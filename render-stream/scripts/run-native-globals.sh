@@ -42,7 +42,9 @@ check() {
 }
 SEQS="$(check seqs "$RECORDING")"
 
-BINARY="$(mise which godot)"
+source "$HERE/lib/receiver-engine.sh"
+receiver_prepare "$RECEIVER_DIR"
+receiver_import
 leg_env() {
 	local dir="$1"
 	rm -rf "$dir"
@@ -62,7 +64,9 @@ if [ "$HEADLESS" = 1 ]; then
 	dir="$OUT/headless"
 	mapfile -t env_words < <(leg_env "$dir")
 	code=0
-	env "${env_words[@]}" timeout 90 "$BINARY" --headless --path "$RECEIVER_DIR" >"$dir/stdout.log" 2>&1 || code=$?
+	receiver_guard "$RECEIVER_DIR" "$RECEIVER_BINARY" --headless
+	receiver_evidence "$dir" "$RECEIVER_BINARY" "$RECEIVER_LAUNCH_HASH"
+	env -C "$RECEIVER_DIR" "${env_words[@]}" timeout 90 "$RECEIVER_BINARY" --headless >"$dir/stdout.log" 2>&1 || code=$?
 	if ! replayed "$code" "$dir/stdout.log"; then
 		echo "headless: FAIL (see $dir/stdout.log)"
 		exit 1

@@ -188,7 +188,8 @@ run_receiver() {
 		trap '[ -n "$RX_PID" ] && kill -KILL "$RX_PID" 2>/dev/null; gs_teardown "'"$dir"'/gamescope" || true' EXIT
 		gs_start 1920 1080 "$dir/gamescope"
 		GS_GODOT_ENV=("${env[@]}" RS_RECEIVER_CACHE_DIR="$dir/cache")
-		gs_launch_godot "$GS_DISPLAY" "$BINARY" "$EXPERIMENT_DIR/receiver" "$dir/stdout.log" --max-fps 60 --resolution 1920x1080
+		receiver_prepare "$EXPERIMENT_DIR/receiver" "$dir" && receiver_import "$dir/receiver-import.log" || exit 1
+		gs_launch_godot "$GS_DISPLAY" "$RECEIVER_BINARY" "$RECEIVER_DIR" "$dir/stdout.log" --max-fps 60 --resolution 1920x1080 || exit 1
 		RX_PID="$GS_LAST_GODOT_PID"
 		wait "$RX_PID"
 		echo "$?" >"$dir/exit.txt"

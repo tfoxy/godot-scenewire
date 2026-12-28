@@ -275,6 +275,8 @@ async function buildProvenance(
     adapter?: { vendor?: string; name?: string; api_version?: string };
   }>(join(rdir, "perf.json"));
   const receiver = {
+    engine_sha256: input?.receiver_engine_sha256 ?? "unknown",
+    editor_sha256: input?.receiver_editor_sha256 ?? "unknown",
     project_sha256: input?.receiver_project_sha256 ?? "unknown",
     rendering_method: perf?.rendering_method ?? "gl_compatibility",
     adapter: {

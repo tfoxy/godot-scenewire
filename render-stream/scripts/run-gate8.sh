@@ -546,6 +546,8 @@ fi
 
 echo "run-gate8: evidence directory: $OUT (groups: ${GROUPS_RUN[*]})"
 printf '{"path": "%s", "sha256": "%s"}\n' "$BINARY" "$ACTUAL_BINARY_SHA256" >"$OUT/binary.json"
+receiver_prepare "$RECEIVER_DIR" "$OUT"
+receiver_import "$OUT/receiver-import.log"
 {
 	printf '{"groups_run": ['
 	sep=""
@@ -628,7 +630,7 @@ run_import_g8t() {
 	LEG_ENV=()
 	run_headless "$OUT/import/fixture" none -- mise exec -- godot --headless --path "$FIXTURE_DIR" --import
 	LEG_ENV=()
-	run_headless "$OUT/import/receiver" none -- mise exec -- godot --headless --path "$RECEIVER_DIR" --import
+	run_headless "$OUT/import/receiver" none -- "$RECEIVER_EDITOR" --headless --path "$RECEIVER_DIR" --import
 	local leg
 	for leg in sources fixture receiver; do
 		if [ "$(cat "$OUT/import/$leg/exit-code.txt")" != "0" ]; then
@@ -781,7 +783,7 @@ run_import_g8a() {
 	LEG_ENV=()
 	run_headless "$OUT/g8a/import/fixture" none -- mise exec -- godot --headless --path "$G8A_FIXTURE_DIR" --import
 	LEG_ENV=()
-	run_headless "$OUT/g8a/import/receiver" none -- mise exec -- godot --headless --path "$RECEIVER_DIR" --import
+	run_headless "$OUT/g8a/import/receiver" none -- "$RECEIVER_EDITOR" --headless --path "$RECEIVER_DIR" --import
 	local leg
 	for leg in sources fixture receiver; do
 		if [ "$(cat "$OUT/g8a/import/$leg/exit-code.txt")" != "0" ]; then
@@ -1030,7 +1032,7 @@ run_import_g8h() {
 	LEG_ENV=()
 	run_headless "$OUT/g8h/import/fixture" none -- mise exec -- godot --headless --path "$G8H_FIXTURE_DIR" --import
 	LEG_ENV=()
-	run_headless "$OUT/g8h/import/receiver" none -- mise exec -- godot --headless --path "$RECEIVER_DIR" --import
+	run_headless "$OUT/g8h/import/receiver" none -- "$RECEIVER_EDITOR" --headless --path "$RECEIVER_DIR" --import
 	local leg
 	for leg in fixture receiver; do
 		if [ "$(cat "$OUT/g8h/import/$leg/exit-code.txt")" != "0" ]; then
@@ -1099,7 +1101,7 @@ run_import_g8c() {
 	LEG_ENV=()
 	run_headless "$OUT/g8c/import/fixture" none -- mise exec -- godot --headless --path "$G8C_FIXTURE_DIR" --import
 	LEG_ENV=()
-	run_headless "$OUT/g8c/import/receiver" none -- mise exec -- godot --headless --path "$RECEIVER_DIR" --import
+	run_headless "$OUT/g8c/import/receiver" none -- "$RECEIVER_EDITOR" --headless --path "$RECEIVER_DIR" --import
 	local leg
 	for leg in fixture receiver; do
 		if [ "$(cat "$OUT/g8c/import/$leg/exit-code.txt")" != "0" ]; then
@@ -1198,7 +1200,7 @@ run_import_g8ctl() {
 	echo "run-gate8: g8ctl import (fixture, receiver)"
 	LEG_ENV=()
 	run_headless "$OUT/g8ctl/import/fixture" none -- mise exec -- godot --headless --path "$G8CTL_FIXTURE_DIR" --import
-	run_headless "$OUT/g8ctl/import/receiver" none -- mise exec -- godot --headless --path "$RECEIVER_DIR" --import
+	run_headless "$OUT/g8ctl/import/receiver" none -- "$RECEIVER_EDITOR" --headless --path "$RECEIVER_DIR" --import
 	[ -f "$OUT/g8ctl/import/fixture/skipped-by-tier.txt" ] && return 0
 	if [ "$(cat "$OUT/g8ctl/import/fixture/exit-code.txt")" != "0" ]; then
 		echo "run-gate8: g8ctl import (fixture) failed, see $OUT/g8ctl/import/fixture/stdout.log" >&2
@@ -1262,7 +1264,7 @@ run_import_g8ctsp() {
 	echo "run-gate8: g8ctsp import (fixture, receiver)"
 	LEG_ENV=()
 	run_headless "$OUT/g8ctsp/import/fixture" none -- mise exec -- godot --headless --path "$G8CTSP_FIXTURE_DIR" --import
-	run_headless "$OUT/g8ctsp/import/receiver" none -- mise exec -- godot --headless --path "$RECEIVER_DIR" --import
+	run_headless "$OUT/g8ctsp/import/receiver" none -- "$RECEIVER_EDITOR" --headless --path "$RECEIVER_DIR" --import
 	[ -f "$OUT/g8ctsp/import/fixture/skipped-by-tier.txt" ] && return 0
 	if [ "$(cat "$OUT/g8ctsp/import/fixture/exit-code.txt")" != "0" ]; then
 		echo "run-gate8: g8ctsp import (fixture) failed, see $OUT/g8ctsp/import/fixture/stdout.log" >&2
@@ -1380,7 +1382,7 @@ run_import_g8cg() {
 	LEG_ENV=()
 	run_headless "$OUT/g8cg/import/fixture" none -- mise exec -- godot --headless --path "$G8CG_FIXTURE_DIR" --import
 	LEG_ENV=()
-	run_headless "$OUT/g8cg/import/receiver" none -- mise exec -- godot --headless --path "$RECEIVER_DIR" --import
+	run_headless "$OUT/g8cg/import/receiver" none -- "$RECEIVER_EDITOR" --headless --path "$RECEIVER_DIR" --import
 	local leg
 	for leg in fixture receiver; do
 		[ -f "$OUT/g8cg/import/$leg/skipped-by-tier.txt" ] && continue
@@ -1474,7 +1476,7 @@ run_import_g8mm() {
 	LEG_ENV=()
 	run_headless "$OUT/g8mm/import/fixture" none -- mise exec -- godot --headless --path "$G8MM_FIXTURE_DIR" --import
 	LEG_ENV=()
-	run_headless "$OUT/g8mm/import/receiver" none -- mise exec -- godot --headless --path "$RECEIVER_DIR" --import
+	run_headless "$OUT/g8mm/import/receiver" none -- "$RECEIVER_EDITOR" --headless --path "$RECEIVER_DIR" --import
 	local leg
 	for leg in fixture receiver; do
 		[ -f "$OUT/g8mm/import/$leg/skipped-by-tier.txt" ] && continue
@@ -1720,7 +1722,11 @@ run_import_g8pt() {
 		[ "$leg" = ptc-fixture ] && project="$G8PTC_FIXTURE_DIR"
 		[ "$leg" = receiver ] && project="$RECEIVER_DIR"
 		LEG_ENV=()
-		run_headless "$OUT/g8pt/import/$leg" none -- mise exec -- godot --headless --path "$project" --import
+		if [[ "$project" == "$RECEIVER_DIR" ]]; then
+			run_headless "$OUT/g8pt/import/$leg" none -- "$RECEIVER_EDITOR" --headless --path "$project" --import
+		else
+			run_headless "$OUT/g8pt/import/$leg" none -- mise exec -- godot --headless --path "$project" --import
+		fi
 		[ -f "$OUT/g8pt/import/$leg/skipped-by-tier.txt" ] && continue
 		if [ "$(cat "$OUT/g8pt/import/$leg/exit-code.txt")" != "0" ]; then
 			echo "run-gate8: g8pt import ($leg) failed, see $OUT/g8pt/import/$leg/stdout.log" >&2
@@ -2073,7 +2079,11 @@ run_import_g8w11() {
 		[ "$leg" = mesh ] && project="$G8W11_MESH_DIR"
 		[ "$leg" = receiver ] && project="$RECEIVER_DIR"
 		LEG_ENV=()
-		run_headless "$OUT/g8w11/import/$leg" none -- mise exec -- godot --headless --path "$project" --import
+		if [[ "$project" == "$RECEIVER_DIR" ]]; then
+			run_headless "$OUT/g8w11/import/$leg" none -- "$RECEIVER_EDITOR" --headless --path "$project" --import
+		else
+			run_headless "$OUT/g8w11/import/$leg" none -- mise exec -- godot --headless --path "$project" --import
+		fi
 		[ -f "$OUT/g8w11/import/$leg/skipped-by-tier.txt" ] && continue
 		if [ "$(cat "$OUT/g8w11/import/$leg/exit-code.txt")" != "0" ]; then
 			echo "run-gate8: g8w11 import ($leg) failed, see $OUT/g8w11/import/$leg/stdout.log" >&2
@@ -2826,7 +2836,7 @@ run_g8w11_coding_native_leg() {
 				${RECEIVER_EXTRA_ENV[@]+"${RECEIVER_EXTRA_ENV[@]}"}
 			)
 			[ -n "${spec#*:}" ] && LEG_ENV+=(RS_RECEIVER_LIVE_CODING="${spec#*:}")
-			start_headless_bg "$dir/$name" -- "$BINARY" --headless --path "$RECEIVER_DIR"
+			start_headless_bg "$dir/$name" -- "$RECEIVER_BINARY" --headless
 			pids+=("$BG_PID")
 			names+=("$name")
 		done
@@ -3119,7 +3129,7 @@ run_import_g8m() {
 	LEG_ENV=()
 	run_headless "$OUT/g8m/import/fixture" none -- mise exec -- godot --headless --path "$G8M_FIXTURE_DIR" --import
 	LEG_ENV=()
-	run_headless "$OUT/g8m/import/receiver" none -- mise exec -- godot --headless --path "$RECEIVER_DIR" --import
+	run_headless "$OUT/g8m/import/receiver" none -- "$RECEIVER_EDITOR" --headless --path "$RECEIVER_DIR" --import
 	local leg
 	for leg in fixture receiver; do
 		if [ "$(cat "$OUT/g8m/import/$leg/exit-code.txt")" != "0" ]; then
@@ -4383,7 +4393,7 @@ run_import_g8htr() {
 	LEG_ENV=()
 	run_headless "$OUT/g8htr/import/adopt-fixture" none -- mise exec -- godot --headless --path "$G8A_FIXTURE_DIR" --import
 	LEG_ENV=()
-	run_headless "$OUT/g8htr/import/receiver" none -- mise exec -- godot --headless --path "$RECEIVER_DIR" --import
+	run_headless "$OUT/g8htr/import/receiver" none -- "$RECEIVER_EDITOR" --headless --path "$RECEIVER_DIR" --import
 	local leg
 	for leg in tex-sources tex-fixture adopt-sources adopt-fixture receiver; do
 		if [ "$(cat "$OUT/g8htr/import/$leg/exit-code.txt")" != "0" ]; then
@@ -5106,7 +5116,7 @@ run_import_g8hint() {
 	LEG_ENV=()
 	run_headless "$OUT/g8hint/import/fixture" none -- mise exec -- godot --headless --path "$G8HINT_FIXTURE_DIR" --import
 	LEG_ENV=()
-	run_headless "$OUT/g8hint/import/receiver" none -- mise exec -- godot --headless --path "$RECEIVER_DIR" --import
+	run_headless "$OUT/g8hint/import/receiver" none -- "$RECEIVER_EDITOR" --headless --path "$RECEIVER_DIR" --import
 	local leg
 	for leg in sources fixture receiver; do
 		if [ "$(cat "$OUT/g8hint/import/$leg/exit-code.txt")" != "0" ]; then
@@ -5200,7 +5210,7 @@ run_g8hint_live() {
 			RS_RECEIVER_MODE=live RS_RECEIVER_URL="ws://127.0.0.1:$port/render-stream" RS_RECEIVER_PROTOCOL=24
 			RS_RECEIVER_OUT="$recv/applied.json" RS_RECEIVER_CACHE_DIR="$recv/cache"
 		)
-		start_headless_bg "$recv" -- "$BINARY" --headless --path "$RECEIVER_DIR"
+		start_headless_bg "$recv" -- "$RECEIVER_BINARY" --headless
 		[ -n "$BG_PID" ] && finish_bg "$recv" "$BG_PID" "$HEADLESS_TIMEOUT_S"
 		wait "$probe_pid" 2>/dev/null || true
 	fi

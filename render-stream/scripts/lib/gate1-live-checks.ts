@@ -1558,10 +1558,17 @@ export async function checkLiveReceiverNeverLoadedFixture(
     (await readTextOrUndefined(join(legDir, "argv.txt")))
       ?.split("\n")
       .map((l) => l.trim()) ?? [];
-  const i = argv.indexOf("--path");
-  if (i < 0 || argv[i + 1] !== paths.receiverProjectDir)
+  const cwd = (await readTextOrUndefined(join(legDir, "env.txt")))
+    ?.split("\n")
+    .filter((line) => line.startsWith("PWD="));
+  if (
+    argv[0] !== join(paths.receiverProjectDir, "receiver-engine.x86_64") ||
+    argv.includes("--path") ||
+    cwd?.length !== 1 ||
+    cwd[0] !== `PWD=${paths.receiverProjectDir}`
+  )
     problems.push(
-      `live-headless argv.txt does not pass --path ${paths.receiverProjectDir}`,
+      "receiver must start the project link from its project directory without --path",
     );
   const logs = [...G1C_CLASSIFIED_LEGS].map((l) =>
     join(evals.get(l)?.receiverDir ?? join(outDir, l), "stdout.log"),
@@ -1574,7 +1581,7 @@ export async function checkLiveReceiverNeverLoadedFixture(
   }
   return check(
     "receiver-never-loaded-fixture-live",
-    "the headless live receiver's trace opens nothing under fixtures/ and does open (writes) its received.rs24; argv passes --path <abs receiver>; no live receiver log has a [fixture] line",
+    "the headless live receiver's trace opens nothing under fixtures/ and does open (writes) its received.rs24; the receiver starts its link from the project directory without --path; no live receiver log has a [fixture] line",
     problems,
     `0 fixture opens; ${logs.length} live receiver logs clean`,
     [stracePath, ...logs],

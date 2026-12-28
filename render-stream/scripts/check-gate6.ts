@@ -75,6 +75,7 @@ export interface Gate6Report {
   schema: "render-stream-gate6-report/1";
   generated_at: string;
   binary: { path: string | null; sha256: string | null };
+  receiver_binary: { path: string | null; sha256: string | null };
   gate_passed: boolean;
   groups: { run: string[]; landed: string[]; not_run: string[] };
   legs: Record<
@@ -133,11 +134,18 @@ export async function buildGate6Report(out: string): Promise<Gate6Report> {
   const binary = await readJson<{ path?: string; sha256?: string }>(
     join(out, "binary.json"),
   );
+  const receiver_binary = await readJson<{ path?: string; sha256?: string }>(
+    join(out, "receiver-binary.json"),
+  );
   const run = legsJson?.groups_run ?? [];
   const report: Gate6Report = {
     schema: "render-stream-gate6-report/1",
     generated_at: new Date().toISOString(),
     binary: { path: binary?.path ?? null, sha256: binary?.sha256 ?? null },
+    receiver_binary: {
+      path: receiver_binary?.path ?? null,
+      sha256: receiver_binary?.sha256 ?? null,
+    },
     gate_passed: false,
     groups: {
       run,

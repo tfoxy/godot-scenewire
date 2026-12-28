@@ -431,6 +431,8 @@ if [ "$NEED_GODOT" = "1" ]; then
 	printf '{"path": "%s", "sha256": "%s"}\n' "$BINARY" "$(sha256sum "$BINARY" | awk '{print $1}')" >"$OUT/binary.json"
 	# shellcheck source=lib/gamescope.sh
 	source "$SCRIPT_DIR/lib/gamescope.sh"
+	receiver_prepare "$RECEIVER_DIR" "$OUT"
+	receiver_import "$OUT/receiver-import.log"
 	set -euo pipefail
 	HAVE_STRACE=0
 	command -v strace >/dev/null 2>&1 && HAVE_STRACE=1
@@ -456,7 +458,11 @@ fi
 godot_import() {
 	local dir="$1" project="$2"
 	LEG_ENV=()
-	run_headless "$dir" none -- mise exec -- godot --headless --path "$project" --import
+	if [[ "$project" == "$RECEIVER_DIR" ]]; then
+		run_headless "$dir" none -- "$RECEIVER_EDITOR" --headless --path "$project" --import
+	else
+		run_headless "$dir" none -- mise exec -- godot --headless --path "$project" --import
+	fi
 	if [ "$(cat "$dir/exit-code.txt")" != "0" ]; then
 		echo "run-gate7: import of $project failed, see $dir/stdout.log" >&2
 		exit 1
@@ -527,7 +533,7 @@ run_g7_bench() {
 		godot_import "$B/import-receiver" "$RECEIVER_DIR"
 	fi
 	echo "run-gate7: g7-bench: native arm (receiver.gd file mode, headless)"
-	bench --arm native "${common[@]}" --out "$B" --binary "$BINARY" --receiver-dir "$RECEIVER_DIR"
+	bench --arm native "${common[@]}" --out "$B" --binary "$RECEIVER_BINARY" --receiver-dir "$RECEIVER_DIR"
 }
 
 if [ "${#SOURCE_GATES[@]}" -gt 0 ]; then

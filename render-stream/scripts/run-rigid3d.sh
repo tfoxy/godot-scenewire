@@ -562,11 +562,16 @@ PY
 	shopt -u dotglob nullglob
 	mkdir -p "$secret/receiver/ext/build"
 	cp -- "$receiver_library" "$secret/receiver/ext/build/"
+	local RECEIVER_PRIVATE_DIR="$secret"
+	receiver_prepare "$secret/receiver" "$dir"
 	import_project() {
+		local program="$editor"
+		if [[ "$1" == receiver ]]; then program="$RECEIVER_EDITOR"; fi
+		HOST_EDITOR="$editor" receiver_guard "$secret/$1" "$program" --headless --path "$secret/$1" --import || return 1
 		exec env -u DISPLAY -u WAYLAND_DISPLAY "${GS_STRIP_ARGS[@]}" \
 			XDG_CONFIG_HOME="$secret/$1-xdg/config" XDG_DATA_HOME="$secret/$1-xdg/data" \
 			XDG_CACHE_HOME="$secret/$1-xdg/cache" RIGID3D_PROCESS_MARK="$launch_mark" \
-			timeout --kill-after=5s 60s "$editor" --headless --path "$secret/$1" --import 2>&1
+			timeout --kill-after=5s 60s "$program" --headless --path "$secret/$1" --import 2>&1
 	}
 	# The import editors and the drivers carry this mark, by which cleanup finds what they leave.
 	launch_mark="${secret##*/}"
@@ -600,10 +605,12 @@ PY
 		local name="$1" display="$2" project="$3" log="$4"
 		shift 4
 		local args=(--audio-driver Dummy --resolution 640x360 --max-fps 60 -- "$@")
-		gs_launch_godot "$display" "$release" "$project" "$log" "${args[@]}"
+		local program="$release"
+		if [[ "$project" == "$RECEIVER_DIR" ]]; then program="$RECEIVER_BINARY"; fi
+		gs_launch_godot "$display" "$program" "$project" "$log" "${args[@]}"
 		printf -v "${name}_pid" '%s' "$GS_LAST_GODOT_PID"
 		# gs_launch_godot adds these project and renderer arguments.
-		record_command "$name" "$release" --path "$project" --rendering-driver opengl3 --display-driver x11 "${args[@]}"
+		record_command "$name" "${RENDER_ARGV[@]}"
 	}
 	launch_game host "$host_display" "$secret/host" "$dir/host/godot.log" "${host_args[@]}"
 	local info port view_port

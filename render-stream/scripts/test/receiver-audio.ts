@@ -10,6 +10,7 @@
 // A second run over each carrier plays the host's MP3 sample through a relay here that holds back
 // the later part of the file: the sample is heard while its last piece has not arrived, nothing is
 // asked for before the first play or by the second, and the WAV variant is not asked for.
+
 import { execFileSync, spawn } from "node:child_process";
 import { createSocket, type Socket as Datagrams } from "node:dgram";
 import {
@@ -23,6 +24,7 @@ import { type AddressInfo, connect, createServer, type Socket } from "node:net";
 import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
+import { checkReceiver } from "../lib/receiver-engine";
 
 const RS = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const HOST = join(RS, "capture/build/rs_live_host");
@@ -517,32 +519,30 @@ async function play(
     mkdirSync(out);
     const logPath = join(dir, "godot.log");
     const log = openSync(logPath, "w");
-    const run = spawn(
-      godot,
-      [
-        "--headless",
-        "--path",
-        RECEIVER,
-        "--script",
-        "res://tests/audio_play_selftest.gd",
-      ],
-      {
-        env: {
-          ...process.env,
-          LD_PRELOAD: probe,
-          RS_AUDIO_CARRIER: carrier,
-          ...served.env(values),
-          RS_AUDIO_CREDENTIAL_FILE: join(dir, "live-track-audio-token"),
-          RS_AUDIO_VIEW_TOKEN: VIEW_TOKEN,
-          RS_AUDIO_COMMANDS: commands,
-          RS_AUDIO_OUT: out,
-          RS_AUDIO_MP3: mp3 ? "1" : "",
-        },
-        stdio: ["ignore", log, log],
-        timeout: 180000,
-        killSignal: "SIGKILL",
+    const argv = [
+      "--headless",
+      "--path",
+      RECEIVER,
+      "--script",
+      "res://tests/audio_play_selftest.gd",
+    ];
+    checkReceiver(RECEIVER, godot, dir, argv);
+    const run = spawn(godot, argv, {
+      env: {
+        ...process.env,
+        LD_PRELOAD: probe,
+        RS_AUDIO_CARRIER: carrier,
+        ...served.env(values),
+        RS_AUDIO_CREDENTIAL_FILE: join(dir, "live-track-audio-token"),
+        RS_AUDIO_VIEW_TOKEN: VIEW_TOKEN,
+        RS_AUDIO_COMMANDS: commands,
+        RS_AUDIO_OUT: out,
+        RS_AUDIO_MP3: mp3 ? "1" : "",
       },
-    );
+      stdio: ["ignore", log, log],
+      timeout: 180000,
+      killSignal: "SIGKILL",
+    });
     const code = await new Promise((r) =>
       run.on("exit", (status, signal) => r(status ?? signal)),
     );

@@ -165,6 +165,8 @@ mkdir -p "$OUT"
 OUT="$(realpath "$OUT")"
 echo "run-gate3: evidence directory: $OUT (groups: ${GROUPS_RUN[*]})"
 printf '{"path": "%s", "sha256": "%s"}\n' "$BINARY" "$ACTUAL_BINARY_SHA256" >"$OUT/binary.json"
+receiver_prepare "$RECEIVER_DIR" "$OUT"
+receiver_import "$OUT/receiver-import.log"
 {
 	printf '{"groups_run": ['
 	sep=""
@@ -289,7 +291,7 @@ run_g3b() {
 	# import: the release template cannot load a loose project until the editor generated .godot/.
 	echo "run-gate3: import (receiver)"
 	LEG_ENV=()
-	run_headless "$OUT/import/receiver" none -- mise exec -- godot --headless --path "$RECEIVER_DIR" --import
+	run_headless "$OUT/import/receiver" none -- "$RECEIVER_EDITOR" --headless --path "$RECEIVER_DIR" --import
 	if [ "$(cat "$OUT/import/receiver/exit-code.txt")" != "0" ]; then
 		echo "run-gate3: import of $RECEIVER_DIR failed, see $OUT/import/receiver/stdout.log" >&2
 		exit 1
@@ -376,7 +378,11 @@ run_g3c() {
 		local project_dir="$XFORM_DIR"
 		[ "$project" = "receiver" ] && project_dir="$RECEIVER_DIR"
 		LEG_ENV=()
-		run_headless "$OUT/import-xform/$project" none -- mise exec -- godot --headless --path "$project_dir" --import
+		if [[ "$project_dir" == "$RECEIVER_DIR" ]]; then
+			run_headless "$OUT/import-xform/$project" none -- "$RECEIVER_EDITOR" --headless --path "$project_dir" --import
+		else
+			run_headless "$OUT/import-xform/$project" none -- mise exec -- godot --headless --path "$project_dir" --import
+		fi
 		if [ "$(cat "$OUT/import-xform/$project/exit-code.txt")" != "0" ]; then
 			echo "run-gate3: import of $project_dir failed, see $OUT/import-xform/$project/stdout.log" >&2
 			exit 1

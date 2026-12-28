@@ -470,6 +470,8 @@ async function buildTopLevel(matrixDir: string, setDir: string): Promise<void> {
         hooks_planned: Object.keys(calibration?.slots ?? {}).length,
       },
       receiver: {
+        engine_sha256: input?.receiver_engine_sha256 ?? "unknown",
+        editor_sha256: input?.receiver_editor_sha256 ?? "unknown",
         project_sha256: input?.receiver_project_sha256 ?? "unknown",
         rendering_method: renderingMethod,
         adapter: {

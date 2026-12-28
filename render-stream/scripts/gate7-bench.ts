@@ -1,4 +1,5 @@
 #!/usr/bin/env -S pnpm exec tsx --conditions=development
+
 // Gate 7 decode/apply microbench driver. One
 // command per receiver arm and environment, called by run-gate7.sh's g7-bench group (and directly
 // by G7m):
@@ -62,7 +63,6 @@ import {
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-
 import { build } from "esbuild";
 import { readReplayArms, readReplayWindows } from "../web/bench/policy";
 import {
@@ -111,6 +111,7 @@ import {
   tableRows,
 } from "./lib/gate7x-bench";
 import { type QuietHold, quietAcquire } from "./lib/quiet-lock";
+import { checkReceiver } from "./lib/receiver-engine";
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const BENCH_DIR = join(SCRIPT_DIR, "..", "web", "bench");
@@ -607,6 +608,7 @@ function strippedEnv(extra: Record<string, string>): Record<string, string> {
 }
 
 function runProcess(
+  cwd: string,
   argv: string[],
   env: Record<string, string>,
   dir: string,
@@ -615,6 +617,7 @@ function runProcess(
   mkdirSync(dir, { recursive: true });
   return new Promise((res) => {
     const child = spawn(argv[0], argv.slice(1), {
+      cwd,
       env,
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -650,6 +653,7 @@ async function runNativeArm(
     const legDir = join(args.out, leg);
     const cache = join(legDir, "cache");
     await rm(cache, { recursive: true, force: true });
+    let binarySha256: string | undefined;
     const perRepeat: {
       repeat: number;
       perf: NativePerfJson | null;
@@ -677,20 +681,29 @@ async function runNativeArm(
         ...(args.taskset ? ["taskset", "-c", args.taskset] : []),
         binary,
         "--headless",
-        "--path",
-        receiverDir,
       ];
       await mkdir(dir, { recursive: true });
       await writeFile(join(dir, "argv.txt"), `${argv.join("\n")}\n`);
       await writeFile(
         join(dir, "env.txt"),
-        `${Object.entries(env)
+        `PWD=${receiverDir}\n${Object.entries(env)
           .filter(([k]) => k.startsWith("RS_"))
           .map(([k, v]) => `${k}=${v}`)
           .join("\n")}\n`,
       );
+      checkReceiver(receiverDir, binary, dir, ["--headless"]);
       const t0 = Date.now();
-      const exit = await runProcess(argv, env, dir, 300_000);
+      const exit = await runProcess(receiverDir, argv, env, dir, 300_000);
+      const engine = JSON.parse(
+        await readFile(join(dir, "receiver-binary.json"), "utf8"),
+      ) as { path: string; sha256: string };
+      if (
+        engine.path !== binary ||
+        !engine.sha256 ||
+        (binarySha256 && binarySha256 !== engine.sha256)
+      )
+        throw new Error(`${leg}: inconsistent receiver binary across repeats`);
+      binarySha256 = engine.sha256;
       console.log(
         `gate7-bench: ${leg} ${r < args.warmup ? "warmup" : `repeat ${r - args.warmup}`} exit=${exit} ${Date.now() - t0} ms`,
       );
@@ -713,6 +726,7 @@ async function runNativeArm(
       {
         kind: "native",
         binary,
+        binary_sha256: binarySha256,
         core: args.core,
         taskset: args.taskset ?? null,
       },

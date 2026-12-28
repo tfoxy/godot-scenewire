@@ -53,6 +53,7 @@
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+source "$SCRIPT_DIR/lib/receiver-engine.sh"
 
 cache_root() {
 	if [ -n "${GSW_SOURCE_CACHE:-}" ]; then
@@ -166,12 +167,14 @@ lookup)
 	key="$1" gate="$2" legs="$3"
 	root="$(cache_root)"
 	[ -d "$root" ] || exit 1
+	receiver_template_setup
+	receiver_editor_setup ""
 	exec 8>>"$root/.prune.lock"
 	flock -s 8
 	for name in "$(entry_name "$gate" "$legs")" "$(entry_name "$gate" all)"; do
 		d="$root/$key/$name"
 		if [ -f "$d/cache.json" ] && [ -f "$d/gate7-source.json" ] &&
-			grep -q "\"source_key\": \"$key\"" "$d/gate7-source.json"; then
+			receiver_matches "$d" "$key"; then
 			touch "$root/$key/.last-used" 2>/dev/null || true
 			if [ -n "$lease" ] && tok="$(pid_token "$lease")"; then
 				mkdir -p "$root/$key/.leases" && : >"$root/$key/.leases/$lease-$tok"
@@ -232,7 +235,18 @@ publish)
 	key="$1" gate="$2" legs="$3" run="$(realpath "$4")"
 	root="$(cache_root)"
 	final="$root/$key/$(entry_name "$gate" "$legs")"
+	if [[ ! -f "$run/result.json" ]]; then
+		echo "source-cache.sh: not published: $run/result.json missing or unreadable" >&2
+		exit 3
+	fi
+	receiver_template_setup
+	receiver_editor_setup ""
+	if ! receiver_matches "$run" "$key"; then
+		echo "source-cache.sh: missing or stale receiver identity or source key" >&2
+		exit 3
+	fi
 	if [ -f "$final/cache.json" ]; then
+		receiver_matches "$final" "$key" || exit 3
 		printf '%s\n' "$final"
 		exit 0
 	fi

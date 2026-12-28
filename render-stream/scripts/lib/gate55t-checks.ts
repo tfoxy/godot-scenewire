@@ -162,13 +162,22 @@ interface Shot {
 }
 
 /**
- * Pixels where `a` and `b` differ in RGB beyond `tolerance`, their bounding box and the largest
+ * DN, DR and DA: the default textures with a channel of 0.5. The reference's engine (4.5.1) stores it
+ * as 127 and the receiver's (4.8) as 128, since its Image rounds colours to 8 bits instead of cutting them
+ * off. One level is allowed there for a receiver, and nowhere else.
+ */
+const halfDefaults = (step: number): Rect[] =>
+  g55tLayout(step).defaults.slice(4, 7);
+
+/**
+ * Pixels where `a` and `b` differ in RGB beyond `tolerance` (at least 1 inside `rounded`), their bounding box and the largest
  * delta.
  */
 function diffShots(
   a: Shot,
   b: Shot,
   tolerance: number,
+  rounded: Rect[] = [],
 ): { count: number; bbox: Rect | null; pixels: number[]; max: number } {
   let max = 0;
   let count = 0;
@@ -186,7 +195,10 @@ function diffShots(
         Math.abs(a.data[i + 2] - b.data[i + 2]),
       );
       max = Math.max(max, delta);
-      if (delta > tolerance) {
+      const allowed = rounded.some((area) => inRect(x, y, area))
+        ? Math.max(1, tolerance)
+        : tolerance;
+      if (delta > allowed) {
         count++;
         pixels.push(y * a.width + x);
         x0 = Math.min(x0, x);
@@ -426,7 +438,7 @@ export async function runGate55t(out: string): Promise<Gate55tResult> {
         pixels[leg].push(-1);
         continue;
       }
-      const d = diffShots(r, s, tolerance);
+      const d = diffShots(r, s, tolerance, halfDefaults(k));
       max = Math.max(max, d.max);
       pixels[leg].push(d.count);
       if (d.count > 0)
@@ -437,9 +449,9 @@ export async function runGate55t(out: string): Promise<Gate55tResult> {
     checks.push(
       check(
         `g55t-${leg}-equals-reference`,
-        `${leg}: every settle shot equals the reference (RGB; native budget 0, a browser leg within 1 per channel: the sine and the linear filtering are driver arithmetic)`,
+        `${leg}: every settle shot equals the reference (RGB; native budget 0, 1 over the three default textures that hold 0.5, a browser leg within 1 per channel: the sine and the linear filtering are driver arithmetic)`,
         problems,
-        `${G55T_STEPS} steps ${browser ? `within 1 (max delta ${max})` : "exact"}`,
+        `${G55T_STEPS} steps ${browser ? `within 1 (max delta ${max})` : "exact outside DN, DR and DA"}`,
         [rel(dir)],
       ),
     );
@@ -471,7 +483,7 @@ export async function runGate55t(out: string): Promise<Gate55tResult> {
         problems.push(`step ${k}: missing shot`);
         continue;
       }
-      const d = diffShots(r, s, tolerance);
+      const d = diffShots(r, s, tolerance, halfDefaults(k));
       pixels[SABOTAGE_LEG].push(d.count);
       const L = g55tLayout(k);
       const at = (p: number): [number, number] => [
@@ -668,7 +680,7 @@ async function stallChecks(
         pixels["stall-receiver"].push(-1);
         continue;
       }
-      const d = diffShots(r, s, tolerance);
+      const d = diffShots(r, s, tolerance, halfDefaults(k));
       max = Math.max(max, d.max);
       pixels["stall-receiver"].push(d.count);
       if (d.count > 0)
@@ -679,9 +691,9 @@ async function stallChecks(
     checks.push(
       check(
         "g55t-stall-receiver-equals-host",
-        "P3-CK: a receiver on the stall host's recording equals the host's own shots at every step, after each clamped iteration too (RGB; native budget 0, a browser leg within 1 per channel)",
+        "P3-CK: a receiver on the stall host's recording equals the host's own shots at every step, after each clamped iteration too (RGB; native budget 0, 1 over the three default textures that hold 0.5, a browser leg within 1 per channel)",
         problems,
-        `${G55T_STEPS} steps ${browser ? `within 1 (max delta ${max})` : "exact"}`,
+        `${G55T_STEPS} steps ${browser ? `within 1 (max delta ${max})` : "exact outside DN, DR and DA"}`,
         [rel(dir)],
       ),
     );

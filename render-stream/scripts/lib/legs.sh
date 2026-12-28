@@ -49,6 +49,7 @@ LEG_ENV=()
 #     (<out>/quiet-lock-summary.json; the per-event log is <out>/quiet-lock.jsonl).
 # shellcheck source=lib/quiet.sh
 source "$(dirname "${BASH_SOURCE[0]}")/quiet.sh"
+source "$(dirname "${BASH_SOURCE[0]}")/receiver-engine.sh"
 QUIET_LOG="$OUT/quiet-lock.jsonl"
 LEGS_QUIET_T0="$EPOCHREALTIME"
 LEGS_TIMING_GROUP="${LEGS_TIMING_GROUP:-}"
@@ -238,7 +239,7 @@ leg_env_value() {
 # G7xn: the runner's own RS_RECEIVER_CORE_EXT picks the native
 # receiver's adapter (.gdextension) for every receiver launch of the run. Every launch strips
 # inherited RS_* variables, so receiver_core_env adds it back as a NAME=value word, to receiver
-# launches only (`--path "$RECEIVER_DIR"`), and only when it is set: a plain run's env.txt files
+# launches only (receiver project or link), and only when it is set: a plain run's env.txt files
 # carry no core words. G7gd removed the GDScript core, so the Rust core is the only one and a run
 # started with RS_RECEIVER_CORE set to anything but rust refuses to start.
 case "${RS_RECEIVER_CORE:-rust}" in
@@ -252,17 +253,11 @@ RECEIVER_CORE_EXT="${RS_RECEIVER_CORE_EXT:-}"
 
 receiver_core_env() {
 	[ -n "$RECEIVER_CORE_EXT" ] || return 0
-	local previous="" arg
+	local arg
 	for arg in "${LEG_ENV[@]}"; do
 		[ "${arg%%=*}" != "RS_RECEIVER_CORE_EXT" ] || return 0
 	done
-	for arg in "$@"; do
-		if [ "$previous" = "--path" ] && [ "$arg" = "${RECEIVER_DIR:-}" ]; then
-			LEG_ENV+=(RS_RECEIVER_CORE_EXT="$RECEIVER_CORE_EXT")
-			return 0
-		fi
-		previous="$arg"
-	done
+	if receiver_role "$@"; then LEG_ENV+=(RS_RECEIVER_CORE_EXT="$RECEIVER_CORE_EXT"); fi
 }
 
 # write_invocation <dir> <argv...>: records argv.txt and env.txt. Every launch calls it right
@@ -272,9 +267,17 @@ write_invocation() {
 	local dir="$1"
 	shift
 	[ -z "${RS_RECEIVER_HSR:-}" ] || LEG_ENV+=(RS_RECEIVER_HSR="$RS_RECEIVER_HSR")
+	local project=""
+	if receiver_role "$@"; then project="$RECEIVER_DIR"; fi
+	receiver_guard "$project" "$@" || exit 1
+	if [[ -n "$RECEIVER_LAUNCH_HASH" ]]; then
+		receiver_evidence "$dir" "$1" "$RECEIVER_LAUNCH_HASH"
+		if [[ " $* " == *" --import "* ]]; then rm -f "$RECEIVER_DIR/.godot/receiver-editor.sha256"; fi
+	fi
 	receiver_core_env "$@"
 	printf '%s\n' "$@" >"$dir/argv.txt"
 	{
+		if [[ -n "$RECEIVER_CWD" ]]; then echo "PWD=$RECEIVER_CWD"; fi
 		echo "# unset: DISPLAY WAYLAND_DISPLAY (headless) / WAYLAND_DISPLAY (rendered), ${GS_STRIP_VARS[*]} and every inherited GRC_* and RS_*"
 		if [ "${#LEG_ENV[@]}" -gt 0 ]; then
 			printf '%s\n' "${LEG_ENV[@]}"
@@ -286,7 +289,7 @@ write_invocation() {
 # Fast frames. Opt-in:
 # RS_FAST_FRAMES=all|host|receiver (default off) runs the ALLOWLISTED live correctness legs below
 # faster than real time; validate-increment.sh's smoke and full tiers set it, milestone sweeps and
-# a plain runner do not. On every side, hosts only, or receivers only (`--path $RECEIVER_DIR`), an
+# a plain runner do not. On every side, hosts only, or receivers only, an
 # allowlisted launch's `--max-fps 60` becomes `--max-fps $RS_FAST_FRAMES_MAX_FPS --disable-vsync`
 # (default 240). A fast host also gets
 #   GRC_LOW_PROCESSOR_SLEEP_USEC=0  without it a headless host sleeps 6900 us per frame whatever
@@ -439,11 +442,8 @@ legs__fast_argv() {
 	LEGS_ARGV=("$@")
 	legs_fast_applies "$dir" || return 0
 	local -a args=("$@") out=()
-	local i recv=0 prev="" rewrote=0
-	for i in "${args[@]}"; do
-		[ "$prev" = "--path" ] && [ "$i" = "${RECEIVER_DIR:-}" ] && recv=1
-		prev="$i"
-	done
+	local i recv=0 rewrote=0
+	receiver_role "$@" && recv=1
 	case "$RS_FAST_FRAMES_MODE" in
 	host) [ "$recv" = 0 ] || return 0 ;;
 	receiver) [ "$recv" = 1 ] || return 0 ;;
@@ -533,14 +533,15 @@ legs__run_headless() {
 	LEGS_FAST_DIR="$dir"
 	legs__fast_argv "$@"
 	set -- "${LEGS_ARGV[@]}"
-mkdir -p "$dir"
+	mkdir -p "$dir"
 	gs_strip_env_args
-	receiver_core_env "$@"
-	local -a cmd=(env -u DISPLAY -u WAYLAND_DISPLAY "${GS_STRIP_ARGS[@]}")
+	write_invocation "$dir" "$@"
+	local -a cmd=(env)
+	if [[ -n "$RECEIVER_CWD" ]]; then cmd+=(-C "$RECEIVER_CWD"); fi
+	cmd+=(-u DISPLAY -u WAYLAND_DISPLAY "${GS_STRIP_ARGS[@]}")
 	if [ "${#LEG_ENV[@]}" -gt 0 ]; then
 		cmd+=("${LEG_ENV[@]}")
 	fi
-	write_invocation "$dir" "$@"
 	local traced=0
 	if [ "$mode" != "none" ]; then
 		if [ "$HAVE_STRACE" = "1" ]; then
@@ -575,6 +576,9 @@ mkdir -p "$dir"
 
 	wait_owned "$pid" "$HEADLESS_TIMEOUT_S"
 	CURRENT_CHILD_PID=""
+	if [[ "$WAIT_EXIT" == 0 && "$1" == "${RECEIVER_EDITOR:-}" && " $* " == *" --import "* ]]; then
+		echo "$RECEIVER_EDITOR_HASH" >"$RECEIVER_DIR/.godot/receiver-editor.sha256"
+	fi
 	echo "$WAIT_EXIT" >"$dir/exit-code.txt"
 	legs_heartbeat leg end "$dir exit=$WAIT_EXIT"
 	echo "$LEGS_LOG: ${dir#"$OUT"/} exit=$WAIT_EXIT"
@@ -597,12 +601,13 @@ legs__start_headless_bg() {
 	set -- "${LEGS_ARGV[@]}"
 	mkdir -p "$dir"
 	gs_strip_env_args
-	receiver_core_env "$@"
-	local -a cmd=(env -u DISPLAY -u WAYLAND_DISPLAY "${GS_STRIP_ARGS[@]}")
+	write_invocation "$dir" "$@"
+	local -a cmd=(env)
+	if [[ -n "$RECEIVER_CWD" ]]; then cmd+=(-C "$RECEIVER_CWD"); fi
+	cmd+=(-u DISPLAY -u WAYLAND_DISPLAY "${GS_STRIP_ARGS[@]}")
 	if [ "${#LEG_ENV[@]}" -gt 0 ]; then
 		cmd+=("${LEG_ENV[@]}")
 	fi
-	write_invocation "$dir" "$@"
 	"${cmd[@]}" "$@" >"$dir/stdout.log" 2>&1 &
 	BG_PID=$!
 }
@@ -700,7 +705,7 @@ run_receiver_headless() {
 	if [ -n "$store" ]; then
 		LEG_ENV+=(RS_RECEIVER_STORE_DIR="$store")
 	fi
-	run_headless "$dir" "$mode" -- "$BINARY" --headless --path "$RECEIVER_DIR"
+	run_headless "$dir" "$mode" -- "$RECEIVER_BINARY" --headless
 }
 
 # settle_seqs <capture dir> <receiver dir>: prints the CSV, or records step-join-failed.
@@ -728,17 +733,25 @@ legs__run_rendered() {
 	fi
 	RENDERED_EXTRA_ARGS=()
 	LEGS_FAST_DIR="$dir"
+	local program
+	if [[ "$project" == "${RECEIVER_DIR:-}" ]]; then
+		program="$RECEIVER_BINARY"
+		if [[ " ${extra[*]} " == *" --script "* ]]; then program="$RECEIVER_EDITOR"; fi
+	else
+		program="$BINARY"
+	fi
 	legs__fast_argv --path "$project" ${extra[@]+"${extra[@]}"}
 	extra=(${LEGS_ARGV[@]+"${LEGS_ARGV[@]:2}"})
-mkdir -p "$dir"
+	mkdir -p "$dir"
 	gs_require_live
-	write_invocation "$dir" "$BINARY" --path "$project" --rendering-driver opengl3 --display-driver x11 "${extra[@]}"
+	receiver_render_args "$program" "$project" "${extra[@]}"
+	write_invocation "$dir" "${RENDER_ARGV[@]}"
 	echo "DISPLAY=$GS_DISPLAY" >>"$dir/env.txt"
 	GS_GODOT_ENV=()
 	if [ "${#LEG_ENV[@]}" -gt 0 ]; then
 		GS_GODOT_ENV=("${LEG_ENV[@]}")
 	fi
-	gs_launch_godot "$GS_DISPLAY" "$BINARY" "$project" "$dir/stdout.log" "${extra[@]}"
+	gs_launch_godot "$GS_DISPLAY" "$program" "$project" "$dir/stdout.log" "${extra[@]}"
 	local pid="$GS_LAST_GODOT_PID"
 	CURRENT_CHILD_PID="$pid"
 	sleep 0.3

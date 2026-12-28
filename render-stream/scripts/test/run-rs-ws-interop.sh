@@ -19,12 +19,12 @@
 #   render-stream/capture/build/rs_ws_echo --port=0
 #   render-stream/capture/build/rs_ws_echo --port=0 --token=<value>
 #     # note each printed "RS_WS_ECHO_PORT <port>" line
-#   mise exec -- godot --headless --path render-stream/receiver --import  # once
+#   The runner imports the receiver with its pinned editor.
 #   RS_WS_ECHO_PORT=<port> RS_WS_ECHO_AUTH_PORT=<auth port> RS_WS_ECHO_AUTH_TOKEN=<value> \
-#     mise exec -- godot --headless \
+#     "$RECEIVER_EDITOR" --headless \
 #     --path render-stream/receiver --script res://tests/ws_selftest.gd
 #   RS_WS_ECHO_PORT=<port> RS_WS_ECHO_AUTH_PORT=<auth port> RS_WS_ECHO_AUTH_TOKEN=<value> \
-#     mise exec -- godot --headless \
+#     "$RECEIVER_EDITOR" --headless \
 #     --path render-stream/receiver --script res://tests/http_selftest.gd
 set -euo pipefail
 
@@ -44,10 +44,9 @@ AUTH_TOKEN="rs-ws-interop-g2e-fixed-test-token"
 echo "run-rs-ws-interop: Node interop (self-test-rs-ws.ts)"
 mise exec -- pnpm exec tsx --conditions=development "${HERE}/self-test-rs-ws.ts" "${ECHO_BINARY}"
 
-if [ ! -d "${RECEIVER_DIR}/.godot" ]; then
-	echo "run-rs-ws-interop: importing ${RECEIVER_DIR} (first run)"
-	mise exec -- godot --headless --path "${RECEIVER_DIR}" --import
-fi
+source "$HERE/../lib/receiver-engine.sh"
+receiver_prepare "$RECEIVER_DIR"
+receiver_import
 
 echo "run-rs-ws-interop: starting rs_ws_echo (plain and auth-enabled)"
 ECHO_LOG="$(mktemp)"
@@ -85,10 +84,10 @@ echo "run-rs-ws-interop: auth-enabled rs_ws_echo listening on 127.0.0.1:${AUTH_P
 
 echo "run-rs-ws-interop: Godot interop (ws_selftest.gd)"
 RS_WS_ECHO_PORT="${PORT}" RS_WS_ECHO_AUTH_PORT="${AUTH_PORT}" RS_WS_ECHO_AUTH_TOKEN="${AUTH_TOKEN}" \
-	mise exec -- godot --headless --path "${RECEIVER_DIR}" --script res://tests/ws_selftest.gd
+	"$RECEIVER_EDITOR" --headless --path "$RECEIVER_DIR" --script res://tests/ws_selftest.gd
 
 echo "run-rs-ws-interop: Godot interop (http_selftest.gd)"
 RS_WS_ECHO_PORT="${PORT}" RS_WS_ECHO_AUTH_PORT="${AUTH_PORT}" RS_WS_ECHO_AUTH_TOKEN="${AUTH_TOKEN}" \
-	mise exec -- godot --headless --path "${RECEIVER_DIR}" --script res://tests/http_selftest.gd
+	"$RECEIVER_EDITOR" --headless --path "$RECEIVER_DIR" --script res://tests/http_selftest.gd
 
 echo "run-rs-ws-interop: all interop tests passed"

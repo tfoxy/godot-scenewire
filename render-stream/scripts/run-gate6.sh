@@ -276,6 +276,8 @@ mkdir -p "$OUT"
 OUT="$(realpath "$OUT")"
 echo "run-gate6: evidence directory: $OUT (groups: ${GROUPS_RUN[*]})"
 printf '{"path": "%s", "sha256": "%s"}\n' "$BINARY" "$ACTUAL_BINARY_SHA256" >"$OUT/binary.json"
+receiver_prepare "$RECEIVER_DIR" "$OUT"
+receiver_import "$OUT/receiver-import.log"
 {
 	printf '{"groups_run": ['
 	sep=""
@@ -419,7 +421,7 @@ run_g6a() {
 	# The release template cannot run a loose project until the editor generated .godot/ (memory
 	# receiver-needs-import-before-script).
 	LEG_ENV=()
-	run_headless "$D/import/receiver" none -- mise exec -- godot --headless --path "$RECEIVER_DIR" --import
+	run_headless "$D/import/receiver" none -- "$RECEIVER_EDITOR" --headless --path "$RECEIVER_DIR" --import
 	if [ "$(cat "$D/import/receiver/exit-code.txt")" != "0" ]; then
 		echo "run-gate6: import of $RECEIVER_DIR failed, see $D/import/receiver/stdout.log" >&2
 		exit 1
@@ -722,7 +724,7 @@ run_g6l() {
 		exit 1
 	fi
 	LEG_ENV=()
-	run_headless "$L/import/receiver" none -- mise exec -- godot --headless --path "$RECEIVER_DIR" --import
+	run_headless "$L/import/receiver" none -- "$RECEIVER_EDITOR" --headless --path "$RECEIVER_DIR" --import
 	if [ "$(cat "$L/import/receiver/exit-code.txt")" != "0" ]; then
 		echo "run-gate6: import of $RECEIVER_DIR failed, see $L/import/receiver/stdout.log" >&2
 		exit 1
@@ -889,7 +891,7 @@ run_g6s() {
 		exit 1
 	fi
 	LEG_ENV=()
-	run_headless "$G6S/import/receiver" none -- mise exec -- godot --headless --path "$RECEIVER_DIR" --import
+	run_headless "$G6S/import/receiver" none -- "$RECEIVER_EDITOR" --headless --path "$RECEIVER_DIR" --import
 	if [ "$(cat "$G6S/import/receiver/exit-code.txt")" != "0" ]; then
 		echo "run-gate6: import of $RECEIVER_DIR failed, see $G6S/import/receiver/stdout.log" >&2
 		exit 1

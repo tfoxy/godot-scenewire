@@ -271,6 +271,10 @@ if [ -z "$RECORD_CHILD" ]; then
 	OUT="$(realpath "$OUT")"
 	echo "run-gate4: evidence directory: $OUT (groups: ${GROUPS_RUN[*]})"
 	printf '{"path": "%s", "sha256": "%s"}\n' "$BINARY" "$ACTUAL_BINARY_SHA256" >"$OUT/binary.json"
+	if [ "$RECORD_ONLY" = 0 ]; then
+		receiver_prepare "$RECEIVER_DIR" "$OUT"
+		receiver_import "$OUT/receiver-import.log"
+	fi
 	{
 		printf '{"groups_run": ['
 		sep=""
@@ -534,7 +538,7 @@ run_g4c() {
 		exit 1
 	fi
 	LEG_ENV=()
-	run_headless "$L/import/receiver" none -- mise exec -- godot --headless --path "$RECEIVER_DIR" --import
+	run_headless "$L/import/receiver" none -- "$RECEIVER_EDITOR" --headless --path "$RECEIVER_DIR" --import
 	if [ "$(cat "$L/import/receiver/exit-code.txt")" != "0" ]; then
 		echo "run-gate4: import of $RECEIVER_DIR failed, see $L/import/receiver/stdout.log" >&2
 		exit 1
@@ -740,7 +744,7 @@ run_g4f() {
 		exit 1
 	fi
 	LEG_ENV=()
-	run_headless "$I/import/receiver" none -- mise exec -- godot --headless --path "$RECEIVER_DIR" --import
+	run_headless "$I/import/receiver" none -- "$RECEIVER_EDITOR" --headless --path "$RECEIVER_DIR" --import
 	if [ "$(cat "$I/import/receiver/exit-code.txt")" != "0" ]; then
 		echo "run-gate4: import of $RECEIVER_DIR failed, see $I/import/receiver/stdout.log" >&2
 		exit 1
@@ -837,7 +841,7 @@ run_g4e() {
 		exit 1
 	fi
 	LEG_ENV=()
-	run_headless "$M/import/receiver" none -- mise exec -- godot --headless --path "$RECEIVER_DIR" --import
+	run_headless "$M/import/receiver" none -- "$RECEIVER_EDITOR" --headless --path "$RECEIVER_DIR" --import
 	if [ "$(cat "$M/import/receiver/exit-code.txt")" != "0" ]; then
 		echo "run-gate4: import of $RECEIVER_DIR failed, see $M/import/receiver/stdout.log" >&2
 		exit 1

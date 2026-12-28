@@ -56,6 +56,16 @@ export function sourceProvenanceProblems(
     "extension_sha256",
     "template_sha256",
   ];
+  for (const field of [
+    "receiver_template_sha256",
+    "receiver_editor_sha256",
+  ] as const) {
+    if (
+      !src.source_inputs?.[field] ||
+      src.source_inputs[field] !== current.source_inputs?.[field]
+    )
+      problems.push(`missing or stale ${field}`);
+  }
   if (src.source_key !== undefined) {
     if (src.source_key !== current.source_key) {
       const a = src.source_inputs;
@@ -65,6 +75,8 @@ export function sourceProvenanceProblems(
           "template_sha256",
           "extension_sha256",
           "calibration_sha256",
+          "receiver_template_sha256",
+          "receiver_editor_sha256",
           "receiver_core",
           "files_digest",
         ] as const

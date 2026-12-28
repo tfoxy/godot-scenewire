@@ -212,6 +212,8 @@ mkdir -p "$OUT"
 OUT="$(realpath "$OUT")"
 echo "run-gate2: evidence directory: $OUT (groups: ${GROUPS_RUN[*]})"
 printf '{"path": "%s", "sha256": "%s"}\n' "$BINARY" "$ACTUAL_BINARY_SHA256" >"$OUT/binary.json"
+receiver_prepare "$RECEIVER_DIR" "$OUT"
+receiver_import "$OUT/receiver-import.log"
 {
 	printf '{"groups_run": ['
 	sep=""
@@ -332,7 +334,7 @@ g2_receiver() {
 		LEG_ENV+=(RS_RECEIVER_SHOT_SEQS="$seqs")
 		run_rendered "$dir" "$RECEIVER_DIR"
 	else
-		run_headless "$dir" "$trace" -- "$BINARY" --headless --path "$RECEIVER_DIR"
+		run_headless "$dir" "$trace" -- "$RECEIVER_BINARY" --headless
 	fi
 }
 
@@ -353,7 +355,11 @@ run_g2a() {
 		local project_dir="$FIXTURE_DIR"
 		[ "$project" = "receiver" ] && project_dir="$RECEIVER_DIR"
 		LEG_ENV=()
-		run_headless "$OUT/import/$project" none -- mise exec -- godot --headless --path "$project_dir" --import
+		if [[ "$project_dir" == "$RECEIVER_DIR" ]]; then
+			run_headless "$OUT/import/$project" none -- "$RECEIVER_EDITOR" --headless --path "$project_dir" --import
+		else
+			run_headless "$OUT/import/$project" none -- mise exec -- godot --headless --path "$project_dir" --import
+		fi
 		if [ "$(cat "$OUT/import/$project/exit-code.txt")" != "0" ]; then
 			echo "run-gate2: import of $project_dir failed, see $OUT/import/$project/stdout.log" >&2
 			exit 1
@@ -475,7 +481,7 @@ run_g2b() {
 			RS_RECEIVER_OUT="$OUT/live-inline/receiver/applied.json"
 			RS_RECEIVER_CACHE_DIR="$OUT/live-inline/receiver/cache" RS_RECEIVER_CREDIT_STAGE=applied
 		)
-		run_headless "$OUT/live-inline/receiver" none -- "$BINARY" --headless --max-fps 60 --path "$RECEIVER_DIR"
+		run_headless "$OUT/live-inline/receiver" none -- "$RECEIVER_BINARY" --headless --max-fps 60
 	fi
 	finish_bg "$OUT/live-inline/host" "$LIVE_HOST_PID" "$HEADLESS_TIMEOUT_S"
 	LIVE_HOST_PID=""
@@ -551,7 +557,7 @@ g2c_receiver() {
 	)
 	if [ "$kind" = "headless" ]; then
 		LEG_ENV+=(RS_RECEIVER_CREDIT_STAGE=applied)
-		run_headless "$dir" openat -- "$BINARY" --headless --max-fps 60 --path "$RECEIVER_DIR"
+		run_headless "$dir" openat -- "$RECEIVER_BINARY" --headless --max-fps 60
 	else
 		LEG_ENV+=(RS_RECEIVER_SHOT_WINDOWS="$(live_windows)")
 		RENDERED_EXTRA_ARGS=(--max-fps 60)
@@ -811,7 +817,11 @@ run_g2f() {
 			project_dir="$FIXTURE_DIR"
 			[ "$project" = "receiver" ] && project_dir="$RECEIVER_DIR"
 			LEG_ENV=()
-			run_headless "$OUT/import/$project" none -- mise exec -- godot --headless --path "$project_dir" --import
+			if [[ "$project_dir" == "$RECEIVER_DIR" ]]; then
+				run_headless "$OUT/import/$project" none -- "$RECEIVER_EDITOR" --headless --path "$project_dir" --import
+			else
+				run_headless "$OUT/import/$project" none -- mise exec -- godot --headless --path "$project_dir" --import
+			fi
 			if [ "$(cat "$OUT/import/$project/exit-code.txt")" != "0" ]; then
 				echo "run-gate2: import of $project_dir failed, see $OUT/import/$project/stdout.log" >&2
 				exit 1

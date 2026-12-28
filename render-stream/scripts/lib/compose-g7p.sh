@@ -7,12 +7,19 @@
 # `check-gate7.ts --live --legs g7-p --out <out>` judges them together. Nothing is copied or moved;
 # a scenario named by two pieces is an error (a repeat is never silently replaced).
 set -euo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/receiver-engine.sh"
+receiver_template_setup
+receiver_editor_setup ""
 OUT="$1"
 shift
 for src in "$@"; do
 	src="$(realpath "$src")"
 	for run in "$src"/gate6/matrix-*-w[12]; do
 		[ -d "$run/matrix" ] || continue
+		if ! receiver_matches "$run"; then
+			echo "compose-g7p: missing or stale receiver engine in $run" >&2
+			exit 1
+		fi
 		name="$(basename "$run")"
 		dest="$OUT/gate6/$name"
 		mkdir -p "$dest/matrix"

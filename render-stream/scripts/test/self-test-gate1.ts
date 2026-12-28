@@ -1041,17 +1041,13 @@ async function writeReceiverProcess(
     dir,
     rendered
       ? [
-          "/tpl/linux_release.x86_64",
-          "--path",
-          projects.receiverProjectDir,
+          join(projects.receiverProjectDir, "receiver-engine.x86_64"),
           "--rendering-driver",
           "opengl3",
         ]
       : [
-          "/tpl/linux_release.x86_64",
+          join(projects.receiverProjectDir, "receiver-engine.x86_64"),
           "--headless",
-          "--path",
-          projects.receiverProjectDir,
         ],
     [`RS_RECEIVER_RECORDING=${join(dir, "recording.rs2")}`],
     "[receiver] ok\n",
@@ -1064,6 +1060,7 @@ async function writeTraceStrace(
   projects: Projects,
 ): Promise<void> {
   const leg = join(out, "receiver-headless-trace");
+  await writeText(join(leg, "env.txt"), `PWD=${projects.receiverProjectDir}\n`);
   await writeText(
     join(leg, "strace.txt"),
     [
@@ -1075,7 +1072,7 @@ async function writeTraceStrace(
   const argvPath = join(leg, "argv.txt");
   await writeText(
     argvPath,
-    `${["/tpl/linux_release.x86_64", "--headless", "--path", projects.receiverProjectDir].join("\n")}\n`,
+    `${[join(projects.receiverProjectDir, "receiver-engine.x86_64"), "--headless"].join("\n")}\n`,
   );
 }
 
@@ -1817,21 +1814,17 @@ async function writeLiveReceiver(
     dir,
     opts.rendered
       ? [
-          "/tpl/linux_release.x86_64",
-          "--path",
-          projects.receiverProjectDir,
+          join(projects.receiverProjectDir, "receiver-engine.x86_64"),
           "--rendering-driver",
           "opengl3",
           "--max-fps",
           "60",
         ]
       : [
-          "/tpl/linux_release.x86_64",
+          join(projects.receiverProjectDir, "receiver-engine.x86_64"),
           "--headless",
           "--max-fps",
           "60",
-          "--path",
-          projects.receiverProjectDir,
         ],
     [
       "RS_RECEIVER_MODE=live",
@@ -1859,9 +1852,10 @@ async function writeLiveTrace(
       "",
     ].join("\n"),
   );
+  await writeText(join(dir, "env.txt"), `PWD=${projects.receiverProjectDir}\n`);
   await writeText(
     join(dir, "argv.txt"),
-    `${["/tpl/linux_release.x86_64", "--headless", "--max-fps", "60", "--path", projects.receiverProjectDir].join("\n")}\n`,
+    `${[join(projects.receiverProjectDir, "receiver-engine.x86_64"), "--headless", "--max-fps", "60"].join("\n")}\n`,
   );
 }
 
@@ -2705,9 +2699,7 @@ async function writeG1dLeg(
   await writeProcess(
     recvDir,
     [
-      "/tpl/linux_release.x86_64",
-      "--path",
-      projects.receiverProjectDir,
+      join(projects.receiverProjectDir, "receiver-engine.x86_64"),
       "--rendering-driver",
       "opengl3",
       "--max-fps",
@@ -2789,12 +2781,10 @@ async function writeKilledLeg(
   await writeProcess(
     recvDir,
     [
-      "/tpl/linux_release.x86_64",
+      join(projects.receiverProjectDir, "receiver-engine.x86_64"),
       "--headless",
       "--max-fps",
       "60",
-      "--path",
-      projects.receiverProjectDir,
     ],
     [
       "RS_RECEIVER_MODE=live",

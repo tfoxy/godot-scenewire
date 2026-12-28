@@ -32,11 +32,22 @@ check() {
 }
 
 key_of() { printf '%032x\n' "$1"; }
+export RS_RECEIVER_TEMPLATE=/bin/true RS_RECEIVER_EDITOR=/bin/false
+source "$(dirname "$SC")/lib/receiver-engine.sh"
+receiver_template_setup
+receiver_editor_setup ""
+export RECEIVER_TEMPLATE_HASH RECEIVER_EDITOR_HASH
+fake_identity() {
+	printf '{"source_key": "%s","source_inputs":{"receiver_template_sha256":"%s","receiver_editor_sha256":"%s"}}\n' "$2" "$RECEIVER_TEMPLATE_HASH" "$RECEIVER_EDITOR_HASH" >"$1/gate7-source.json"
+	printf '{"sha256":"%s"}\n' "$RECEIVER_TEMPLATE_HASH" >"$1/receiver-binary.json"
+	printf '{"sha256":"%s"}\n' "$RECEIVER_EDITOR_HASH" >"$1/receiver-editor.json"
+}
+export -f fake_identity
 # fake_run <dir> <key>: a passing source run carrying <key>
 fake_run() {
 	mkdir -p "$1/leg/receiver/shots"
 	printf '{"gate_passed": true, "checks": [{"id": "a", "passed": true}]}\n' >"$1/result.json"
-	printf '{"source_key": "%s"}\n' "$2" >"$1/gate7-source.json"
+	fake_identity "$1" "$2"
 	printf 'shot\n' >"$1/leg/receiver/shots/seq-1.png"
 	printf 'path %s\n' "$1" >"$1/leg/receiver/env.txt"
 }
@@ -57,7 +68,7 @@ maker() {
 			run="$T/made-$n"
 			mkdir -p "$run/leg/receiver/shots"
 			printf "{\"gate_passed\": true, \"checks\": [{\"id\": \"a\", \"passed\": true}]}\n" >"$run/result.json"
-			printf "{\"source_key\": \"%s\"}\n" "$K" >"$run/gate7-source.json"
+			fake_identity "$run" "$K"
 			sleep 0.8
 			bash "$SC" publish "$K" gate0 all "$run" >/dev/null
 		fi

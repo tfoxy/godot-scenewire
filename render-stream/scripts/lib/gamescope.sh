@@ -357,6 +357,8 @@ gs_credit_window_words() {
 	return 0
 }
 
+source "$(dirname "${BASH_SOURCE[0]}")/receiver-engine.sh"
+
 gs_launch_godot() {
 	local display="$1" binary="$2" project_dir="$3" log_file="$4"
 	shift 4
@@ -366,9 +368,16 @@ gs_launch_godot() {
 	for word in $(gs_credit_window_words ${GS_GODOT_ENV[@]+"${GS_GODOT_ENV[@]}"}); do
 		GS_GODOT_ENV+=("$word")
 	done
-	env -u WAYLAND_DISPLAY "${GS_STRIP_ARGS[@]}" \
+	receiver_render_args "$binary" "$project_dir" "$@"
+	receiver_guard "$project_dir" "${RENDER_ARGV[@]}" || return 1
+	if [[ -n "$RECEIVER_LAUNCH_HASH" ]]; then
+		receiver_evidence "$(dirname "$log_file")" "$binary" "$RECEIVER_LAUNCH_HASH"
+	fi
+	local -a cwd=()
+	if [[ -n "$RECEIVER_CWD" ]]; then cwd=(-C "$RECEIVER_CWD"); fi
+	env "${cwd[@]}" -u WAYLAND_DISPLAY "${GS_STRIP_ARGS[@]}" \
 		XDG_SESSION_TYPE=x11 DISPLAY="$display" "${GS_GODOT_ENV[@]}" \
-		"$binary" --path "$project_dir" --rendering-driver opengl3 --display-driver x11 "$@" \
+		"${RENDER_ARGV[@]}" \
 		>"$log_file" 2>&1 &
 	GS_LAST_GODOT_PID=$!
 }

@@ -1,6 +1,7 @@
 // An independent derivation of every item's final scissor from a render-stream/2 resolved state.
 // No engine code: this restates the cull's clip rules
-// from the pinned 4.5.1 source so the checker can recompute what a receiver's engine will do, and
+// from the pinned 4.5.1 source (the receiver's engine, 4.8, has the same rules) so the checker
+// can recompute what a receiver's engine will do, and
 // it is the reference implementation gate 7's browser receiver follows.
 //
 // For each visible item, from the canvas transform down (servers/rendering/

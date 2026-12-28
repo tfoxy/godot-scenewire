@@ -1,17 +1,16 @@
 #!/usr/bin/env bash
 # Replay native rigid 3D wire fixtures and transport controls on a private 640x360 display.
-# Usage: run-rigid3d-replay.sh /absolute/stock-godot /absolute/repo/artifacts/<new-run> [leg ...]
+# Usage: run-rigid3d-replay.sh /absolute/repo/artifacts/<new-run> [leg ...]
 set -euo pipefail
 
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 root="$(cd -- "$script_dir/../../../.." && pwd -P)"
-binary="${1:-}"
-out="${2:-}"
-if [[ $# -lt 2 || "$binary" != /* || ! -x "$binary" || "$out" != "$root"/artifacts/* || -e "$out" ]]; then
-	echo "usage: $0 /absolute/stock-godot $root/artifacts/<new-run> [leg ...]" >&2
+out="${1:-}"
+if [[ $# -lt 1 || "$out" != "$root"/artifacts/* || -e "$out" ]]; then
+	echo "usage: $0 $root/artifacts/<new-run> [leg ...]" >&2
 	exit 2
 fi
-shift 2
+shift
 legs=(normal reverse no-depth yaw reset quit-after item-meta overrun malformed apply-failure draw-failure png-short-write-failure
 	send-failure observer-failure disconnect prediction-recovery recovery-malformed
 	disconnect-before-draw lost-end-empty ready-short-write-failure invalidate-short-write-failure hello-failure early-grant
@@ -48,6 +47,8 @@ case "$out" in
 esac
 
 source "$root/render-stream/scripts/lib/gamescope.sh"
+receiver_prepare "$root/render-stream/receiver"
+receiver_import
 source "$root/render-stream/scripts/lib/quiet.sh"
 display_started=false
 godot_pid=""
@@ -141,10 +142,11 @@ run_leg() {
 		|| "$leg" == timer-backlog-* || "$leg" == timer-lost-replaced ]]; then
 		GS_GODOT_ENV+=("RS_RECEIVER_CACHE_DIR=$dir/resources")
 	fi
-	local observer=()
+	local observer=() program="$RECEIVER_BINARY"
 	if [[ "$leg" == quit-after ]]; then
 		# A normal ending with a picture up; quit_frames.gd saves the frames around the quit request.
 		GS_GODOT_ENV+=("RS_RECEIVER_QUIT_AFTER_S=3")
+		program="$RECEIVER_EDITOR"
 		observer=(--script res://tests/rigid3d/quit_frames.gd)
 	elif [[ "$leg" == submit-quit || "$leg" == submit-end-quit ]]; then
 		# The timer is over with the submitted ACK queued; the session waits to its send deadline.
@@ -163,7 +165,7 @@ run_leg() {
 			GS_GODOT_ENV+=("RS_RECEIVER_CONNECT_TIMEOUT=6000")
 		fi
 	fi
-	gs_launch_godot "$GS_DISPLAY" "$binary" "$root/render-stream/receiver" "$dir/godot.log" \
+	gs_launch_godot "$GS_DISPLAY" "$program" "$RECEIVER_DIR" "$dir/godot.log" \
 		--audio-driver Dummy --resolution 640x360 --max-fps 60 "${observer[@]}" -- --rigid3d
 	godot_pid="$GS_LAST_GODOT_PID"
 	read -r -t 60 -u "${RIGID3D_PEER[0]}" connected
@@ -232,9 +234,11 @@ run_script_leg() { # <leg> <script in this folder> <the start of its summary lin
 	local dir="$out/$1"
 	mkdir -- "$dir"
 	quiet_acquire shared "run-rigid3d-replay:$1"
+	receiver_guard "$RECEIVER_DIR" "$RECEIVER_EDITOR" --headless --path "$RECEIVER_DIR" --script "res://tests/rigid3d/$2"
+	receiver_evidence "$dir" "$RECEIVER_EDITOR" "$RECEIVER_LAUNCH_HASH"
 	env -u DISPLAY -u WAYLAND_DISPLAY \
 		XDG_CONFIG_HOME="$dir/config" XDG_DATA_HOME="$dir/data" XDG_CACHE_HOME="$dir/cache" \
-		timeout --kill-after=2s 15s "$binary" --headless --path "$root/render-stream/receiver" \
+		timeout --kill-after=2s 15s "$RECEIVER_EDITOR" --headless --path "$RECEIVER_DIR" \
 		--script "res://tests/rigid3d/$2" >"$dir/godot.log" 2>&1
 	quiet_release
 	grep -F "$3" "$dir/godot.log"
@@ -302,7 +306,7 @@ run_startup_leg() {
 	)
 	if "$rendered"; then
 		# The rendered variant is a subset-only control for the old startup path.
-		gs_launch_godot "$GS_DISPLAY" "$binary" "$root/render-stream/receiver" "$dir/godot.log" \
+		gs_launch_godot "$GS_DISPLAY" "$RECEIVER_BINARY" "$RECEIVER_DIR" "$dir/godot.log" \
 			--audio-driver Dummy --resolution 640x360 --max-fps 60 "${user_args[@]}"
 		godot_pid="$GS_LAST_GODOT_PID"
 		wait_startup_connection "$godot_pid" <&"${DESTINATION_PEER[0]}"
@@ -314,9 +318,11 @@ run_startup_leg() {
 		printf 'go\n' >&"${DESTINATION_PEER[1]}"
 		wait_receiver_exit "$godot_pid"
 	else
-		env -u DISPLAY -u WAYLAND_DISPLAY "${GS_GODOT_ENV[@]}" \
-			timeout --kill-after=2s 15s "$binary" --headless --audio-driver Dummy \
-			--path "$root/render-stream/receiver" "${user_args[@]}" >"$dir/godot.log" 2>&1 &
+		receiver_guard "$RECEIVER_DIR" "$RECEIVER_BINARY" --headless
+		receiver_evidence "$dir" "$RECEIVER_BINARY" "$RECEIVER_LAUNCH_HASH"
+		env -C "$RECEIVER_DIR" -u DISPLAY -u WAYLAND_DISPLAY "${GS_GODOT_ENV[@]}" \
+			timeout --kill-after=2s 15s "$RECEIVER_BINARY" --headless --audio-driver Dummy \
+			"${user_args[@]}" >"$dir/godot.log" 2>&1 &
 		godot_pid=$!
 	fi
 	wait "$godot_pid" || receiver_status=$?

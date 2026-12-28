@@ -25,6 +25,8 @@ try {
   mkdirSync(directory);
   writeFileSync(recording, "test recording");
   writeFileSync(extension, `linux.x86_64 = "${recording}"\n`);
+  process.env.RS_RECEIVER_TEMPLATE = "/bin/true";
+  process.env.RS_RECEIVER_EDITOR = "/bin/false";
   const provenance = currentBuildProvenance(
     repo,
     extension,
@@ -32,6 +34,12 @@ try {
   );
   const json = (path: string, value: unknown) =>
     writeFileSync(path, JSON.stringify(value));
+  json(join(source, "receiver-binary.json"), {
+    sha256: provenance.source_inputs?.receiver_template_sha256,
+  });
+  json(join(source, "receiver-editor.json"), {
+    sha256: provenance.source_inputs?.receiver_editor_sha256,
+  });
   const cases = [
     { name: "failed-source", runnerExit: 1, detail: "gate_passed=false" },
     { name: "no-recordings", runnerExit: 0, detail: "no recordings" },

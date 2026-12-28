@@ -28,9 +28,11 @@ rm -rf "$OUT" && mkdir -p "$OUT"
 (cd "$REPO" && mise exec -- pnpm exec tsx --conditions=development "$HERE/g8kv-validate-ktx2.ts" "$OUT") | tee "$OUT/ts-validate.log"
 [ "${PIPESTATUS[0]}" = 0 ] || exit 1
 if ! (cd "$REPO" && mise exec -- godot --version) >/dev/null 2>&1; then echo "godot unavailable: skip"; exit 77; fi
-# The first run in a fresh worktree needs the class cache; harmless when already imported.
-[ -d "$EXP/receiver/.godot" ] || (cd "$REPO" && timeout 300 mise exec -- godot --headless --path "$EXP/receiver" --import >/dev/null 2>&1)
-(cd "$REPO" && timeout 120 mise exec -- godot --headless --path "$EXP/receiver" --script "$EXP/capture/test/g8kv_transcode.gd" -- "$OUT") > "$OUT/godot.log" 2>&1
+# This capture-side transcode tool uses the host editor. Keep its scratch project
+# separate from the receiver's import cache.
+mkdir -p "$OUT/tool"
+touch "$OUT/tool/project.godot"
+(cd "$REPO" && timeout 120 mise exec -- godot --headless --path "$OUT/tool" --script "$EXP/capture/test/g8kv_transcode.gd" -- "$OUT") > "$OUT/godot.log" 2>&1
 rc=$?
 cat "$OUT/godot.log"
 [ "$rc" = 0 ] && grep -q '^RESULT ok' "$OUT/godot.log"

@@ -195,6 +195,16 @@ async function checkSourceRun(
       join(source, "gate7-source.json"),
     ),
   ]);
+  for (const [file, field] of [
+    ["receiver-binary.json", "receiver_template_sha256"],
+    ["receiver-editor.json", "receiver_editor_sha256"],
+  ] as const) {
+    const engine = await readJsonOrUndefined<{ sha256?: string }>(
+      join(source, file),
+    );
+    if (!engine?.sha256 || engine.sha256 !== provenance?.source_inputs?.[field])
+      problems.push(`missing or stale ${file}`);
+  }
   const runnerExit = recordedBuild?.runner_exit;
   if (result?.gate_passed === false) {
     const tier = spawnSync(

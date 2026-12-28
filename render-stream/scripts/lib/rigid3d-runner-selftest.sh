@@ -44,6 +44,9 @@ held="${RIGID3D_TEST_HELD:-}"
 fault="${RIGID3D_TEST_FAULT:-}"
 RIGID3D_MIN_FREE_GB=0
 rigid3d_stall_probe+=(--measured 3776528)
+source "$script_dir/lib/receiver-engine.sh"
+RS_RECEIVER_TEMPLATE=/bin/true
+RS_RECEIVER_EDITOR=/bin/true
 release=/bin/true
 editor=/bin/true
 release_hash=test editor_hash=test capture_hash=test receiver_hash=test source_hash=test source_tree=test
@@ -203,7 +206,7 @@ exec sleep "$RIGID3D_TEST_STAND_IN"'
 			stub_godot "$name" sleep "$RIGID3D_TEST_STAND_IN"
 		fi
 	fi
-	printf '%s\0' "$2" --path "$3" --rendering-driver opengl3 --display-driver x11 "${@:5}" >"$out/actual-$name"
+	printf '%s\0' "${RENDER_ARGV[@]}" >"$out/actual-$name"
 	printf '%s\0' "${GS_GODOT_ENV[@]}" >"$out/env-$name"
 	echo "$GS_LAST_GODOT_PID" >"$out/pid-$name"
 }
@@ -332,6 +335,7 @@ esac
 SH
 	chmod +x "$out/leaving-editor"
 	editor="$out/leaving-editor"
+	RS_RECEIVER_EDITOR="$editor"
 	if [[ "$RIGID3D_TEST_IMPORT" == before ]]; then "$editor" now; fi
 fi
 # The lingering receiver counts its own end from the end of the wait after KILL, the one that asks
@@ -415,6 +419,7 @@ gs_teardown() {
 	echo "gamescope.sh: torn down compositor (was pid 0)" >&2
 }
 gs_launch_godot() {
+	receiver_render_args "$2" "$3" "${@:5}"
 	if [[ "$3" == "$secret/host" ]]; then
 		change_at launch
 		if [[ -n "${RIGID3D_TEST_SOURCE:-}" ]]; then (cd -- "$3" && find . -type f | LC_ALL=C sort) >"$out/host-project"; fi
@@ -525,7 +530,7 @@ ctypes.CDLL(None).syscall({"x86_64": 60, "aarch64": 93}[platform.machine()], 0)'
 			*/receiver/godot.log) name=receiver ;;
 			*/receiver-2/godot.log) name=receiver2 ;;
 		esac
-		printf '%s\0' "$2" --path "$3" --rendering-driver opengl3 --display-driver x11 "${@:5}" >"$out/actual-$name"
+		printf '%s\0' "${RENDER_ARGV[@]}" >"$out/actual-$name"
 	fi
 	echo "$GS_LAST_GODOT_PID" >>"$out/children"
 	# The signals that a program started by the leg ignores, which grep reads about itself.

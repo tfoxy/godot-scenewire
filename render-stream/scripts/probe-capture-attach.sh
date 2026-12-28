@@ -222,6 +222,8 @@ PYRESULT
 	RECEIVER_EXTRA_ENV=(RS_RECEIVER_PROTOCOL=24)
 	RECEIVER_STATE=1
 	RENDERED_EXTRA_ARGS=(--max-fps 60)
+	receiver_prepare "$RECEIVER_DIR"
+	receiver_import
 	run_rendered_receiver "$OUT/$group/capture" "$OUT/$group/receiver"
 	[ "$(cat "$OUT/$group/receiver/exit-code.txt")" = 0 ]
 	gs_teardown "$OUT/gamescope-$group"

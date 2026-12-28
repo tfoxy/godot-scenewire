@@ -10,9 +10,10 @@
 // receiver quitting against a host that has stopped reading exits promptly. Last, Godot plays the
 // host's audio track, over each carrier (receiver-audio.ts).
 //
-// Usage: receiver-wt.ts --godot PATH [--out DIR]
+// Usage: receiver-wt.ts --godot PATH --editor PATH [--out DIR]
 // DIR must be absent or empty; the default is artifacts/render-stream/receiver-wt/<UTC>. Nothing
 // that was there before the run is removed.
+
 import { type ChildProcess, spawn } from "node:child_process";
 import {
   closeSync,
@@ -27,6 +28,7 @@ import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { checkReceiver } from "../lib/receiver-engine";
 import { audio } from "./receiver-audio";
 
 const RS = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
@@ -37,15 +39,21 @@ const TOKEN = "5a".repeat(32);
 const TEXTURES = 6;
 
 const { values: args } = parseArgs({
-  options: { godot: { type: "string" }, out: { type: "string" } },
+  options: {
+    godot: { type: "string" },
+    editor: { type: "string" },
+    out: { type: "string" },
+  },
 });
 function usage(why: string): never {
   console.error(`receiver-wt: ${why}`);
-  console.error("usage: receiver-wt.ts --godot PATH [--out DIR]");
+  console.error("usage: receiver-wt.ts --godot PATH --editor PATH [--out DIR]");
   process.exit(2);
 }
 
 if (!args.godot) usage("--godot is required");
+if (!args.editor) usage("--editor is required");
+const EDITOR = args.editor;
 const GODOT = args.godot;
 // An empty path resolves to the working directory.
 if (args.out !== undefined && args.out.trim() === "") usage("--out is empty");
@@ -164,7 +172,10 @@ function receiver(dir: string, env: Record<string, string>): Receiver {
     Object.entries(process.env).filter(([k]) => !k.startsWith("RS_RECEIVER_")),
   );
   const log = openSync(join(dir, "receiver.log"), "w");
-  const proc = spawn(GODOT, ["--headless", "--path", RECEIVER], {
+  const argv = ["--headless"];
+  checkReceiver(RECEIVER, GODOT, dir, argv);
+  const proc = spawn(GODOT, argv, {
+    cwd: RECEIVER,
     env: {
       ...inherited,
       RS_RECEIVER_OUT: join(dir, "applied.json"),
@@ -415,7 +426,7 @@ for (const [name, leg] of Object.entries({
   refusals,
   killed,
   stopped,
-  audio: (dir: string) => audio(dir, GODOT, ok),
+  audio: (dir: string) => audio(dir, EDITOR, ok),
 })) {
   console.log(`receiver-wt: ${name}`);
   const dir = join(OUT, name);

@@ -174,22 +174,23 @@ g6c_start_receiver() {
 		# The dual-native receiver-b control keeps a single credit.
 		LEG_ENV+=(RS_RECEIVER_CREDIT_WINDOW=2)
 	fi
-	g6c_launch_rendered "$dir" "$RECEIVER_DIR" --max-fps "$fps" "$@"
+	g6c_launch_rendered "$dir" "$RECEIVER_BINARY" "$RECEIVER_DIR" --max-fps "$fps" "$@"
 	G6C_RECEIVER_PID="$G6C_LAUNCHED_PID"
 	g6c_sampler "$G6C_RECEIVER_PID" "$dir/proc-samples.jsonl"
 }
 
-# g6c_launch_rendered <dir> <project> [godot args...]: the template in the current gamescope with
+# g6c_launch_rendered <dir> <program> <project> [godot args...]: the template in the current gamescope with
 # LEG_ENV, in the background (G6C_LAUNCHED_PID), its display environment recorded.
 g6c_launch_rendered() {
-	local dir="$1" project="$2"
-	shift 2
+	local dir="$1" program="$2" project="$3"
+	shift 3
 	mkdir -p "$dir"
 	gs_require_live
-	write_invocation "$dir" "$BINARY" --path "$project" --rendering-driver opengl3 --display-driver x11 "$@"
+	receiver_render_args "$program" "$project" "$@"
+	write_invocation "$dir" "${RENDER_ARGV[@]}"
 	echo "DISPLAY=$GS_DISPLAY" >>"$dir/env.txt"
 	GS_GODOT_ENV=("${LEG_ENV[@]}")
-	gs_launch_godot "$GS_DISPLAY" "$BINARY" "$project" "$dir/stdout.log" "$@"
+	gs_launch_godot "$GS_DISPLAY" "$program" "$project" "$dir/stdout.log" "$@"
 	G6C_LAUNCHED_PID="$GS_LAST_GODOT_PID"
 	EXTRA_CHILD_PIDS+=("$G6C_LAUNCHED_PID")
 	sleep 0.3
@@ -380,7 +381,7 @@ g6c_reference() {
 	# A correctness leg launched outside lib/legs.sh's run_rendered: its shared quiet hold here.
 	legs_lock_enter "$D/reference"
 	LEGS_LOCK_FG=$((LEGS_LOCK_FG + 1))
-	g6c_launch_rendered "$D/reference" "$fixture" ${args[@]+"${args[@]}"}
+	g6c_launch_rendered "$D/reference" "$BINARY" "$fixture" ${args[@]+"${args[@]}"}
 	g6c_wait_receiver "$D/reference" "$G6C_LAUNCHED_PID"
 	LEGS_LOCK_FG=$((LEGS_LOCK_FG - 1))
 	legs_lock_leave
@@ -510,8 +511,8 @@ g6c_provenance_input() {
 	local lib receiver_sha
 	lib="$(sed -n 's/^linux.x86_64 = "\(.*\)"$/\1/p' "$EXTENSION")"
 	receiver_sha="$(cd "$RECEIVER_DIR" && find . -maxdepth 1 -type f \( -name '*.gd' -o -name '*.tscn' -o -name 'project.godot' \) | sort | xargs sha256sum | sha256sum | awk '{print $1}')"
-	printf '{"engine_sha256":"%s","library_path":"%s","library_sha256":"%s","calibration":"%s","receiver_project_sha256":"%s","gamescope_sizes":[[640,360],[1920,1080]]}\n' \
-		"$ACTUAL_BINARY_SHA256" "$lib" "$(sha256sum "$lib" | awk '{print $1}')" "$CALIBRATION" "$receiver_sha" \
+	printf '{"engine_sha256":"%s","receiver_engine_sha256":"%s","receiver_editor_sha256":"%s","library_path":"%s","library_sha256":"%s","calibration":"%s","receiver_project_sha256":"%s","gamescope_sizes":[[640,360],[1920,1080]]}\n' \
+		"$ACTUAL_BINARY_SHA256" "$RECEIVER_TEMPLATE_HASH" "$RECEIVER_EDITOR_HASH" "$lib" "$(sha256sum "$lib" | awk '{print $1}')" "$CALIBRATION" "$receiver_sha" \
 		>"$G6C/provenance-input.json"
 }
 
@@ -522,7 +523,7 @@ run_g6c() {
 	LEG_ENV=()
 	run_headless "$G6C/import/fixture" none -- mise exec -- godot --headless --path "$SCENE_FIXTURE_DIR" --import
 	LEG_ENV=()
-	run_headless "$G6C/import/receiver" none -- mise exec -- godot --headless --path "$RECEIVER_DIR" --import
+	run_headless "$G6C/import/receiver" none -- "$RECEIVER_EDITOR" --headless --path "$RECEIVER_DIR" --import
 	LEG_ENV=()
 	run_headless "$G6C/import/hd-fixture" none -- mise exec -- godot --headless --path "$HD_FIXTURE_DIR" --import
 	for leg in fixture receiver hd-fixture; do

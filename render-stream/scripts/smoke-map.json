@@ -858,7 +858,11 @@
     },
     {
       "why": "the native receiver: every native gate, the native live harness and native benchmarks",
-      "paths": ["render-stream/receiver/**"],
+      "paths": [
+        "render-stream/receiver/**",
+        "render-stream/scripts/lib/receiver-engine.sh",
+        "render-stream/scripts/lib/receiver-engine.ts"
+      ],
       "reach": ["native:*@*", "g7live:*@native", "g7x:*", "receiver-wt"]
     },
     {

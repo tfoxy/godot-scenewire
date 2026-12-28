@@ -199,6 +199,8 @@ mkdir -p "$OUT"
 OUT="$(realpath "$OUT")"
 echo "run-gate5: evidence directory: $OUT (groups: ${GROUPS_RUN[*]})"
 printf '{"path": "%s", "sha256": "%s"}\n' "$BINARY" "$ACTUAL_BINARY_SHA256" >"$OUT/binary.json"
+receiver_prepare "$RECEIVER_DIR" "$OUT"
+receiver_import "$OUT/receiver-import.log"
 {
 	printf '{"groups_run": ['
 	sep=""
@@ -391,7 +393,7 @@ run_g5d() {
 	# receiver-needs-import-before-script): import the receiver once.
 	echo "run-gate5: import (receiver)"
 	LEG_ENV=()
-	run_headless "$OUT/import/receiver" none -- mise exec -- godot --headless --path "$RECEIVER_DIR" --import
+	run_headless "$OUT/import/receiver" none -- "$RECEIVER_EDITOR" --headless --path "$RECEIVER_DIR" --import
 	if [ "$(cat "$OUT/import/receiver/exit-code.txt")" != "0" ]; then
 		echo "run-gate5: import of $RECEIVER_DIR failed, see $OUT/import/receiver/stdout.log" >&2
 		exit 1
@@ -449,7 +451,7 @@ run_g5e() {
 	fi
 	echo "run-gate5: g5e: import (receiver)"
 	LEG_ENV=()
-	run_headless "$M/import/receiver" none -- mise exec -- godot --headless --path "$RECEIVER_DIR" --import
+	run_headless "$M/import/receiver" none -- "$RECEIVER_EDITOR" --headless --path "$RECEIVER_DIR" --import
 	if [ "$(cat "$M/import/receiver/exit-code.txt")" != "0" ]; then
 		echo "run-gate5: import of $RECEIVER_DIR failed, see $M/import/receiver/stdout.log" >&2
 		exit 1
@@ -574,7 +576,7 @@ g5f_receiver() {
 	)
 	if [ "$kind" = "headless" ]; then
 		LEG_ENV+=(RS_RECEIVER_CREDIT_STAGE=applied)
-		run_headless "$dir" openat -- "$BINARY" --headless --max-fps 60 --path "$RECEIVER_DIR"
+		run_headless "$dir" openat -- "$RECEIVER_BINARY" --headless --max-fps 60
 	else
 		LEG_ENV+=(RS_RECEIVER_SHOT_WINDOWS="$(g5f_windows)")
 		RENDERED_EXTRA_ARGS=(--max-fps 60)
@@ -623,7 +625,7 @@ run_g5f() {
 		exit 1
 	fi
 	LEG_ENV=()
-	run_headless "$M/import/receiver-g5f" none -- mise exec -- godot --headless --path "$RECEIVER_DIR" --import
+	run_headless "$M/import/receiver-g5f" none -- "$RECEIVER_EDITOR" --headless --path "$RECEIVER_DIR" --import
 	if [ "$(cat "$M/import/receiver-g5f/exit-code.txt")" != "0" ]; then
 		echo "run-gate5: import of $RECEIVER_DIR failed, see $M/import/receiver-g5f/stdout.log" >&2
 		exit 1
@@ -669,7 +671,7 @@ run_g5g() {
 		exit 1
 	fi
 	LEG_ENV=()
-	run_headless "$L/import/receiver" none -- mise exec -- godot --headless --path "$RECEIVER_DIR" --import
+	run_headless "$L/import/receiver" none -- "$RECEIVER_EDITOR" --headless --path "$RECEIVER_DIR" --import
 	if [ "$(cat "$L/import/receiver/exit-code.txt")" != "0" ]; then
 		echo "run-gate5: import of $RECEIVER_DIR failed, see $L/import/receiver/stdout.log" >&2
 		exit 1

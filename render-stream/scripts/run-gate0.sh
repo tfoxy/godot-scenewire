@@ -133,6 +133,8 @@ mkdir -p "$OUT"
 OUT="$(realpath "$OUT")"
 echo "run-gate0: evidence directory: $OUT"
 printf '{"path": "%s", "sha256": "%s"}\n' "$BINARY" "$ACTUAL_BINARY_SHA256" >"$OUT/binary.json"
+receiver_prepare "$RECEIVER_DIR" "$OUT"
+receiver_import "$OUT/receiver-import.log"
 
 HAVE_STRACE=0
 command -v strace >/dev/null 2>&1 && HAVE_STRACE=1
@@ -169,7 +171,11 @@ for project in fixture receiver; do
 	project_dir="$FIXTURE_DIR"
 	[ "$project" = "receiver" ] && project_dir="$RECEIVER_DIR"
 	LEG_ENV=()
-	run_headless "$OUT/import/$project" none -- mise exec -- godot --headless --path "$project_dir" --import
+	if [[ "$project_dir" == "$RECEIVER_DIR" ]]; then
+		run_headless "$OUT/import/$project" none -- "$RECEIVER_EDITOR" --headless --path "$project_dir" --import
+	else
+		run_headless "$OUT/import/$project" none -- mise exec -- godot --headless --path "$project_dir" --import
+	fi
 	if [ "$(cat "$OUT/import/$project/exit-code.txt")" != "0" ]; then
 		echo "run-gate0: import of $project_dir failed, see $OUT/import/$project/stdout.log" >&2
 		exit 1
@@ -177,22 +183,22 @@ for project in fixture receiver; do
 done
 
 # ---------------------------------------------------------------------------------------------
-# receiver-typecheck: the mise editor (a debug build, so GDScript warnings are live) runs the
+# receiver-typecheck: the receiver editor (a debug build, so GDScript warnings are live) runs the
 # receiver self-test (receiver_selftest.gd: every glue script compiles, golden-24 framing;
-# G7gd removed the GDScript codec self-test), then one headless replay of golden-24/inline.rs24 (inline
+# G7gd removed the GDScript codec self-test), then the receiver template runs one headless replay of golden-24/inline.rs24 (inline
 # resource records, so it needs no store; it still gets a fresh cache).
 # ---------------------------------------------------------------------------------------------
 echo "run-gate0: receiver-typecheck"
 LEG_ENV=(RS_SELFTEST_GOLDEN_DIR="$GOLDEN_DIR" RS_SELFTEST_ROW_LOG="$OUT/receiver-typecheck/selftest/row-log.json")
 run_headless "$OUT/receiver-typecheck/selftest" none -- \
-	mise exec -- godot --headless --path "$RECEIVER_DIR" --script res://tests/receiver_selftest.gd
+	"$RECEIVER_EDITOR" --headless --path "$RECEIVER_DIR" --script res://tests/receiver_selftest.gd
 MINIMAL_DIR="$OUT/receiver-typecheck/minimal"
 RECORDING_NAME=recording.rs24 prepare_recording "$TYPECHECK_RECORDING" "$MINIMAL_DIR"
 LEG_ENV=(
 	RS_RECEIVER_RECORDING="$MINIMAL_DIR/recording.rs24" RS_RECEIVER_OUT="$MINIMAL_DIR/applied.json"
 	RS_RECEIVER_CACHE_DIR="$MINIMAL_DIR/cache"
 )
-run_headless "$MINIMAL_DIR" none -- mise exec -- godot --headless --path "$RECEIVER_DIR"
+run_headless "$MINIMAL_DIR" none -- "$RECEIVER_BINARY" --headless
 
 # ---------------------------------------------------------------------------------------------
 # Capture hosts (headless, release template, extension armed).

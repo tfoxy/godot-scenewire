@@ -2255,6 +2255,7 @@ export interface Gate1Report {
   schema: "render-stream-gate1-report/1";
   generated_at: string;
   binary: { path: string | null; sha256: string | null };
+  receiver_binary: { path: string | null; sha256: string | null };
   gate_passed: boolean;
   groups: { run: string[]; landed: string[]; not_run: string[] };
   legs: Record<
@@ -2447,7 +2448,7 @@ export async function runGate1(
           fixtureProjectDir: ctx.fixtureProjectDir,
           receiverLogs: gate1ReceiverLogPaths(outDir),
         }),
-        "the headless receiver trace opens its recording and nothing under fixtures/; no receiver file is byte-identical to a fixtures/gate1 file; no receiver log has a [fixture] line; argv passes --path <abs receiver>",
+        "the headless receiver trace opens its recording and nothing under fixtures/; no receiver file is byte-identical to a fixtures/gate1 file; no receiver log has a [fixture] line; the receiver starts its link from the project directory without --path",
       ),
       fromGate0(await checkReceiverTypedClean(outDir)),
     );
@@ -2658,10 +2659,17 @@ export async function runGate1(
   const binary = await readJson<{ path?: string; sha256?: string }>(
     join(outDir, "binary.json"),
   );
+  const receiver_binary = await readJson<{ path?: string; sha256?: string }>(
+    join(outDir, "receiver-binary.json"),
+  );
   return {
     schema: "render-stream-gate1-report/1",
     generated_at: (ctx.now ?? new Date()).toISOString(),
     binary: { path: binary?.path ?? null, sha256: binary?.sha256 ?? null },
+    receiver_binary: {
+      path: receiver_binary?.path ?? null,
+      sha256: receiver_binary?.sha256 ?? null,
+    },
     gate_passed: notRun.length === 0 && checks.every((c) => c.passed),
     groups: { run: groups.run, landed: groups.landed, not_run: notRun },
     legs,

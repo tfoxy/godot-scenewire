@@ -836,9 +836,10 @@ async function writeReceiverTrace(
       "",
     ].join("\n"),
   );
+  await writeText(join(dir, "env.txt"), `PWD=${receiverProjectDir}\n`);
   await writeText(
     join(dir, "argv.txt"),
-    `${["/tpl/linux_release.x86_64", "--headless", "--path", receiverProjectDir].join("\n")}\n`,
+    `${join(receiverProjectDir, "receiver-engine.x86_64")}\n--headless\n`,
   );
 }
 

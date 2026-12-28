@@ -91,7 +91,33 @@ const TPL = join(root, "tpl/linux_release.x86_64");
 const CAL = join(rs, "calibration/cal.json");
 const prov = (): SourceProvenance =>
   currentBuildProvenance(root, EXT, TPL, CAL);
+process.env.RS_RECEIVER_TEMPLATE = "/bin/true";
+process.env.RS_RECEIVER_EDITOR = "/bin/false";
 const made = prov();
+for (const [variable, field] of [
+  ["RS_RECEIVER_TEMPLATE", "receiver_template_sha256"],
+  ["RS_RECEIVER_EDITOR", "receiver_editor_sha256"],
+] as const) {
+  const original = process.env[variable];
+  process.env[variable] = "/bin/sh";
+  check(
+    `${variable} alone changes the key`,
+    made.source_key !== prov().source_key,
+  );
+  expectRefused(`stale ${variable}`, field, () => {
+    process.env[variable] = original;
+  });
+  for (const hash of [undefined, "old"]) {
+    const stale = {
+      ...made,
+      source_inputs: { ...made.source_inputs!, [field]: hash },
+    };
+    check(
+      `missing or stale ${field} with the same key is refused`,
+      sourceProvenanceProblems(stale, made).some((p) => p.includes(field)),
+    );
+  }
+}
 
 function expectValid(name: string): void {
   const p = sourceProvenanceProblems(made, prov());
@@ -197,6 +223,12 @@ expectRefused(
     extension_sha256: made.extension_sha256,
     template_sha256: made.template_sha256,
   };
+  check(
+    "legacy identity without receiver hashes is refused even on the same commit",
+    sourceProvenanceProblems(legacy, made).some((p) =>
+      p.includes("receiver_template_sha256"),
+    ),
+  );
   const p = sourceProvenanceProblems(legacy, prov());
   check(
     `a schema /1 source keeps the commit rule (${p.join("; ").slice(0, 100)})`,
@@ -207,13 +239,23 @@ expectRefused(
 // --- 3. source-cache.sh ------------------------------------------------------------------------
 {
   const cache = join(root, "cache");
-  const env = { ...process.env, GSW_SOURCE_CACHE: cache };
+  const env: NodeJS.ProcessEnv = { ...process.env, GSW_SOURCE_CACHE: cache };
   const sc = (...args: string[]) =>
     spawnSync("bash", [join(SCRIPTS, "source-cache.sh"), ...args], {
       encoding: "utf8",
       env,
     });
   const key = made.source_key ?? "";
+  const evidence = (dir: string) => {
+    writeFileSync(
+      join(dir, "receiver-binary.json"),
+      JSON.stringify({ sha256: made.source_inputs?.receiver_template_sha256 }),
+    );
+    writeFileSync(
+      join(dir, "receiver-editor.json"),
+      JSON.stringify({ sha256: made.source_inputs?.receiver_editor_sha256 }),
+    );
+  };
   const run = join(root, "runs/gate1");
   const leg = join(run, "receiver");
   mkdirSync(leg, { recursive: true });
@@ -230,6 +272,11 @@ expectRefused(
     join(run, "gate7-source.json"),
     JSON.stringify({ ...made, source_dir: run }, null, 2),
   );
+  check(
+    "publish refuses missing engine evidence",
+    sc("publish", key, "gate1", "all", run).status === 3,
+  );
+  evidence(run);
   const pub = sc("publish", key, "gate1", "all", run);
   const at = pub.stdout.trim();
   check(
@@ -259,6 +306,15 @@ expectRefused(
     JSON.parse(readFileSync(join(at, "gate7-source.json"), "utf8"))
       .source_dir === at,
   );
+  for (const field of ["RS_RECEIVER_TEMPLATE", "RS_RECEIVER_EDITOR"] as const) {
+    const saved = env[field];
+    env[field] = "/bin/sh";
+    check(
+      `lookup rejects stale ${field} even with a supplied key`,
+      sc("lookup", key, "gate1", "all").status === 1,
+    );
+    env[field] = saved;
+  }
   const exact = sc("lookup", key, "gate1", "all");
   const sub = sc("lookup", key, "gate1", "g1a,g1b");
   check(
@@ -285,6 +341,7 @@ expectRefused(
 
   const bad = join(root, "runs/gate2");
   mkdirSync(bad, { recursive: true });
+  evidence(bad);
   writeFileSync(
     join(bad, "result.json"),
     JSON.stringify({
@@ -300,6 +357,7 @@ expectRefused(
   );
   const partial = join(root, "runs/gate55");
   mkdirSync(partial, { recursive: true });
+  evidence(partial);
   writeFileSync(
     join(partial, "result.json"),
     JSON.stringify({
@@ -320,6 +378,7 @@ expectRefused(
   );
   const other = join(root, "runs/gate3");
   mkdirSync(other, { recursive: true });
+  evidence(other);
   writeFileSync(
     join(other, "result.json"),
     JSON.stringify({ gate_passed: true, checks: [] }),

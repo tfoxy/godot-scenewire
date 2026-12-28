@@ -1500,6 +1500,8 @@ export function repeatOf(
 
 export interface ProvenanceInput {
   engine_sha256?: string;
+  receiver_engine_sha256?: string;
+  receiver_editor_sha256?: string;
   library_sha256?: string;
   calibration?: string;
   receiver_project_sha256?: string;
@@ -1584,6 +1586,8 @@ export async function writeLegReport(
         hooks_planned: Object.keys(calibration?.slots ?? {}).length,
       },
       receiver: {
+        engine_sha256: input?.receiver_engine_sha256 ?? "unknown",
+        editor_sha256: input?.receiver_editor_sha256 ?? "unknown",
         project_sha256: input?.receiver_project_sha256 ?? "unknown",
         rendering_method: r0?.perf?.rendering_method ?? "gl_compatibility",
         adapter: {

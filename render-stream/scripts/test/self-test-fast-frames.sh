@@ -71,6 +71,9 @@ expect "a step-1 stall of 120 frames leaves out window 2 (to 479 < 419 + 120), k
 	"$(hold "$G5F" 1 120)" "0:307-359,1:367-419,3:487-539,4:547-599,9:847-851"
 expect "a longer stall leaves out every window it can still cover" \
 	"$(hold "$G5F" 1 150)" "0:307-359,1:367-419,4:547-599,9:847-851"
+expect "a receiver link needs no --path to get receiver pacing" \
+	"$(case_of receiver run-gate1 live/receiver "" /r/receiver-engine.x86_64 --max-fps 60)" \
+	"/r/receiver-engine.x86_64 --max-fps 240 --disable-vsync | "
 expect "all rewrites an allowlisted receiver, no host words" \
 	"$(case_of all run-gate1 live/receiver "" --path /r --max-fps 60)" "--path /r --max-fps 240 --disable-vsync | "
 expect "RS_FAST_FRAMES_MAX_FPS sets the rate" \

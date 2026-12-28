@@ -8,6 +8,7 @@
 //   - template_sha256     the pinned Linux export template the fixtures run on;
 //   - extension_sha256    the capture library the .gdextension names (the built .so's bytes);
 //   - calibration_sha256  the calibration file the runners pass to every capture;
+//   - receiver_template_sha256 and receiver_editor_sha256 identify the replay and import engines;
 //   - receiver_core       RS_RECEIVER_CORE as the native receiver legs will see it (default rust);
 //   - files_digest        every git-visible file (tracked, or untracked and not ignored: the
 //                         working tree as it is, committed or not) under SOURCE_ROOTS, minus
@@ -24,6 +25,7 @@ import { existsSync, lstatSync, readFileSync, readlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { JUDGE_CHILD_TIMEOUT_MS, judgeSpawnSync } from "./gate7-judge-child";
+import { receiverIdentity } from "./receiver-engine";
 
 export const PINNED_LINUX_TEMPLATE = join(
   homedir(),
@@ -34,7 +36,7 @@ export const PINNED_LINUX_TEMPLATE = join(
   "linux_release.x86_64",
 );
 
-export const SOURCE_KEY_SCHEMA = "render-stream-source-key/1";
+export const SOURCE_KEY_SCHEMA = "render-stream-source-key/2";
 
 /** Repository-relative roots whose git-visible files are in the key. */
 export const SOURCE_ROOTS = [
@@ -65,6 +67,8 @@ export interface SourceKeyInputs {
   template_sha256: string | null;
   extension_sha256: string | null;
   calibration_sha256: string | null;
+  receiver_template_sha256: string;
+  receiver_editor_sha256: string;
   receiver_core: string;
   files_digest: string;
   files: number;
@@ -141,6 +145,7 @@ export function sourceKey(
     h.update("\n");
   }
   const parts = {
+    ...receiverIdentity(),
     template_sha256: fileSha(opts.template),
     extension_sha256: extensionLibrarySha(opts.extension),
     calibration_sha256: fileSha(opts.calibration),

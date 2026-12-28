@@ -2244,18 +2244,24 @@ export async function checkReceiverNeverLoadedFixture(
   const argv =
     (await readTextOrUndefined(argvPath))?.split("\n").map((l) => l.trim()) ??
     [];
-  const pathIndex = argv.indexOf("--path");
-  if (pathIndex < 0 || argv[pathIndex + 1] !== paths.receiverProjectDir) {
+  const cwd = (await readTextOrUndefined(join(legDir, "env.txt")))
+    ?.split("\n")
+    .filter((line) => line.startsWith("PWD="));
+  if (
+    argv[0] !== join(paths.receiverProjectDir, "receiver-engine.x86_64") ||
+    argv.includes("--path") ||
+    cwd?.length !== 1 ||
+    cwd[0] !== `PWD=${paths.receiverProjectDir}`
+  )
     problems.push(
-      `argv.txt does not pass --path ${paths.receiverProjectDir} (got ${JSON.stringify(argv[pathIndex + 1] ?? null)})`,
+      "receiver must start the project link from its project directory without --path",
     );
-  }
   if (argv.some((a) => a.includes(`${fixturesRoot}/`)))
     problems.push("argv.txt names a fixture path");
 
   return check(
     "receiver-never-loaded-fixture",
-    "the headless receiver trace opens its recording and nothing under fixtures/; no receiver file is byte-identical to a fixtures/gate0 file; no receiver log has a [fixture] line; argv passes --path <abs receiver>",
+    "the headless receiver trace opens its recording and nothing under fixtures/; no receiver file is byte-identical to a fixtures/gate0 file; no receiver log has a [fixture] line; the receiver starts its link from the project directory without --path",
     problems,
     `0 fixture opens; ${receiverFiles.length} receiver files, none shared with the fixture; ${logs.length} logs clean`,
     [stracePath, argvPath, appliedPath, ...logs],
@@ -2638,6 +2644,7 @@ export interface Gate0Report {
   schema: "render-stream-gate0-report/1";
   generated_at: string;
   binary: { path: string | null; sha256: string | null };
+  receiver_binary: { path: string | null; sha256: string | null };
   gate_passed: boolean;
   legs: Record<
     string,
@@ -2748,12 +2755,19 @@ export async function runGate0(
   const binary = await readJson<{ path?: string; sha256?: string }>(
     join(outDir, "binary.json"),
   );
+  const receiver_binary = await readJson<{ path?: string; sha256?: string }>(
+    join(outDir, "receiver-binary.json"),
+  );
   const stats = capture.recording.end?.stats;
   const num = (v: unknown): number | null => (typeof v === "number" ? v : null);
   return {
     schema: "render-stream-gate0-report/1",
     generated_at: (ctx.now ?? new Date()).toISOString(),
     binary: { path: binary?.path ?? null, sha256: binary?.sha256 ?? null },
+    receiver_binary: {
+      path: receiver_binary?.path ?? null,
+      sha256: receiver_binary?.sha256 ?? null,
+    },
     gate_passed: checks.every((c) => c.passed),
     legs,
     checks,

@@ -562,19 +562,15 @@ async function writeReceiverProcess(
     dir,
     rendered
       ? [
-          "/tpl/linux_release.x86_64",
-          "--path",
-          projects.receiverProjectDir,
+          join(projects.receiverProjectDir, "receiver-engine.x86_64"),
           "--rendering-driver",
           "opengl3",
           "--display-driver",
           "x11",
         ]
       : [
-          "/tpl/linux_release.x86_64",
+          join(projects.receiverProjectDir, "receiver-engine.x86_64"),
           "--headless",
-          "--path",
-          projects.receiverProjectDir,
         ],
     [
       `RS_RECEIVER_RECORDING=${join(dir, recordingName)}`,
@@ -591,6 +587,7 @@ async function writeTraceStrace(
   projects: Projects,
 ): Promise<void> {
   const leg = join(out, "receiver-headless-trace");
+  await writeText(join(leg, "env.txt"), `PWD=${projects.receiverProjectDir}\n`);
   await writeText(
     join(leg, "strace.txt"),
     [
@@ -619,10 +616,7 @@ async function buildGoodTree(out: string, projects: Projects): Promise<void> {
   await writeProcess(
     join(out, "receiver-typecheck", "selftest"),
     [
-      "mise",
-      "exec",
-      "--",
-      "godot",
+      "/editor/godot",
       "--headless",
       "--path",
       projects.receiverProjectDir,
@@ -1263,7 +1257,16 @@ const scenarios: Scenario[] = [
     checks: { "receiver-never-loaded-fixture": false },
   },
   {
-    name: "argv without --path <abs receiver> fails receiver-never-loaded-fixture",
+    name: "wrong cwd fails receiver-never-loaded-fixture",
+    mutate: (out) =>
+      writeText(
+        join(out, "receiver-headless-trace", "env.txt"),
+        "PWD=/fixture\n",
+      ),
+    checks: { "receiver-never-loaded-fixture": false },
+  },
+  {
+    name: "a receiver --path fails receiver-never-loaded-fixture",
     mutate: (out) =>
       writeText(
         join(out, "receiver-headless-trace", "argv.txt"),

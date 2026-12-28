@@ -1196,7 +1196,7 @@ export async function writeReceiver(
   await mkdir(dir, { recursive: true });
   await writeFile(recPath, spec.recording);
   await writeProcess(dir, {
-    argv: `/tpl/linux_release.x86_64\n${spec.headless || live ? "--headless\n" : ""}--path\n/repo/render-stream/receiver\n`,
+    argv: `/repo/render-stream/receiver/receiver-engine.x86_64\n${spec.headless || live ? "--headless\n" : ""}`,
     stdout: "[receiver] end seen\n",
     exit: spec.failure ? 1 : 0,
   });

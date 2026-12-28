@@ -33,8 +33,8 @@ g6p_provenance_input() {
 	local lib receiver_sha
 	lib="$(sed -n 's/^linux.x86_64 = "\(.*\)"$/\1/p' "$EXTENSION")"
 	receiver_sha="$(cd "$RECEIVER_DIR" && find . -maxdepth 1 -type f \( -name '*.gd' -o -name '*.tscn' -o -name 'project.godot' \) | sort | xargs sha256sum | sha256sum | awk '{print $1}')"
-	printf '{"engine_sha256":"%s","library_path":"%s","library_sha256":"%s","calibration":"%s","receiver_project_sha256":"%s","gamescope_sizes":[[640,360],[1920,1080],[960,540]]}\n' \
-		"$ACTUAL_BINARY_SHA256" "$lib" "$(sha256sum "$lib" | awk '{print $1}')" "$CALIBRATION" "$receiver_sha" \
+	printf '{"engine_sha256":"%s","receiver_engine_sha256":"%s","receiver_editor_sha256":"%s","library_path":"%s","library_sha256":"%s","calibration":"%s","receiver_project_sha256":"%s","gamescope_sizes":[[640,360],[1920,1080],[960,540]]}\n' \
+		"$ACTUAL_BINARY_SHA256" "$RECEIVER_TEMPLATE_HASH" "$RECEIVER_EDITOR_HASH" "$lib" "$(sha256sum "$lib" | awk '{print $1}')" "$CALIBRATION" "$receiver_sha" \
 		>"$G6P/provenance-input.json"
 }
 
@@ -179,7 +179,7 @@ run_g6p() {
 	LEG_ENV=()
 	run_headless "$G6P/import/fixture" none -- mise exec -- godot --headless --path "$SCENE_FIXTURE_DIR" --import
 	LEG_ENV=()
-	run_headless "$G6P/import/receiver" none -- mise exec -- godot --headless --path "$RECEIVER_DIR" --import
+	run_headless "$G6P/import/receiver" none -- "$RECEIVER_EDITOR" --headless --path "$RECEIVER_DIR" --import
 	LEG_ENV=()
 	run_headless "$G6P/import/hd-fixture" none -- mise exec -- godot --headless --path "$HD_FIXTURE_DIR" --import
 	local which
@@ -355,7 +355,7 @@ run_g7p() {
 	LEG_ENV=()
 	run_headless "$G6P/import/fixture" none -- mise exec -- godot --headless --path "$SCENE_FIXTURE_DIR" --import
 	LEG_ENV=()
-	run_headless "$G6P/import/receiver" none -- mise exec -- godot --headless --path "$RECEIVER_DIR" --import
+	run_headless "$G6P/import/receiver" none -- "$RECEIVER_EDITOR" --headless --path "$RECEIVER_DIR" --import
 	LEG_ENV=()
 	run_headless "$G6P/import/hd-fixture" none -- mise exec -- godot --headless --path "$HD_FIXTURE_DIR" --import
 	local which

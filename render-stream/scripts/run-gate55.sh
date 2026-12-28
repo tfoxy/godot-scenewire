@@ -251,6 +251,8 @@ mkdir -p "$OUT"
 OUT="$(realpath "$OUT")"
 echo "run-gate55: evidence directory: $OUT (groups: ${GROUPS_RUN[*]})"
 printf '{"path": "%s", "sha256": "%s"}\n' "$BINARY" "$ACTUAL_BINARY_SHA256" >"$OUT/binary.json"
+receiver_prepare "$RECEIVER_DIR" "$OUT"
+receiver_import "$OUT/receiver-import.log"
 {
 	printf '{"groups_run": ['
 	sep=""
@@ -513,7 +515,7 @@ run_g55d() {
 	# receiver-needs-import-before-script): import the receiver once.
 	echo "run-gate55: g55d: import (receiver)"
 	LEG_ENV=()
-	run_headless "$B/import/receiver" none -- mise exec -- godot --headless --path "$RECEIVER_DIR" --import
+	run_headless "$B/import/receiver" none -- "$RECEIVER_EDITOR" --headless --path "$RECEIVER_DIR" --import
 	if [ "$(cat "$B/import/receiver/exit-code.txt")" != "0" ]; then
 		echo "run-gate55: import of $RECEIVER_DIR failed, see $B/import/receiver/stdout.log" >&2
 		exit 1
@@ -573,7 +575,7 @@ run_g55e() {
 	fi
 	echo "run-gate55: g55e: import (receiver)"
 	LEG_ENV=()
-	run_headless "$D/import/receiver" none -- mise exec -- godot --headless --path "$RECEIVER_DIR" --import
+	run_headless "$D/import/receiver" none -- "$RECEIVER_EDITOR" --headless --path "$RECEIVER_DIR" --import
 	if [ "$(cat "$D/import/receiver/exit-code.txt")" != "0" ]; then
 		echo "run-gate55: import of $RECEIVER_DIR failed, see $D/import/receiver/stdout.log" >&2
 		exit 1
@@ -700,7 +702,7 @@ g55f_receiver() {
 	)
 	if [ "$kind" = "headless" ]; then
 		LEG_ENV+=(RS_RECEIVER_CREDIT_STAGE=applied)
-		run_headless "$dir" openat -- "$BINARY" --headless --max-fps 60 --path "$RECEIVER_DIR"
+		run_headless "$dir" openat -- "$RECEIVER_BINARY" --headless --max-fps 60
 	else
 		LEG_ENV+=(RS_RECEIVER_SHOT_WINDOWS="$(g55f_windows)")
 		RENDERED_EXTRA_ARGS=(--max-fps 60)
@@ -749,7 +751,7 @@ run_g55f() {
 		exit 1
 	fi
 	LEG_ENV=()
-	run_headless "$S/import/receiver-g55f" none -- mise exec -- godot --headless --path "$RECEIVER_DIR" --import
+	run_headless "$S/import/receiver-g55f" none -- "$RECEIVER_EDITOR" --headless --path "$RECEIVER_DIR" --import
 	if [ "$(cat "$S/import/receiver-g55f/exit-code.txt")" != "0" ]; then
 		echo "run-gate55: import of $RECEIVER_DIR failed, see $S/import/receiver-g55f/stdout.log" >&2
 		exit 1
@@ -803,7 +805,7 @@ run_g55s() {
 		echo "run-gate55: import of $SCREEN_FIXTURE_DIR failed, see $D/import/fixture/stdout.log" >&2
 		exit 1
 	fi
-	run_headless "$D/import/receiver" none -- mise exec -- godot --headless --path "$RECEIVER_DIR" --import
+	run_headless "$D/import/receiver" none -- "$RECEIVER_EDITOR" --headless --path "$RECEIVER_DIR" --import
 	if [ "$(cat "$D/import/receiver/exit-code.txt")" != "0" ]; then
 		echo "run-gate55: import of $RECEIVER_DIR failed, see $D/import/receiver/stdout.log" >&2
 		exit 1
@@ -854,7 +856,7 @@ run_g55v() {
 		echo "run-gate55: import of $VERTEX_FIXTURE_DIR failed, see $D/import/fixture/stdout.log" >&2
 		exit 1
 	fi
-	run_headless "$D/import/receiver" none -- mise exec -- godot --headless --path "$RECEIVER_DIR" --import
+	run_headless "$D/import/receiver" none -- "$RECEIVER_EDITOR" --headless --path "$RECEIVER_DIR" --import
 	if [ "$(cat "$D/import/receiver/exit-code.txt")" != "0" ]; then
 		echo "run-gate55: import of $RECEIVER_DIR failed, see $D/import/receiver/stdout.log" >&2
 		exit 1
@@ -900,7 +902,7 @@ run_g55t() {
 		echo "run-gate55: import of $TIME_FIXTURE_DIR failed, see $D/import/fixture/stdout.log" >&2
 		exit 1
 	fi
-	run_headless "$D/import/receiver" none -- mise exec -- godot --headless --path "$RECEIVER_DIR" --import
+	run_headless "$D/import/receiver" none -- "$RECEIVER_EDITOR" --headless --path "$RECEIVER_DIR" --import
 	if [ "$(cat "$D/import/receiver/exit-code.txt")" != "0" ]; then
 		echo "run-gate55: import of $RECEIVER_DIR failed, see $D/import/receiver/stdout.log" >&2
 		exit 1

@@ -2,18 +2,17 @@
 # Replay the rigid 3D version 2 vectors, with payloads served over loopback HTTP, on a private
 # 640x360 display. The startup legs run headless. In the failure legs the receiver exits 3.
 # The timer legs end by RS_RECEIVER_QUIT_AFTER_S, end-fetch by an end record.
-# Usage: run-materials-replay.sh /absolute/stock-godot /absolute/repo/artifacts/<new-run> [leg ...]
+# Usage: run-materials-replay.sh /absolute/repo/artifacts/<new-run> [leg ...]
 set -euo pipefail
 
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 root="$(cd -- "$script_dir/../../../.." && pwd -P)"
-binary="${1:-}"
-out="${2:-}"
-if [[ $# -lt 2 || "$binary" != /* || ! -x "$binary" || "$out" != "$root"/artifacts/* || -e "$out" ]]; then
-	echo "usage: $0 /absolute/stock-godot $root/artifacts/<new-run> [leg ...]" >&2
+out="${1:-}"
+if [[ $# -lt 1 || "$out" != "$root"/artifacts/* || -e "$out" ]]; then
+	echo "usage: $0 $root/artifacts/<new-run> [leg ...]" >&2
 	exit 2
 fi
-shift 2
+shift
 failures=(missing wrong-bytes wrong-length bad-index texture-size timeout disconnect second-picture)
 # small-cache and one-byte-cache are the replay stream with both cache budgets below one picture.
 legs=(replay retire late yaw quit-after small-cache one-byte-cache hold mixed "${failures[@]}" grant-quads-for-materials grant-materials-for-quads
@@ -38,6 +37,8 @@ case "$out" in
 esac
 
 source "$root/render-stream/scripts/lib/gamescope.sh"
+receiver_prepare "$root/render-stream/receiver"
+receiver_import
 source "$root/render-stream/scripts/lib/quiet.sh"
 display_started=false
 godot_pid=""
@@ -146,13 +147,14 @@ run_leg() {
 		# end-fetch: nothing reconnects past the end record.
 		GS_GODOT_ENV+=("RS_RECEIVER_RECONNECT_ON_LOSS=1")
 	fi
-	local observer=()
+	local observer=() program="$RECEIVER_BINARY"
 	if [[ "$leg" == quit-after ]]; then
 		# A normal ending with a picture up; quit_frames.gd saves the frames around the quit request.
 		GS_GODOT_ENV+=("RS_RECEIVER_QUIT_AFTER_S=3")
+		program="$RECEIVER_EDITOR"
 		observer=(--script res://tests/rigid3d/quit_frames.gd)
 	fi
-	gs_launch_godot "$GS_DISPLAY" "$binary" "$root/render-stream/receiver" "$dir/godot.log" \
+	gs_launch_godot "$GS_DISPLAY" "$program" "$RECEIVER_DIR" "$dir/godot.log" \
 		--audio-driver Dummy --resolution 640x360 --max-fps 60 "${observer[@]}" -- "$option"
 	godot_pid="$GS_LAST_GODOT_PID"
 	read -r -t 60 -u "${MATERIALS_PEER[0]}" connected
@@ -204,14 +206,16 @@ run_startup_leg() {
 	if [[ "$leg" == startup-wt ]]; then
 		wt_url="https://${url#ws://}" wt_hash="$(printf 'ab%.0s' {1..32})" url=""
 	fi
-	env -u DISPLAY -u WAYLAND_DISPLAY \
+	receiver_guard "$RECEIVER_DIR" "$RECEIVER_BINARY" --headless
+	receiver_evidence "$dir" "$RECEIVER_BINARY" "$RECEIVER_LAUNCH_HASH"
+	env -C "$RECEIVER_DIR" -u DISPLAY -u WAYLAND_DISPLAY \
 		XDG_CONFIG_HOME="$dir/config" XDG_DATA_HOME="$dir/data" XDG_CACHE_HOME="$dir/cache" \
 		RS_RECEIVER_MODE=live RS_RECEIVER_URL="$url" \
 		RS_RECEIVER_WT_URL="$wt_url" RS_RECEIVER_WT_CERT_SHA256="$wt_hash" \
 		RS_RECEIVER_OUT="$dir/applied.json" RS_RECEIVER_RIGID3D_OBSERVATIONS="$dir" \
 		RS_RECEIVER_RIGID3D_REPLAY= RS_RECEIVER_CONNECT_TIMEOUT=5000 \
-		timeout --kill-after=2s 15s "$binary" --headless --audio-driver Dummy \
-		--path "$root/render-stream/receiver" -- "${options[@]}" >"$dir/godot.log" 2>&1 &
+		timeout --kill-after=2s 15s "$RECEIVER_BINARY" --headless --audio-driver Dummy \
+		-- "${options[@]}" >"$dir/godot.log" 2>&1 &
 	godot_pid=$!
 	wait "$godot_pid" || receiver_status=$?
 	godot_pid=""

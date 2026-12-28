@@ -56,7 +56,7 @@ run_g6h() {
 		exit 1
 	fi
 	LEG_ENV=()
-	run_headless "$H/import/receiver" none -- mise exec -- godot --headless --path "$RECEIVER_DIR" --import
+	run_headless "$H/import/receiver" none -- "$RECEIVER_EDITOR" --headless --path "$RECEIVER_DIR" --import
 	if [ "$(cat "$H/import/receiver/exit-code.txt")" != "0" ]; then
 		echo "run-gate6: import of $RECEIVER_DIR failed, see $H/import/receiver/stdout.log" >&2
 		exit 1

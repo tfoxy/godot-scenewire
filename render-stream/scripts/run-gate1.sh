@@ -233,6 +233,8 @@ mkdir -p "$OUT"
 OUT="$(realpath "$OUT")"
 echo "run-gate1: evidence directory: $OUT (groups: ${GROUPS_RUN[*]})"
 printf '{"path": "%s", "sha256": "%s"}\n' "$BINARY" "$ACTUAL_BINARY_SHA256" >"$OUT/binary.json"
+receiver_prepare "$RECEIVER_DIR" "$OUT"
+receiver_import "$OUT/receiver-import.log"
 {
 	printf '{"groups_run": ['
 	sep=""
@@ -290,27 +292,31 @@ run_g1a() {
 		project_dir="$FIXTURE_DIR"
 		[ "$project" = "receiver" ] && project_dir="$RECEIVER_DIR"
 		LEG_ENV=()
-		run_headless "$OUT/import/$project" none -- mise exec -- godot --headless --path "$project_dir" --import
+		if [[ "$project_dir" == "$RECEIVER_DIR" ]]; then
+			run_headless "$OUT/import/$project" none -- "$RECEIVER_EDITOR" --headless --path "$project_dir" --import
+		else
+			run_headless "$OUT/import/$project" none -- mise exec -- godot --headless --path "$project_dir" --import
+		fi
 		if [ "$(cat "$OUT/import/$project/exit-code.txt")" != "0" ]; then
 			echo "run-gate1: import of $project_dir failed, see $OUT/import/$project/stdout.log" >&2
 			exit 1
 		fi
 	done
 
-	# receiver-typecheck (support, for receiver-typed-clean): the mise editor (debug, so GDScript
-	# warnings are live) runs the receiver self-test (receiver_selftest.gd, G7gd), then one headless
+	# receiver-typecheck (support, for receiver-typed-clean): the receiver editor (debug, so GDScript
+	# warnings are live) runs the receiver self-test (receiver_selftest.gd, G7gd), then the receiver template runs one headless
 	# replay of golden-24/inline.rs24 (inline resource records: no store, a fresh cache).
 	echo "run-gate1: receiver-typecheck"
 	LEG_ENV=(RS_SELFTEST_GOLDEN_DIR="$GOLDEN_DIR" RS_SELFTEST_ROW_LOG="$OUT/receiver-typecheck/selftest/row-log.json")
 	run_headless "$OUT/receiver-typecheck/selftest" none -- \
-		mise exec -- godot --headless --path "$RECEIVER_DIR" --script res://tests/receiver_selftest.gd
+		"$RECEIVER_EDITOR" --headless --path "$RECEIVER_DIR" --script res://tests/receiver_selftest.gd
 	local minimal_dir="$OUT/receiver-typecheck/minimal"
 	RECORDING_NAME=recording.rs24 prepare_recording "$TYPECHECK_RECORDING" "$minimal_dir"
 	LEG_ENV=(
 		RS_RECEIVER_RECORDING="$minimal_dir/recording.rs24" RS_RECEIVER_OUT="$minimal_dir/applied.json"
 		RS_RECEIVER_CACHE_DIR="$minimal_dir/cache"
 	)
-	run_headless "$minimal_dir" none -- mise exec -- godot --headless --path "$RECEIVER_DIR"
+	run_headless "$minimal_dir" none -- "$RECEIVER_BINARY" --headless
 
 	# Capture hosts (headless, release template, extension armed).
 	echo "run-gate1: capture"
@@ -507,7 +513,7 @@ live_receiver() {
 	fi
 	LIVE_RECEIVER_ENV=()
 	if [ "$kind" = "headless" ]; then
-		run_headless "$dir" openat -- "$BINARY" --headless --max-fps 60 --path "$RECEIVER_DIR"
+		run_headless "$dir" openat -- "$RECEIVER_BINARY" --headless --max-fps 60
 	else
 		LEG_ENV+=(RS_RECEIVER_SHOT_WINDOWS="$(live_windows)")
 		RENDERED_EXTRA_ARGS=(--max-fps 60)
@@ -600,7 +606,7 @@ killed_receiver() {
 		RS_RECEIVER_MODE=live RS_RECEIVER_PROTOCOL=24 RS_RECEIVER_CREDIT_WINDOW=1 RS_RECEIVER_LIVE_CODING=off RS_RECEIVER_URL="ws://127.0.0.1:$LIVE_PORT/render-stream"
 		RS_RECEIVER_OUT="$dir/applied.json" RS_RECEIVER_CACHE_DIR="$dir/cache"
 	)
-	start_headless_bg "$dir" -- "$BINARY" --headless --max-fps 60 --path "$RECEIVER_DIR"
+	start_headless_bg "$dir" -- "$RECEIVER_BINARY" --headless --max-fps 60
 	KILL_RECEIVER_PID="$BG_PID"
 	while [ "$waited" -lt $((KILL_WAIT_S * 20)) ] && kill -0 "$KILL_RECEIVER_PID" 2>/dev/null; do
 		seen="$(live_frame "$leg/host")"

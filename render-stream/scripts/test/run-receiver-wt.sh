@@ -32,15 +32,13 @@ done
 # The host's `wt` carrier (a no-op when fresh).
 bash "${HERE}/../build-rs-net.sh" --no-test
 
-GODOT="$(mise which godot)"
-if [ ! -d "${RECEIVER_DIR}/.godot" ]; then
-	echo "run-receiver-wt: importing ${RECEIVER_DIR} (first run)"
-	"${GODOT}" --headless --path "${RECEIVER_DIR}" --import
-fi
+source "$HERE/../lib/receiver-engine.sh"
+receiver_prepare "$RECEIVER_DIR"
+receiver_import
 
 for selftest in wt_ext_selftest wt_transport_selftest audio_track_selftest; do
 	echo "run-receiver-wt: ${selftest}.gd"
-	timeout 120 "${GODOT}" --headless --path "${RECEIVER_DIR}" --script "res://tests/${selftest}.gd"
+	timeout 120 "$RECEIVER_EDITOR" --headless --path "$RECEIVER_DIR" --script "res://tests/${selftest}.gd"
 done
 
-mise exec -- pnpm exec tsx --conditions=development "${HERE}/receiver-wt.ts" --godot "${GODOT}" "$@"
+mise exec -- pnpm exec tsx --conditions=development "${HERE}/receiver-wt.ts" --godot "$RECEIVER_BINARY" --editor "$RECEIVER_EDITOR" "$@"

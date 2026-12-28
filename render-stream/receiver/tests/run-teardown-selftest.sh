@@ -13,7 +13,6 @@ OUT="${1:-$REPO_ROOT/.local/teardown-selftest-rendered}"
 mkdir -p "$OUT"
 
 LEGS_LOG=teardown-selftest
-BINARY="$(mise which godot)"
 HEADLESS_TIMEOUT_S=90
 RENDERED_TIMEOUT_S=90
 HAVE_STRACE=0
@@ -22,6 +21,8 @@ CALIBRATION=""
 FIXTURE_DIR="$RECEIVER_DIR"
 source "$SCRIPT_DIR/lib/gamescope.sh"
 source "$SCRIPT_DIR/lib/legs.sh"
+receiver_prepare "$RECEIVER_DIR"
+receiver_import
 if [ "${RS_RECEIVER_RID_LEDGER:-}" = 1 ]; then
 	LEG_ENV+=(RS_RECEIVER_RID_LEDGER=1)
 fi
