@@ -423,6 +423,8 @@ impl Movement {
         size: [f32; 2],
         mask: u32,
     ) {
+        // `canvas2d`: the root view's mask, not the one the session started with.
+        let mask = state.root_view.map_or(mask, |v| v.canvas_cull_mask);
         let previous = self.pending.as_ref().or(self.displayed.as_ref());
         let mut next = Picture {
             frame: state.frame,

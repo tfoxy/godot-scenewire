@@ -86,6 +86,7 @@ impl Applier {
             || items_changed
             || residency_changed
             || programs_changed
+            || !self.changed_globals.is_empty()
             || !delta.shaders_upserted.is_empty()
             || !delta.shaders_removed.is_empty()
             || !delta.materials_upserted.is_empty()
@@ -138,7 +139,7 @@ impl Applier {
         }
         let params = ParamIndex::new(&material.params);
         info.samplers.iter().all(|sampler| {
-            let Some(wire) = sampler_texture(&params, Some(shader), &sampler.name) else {
+            let Some(wire) = sampler_texture(&params, &self.globals, Some(shader), sampler) else {
                 return false;
             };
             let Some(image) = loading_previews::image_id(state, wire) else {

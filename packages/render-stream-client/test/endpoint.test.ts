@@ -131,3 +131,15 @@ describe("validateEndpoint", () => {
     );
   });
 });
+
+describe("canvas2d in the descriptor", () => {
+  it("reconnects when the offer changes", () => {
+    const d = { url: "/rs", resourceBase: "", token: null, protocol: 24 };
+    const off = validateEndpoint(d);
+    const on = validateEndpoint({ ...d, canvas2d: 1 });
+    expect(on.canvas2d).toBe(1);
+    expect(off.canvas2d).toBeUndefined();
+    expect(sameEndpoint(off, on)).toBe(false);
+    expect(sameEndpoint(on, on)).toBe(true);
+  });
+});

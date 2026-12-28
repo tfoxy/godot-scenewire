@@ -28,6 +28,8 @@ export interface ProgramSpec {
   id: number;
   /** Godot shader code; `null`: a module that is not GLSL (the compile-failure case). */
   code: string | null;
+  /** Transpile as the `canvas2d` grant does: SPECULAR_SHININESS reads the canvas texture's map. */
+  canvasMaps?: boolean;
 }
 
 export interface BindingSpec {
@@ -167,6 +169,67 @@ void fragment() {
 }
 `);
 
+// Global shader parameters (`canvas2d`): the applier puts the table's value in the binding, so the
+// executor sees ordinary uniforms of the declared types, unsigned, boolean-vector and matrix
+// ones included.
+const GLOBAL_UINT = server(`shader_type canvas_item;
+
+global uniform uint g_count;
+
+void fragment() {
+	COLOR = vec4(float(g_count) / 4000000000.0, 0.2, 0.4, 1.0);
+}
+`);
+const GLOBAL_BVEC = server(`shader_type canvas_item;
+
+global uniform bvec3 g_bits;
+
+void fragment() {
+	COLOR = vec4(g_bits.x ? 0.8 : 0.0, g_bits.y ? 0.6 : 0.2, g_bits.z ? 0.4 : 0.0, 1.0);
+}
+`);
+const GLOBAL_MAT3 = server(`shader_type canvas_item;
+
+global uniform mat3 g_basis;
+
+void fragment() {
+	COLOR = vec4(g_basis * vec3(0.0, 1.0, 0.0), 1.0);
+}
+`);
+const GLOBAL_SAMPLER = server(`shader_type canvas_item;
+
+global uniform sampler2D g_map : filter_nearest;
+
+void fragment() {
+	COLOR = texture(g_map, UV);
+}
+`);
+// Globals named like the renderer's own uniforms are declared under other names, which the
+// executor must set: left alone, the float stays 0 and the sampler reads the draw's texture.
+const GLOBAL_PREFIXED = server(`shader_type canvas_item;
+
+global uniform float u_gain;
+global uniform sampler2D gsw_image : filter_nearest;
+
+void fragment() {
+	COLOR = vec4(texture(gsw_image, UV).rgb * u_gain, 1.0);
+}
+`);
+// A canvas texture's map and shading (`canvas2d`): the applier binds the map (white without one)
+// and the specular colour and shininess Godot packed, so the executor sees one more sampler and
+// uniform. Godot's fragment() reads `texture(specular, UV) * unpackUnorm4x8(packed)`.
+const SPECULAR_RGB = server(`shader_type canvas_item;
+
+void fragment() {
+	COLOR = vec4(SPECULAR_SHININESS.rgb, 1.0);
+}
+`);
+const SHININESS = server(`shader_type canvas_item;
+
+void fragment() {
+	COLOR = vec4(vec3(SPECULAR_SHININESS.a), 1.0);
+}
+`);
 const f32 = Math.fround;
 /** The RGB10_A2 target's value of `v` as its 8-bit readback. */
 export const level = (v: number): number =>
@@ -236,6 +299,122 @@ function quadrants(
       why: `${why} BR`,
     },
   ];
+}
+
+// ---- SPECULAR_SHININESS from a canvas texture (`canvas2d`) ------------------------------
+
+/** `_prepare_canvas_texture` keeps each component as `CLAMP(v * 255.0, 0, 255)` cut to an
+ * integer (rasterizer_canvas_gles3.cpp:2394-2397): 0.5 is 127 and 0.999 is 254. */
+const packed = (v: number): number => f32(Math.trunc(f32(v) * 255) / 255);
+
+const MAP_TEXELS: readonly Rgba[] = [
+  [255, 255, 255, 255],
+  [200, 100, 50, 128],
+  [10, 20, 30, 255],
+  [0, 255, 0, 64],
+];
+
+function specularMapCase(): ProgramCase {
+  const shading = [0.5, 0.2, 1, 0.999].map(packed);
+  const other = [1, 0.75, 0.25, 1].map(packed);
+  const flat: Rgba = [64, 128, 192, 255];
+  const bind = (
+    slot: number,
+    program: number,
+    map: number,
+    value: number[],
+  ): BindingSpec => ({
+    slot,
+    program,
+    uniforms: [{ name: "GSW_SPECULAR_SHININESS", float: value }],
+    samplers: [
+      { name: "GSW_SPECULAR_MAP", texture: map, sampler: NEAREST_CLAMP },
+    ],
+  });
+  const channel = (t: number, k: number): number =>
+    f32(f32(MAP_TEXELS[t][k] / 255) * shading[k]);
+  const rgb = (t: number): Rgba =>
+    px(channel(t, 0), channel(t, 1), channel(t, 2));
+  const shininess = (t: number): Rgba =>
+    px(channel(t, 3), channel(t, 3), channel(t, 3));
+  const block = (
+    x: number,
+    y: number,
+    rgba: Rgba,
+    why: string,
+    side = 8,
+  ): Expectation => ({ rect: [x, y, side, side], rgba, maxDelta: 0, why });
+  const corners = (
+    x: number,
+    y: number,
+    colour: (t: number) => Rgba,
+    why: string,
+  ): Expectation[] =>
+    [0, 1, 2, 3].map((t) =>
+      block(x + 8 * (t % 2), y + 8 * (t >> 1), colour(t), `${why}, texel ${t}`),
+    );
+  return {
+    name: "programSpecularMap",
+    items: scene(
+      "programSpecularMap",
+      [
+        at(4, 4, 16, 16, { program: 1, texture: 2 }),
+        at(24, 4, 16, 16, { program: 2, texture: 2 }),
+        // The same material with another canvas texture: its own map and shading.
+        at(44, 4, 16, 16, { program: 3, texture: 2 }),
+        // No map: the shading alone.
+        at(4, 24, 16, 16, { program: 4, texture: 2 }),
+        // No canvas texture: Godot's white map and white, 1.
+        at(24, 24, 16, 16, { program: 5 }),
+        // A region of the texture: the map is read at the draw's UVs.
+        at(44, 24, 16, 16, {
+          program: 1,
+          texture: 2,
+          uv: [0.5, 0, 1, 0.5],
+        }),
+      ],
+      [
+        QUADRANTS,
+        texture(3, 2, 2, MAP_TEXELS),
+        texture(4, 2, 2, [flat, flat, flat, flat]),
+      ],
+    ),
+    programs: [
+      { id: 1, code: SPECULAR_RGB, canvasMaps: true },
+      { id: 2, code: SHININESS, canvasMaps: true },
+    ],
+    bindings: [
+      bind(0, 1, 3, shading),
+      bind(1, 2, 3, shading),
+      bind(2, 1, 4, other),
+      bind(3, 1, 0, shading),
+      bind(4, 1, 0, [1, 1, 1, 1]),
+    ],
+    expect: [
+      ...corners(4, 4, rgb, "map x specular colour"),
+      ...corners(24, 4, shininess, "map alpha x shininess 254/255"),
+      block(
+        44,
+        4,
+        px(
+          f32(f32(flat[0] / 255) * other[0]),
+          f32(f32(flat[1] / 255) * other[1]),
+          f32(f32(flat[2] / 255) * other[2]),
+        ),
+        "the second map of the material",
+        16,
+      ),
+      block(
+        4,
+        24,
+        px(shading[0], shading[1], shading[2]),
+        "no map: 127/255, 51/255, 1",
+        16,
+      ),
+      block(24, 24, px(1, 1, 1), "no canvas texture: white, 1", 16),
+      block(44, 24, rgb(1), "region UVs: the map's top right texel", 16),
+    ],
+  };
 }
 
 // ---- the MSDF program (canvas.glsl:562-618) ------------------------------------------
@@ -859,6 +1038,93 @@ export function buildProgramCases(): ProgramCase[] {
           [0.75, 0.25, 0.375, 1],
           "pal × (0.75,0.25,0.375,1)",
         ),
+      ],
+    },
+    specularMapCase(),
+    {
+      name: "programGlobals",
+      items: scene(
+        "programGlobals",
+        [
+          at(4, 4, 12, 12, { program: 1 }),
+          at(20, 4, 12, 12, { program: 2 }),
+          at(36, 4, 12, 12, { program: 3 }),
+          at(4, 24, 16, 16, { program: 4 }),
+          // The draw's own texture differs from the global's image.
+          at(24, 24, 16, 16, { program: 5, texture: 3 }),
+        ],
+        [QUADRANTS, texture(3, 1, 1, [[255, 0, 255, 255]])],
+      ),
+      programs: [
+        { id: 1, code: GLOBAL_UINT },
+        { id: 2, code: GLOBAL_BVEC },
+        { id: 3, code: GLOBAL_MAT3 },
+        { id: 4, code: GLOBAL_SAMPLER },
+        { id: 5, code: GLOBAL_PREFIXED },
+      ],
+      bindings: [
+        // 3000000000 as the same 32 bits in a signed int, as the applier sends a `uint`.
+        {
+          slot: 0,
+          program: 1,
+          uniforms: [{ name: "g_count", int: [-1294967296] }],
+        },
+        {
+          slot: 1,
+          program: 2,
+          uniforms: [{ name: "g_bits", int: [1, 0, 1] }],
+        },
+        // Column-major, every component different: a transposed upload reads another column.
+        {
+          slot: 2,
+          program: 3,
+          uniforms: [
+            {
+              name: "g_basis",
+              float: [0.2, 0.4, 0.6, 0.1, 0.3, 0.55, 0.7, 0.9, 1],
+            },
+          ],
+        },
+        {
+          slot: 3,
+          program: 4,
+          samplers: [{ name: "g_map", texture: 2, sampler: NEAREST_CLAMP }],
+        },
+        // The names the translator declares them by.
+        {
+          slot: 4,
+          program: 5,
+          uniforms: [{ name: "GSW_GLOBAL_u_gain", float: [0.6] }],
+          samplers: [
+            {
+              name: "GSW_GLOBAL_gsw_image",
+              texture: 2,
+              sampler: NEAREST_CLAMP,
+            },
+          ],
+        },
+      ],
+      expect: [
+        {
+          rect: [4, 4, 12, 12],
+          rgba: px(0.75, 0.2, 0.4),
+          maxDelta: 0,
+          why: "global uint above 2^31: 3000000000 / 4000000000",
+        },
+        {
+          rect: [20, 4, 12, 12],
+          rgba: px(0.8, 0.2, 0.4),
+          maxDelta: 0,
+          why: "global bvec3 (true, false, true)",
+        },
+        {
+          rect: [36, 4, 12, 12],
+          rgba: px(f32(0.1), f32(0.3), f32(0.55)),
+          maxDelta: 0,
+          why: "global mat3: its second column",
+        },
+        ...quadrants(4, 24, [1, 1, 1, 1], "global sampler"),
+        ...quadrants(24, 24, [0.6, 0.6, 0.6, 1], "globals with renderer names"),
       ],
     },
     {

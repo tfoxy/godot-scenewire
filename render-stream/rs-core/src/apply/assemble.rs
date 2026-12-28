@@ -184,11 +184,20 @@ impl Applier {
 
     // ------------------------------------------------------------------------------- assembly
 
-    pub(super) fn assemble(&mut self, state: &ResolvedState) {
+    pub(super) fn assemble(&mut self, state: &ResolvedState, payloads: &PayloadStore) {
         match self.loading_placeholder {
-            LoadingPlaceholder::White => self.assemble_with::<0>(state),
-            LoadingPlaceholder::None => self.assemble_with::<1>(state),
-            LoadingPlaceholder::Preview => self.assemble_with::<2>(state),
+            LoadingPlaceholder::White => {
+                self.sync_map_bindings::<0>(state, payloads);
+                self.assemble_with::<0>(state);
+            }
+            LoadingPlaceholder::None => {
+                self.sync_map_bindings::<1>(state, payloads);
+                self.assemble_with::<1>(state);
+            }
+            LoadingPlaceholder::Preview => {
+                self.sync_map_bindings::<2>(state, payloads);
+                self.assemble_with::<2>(state);
+            }
         }
     }
 
@@ -573,6 +582,11 @@ impl Applier {
                 }
                 continue;
             }
+            // A canvas texture's draw by a program that reads its maps has a slot of its own.
+            let map_base = (self.map_bindings > 0 && program != BUILTIN_PROGRAM)
+                .then(|| self.binding_keys[(program - 1) as usize])
+                .flatten();
+            let item_program = program;
             for ld in &rec.lowered.draws {
                 lowered_draws += 1;
                 let LDraw {
@@ -585,8 +599,35 @@ impl Applier {
                     msdf,
                     instanced,
                 } = *ld;
+                let program = map_base
+                    .and_then(|base| {
+                        let map = maps::map_sampling(state, tex, item_filter, item_repeat, force_repeat);
+                        let key = BindingKey { map: Some(map?), ..base };
+                        let slot = self.binding_slots.get(&key);
+                        // A miss would draw with the item's slot: the maps silently missing.
+                        // Fields, not `&self` methods: `push` holds others of them.
+                        debug_assert!(
+                            slot.is_some()
+                                || !matches!(
+                                    self.programs.get(&key.hash),
+                                    Some(ProgramEntry::Ready(info)) if info.maps
+                                ),
+                            "a canvas texture's draw without its map slot"
+                        );
+                        slot.map(|slot| slot + 1)
+                    })
+                    .unwrap_or(item_program);
+                if MODE != 0
+                    && program != item_program
+                    && self.binding_pending[(program - 1) as usize]
+                {
+                    skips += 1;
+                    continue;
+                }
                 let (texture, filter, repeat) = match tex {
-                    TexRef::White => (WHITE_TEXTURE, item_filter, item_repeat),
+                    TexRef::White | TexRef::CanvasWhite(_) => {
+                        (WHITE_TEXTURE, item_filter, item_repeat)
+                    }
                     TexRef::Wire(tid) | TexRef::Preview { wire: tid, .. } => {
                         let (canvas, drawable, gpu) = match memo {
                             Some((t, facts)) if t == tid => facts,
@@ -650,6 +691,12 @@ impl Applier {
                         }
                         (gpu, if preview.is_some() { Filter::Linear } else { f }, r)
                     }
+                };
+                // A draw without a map slot keeps the sampler it has always had.
+                let force_repeat = if program != item_program {
+                    maps::tiling_repeats(state, tex, force_repeat)
+                } else {
+                    force_repeat
                 };
                 let first = self.list.indices.len() as u32;
                 let base = rec.vstart;

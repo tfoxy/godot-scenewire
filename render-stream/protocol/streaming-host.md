@@ -95,6 +95,12 @@ material or shader. Pass only `object_id` to remove a registration, or an empty 
 all. Disarming clears all registrations. The result is 0 on acceptance, 2 off the main thread,
 3 outside a strict arm, 31 for an invalid request and 44 at the 128-target limit.
 
+## Offering Canvas 2D
+
+A host whose capture has [`canvas2d`](render-stream.md#canvas-2d) on sets `canvas2d: 1` in its
+product's stream descriptor. It refuses a viewer that does not offer the grant, and the browser
+client then ends with the failed status reason `canvas2d-required`. The option is off by default.
+
 ## Reporting input delivery
 
 A host supporting [input echo](render-stream.md#input-echo) advertises `inputEcho: true`

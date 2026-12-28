@@ -86,6 +86,9 @@ impl Applier {
         let t = prof::start();
         self.names.diffuse_proxies = self.loading_placeholder == LoadingPlaceholder::Preview;
         self.names.update(state, delta, self.first);
+        let (programs, gated) = (&self.programs, &self.global_programs);
+        self.names
+            .update_maps(state, |hash| maps::may_read(programs, gated, hash));
         let candidates = residency::candidates(
             &mut self.names,
             state,

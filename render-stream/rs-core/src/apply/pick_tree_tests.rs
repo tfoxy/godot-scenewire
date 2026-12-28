@@ -1220,3 +1220,50 @@ fn movement_bounds_follow_applied_commands_even_under_a_hidden_root() {
     movement.invalidate();
     assert_eq!(movement.bounds(&ids), json!([]));
 }
+
+#[test]
+fn movement_culls_with_the_root_views_mask() {
+    use crate::item_meta::{ItemMetaCol, ItemMetaGrant, ItemMetaRow, ItemMetaTable};
+    let mut scene = state(vec![control(1, in_canvas(CANVAS), 0, at(10., 20.), [80., 50.], true)]);
+    scene.items.get_mut(&1).unwrap().visibility_layer = 2;
+    let mut meta = ItemMetaTable {
+        grant: Some(ItemMetaGrant {
+            fields: vec!["instance_id".into(), "mouse_filter".into()],
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    meta.rows.insert(
+        1,
+        ItemMetaRow::Node(Box::new([
+            ItemMetaCol::Str("1".into()),
+            ItemMetaCol::Uint(0),
+        ])),
+    );
+    // Only a drag or drop target's hit test reads the mask: `bounds` mirrors Godot's
+    // `query_subtree_rect`, which ignores it.
+    let rows = serde_json::json!([{"root":"1","instanceId":"1","itemGeneration":1,"handle":"target",
+        "generation":1,"order":1,"flags":3,"bounds":[0,0,80,50],"pose":[1,0,0,1,10,20],
+        "drawn":[1,0,0,1,10,20],"raised":false}]);
+    let picks = |scene: &ResolvedState, mask: u32| {
+        let mut m = movement::Movement::default();
+        m.observe_scene(scene, &meta, geom::IDENTITY, [640., 360.], mask);
+        m.applied();
+        assert!(m.replace(scene.frame, &rows));
+        m.pick(50., 40.)["handle"] == "target"
+    };
+    assert!(picks(&scene, u32::MAX));
+    assert!(!picks(&scene, 1));
+    let view = |canvas_cull_mask| {
+        Some(RootView {
+            canvas_cull_mask,
+            snap_2d: [false; 2],
+            clear_color: [0.; 4],
+        })
+    };
+    // The session's mask no longer counts, either way.
+    scene.root_view = view(1);
+    assert!(!picks(&scene, u32::MAX));
+    scene.root_view = view(2);
+    assert!(picks(&scene, 1));
+}

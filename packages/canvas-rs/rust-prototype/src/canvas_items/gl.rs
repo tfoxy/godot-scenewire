@@ -1373,6 +1373,10 @@ fn finish_item(
                 continue;
             };
             if active.utype == glow::SAMPLER_2D {
+                // A canvas texture's specular map (`GSW_SPECULAR_MAP`; the `gsw_` skip above is
+                // case-sensitive) takes a unit here as the program's own samplers do, so the unit
+                // cache restores 12..14 after it for slot batching and 15 for the screen pass.
+                // One sampler too many refuses the program.
                 if sampler_units.len() >= MAX_PROGRAM_SAMPLERS || active.size != 1 {
                     gl.use_program(None);
                     gl.delete_program(program);
@@ -1441,6 +1445,10 @@ fn set_uniform(
         glow::INT_VEC2 | glow::BOOL_VEC2 => (2, false),
         glow::INT_VEC3 | glow::BOOL_VEC3 => (3, false),
         glow::INT_VEC4 | glow::BOOL_VEC4 => (4, false),
+        glow::UNSIGNED_INT => (1, false),
+        glow::UNSIGNED_INT_VEC2 => (2, false),
+        glow::UNSIGNED_INT_VEC3 => (3, false),
+        glow::UNSIGNED_INT_VEC4 => (4, false),
         _ => return,
     };
     let max = components * size.max(1) as usize;
@@ -1475,6 +1483,23 @@ fn set_uniform(
                 return;
             }
             let v = &ints[..n];
+            // An unsigned uniform takes the same 32 bits (a global `uint`).
+            if matches!(
+                utype,
+                glow::UNSIGNED_INT
+                    | glow::UNSIGNED_INT_VEC2
+                    | glow::UNSIGNED_INT_VEC3
+                    | glow::UNSIGNED_INT_VEC4
+            ) {
+                let v: Vec<u32> = v.iter().map(|x| *x as u32).collect();
+                match components {
+                    1 => gl.c().uniform_1_u32_slice(loc, &v),
+                    2 => gl.c().uniform_2_u32_slice(loc, &v),
+                    3 => gl.c().uniform_3_u32_slice(loc, &v),
+                    _ => gl.c().uniform_4_u32_slice(loc, &v),
+                }
+                return;
+            }
             match components {
                 1 => gl.c().uniform_1_i32_slice(loc, v),
                 2 => gl.c().uniform_2_i32_slice(loc, v),

@@ -60,6 +60,8 @@ export interface ProgramHost {
   ): number;
   refuse_program(i: number, reason: string, detail: string): number;
   hold_program?(i: number): number;
+  /** The session holds canvas textures' maps (`canvas2d`). Older wasm never does. */
+  canvas_maps?(): boolean;
   error(): string;
 }
 
@@ -257,6 +259,7 @@ export function definePrograms(
       transpilerUsed = true;
       transpiled = transpileGodotItemShader(code, {
         texturePixelSizeUniform: true,
+        canvasMaps: g.canvas_maps?.() === true,
       });
     } catch (e) {
       if (!(e instanceof UnsupportedShaderError)) throw e;

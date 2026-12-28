@@ -28,6 +28,20 @@ describe("budgeted shader definitions", () => {
     );
   });
 
+  it("reads SPECULAR_SHININESS only for a session with the maps", () => {
+    for (const granted of [false, true]) {
+      const g = programHost(1);
+      g.canvas_maps = () => granted;
+      g.pending_code = () =>
+        "shader_type canvas_item; void fragment() { COLOR = SPECULAR_SHININESS; }";
+      const out = counts();
+      definePrograms(g, out);
+      expect(out).toMatchObject(
+        granted ? { defined: 1, refused: 0 } : { defined: 0, refused: 1 },
+      );
+    }
+  });
+
   it("counts distinct hashes with identical GLSL across slices without deduplicating definitions", () => {
     const g = programHost(7);
     const out = counts();

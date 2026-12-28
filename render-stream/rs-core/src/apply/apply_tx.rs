@@ -39,6 +39,8 @@ impl Applier {
         // G7q: every transaction prepared since the last apply, merged (one: the caller's).
         let merged = self.merged.take();
         let delta = merged.as_ref().unwrap_or(delta);
+        self.sync_root_view(state);
+        self.sync_globals(state);
         if static_active {
             self.absorb_deferred(state, payloads);
         }
@@ -886,7 +888,7 @@ impl Applier {
             if self.loading_placeholder != LoadingPlaceholder::White {
                 self.refresh_bindings(state, delta, &resized, payloads);
             }
-            self.assemble(state);
+            self.assemble(state, payloads);
             prof::add(prof::ASSEMBLE, t);
             #[cfg(not(target_arch = "wasm32"))]
             {
@@ -898,7 +900,7 @@ impl Applier {
         if self.loading_placeholder == LoadingPlaceholder::White {
             self.refresh_bindings(state, delta, &resized, payloads);
         } else if !assembled && self.refresh_bindings(state, delta, &resized, payloads) {
-            self.assemble(state);
+            self.assemble(state, payloads);
             assembled = true;
             self.stats.reassembled = true;
         }

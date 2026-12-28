@@ -377,7 +377,7 @@ impl Applier {
         );
         let assembled = self.loading_placeholder != LoadingPlaceholder::White && pending_changed;
         if assembled {
-            self.assemble(state);
+            self.assemble(state, payloads);
             // `assemble` rebuilds the multimesh slots unwritten; every assembly is followed by
             // `write_instances` so a shifted instanced draw never reads another mesh's data.
             self.write_instances(state, payloads);
@@ -577,7 +577,7 @@ impl Applier {
             if self.loading_placeholder != LoadingPlaceholder::White {
                 self.refresh_bindings(state, &TxDelta::default(), &[], payloads);
             }
-            self.assemble(state);
+            self.assemble(state, payloads);
             assembled = true;
             if self.loading_placeholder == LoadingPlaceholder::White {
                 self.refresh_bindings(state, &TxDelta::default(), &[], payloads);
@@ -591,7 +591,7 @@ impl Applier {
             let pending_changed = self.loading_placeholder != LoadingPlaceholder::White
                 && self.refresh_bindings(state, &TxDelta::default(), &[], payloads);
             if std::mem::take(&mut self.move_attach) || pending_changed {
-                self.assemble(state);
+                self.assemble(state, payloads);
                 assembled = true;
                 self.write_instances(state, payloads);
                 if !self.cover.deferred {

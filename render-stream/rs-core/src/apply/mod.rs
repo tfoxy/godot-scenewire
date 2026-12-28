@@ -28,6 +28,7 @@ pub mod dynamic;
 mod flipbook;
 pub mod geom;
 pub mod lower;
+mod maps;
 mod loading_previews;
 pub mod material_residency;
 pub mod meshes;
@@ -41,6 +42,7 @@ pub mod particles;
 pub mod payloads;
 pub mod pick_snapshot;
 pub mod programs;
+pub mod globals;
 pub mod residency;
 mod restore;
 pub mod retention;
@@ -177,12 +179,17 @@ pub struct ShaderRefusal {
 
 /// What one binding slot draws: the effective material, the canvas whose modulate it takes after
 /// the program, the item when the program has instance uniforms, and the code's hash.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+/// A program that reads a canvas texture's maps also has one slot per canvas texture and sampler
+/// it draws (`maps.rs`).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
 pub struct BindingKey {
     pub material: Id,
     pub canvas: Id,
     pub item: Option<Id>,
     pub hash: Hash,
+    /// The canvas texture and its sampler bits, for a draw of one by a program that reads its
+    /// maps; `None` for the item's own slot.
+    pub map: Option<(Id, u32)>,
 }
 
 /// Applier-level typed shortcuts beyond the lowering's (G7x "Scope").
@@ -204,6 +211,9 @@ pub enum ApplyShortcut {
     /// A material whose program is still linking ([`Applier::mark_linking`]): what it draws is
     /// not drawn until the link settles.
     ShaderLinking,
+    /// A material whose shader reads a global the table does not supply ([`globals`]): drawn as
+    /// other unsupported materials are.
+    ShaderGlobal,
     /// render-stream/16 (viewport-surfaces-design.md Q5a): a clear `never` / `next_frame`
     /// surface drawn once per received frame, not per host frame: approximate.
     ViewportAccumulation,
@@ -226,6 +236,7 @@ impl ApplyShortcut {
             ApplyShortcut::TextureNotResident => "texture-not-resident-skipped",
             ApplyShortcut::ShaderUnavailable => "shader-unavailable-skipped",
             ApplyShortcut::ShaderLinking => "shader-linking-skipped",
+            ApplyShortcut::ShaderGlobal => "shader-global-unavailable",
             ApplyShortcut::ViewportAccumulation => "viewport-accumulation",
             ApplyShortcut::ViewportFeedback => "viewport-feedback",
             ApplyShortcut::ViewportTooLarge => "viewport-too-large",
@@ -831,6 +842,9 @@ pub struct Applier {
     /// G7o4: `list.merged_draw_count()` as of the last `assemble`.
     expected_calls: Option<u32>,
     viewport: Viewport,
+    /// `canvas2d`: the cull mask and clear colour of the applied state's root view. They replace
+    /// those of every viewport [`Applier::set_viewport`] is given.
+    root_view: Option<(u32, [f32; 4])>,
     items: IdMap<ItemRec>,
     free_rows: Vec<u32>,
     /// Resident textures, native semantics (`residency`); the GPU holds the `ok` images.
@@ -891,6 +905,13 @@ pub struct Applier {
     programs_dirty: bool,
     /// MRA: a program was registered or replaced since the last binding refresh.
     programs_changed: bool,
+    /// The globals table of the last applied transaction ([`globals`]).
+    globals: Vec<Param>,
+    /// The names the current apply saw change in it.
+    changed_globals: Vec<Box<str>>,
+    /// The registered programs that declare globals, as registered; `programs` holds what each
+    /// draws by under the table.
+    global_programs: HashMap<Hash, ProgramInfo, payloads::HashBuild>,
     /// MRA: per binding slot, the key its values were last computed for, and the texture ids
     /// they read (sampler parameters, shader defaults, a canvas texture's diffuse): a slot is
     /// refreshed only when one of its inputs changed ([`Applier::refresh_bindings`]).
@@ -910,6 +931,8 @@ pub struct Applier {
     free_slots: Vec<u32>,
     /// Keys the last walk attached (the rest are released after it).
     walk_keys: HashSet<BindingKey>,
+    /// The slots held for canvas textures' maps (`maps.rs`); the walk does not release them.
+    map_bindings: usize,
     /// This transaction's new shader refusals (the adapter drains them into `unsupported[]`).
     pub shader_refusals: Vec<ShaderRefusal>,
     refusals_reported: HashSet<(Id, Hash)>,
@@ -1135,6 +1158,7 @@ impl Applier {
             policy: RenderPolicy::default(),
             expected_calls: None,
             viewport,
+            root_view: None,
             items: IdMap::default(),
             free_rows: Vec::new(),
             resident: IdMap::default(),
@@ -1165,6 +1189,9 @@ impl Applier {
             programs: HashMap::default(),
             programs_dirty: false,
             programs_changed: false,
+            globals: Vec::new(),
+            changed_globals: Vec::new(),
+            global_programs: HashMap::default(),
             binding_inputs: Vec::new(),
             binding_pending: Vec::new(),
             #[cfg(test)]
@@ -1175,6 +1202,7 @@ impl Applier {
             binding_keys: Vec::new(),
             free_slots: Vec::new(),
             walk_keys: HashSet::new(),
+            map_bindings: 0,
             shader_refusals: Vec::new(),
             refusals_reported: HashSet::new(),
             stale_params: HashMap::new(),
@@ -1254,6 +1282,7 @@ impl Applier {
     /// [`Applier::revisit`]); ends a [`Applier::mark_linking`].
     pub fn set_program(&mut self, hash: Hash, entry: ProgramEntry) {
         let linked = self.linking.remove(&hash);
+        let entry = self.entry_under_globals(hash, entry);
         if linked || self.programs.get(&hash) != Some(&entry) {
             self.programs.insert(hash, entry);
             self.programs_dirty = true;
@@ -1340,7 +1369,12 @@ impl Applier {
     /// The next apply (or reapply) walks again and the executor receives a full frame. Prepared
     /// transactions keep ownership of their provisions and apply; non-root surfaces keep their
     /// own viewport sizes and retained targets.
-    pub fn set_viewport(&mut self, viewport: Viewport) {
+    pub fn set_viewport(&mut self, mut viewport: Viewport) {
+        // A resize states the session's mask and clear colour; the stream's root view wins.
+        if let Some((cull_mask, clear)) = self.root_view {
+            viewport.cull_mask = cull_mask;
+            viewport.clear = clear;
+        }
         self.cover_unswap();
         if !self.static_cache.is_empty()
             && (self.viewport.width != viewport.width
@@ -1363,6 +1397,22 @@ impl Applier {
         // Cover/group/tile memos and executor damage all consume this full invalidation.
         self.list.dirty.all = true;
         self.list.dirty.draws = true;
+    }
+
+    /// `canvas2d`: take the root view of the state being applied. A surface has its own mask
+    /// and inherits the root's clear colour (surfaces.rs), so only the root applier takes it.
+    pub(super) fn sync_root_view(&mut self, state: &ResolvedState) {
+        if self.surface.is_some() {
+            return;
+        }
+        self.root_view = state
+            .root_view
+            .map(|v| (v.canvas_cull_mask, v.clear_color));
+        if let Some((cull_mask, clear)) = self.root_view {
+            if (cull_mask, clear) != (self.viewport.cull_mask, self.viewport.clear) {
+                self.set_viewport(self.viewport);
+            }
+        }
     }
 
     /// The last walk's paint order (diagnostics and the `ordering-model` test): each attached
@@ -1717,6 +1767,12 @@ mod static_shader_tests;
 
 #[cfg(test)]
 mod accept_names_tests;
+#[cfg(test)]
+mod globals_tests;
+#[cfg(test)]
+mod maps_tests;
+#[cfg(test)]
+mod root_view_tests;
 
 #[cfg(test)]
 mod material_tween_tests;

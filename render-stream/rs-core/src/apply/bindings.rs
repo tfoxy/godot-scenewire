@@ -1,11 +1,22 @@
 //! Binding slots, shader refusals and binding refresh.
 use super::*;
 
+/// The wire texture `sampler` samples: a global sampler's from the globals table (the material
+/// and the shader's defaults do not reach it), any other's from the material's parameter, else
+/// the shader's default texture.
 pub(super) fn sampler_texture(
     params: &ParamIndex<'_>,
+    globals: &[Param],
     shader: Option<&crate::state::Shader>,
-    name: &str,
+    sampler: &programs::SamplerDecl,
 ) -> Option<Id> {
+    let name = &*sampler.name;
+    if sampler.global {
+        return match programs::param(globals, name).map(|p| &p.value) {
+            Some(crate::state::ParamValue::Tex(id)) => Some(*id),
+            _ => None,
+        };
+    }
     match params.get(name).map(|p| &p.value) {
         Some(crate::state::ParamValue::Tex(id)) => Some(*id),
         _ => shader.and_then(|s| {
@@ -40,6 +51,15 @@ impl Applier {
         self.binding_keys[slot as usize] = Some(key);
         self.binding_slots.insert(key, slot);
         slot
+    }
+
+    /// Free the slot of `key`. It is logged as changed (program 0): its values no longer draw.
+    pub(super) fn release_binding(&mut self, slot: u32, key: BindingKey) {
+        self.binding_slots.remove(&key);
+        self.binding_keys[slot as usize] = None;
+        self.list.set_binding(slot, Binding::default());
+        self.free_slots.push(slot);
+        self.bindings_changed.push(slot);
     }
 
     /// Typed refusals: the first time each named custom shader (id, hash) is drawn without its
@@ -158,56 +178,85 @@ impl Applier {
                                 has(&delta.items_upserted, i) || has(&delta.items_removed, i)
                             })
                             || texs.iter().any(|t| has(&textures, *t))
+                            || (!self.changed_globals.is_empty()
+                                && matches!(
+                                    self.programs.get(&key.hash),
+                                    Some(ProgramEntry::Ready(info))
+                                        if info.reads_global(&self.changed_globals)
+                                ))
                     }
                 };
-            if !stale {
-                continue;
-            }
-            let Some(ProgramEntry::Ready(info)) = self.programs.get(&key.hash) else {
-                self.binding_inputs[slot as usize] = Some((key, Vec::new()));
-                self.cover.alpha_zero[slot as usize] = false;
-                if MODE != 0 {
-                    self.binding_pending[slot as usize] = false;
-                }
-                continue;
-            };
-            let (binding, texs, pending) = self.binding_of::<MODE>(state, &key, info, payloads);
-            if MODE != 0 && self.binding_pending[slot as usize] != pending {
-                self.binding_pending[slot as usize] = pending;
-                pending_changed = true;
-            }
-            // Named sampler formats are binding facts. TEXTURE varies per draw, so the
-            // evaluator leaves it unbounded; no pixel data is read for this proof.
-            let formats: Vec<_> = binding
-                .samplers
-                .iter()
-                .map(|s| {
-                    let format = if gsw_canvas_draw_list::default_texture_texel(s.texture).is_some() {
-                        Some("RGBA8".to_string())
-                    } else {
-                        self.resident.get(&s.texture).and_then(|r| match r.kind {
-                            TextureKind::Placeholder => Some("RGBA8".to_string()),
-                            TextureKind::Image => Some(r.format.clone()),
-                            _ => None,
-                        })
-                    };
-                    (s.name.to_string(), format)
-                })
-                .collect();
-            self.cover.alpha_zero[slot as usize] = self.cover.alpha_ranges.prove(
-                key.hash,
-                payloads.shaders.get(&key.hash).map(String::as_str),
-                &binding,
-                &formats,
-            );
-            self.binding_inputs[slot as usize] = Some((key, texs));
-            if self.list.set_binding(slot, binding) {
-                self.bindings_changed.push(slot);
+            if stale {
+                pending_changed |= self.fill_binding::<MODE>(slot, key, state, payloads);
             }
         }
         self.tween_material_dirty.clear();
         self.stats.bindings = live;
         self.stats.bindings_changed = self.bindings_changed.len() as u32;
+        pending_changed
+    }
+
+    /// Compute one slot's values from the current state; returns whether its pending-image state
+    /// changed.
+    pub(super) fn fill_binding<const MODE: u8>(
+        &mut self,
+        slot: u32,
+        key: BindingKey,
+        state: &ResolvedState,
+        payloads: &PayloadStore,
+    ) -> bool {
+        let slots = self.binding_keys.len();
+        if self.binding_inputs.len() < slots {
+            self.binding_inputs.resize(slots, None);
+        }
+        if self.cover.alpha_zero.len() < slots {
+            self.cover.alpha_zero.resize(slots, false);
+        }
+        if MODE != 0 && self.binding_pending.len() < slots {
+            self.binding_pending.resize(slots, false);
+        }
+        let mut pending_changed = false;
+        let Some(ProgramEntry::Ready(info)) = self.programs.get(&key.hash) else {
+            self.binding_inputs[slot as usize] = Some((key, Vec::new()));
+            self.cover.alpha_zero[slot as usize] = false;
+            if MODE != 0 {
+                self.binding_pending[slot as usize] = false;
+            }
+            return false;
+        };
+        let (binding, texs, pending) = self.binding_of::<MODE>(state, &key, info, payloads);
+        if MODE != 0 && self.binding_pending[slot as usize] != pending {
+            self.binding_pending[slot as usize] = pending;
+            pending_changed = true;
+        }
+        // Named sampler formats are binding facts. TEXTURE varies per draw, so the
+        // evaluator leaves it unbounded; no pixel data is read for this proof.
+        let formats: Vec<_> = binding
+            .samplers
+            .iter()
+            .map(|s| {
+                let format = if gsw_canvas_draw_list::default_texture_texel(s.texture).is_some() {
+                    Some("RGBA8".to_string())
+                } else {
+                    self.resident.get(&s.texture).and_then(|r| match r.kind {
+                        TextureKind::Placeholder => Some("RGBA8".to_string()),
+                        TextureKind::Image => Some(r.format.clone()),
+                        _ => None,
+                    })
+                };
+                (s.name.to_string(), format)
+            })
+            .collect();
+        self.cover.alpha_zero[slot as usize] = self.cover.alpha_ranges.prove(
+            key.hash,
+            payloads.shaders.get(&key.hash).map(String::as_str),
+            &binding,
+            &formats,
+        );
+        self.binding_inputs[slot as usize] = Some((key, texs));
+        if self.list.set_binding(slot, binding) {
+            self.bindings_changed.push(slot);
+        }
         pending_changed
     }
 
@@ -239,6 +288,12 @@ impl Applier {
             .uniforms
             .iter()
             .map(|d| {
+                if let Some(global) = d.global {
+                    return Uniform {
+                        name: d.bound_name().into(),
+                        value: global.value(programs::param(&self.globals, &d.name)),
+                    };
+                }
                 let host = if d.instance {
                     programs::param(instance, &d.name)
                 } else {
@@ -250,7 +305,7 @@ impl Applier {
                     host.and_then(|p| self.tweens.materials.effective(key.material, p))
                 };
                 Uniform {
-                    name: d.name.clone(),
+                    name: d.bound_name().into(),
                     value: programs::uniform_value(d, effective.as_ref().or(host)),
                 }
             })
@@ -260,19 +315,35 @@ impl Applier {
         let shader = material
             .and_then(|m| m.shader)
             .and_then(|s| state.shaders.get(&s));
-        let samplers: Vec<SamplerUniform> = info
-            .samplers
-            .iter()
-            .map(|s| {
-                let wire = sampler_texture(&by_name, shader, &s.name);
+        // The program's own samplers, then the draw's specular map for a program that reads it.
+        let specular = self.map_inputs(state, key, info);
+        texs.extend(specular.and_then(|(_, _, _, canvas)| canvas));
+        let own = info.samplers.iter().map(|s| {
+            let linear = s.linear.unwrap_or(true);
+            let repeat = s.repeat.unwrap_or(false);
+            let bits = (if linear { Sampler::LINEAR } else { 0 })
+                | if repeat {
+                    Sampler::REPEAT
+                } else {
+                    Sampler::CLAMP
+                };
+            let wire = sampler_texture(&by_name, &self.globals, shader, s);
+            (s.bound_name().into(), wire, s.default, bits)
+        });
+        let map = specular.map(|(wire, bits, _, _)| {
+            (maps::SPECULAR_MAP.into(), wire, WHITE_TEXTURE, bits)
+        });
+        let samplers: Vec<SamplerUniform> = own
+            .chain(map)
+            .map(|(name, wire, default, bits): (Box<str>, _, _, u32)| {
                 // P3-TM: an unset sampler takes GLES3's default for its hint
                 // (material_storage.cpp:928-953). A canvas texture samples its diffuse; a set
                 // texture that is not resident draws white, as GLES3 draws a texture it cannot
                 // resolve.
                 let Some(wire) = wire else {
                     return SamplerUniform {
-                        name: s.name.clone(),
-                        texture: s.default,
+                        name,
+                        texture: default,
                         sampler: 0,
                     };
                 };
@@ -314,17 +385,10 @@ impl Applier {
                         resolved.filter(|g| self.resident.get(g).is_some_and(|r| bindable(r.kind))).unwrap_or(gpu)
                     } else { gpu }
                 });
-                let linear = preview.is_some() || s.linear.unwrap_or(true);
-                let repeat = s.repeat.unwrap_or(false);
                 SamplerUniform {
-                    name: s.name.clone(),
+                    name,
                     texture: gpu,
-                    sampler: (if linear { Sampler::LINEAR } else { 0 })
-                        | if repeat {
-                            Sampler::REPEAT
-                        } else {
-                            Sampler::CLAMP
-                        },
+                    sampler: bits | if preview.is_some() { Sampler::LINEAR } else { 0 },
                 }
             })
             .collect();
@@ -347,6 +411,12 @@ impl Applier {
         // (`BindingKey::canvas`), so it carries the canvas transform the walk composes
         // (`viewport.global_xform · canvas.xform`) and Godot's float32 `affine_inverse` of it.
         let mut uniforms: Vec<Uniform> = uniforms;
+        if let Some((_, _, shading, _)) = specular {
+            uniforms.push(Uniform {
+                name: maps::SPECULAR_SHININESS.into(),
+                value: UniformValue::Float(shading.to_vec()),
+            });
+        }
         if info.vertex {
             let canvas_xf = self
                 .canvas_xform(state, key.canvas)

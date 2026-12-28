@@ -306,7 +306,7 @@ pub fn item_claims(
     } else { it.texture_repeat };
     for ld in lowered.draws {
         let (texture, filter, repeat) = match ld.tex {
-            TexRef::White => (WHITE_TEXTURE, filter, repeat),
+            TexRef::White | TexRef::CanvasWhite(_) => (WHITE_TEXTURE, filter, repeat),
             TexRef::Preview { gpu, .. } => (gpu, Filter::Linear, repeat),
             TexRef::Wire(tid) => match st.textures.get(&tid) {
                 Some(t) if t.kind == TextureKind::Canvas => {

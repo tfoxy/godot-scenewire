@@ -3582,5 +3582,59 @@
     "op": "resolve_descriptor",
     "input": "{\"descriptor\":{\"url\":\"/rs\",\"resourceBase\":\"\",\"token\":null,\"protocol\":24,\"inputEcho\":{}},\"origin\":\"http://127.0.0.1:5190\"}",
     "error": "render-stream endpoint: inputEcho must be a boolean"
+  },
+  {
+    "name": "descriptor-canvas2d",
+    "op": "resolve_descriptor",
+    "input": "{\"descriptor\":{\"url\":\"/rs\",\"resourceBase\":\"\",\"token\":null,\"protocol\":24,\"canvas2d\":1},\"origin\":\"http://127.0.0.1:5190\"}",
+    "output": "{\"url\":\"ws://127.0.0.1:5190/rs\",\"resourceBase\":\"http://127.0.0.1:5190\",\"token\":null,\"protocol\":24,\"canvas2d\":1}"
+  },
+  {
+    "name": "descriptor-canvas2d-after-input-echo",
+    "op": "resolve_descriptor",
+    "input": "{\"descriptor\":{\"url\":\"/rs\",\"resourceBase\":\"\",\"token\":null,\"protocol\":24,\"canvas2d\":1,\"inputEcho\":true},\"origin\":\"http://127.0.0.1:5190\"}",
+    "output": "{\"url\":\"ws://127.0.0.1:5190/rs\",\"resourceBase\":\"http://127.0.0.1:5190\",\"token\":null,\"protocol\":24,\"inputEcho\":true,\"canvas2d\":1}"
+  },
+  {
+    "name": "descriptor-canvas2d-boolean",
+    "op": "resolve_descriptor",
+    "input": "{\"descriptor\":{\"url\":\"/rs\",\"resourceBase\":\"\",\"token\":null,\"protocol\":24,\"canvas2d\":true},\"origin\":\"http://127.0.0.1:5190\"}",
+    "error": "render-stream endpoint: canvas2d must be 1"
+  },
+  {
+    "name": "descriptor-canvas2d-version",
+    "op": "resolve_descriptor",
+    "input": "{\"descriptor\":{\"url\":\"/rs\",\"resourceBase\":\"\",\"token\":null,\"protocol\":24,\"canvas2d\":2},\"origin\":\"http://127.0.0.1:5190\"}",
+    "error": "render-stream endpoint: canvas2d must be 1"
+  },
+  {
+    "name": "descriptor-canvas2d-null",
+    "op": "resolve_descriptor",
+    "input": "{\"descriptor\":{\"url\":\"/rs\",\"resourceBase\":\"\",\"token\":null,\"protocol\":24,\"canvas2d\":null},\"origin\":\"http://127.0.0.1:5190\"}",
+    "error": "render-stream endpoint: canvas2d must be 1"
+  },
+  {
+    "name": "hello-24-canvas2d",
+    "op": "client_hello",
+    "input": "{\"protocol\":24,\"creditWindow\":2,\"token\":null,\"backing\":[640,360],\"css\":[640,360],\"dprMilli\":1000,\"gpuFormats\":\"none\",\"canvas2d\":1}",
+    "output": "{\"type\":\"hello\",\"protocol\":\"render-stream/24\",\"receiver\":\"gsw-render-stream-client\",\"receiver_kind\":\"gsw-canvas\",\"credit_stage\":\"submitted\",\"credit_window\":2,\"inbound_buffer_bytes\":16777216,\"token\":null,\"manifest_sha256\":null,\"presentation_backing_w\":640,\"presentation_backing_h\":360,\"presentation_css_w\":640,\"presentation_css_h\":360,\"dpr_milli\":1000,\"texture_encodings\":\"decoded\",\"gpu_formats\":\"none\",\"live_coding\":\"zstd-base,zstd\",\"canvas2d\":1}"
+  },
+  {
+    "name": "hello-24-input-echo-canvas2d",
+    "op": "client_hello",
+    "input": "{\"protocol\":24,\"creditWindow\":2,\"token\":null,\"backing\":[640,360],\"css\":[640,360],\"dprMilli\":1000,\"gpuFormats\":\"none\",\"inputEcho\":true,\"canvas2d\":1}",
+    "output": "{\"type\":\"hello\",\"protocol\":\"render-stream/24\",\"receiver\":\"gsw-render-stream-client\",\"receiver_kind\":\"gsw-canvas\",\"credit_stage\":\"submitted\",\"credit_window\":2,\"inbound_buffer_bytes\":16777216,\"token\":null,\"manifest_sha256\":null,\"presentation_backing_w\":640,\"presentation_backing_h\":360,\"presentation_css_w\":640,\"presentation_css_h\":360,\"dpr_milli\":1000,\"texture_encodings\":\"decoded\",\"gpu_formats\":\"none\",\"live_coding\":\"zstd-base,zstd\",\"input_echo\":true,\"canvas2d\":1}"
+  },
+  {
+    "name": "hello-24-canvas2d-version",
+    "op": "client_hello",
+    "input": "{\"protocol\":24,\"creditWindow\":2,\"token\":null,\"backing\":[640,360],\"css\":[640,360],\"dprMilli\":1000,\"gpuFormats\":\"none\",\"canvas2d\":2}",
+    "error": "render-stream client: canvas2d must be 1"
+  },
+  {
+    "name": "host-error-canvas2d-required",
+    "op": "parse_host_error",
+    "input": "{\"type\":\"error\",\"reason\":\"canvas2d-required\",\"detail\":\"offer canvas2d\"}",
+    "output": "{\"ok\":true,\"reason\":\"canvas2d-required\",\"detail\":\"offer canvas2d\"}"
   }
 ]

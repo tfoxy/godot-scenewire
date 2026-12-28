@@ -889,6 +889,10 @@ pub struct GswRs {
     async_programs: bool,
     /// The programs begun and not settled: executor id, code hash, metadata.
     linking: Vec<(u32, Hash, ProgramInfo)>,
+    /// Whether `linking` was translated for a session with the `canvas2d` grant.
+    linking_canvas2d: bool,
+    /// The next live session may hold the `canvas2d` grant: the hello offered it.
+    canvas2d_offered: bool,
     /// `shader-param-parity` evidence: every binding's values whenever they changed.
     param_log: Vec<ParamLogEntry>,
     /// G7l live mode: the wasm-owned receive buffer one WebSocket message is copied into (Q14c
@@ -1018,6 +1022,7 @@ struct ParamLogEntry {
 pub fn typed_reason(shortcut: &str) -> Option<&'static str> {
     Some(match shortcut {
         "slice-shader-builtin" => "gsw-shader-builtin",
+        "shader-global-unavailable" => "gsw-shader-global",
         "slice-aa-feather-omitted" => "gsw-aa-feather",
         "slice-ninepatch-tile-as-stretch" => "gsw-nine-patch-tile",
         "slice-mesh-primitive-skipped" => "gsw-mesh-primitive",
@@ -1029,6 +1034,18 @@ pub fn typed_reason(shortcut: &str) -> Option<&'static str> {
         "viewport-order" => "viewport-order",
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod typed_reason_tests {
+    #[test]
+    fn a_missing_global_is_typed_as_the_refusal_its_program_carries() {
+        use render_stream_core::apply::{globals::SHADER_GLOBAL, ApplyShortcut};
+        assert_eq!(
+            super::typed_reason(ApplyShortcut::ShaderGlobal.as_str()),
+            Some(SHADER_GLOBAL)
+        );
+    }
 }
 
 /// One applied transaction's applied.json facts (the TypeScript shell adds the fetch fields).
@@ -1227,6 +1244,8 @@ impl GswRs {
             next_program: 1,
             async_programs: false,
             linking: Vec::new(),
+            linking_canvas2d: false,
+            canvas2d_offered: false,
             param_log: Vec::new(),
             rx: Vec::new(),
             rx_offset: 0,
@@ -1474,6 +1493,13 @@ impl GswRs {
     /// definition, so a replay draws every program from its first apply.
     pub fn set_async_programs(&mut self, on: bool) {
         self.async_programs = on;
+    }
+
+    /// Whether the next live session may hold the `canvas2d` grant, that is, whether its hello
+    /// offers it. A granted session that was not offered is refused (`canvas2d-grant`). A
+    /// recording (no live session) accepts the grant by its session record.
+    pub fn set_canvas2d_offer(&mut self, offered: bool) {
+        self.canvas2d_offered = offered;
     }
 
     /// Opt-in draw batching bits; unimplemented bits have no effect.

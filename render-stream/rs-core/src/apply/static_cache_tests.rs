@@ -1160,11 +1160,13 @@ fn restore_limit_uses_baked_program_after_slot_reuse() {
     ).unwrap();
     info.uniforms.push(programs::UniformDecl {
         name: "amount".into(),
+        glsl_name: None,
         kind: programs::UniformKind::Float,
         components: 1,
         array: None,
         instance: false,
         unset: vec![0.],
+        global: None,
     });
     a.set_program(CODE, ProgramEntry::Ready(info.clone()));
     a.max_texture_side = 8192;

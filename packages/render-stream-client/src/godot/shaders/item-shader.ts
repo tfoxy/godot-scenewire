@@ -27,12 +27,15 @@
 // The subset is deliberately the one a renderer can execute EXACTLY: COLOR, UV, TEXTURE,
 // TEXTURE_PIXEL_SIZE, AT_LIGHT_PASS, PI/TAU/E, user uniforms (bool, int, float, vec/ivec 2-4, and
 // arrays of them), sampler2D uniforms with color/filter/repeat/default hints, `instance uniform`s,
+// `global uniform`s of every type the canvas2d stream carries (those above, bvec, uint/uvec, the
+// matrices and sampler2D), flagged `global` for the renderer to supply from its globals table,
 // helper functions and constants, `render_mode` blend_*/unshaded/light_only, the screen: SCREEN_UV,
 // SCREEN_PIXEL_SIZE and `hint_screen_texture` samplers (see `screenTexture` below), and a
 // `vertex()` with varyings (a matrix varying only as a smooth, non-array `mat2`; see `vertexGlsl`
 // below). The lighting outputs NORMAL, NORMAL_MAP, NORMAL_MAP_DEPTH, LIGHT_VERTEX and
 // SHADOW_VERTEX (and the input SPECULAR_SHININESS) are taken only where nothing that depends on
-// them can reach the picture (lighting-outputs.ts). Anything else throws `UnsupportedShaderError`
+// them can reach the picture (lighting-outputs.ts). With `canvasMaps` (the renderer holds canvas
+// textures' specular maps) SPECULAR_SHININESS is an ordinary input of fragment(). Anything else throws `UnsupportedShaderError`
 // with a message naming it, which a renderer reports as a typed refusal and draws the item without
 // its material. `light()` is dropped: Godot runs it only per light, and an item-space renderer has
 // none.
@@ -85,6 +88,12 @@ export const ITEM_SHADER_PRELUDE_NAMES = {
   texture: "TEXTURE",
   /** Optional logical texel size, declared by an opted-in module and set by its renderer. */
   texturePixelSize: "GSW_TEXTURE_PIXEL_SIZE",
+  /** Declared BY THE MODULE when the code reads SPECULAR_SHININESS under `canvasMaps`: the draw's
+   *  canvas texture's specular map (white without one), sampled with the draw's filter and repeat. */
+  specularMap: "GSW_SPECULAR_MAP",
+  /** Declared with it (`uniform vec4`): the canvas texture's specular colour and shininess as
+   *  Godot packs them, each truncated to 8 bits (1 without a canvas texture). */
+  specularShininess: "GSW_SPECULAR_SHININESS",
   /** Declared BY THE MODULE when the code reads the screen (`uniform sampler2D SCREEN_TEXTURE;`):
    *  the renderer binds its back-buffer copy here (`screenTexture`), never a user texture. */
   screenTexture: "SCREEN_TEXTURE",
@@ -127,8 +136,22 @@ export type ItemShaderBlend =
   | "disabled";
 export type ItemShaderLightMode = "normal" | "unshaded" | "light_only";
 
+/** The GLSL types only a `global uniform` takes here. */
+export type ItemGlobalOnlyType =
+  | "bvec2"
+  | "bvec3"
+  | "bvec4"
+  | "uint"
+  | "uvec2"
+  | "uvec3"
+  | "uvec4"
+  | "mat2"
+  | "mat3"
+  | "mat4";
+
 /** The GLSL types a uniform value can take, by component storage. */
 export type ItemUniformType =
+  | ItemGlobalOnlyType
   | "bool"
   | "int"
   | "ivec2"
@@ -141,14 +164,20 @@ export type ItemUniformType =
 
 export interface ItemShaderUniform {
   name: string;
+  /** A global's name in the module, where it differs from `name` (the renderer's prefixes). */
+  glslName?: string;
   type: ItemUniformType;
   /** Element count for `name[N]`, absent for a non-array. */
   arrayLength?: number;
   /** `instance uniform`: the value comes from the item, not from the material. */
   instance: boolean;
-  /** Components per element, 1 to 4. */
+  /** `global uniform`: the value comes from the stream's globals table, not from the material. A
+   *  renderer without one for this name, of a type that fits, must not draw with the module.
+   *  Absent otherwise. */
+  global?: true;
+  /** Components per element: 1 to 4, or a matrix's 4, 9 or 16. */
   components: number;
-  /** Whether the GL values are integers (bool, int, ivec) rather than floats. */
+  /** Whether the GL values are integers (bool, int, ivec, bvec, uint, uvec) rather than floats. */
   integer: boolean;
   /** The value when nothing sets the parameter, flattened (components × max(1, arrayLength)):
    *  the declared default, else Godot's unset value ((0,0,0,1) for a `source_color` vec4, zero
@@ -158,6 +187,8 @@ export interface ItemShaderUniform {
 
 export interface ItemShaderSampler {
   name: string;
+  /** See `ItemShaderUniform.glslName`. */
+  glslName?: string;
   /** `filter_nearest` / `filter_linear`; null when no filter hint is given (Godot 4.5's
    *  canvas default is linear: `filter_from_uniform_canvas`, material_storage.cpp:707-715). */
   filter: "nearest" | "linear" | null;
@@ -170,6 +201,9 @@ export interface ItemShaderSampler {
    *  `hint_anisotropy` (1,0.5,1,1), anything else white. Each is a 4x4 single-colour texture
    *  (texture_storage.cpp:66-155), so any filter or wrap samples its one colour. */
   default: ItemSamplerDefault;
+  /** `global uniform`: the texture comes from the stream's globals table (see
+   *  `ItemShaderUniform.global`). Absent otherwise. */
+  global?: true;
 }
 
 export type ItemSamplerDefault =
@@ -202,6 +236,9 @@ export interface TranspiledItemShader {
   /** The lighting outputs `fragment()` writes, for a light pass to consume. Without lights they
    *  do not reach the colour. */
   lightingOutputs: ItemLightingOutput[];
+  /** fragment() reads SPECULAR_SHININESS from a canvas texture's map (`canvasMaps` only; absent
+   *  otherwise): the renderer supplies `specularMap` and `specularShininess` per draw. */
+  specularShininess?: true;
   /** The program needs its own vertex stage (a `vertex()`, or `skip_vertex_transform`):
    *  `vertexGlsl` is its module (see the file note). False: the renderer's plain vertex stage. */
   vertexStage: boolean;
@@ -239,7 +276,28 @@ const COMPONENTS: Record<ItemUniformType, number> = {
   vec2: 2,
   vec3: 3,
   vec4: 4,
+  bvec2: 2,
+  bvec3: 3,
+  bvec4: 4,
+  uint: 1,
+  uvec2: 2,
+  uvec3: 3,
+  uvec4: 4,
+  mat2: 4,
+  mat3: 9,
+  mat4: 16,
 };
+
+/** Types refused for a material or instance uniform, admitted for a global. */
+const GLOBAL_ONLY = /^(bvec[234]|uint|uvec[234]|mat[234])$/;
+/** A `global uniform` named by the word `sanitizeReservedIdentifiers` renames. */
+const RENAMED_GLOBAL =
+  /\bglobal\s+uniform\s+(?:(?:lowp|mediump|highp)\s+)?\w+\s+input\b/;
+/** A `global uniform` declaration, capturing the name. */
+const GLOBAL_DECLARATION =
+  /\bglobal\s+uniform\s+(?:(?:lowp|mediump|highp)\s+)?\w+\s+([A-Za-z_]\w*)/g;
+/** The unsigned and boolean-vector types, which only a global brings into the code. */
+const UNSIGNED_OR_BVEC = /^(uint|uvec[234]|bvec[234])$/;
 
 /** Fragment built-ins outside the item-space subset (each would need state no item draw has). The
  *  vertex-only built-ins are here too: Godot refuses them in `fragment()` and helpers alike. */
@@ -565,14 +623,22 @@ function unsetValue(
 /** Transpile a `canvas_item` shader to an item-space module. Throws `UnsupportedShaderError`.
  * `texturePixelSizeUniform` declares GSW_TEXTURE_PIXEL_SIZE in stages that read TEXTURE_PIXEL_SIZE;
  * the renderer supplies 1 / logical texture size. By default it reads the bound allocation's size.
+ * `canvasMaps` says the renderer holds canvas textures' specular maps and shading (the stream's
+ * `canvas2d` grant), so SPECULAR_SHININESS is a real input.
  */
 export function transpileGodotItemShader(
   code: string,
-  options: { texturePixelSizeUniform?: boolean } = {},
+  options: { texturePixelSizeUniform?: boolean; canvasMaps?: boolean } = {},
 ): TranspiledItemShader {
-  const cleaned = sanitizeReservedIdentifiers(
-    stripComments(stripIncludeMarkers(code)),
-  );
+  const stripped = stripComments(stripIncludeMarkers(code));
+  // A global is looked up by name in the stream's table, which may hold the renamed spelling
+  // as a different parameter, so a renamed global has no value.
+  if (RENAMED_GLOBAL.test(stripped)) {
+    throw new UnsupportedShaderError(
+      'global uniform "input": the name is a GLSL reserved word',
+    );
+  }
+  const cleaned = sanitizeReservedIdentifiers(stripped);
   if (/^\s*#/m.test(cleaned)) {
     throw new UnsupportedShaderError(
       "preprocessor directives are not supported (pass the preprocessed code)",
@@ -588,6 +654,24 @@ export function transpileGodotItemShader(
     withoutLight = renameIdentifier(withoutLight, v.name, to);
     v.name = to;
   }
+  // Globals: the executor leaves uniforms named like the renderer's own alone, so one so named is
+  // declared under another name. The table still goes by the shader's name (`glslName`).
+  const sourceNames = new Map<string, string>();
+  const declaredGlobals = [...withoutLight.matchAll(GLOBAL_DECLARATION)].map(
+    (m) => m[1],
+  );
+  for (const name of declaredGlobals) {
+    if (!RENDERER_NAME.test(name)) continue;
+    let to = `GSW_GLOBAL_${name}`;
+    for (let n = 1; hasToken(withoutLight, to); n++)
+      to = `GSW_GLOBAL${n}_${name}`;
+    withoutLight = renameIdentifier(withoutLight, name, to);
+    sourceNames.set(to, name);
+  }
+  const named = (name: string) => {
+    const source = sourceNames.get(name);
+    return source === undefined ? { name } : { name: source, glslName: name };
+  };
   // Godot runs a missing fragment() as an empty one (COLOR stays the texture × colour).
   if (!/void\s+fragment\s*\(\s*\)\s*\{/.test(withoutLight))
     withoutLight = `${withoutLight}\nvoid fragment() {}\n`;
@@ -630,7 +714,16 @@ export function transpileGodotItemShader(
       throw new UnsupportedShaderError(`unsupported built-in "${builtin}"`);
     }
   }
-  if (/\b(uint|uvec[234]|bvec[234])\b/.test(`${logic}\n${vertexLogic}`)) {
+  // A global of such a type needs the type in the code that reads it.
+  const unsignedGlobal = parsed.uniforms.some(
+    (u) =>
+      parsed.declarations.get(u.name)?.qualifier === "global" &&
+      UNSIGNED_OR_BVEC.test(u.type),
+  );
+  if (
+    !unsignedGlobal &&
+    /\b(uint|uvec[234]|bvec[234])\b/.test(`${logic}\n${vertexLogic}`)
+  ) {
     throw new UnsupportedShaderError(
       "unsigned and boolean-vector types are not supported",
     );
@@ -644,7 +737,11 @@ export function transpileGodotItemShader(
     ),
     unnamedBlock: pieces.some((p) => p.fn === ""),
     varyings: varyings.map((v) => v.name),
+    canvasMaps: options.canvasMaps,
   });
+  const specularShininess =
+    options.canvasMaps === true &&
+    hasToken(parsed.fragmentBody, "SPECULAR_SHININESS");
   const { blend, lightMode, skipVertexTransform, worldVertexCoords } = modes;
 
   const declOf = (name: string) =>
@@ -653,22 +750,22 @@ export function transpileGodotItemShader(
       hints: [],
       defaultText: null,
     };
+  // A global nothing names (or only light() did) would refuse or redraw a material that does not
+  // read it. A member access is not a use of the name.
+  const unread = (name: string) =>
+    !new RegExp(`(?<![\\w.])${name}(?!\\w)`).test(`${logic}\n${vertexLogic}`);
   const uniforms: ItemShaderUniform[] = [];
   for (const u of parsed.uniforms) {
     const d = declOf(u.name);
-    if (d.qualifier === "global") {
-      throw new UnsupportedShaderError(
-        `global uniform "${u.name}" is not supported`,
-      );
-    }
-    if (/^mat/.test(u.type)) {
+    const global = d.qualifier === "global";
+    if (!global && /^mat/.test(u.type)) {
       // A matrix parameter arrives as a Transform2D/Basis/Projection whose std140 layout this
       // subset does not port (material_storage.cpp:263-349).
       throw new UnsupportedShaderError(
         `uniform "${u.name}": matrix uniforms are not supported`,
       );
     }
-    if (!(u.type in COMPONENTS)) {
+    if (!(u.type in COMPONENTS) || (!global && GLOBAL_ONLY.test(u.type))) {
       throw new UnsupportedShaderError(
         `uniform "${u.name}": type ${u.type} is not supported`,
       );
@@ -681,29 +778,37 @@ export function transpileGodotItemShader(
         );
       }
     }
+    if (global && u.arrayLength !== undefined) {
+      throw new UnsupportedShaderError(
+        `global uniform "${u.name}": arrays are not supported`,
+      );
+    }
     if (d.defaultText !== null && u.arrayLength !== undefined) {
       throw new UnsupportedShaderError(
         `uniform "${u.name}": array defaults are not supported`,
       );
     }
+    if (global && unread(u.name)) continue;
+    // A global has no default of its own: its value is always the table's.
     const def =
-      d.defaultText === null
+      global || d.defaultText === null
         ? null
         : expandDefault(d.defaultText, type, u.name);
     uniforms.push({
-      name: u.name,
+      ...named(u.name),
       type,
       ...(u.arrayLength !== undefined ? { arrayLength: u.arrayLength } : {}),
       instance: d.qualifier === "instance",
+      ...(global ? { global } : {}),
       components: COMPONENTS[type],
-      integer: type === "bool" || type === "int" || type.startsWith("ivec"),
+      integer: /^(bool|int|uint|[biu]vec[234])$/.test(type),
       unset: unsetValue(type, u.arrayLength, d.hints, def),
     });
   }
   const samplers: ItemShaderSampler[] = [];
   for (const s of parsed.samplers) {
     const d = declOf(s.name);
-    if (d.qualifier !== null) {
+    if (d.qualifier === "instance") {
       throw new UnsupportedShaderError(
         `${d.qualifier} sampler "${s.name}" is not supported`,
       );
@@ -720,8 +825,9 @@ export function transpileGodotItemShader(
         `sampler "${s.name}": sampler arrays are not supported`,
       );
     }
+    if (d.qualifier === "global" && unread(s.name)) continue;
     samplers.push({
-      name: s.name,
+      ...named(s.name),
       filter: d.hints.includes("filter_nearest")
         ? "nearest"
         : d.hints.includes("filter_linear")
@@ -733,6 +839,7 @@ export function transpileGodotItemShader(
           ? false
           : null,
       default: samplerDefault(d.hints),
+      ...(d.qualifier === "global" ? { global: true as const } : {}),
     });
   }
 
@@ -778,14 +885,16 @@ export function transpileGodotItemShader(
   // operands int (`phase % 6`, `5 - p`); every other bare integer literal is a float in Godot.
   const intNames = new Set(parsed.intIdentifiers);
   for (const m of withoutLight.matchAll(
-    /\b(?:const\s+)?(?:ivec[234]|int)\s+([A-Za-z_][A-Za-z0-9_]*)/g,
+    /\b(?:const\s+)?(?:ivec[234]|uvec[234]|u?int)\s+([A-Za-z_][A-Za-z0-9_]*)/g,
   )) {
     intNames.add(m[1]);
   }
   for (const u of uniforms)
-    if (u.integer && u.type !== "bool") intNames.add(u.name);
+    if (u.integer && u.type !== "bool") intNames.add(u.glslName ?? u.name);
+  // Without a global the output stays as it was.
+  const bitwise = declaredGlobals.length > 0;
   const promote = (text: string) =>
-    promoteIntLiterals(text, intNames, { arithmetic: true });
+    promoteIntLiterals(text, intNames, { arithmetic: true, bitwise });
 
   // Declarations both stages share: the constants a stage's text uses, the user uniforms and
   // samplers (GLSL ES links a uniform both stages declare as one).
@@ -802,10 +911,11 @@ export function transpileGodotItemShader(
   const userDecls: string[] = [];
   for (const u of uniforms) {
     userDecls.push(
-      `uniform ${u.type} ${u.name}${u.arrayLength !== undefined ? `[${u.arrayLength}]` : ""};`,
+      `uniform ${u.type} ${u.glslName ?? u.name}${u.arrayLength !== undefined ? `[${u.arrayLength}]` : ""};`,
     );
   }
-  for (const s of samplers) userDecls.push(`uniform sampler2D ${s.name};`);
+  for (const s of samplers)
+    userDecls.push(`uniform sampler2D ${s.glslName ?? s.name};`);
   // Godot's TEXTURE_PIXEL_SIZE is 1 / the bound texture's size, 1x1 for the default white
   // (rasterizer_canvas_gles3.cpp:2378-2400); the renderer's TEXTURE is the draw's texture.
   const builtinDefines = (text: string): string[] => {
@@ -860,6 +970,11 @@ export function transpileGodotItemShader(
     decls.push(
       `#define SCREEN_UV (gl_FragCoord.xy * ${ITEM_SHADER_PRELUDE_NAMES.screenPixelSize})`,
     );
+  if (specularShininess)
+    decls.push(
+      `uniform sampler2D ${ITEM_SHADER_PRELUDE_NAMES.specularMap};`,
+      `uniform vec4 ${ITEM_SHADER_PRELUDE_NAMES.specularShininess};`,
+    );
   decls.push(...builtinDefines(logic));
   for (const v of varyings)
     decls.push(varyingDecl(v, v.fromVertex ? "in" : null));
@@ -872,6 +987,12 @@ export function transpileGodotItemShader(
   const helpers = promote(parsed.helpers).trim();
   const body = [
     ...lighting.locals.map((line) => `  ${line}`),
+    // canvas.glsl:670-673 samples it before the fragment code, at the UV the code starts from.
+    ...(specularShininess
+      ? [
+          `  vec4 SPECULAR_SHININESS = texture(${ITEM_SHADER_PRELUDE_NAMES.specularMap}, UV) * ${ITEM_SHADER_PRELUDE_NAMES.specularShininess};`,
+        ]
+      : []),
     indentBody(promote(parsed.fragmentBody)),
   ].join("\n");
   const glsl = `${decls.join("\n")}
@@ -912,6 +1033,7 @@ ${indentBody(promote(vertexBody))}
     blend,
     lightMode,
     lightingOutputs: lighting.written,
+    ...(specularShininess ? { specularShininess: true as const } : {}),
     vertexStage,
     vertexGlsl,
     skipVertexTransform,

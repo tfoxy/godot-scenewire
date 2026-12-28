@@ -196,6 +196,8 @@ export function coreStartOptions(
 export interface ClientHelloFacts {
   /** Host support advertised by the stream descriptor. */
   inputEcho?: boolean;
+  /** The `canvas2d` version the stream descriptor offers. */
+  canvas2d?: 1;
   clientTweens?: boolean;
   clientFlipbooks?: boolean;
   protocol: RenderStreamProtocol;
@@ -275,6 +277,11 @@ export function clientHello(
   }
   if (f.clientTweens) hello.client_tweens = true;
   if (f.inputEcho === true) hello.input_echo = true;
+  if (f.canvas2d !== undefined) {
+    if (f.canvas2d !== 1)
+      throw new TypeError("render-stream client: canvas2d must be 1");
+    hello.canvas2d = 1;
+  }
   if (loadingPreviews !== undefined)
     hello.loading_previews = previewRequest(loadingPreviews);
   if (f.clientFlipbooks) hello.client_flipbooks = true;

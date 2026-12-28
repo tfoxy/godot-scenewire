@@ -1,4 +1,4 @@
-use super::{Applier, IdMap, PayloadStore};
+use super::{maps, Applier, IdMap, PayloadStore};
 use crate::delivery::DeliveryPrefs;
 use crate::{
     flipbooks::{Begin, Frame},
@@ -61,10 +61,14 @@ impl Flipbooks {
         state: &'a ResolvedState,
         delivery: &'a DeliveryPrefs,
     ) -> impl Iterator<Item = (Id, Hash)> + 'a {
-        self.displayed.iter().filter_map(|(&id, book)| {
+        self.displayed.iter().flat_map(move |(&id, book)| {
             let frame = &book.begin.frames[book.index];
-            let hash = delivery.select(frame_source(state, frame.texture)?)?.hash;
-            Some((id, hash))
+            [Some(frame.texture), frame_map(state, frame.texture)]
+                .into_iter()
+                .flatten()
+                .filter_map(move |texture| {
+                    Some((id, delivery.select(frame_source(state, texture)?)?.hash))
+                })
         })
     }
 
@@ -123,12 +127,29 @@ impl Applier {
         if let Some(books) = &mut self.flipbooks {
             books.textures.clear();
         }
+        // Asked only once a frame has a specular map, which needs the grant.
+        let mut reads = None;
         for frame in begins.flat_map(|begin| &begin.frames) {
             let books = self.flipbooks.get_or_insert_with(Default::default);
             books.textures_dirty = true;
             books.textures.insert(frame.texture);
             if let Some(source) = frame_source(state, frame.texture) {
                 books.textures.insert(source.id);
+            }
+            // The map is fetched like the image, where a program may read it.
+            let map = frame_map(state, frame.texture).filter(|_| {
+                *reads.get_or_insert_with(|| {
+                    self.names.reads_maps(state, |hash| {
+                        maps::may_read(&self.programs, &self.global_programs, hash)
+                    })
+                })
+            });
+            if let Some(map) = map {
+                books.textures.insert(map);
+                // A proxy map's target.
+                books
+                    .textures
+                    .extend(frame_source(state, map).map(|source| source.id));
             }
         }
     }
@@ -257,6 +278,16 @@ fn frame_source(state: &ResolvedState, id: Id) -> Option<&Texture> {
         .textures
         .get(&super::proxy_hop(state, diffuse))
         .filter(|t| t.status == EntryStatus::Ok)
+}
+
+/// The specular map a draw of frame texture `id` reads, when it has one that can draw.
+pub(super) fn frame_map(state: &ResolvedState, id: Id) -> Option<Id> {
+    let texture = state
+        .textures
+        .get(&id)
+        .filter(|t| t.status == EntryStatus::Ok)?;
+    let map = texture.canvas.as_ref()?.maps?.specular?;
+    frame_source(state, map).map(|_| map)
 }
 
 // Loading previews do not create a resident frame texture.

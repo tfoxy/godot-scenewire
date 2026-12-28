@@ -925,7 +925,7 @@ impl SurfaceSet {
                         pass.applier.loading_placeholder != super::LoadingPlaceholder::White
                             && pending_changed;
                     if assembled {
-                        pass.applier.assemble(state);
+                        pass.applier.assemble(state, payloads);
                         pass.applier.write_instances(state, payloads);
                     }
                     pass.applier.request_cover(assembled);

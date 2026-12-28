@@ -1114,6 +1114,7 @@ fn a_surface_item_on_a_linking_program_is_omitted_until_the_link_settles() {
             screen: None,
             vertex: false,
             time: false,
+            maps: false,
             vertex_moves: true,
             alpha: None,
         }),
