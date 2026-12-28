@@ -307,6 +307,7 @@ var rf_lcd_font: FontFile
 
 var frozen: bool = false
 var _texa_period_frames: int = ANIMATE_TEXA_FRAMES
+var _soak_hold_texa: bool = false
 var _last_texa_period: int = -1
 var _last_lb_period: int = -1
 var _last_cd_period: int = -1
@@ -315,13 +316,14 @@ var _ms_pose_frame: int = -1
 
 ## Builds the scene under `parent` (the plain root `Node`). Construction order below is the wire
 ## id order; do not reorder it without regenerating expected.json.
-func build(parent: Node, at: Vector2, cell_index: int, phase_frames: int, variant_name: String, realtime_mode: bool, soak_texa_burst: bool = false) -> void:
+func build(parent: Node, at: Vector2, cell_index: int, phase_frames: int, variant_name: String, realtime_mode: bool, soak_texa_burst: bool = false, soak_hold_texa: bool = false) -> void:
 	origin = at
 	cell = cell_index
 	phase = phase_frames
 	variant = variant_name
 	realtime = realtime_mode
 	_texa_period_frames = SOAK_TEXA_BURST_FRAMES if soak_texa_burst else ANIMATE_TEXA_FRAMES
+	_soak_hold_texa = soak_hold_texa
 
 	# Textures first (after the engine's hue strip): TEXN, TEXA(0 + 100c), TEXB.
 	texn = ImageTexture.create_from_image(texn_image())
@@ -741,6 +743,8 @@ func _animate(f: int) -> void:
 	if texa_period != _last_texa_period:
 		_last_texa_period = texa_period
 		# The soak burst also writes when realtime pacing skips the exact boundary frame.
+		# At 60 game frames/s, 365 s at one update per 10 frames uses about 2190 content
+		# numbers, so TEXA's 12-bit content marker never wraps during the soak.
 		if texa != null and (_texa_period_frames == SOAK_TEXA_BURST_FRAMES or f % _texa_period_frames == 0):
 			texa_content = texa_period + 2 + TEXA_CELL_OFFSET * cell
 			texa.update(texa_image(texa_content))
@@ -782,7 +786,8 @@ func apply_step(step: int) -> void:
 			hb.size = HB_SIZE_STEP7
 			le.select(2, 7)
 		8:
-			tr.texture = texb
+			if not _soak_hold_texa:
+				tr.texture = texb
 			hud.visible = false
 		9:
 			var gone: HBoxContainer = rows[2]
@@ -793,14 +798,18 @@ func apply_step(step: int) -> void:
 			rows.append(row)
 			vbox.add_child(row)
 			_rt_fill(false)
-			# TR shows TEXB since step 8 and RT no longer names TEXA: dropping the last
-			# reference frees it (texture `free`).
-			texa = null
+			# With the default timeline TR shows TEXB and RT no longer names TEXA.
+			# The soak can keep TR's changing texture until the freeze to exercise the cache.
+			if not _soak_hold_texa:
+				texa = null
 			hud.visible = true
 			hud.layer = -1 - cell
 		10:
 			hud.layer = 1 + cell
 		11:
+			if _soak_hold_texa:
+				tr.texture = texb
+				texa = null
 			frozen = true
 			sm_player.seek(0.0, true)
 			sm_player.pause()

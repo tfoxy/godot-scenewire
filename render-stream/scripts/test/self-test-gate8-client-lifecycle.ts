@@ -2,7 +2,10 @@ import assert from "node:assert/strict";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import sharp from "../../../packages/browser-harness/src/sharp";
-import { checkClientLifecycles } from "../lib/gate8-client-lifecycle-checks";
+import {
+  checkClientLifecycles,
+  checkClientSoak,
+} from "../lib/gate8-client-lifecycle-checks";
 import {
   makeSelfTestTempDir,
   removeSelfTestTempDir,
@@ -189,6 +192,40 @@ async function judge(
   return result;
 }
 
+async function judgeSoak(budget: number) {
+  const dir = join(root, "g8soak", "soak-scene");
+  for (const path of ["host", "receiver"]) {
+    mkdirSync(join(dir, path), { recursive: true });
+    writeFileSync(join(dir, path, "exit-code.txt"), "0\n");
+  }
+  writeFileSync(
+    join(dir, "receiver/client-check.json"),
+    JSON.stringify({
+      provenance: { ok: true },
+      page_harness_inputs: [],
+      measurement: {
+        timeline: [0, 60_000, 360_000].map((t_ms) => ({
+          t_ms,
+          stats: { applied: t_ms / 1000 + 1 },
+          residency: {
+            budget_bytes: budget,
+            bytes: 164_177,
+            gl_texture_bytes: 0,
+            pinned_bytes: 0,
+            evictions: t_ms / 1000,
+            wasm_heap_bytes: 16 * 2 ** 20,
+          },
+        })),
+      },
+    }),
+  );
+  const result = (await checkClientSoak(root)).find(
+    (row) => row.id === "client-soak-scene",
+  );
+  assert(result);
+  return result;
+}
+
 let passed = 0;
 let failures = 0;
 async function test(
@@ -307,6 +344,18 @@ try {
     false,
     await judge("hidden-2s", survives, "missing"),
     /missing.*shot/,
+  );
+  await test(
+    "browser soak with its one MiB budget",
+    true,
+    await judgeSoak(1 << 20),
+    /164177 B adjusted peak residency/,
+  );
+  await test(
+    "browser soak with the native receiver's 256 KiB budget",
+    false,
+    await judgeSoak(1 << 18),
+    /missing six-minute browser playback or memory samples/,
   );
 } finally {
   removeSelfTestTempDir(root);

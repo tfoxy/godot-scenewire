@@ -31,6 +31,10 @@ python3 render-stream/fixtures/gate6-scene/make_expected.py --check
   `freeze` leftovers (SC's scroll, LB's text, CD's k: what the freeze does not reset, and what a
   realtime host's wall clock decides), so a reference can render a realtime host's exact final
   state. Output lines start with `[fixture]`.
+  `RS_FIXTURE_SOAK_TEXA_BURST=1` updates TEXA every 10 game frames in the animate variant on the
+  soak timeline. With the burst enabled, `RS_FIXTURE_SOAK_HOLD_TEXA=1` keeps TEXA drawn by TR
+  through steps 8 and 9, then switches TR to TEXB and frees TEXA at the start of step 11. This
+  keeps new texture content arriving until the freeze while preserving the final reference state.
 - `scene_builder.gd`: the scene under one top-level `Scene` Control, parameterized by origin, cell
   index c (TEXA content offset 100c, HUD layer 1 + c) and phase φ (frames) for G6h's `gate6-hd`. It
   owns the step table (`apply_step`), the per-frame animation (`on_frame`) and the generators of

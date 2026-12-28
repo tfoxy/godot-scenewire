@@ -4,10 +4,7 @@ import type { ClientCheckPage } from "../../web/client-check/page";
 import { LIFECYCLE_CASES, type LifecycleCase } from "./client-lifecycle";
 import { decodePngRgba } from "./gate-minus1-checks";
 import { G6L_QUIT_FRAME } from "./gate6l-checks";
-import {
-  G6S_MEMORY_BUDGET_BYTES,
-  G6S_ONE_PAYLOAD_SLACK_BYTES,
-} from "./gate6s-checks";
+import { G6S_ONE_PAYLOAD_SLACK_BYTES } from "./gate6s-checks";
 import {
   check,
   exitCode,
@@ -403,8 +400,10 @@ export async function checkClientLifecycles(out: string) {
   );
 }
 
+const CLIENT_SOAK_MEMORY_BUDGET_BYTES = 1 << 20;
+
 export async function checkClientSoak(out: string) {
-  const budget = G6S_MEMORY_BUDGET_BYTES;
+  const budget = CLIENT_SOAK_MEMORY_BUDGET_BYTES;
   const wasmGrowthLimit = 16 * 2 ** 20;
   return Promise.all(
     ["soak-scene", "sabotage-soak-no-evict"].map(async (leg) => {

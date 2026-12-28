@@ -154,6 +154,18 @@ mise exec -- pnpm exec tsx --conditions=development \
   render-stream/scripts/check-gate0.ts --out <evidence dir>
 ```
 
+### Cache soak
+
+The budgeted soak legs use a 256 KiB receiver memory budget and a 4 MiB disk budget. In
+`soak-scene` and `sabotage-soak-no-evict`, the changing texture stays drawn until the freeze at
+365 s, so both legs keep delivering new texture content throughout the measured window.
+The budgeted legs require memory and disk samples, including samples in the measured
+window from 60 to 360 s, and both eviction counters. The healthy scene must exercise
+both eviction budgets and stay within each budget plus one payload at every sample.
+The no-evict sabotage must report zero memory and disk evictions and exceed both
+budget-derived bounds. The retain-superseded leg must exercise memory eviction and
+stay within both cache bounds.
+
 ### Gate 7
 
 `run-gate7.sh --legs <group,...>` runs the shared core checks on recordings (`g7-0` through

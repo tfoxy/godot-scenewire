@@ -44,7 +44,7 @@
 # half) and ignore-canvas-stacking (scene).
 # g6s (G6s, on render-stream/6 since G6b): under <out>/g6s/ the `animate` variant on the `soak`
 # timeline (realtime, step 11 at game time 365 s, quit 370 s) with GRC_HOOK_LOG=off: four 370-s
-# legs -- soak-scene (fresh cache, the full 1 MiB/4 MiB memory/disk budgets), soak-inline (every
+# legs -- soak-scene (fresh cache, 256 KiB/4 MiB memory/disk budgets), soak-inline (every
 # payload inline, no cache dir or store so eviction never runs -- a carried hash is never resent,
 # the host's carried-hash set checked for growing
 # only as fast as genuinely novel content explains), sabotage-soak-no-evict
@@ -54,6 +54,11 @@
 # own <leg>/reference (as g6c's: the file timeline with the state the leg's host froze at, so the
 # comparison holds whatever frame rate the machine gave the soak). Sizes, counts and pixels, no
 # rates: its legs hold the quiet lock shared.
+# Budgeted legs need memory and disk samples in the measured window and both eviction counters.
+# The healthy scene must evict from both caches and respect both bounds at every sample;
+# no-evict must report zero evictions and exceed both budget-derived bounds. The retain leg
+# exercises memory eviction and respects both cache bounds.
+# The fresh-cache and no-evict legs keep TEXA changing until the freeze to exercise both budgets.
 # g6c (G6c, lib/gate6c-legs.sh): under <out>/rates/ the publication-rate legs on the `rate`
 # timeline (realtime, 30 s of game time, GRC_HOOK_LOG=off, no file sink, no tap): rate-baseline
 # (armed, no subscriber), rate-15/-30/-60 (GRC_PUBLISH_FPS), rate-uncapped-host60, rate-uncapped
@@ -766,7 +771,7 @@ run_g6l() {
 # is off, and nothing here reads tap/*.jsonl), so each leg's only evidence is the host's
 # perf-timeline.jsonl, a runner-side `/proc` sampler on the host pid (scripts/sample-proc.ts) and
 # the receiver's own applied.json/perf.json. Everything lives under <out>/g6s/.
-G6S_MEMORY_BUDGET_BYTES=1048576 # 1 MiB (Q7e: 64 TEXA payloads)
+G6S_MEMORY_BUDGET_BYTES=262144  # 256 KiB
 G6S_CACHE_BUDGET_BYTES=4194304  # 4 MiB
 G6S_INLINE_MAX_BYTES=1048576    # soak-inline: every payload goes inline (live mode's own cap)
 
@@ -790,17 +795,22 @@ g6s_windows() {
 # 127.0.0.1:0 in the background. Waits for evidence/live.json and sets LIVE_PORT ("" when the host
 # is not listening).
 start_soak_scene_host() {
-	local dir="$1" leg="$2" waited=0 texa_burst=0
+	local dir="$1" leg="$2" waited=0 texa_burst=0 hold_texa=0
 	shift 2
 	case "$leg" in
-	soak-scene | sabotage-soak-no-evict | sabotage-soak-retain-superseded) texa_burst=1 ;;
+	soak-scene | sabotage-soak-no-evict)
+		texa_burst=1
+		hold_texa=1
+		;;
+	sabotage-soak-retain-superseded) texa_burst=1 ;;
 	esac
 	mkdir -p "$dir/evidence"
 	LEG_ENV=(
 		GRC_EXTENSION="$EXTENSION" GRC_CALIBRATION="$CALIBRATION" GRC_MODE=arm GRC_STREAM_VERSION=24
 		GRC_EVIDENCE_DIR="$dir/evidence" GRC_ROOT_SIZE=enforce-min-size GRC_HOOK_LOG=off
 		GRC_LIVE_LISTEN=127.0.0.1:0 RS_FIXTURE_VARIANT=animate RS_FIXTURE_TIMELINE=soak
-		RS_FIXTURE_STEP_LOG="$dir/steps.jsonl" RS_FIXTURE_SOAK_TEXA_BURST="$texa_burst" "$@"
+		RS_FIXTURE_STEP_LOG="$dir/steps.jsonl" RS_FIXTURE_SOAK_TEXA_BURST="$texa_burst"
+		RS_FIXTURE_SOAK_HOLD_TEXA="$hold_texa" "$@"
 	)
 	start_headless_bg "$dir" -- "$BINARY" --headless --max-fps 60 --path "$SCENE_FIXTURE_DIR"
 	LIVE_HOST_PID="$BG_PID"
@@ -894,7 +904,7 @@ run_g6s() {
 	# allows time for launch and evidence collection.
 	HEADLESS_TIMEOUT_S=420
 	RENDERED_TIMEOUT_S=420
-	echo "run-gate6: g6s: soak-scene (fresh cache, memory 1 MiB / disk 4 MiB)"
+	echo "run-gate6: g6s: soak-scene (fresh cache, memory 256 KiB / disk 4 MiB)"
 	g6s_leg soak-scene -- RS_RECEIVER_CACHE_DIR="$G6S/soak-scene/receiver/cache" \
 		RS_RECEIVER_CACHE_BUDGET_BYTES="$G6S_CACHE_BUDGET_BYTES"
 	# No cache dir and no store (pure inline, G2c2's HTTP fetcher never starts): a hash evicted

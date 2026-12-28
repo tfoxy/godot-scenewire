@@ -11,8 +11,9 @@
 //     starts (the real shape both G6s sabotages produce) is still caught, via the budget-derived
 //     bound half of the check, not the first-third-vs-last-third growth half.
 //  3. checkCacheBudgetRespected: within budget and evicting passes; over budget fails; a run that
-//     never evicted (budget never exercised) fails; the no-evict sabotage passes only when it
-//     truly never evicted and fails if it did; soak-inline (no fallback source for a recurring
+//     never evicted (budget never exercised) or lacks evidence fails; the no-evict sabotage
+//     passes only with both eviction counters at zero and disk bytes above budget;
+//     soak-inline (no fallback source for a recurring
 //     hash) passes only when it never evicted either, for the opposite reason.
 //  4. checkRssBounded: flat RSS passes; a rise past the host/receiver deltas or slopes fails;
 //     falls back to the engines' own self-reported rss_bytes when no /proc samples exist.
@@ -511,7 +512,7 @@ export async function selfTestG6s(
     );
     const noEvictFlatElevated = evidenceFor(NO_EVICT, { hostShape: "flat" });
     for (const line of noEvictFlatElevated.receiverPerf?.timeline ?? [])
-      line.cache_bytes_memory = 2_000_000; // past the 1 MiB budget plus one payload
+      line.cache_bytes_memory = 559_253; // past the 256 KiB budget plus one payload
     const noEvictFlatCheck = checkResidencyBounded(
       NO_EVICT,
       noEvictFlatElevated,
@@ -536,49 +537,139 @@ export async function selfTestG6s(
 
   // 3. checkCacheBudgetRespected.
   {
+    function expectBudgetFailure(
+      name: string,
+      leg: G6sLeg,
+      ev: G6sLegEvidence,
+      needle: string,
+    ) {
+      const result = checkCacheBudgetRespected(leg, ev);
+      fails(name, result.passed ? [] : [result.detail], needle);
+    }
     const ok = evidenceFor(HONEST, { memShape: "flat", diskShape: "flat" });
+    for (const line of ok.receiverPerf?.timeline ?? []) {
+      line.cache_bytes_memory = 164_177;
+      line.cache_bytes_disk = 4_189_984;
+    }
     assert(
       "checkCacheBudgetRespected passes within budget with evictions",
       checkCacheBudgetRespected(HONEST, ok).passed,
       checkCacheBudgetRespected(HONEST, ok).detail,
     );
     const neverEvicted = evidenceFor(HONEST, { evictionsMemory: 0 });
-    fails(
-      "checkCacheBudgetRespected fails when the budget was never exercised",
-      checkCacheBudgetRespected(HONEST, neverEvicted).passed
-        ? []
-        : ["never exercised"],
+    expectBudgetFailure(
+      "checkCacheBudgetRespected when the memory budget was never exercised",
+      HONEST,
+      neverEvicted,
       "never exercised",
+    );
+    const neverEvictedDisk = evidenceFor(HONEST, { evictionsDisk: 0 });
+    expectBudgetFailure(
+      "checkCacheBudgetRespected when the disk budget was never exercised",
+      HONEST,
+      neverEvictedDisk,
+      "evictions_disk is 0",
     );
     const overBudget = evidenceFor(HONEST, {});
     for (const line of overBudget.receiverPerf?.timeline ?? [])
-      line.cache_bytes_memory = G6S_MEMORY_BUDGET_BYTES * 3;
-    fails(
-      "checkCacheBudgetRespected fails when memory bytes exceed the budget",
-      checkCacheBudgetRespected(HONEST, overBudget).passed ? [] : ["exceeded"],
-      "exceeded",
+      line.cache_bytes_memory = 559_253;
+    expectBudgetFailure(
+      "checkCacheBudgetRespected when memory bytes exceed the budget",
+      HONEST,
+      overBudget,
+      "memory-cache bytes 559253 exceeded the budget",
     );
     const overDisk = evidenceFor(HONEST, {});
     for (const line of overDisk.receiverPerf?.timeline ?? [])
       line.cache_bytes_disk = G6S_CACHE_BUDGET_BYTES * 3;
-    fails(
-      "checkCacheBudgetRespected fails when disk bytes exceed the budget",
-      checkCacheBudgetRespected(HONEST, overDisk).passed ? [] : ["exceeded"],
-      "exceeded",
+    expectBudgetFailure(
+      "checkCacheBudgetRespected when disk bytes exceed the budget",
+      HONEST,
+      overDisk,
+      "disk-cache bytes",
     );
-    const noEvictOk = evidenceFor(NO_EVICT, { evictionsMemory: 0 });
+    const noMemory = structuredClone(ok);
+    for (const line of noMemory.receiverPerf?.timeline ?? [])
+      line.cache_bytes_memory = null;
+    expectBudgetFailure(
+      "checkCacheBudgetRespected without memory samples",
+      HONEST,
+      noMemory,
+      "no memory-cache samples",
+    );
+    const noDisk = structuredClone(ok);
+    for (const line of noDisk.receiverPerf?.timeline ?? [])
+      Reflect.deleteProperty(line, "cache_bytes_disk");
+    expectBudgetFailure(
+      "checkCacheBudgetRespected without disk samples",
+      HONEST,
+      noDisk,
+      "no disk-cache samples",
+    );
+    const noWindow = structuredClone(ok);
+    noWindow.receiverPerf?.timeline.splice(G6S_WINDOW_START_S);
+    expectBudgetFailure(
+      "checkCacheBudgetRespected without a sample inside the measured window",
+      HONEST,
+      noWindow,
+      "no memory-cache samples inside the measured window; no disk-cache samples inside the measured window",
+    );
+    const noSummary = structuredClone(ok);
+    if (noSummary.applied) delete noSummary.applied.resources_summary;
+    expectBudgetFailure(
+      "checkCacheBudgetRespected without resources_summary",
+      HONEST,
+      noSummary,
+      "missing resources_summary",
+    );
+    const missingCounter = structuredClone(ok);
+    const summary = missingCounter.applied?.resources_summary;
+    if (summary) delete summary.evictions_disk;
+    expectBudgetFailure(
+      "checkCacheBudgetRespected without an eviction counter",
+      HONEST,
+      missingCounter,
+      "missing evictions_disk",
+    );
+    const noEvictOk = evidenceFor(NO_EVICT, {
+      evictionsMemory: 0,
+      evictionsDisk: 0,
+    });
+    for (const line of noEvictOk.receiverPerf?.timeline ?? []) {
+      line.cache_bytes_memory = 559_253;
+      line.cache_bytes_disk = 37_094_954;
+    }
     assert(
       "checkCacheBudgetRespected passes no-evict when it truly never evicted",
       checkCacheBudgetRespected(NO_EVICT, noEvictOk).passed,
       checkCacheBudgetRespected(NO_EVICT, noEvictOk).detail,
     );
-    const noEvictBroken = evidenceFor(NO_EVICT, { evictionsMemory: 3 });
-    fails(
-      "checkCacheBudgetRespected fails no-evict if it evicted anyway",
-      checkCacheBudgetRespected(NO_EVICT, noEvictBroken).passed
-        ? []
-        : ["should be 0"],
-      "should be 0",
+    const noEvictBroken = structuredClone(noEvictOk);
+    if (noEvictBroken.applied?.resources_summary)
+      noEvictBroken.applied.resources_summary.evictions_memory = 3;
+    expectBudgetFailure(
+      "checkCacheBudgetRespected on no-evict if it evicted memory anyway",
+      NO_EVICT,
+      noEvictBroken,
+      "evictions_memory should be 0",
+    );
+    const noEvictDiskBounded = structuredClone(noEvictOk);
+    for (const line of noEvictDiskBounded.receiverPerf?.timeline ?? [])
+      line.cache_bytes_disk = G6S_CACHE_BUDGET_BYTES;
+    expectBudgetFailure(
+      "checkCacheBudgetRespected on no-evict if disk bytes stay within budget",
+      NO_EVICT,
+      noEvictDiskBounded,
+      "did not exceed the disk budget",
+    );
+    const noEvictDiskEvicted = structuredClone(noEvictOk);
+    if (noEvictDiskEvicted.applied?.resources_summary)
+      noEvictDiskEvicted.applied.resources_summary.evictions_disk = 1;
+    expectBudgetFailure(
+      "checkCacheBudgetRespected on no-evict if it evicted disk anyway",
+      NO_EVICT,
+      noEvictDiskEvicted,
+      "evictions_disk should be 0",
     );
     const inlineOk = evidenceFor(INLINE, {
       evictionsMemory: 0,
@@ -590,12 +681,11 @@ export async function selfTestG6s(
       checkCacheBudgetRespected(INLINE, inlineOk).detail,
     );
     const inlineBroken = evidenceFor(INLINE, { evictionsMemory: 2 });
-    fails(
-      "checkCacheBudgetRespected fails soak-inline if it evicted (no fallback source)",
-      checkCacheBudgetRespected(INLINE, inlineBroken).passed
-        ? []
-        : ["unrecoverable"],
-      "unrecoverable",
+    expectBudgetFailure(
+      "checkCacheBudgetRespected on soak-inline if it evicted (no fallback source)",
+      INLINE,
+      inlineBroken,
+      "no fallback source",
     );
   }
 

@@ -53,7 +53,7 @@ import {
 
 export const G6S_DIR = "g6s";
 
-export const G6S_MEMORY_BUDGET_BYTES = 1 << 20; // 1 MiB (Q7e: 64 TEXA payloads)
+export const G6S_MEMORY_BUDGET_BYTES = 1 << 18; // 256 KiB
 export const G6S_CACHE_BUDGET_BYTES = 4 << 20; // 4 MiB
 
 // One TEXA payload (64x64 RGBA8 = 16384 data bytes, GRT1's small header): the "one payload" slack
@@ -544,25 +544,39 @@ export function checkCacheBudgetRespected(
   ev: G6sLegEvidence,
 ): Gate6Check {
   const problems: string[] = [];
-  const memBytes = receiverSeries(ev, (l) => l.cache_bytes_memory).map(
-    (p) => p.v,
-  );
-  const diskBytes = receiverSeries(ev, (l) => l.cache_bytes_disk).map(
-    (p) => p.v,
-  );
-  const maxMem = memBytes.length > 0 ? Math.max(...memBytes) : null;
-  const maxDisk = diskBytes.length > 0 ? Math.max(...diskBytes) : null;
+  const memBytes = receiverSeries(ev, (l) => l.cache_bytes_memory);
+  const diskBytes = receiverSeries(ev, (l) => l.cache_bytes_disk);
+  const maxMem =
+    memBytes.length > 0 ? Math.max(...memBytes.map((p) => p.v)) : null;
+  const maxDisk =
+    diskBytes.length > 0 ? Math.max(...diskBytes.map((p) => p.v)) : null;
   const summary = ev.applied?.resources_summary;
-  const evictionsMemory = summary?.evictions_memory ?? 0;
-  const evictionsDisk = summary?.evictions_disk ?? 0;
+  const evictionsMemory = summary?.evictions_memory;
+  const evictionsDisk = summary?.evictions_disk;
   const noEvict = leg.leg === "sabotage-soak-no-evict";
+  const exerciseDisk = leg.leg === "soak-scene";
+  if (!leg.inline) {
+    if (maxMem === null) problems.push("no memory-cache samples");
+    else if (maxInWindow(memBytes) === null)
+      problems.push("no memory-cache samples inside the measured window");
+    if (maxDisk === null) problems.push("no disk-cache samples");
+    else if (maxInWindow(diskBytes) === null)
+      problems.push("no disk-cache samples inside the measured window");
+    if (!summary) problems.push("missing resources_summary");
+    else {
+      if (typeof evictionsMemory !== "number")
+        problems.push("missing evictions_memory in resources_summary");
+      if (typeof evictionsDisk !== "number")
+        problems.push("missing evictions_disk in resources_summary");
+    }
+  }
   // soak-inline runs with no cache directory and the receiver's generous default memory budget
   // (run-gate6.sh's g6s_leg soak-inline), by design: it exercises inline delivery and the
   // carried-set growth check (checkCarriedGrowthBounded), never the budgets or eviction. Evicting
   // a hash with no disk or HTTP fallback, and no way for the host to ever resend it (memory
   // g6s-carried-set-resource-duplicate), would be unrecoverable for a recurring one (MS, SM).
   if (leg.inline) {
-    if (evictionsMemory > 0 || evictionsDisk > 0)
+    if ((evictionsMemory ?? 0) > 0 || (evictionsDisk ?? 0) > 0)
       problems.push(
         `soak-inline should never evict (no fallback source for a recurring hash): evictions_memory ${evictionsMemory}, evictions_disk ${evictionsDisk}`,
       );
@@ -581,16 +595,30 @@ export function checkCacheBudgetRespected(
       problems.push(
         `disk-cache bytes ${maxDisk} exceeded the budget (${G6S_CACHE_BUDGET_BYTES}) plus one payload`,
       );
-    if (evictionsMemory <= 0)
+    if (evictionsMemory !== undefined && evictionsMemory <= 0)
       problems.push("evictions_memory is 0: the budget was never exercised");
-  } else if (evictionsMemory > 0) {
-    problems.push(
-      `no-evict sabotage: evictions_memory should be 0, got ${evictionsMemory}`,
-    );
+    if (exerciseDisk && evictionsDisk !== undefined && evictionsDisk <= 0)
+      problems.push("evictions_disk is 0: the disk budget was never exercised");
+  } else {
+    if (evictionsMemory !== undefined && evictionsMemory !== 0)
+      problems.push(
+        `no-evict sabotage: evictions_memory should be 0, got ${evictionsMemory}`,
+      );
+    if (evictionsDisk !== undefined && evictionsDisk !== 0)
+      problems.push(
+        `no-evict sabotage: evictions_disk should be 0, got ${evictionsDisk}`,
+      );
+    if (
+      maxDisk !== null &&
+      maxDisk <= G6S_CACHE_BUDGET_BYTES + G6S_ONE_PAYLOAD_SLACK_BYTES
+    )
+      problems.push(
+        `no-evict sabotage: disk-cache bytes ${maxDisk} did not exceed the disk budget (${G6S_CACHE_BUDGET_BYTES}) plus one payload`,
+      );
   }
   const detail =
     `max memory bytes ${maxMem ?? "?"}, max disk bytes ${maxDisk ?? "?"}, ` +
-    `evictions_memory ${evictionsMemory}, evictions_disk ${evictionsDisk}, ` +
+    `evictions_memory ${evictionsMemory ?? (leg.inline ? 0 : "?")}, evictions_disk ${evictionsDisk ?? (leg.inline ? 0 : "?")}, ` +
     `refetch_after_evict ${summary?.refetch_after_evict ?? 0} ` +
     "(whether an evicted hash was ever in the needed set at eviction time is proven by " +
     "the cache's set_needed() guard (rs_resource_cache.gd; until G7gd also applier2_selftest.gd), not re-derived from this " +
@@ -598,7 +626,7 @@ export function checkCacheBudgetRespected(
     "300-s soak to reconstruct it from externally)";
   return check(
     `g6s-cache-budget-respected-${leg.leg}`,
-    `${leg.leg}: ${leg.inline ? "no eviction at all (no fallback source for a recurring hash)" : noEvict ? "memory- and disk-cache bytes stay within budget plus one payload (no-evict: never evicted at all)" : "memory- and disk-cache bytes stay within budget plus one payload; the budget was actually exercised"}`,
+    `${leg.leg}: ${leg.inline ? "no eviction at all (no fallback source for a recurring hash)" : noEvict ? "zero memory and disk evictions; disk-cache bytes exceed the budget plus one payload" : `memory- and disk-cache bytes stay within budget plus one payload; ${exerciseDisk ? "both budgets were" : "the memory budget was"} exercised`}`,
     problems,
     detail,
     [
