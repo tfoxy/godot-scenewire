@@ -34,6 +34,7 @@ esac
 cargo build --offline --locked --release --manifest-path "${CAPI}/Cargo.toml"
 if [ "${test}" = 1 ]; then
   cargo test --offline --locked --release --manifest-path "${CAPI}/Cargo.toml"
+  bash "${RS}/receiver/tests/run-host-shapes-test.sh"
 fi
 
 mkdir -p "${OUT}"

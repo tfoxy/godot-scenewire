@@ -328,6 +328,10 @@ missing-free/overwrite/replace diagnostic test. To check actual teardown with th
 RS_RECEIVER_RID_LEDGER=1 bash render-stream/receiver/tests/run-teardown-selftest.sh "$PWD/.local/teardown-ct"
 ```
 
+Godot 4.7 and later draw antialiased lines, rectangles and circles smaller than the host's engine
+does. The executor passes sizes that undo this (`ext/host_shapes.h`). Run
+`bash render-stream/receiver/tests/run-host-shapes-test.sh` for the Godot-free test of those sizes.
+
 ## `applied.json`
 
 Schema `render-stream-receiver-applied/<n>`. Top level: `status`, `mode`, `recording`, `streams[]`

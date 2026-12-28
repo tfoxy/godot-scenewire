@@ -52,6 +52,7 @@ extern "C" __declspec(dllimport) void *__stdcall GetProcAddress(void *module, co
 #include "gdextension_interface.h"
 #include "rs_core_capi.h"
 #include "ct_ledger.h"
+#include "host_shapes.h"
 
 namespace {
 
@@ -531,6 +532,8 @@ bool engine_ready() {
   engine.ready = true;
   return true;
 }
+
+HostShapes host_shapes;  // Set by load().
 
 inline void rs_call(Rs which, std::initializer_list<const void *> args, void *ret = nullptr) {
   gd.ptrcall(engine.binds[which], engine.rs, args.size() ? args.begin() : nullptr, ret);
@@ -1614,6 +1617,7 @@ int64_t execute(Instance *inst) {
         r.fs(rect, 4);
         r.fs(c, 4);
         GDExtensionBool aa = r.b();
+        if (aa) host_shapes.rect(rect);
         rs_call(RS_CANVAS_ITEM_ADD_RECT, {&item, rect, c, &aa});
         break;
       }
@@ -1662,6 +1666,7 @@ int64_t execute(Instance *inst) {
         r.fs(c, 4);
         double width = r.fd();
         GDExtensionBool aa = r.b();
+        if (aa) width = host_shapes.line_width(width);
         rs_call(RS_CANVAS_ITEM_ADD_LINE, {&item, from, to, c, &width, &aa});
         break;
       }
@@ -1674,6 +1679,7 @@ int64_t execute(Instance *inst) {
         r.farray(colors, 4);
         double width = r.fd();
         GDExtensionBool aa = r.b();
+        if (aa) width = host_shapes.line_width(width);
         rs_call(op == rsc::AddPolyline ? RS_CANVAS_ITEM_ADD_POLYLINE : RS_CANVAS_ITEM_ADD_MULTILINE,
                 {&item, &points.p, &colors.p, &width, &aa});
         break;
@@ -1685,6 +1691,7 @@ int64_t execute(Instance *inst) {
         double radius = r.fd();
         r.fs(c, 4);
         GDExtensionBool aa = r.b();
+        if (aa) radius = host_shapes.circle_radius(radius, &aa);
         rs_call(RS_CANVAS_ITEM_ADD_CIRCLE, {&item, pos, &radius, c, &aa});
         break;
       }
@@ -3309,6 +3316,11 @@ void register_class(const char *class_name, GDExtensionClassCreateInstance2 crea
 bool load(GDExtensionInterfaceGetProcAddress get, GDExtensionClassLibraryPtr library) {
   gd.library = library;
   bool ok = true;
+  if (auto version = reinterpret_cast<GDExtensionInterfaceGetGodotVersion2>(get("get_godot_version2"))) {
+    GDExtensionGodotVersion2 engine{};
+    version(&engine);
+    host_shapes.set_engine(engine.major, engine.minor);
+  }
   ok &= bind(get, "global_get_singleton", &gd.global_get_singleton);
   ok &= bind(get, "classdb_get_method_bind", &gd.classdb_get_method_bind);
   ok &= bind(get, "object_method_bind_ptrcall", &gd.ptrcall);
