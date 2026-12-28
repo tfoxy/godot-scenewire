@@ -66,6 +66,8 @@ void rsc_set_summary_uploads(RsCore *h, int32_t on);
 void rsc_set_digest_deferred(RsCore *h, int32_t on);
 // Before session creation, disable source for this handle and all its reconnects.
 int32_t rsc_enable_parameters_only(RsCore *h);
+void rsc_enable_canvas2d(RsCore *h, uint32_t canvas_cull_mask, bool snap_transforms,
+                         bool snap_vertices, uint64_t taken_instance);
 int32_t rsc_enable_rigid3d(RsCore *h);
 void rsc_rigid3d_submitted(RsCore *h);
 // rigid3d 2: selected like rsc_enable_rigid3d, and one of the two for the receiver's life.
@@ -348,7 +350,12 @@ enum Op : uint32_t {
   ParticlesEmit = 90,
   AddParticles = 91,
   TextureSetSizeOverride = 92,
-  OP_COUNT = 93,
+  GlobalShaderAdd = 93,
+  GlobalShaderSet = 94,
+  GlobalShaderRemove = 95,
+  CanvasTextureSetShading = 96,
+  ViewportSetSnap2d = 97,
+  OP_COUNT = 98,
 };
 
 // PM6a: the `which` operand of the generic particles setters (ops.rs PT_*).

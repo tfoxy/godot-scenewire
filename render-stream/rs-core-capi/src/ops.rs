@@ -402,6 +402,17 @@ opcodes! {
     AddParticles = 91,
     // texture, u32 width, u32 height (render-stream.md "Textures and variants"; 1..16384 each)
     TextureSetSizeOverride = 92,
+    // `canvas2d` global shader parameters, under the receiver's private names.
+    // bytes name, u32 RenderingServer.GlobalShaderParameterType, bytes value (vt)
+    GlobalShaderAdd = 93,
+    // bytes name, bytes value (vt)
+    GlobalShaderSet = 94,
+    // bytes name
+    GlobalShaderRemove = 95,
+    // rid canvas texture, 4 f32 (specular red, green, blue, shininess)
+    CanvasTextureSetShading = 96,
+    // `canvas2d` root view. i64 snap transforms, i64 snap vertices (0 or 1), on the root viewport
+    ViewportSetSnap2d = 97,
 }
 
 // PM6a: the `which` operand of the generic particles setters (mirrored in rs_core_capi.h).

@@ -12,6 +12,7 @@ export default defineConfig({
       "render-stream/scripts/test/rig-legs-gate7.test.ts",
       "render-stream/scripts/test/smoke-map.test.ts",
       "render-stream/scripts/test/canvas-mips-checks.test.ts",
+      "render-stream/scripts/test/early-globals.test.ts",
     ],
   },
   resolve: { conditions: ["development"] },

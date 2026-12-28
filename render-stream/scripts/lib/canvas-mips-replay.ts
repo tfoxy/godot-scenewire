@@ -31,6 +31,12 @@ import {
   type Rgb,
   replayVerdict,
 } from "./canvas-mips-checks";
+import {
+  PATCH_FRAME,
+  readEarlyGlobals,
+  type Spot,
+  wrongColours,
+} from "./early-globals";
 import { loadCapture } from "./gate2b-checks";
 import { decodeRecording } from "./render-stream-2";
 
@@ -40,13 +46,6 @@ export type ReplayRenderer = "swiftshader" | "gpu";
 const resourcePath = "/resources/";
 /** A wait that ends here fails its check. */
 const WAIT_MS = 15_000;
-
-interface Spot {
-  name: string;
-  x: number;
-  y: number;
-  rgb: Rgb;
-}
 
 interface Problems {
   [check: string]: string[];
@@ -353,8 +352,8 @@ async function wrongSpots(
   spots: readonly Spot[],
   tolerance: number,
 ): Promise<string[]> {
-  return page.evaluate(
-    async ({ dataUrl, spots, tolerance }) => {
+  const seen = await page.evaluate(
+    async ({ dataUrl, spots }) => {
       const image = await createImageBitmap(
         await (await fetch(dataUrl)).blob(),
       );
@@ -362,17 +361,13 @@ async function wrongSpots(
         "2d",
       ) as OffscreenCanvasRenderingContext2D;
       context.drawImage(image, 0, 0);
-      return spots.flatMap(({ name, x, y, rgb }) => {
-        const seen = [...context.getImageData(x, y, 1, 1).data.slice(0, 3)];
-        return rgb.every(
-          (v, i) => Math.abs(v - (seen[i] as number)) <= tolerance,
-        )
-          ? []
-          : [`${name}: ${JSON.stringify(seen)}, not ${JSON.stringify(rgb)}`];
-      });
+      return spots.map(({ x, y }) => [
+        ...context.getImageData(x, y, 1, 1).data.slice(0, 3),
+      ]);
     },
-    { dataUrl, spots: [...spots], tolerance },
+    { dataUrl, spots: [...spots] },
   );
+  return wrongColours(spots, seen, tolerance);
 }
 
 async function screenshot(page: Page, path: string): Promise<string> {
@@ -583,39 +578,15 @@ async function mipsLeg(
   }
 }
 
-interface GlobalsExpected {
-  tolerance: number;
-  areas: Array<{
-    name: string;
-    rect: [number, number, number, number];
-    rgb: Rgb;
-  }>;
-}
-
-/** The frame at which early-globals/globals.gd changes only `rs_color`. */
-const PATCH_FRAME = 39;
-const BEFORE_PATCH: Rgb = [64, 128, 191];
-
 /** The early-load scene's patch sink: its final colours, and one global's before and after the
  * patch that changes only it. */
 async function globalsLeg(session: Session, run: string): Promise<LegResult> {
   const leg = "globals-rendered";
   const dir = join(session.out, leg);
   await mkdir(join(dir, "shots"), { recursive: true });
-  const expected = JSON.parse(
-    await readFile(
-      join(run, "projects", "early-globals", "expected.json"),
-      "utf8",
-    ),
-  ) as GlobalsExpected;
-  const spots: Spot[] = expected.areas.map(({ name, rect, rgb }) => ({
-    name,
-    x: rect[0] + Math.floor(rect[2] / 2),
-    y: rect[1] + Math.floor(rect[3] / 2),
-    rgb,
-  }));
-  const color = spots.find((s) => s.name === "color");
-  assert.ok(color, "expected.json has no color area");
+  const { tolerance, spots, beforePatch, afterPatch } = await readEarlyGlobals(
+    join(run, "projects", "early-globals", "expected.json"),
+  );
   const client = await mount(
     session,
     dir,
@@ -635,16 +606,16 @@ async function globalsLeg(session: Session, run: string): Promise<LegResult> {
         checks["before-patch"] = await untilColours(
           page,
           join(dir, "shots", "before-patch.png"),
-          [{ ...color, rgb: BEFORE_PATCH }],
-          expected.tolerance,
+          [beforePatch],
+          tolerance,
         );
       if (sent.frame === PATCH_FRAME) {
         patched = true;
         checks["after-patch"] = await untilColours(
           page,
           join(dir, "shots", "after-patch.png"),
-          [color],
-          expected.tolerance,
+          [afterPatch],
+          tolerance,
         );
       }
     }
@@ -654,7 +625,7 @@ async function globalsLeg(session: Session, run: string): Promise<LegResult> {
       page,
       join(dir, "shots", "final.png"),
       spots,
-      expected.tolerance,
+      tolerance,
     );
     checks.client = [...client.failures, ...(await failed(page))];
     return {

@@ -8,7 +8,7 @@
 
 use crate::mm::MmStore;
 use crate::ops::OpBuf;
-use crate::plan::{Library, Needed, Payloads, Planner, Sabotage};
+use crate::plan::{FoundRootView, Library, Needed, Payloads, Planner, Sabotage};
 use crate::vt::{gd, Vt};
 use crate::world;
 use render_stream_core::apply::dynamic::{body_sha256, DynamicMeshes};
@@ -18,6 +18,7 @@ use render_stream_core::apply::retention::Retention;
 use render_stream_core::canon;
 use render_stream_core::meta::{self, DecodeBufs, TxMeta};
 use render_stream_core::payload::{self, PayloadKind};
+use render_stream_core::state::RootView;
 use render_stream_core::state::{Hash, ResolvedState, TxStatus};
 use render_stream_core::validate::{Accepted, DigestPolicy, Options, Validator};
 use render_stream_core::wire::{self, Error};
@@ -72,6 +73,7 @@ pub struct Core {
     validator: Option<Validator>,
     /// The rigid3d version the receiver offered in hello; `None` for an ordinary receiver.
     rigid3d_offered: Option<u32>,
+    canvas2d_enabled: bool,
     rigid3d_pending: bool,
     /// rigid3d 2: the world's decoded meshes and textures.
     rigid3d_resources: world::Resources,
@@ -254,6 +256,15 @@ impl Core {
         self.library.clear();
         self.planner.parameters_only = true;
         true
+    }
+
+    /// Takes the `canvas2d` grant in the sessions that follow; a core that was not told to
+    /// refuses it. `found` is what the receiver's viewport has, which dispose puts back.
+    /// `taken_instance` is the highest `n` of the project's own `gsw_g<n>_` global names, or 0.
+    pub fn enable_canvas2d(&mut self, found: FoundRootView, taken_instance: u64) {
+        render_stream_core::shader_globals::reserve_instances(taken_instance);
+        self.canvas2d_enabled = true;
+        self.planner.set_found_root_view(found);
     }
 
     /// Rigid3d uses the locked-down native profile and may only be enabled before negotiation.
@@ -491,8 +502,7 @@ impl Core {
             verify_payload_hashes: true,
             early_prune: false,
             no_predict_reset: self.w11_sab.no_predict_reset,
-            // This consumer has neither the maps nor the globals of `canvas2d`.
-            canvas2d: false,
+            canvas2d: self.canvas2d_enabled,
             item_meta: if self.movement.is_some() {
                 use render_stream_core::item_meta::{ItemMetaAsk, ItemMetaRequest, V2_FIELDS};
                 ItemMetaAsk::Asked(ItemMetaRequest {
@@ -524,6 +534,7 @@ impl Core {
             .unwrap_or_default();
         let s = validator.session();
         self.planner.delivery.astc_session = s.resources.astc_delivery();
+        self.planner.set_canvas2d(s.canvas2d.is_some());
         self.echo.begin_session(&s.stream.stream_id, s.input_echo);
         // PFB: whether the host's particles shaders read their colour uniforms linearized.
         self.planner.host_linear_colors =
@@ -606,6 +617,12 @@ impl Core {
             s.root_canvas_xform,
             s.viewport.canvas_cull_mask,
         );
+        let root_view = s.canvas2d.is_some().then(|| RootView {
+            canvas_cull_mask: s.viewport.canvas_cull_mask as u32,
+            snap_2d: s.viewport.snap_2d.unwrap_or_default().into(),
+            clear_color: s.clear_color,
+        });
+        self.planner.begin_root_view(&mut self.ops, root_view);
     }
 
     /// One record after the session. Writes RsApplier.accept_record()'s `{record, errors, kind}`:

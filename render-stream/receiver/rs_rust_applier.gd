@@ -36,6 +36,7 @@ const CORE_SABOTAGES: Array[String] = [
 	"refuse-canvas-texture", "ignore-material", "ignore-canvas-modulate", "stale-param",
 	"stale-texture", "ignore-canvas-stacking", "screen-copy-per-reader", "vertex-flat-varyings",
 	"drop-canvas-group", "full-backbuffer-copy", "shader-time-frozen",
+	"skip-global-set",
 	# PM2: the pre-PM2 planner (every add_multimesh undrawn).
 	"undrawn-multimesh",
 	# UIT: every /11 use_identity_transform ignored (the pre-UIT receiver).
@@ -150,6 +151,27 @@ func enable_rigid3d_materials() -> bool:
 func rigid3d_resource(hash_name: String) -> Dictionary:
 	var out: Dictionary = _core.call("rigid3d_resource", hash_name)
 	return out
+## Takes the `canvas2d` grant in the sessions that follow. `found` is the Viewport that owns this
+## applier's viewport RID: the session sets its cull mask and snap flags through RenderingServer,
+## which leaves the node's properties as they were, and dispose() puts those back.
+func enable_canvas2d(found: Viewport) -> void:
+	_core.call("enable_canvas2d", found.canvas_cull_mask,
+			found.snap_2d_transforms_to_pixel, found.snap_2d_vertices_to_pixel,
+			_taken_global_instance())
+
+
+## The highest `n` of the project's own shader globals named `gsw_g<n>_...`, or 0. The receiver's
+## private names stay above it: Godot refuses to add a name that exists, and a set or a removal
+## would then reach the project's global.
+static func _taken_global_instance() -> int:
+	var mine := RegEx.create_from_string("^shader_globals/gsw_g([0-9]+)_")
+	var taken: int = 0
+	for setting: Dictionary in ProjectSettings.get_property_list():
+		var name: String = setting["name"]
+		var found: RegExMatch = mine.search(name)
+		if found != null:
+			taken = maxi(taken, found.get_string(1).to_int())
+	return taken
 
 
 func rigid3d_submitted() -> void:

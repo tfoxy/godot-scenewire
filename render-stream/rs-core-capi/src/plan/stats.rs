@@ -221,6 +221,7 @@ pub(super) fn write_stats(
     uploads: &[Upload],
     mesh_uploads: &MeshUploadRows,
     skipped: &[SkippedShader],
+    default_maps: &[DefaultMap],
     summary_uploads: bool,
 ) {
     // PM1: `multimesh_commands_undrawn` is a key only when non-zero; PM2: so is
@@ -280,7 +281,8 @@ pub(super) fn write_stats(
             + mm_any as usize
             + (c.particles_commands_undrawn > 0) as usize
             + pt_any as usize
-            + summary_uploads as usize,
+            + summary_uploads as usize
+            + !default_maps.is_empty() as usize,
     );
     v.key("created");
     v.int(c.created);
@@ -292,6 +294,18 @@ pub(super) fn write_stats(
     v.int(c.replayed);
     v.key("rs_calls");
     v.int(rs_calls);
+    // Only when a map fell back to the engine's default.
+    if !default_maps.is_empty() {
+        v.key("default_maps");
+        v.array(default_maps.len());
+        for m in default_maps {
+            v.dict(2);
+            v.key("texture");
+            v.int(m.texture as i64);
+            v.key("map");
+            v.str(m.map);
+        }
+    }
     v.key("unsupported_commands");
     v.array(unsupported.len());
     for u in unsupported {

@@ -180,6 +180,7 @@ extends Node
 ##   RS_RECEIVER_LIVE_CODING     Unset offers "zstd-base,zstd"; "zstd" offers per-message zstd
 ##                               and "off" omits the offer. A coding error with a seq causes a
 ##                               resync, and skipped patches are neither accepted nor acked.
+##   RS_RECEIVER_CANVAS2D        "1" offers canvas2d in the hello (default off; not with rigid3d).
 ##   RS_RECEIVER_MANIFEST_SHA256 64 lowercase hex digits, sent in the hello and recorded in applied.json
 ##
 ##   RS_RECEIVER_LATE_POLL       1 moves the socket read,
@@ -281,7 +282,7 @@ const EXIT_REPLAY_FAILURE: int = 3
 # `coding`): predict-check (W13d) and the zero-run codes (W13r).
 const _PREDICT_ERROR_CODES: Array[String] = ["predict-check", "zr-length", "zr-noncanonical"]
 ## RS_RECEIVER_SABOTAGE's accepted values.
-const SABOTAGES: Array[String] = ["reupload", "ignore-cache", "wrong-http-token", "ignore-clip", "clip-before-clear", "drop-msdf", "ignore-set-transform", "ignore-clip-ignore", "ignore-nine-patch-axis", "drop-mesh-surface", "stale-mesh", "refuse-canvas-texture", "ignore-material", "ignore-canvas-modulate", "stale-param", "stale-texture", "ignore-canvas-stacking", "screen-copy-per-reader", "vertex-flat-varyings", "shader-time-frozen", "drop-canvas-group", "full-backbuffer-copy", "ignore-presentation", "no-evict", "verify-in-frame", "stale-dynamic-rx", "no-prune", "evict-carried", "ignore-released", "undrawn-multimesh", "ignore-identity-transform", "undrawn-particles", "undrawn-particle-items", "ignore-particle-emits", "drop-particles-restart", "gl-particle-colors", "no-subparticle-stub", "no-process-variants", "no-predict-reset"]
+const SABOTAGES: Array[String] = ["reupload", "ignore-cache", "wrong-http-token", "ignore-clip", "clip-before-clear", "drop-msdf", "ignore-set-transform", "ignore-clip-ignore", "ignore-nine-patch-axis", "drop-mesh-surface", "stale-mesh", "refuse-canvas-texture", "ignore-material", "ignore-canvas-modulate", "stale-param", "stale-texture", "ignore-canvas-stacking", "screen-copy-per-reader", "vertex-flat-varyings", "shader-time-frozen", "skip-global-set", "drop-canvas-group", "full-backbuffer-copy", "ignore-presentation", "no-evict", "verify-in-frame", "stale-dynamic-rx", "no-prune", "evict-carried", "ignore-released", "undrawn-multimesh", "ignore-identity-transform", "undrawn-particles", "undrawn-particle-items", "ignore-particle-emits", "drop-particles-restart", "gl-particle-colors", "no-subparticle-stub", "no-process-variants", "no-predict-reset"]
 ## The six per-transaction `resources` counters render-stream-receiver-applied/5 adds (G55d).
 const MATERIAL_COUNTERS: Array[String] = ["shaders_created", "shader_code_sets", "shader_payload_fetches", "materials_created", "param_sets", "instance_param_sets"]
 ## The three per-transaction `resources` counters render-stream-receiver-applied/6 adds (G6b).
@@ -395,6 +396,10 @@ var static_shaders: bool = false:
 		static_shaders = value
 		if _applier != null:
 			_applier.set_static_shaders(value)
+## Offer `canvas2d` to the host (also RS_RECEIVER_CANVAS2D=1): global shader parameters, canvas
+## texture maps and the root view. Set before adding the receiver to the tree. A file replay takes
+## the grant from its session record whatever this says.
+var canvas2d: bool = false
 var _movement_active: bool = false
 var reject_resource_redirects: bool = false
 var _fetcher: RsResourceFetcher = null
@@ -526,6 +531,8 @@ var _coding_reports: Array[Dictionary] = []
 var _w11: Dictionary = {}
 ## W11e: the previous applied transaction's resolved `unsupported` list (_note_applied).
 var _previous_unsupported_list: Array = []
+## `canvas2d`: the session has the grant.
+var _canvas2d_granted: bool = false
 
 
 var _rigid3d: RsRigid3DView
@@ -1157,6 +1164,18 @@ func _fetch_and_apply(stream_index: int, seq: int, prefetched: Dictionary = {}, 
 		_withheld_reported[reported_key] = true
 		_unsupported.append({"seq": seq, "item": null, "name": "shader_set_code", "reason": skip["reason"], "shader": shader_id})
 		_log("seq %d: shader %d (%s) skipped: %s (%s)" % [seq, shader_id, skip_hash, skip["reason"], skip["detail"]])
+	# `canvas2d`: maps bound as the engine's default, once per canvas texture and map.
+	var default_maps: Array = stats.get("default_maps", [])
+	for value: Variant in default_maps:
+		var row: Dictionary = value
+		var texture_id: int = RsWire.as_int(row["texture"])
+		var map_name: String = row["map"]
+		var map_key: String = "%d:map:%d:%s" % [stream_index, texture_id, map_name]
+		if _withheld_reported.has(map_key):
+			continue
+		_withheld_reported[map_key] = true
+		_unsupported.append({"seq": seq, "item": null, "name": "canvas_texture_set_channel", "reason": "canvas-map-default", "texture": texture_id, "map": map_name})
+		_log("seq %d: canvas texture %d draws the default %s map" % [seq, texture_id, map_name])
 	stats["resources"] = resources
 	# G6s: RS_RECEIVER_LOG=summary drops these per-transaction arrays too, the same as
 	# _transactions (_record_transaction), never just their report field -- a 300-s soak can
@@ -1301,8 +1320,40 @@ func _begin_session(accepted: Dictionary) -> bool:
 	_cache.clear_held()
 	_applier.sabotage = _sabotage + (";ablate=" + _ablate if _ablate != "" else "")
 	_applier.begin_session()
+	_note_canvas2d_session(meta)
 	_log("session %s stream %s (%s, %s) applied (%d RS calls)" % [meta["session_id"], stream_meta["stream_id"], stream_meta["transport"], stream_meta["encoding"], _applier.rs_calls])
 	return true
+
+
+## A new session: whether it has the `canvas2d` grant, which decides what the receiver reports.
+func _note_canvas2d_session(session_meta: Dictionary) -> void:
+	_canvas2d_granted = session_meta.has("canvas2d")
+	_note_mipmap_sampling(session_meta)
+
+
+## `canvas2d`: Godot reads the mipmap blending, and on GL Compatibility the anisotropy, from the
+## project's settings at start, and its canvas applies no mipmap bias, so a host that samples
+## otherwise is noted once rather than followed.
+func _note_mipmap_sampling(session_meta: Dictionary) -> void:
+	if not session_meta.has("canvas2d") or _withheld_reported.has("mipmap-sampling"):
+		return
+	var host: Dictionary = session_meta["canvas2d"]
+	var filters := "rendering/textures/default_filters/"
+	var nearest: bool = ProjectSettings.get_setting_with_override(filters + "use_nearest_mipmap_filter")
+	# The RD renderers limit canvas anisotropy to 4; GL Compatibility takes the setting.
+	var anisotropy: int = 4
+	if RenderingServer.get_current_rendering_method() == "gl_compatibility":
+		var level: int = ProjectSettings.get_setting_with_override(filters + "anisotropic_filtering_level")
+		anisotropy = 1 << level
+	var blend: String = "nearest" if nearest else "linear"
+	var host_blend: String = host["mipmap_blend"]
+	var host_anisotropy: int = RsWire.as_int(host["anisotropy"])
+	var host_bias: float = host["mipmap_bias"]
+	if host_blend == blend and host_anisotropy == anisotropy and host_bias == 0.0:
+		return
+	_withheld_reported["mipmap-sampling"] = true
+	_unsupported.append({"seq": null, "item": null, "name": "project_settings", "reason": "canvas-mipmap-sampling"})
+	_log("session: the host blends mipmaps %s with anisotropy %d and bias %s, this project %s with %d and no bias" % [host_blend, host_anisotropy, host_bias, blend, anisotropy])
 
 
 ## Use the same integer target size for fitted presentation checks, including headless tests.
@@ -1568,6 +1619,10 @@ func _note_applied(entry: Dictionary, meta: Dictionary, stats: Dictionary) -> vo
 		var current: Dictionary[String, bool] = {}
 		for value: Variant in unsupported_list:
 			var unsupported_entry: Dictionary = value
+			# Under `canvas2d` the root view's snap flags are applied here, so the host's session-level
+			# entry for them is not something this receiver leaves out.
+			if _canvas2d_granted and unsupported_entry["item"] == null and unsupported_entry["reason"] == "snap-2d":
+				continue
 			var key: String = JSON.stringify([unsupported_entry["op"], unsupported_entry["item"], unsupported_entry["reason"]])
 			current[key] = true
 			if not _previous_unsupported.has(key):
@@ -2049,6 +2104,14 @@ func _parse_wire_env() -> bool:
 	_manifest_sha256 = RsConfig.get_env("RS_RECEIVER_MANIFEST_SHA256").strip_edges()
 	if _manifest_sha256 != "" and not RsLiveClient.is_hex64(_manifest_sha256):
 		_log("error: RS_RECEIVER_MANIFEST_SHA256 must be 64 lowercase hex (got %s)" % JSON.stringify(_manifest_sha256))
+		return false
+	var canvas2d_text: String = RsConfig.get_env("RS_RECEIVER_CANVAS2D").strip_edges()
+	if canvas2d_text != "" and canvas2d_text != "0" and canvas2d_text != "1":
+		_log("error: RS_RECEIVER_CANVAS2D must be 0 or 1 (got %s)" % JSON.stringify(canvas2d_text))
+		return false
+	canvas2d = canvas2d or canvas2d_text == "1"
+	if canvas2d and _rigid3d != null:
+		_log("error: canvas2d cannot be combined with rigid3d")
 		return false
 	return true
 
@@ -3769,6 +3832,9 @@ func _new_applier() -> void:
 	var canvas: RID = get_viewport().find_world_2d().canvas
 	_cache.parameters_only = parameters_only
 	_applier = RsRustApplier.new(viewport, canvas)
+	# Live, the core takes only what the hello offered; a replay takes what was recorded.
+	if _rigid3d == null and (canvas2d or not _live):
+		_applier.enable_canvas2d(get_viewport())
 	if static_shaders:
 		_applier.set_static_shaders(true)
 	_applier.set_digest_policy(2 if _digest_none else 0)
@@ -4468,6 +4534,8 @@ func _native_hello_facts() -> Dictionary:
 		facts.erase("itemMeta")
 		facts.erase("inputEcho")
 		facts["rigid3d"] = _rigid3d_version
+	elif canvas2d:
+		facts["canvas2d"] = 1
 	return facts
 
 
