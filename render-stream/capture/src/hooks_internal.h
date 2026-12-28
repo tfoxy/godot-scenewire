@@ -385,6 +385,7 @@ extern std::vector<std::string> g_planned_names;
 extern std::vector<std::string> g_omitted_names;
 extern std::atomic<bool> g_viewports_live;
 extern bool g_viewport_no_adjacency;
+extern bool g_canvas2d;  // GRC_CANVAS2D, set before hooks_plan()
 extern std::atomic<uint64_t> g_frame;
 extern std::atomic<uint64_t> g_log_frame;
 

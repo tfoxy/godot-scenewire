@@ -430,6 +430,8 @@ std::shared_ptr<const Captured> Host::project(const Captured &capture) {
                 [&](rs2::TextureEntry &row) {
     if (row.has_target) row.target = id(row.target);
     if (row.has_canvas && row.canvas.has_diffuse) row.canvas.diffuse = id(row.canvas.diffuse);
+    if (row.has_canvas && row.canvas.normal != 0) row.canvas.normal = id(row.canvas.normal);
+    if (row.has_canvas && row.canvas.specular != 0) row.canvas.specular = id(row.canvas.specular);
   });
   project_table(projection_source_.items, projection_tables_.items, state.items, same,
                 [&](rs2::ItemState &row) {

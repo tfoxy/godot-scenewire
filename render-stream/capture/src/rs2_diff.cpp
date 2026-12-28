@@ -163,7 +163,8 @@ bool canvas_texture_info_equal(const CanvasTextureInfo &a, const CanvasTextureIn
   if (a.has_diffuse && a.diffuse != b.diffuse) {
     return false;
   }
-  return a.filter == b.filter && a.repeat == b.repeat;
+  return a.filter == b.filter && a.repeat == b.repeat && a.has_maps == b.has_maps &&
+      a.normal == b.normal && a.specular == b.specular && arrays_equal_bits(a.shading, b.shading);
 }
 
 // render-stream.md "Transaction record": "Its `textures` lists exactly the entries
@@ -532,6 +533,7 @@ Transaction make_full(const Snapshot &cur, const TxMeta &meta) {
   t.unsupported = cur.unsupported;
   t.unknown_items = cur.unknown_items;
   t.shader_time = cur.shader_time;  // P3-TM: complete, never patched
+  t.root_view = cur.root_view;      // canvas2d: complete, never patched
   t.default_texture_filter = cur.default_texture_filter;
   t.default_texture_repeat = cur.default_texture_repeat;
   t.canvases = cur.canvases.vector();
@@ -691,6 +693,7 @@ static Transaction make_patch_impl(const Snapshot &base, const Snapshot &cur, co
   t.unsupported = cur.unsupported;
   t.unknown_items = cur.unknown_items;
   t.shader_time = cur.shader_time;  // P3-TM: complete, never patched
+  t.root_view = cur.root_view;      // canvas2d: complete, never patched
   t.default_texture_filter = cur.default_texture_filter;
   t.default_texture_repeat = cur.default_texture_repeat;
 
@@ -840,6 +843,7 @@ Snapshot resolve(const Snapshot &base, const Transaction &txn) {
   out.unsupported = txn.unsupported;
   out.unknown_items = txn.unknown_items;
   out.shader_time = txn.shader_time;
+  out.root_view = txn.root_view;
   out.default_texture_filter = txn.default_texture_filter;
   out.default_texture_repeat = txn.default_texture_repeat;
 
@@ -1102,14 +1106,14 @@ static_assert(sizeof(CanvasState) == 80, "CanvasState changed: update canvas_sta
 // HC4b: the resource entries' difference functions below compare every field; a field added to
 // one of these structs must be added there too.
 #if defined(__x86_64__) && defined(__GLIBCXX__)
-static_assert(sizeof(TextureEntry) == 216, "TextureEntry changed: update texture_entry_difference");
+static_assert(sizeof(TextureEntry) == 240, "TextureEntry changed: update texture_entry_difference");
 static_assert(sizeof(TextureVariant) == 168, "TextureVariant changed: update texture_entry_difference");
 static_assert(sizeof(MeshEntry) == 96, "MeshEntry changed: update mesh_entry_difference");
 static_assert(sizeof(MeshSurface) == 88, "MeshSurface changed: update mesh_entry_difference");
 static_assert(sizeof(ShaderEntry) == 144, "ShaderEntry changed: update shader_entry_difference");
 static_assert(sizeof(MaterialEntry) == 40, "MaterialEntry changed: update material_entry_difference");
 #elif defined(_LIBCPP_VERSION) && ((defined(__x86_64__) && defined(_WIN32)) || defined(__APPLE__))
-static_assert(sizeof(TextureEntry) == 192, "TextureEntry changed: update texture_entry_difference");
+static_assert(sizeof(TextureEntry) == 216, "TextureEntry changed: update texture_entry_difference");
 static_assert(sizeof(TextureVariant) == 136, "TextureVariant changed: update texture_entry_difference");
 static_assert(sizeof(MeshEntry) == 96, "MeshEntry changed: update mesh_entry_difference");
 static_assert(sizeof(MeshSurface) == 80, "MeshSurface changed: update mesh_entry_difference");

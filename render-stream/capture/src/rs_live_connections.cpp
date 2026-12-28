@@ -492,6 +492,11 @@ void Hub::handle_text(Conn &c, const LiveEvent &event, std::uint64_t frame) {
                     1008, frame, event.t_ns);
         return;
       }
+      if (config_.canvas2d && !message.canvas2d) {
+        error_close(c, "canvas2d-required", "this host's streams need the canvas2d offer", 1008,
+                    frame, event.t_ns);
+        return;
+      }
       if (astc_host()) {
         // The session of a viewer that offers no ASTC is a passthrough one, and it wants no encode.
         c.astc = lists(message.texture_encodings, "astc") && lists(message.gpu_formats, "astc");

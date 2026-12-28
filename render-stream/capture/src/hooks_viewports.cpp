@@ -438,6 +438,9 @@ void hook_viewport_set_canvas_cull_mask(void *self, RID viewport, uint32_t mask)
 
   bump(kViewportSetCanvasCullMask);
   original<FnRidU32>(kViewportSetCanvasCullMask)(self, viewport, mask);
+  if (g_canvas2d) {
+    mirror().note_viewport_cull_mask(viewport.id, mask);
+  }
   if (streaming()) {
     mirror().viewport_set_canvas_cull_mask(viewport.id, mask, current_frame());
   }
@@ -528,6 +531,9 @@ void hook_viewport_set_snap_2d_transforms_to_pixel(void *self, RID viewport, boo
 
   bump(kViewportSetSnap2dTransformsToPixel);
   original<FnRidBool>(kViewportSetSnap2dTransformsToPixel)(self, viewport, enabled);
+  if (g_canvas2d) {
+    mirror().note_viewport_snap_transforms(viewport.id, enabled);
+  }
   if (streaming()) {
     mirror().viewport_set_snap_2d_transforms(viewport.id, enabled, current_frame());
   }
@@ -538,6 +544,9 @@ void hook_viewport_set_snap_2d_vertices_to_pixel(void *self, RID viewport, bool 
 
   bump(kViewportSetSnap2dVerticesToPixel);
   original<FnRidBool>(kViewportSetSnap2dVerticesToPixel)(self, viewport, enabled);
+  if (g_canvas2d) {
+    mirror().note_viewport_snap_vertices(viewport.id, enabled);
+  }
   if (streaming()) {
     mirror().viewport_set_snap_2d_vertices(viewport.id, enabled, current_frame());
   }

@@ -257,6 +257,12 @@ bool root_write_min_size(void *window, std::int32_t width, std::int32_t height);
 // canvas 1's transform, and records root-query-failed when !info.ok.
 void root_query_apply(const RootInfo &info);
 
+// canvas2d (render-stream.md "Canvas 2D"): how the host's renderer samples canvas textures whose
+// filter uses mipmaps, from its project settings. Neither renderer biases canvas textures. The
+// Compatibility renderer takes its anisotropy from the settings; the others fix it at 4. False
+// when a setting cannot be read or is out of range.
+bool canvas2d_sampling_run(bool compatibility, rs2::Canvas2dInfo *out);
+
 }  // namespace rs
 }  // namespace grc
 

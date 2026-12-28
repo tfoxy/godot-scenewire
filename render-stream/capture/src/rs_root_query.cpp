@@ -6,6 +6,7 @@
 #include "abi.h"
 #include "iface.h"
 #include "rs_mirror.h"
+#include "rs_variant.h"
 
 namespace grc {
 namespace rs {
@@ -51,6 +52,30 @@ constexpr int64_t kViewportGetOversampling = 1740695150LL;       // Viewport.get
 constexpr int64_t kViewportIsSnap2dTransforms = 36873697LL;      // Viewport.is_snap_2d_transforms_to_pixel_enabled() -> bool
 constexpr int64_t kViewportIsSnap2dVertices = 36873697LL;        // Viewport.is_snap_2d_vertices_to_pixel_enabled() -> bool
 constexpr int64_t kViewportGetStretchTransform = 3814499831LL;   // Viewport.get_stretch_transform() -> Transform2D
+constexpr int64_t kProjectSettingsGetSettingWithOverride = 2760726917LL;  // (StringName) -> Variant
+
+// A bool, int or float project setting as a number.
+bool numeric_setting(const char *path, double *out) {
+  void *settings = singleton_object("ProjectSettings");
+  GDExtensionMethodBindPtr bind = method_bind("ProjectSettings", "get_setting_with_override",
+                                              kProjectSettingsGetSettingWithOverride);
+  if (settings == nullptr || bind == nullptr || g_iface.object_method_bind_ptrcall == nullptr ||
+      g_iface.variant_destroy == nullptr) {
+    return false;
+  }
+  StringName name(path);
+  alignas(8) unsigned char ret[24] = {};  // a NIL Variant
+  const GDExtensionConstTypePtr args[1] = {name.ptr()};
+  g_iface.object_method_bind_ptrcall(bind, settings, args, ret);
+  const DecodedParam value = decode_variant(ret);
+  g_iface.variant_destroy(ret);
+  if (value.status != "ok" || value.f.empty() ||
+      (value.type != "bool" && value.type != "int" && value.type != "float")) {
+    return false;
+  }
+  *out = value.f[0];
+  return true;
+}
 
 void note(RootInfo *info, const char *step) {
   if (info->failed_step.empty()) {
@@ -412,6 +437,26 @@ const char *content_scale_stretch_name(std::int64_t stretch) {
   case 1: return "integer";
   }
   return "unknown";
+}
+
+bool canvas2d_sampling_run(bool compatibility, rs2::Canvas2dInfo *out) {
+  double nearest = 0.0;
+  if (!numeric_setting("rendering/textures/default_filters/use_nearest_mipmap_filter", &nearest)) {
+    return false;
+  }
+  out->mipmap_blend_nearest = nearest != 0.0;
+  out->anisotropy = 4;
+  out->mipmap_bias = 0.0f;
+  if (compatibility) {
+    double level = 0.0;
+    if (!numeric_setting("rendering/textures/default_filters/anisotropic_filtering_level",
+                         &level) ||
+        level < 0.0 || level > 4.0) {
+      return false;
+    }
+    out->anisotropy = 1u << static_cast<unsigned>(level);
+  }
+  return true;
 }
 
 void root_query_apply(const RootInfo &info) {

@@ -4,6 +4,7 @@
 
 #include "rs2_snapshot_wire.h"
 
+#include <array>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -90,6 +91,13 @@ struct CanvasTextureInfo {
   std::uint32_t diffuse = 0;
   Filter filter = Filter::Default;
   Repeat repeat = Repeat::Default;
+  // canvas2d (render-stream.md "Canvas texture maps"): true under the grant, where the entry's
+  // `canvas` object also carries the two maps and the shading. A map is a texture id, 0 for null.
+  bool has_maps = false;
+  std::uint32_t normal = 0;
+  std::uint32_t specular = 0;
+  // Specular red, green, blue and shininess, each finite. Godot's own defaults.
+  std::array<float, 4> shading = {1.0f, 1.0f, 1.0f, 1.0f};
 };
 
 // One texture-table entry (render-stream.md "Textures and variants"). Field meaning by kind/status is the

@@ -541,6 +541,10 @@ struct RegistryProxy {
 };
 void registry_set_viewports(bool live);
 bool registry_viewports();
+// canvas2d (at load): a texture freed or replaced away leaves the normal and specular channels
+// that name it, as the engine falls back to its default there; adoption would otherwise find a map
+// it cannot deliver. Off (the default) the channels keep what the setter recorded.
+void registry_set_canvas2d(bool on);
 void registry_note_proxy_create(std::uint64_t rid, std::uint64_t base, std::uint64_t viewport);
 // Only for a registered proxy (an untracked or pre-load proxy records nothing).
 void registry_note_proxy_update(std::uint64_t rid, std::uint64_t base, std::uint64_t viewport);

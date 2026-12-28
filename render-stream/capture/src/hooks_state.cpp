@@ -76,6 +76,7 @@ std::vector<std::string> g_planned_names;
 std::vector<std::string> g_omitted_names;
 std::atomic<bool> g_viewports_live{false};
 bool g_viewport_no_adjacency = false;
+bool g_canvas2d = false;
 
 std::atomic<uint64_t> g_frame{1};
 // VS5: hooks_set_log_frame's override of the hook log's main-thread frame (0: none).

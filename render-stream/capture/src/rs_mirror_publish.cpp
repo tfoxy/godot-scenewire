@@ -1044,9 +1044,9 @@ void Mirror::full_walk_resources(FullWalk *out) const {
       shown.status = TextureStatus::Unsupported;
       shown.has_reason = true;
       shown.reason = TextureReason::DeliveryPending;
-      out->textures.push_back(wire_entry(shown));
+      out->textures.push_back(wire_entry(shown, canvas2d_));
     } else {
-      out->textures.push_back(wire_entry(texture));
+      out->textures.push_back(wire_entry(texture, canvas2d_));
       if (texture.kind == TextureKind::Image && texture.status == TextureStatus::Ok &&
           texture.bytes != nullptr) {
         out->payloads.emplace(texture.copy.hash, texture.bytes);

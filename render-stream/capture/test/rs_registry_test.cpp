@@ -643,7 +643,49 @@ void hold_evidence() {
 
 }  // namespace
 
+// canvas2d: a map freed or replaced away leaves the channels that name it; a proxy cannot be
+// replaced, so nothing is freed then. Without the switch the recorded channels stay.
+void canvas_maps() {
+  using namespace grc::rs;
+  constexpr std::uint64_t kCanvas = 300, kOther = 301;
+  const auto channels = [](std::uint64_t rid) {
+    RegistryCanvasTexture c;
+    registry_canvas_texture(rid, &c);
+    return std::make_pair(c.normal, c.specular);
+  };
+  for (const bool on : {false, true}) {
+    registry_configure(true, RegistryFault::None);
+    registry_set_canvas2d(on);
+    registry_set_viewports(true);  // a proxy is registered only with the family live
+    registry_note_create(kCanvas, RegistryKind::CanvasTexture);
+    registry_note_create(kOther, RegistryKind::CanvasTexture);
+    for (std::uint64_t rid : {200, 202, 204}) registry_note_create(rid, RegistryKind::Texture2d);
+    registry_note_create(206, RegistryKind::TextureProxy);
+    registry_note_canvas_channel(kCanvas, 1, 200);
+    registry_note_canvas_channel(kCanvas, 2, 201);  // 201: a texture that predates the registry
+    registry_note_canvas_channel(kOther, 1, 202);
+    registry_note_canvas_channel(kOther, 2, 200);
+    registry_note_free(200);
+    registry_note_free(201);
+    expect(channels(kCanvas) == std::make_pair<std::uint64_t, std::uint64_t>(on ? 0 : 200,
+                                                                             on ? 0 : 201),
+           "canvas maps: a freed map leaves its channel under canvas2d only");
+    expect(channels(kOther) == std::make_pair<std::uint64_t, std::uint64_t>(202, on ? 0 : 200),
+           "canvas maps: every canvas texture naming it, and no other map");
+    registry_note_replace(204, 202);
+    expect(channels(kOther).first == (on ? 0u : 202u),
+           "canvas maps: a map replaced away leaves its channel under canvas2d only");
+    registry_note_canvas_channel(kOther, 1, 206);
+    registry_note_replace(204, 206);
+    expect(channels(kOther).first == 206, "canvas maps: a replace by a proxy frees nothing");
+  }
+  registry_set_canvas2d(false);
+  registry_set_viewports(false);
+  registry_configure(false, RegistryFault::None);
+}
+
 int main() {
+  canvas_maps();
   using namespace grc::rs;
 
   texture_holds();

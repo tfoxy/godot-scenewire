@@ -238,6 +238,26 @@ void test_randomized_patch_resolve_round_trip() {
   }
 }
 
+
+// canvas2d: the root view is complete in every transaction, full or patch, and resolving takes the
+// transaction's.
+void test_root_view_carried() {
+  Snapshot base = draw_state(1);
+  Snapshot cur = base;
+  cur.seq = base.seq + 1;
+  cur.frame = base.frame + 1;
+  base.root_view = RootView{1, false, false, {0, 0, 0, 1}};
+  cur.root_view = RootView{2, true, false, {1, 0, 0, 1}};
+  for (const Transaction &t : {make_full(cur), make_patch(base, cur)}) {
+    check(t.root_view && t.root_view->canvas_cull_mask == 2 && t.root_view->snap_2d_transforms &&
+              t.root_view->clear_color == cur.root_view->clear_color,
+          "a transaction carries the target's root view");
+  }
+  check(make_patch(base, base).root_view.has_value(), "an unchanged root view is still carried");
+  check(snapshots_equal(resolve(base, make_patch(base, cur)), cur),
+        "resolving a patch takes its root view");
+}
+
 }  // namespace
 
 // -------------------------------------------------------------------------
@@ -473,6 +493,7 @@ void test_shared_command_lists() {
 }
 
 int main() {
+  test_root_view_carried();
   test_make_patch_table_order();
   test_shared_table();
   test_shared_command_lists();

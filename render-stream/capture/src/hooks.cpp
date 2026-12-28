@@ -248,6 +248,22 @@ void hooks_set_viewports(bool enabled, bool no_adjacency) {
 
 bool hooks_viewports_planned() { return g_viewports_hooked; }
 
+void hooks_set_canvas2d(bool enabled) {
+  g_canvas2d = enabled;
+  rs::mirror_instance().set_canvas2d(enabled);
+  rs::resource_log().set_canvas2d(enabled);
+  rs::registry_set_canvas2d(enabled);
+}
+
+bool hooks_canvas2d_planned() {
+  if (!g_canvas2d) return false;
+  for (const HookId id : {kViewportSetCanvasCullMask, kViewportSetSnap2dTransformsToPixel,
+                          kViewportSetSnap2dVerticesToPixel}) {
+    if (g_skipped[id] || g_omitted[id]) return false;
+  }
+  return true;
+}
+
 void hooks_set_viewports_live() {
   g_viewports_live.store(g_viewports_hooked, std::memory_order_relaxed);
 }
@@ -497,7 +513,7 @@ bool hooks_adopt_multimesh(uint64_t rid, rs::Mirror::MultimeshAdopt adopt) {
 }
 
 bool hooks_adopt_canvas_texture(uint64_t rid, uint64_t diffuse, uint64_t normal, uint64_t specular,
-                                int32_t filter, int32_t repeat) {
+                                int32_t filter, int32_t repeat, const rs::CanvasShading &shading) {
   OffmainGuard inflight;
   if (inflight.standby()) return false;
   if (rid == 0 || !streaming() || !log_active()) {
@@ -507,7 +523,8 @@ bool hooks_adopt_canvas_texture(uint64_t rid, uint64_t diffuse, uint64_t normal,
   if (mirror().knows_texture(rid)) {
     return false;
   }
-  mirror().canvas_texture_adopt(rid, diffuse, normal, specular, filter, repeat, current_frame());
+  mirror().canvas_texture_adopt(rid, diffuse, normal, specular, filter, repeat, current_frame(),
+                                shading);
   resources().canvas_texture_create(tap_context(), rid, false);
   resources().canvas_texture_set_channel(tap_context(), rid, 0, diffuse, false);
   if (normal != 0) resources().canvas_texture_set_channel(tap_context(), rid, 1, normal, false);
@@ -516,6 +533,11 @@ bool hooks_adopt_canvas_texture(uint64_t rid, uint64_t diffuse, uint64_t normal,
   // resource log now, for a non-default value (a fresh CanvasTexture is DEFAULT for both).
   if (filter != 0) resources().canvas_texture_set_filter(tap_context(), rid, filter, false);
   if (repeat != 0) resources().canvas_texture_set_repeat(tap_context(), rid, repeat, false);
+  if (g_canvas2d) {
+    resources().canvas_texture_set_shading(tap_context(), rid, shading.color, shading.shininess,
+                                           false);
+    resources().canvas_texture_adopted(tap_context(), rid);
+  }
   return true;
 }
 
@@ -742,9 +764,11 @@ bool hooks_plan(const Calibration &calib, HookPlan *plan) {
     const bool required = spec.id < kRequiredHookCount;
     g_omitted[spec.id] = false;
     g_skipped[spec.id] = false;
-    if (is_viewport_hook(spec.id) && !g_viewports_enabled) {
+    if (is_viewport_hook(spec.id) && !g_viewports_enabled &&
+        !(g_canvas2d && rs::root_view_hook(spec.name))) {
       // VS2 (viewport-surfaces-design.md D3, D6): planned by capability at every version;
-      // GRC_VIEWPORTS=off leaves the family neither planned nor omitted.
+      // GRC_VIEWPORTS=off leaves the family neither planned nor omitted. canvas2d keeps the
+      // root view's setters.
       g_skipped[spec.id] = true;
       --g_hooks_total;
       continue;
@@ -765,7 +789,7 @@ bool hooks_plan(const Calibration &calib, HookPlan *plan) {
     replacement.hook = hook_for_engine(spec);
     replacement.original_out = &g_original[spec.id];
     // LS1 (rs_standby.h): also installed in the standby table.
-    replacement.standby = rs::standby_hook(spec.name);
+    replacement.standby = rs::standby_hook(spec.name, g_canvas2d);
     replacement.lean_hook = lean_hook(spec.id);
     plan->replacements.push_back(replacement);
     plan->planned.push_back(spec.name);

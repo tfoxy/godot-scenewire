@@ -66,6 +66,7 @@ INVENTORY: dict[str, tuple[int, bool, tuple[str, ...]]] = {
     "calib_derive.cpp": (8, False, ("vtable",)),
     "calib_live.cpp": (2, False, ("vtable",)),
     "entry_arm.cpp": (2, False, ("vtable",)),
+    "entry_start.cpp": (1, False, ("vtable",)),
     "hooks_canvas.cpp": (0, True, ("vector",)),
     "hooks_internal.h": (1, True, ("own", "vector")),
     "hooks_lean.cpp": (0, True, ("vector",)),

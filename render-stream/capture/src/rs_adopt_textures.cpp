@@ -168,6 +168,21 @@ rs2::AdoptedContent declared(rs2::AdoptedContent honest) {
 // a map of this file's: LATE-SPINE's g_ctex_channels moved there, recorded with GRC_ADOPT=arm only
 // and armed or not.
 
+// canvas2d: the resource's specular colour and shininess. Bound on first use, so that without the
+// switch adoption needs no bind it did not need before. False: a getter is not there.
+bool canvas_resource_shading(void *canvas, rs::CanvasShading *out) {
+  const auto color_bind = method_bind("CanvasTexture", "get_specular_color", 3444240500LL);
+  const auto shininess_bind = method_bind("CanvasTexture", "get_specular_shininess", 1740695150LL);
+  if (color_bind == nullptr || shininess_bind == nullptr) return false;
+  float color[4] = {0.0f, 0.0f, 0.0f, 0.0f};  // a Color is four floats in every build
+  double shininess = 0.0;                     // ptrcall carries a float as a double
+  g_iface.object_method_bind_ptrcall(color_bind, canvas, nullptr, color);
+  g_iface.object_method_bind_ptrcall(shininess_bind, canvas, nullptr, &shininess);
+  out->color = {color[0], color[1], color[2], color[3]};
+  out->shininess = static_cast<float>(shininess);
+  return true;
+}
+
 // PM9: read a cached CanvasTexture resource's channels and register the adopted entry, as
 // canvas_texture_create + set_channel + set_filter + set_repeat would have (the residual path,
 // adopt_canvas_texture_locked_out). `canvas` is the CanvasTexture resource object.
@@ -175,6 +190,10 @@ bool adopt_canvas_texture_resource(void *canvas, std::uint64_t rid) {
   std::uint64_t diffuse = 0;
   std::uint64_t normal = 0;
   std::uint64_t specular = 0;
+  rs::CanvasShading shading;
+  if (mirror_instance().canvas2d() && !canvas_resource_shading(canvas, &shading)) {
+    return false;  // canvas2d assumes no value: adoption's refusal
+  }
   TextureProof diffuse_2d = TextureProof::Unknown, normal_2d = TextureProof::Unknown,
       specular_2d = TextureProof::Unknown;
   {
@@ -216,7 +235,7 @@ bool adopt_canvas_texture_resource(void *canvas, std::uint64_t rid) {
     return false;
   }
   return hooks_adopt_canvas_texture(rid, diffuse, normal, specular, static_cast<std::int32_t>(filter),
-                                    static_cast<std::int32_t>(repeat));
+                                    static_cast<std::int32_t>(repeat), shading);
 }
 
 // PM9 (late-arm canvas texture adoption), the residual path only since LAR1 (design Q3): a
@@ -257,6 +276,8 @@ bool adopt_canvas_texture_locked_out(std::uint64_t rid) {
 // Renderer storage is consulted only for a first reference to an unknown RID. The resolver
 // caches bindings until the next arm or detach; channel images follow the normal adoption path.
 bool adopt_canvas_texture_resolved(std::uint64_t rid) {
+  // The storage layout holds no specular colour or shininess, so canvas2d cannot use this path.
+  if (mirror_instance().canvas2d()) return false;
   CanvasTextureChannels c;
 #ifdef GRC_ADOPT_TEST
   if (!adopt_test_canvas_texture_resolve(rid, &c)) return false;
@@ -301,7 +322,8 @@ void adopt_canvas_texture_registered(std::uint64_t rid, const rs::RegistryCanvas
       stage_queue(rid);
       return;
     }
-    adopted = hooks_adopt_canvas_texture(rid, c.diffuse, c.normal, c.specular, c.filter, c.repeat);
+    adopted = hooks_adopt_canvas_texture(rid, c.diffuse, c.normal, c.specular, c.filter, c.repeat,
+                                         {c.base_color, c.shininess});
   }
   std::lock_guard<std::mutex> lock(g_res_mutex);
   if (adopted) {

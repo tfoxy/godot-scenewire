@@ -23,6 +23,8 @@ void update(void *, Rid, Rid) { ++updates; }
 void size(void *, Rid, int, int) { ++sizes; }
 void replace(void *, Rid, Rid) { ++replaces; }
 void free_rid(void *, Rid) { ++frees; }
+int shadings = 0;
+void shading_original(void *, Rid, const float *, float) { ++shadings; }
 
 int shader_empty_creates = 0, shader_code_creates = 0;
 std::uint64_t shader_freed = 0;
@@ -212,6 +214,101 @@ void test_late_version_plans() {
            (label + " keeps its lean descriptor plan").c_str());
   }
 }
+
+void cull_original(void *, Rid, std::uint32_t) {}
+void free_original(void *, Rid) {}
+void snap_original(void *, Rid, bool) {}
+
+// canvas2d: GRC_VIEWPORTS=off keeps the root view's three setters, and each of the armed, standby
+// and lean tables records the call, also while disarmed.
+void test_canvas2d_root_hooks() {
+  using namespace grc;
+  Calibration calib;
+  calib.slots = {{"viewport_set_canvas_cull_mask", 1},
+                 {"viewport_set_snap_2d_transforms_to_pixel", 2},
+                 {"viewport_set_snap_2d_vertices_to_pixel", 3},
+                 {"viewport_set_size", 4}};
+  hooks_set_viewports(false, false);
+  HookPlan off;
+  hooks_plan(calib, &off);
+  expect(off.replacements.empty() && !hooks_canvas2d_planned(),
+         "viewports off without canvas2d plans no viewport hook");
+
+  hooks_set_canvas2d(true);
+  HookPlan plan;
+  hooks_plan(calib, &plan);
+  expect(hooks_canvas2d_planned(), "canvas2d plans the root view's setters");
+  expect(plan.replacements.size() == 3, "and no other viewport hook");
+  rs::Mirror &mirror = rs::mirror_instance();
+  mirror.reset();
+  mirror.set_root(7, 8, rs2::kIdentityXform);
+  for (const auto &slot : plan.replacements) {
+    expect(slot.hook && slot.standby && slot.lean_hook, "a root setter is in all three tables");
+    if (!slot.hook || !slot.lean_hook) continue;
+    // The armed thunk, with the attachment closed, takes the lean path; so does the lean table.
+    for (void *thunk : {slot.hook, slot.lean_hook}) {
+      mirror.reset();
+      mirror.set_root(7, 8, rs2::kIdentityXform);
+      if (slot.index == 1) {
+        *slot.original_out = reinterpret_cast<void *>(&cull_original);
+        const std::uint32_t mask = thunk == slot.hook ? 5 : 6;
+        reinterpret_cast<void (*)(void *, Rid, std::uint32_t)>(thunk)(nullptr, {7}, mask);
+        expect(mirror.root_view().canvas_cull_mask == mask, "the root's cull mask is recorded");
+      } else {
+        *slot.original_out = reinterpret_cast<void *>(&snap_original);
+        const bool on = thunk == slot.hook;
+        reinterpret_cast<void (*)(void *, Rid, bool)>(thunk)(nullptr, {7}, on);
+        const rs2::RootView view = mirror.root_view();
+        expect((slot.index == 2 ? view.snap_2d_transforms : view.snap_2d_vertices) == on,
+               "the root's snap flag is recorded");
+      }
+    }
+  }
+  // A lean free drops the freed viewport's records.
+  calib.slots = {{"free", 1}};
+  HookPlan freeing;
+  hooks_plan(calib, &freeing);
+  expect(freeing.replacements.size() == 1 && freeing.replacements[0].lean_hook, "free has a lean thunk");
+  if (freeing.replacements.size() == 1 && freeing.replacements[0].lean_hook) {
+    mirror.reset();
+    mirror.set_root(7, 8, rs2::kIdentityXform);
+    mirror.note_viewport_cull_mask(7, 5);
+    *freeing.replacements[0].original_out = reinterpret_cast<void *>(&free_original);
+    reinterpret_cast<void (*)(void *, Rid)>(freeing.replacements[0].lean_hook)(nullptr, {7});
+    expect(mirror.root_view().canvas_cull_mask == 0xFFFFFFFFu, "a lean free drops the root's records");
+  }
+  hooks_set_canvas2d(false);
+  hooks_set_viewports(true, false);
+}
+// canvas2d: the lean shading thunk calls the engine once and keeps the registry's colour and
+// shininess current, which adoption reads at the next arm.
+void test_lean_canvas_shading() {
+  using namespace grc;
+  Calibration calib;
+  calib.slots = {{"canvas_texture_set_shading_parameters", 1}};
+  hooks_set_canvas2d(true);
+  rs::registry_configure(true, rs::RegistryFault::None);
+  rs::registry_note_create(300, rs::RegistryKind::CanvasTexture);
+  HookPlan plan;
+  hooks_plan(calib, &plan);
+  expect(plan.replacements.size() == 1 && plan.replacements[0].lean_hook,
+         "the shading setter has a lean thunk");
+  if (plan.replacements.size() == 1 && plan.replacements[0].lean_hook) {
+    *plan.replacements[0].original_out = reinterpret_cast<void *>(&shading_original);
+    const float color[4] = {0.5f, 0.25f, 0.125f, 1.0f};
+    reinterpret_cast<void (*)(void *, Rid, const float *, float)>(plan.replacements[0].lean_hook)(
+        nullptr, {300}, color, 0.25f);
+    rs::RegistryCanvasTexture recorded;
+    expect(shadings == 1, "the lean shading thunk calls the engine once");
+    expect(rs::registry_canvas_texture(300, &recorded) && recorded.shading_set &&
+               recorded.base_color == std::array<float, 4>{0.5f, 0.25f, 0.125f, 1.0f} &&
+               recorded.shininess == 0.25f,
+           "the lean shading thunk records the colour and shininess");
+  }
+  rs::registry_configure(false, rs::RegistryFault::None);
+  hooks_set_canvas2d(false);
+}
+
 }  // namespace
 
 int main() {
@@ -225,6 +322,8 @@ int main() {
   test_shader_text_replaced_mid_hook();
   registry_configure(false, RegistryFault::None);
   test_late_version_plans();
+  test_canvas2d_root_hooks();
+  test_lean_canvas_shading();
 #ifdef _WIN32
   _putenv_s("GRC_STREAM_VERSION", "24");
 #else

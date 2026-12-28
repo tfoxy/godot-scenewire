@@ -27,8 +27,14 @@
 namespace grc {
 namespace rs {
 
+// True when the hook of method `name` sets a part of the root view that cannot be read back from
+// the server (render-stream.md "Canvas 2D"): the root's cull mask and snap flags. A canvas2d run
+// records these in the standby and lean tables too.
+bool root_view_hook(const std::string &name);
+
 // True when the hook of RenderingServer method `name` is installed in the standby table.
-bool standby_hook(const std::string &name);
+// `canvas2d` adds the root view's setters; the set of a run without it is standby_hook_names().
+bool standby_hook(const std::string &name, bool canvas2d = false);
 
 // The whole set, sorted by name.
 const std::vector<std::string> &standby_hook_names();
@@ -48,7 +54,7 @@ const char *standby_fault_name(StandbyFault fault);
 inline constexpr const char *kStandbyDropTrackedHook = "canvas_texture_create";
 
 // Whether the hook of method `name` goes in the standby table under `fault`.
-bool standby_hook_under(const std::string &name, StandbyFault fault);
+bool standby_hook_under(const std::string &name, StandbyFault fault, bool canvas2d = false);
 
 }  // namespace rs
 }  // namespace grc

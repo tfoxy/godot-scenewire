@@ -224,6 +224,21 @@ void expected_list() {
   expect(!grc::rs::standby_hook("viewport_set_size"), "a viewport setter is hot (VS2)");
 }
 
+// canvas2d adds the root view's setters to standby, and only with the switch.
+void canvas2d_list() {
+  using grc::rs::StandbyFault;
+  for (const char *name : {"viewport_set_canvas_cull_mask",
+                           "viewport_set_snap_2d_transforms_to_pixel",
+                           "viewport_set_snap_2d_vertices_to_pixel"}) {
+    expect(!grc::rs::standby_hook(name), std::string(name) + " is hot without canvas2d");
+    expect(grc::rs::standby_hook(name, true), std::string(name) + " is in canvas2d's standby");
+    expect(grc::rs::standby_hook_under(name, StandbyFault::None, true) &&
+               !grc::rs::standby_hook_under(name, StandbyFault::None),
+           std::string(name) + " follows the switch under no fault");
+  }
+  expect(!grc::rs::standby_hook("viewport_set_size", true), "canvas2d adds no other setter");
+}
+
 void faults() {
   using grc::rs::StandbyFault;
   StandbyFault f = StandbyFault::None;
@@ -257,6 +272,7 @@ int main(int argc, char **argv) {
   }
   census(argc - 1, argv + 1);
   expected_list();
+  canvas2d_list();
   faults();
   if (g_failures != 0) {
     std::fprintf(stderr, "rs_standby: %d failure(s)\n", g_failures);

@@ -5,6 +5,7 @@
 #include <deque>
 #include <mutex>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 #include "report.h"
@@ -98,6 +99,10 @@ struct State {
   // VS2: the viewport family's payload (a subset of `map`'s keys, created and erased with the kind
   // entry): a viewport's render-target RID (`base`), a proxy's base and adjacent viewport.
   bool viewports = false;  // registry_set_viewports: record and report the family
+  bool canvas2d = false;   // registry_set_canvas2d
+  // canvas2d: every RID named as a normal or specular map, so that a free of anything else scans
+  // nothing. A superset (never cleared on reconfigure): a stale member only costs one scan.
+  std::unordered_set<std::uint64_t> canvas_maps;
   RidMap<RegistryProxy> vp;
   // VS2: render-target texture RID -> its viewport (registry_note_viewport_texture), for
   // registry_viewport_of_texture; erased with the viewport's payload.
@@ -497,6 +502,21 @@ std::uint32_t clamp32(std::uint64_t v) {
   return v > 0xffffffffull ? 0xffffffffu : static_cast<std::uint32_t>(v);
 }
 
+
+// canvas2d (registry_set_canvas2d): `rid` leaves every map channel that names it.
+void forget_canvas_map_locked(State &s, std::uint64_t rid) {
+  if (!s.canvas2d || s.canvas_maps.erase(rid) == 0) return;
+  std::vector<std::uint64_t> naming;  // RidMap iterates const, and a free of a map is rare
+  s.canvas.for_each([&](const auto &slot) {
+    if (slot.second.normal == rid || slot.second.specular == rid) naming.push_back(slot.first);
+  });
+  for (std::uint64_t canvas : naming) {
+    RegistryCanvasTexture &c = s.canvas.find(canvas)->second;
+    if (c.normal == rid) c.normal = 0;
+    if (c.specular == rid) c.specular = 0;
+  }
+}
+
 }  // namespace
 
 RegistryFamily registry_family(RegistryKind kind) {
@@ -894,6 +914,7 @@ void registry_note_free(std::uint64_t rid) {
   State &s = state();
   Dropped dropped;  // released after the lock
   std::lock_guard<std::mutex> lock(s.mutex);
+  forget_canvas_map_locked(s, rid);  // also for an untracked (pre-load) texture
   s.lean_overrides.erase(rid);
   const auto it = s.map.find(rid);
   if (it == s.map.end()) {
@@ -929,6 +950,11 @@ HoldSkip registry_note_replace(std::uint64_t texture, std::uint64_t by_texture,
   if (by_texture == texture) return HoldSkip::None;
   const auto it = s.map.find(by_texture);
   const auto into = s.map.find(texture);
+  // GLES3 refuses to replace a proxy or by a proxy, and frees nothing then.
+  const auto is_proxy = [&s](decltype(it) at) {
+    return at != s.map.end() && at->second.kind == RegistryKind::TextureProxy;
+  };
+  if (!is_proxy(it) && !is_proxy(into)) forget_canvas_map_locked(s, by_texture);
   // Replacement copies the source storage, including its logical size, and frees the source.
   // Either RID can lack an entry after lean detach; retain only the scalar descriptor here.
   const auto source = s.lean_overrides.find(by_texture);
@@ -1268,6 +1294,7 @@ void registry_note_canvas_channel(std::uint64_t rid, std::int32_t channel, std::
   } else {
     return;
   }
+  if (s.canvas2d && channel != 0 && texture != 0) s.canvas_maps.insert(texture);
   ++s.canvas_sets;
 }
 
@@ -1809,6 +1836,12 @@ void registry_set_viewports(bool live) {
   State &s = state();
   std::lock_guard<std::mutex> lock(s.mutex);
   s.viewports = live;
+}
+
+void registry_set_canvas2d(bool on) {
+  State &s = state();
+  std::lock_guard<std::mutex> lock(s.mutex);
+  s.canvas2d = on;
 }
 
 bool registry_viewports() {

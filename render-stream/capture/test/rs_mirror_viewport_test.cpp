@@ -990,6 +990,41 @@ void test_wire_roundtrip(const char *out_path) {
 
 }  // namespace
 
+// canvas2d (render-stream.md "Canvas texture maps"): a viewport's picture is a map through its
+// proxy; a proxy without a target is not, and a map reaching a freed viewport is reported.
+void test_canvas2d_viewport_maps() {
+  Mirror m;
+  m.set_canvas2d(true);
+  bind_root(&m, true);
+  const auto missing = [](const Snapshot &s) {
+    int count = 0;
+    for (const auto &entry : s.unsupported) count += entry.reason == UnsupportedReason::CanvasTextureChannel;
+    return count;
+  };
+  m.viewport_create(kVpA, 1);                  // viewport 1, texture 1
+  m.texture_proxy_create(0x6001, 0, kVpA, 1);  // texture 2, the viewport's picture
+  m.texture_proxy_create(0x6002, 0, 0, 1);     // texture 3, no target
+  m.canvas_texture_create(0x8001, 1);          // texture 4
+  m.canvas_texture_set_channel(0x8001, 1, 0x6001, 1);
+  m.canvas_texture_set_channel(0x8001, 2, 0x6002, 1);
+  const Snapshot a = m.snapshot(1, 1).state;
+  const auto *entry = [](const Snapshot &s) -> const grc::rs2::TextureEntry * {
+    for (const auto &t : s.textures) {
+      if (t.id == 4) return &t;
+    }
+    return nullptr;
+  }(a);
+  check(entry != nullptr && entry->canvas.normal == 2 && entry->canvas.specular == 0 &&
+            missing(a) == 1,
+        "an ok proxy of a viewport is a map, a proxy without a target is not");
+  m.free_rid(kVpA, 2);
+  m.canvas_texture_set_channel(0x8001, 2, 0, 2);
+  const Snapshot b = m.snapshot(2, 2).state;
+  bool null_map = false;
+  for (const auto &t : b.textures) null_map = null_map || (t.id == 4 && t.canvas.normal == 0);
+  check(null_map && missing(b) == 1, "the proxy of a freed viewport cannot be delivered");
+}
+
 int main() {
   const char *shadow = std::getenv("RS_MIRROR_TEST_SHADOW");
   if (shadow != nullptr && std::string(shadow) == "1") {
@@ -1006,6 +1041,7 @@ int main() {
   test_viewport_free();
   test_derived_unsupported_through_proxy();
   test_adoption();
+  test_canvas2d_viewport_maps();
   test_wire_roundtrip(std::getenv("RS_MIRROR_VP_OUT"));
   const std::uint64_t mismatches = Mirror::hc_shadow_mismatches_total();
   check(mismatches == 0, "the shadow oracle found no mismatch (" + std::to_string(mismatches) + ")");
