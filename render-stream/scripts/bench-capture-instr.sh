@@ -3,12 +3,17 @@
 #
 #   bash render-stream/scripts/bench-capture-instr.sh --old EXT --new EXT [--out DIR]
 #     [--frames N] [--repeats N] [--threshold PCT] [--binary PATH] [--calibration PATH]
-#     [--workload born|adopt] [--arm-frame K]
+#     [--workload born|adopt] [--arm-frame K] [--global none|float|same|sampler]
 #
 # The file-mode capture-scale fixture runs headless at a fixed 60 fps with synchronous texture
 # preparation and file writes. The default born workload arms at birth. The adopt workload arms
 # late (frame 12 by default), walks node-backed items and their materials, and redraws pre-arm
 # resources to trigger lazy adoption.
+#
+# --global measures the canvas2d global shader parameter calls (born workload only): GRC_CANVAS2D=1
+# on a small scene, with no global (none) or one global set every frame (float: a new value; same: the
+# value it has; sampler: its own texture). Compare a run's hook entry points and total with those of
+# --global none, with the same extension as --old and --new.
 #
 # Capture Ir sums inclusive costs on arcs entering the capture library, including work done by
 # callees. For both builds, re-entry through a named outside object (capture -> engine -> capture)
@@ -40,13 +45,13 @@ usage_error() {
 }
 
 OLD="" NEW="" OUT="" FRAMES=241 REPEATS=1 THRESHOLD=1
-WORKLOAD=born ARM_FRAME=""
+WORKLOAD=born ARM_FRAME="" GLOBAL=""
 BINARY="$HOME/.cache/godot-render-stream/templates/4.5.1-stable/linux_release.x86_64"
 CALIBRATION="$EXPERIMENT_DIR/calibration/godot-4.5.1-stable-linux-release.json"
 while [ "$#" -gt 0 ]; do
 	case "$1" in
 	-h | --help) sed -n '2,/^set -euo pipefail/{ /^set -euo pipefail/!p; }' "${BASH_SOURCE[0]}"; exit 0 ;;
-	--old | --new | --out | --frames | --repeats | --threshold | --binary | --calibration | --workload | --arm-frame)
+	--old | --new | --out | --frames | --repeats | --threshold | --binary | --calibration | --workload | --arm-frame | --global)
 		[ "$#" -ge 2 ] && [[ -n "$2" && "$2" != --* ]] || usage_error "missing value for $1"
 		;;
 	*) usage_error "unknown argument $1" ;;
@@ -62,6 +67,7 @@ while [ "$#" -gt 0 ]; do
 	--calibration) CALIBRATION="$2" ;;
 	--workload) WORKLOAD="$2" ;;
 	--arm-frame) ARM_FRAME="$2" ;;
+	--global) GLOBAL="$2" ;;
 	esac
 	shift 2
 done
@@ -84,8 +90,21 @@ adopt)
 *) usage_error "--workload must be born or adopt" ;;
 esac
 PARAMS=64
-printf -v SETTINGS '{"workload":"%s","arm_frame":%s,"scene":{"nodes":%d,"redraws":%d,"node_materials":%d,"params":%d},"adopt_frame_budget_us":%s}' \
-	"$WORKLOAD" "$ARM_FRAME" "$NODES" "$REDRAWS" "$NODE_MATERIALS" "$PARAMS" "$BUDGET_US"
+GLOBAL_ENV=() GLOBAL_SETTING=""
+case "$GLOBAL" in
+"") ;;
+none | float | same | sampler)
+	[ "$WORKLOAD" = born ] || usage_error "--global requires --workload born"
+	# A small scene, so that one call a frame is visible in the totals.
+	GLOBAL_ENV=(GRC_CANVAS2D=1 RS_SCALE_GLOBAL="$GLOBAL" RS_SCALE_ITEMS=200 RS_SCALE_TEXTURES=16
+		RS_SCALE_FLOAT_TEXTURES=0 RS_SCALE_DRAWN_TEXTURES=8 RS_SCALE_MESHES=4 RS_SCALE_MESH_UPDATES=2
+		RS_SCALE_SHADERS=2 RS_SCALE_MATERIALS=8 RS_SCALE_MOVERS=10 RS_SCALE_PARAM_UPDATES=2)
+	GLOBAL_SETTING=",\"global\":\"$GLOBAL\""
+	;;
+*) usage_error "--global must be none, float, same or sampler" ;;
+esac
+printf -v SETTINGS '{"workload":"%s","arm_frame":%s,"scene":{"nodes":%d,"redraws":%d,"node_materials":%d,"params":%d},"adopt_frame_budget_us":%s%s}' \
+	"$WORKLOAD" "$ARM_FRAME" "$NODES" "$REDRAWS" "$NODE_MATERIALS" "$PARAMS" "$BUDGET_US" "$GLOBAL_SETTING"
 [ -f "$OLD" ] && [ -f "$NEW" ] || usage_error "pass existing capture descriptors with --old and --new"
 [ -f "$CALIBRATION" ] || usage_error "no calibration at $CALIBRATION"
 [ -x "$BINARY" ] && [ -f "$BINARY" ] || usage_error "no executable template at $BINARY"
@@ -121,7 +140,7 @@ mkdir "$OUT/old-1" || usage_error "choose an unused output directory"
 
 run() {
 	local label="$1" extension="$2" library="$3" sha256="$4" dir="$OUT/$1" rc=0
-	local -a fixture_env overrides=(GRC_TEXTURE_WORKERS=sync GRC_FILE_WRITER=sync)
+	local -a fixture_env overrides=(GRC_TEXTURE_WORKERS=sync GRC_FILE_WRITER=sync "${GLOBAL_ENV[@]}")
 	if [ "$WORKLOAD" = adopt ]; then
 		overrides+=(RS_FIXTURE_ARM=late RS_FIXTURE_ARM_FRAME="$ARM_FRAME" RS_SCALE_NODES="$NODES"
 			RS_SCALE_REDRAWS="$REDRAWS" RS_SCALE_NODE_MATERIALS="$NODE_MATERIALS" RS_SCALE_PARAMS="$PARAMS"

@@ -77,6 +77,10 @@ extends Node2D
 ##   RS_SCALE_PREALLOC_FRAMES [0] reserve this many sample slots up front (at least the quit frame);
 ##                                0 keeps append-based storage. Reports use only written samples.
 ##   RS_SCALE_REPORT              optional absolute path: the frame-time summary (JSON) at quit
+##   RS_SCALE_GLOBAL [none]       canvas2d: float, same or sampler declares one global shader
+##                                parameter with one item whose shader reads it, and sets it every
+##                                frame: a float that changes, the float it already has, or the
+##                                sampler's own texture
 ##
 ## The capture is loaded by loader.gd (RS_FIXTURE_ARM=born arms before any of this exists, the
 ## product's arm-at-init path; late arms at RS_FIXTURE_ARM_FRAME and adopts it). The scene does not
@@ -113,6 +117,10 @@ var _node_burst: int = 0
 var _node_burst_frame: int = 0
 var _node_churn: int = 0
 var _filter_flips: int = 0
+const GLOBAL_NAME: StringName = &"scale_global"
+var _global: String = "none"
+var _global_texture: ImageTexture = null
+var _global_rids: Array[RID] = []
 var _filter_flip_frame: int = 0
 var _flip_cursor: int = 0
 var _warmup: int = 120
@@ -303,9 +311,46 @@ func _ready() -> void:
 		if _mesh_items.size() > _mesh_materials.size():
 			_mesh_materials.append(material)
 		_items.append(item)
+	if OS.has_environment("RS_SCALE_GLOBAL"):
+		_global = OS.get_environment("RS_SCALE_GLOBAL")
+	if _global != "none":
+		_add_global()
 	_setup_ms = (Time.get_ticks_usec() - t0) / 1000.0
 	_cmds = cmds
 	print("[scale] setup items=%d textures=%d float_textures=%d drawn_textures=%d meshes=%d materials=%d shaders=%d setup_ms=%.1f" % [n_items, n_textures, n_float, drawn, n_meshes, n_materials, n_shaders, _setup_ms])
+
+
+## RS_SCALE_GLOBAL. Removed, then added: that is how a capture without GRC_GLOBALS knows the name.
+func _add_global() -> void:
+	var sampler: bool = _global == "sampler"
+	var image: Image = Image.create_empty(4, 4, false, Image.FORMAT_RGBA8)
+	_global_texture = ImageTexture.create_from_image(image)
+	var value: Variant = _global_texture if sampler else 0.5
+	RenderingServer.global_shader_parameter_remove(GLOBAL_NAME)
+	RenderingServer.global_shader_parameter_add(GLOBAL_NAME,
+			RenderingServer.GLOBAL_VAR_TYPE_SAMPLER2D if sampler else RenderingServer.GLOBAL_VAR_TYPE_FLOAT,
+			value)
+	var shader: RID = RenderingServer.shader_create()
+	var kind: String = "sampler2D" if sampler else "float"
+	var colour: String = "texture(scale_global, UV)" if sampler else "vec4(scale_global)"
+	RenderingServer.shader_set_code(shader, "shader_type canvas_item;\nglobal uniform %s scale_global;\nvoid fragment() { COLOR = %s; }\n" % [kind, colour])
+	var material: RID = RenderingServer.material_create()
+	RenderingServer.material_set_shader(material, shader)
+	var item: RID = RenderingServer.canvas_item_create()
+	RenderingServer.canvas_item_set_parent(item, get_canvas_item())
+	RenderingServer.canvas_item_set_material(item, material)
+	RenderingServer.canvas_item_add_rect(item, Rect2(0, 0, 16, 12), Color(1, 1, 1, 1))
+	_global_rids = [item, material, shader]
+
+
+func _set_global() -> void:
+	match _global:
+		"float":
+			RenderingServer.global_shader_parameter_set(GLOBAL_NAME, float(_frame % 64) / 64.0)
+		"same":
+			RenderingServer.global_shader_parameter_set(GLOBAL_NAME, 0.5)
+		"sampler":
+			RenderingServer.global_shader_parameter_set(GLOBAL_NAME, _global_texture)
 
 
 ## One drawing item's commands (setup, and each identical redraw).
@@ -324,6 +369,7 @@ func _record(rec: Array, nudge: float = 0.0) -> void:
 
 func _process(_delta: float) -> void:
 	_frame += 1
+	_set_global()
 	var now: int = Time.get_ticks_usec()
 	if _frame == _warmup + 1:
 		_window_start_us = now
@@ -594,6 +640,9 @@ func _report() -> void:
 
 
 func _exit_tree() -> void:
+	for rid: RID in _global_rids:
+		RenderingServer.free_rid(rid)
+	_global_rids.clear()
 	for rid: RID in _churn_rids:
 		RenderingServer.free_rid(rid)
 	_churn_rids.clear()
