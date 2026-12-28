@@ -121,7 +121,7 @@ gamescope.
 | `RS_RECEIVER_CACHE_MODE`                                            | `fresh` (default: the directory must be absent or empty, else `cache-not-fresh`) or `warm` (it must exist).                                                                                              |
 | `RS_RECEIVER_STORE_DIR`                                             | File mode: the capture's store, the origin for `fetch: "directory"`.                                                                                                                                     |
 | `RS_RECEIVER_SHADER_LIBRARY`                                        | Operator-local library (`sha256/<hash>.grp`) for shaders the host withholds. Without it a withheld shader is skipped and reported `shader-withheld`. Never fetched, never cached.                        |
-| `RS_RECEIVER_MEMORY_BUDGET_BYTES`, `RS_RECEIVER_CACHE_BUDGET_BYTES` | LRU byte budgets for in-memory payloads and the cache directory (default unlimited). A payload the current state still needs is never evicted.                                                           |
+| `RS_RECEIVER_MEMORY_BUDGET_BYTES`, `RS_RECEIVER_CACHE_BUDGET_BYTES` | LRU byte budgets for memory and disk (default unlimited). Payloads needed for the last apply and the newest incoming picture stay protected even if together they exceed both budgets.                   |
 | `RS_RECEIVER_FETCH_TIMEOUT_MS`                                      | A GET not complete after this long is `resource-unavailable` (default 10000).                                                                                                                            |
 | `RS_RECEIVER_FETCH_DELAY_MS`                                        | Injected delay before each fetch (default 0).                                                                                                                                                            |
 | `RS_RECEIVER_ACCEPT_ENCODING`                                       | `Accept-Encoding` on native payload GETs: `auto` (default, `zstd, gzip`), `zstd`, `gzip`, `off`. Bodies are verified after decoding.                                                                     |
@@ -304,6 +304,7 @@ Instrumentation selftests (headless, no capture host required):
 
 ```bash
 mise exec -- godot --headless --path render-stream/receiver --script res://tests/cache_counters_selftest.gd
+mise exec -- godot --headless --path render-stream/receiver --script res://tests/cache_fetch_selftest.gd
 mise exec -- godot --headless --path render-stream/receiver --script res://tests/perf_flush_selftest.gd
 mise exec -- godot --headless --path render-stream/receiver --script res://tests/live_quit_selftest.gd
 ```

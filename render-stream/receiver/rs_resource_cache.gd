@@ -41,11 +41,10 @@ extends RefCounted
 ## shared in-process counter (`_access_counter`), bumped on every touch of either layer, so a
 ## warm disk cache's files are seeded from their mtimes (oldest first) before the first touch and
 ## stay ordered consistently with everything touched at runtime after. Eviction never drops a
-## hash in `set_needed()`'s current set (every payload this transaction's
-## resolved state needs, computed by the caller from RsRustApplier.needed() before it calls
-## obtain() for any of them) -- callers never hold a hash mid-fetch across a call into this class
-## (obtain() and add_fetched() each complete a fetch in one call), so no separate "pinned by an
-## in-progress fetch" bookkeeping is needed here. `no_evict` (RS_RECEIVER_SABOTAGE=no-evict)
+## payload needed for the last apply or the newest incoming picture. These two sets can exceed
+## both budgets until the incoming picture replaces the drawn one. Each new set of incoming
+## needs replaces the previous one, even when several pictures fold into a single apply.
+## `no_evict` (RS_RECEIVER_SABOTAGE=no-evict)
 ## disables both budgets so a soak's residency-bounded check can fail on purpose.
 ## A rigid3d version 2 receiver also holds (hold()) every hash its incoming and drawn pictures
 ## name, until the retention rule releases it: neither budget evicts those, so both budgets may
@@ -128,6 +127,8 @@ var _access_counter: int = 0
 ## This transaction's needed set (set_needed()): hashes eviction must not
 ## touch. Replaced, never accumulated, on every call.
 var _needed: Dictionary[String, bool] = {}
+## The newest accepted picture's needs until set_needed() takes over. Empty without budgets.
+var _incoming: Dictionary[String, bool] = {}
 ## rigid3d version 2 only (hold()): hashes neither budget evicts until release(). Empty in every
 ## other receiver.
 var _held: Dictionary[String, bool] = {}
@@ -222,12 +223,26 @@ func memory_bytes() -> int:
 	return _memory_total
 
 
-## the hashes `obtain()` must not evict for the rest of this
-## transaction -- every payload its resolved state needs, exactly RsRustApplier.needed()'s hashes.
+## Protect the newest picture during variant screening and HTTP fetches, before set_needed().
+func set_incoming(hashes: Array) -> void:
+	_incoming.clear()
+	if memory_budget_bytes < 0 and cache_budget_bytes <= 0:
+		return
+	for value: Variant in hashes:
+		_incoming[value] = true
+
+
+func _protected(hash: String) -> bool:
+	return _needed.has(hash) or _incoming.has(hash) or _held.has(hash)
+
+
+## Protect every hash returned by RsRustApplier.needed() from eviction by obtain()
+## for the rest of this transaction.
 ## Callers (receiver.gd's _obtain_needed) set this once per transaction, before making any of
 ## those hashes available, so eviction pressure from adding one never drops another this same
 ## transaction still needs. Replaces the previous set; it is not a lifetime accumulation.
 func set_needed(hashes: Array) -> void:
+	_incoming.clear()
 	_needed.clear()
 	for value: Variant in hashes:
 		_needed[value] = true
@@ -241,8 +256,9 @@ func hold(hashes: Array) -> void:
 		_held[value] = true
 
 
-## rigid3d version 2: a new session holds nothing of the old one.
+## A new session drops incoming needs and any version 2 holds.
 func clear_held() -> void:
+	_incoming.clear()
 	_held.clear()
 
 
@@ -275,7 +291,7 @@ func _evict_memory_over_budget() -> void:
 	for hash: String in _memory_order:
 		if total <= memory_budget_bytes:
 			break
-		if _needed.has(hash) or _held.has(hash) or _must_retain_inline(hash) or not _lengths.has(hash):
+		if _protected(hash) or _must_retain_inline(hash) or not _lengths.has(hash):
 			continue
 		victims.append(hash)
 		total -= _lengths[hash]
@@ -321,7 +337,7 @@ func _evict_disk_over_budget() -> void:
 		if total <= cache_budget_bytes:
 			break
 		var hash: String = entry["hash"]
-		if _needed.has(hash) or _held.has(hash):
+		if _protected(hash):
 			continue
 		var victim_name: String = entry["name"]
 		if DirAccess.remove_absolute(base.path_join(victim_name)) != OK:

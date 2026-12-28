@@ -1,9 +1,10 @@
 extends SceneTree
-## What a rigid3d version 2 receiver does differently, without a capture host or renderer: both
-## cache budgets keep what a picture names, completed fetch bodies are dropped, a refused record
-## advances no counter, and only version 2 keeps readback images. Each is checked against the
-## other receivers, which must not change. Needs the built Rust adapter. Run:
+## All versions protect incoming payloads. Version 2 also holds named payloads until release,
+## drops completed fetch bodies, counts only accepted records and keeps readback images.
+## Needs the built Rust adapter. Run:
 ##   godot --headless --path receiver --script res://tests/rigid3d/materials_receiver_selftest.gd
+
+const FetchTest = preload("res://tests/cache_fetch_selftest.gd")
 
 ## Stands in for the Rust core behind RsRustApplier.
 class FakeCore extends RefCounted:
@@ -91,12 +92,11 @@ func _check_budgets(version: int, budget: int) -> void:
 	_check(label + " misses both", misses.size() == 2)
 	_check(label + " adds the mesh", view._cache.add_fetched(mesh_hash, mesh, "selftest") == "")
 	_check(label + " adds the texture", view._cache.add_fetched(texture_hash, texture, "selftest") == "")
-	var held: bool = version == 2
 	for hash_name: String in [mesh_hash, texture_hash]:
-		_check(label + (" keeps" if held else " evicts") + " in memory", view._cache.has_in_memory(hash_name) == held)
-		_check(label + (" keeps" if held else " evicts") + " on disk", view._cache.cache_has(hash_name) == held)
-	if held:
-		_check(label + " asks for neither again", view._http_misses().is_empty())
+		_check(label + " keeps in memory", view._cache.has_in_memory(hash_name))
+		_check(label + " keeps on disk", view._cache.cache_has(hash_name))
+	_check(label + " asks for neither again", view._http_misses().is_empty())
+	if version == 2:
 		# The core's release frees the mesh for the budgets; the texture stays held.
 		core.released = PackedStringArray([mesh_hash])
 		view._take_released()
@@ -111,6 +111,85 @@ func _check_budgets(version: int, budget: int) -> void:
 		_check(label + " a new session holds nothing", not view._cache.cache_has(texture_hash) and not view._cache.has_in_memory(texture_hash))
 	view._applier = null
 	view.free()
+
+
+func _incoming_is(cache: RsResourceCache, expected: Dictionary) -> bool:
+	var incoming: Variant = cache.get("_incoming")
+	return incoming is Dictionary and incoming == expected
+
+
+func _check_incoming(version: int, limited: bool) -> void:
+	var label := "incoming-%d-%s" % [version, limited]
+	var view := FetchTest.ApplyView.new()
+	view._rigid3d_version = version
+	view._fetcher = RsResourceFetcher.new("127.0.0.1", 1, "/", 1, 0)
+	var cache := view._cache
+	if limited:
+		cache.memory_budget_bytes = 1
+		cache.cache_budget_bytes = 1
+	_check(label + " opens", cache.open(_base.path_join(label), "fresh", "") == "")
+	var first := ""
+	var previous := ""
+	for seq: int in range(1, 33):
+		var body := _payload(64, seq)
+		var h := RsWire.sha256_hex(body)
+		view.accept_picture(seq, [h])
+		_check(label + " misses new payload", view._http_misses() == [h])
+		_check(label + " only newest incoming", _incoming_is(cache, {h: true} if limited else {}))
+		_check(label + " adds", cache.add_fetched(h, body, "test") == "")
+		if not cache.has_in_memory(h) or not cache.cache_has(h):
+			_check(label + " lost incoming payload", false)
+			view.close()
+			return
+		if seq == 1:
+			first = h
+			var first_ok: bool = view._fetch_and_apply(1, seq)["ok"]
+			_check(label + " draws first", first_ok)
+			_check(label + " clears incoming", _incoming_is(cache, {}))
+		else:
+			_check(label + " keeps drawn", cache.has_in_memory(first) and cache.cache_has(first))
+			_check(label + " keeps replacement", cache.has_in_memory(h) and cache.cache_has(h))
+			if seq > 2:
+				_check(label + " folded memory", cache.has_in_memory(previous) != limited)
+				_check(label + " folded disk", cache.cache_has(previous) != limited)
+		previous = h
+	var newest_ok: bool = view._fetch_and_apply(1, 32)["ok"]
+	_check(label + " applies newest", newest_ok)
+	var next := _payload(64, 33)
+	cache.add_fetched(RsWire.sha256_hex(next), next, "test")
+	_check(label + " old memory after write", cache.has_in_memory(first) != limited)
+	_check(label + " old disk after write", cache.cache_has(first) != limited)
+	_check(label + " newest survives", cache.has_in_memory(previous) and cache.cache_has(previous))
+	if not limited:
+		_check(label + " no evictions", cache.evictions_memory == 0 and cache.evictions_disk == 0)
+	view.close()
+
+
+func _check_sessions(version: int) -> void:
+	var view := FetchTest.ApplyView.new()
+	view._rigid3d_version = version
+	view._cache.memory_budget_bytes = 1
+	view._presentation_done = true
+	view._live = true
+	view._report["receiver"] = {}
+	# A reconnect opens a new socket and clears _session_seen. Its first packet passes
+	# through the same _begin_session as the initial connection.
+	for connection: int in [1, 2]:
+		var label := "version %d connection %d" % [version, connection]
+		view._conn_index = connection
+		view._reconnecting = connection == 2
+		view._fetcher = RsResourceFetcher.new("127.0.0.1", 1, "/", 1, 0)
+		view.accept_picture(1, ["old"])
+		view._http_misses()
+		_check(label + " incoming before session", _incoming_is(view._cache, {"old": true}))
+		var meta := {"session_id": "test", "stream": {"stream_id": "test", "connection": connection,
+			"transport": "ws", "encoding": "full"}, "publication": {"credit_window": 1},
+			"viewport": {"logical_size": [1, 1]}, "resources": {"delivery": "inline", "fetch": "none"}}
+		var blocks := [null, null, PackedFloat32Array([0, 0, 1, 1]), PackedFloat32Array([1, 0, 0, 1, 0, 0])]
+		_check(label + " session", view._begin_session({"kind": "session", "errors": PackedStringArray(),
+			"record": {"meta": meta, "blocks": blocks}}))
+		_check(label + " clears incoming", _incoming_is(view._cache, {}))
+	view.close()
 
 
 func _check_bodies(version: int) -> void:
@@ -179,6 +258,10 @@ func _run() -> void:
 		return
 	_base = ProjectSettings.globalize_path("res://../../.local/materials-receiver-%d" % OS.get_process_id())
 	DirAccess.make_dir_recursive_absolute(_base)
+	for version: int in [0, 1]:
+		_check_incoming(version, true)
+		_check_incoming(version, false)
+		_check_sessions(version)
 	for budget: int in [16384, 1]:
 		for version: int in [0, 1, 2]:
 			_check_budgets(version, budget)

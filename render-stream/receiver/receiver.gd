@@ -2957,7 +2957,10 @@ func _http_misses() -> Array[String]:
 	var ktx2_hashes: Array = need["ktx2_hashes"] if need.has("ktx2_hashes") else []
 	var mesh3d_hashes: Array = need["rigid3d_meshes"] if need.has("rigid3d_meshes") else []
 	var needed_hashes: Array = need["hashes"]
-	_hold_rigid3d_needs(needed_hashes)
+	if _rigid3d_version == 2:
+		_cache.hold(needed_hashes)
+	else:
+		_cache.set_incoming(needed_hashes)
 	for value: Variant in needed_hashes:
 		var hash: String = value
 		if _cache.has_in_memory(hash):
@@ -2991,6 +2994,10 @@ func _begin_apply(entry: Dictionary, meta: Dictionary, resources: Dictionary) ->
 	# which the miss check below then fetches.
 	var entry_seq: int = entry["seq"]
 	for _round: int in range(64):
+		# A refusal can select another file from the directory on the next round.
+		if _rigid3d_version != 2:
+			var incoming: Array = _applier.needed()["hashes"]
+			_cache.set_incoming(incoming)
 		var refused: Array[Dictionary] = _applier.screen_variants(_cache, true)
 		if refused.is_empty():
 			break
