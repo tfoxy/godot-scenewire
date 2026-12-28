@@ -41,11 +41,16 @@ from this tree, so keep those buildable on their own.
 
 - The repo's mise toolchain (`mise exec -- ...`), a C++20 compiler and CMake, stable Rust with the
   `wasm32-unknown-unknown` target, and `wasm-bindgen` CLI 0.2.129. The KTX2/Basis transcoder build uses emscripten 4.0.11.
-- The pinned engine: the official Godot 4.5.1 Linux release export template at
+- Hosts, fixtures, capture and reference renders use the official Godot 4.5.1 Linux release export template at
   `~/.cache/godot-render-stream/templates/4.5.1-stable/linux_release.x86_64` (its sha256 is in
-  `calibration/godot-4.5.1-stable-linux-release.json`), plus a Godot 4.5.1 editor for the one
-  `--import` pass each project needs before the template can run it (see
+  `calibration/godot-4.5.1-stable-linux-release.json`). The repo's mise pin supplies the Godot 4.5.1
+  editor for fixture imports (see
   [fixtures/spike/README.md](fixtures/spike/README.md)).
+- The native receiver uses Godot 4.8. Install the editor with `mise install godot@4.8-stable`
+  and extract `templates/linux_release.x86_64` from `Godot_v4.8-stable_export_templates.tpz` to
+  `~/.cache/godot-render-stream/templates/4.8-stable/linux_release.x86_64`. Make the template
+  executable. The [receiver setup](receiver/README.md#build) checks both binaries against the
+  SHA-256 hashes in [receiver-engine.sh](scripts/lib/receiver-engine.sh).
 - Rendered legs run inside a private `gamescope --backend headless`, never Xvfb or the desktop.
 - Cargo builds are offline: every crate comes from the local registry, pinned by each crate's
   `Cargo.lock`.

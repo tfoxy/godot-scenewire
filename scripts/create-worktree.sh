@@ -9,7 +9,14 @@ if [[ $# != 1 || "$1" == -h || "$1" == --help ]]; then
 fi
 name="$1"
 [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]] || die 'name must be 1-64 letters, digits, dots, underscores, or hyphens, starting with a letter or digit'
-case "$name" in godot-4.5.1-stable|godot-docs-4.5|spirectl|sts2-couch-coop) die "reserved name: $name";; esac
+dependencies=(
+  godot-4.5.1-stable godot-docs-4.5
+  godot-4.8-stable godot-docs-4.8
+  spirectl sts2-couch-coop
+)
+for dependency in "${dependencies[@]}"; do
+  [[ "$name" != "$dependency" ]] || die "reserved name: $name"
+done
 
 root="$(git rev-parse --show-toplevel)"
 [[ "$PWD" == "$root" ]] || die 'run from the main checkout root'
@@ -41,7 +48,7 @@ trap cleanup EXIT
 
 if [[ ! -e "$root/.worktrees" ]]; then mkdir "$root/.worktrees"; root_created=1; fi
 [[ -d "$root/.worktrees" && ! -L "$root/.worktrees" ]] || die '.worktrees must be a real directory'
-for dependency in godot-4.5.1-stable godot-docs-4.5 spirectl sts2-couch-coop; do
+for dependency in "${dependencies[@]}"; do
   source="$root/../$dependency"
   link="$root/.worktrees/$dependency"
   [[ -d "$source" ]] || die "missing sibling: $source"

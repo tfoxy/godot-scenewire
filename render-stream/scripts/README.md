@@ -12,11 +12,19 @@ mise exec -- pnpm exec tsx --conditions=development render-stream/scripts/<file>
 
 ## Conventions every runner follows
 
-- **Pinned engine.** Captures and references run on the official Godot 4.5.1 Linux release
+- **Host engine.** Captures, fixtures and references run on the official Godot 4.5.1 Linux release
   template (`--binary`, default `~/.cache/godot-render-stream/templates/4.5.1-stable/linux_release.x86_64`)
   with the committed calibration record (`--calibration`, normally
-  `../calibration/godot-4.5.1-stable-linux-release.json`). Each fixture project is imported once
-  with the editor first; the runners do that themselves.
+  `../calibration/godot-4.5.1-stable-linux-release.json`). Runners import fixtures with the
+  4.5.1 editor selected by `mise exec -- godot`.
+- **Native receiver.** [Install Godot 4.8](../README.md#prerequisites) alongside the host engine.
+  [receiver-engine.sh](lib/receiver-engine.sh) prepares `receiver-engine.x86_64` in the receiver
+  project. Live sessions and replays run this release template from that directory without
+  `--path`. Imports and `--script` tests use the 4.8 editor with `--path`. A change in the editor
+  hash triggers a fresh import.
+  For paired comparisons, set `RS_RECEIVER_TEMPLATE` and `RS_RECEIVER_EDITOR` to absolute paths
+  in a separate worktree for each receiver build. The runners record the overrides' hashes in
+  `receiver-binary.json` and `receiver-editor.json` alongside the host's `binary.json`.
 - **No desktop display.** Headless legs strip `DISPLAY` and `WAYLAND_DISPLAY`. Rendered legs
   (references, rendered receivers) share one private `gamescope --backend headless` per run
   (`lib/gamescope.sh`), never Xvfb and never a desktop window.
@@ -305,7 +313,7 @@ bash render-stream/scripts/validate-increment.sh --tier full --only canvas-pixel
 ```
 
 **Source cache.** `source-cache.sh` keeps passing native source runs, keyed by their inputs
-(template, capture library, calibration, receiver core and every source-shaping file;
+(host template, receiver template and editor, capture library, calibration, receiver core and every source-shaping file;
 `gate7-tool.ts source-key` prints the key), so the native and browser halves of a validation share
 one set. Entries live in the main checkout's ignored `artifacts/render-stream/source-cache/`
 (`GSW_SOURCE_CACHE` overrides) and are read-only. `run-gate7.sh --no-source-cache` or

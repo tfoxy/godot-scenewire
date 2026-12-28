@@ -11,6 +11,12 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+DEPENDENCIES = (
+    "godot-4.5.1-stable", "godot-docs-4.5",
+    "godot-4.8-stable", "godot-docs-4.8",
+    "spirectl", "sts2-couch-coop",
+)
+
 
 class AdminError(Exception):
     pass
@@ -126,8 +132,7 @@ def ensure_links(root: Path) -> None:
     base = root / ".worktrees"
     if base.is_symlink() or (base.exists() and not base.is_dir()):
         raise AdminError(f"expected a real directory: {base}")
-    dependencies = ("godot-4.5.1-stable", "godot-docs-4.5", "spirectl", "sts2-couch-coop")
-    for name in dependencies:
+    for name in DEPENDENCIES:
         source = root.parent / name
         link = base / name
         if not source.is_dir():
@@ -137,7 +142,7 @@ def ensure_links(root: Path) -> None:
         if link.exists() or link.is_symlink():
             raise AdminError(f"unexpected link or directory: {link}")
     base.mkdir(exist_ok=True)
-    for name in dependencies:
+    for name in DEPENDENCIES:
         link = base / name
         if not link.is_symlink():
             link.symlink_to(Path("../..") / name)
@@ -153,9 +158,7 @@ def command_inventory(root: Path) -> None:
 def command_migrate(root: Path, args: argparse.Namespace) -> None:
     wt = registered(root, args.path)
     name = args.name or wt.path.name
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", name) or name in {
-        "godot-4.5.1-stable", "godot-docs-4.5", "spirectl", "sts2-couch-coop"
-    }:
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", name) or name in DEPENDENCIES:
         raise AdminError(f"invalid destination name: {name}")
     dest = root / ".worktrees" / name
     reasons = [reason for reason in state(root, wt) if reason != "dirty"]

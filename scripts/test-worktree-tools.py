@@ -11,6 +11,7 @@ from pathlib import Path
 
 
 SCRIPTS = Path(__file__).resolve().parent
+GODOT_REFS = ("godot-4.5.1-stable", "godot-docs-4.5", "godot-4.8-stable", "godot-docs-4.8")
 
 
 class WorktreeToolsTest(unittest.TestCase):
@@ -20,7 +21,7 @@ class WorktreeToolsTest(unittest.TestCase):
         parent = Path(self.temp.name)
         self.root = parent / "godot-scene-web"
         self.root.mkdir()
-        for name in ("godot-4.5.1-stable", "godot-docs-4.5", "spirectl", "sts2-couch-coop"):
+        for name in (*GODOT_REFS, "spirectl", "sts2-couch-coop"):
             (parent / name).mkdir()
         self.git("init", "-b", "main")
         self.git("config", "user.name", "Fixture")
@@ -54,11 +55,23 @@ class WorktreeToolsTest(unittest.TestCase):
     def admin(self, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
         return self.run_cmd("python3", str(SCRIPTS / "worktree-admin.py"), *args, check=check)
 
+    def assert_godot_links(self, wt: Path) -> None:
+        for name in GODOT_REFS:
+            self.assertEqual((wt / ".." / name).resolve(), self.root.parent / name)
+
+    def test_reserved_reference_names(self) -> None:
+        source = self.root.parent / "old-checkout"
+        self.git("worktree", "add", "-b", "old", str(source), "main")
+        for name in GODOT_REFS:
+            self.assertIn("reserved name", self.create(name, check=False).stderr)
+            result = self.admin("migrate", str(source), "--name", name, check=False)
+            self.assertIn("invalid destination name", result.stderr)
+
     def test_creation_collision_and_rollback(self) -> None:
         self.create("first")
         wt = self.root / ".worktrees" / "first"
         self.assertTrue(wt.is_dir())
-        self.assertEqual((wt / "../godot-docs-4.5").resolve(), self.root.parent / "godot-docs-4.5")
+        self.assert_godot_links(wt)
         self.assertNotEqual(self.create("first", check=False).returncode, 0)
         self.assertNotEqual(self.create("spirectl", check=False).returncode, 0)
         (self.bin / "mise").write_text("#!/bin/sh\nexit 9\n")
@@ -77,6 +90,7 @@ class WorktreeToolsTest(unittest.TestCase):
         self.assertTrue(source.exists())
         self.admin("migrate", str(source), "--apply")
         moved = self.root / ".worktrees" / "old-checkout"
+        self.assert_godot_links(moved)
         self.assertFalse(source.exists())
         self.assertEqual((moved / "untracked.txt").read_text(), "keep\n")
         self.assertEqual((moved / "artifacts" / "result.json").read_text(), "{}\n")

@@ -14,7 +14,7 @@ Looking for a way to render Godot scene files on the web? That is [godot-scene-w
 
 1. **Capture.** A GDExtension loaded by the game watches the calls the game makes to Godot's `RenderingServer` and keeps a copy of the canvas. It works with games exported with the official, unmodified Godot 4.5.1 release templates on Windows, Linux and macOS, and the game can run headless, with no window or GPU work.
 2. **Stream.** The capture sends changes to that copy over a [versioned wire protocol](render-stream/protocol/), live over WebSocket (optionally WebTransport or WebRTC) or into a recording file. It can also carry the game's audio.
-3. **Receive.** A browser client draws the stream with WebGL2, and a native Godot receiver draws it with Godot itself. Both decode it with the same Rust core.
+3. **Receive.** A browser client draws the stream with WebGL2, and the native receiver draws it with Godot 4.8. Both decode it with the same Rust core. The game stays on Godot 4.5.1.
 
 [Architecture](docs/architecture.md) explains the parts in more detail, and [Running the capture on a streaming host](render-stream/protocol/streaming-host.md) is the guide for embedding the capture in a game.
 

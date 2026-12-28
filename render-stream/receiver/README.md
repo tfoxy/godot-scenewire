@@ -1,6 +1,6 @@
 # render-stream native receiver
 
-A Godot 4.5.1 project whose only input is a render-stream byte stream: a recording file (file
+A Godot 4.8 project whose only input is a render-stream byte stream: a recording file (file
 mode) or one live connection to a capture host (live mode), plus the texture, mesh and shader
 payloads the stream names (inline resource records, a content-addressed cache directory, the
 capture's store directory, or HTTP GETs on the host). It replays the stream onto its own
@@ -76,16 +76,26 @@ checks its colours; `--sabotage` must make it fail.
 
 ## Build
 
+Follow the [Linux prerequisites](../README.md#prerequisites) first. Run the examples in the same
+Bash shell from the repository root. The helper checks the 4.8 binaries and places the release
+template in the receiver project. The repo's default Godot 4.5.1 editor serves the host.
+
 ```bash
-# One editor import (writes the ignored .godot/ cache the release template needs):
-mise exec -- godot --headless --path render-stream/receiver --import
+source render-stream/scripts/lib/receiver-engine.sh
+receiver_prepare "$PWD/render-stream/receiver"
+# Populate .godot/ on first use and whenever the editor changes.
+receiver_import
 # The core adapter, once per checkout and after core changes:
 render-stream/scripts/build-rs-core-ext.sh
 # Self-test (prints "[receiver-selftest] ok (<n> checks)", exits 0):
-mise exec -- godot --headless --path render-stream/receiver --script res://tests/receiver_selftest.gd
+"$RECEIVER_EDITOR" --headless --path "$RECEIVER_DIR" --script res://tests/receiver_selftest.gd
 # HTTP response framing, with a local relay-shaped stub (no capture host):
-mise exec -- godot --headless --path render-stream/receiver --script res://tests/fetcher_close_selftest.gd
+"$RECEIVER_EDITOR" --headless --path "$RECEIVER_DIR" --script res://tests/fetcher_close_selftest.gd
 ```
+
+Use the editor for all `--script` launches. The 4.8 release template ignores `--script` and
+rejects `--path`. For file and live sessions, `env -C` sets the working directory to the project
+containing the template.
 
 Every native launch loads `ext/rs_core.gdextension`. Without the adapter build every run fails with
 "`RS_RECEIVER_CORE=rust, but the adapter is unavailable`". `RS_SELFTEST_GOLDEN_DIR` overrides the
@@ -93,17 +103,21 @@ self-test's golden directory (default `../protocol/golden-24`).
 
 ## Run: file mode
 
+Replay the inline sample and write its state to a fresh output directory. For recordings that
+refer to an external store, set `RS_RECEIVER_STORE_DIR` to the capture's absolute store path.
+
 ```bash
-RS_RECEIVER_RECORDING=/abs/recording.rs24 RS_RECEIVER_OUT=/abs/leg/applied.json \
-RS_RECEIVER_CACHE_DIR=/abs/leg/cache RS_RECEIVER_STORE_DIR=/abs/capture/store \
-RS_RECEIVER_SHOT_SEQS=1,2 RS_RECEIVER_STATE_SEQS=1,2 \
-  <godot 4.5.1 binary or release template> --path render-stream/receiver
+mkdir -p "$PWD/artifacts/render-stream"
+out="$(mktemp -d "$PWD/artifacts/render-stream/replay.XXXXXXXX")"
+RS_RECEIVER_RECORDING="$PWD/render-stream/protocol/golden-24/inline.rs24" \
+RS_RECEIVER_OUT="$out/applied.json" RS_RECEIVER_CACHE_DIR="$out/cache" RS_RECEIVER_STATE_SEQS=1 \
+  env -C "$RECEIVER_DIR" "$RECEIVER_BINARY" --headless
 ```
 
-Rendered runs belong in a private `gamescope --backend headless` (`../scripts/lib/gamescope.sh`),
-not a desktop display. Under `--headless` a requested shot is replay-failure `shot-unavailable`;
-state dumps work headless. For a half presentation, run with `--resolution 960x540` in a 960x540
-gamescope.
+For screenshots, run inside a private `gamescope --backend headless` (`../scripts/lib/gamescope.sh`),
+omit the receiver's `--headless` flag and set `RS_RECEIVER_SHOT_SEQS=1`. Requesting a shot under
+`--headless` fails with `shot-unavailable`. State dumps work headless. For a half presentation,
+run with `--resolution 960x540` in a 960x540 gamescope.
 
 | Variable                 | Meaning                                                                                                             |
 | ------------------------ | ------------------------------------------------------------------------------------------------------------------- |
@@ -142,10 +156,16 @@ the receiver deletes files already there, also in a replay that writes nothing.
 
 ## Run: live mode
 
+Run this rendered example inside the runner's private gamescope session. Set `PORT` to the
+host's WebSocket port and use a fresh cache directory.
+
 ```bash
-RS_RECEIVER_MODE=live RS_RECEIVER_URL=ws://127.0.0.1:<port>/render-stream \
-RS_RECEIVER_OUT=/abs/leg/applied.json RS_RECEIVER_SHOT_WINDOWS=0:307-359,1:367-419 \
-  <template> --max-fps 60 --path render-stream/receiver
+mkdir -p "$PWD/artifacts/render-stream"
+out="$(mktemp -d "$PWD/artifacts/render-stream/live.XXXXXXXX")"
+RS_RECEIVER_MODE=live RS_RECEIVER_URL="ws://127.0.0.1:$PORT/render-stream" \
+RS_RECEIVER_CACHE_DIR="$out/cache" RS_RECEIVER_OUT="$out/applied.json" \
+RS_RECEIVER_SHOT_WINDOWS=0:307-359,1:367-419 \
+  env -C "$RECEIVER_DIR" "$RECEIVER_BINARY" --max-fps 60
 ```
 
 | Variable                                                     | Meaning                                                                                                                                                                                                                                 |
@@ -309,10 +329,10 @@ best effort; a force-stop need not deliver a notification.
 Instrumentation selftests (headless, no capture host required):
 
 ```bash
-mise exec -- godot --headless --path render-stream/receiver --script res://tests/cache_counters_selftest.gd
-mise exec -- godot --headless --path render-stream/receiver --script res://tests/cache_fetch_selftest.gd
-mise exec -- godot --headless --path render-stream/receiver --script res://tests/perf_flush_selftest.gd
-mise exec -- godot --headless --path render-stream/receiver --script res://tests/live_quit_selftest.gd
+"$RECEIVER_EDITOR" --headless --path "$RECEIVER_DIR" --script res://tests/cache_counters_selftest.gd
+"$RECEIVER_EDITOR" --headless --path "$RECEIVER_DIR" --script res://tests/cache_fetch_selftest.gd
+"$RECEIVER_EDITOR" --headless --path "$RECEIVER_DIR" --script res://tests/perf_flush_selftest.gd
+"$RECEIVER_EDITOR" --headless --path "$RECEIVER_DIR" --script res://tests/live_quit_selftest.gd
 ```
 
 Set `RS_RECEIVER_RID_LEDGER=1` before creating a receiver to track executor CanvasTexture RIDs.

@@ -6,7 +6,12 @@ Scenewire streams a running Godot game's 2D canvas to native and browser receive
 
 ## Godot references
 
-Prefer local, version-matched references. Use `../godot-4.5.1-stable` for engine implementation and `../godot-docs-4.5` for documentation. Use upstream documentation when the local references are insufficient or the question is about another Godot version.
+Prefer local, version-matched references.
+
+- Hosts, capture, fixtures and reference renders use Godot 4.5.1. Consult `../godot-4.5.1-stable` and `../godot-docs-4.5`.
+- The native receiver uses Godot 4.8. Consult `../godot-4.8-stable` and `../godot-docs-4.8`.
+
+Use upstream documentation when the local references are insufficient or the question is about another Godot version.
 
 ## Architecture rules
 
@@ -23,8 +28,10 @@ Use mise-managed tools and run package managers from the repo root unless a pack
 mise exec -- pnpm install --frozen-lockfile
 mise exec -- pnpm check
 mise exec -- pnpm build
-mise exec -- godot --version
+mise exec -- godot --version # Host editor
 ```
+
+Use [the receiver setup](render-stream/receiver/README.md#build) for native receiver imports, scripts and replays.
 
 Heavy package scripts queue through `scripts/heavy.sh`. Use `rig queue` to check a stalled command and retry on exit 75. For integration tests, follow the [runner and quiet-lock instructions](render-stream/scripts/README.md).
 
