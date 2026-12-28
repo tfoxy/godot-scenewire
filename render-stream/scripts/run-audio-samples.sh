@@ -42,7 +42,21 @@ trap 'if [ -n "$CURRENT_CHILD_PID" ]; then kill "$CURRENT_CHILD_PID" 2>/dev/null
 LEG_ENV=()
 # --import enables editor import mode and exits after the scan, like the gate runners.
 run_headless "$OUT/import" none -- mise exec -- godot --headless --path "$OUT/project" --import
-[ "$(cat "$OUT/import/exit-code.txt")" = 0 ]
+fail_import() {
+	echo "audio-samples: $1; log: $OUT/import/stdout.log" >&2
+	tail -n 60 "$OUT/import/stdout.log" >&2 || true
+	exit 1
+}
+if [ ! -f "$OUT/import/exit-code.txt" ] || [ "$(cat "$OUT/import/exit-code.txt")" != 0 ]; then
+	fail_import 'import did not record a successful exit'
+fi
+# The exported template loads the generated tones through their import remaps.
+for tone in tone.wav tone.mp3 tone.ogg; do
+	imported_path="$(sed -n 's@^path="res://\(.*\)"$@\1@p' "$OUT/project/$tone.import" 2>/dev/null || true)"
+	if [ -z "$imported_path" ] || [ ! -s "$OUT/project/$imported_path" ]; then
+		fail_import "import result missing for $tone"
+	fi
+done
 if [ "$IMPORT_ONLY" = 1 ]; then legs_quiet_summary; exit 0; fi
 MODES=("$MODE")
 [ "$MODE" != all ] || MODES=(log sample)
