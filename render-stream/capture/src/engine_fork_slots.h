@@ -84,7 +84,10 @@ inline constexpr EngineSlot kForkSlots[] = {
   {"canvas_item_attach_skeleton", 502}, {"canvas_item_clear", 503},
   {"canvas_item_set_draw_index", 504}, {"canvas_item_set_material", 505},
   {"canvas_item_set_use_parent_material", 506}, {"canvas_item_set_instance_shader_parameter", 507},
-  {"canvas_item_set_canvas_group_mode", 512}, {"canvas_light_attach_to_canvas", 520}, {"free", 566},
+  {"canvas_item_set_canvas_group_mode", 512}, {"canvas_light_attach_to_canvas", 520},
+  {"global_shader_parameter_add", 557}, {"global_shader_parameter_remove", 558},
+  {"global_shader_parameter_set", 560}, {"global_shader_parameter_set_override", 561},
+  {"free", 566},
   {"draw", 569}, {"get_default_clear_color", 594},
 };
 

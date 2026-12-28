@@ -512,6 +512,28 @@ void lean_viewport_set_snap_2d_vertices_to_pixel(void *self, RID viewport, bool 
   mirror().note_viewport_snap_vertices(viewport.id, enabled);
 }
 
+// canvas2d: global shader parameters cannot be read back from the server either.
+void lean_global_shader_parameter_add(void *self, const void *name, int32_t type,
+                                      const void *value) {
+  original<FnGlobalShaderAdd>(kGlobalShaderParameterAdd)(self, name, type, value);
+  record_global_shader_call(rs::GlobalShaderCall::Add, name, type, value);
+}
+
+void lean_global_shader_parameter_remove(void *self, const void *name) {
+  original<FnGlobalShaderRemove>(kGlobalShaderParameterRemove)(self, name);
+  record_global_shader_call(rs::GlobalShaderCall::Remove, name, 0, nullptr);
+}
+
+void lean_global_shader_parameter_set(void *self, const void *name, const void *value) {
+  original<FnGlobalShaderSet>(kGlobalShaderParameterSet)(self, name, value);
+  record_global_shader_call(rs::GlobalShaderCall::Set, name, 0, value);
+}
+
+void lean_global_shader_parameter_set_override(void *self, const void *name, const void *value) {
+  original<FnGlobalShaderSet>(kGlobalShaderParameterSetOverride)(self, name, value);
+  record_global_shader_call(rs::GlobalShaderCall::SetOverride, name, 0, value);
+}
+
 template <HookId Id, auto Hook> struct LeanThunk;
 template <HookId Id, typename R, typename... Args, R (*Hook)(Args...)>
 struct LeanThunk<Id, Hook> {
@@ -535,6 +557,14 @@ void *lean_hook(HookId id) {
     return g_canvas2d ? as_ptr(&LeanThunk<kViewportSetSnap2dTransformsToPixel, &lean_viewport_set_snap_2d_transforms_to_pixel>::call) : nullptr;
   case kViewportSetSnap2dVerticesToPixel:
     return g_canvas2d ? as_ptr(&LeanThunk<kViewportSetSnap2dVerticesToPixel, &lean_viewport_set_snap_2d_vertices_to_pixel>::call) : nullptr;
+  case kGlobalShaderParameterAdd:
+    return g_canvas2d ? as_ptr(&LeanThunk<kGlobalShaderParameterAdd, &lean_global_shader_parameter_add>::call) : nullptr;
+  case kGlobalShaderParameterRemove:
+    return g_canvas2d ? as_ptr(&LeanThunk<kGlobalShaderParameterRemove, &lean_global_shader_parameter_remove>::call) : nullptr;
+  case kGlobalShaderParameterSet:
+    return g_canvas2d ? as_ptr(&LeanThunk<kGlobalShaderParameterSet, &lean_global_shader_parameter_set>::call) : nullptr;
+  case kGlobalShaderParameterSetOverride:
+    return g_canvas2d ? as_ptr(&LeanThunk<kGlobalShaderParameterSetOverride, &lean_global_shader_parameter_set_override>::call) : nullptr;
   case kTextureSetSizeOverride: return as_ptr(&LeanThunk<kTextureSetSizeOverride, &lean_texture_set_size_override>::call);
   case kTextureReplace: return as_ptr(&LeanThunk<kTextureReplace, &lean_texture_replace>::call);
   case kTextureProxyCreate: return as_ptr(&LeanThunk<kTextureProxyCreate, &lean_texture_proxy_create>::call);

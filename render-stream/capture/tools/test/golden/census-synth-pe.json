@@ -4,11 +4,11 @@
   "format": "pe",
   "toolchain": [],
   "vtable": {
-    "slots": 164,
+    "slots": 168,
     "prefix": 5,
     "placeholder_kind": "code",
     "pure_placeholder": "0x140002f00",
-    "pure_slots": 154
+    "pure_slots": 158
   },
   "singleton": {
     "global_vaddr": "0x140004f00",

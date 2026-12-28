@@ -289,7 +289,29 @@ void canvas2d_ids_match_mirror() {
   EXPECT(lines.size() == 1 && has(lines[0], "\"reason\":\"canvas-texture-channel\""));
 }
 
+// canvas2d: a global shader parameter call is one line naming the global and its value's type.
+void global_shader_lines() {
+  using grc::rs::GlobalShaderCall;
+  grc::rs::ResourceLog log;
+  const grc::rs::TapContext ctx{7, 5000000, true};
+  log.start(1000000, 0x1000);
+  log.take_lines();
+  grc::rs::GlobalShaderRecord record;
+  record.name = "wind_strength";
+  record.value.type = "float";
+  for (const GlobalShaderCall call : {GlobalShaderCall::Add, GlobalShaderCall::Remove,
+                                      GlobalShaderCall::Set, GlobalShaderCall::SetOverride}) {
+    record.call = call;
+    log.global_shader_parameter(ctx, record);
+    const auto lines = split_lines(log.take_lines());
+    EXPECT(lines.size() == 1 && has(lines[0], "\"kind\":\"global\"") &&
+           has(lines[0], "\"param\":\"wind_strength\"") &&
+           has(lines[0], std::string("\"op\":\"") + grc::rs::global_shader_call_name(call) + "\""));
+  }
+}
+
 int main() {
+  global_shader_lines();
   using grc::rs::PayloadCopy;
   using grc::rs::ResourceLog;
   using grc::rs::TapContext;

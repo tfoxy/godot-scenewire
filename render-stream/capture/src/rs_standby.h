@@ -14,7 +14,9 @@
 //     (rs_shader_clock.cpp), so without it TIME would freeze in standby.
 //   - VS2: texture_proxy_create/_update, viewport_create and viewport_get_texture reach the
 //     registry (its Viewport and TextureProxy kinds, recorded only when viewports are live) and so
-//     are tracked slots by the first rule.
+//     are tracked slots by the first rule;
+//   - canvas2d runs only: the root view's setters and the global shader parameter calls, whose
+//     values cannot be read back from the server (root_view_hook, global_shader_hook).
 //
 // rs_standby_test (`standby-slot-census`) checks this list against hooks.cpp: a hook whose body
 // reaches the registry or a shim is in the set, and nothing else but texture_set_path and draw.
@@ -32,8 +34,14 @@ namespace rs {
 // records these in the standby and lean tables too.
 bool root_view_hook(const std::string &name);
 
+// True when the hook of method `name` records a call that changes a global shader parameter
+// (render-stream.md "Canvas 2D"). No such value can be read back from the server, so these hooks
+// are installed only in a canvas2d run, record from load on and are in its standby table.
+bool global_shader_hook(const std::string &name);
+
 // True when the hook of RenderingServer method `name` is installed in the standby table.
-// `canvas2d` adds the root view's setters; the set of a run without it is standby_hook_names().
+// `canvas2d` adds the root view's setters and the global shader parameter calls; the set of a run
+// without it is standby_hook_names().
 bool standby_hook(const std::string &name, bool canvas2d = false);
 
 // The whole set, sorted by name.

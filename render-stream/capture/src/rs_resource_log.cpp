@@ -2171,6 +2171,20 @@ void ResourceLog::canvas_set_modulate(const TapContext &ctx, std::uint64_t canva
   emit(line);
 }
 
+void ResourceLog::global_shader_parameter(const TapContext &ctx,
+                                          const GlobalShaderRecord &record) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!active_) {
+    return;
+  }
+  Line line = base_line(ctx, global_shader_call_name(record.call));
+  line.kind = "global";
+  line.param = record.name;
+  line.param_type = record.value.type;
+  line.outcome = "applied";
+  emit(line);
+}
+
 void ResourceLog::canvas_light_attach_to_canvas(const TapContext &ctx, std::uint64_t light,
                                                 std::uint64_t canvas) {
   std::lock_guard<std::mutex> lock(mutex_);

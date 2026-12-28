@@ -2,8 +2,8 @@
   "schema": "render-stream-calibration/1",
   "engine": {
     "version_string": "Godot Engine v4.5.1.stable.synthetic",
-    "sha256": "48745f59e4a6c12442a93be4e5bcb7961005ea0e4292db8831f0761aaea3bfe2",
-    "image_sha256": "5eba7c52545fb5003eeecc5fab045de418b5065e0e80816265834755bd3431d0",
+    "sha256": "2e86a3f85cf24f1d0497651a3c92fe5cdc46cb04c168a1c96c4acc4e906e843d",
+    "image_sha256": "851e79de64d3e92f3b4d8e88c95618042955d667499dfe45705f01e56bc1cd5d",
     "codeview_id": null,
     "time_date_stamp": 1592590337,
     "size_of_image": 32768,
@@ -15,9 +15,9 @@
   "rendering_server": {
     "abstract_vtable_vaddr": "0x140004180",
     "concrete_class": "RenderingServerDefault",
-    "concrete_vtable_vaddr": "0x1400046b0",
+    "concrete_vtable_vaddr": "0x1400046d0",
     "object_prefix": 5,
-    "slot_count": 164,
+    "slot_count": 168,
     "anchors_total": 5,
     "anchors_matched": 5,
     "placeholder_kind": "null",
@@ -177,7 +177,11 @@
     "viewport_set_snap_2d_transforms_to_pixel": 160,
     "viewport_set_snap_2d_vertices_to_pixel": 161,
     "viewport_set_msaa_2d": 162,
-    "instance_set_scenario": 163
+    "instance_set_scenario": 163,
+    "global_shader_parameter_add": 164,
+    "global_shader_parameter_remove": 165,
+    "global_shader_parameter_set": 166,
+    "global_shader_parameter_set_override": 167
   },
   "anchors": {
     "synth_anchor_0": 5,
@@ -190,6 +194,6 @@
   "dropped_families": [],
   "calibrator": {
     "version": "9",
-    "header_sha256": "e299f423f1efae8c4f7e3eb32e73b3b6f1c820fdcf9484274adc5b9341cd8fbd"
+    "header_sha256": "82426cac6e61e34012c0a386b0174cd41717a083949af2aa7efb8acb853908f8"
   }
 }

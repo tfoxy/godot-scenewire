@@ -103,18 +103,18 @@ beside the library.
 
 ## The hooks
 
-| Source                | Owns                                                                                                                                  |
-| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| `hooks.cpp`           | Hook planning, image bindings, placeholders, `OffmainGuard`, test controls, counter access, and resource adoption, release, and reset |
-| `hooks_state.cpp`     | Shared state, startup initialization, and the `kSpecs` hook table                                                                     |
-| `hooks_canvas.cpp`    | Canvas item creation, clearing, drawing and setters, and their capture helpers                                                        |
-| `hooks_textures.cpp`  | Texture payloads and their worker, texture and CanvasTexture hooks, and texture cache reporting                                       |
-| `hooks_meshes.cpp`    | Mesh payloads, mesh hooks, and mesh adoption                                                                                          |
-| `hooks_materials.cpp` | Shader and material hooks, shader source and material parameter capture, canvas modulation, and light attachment                      |
-| `hooks_viewports.cpp` | Viewport and canvas hooks, texture proxies, scenarios, and the draw hook                                                              |
-| `hooks_particles.cpp` | Multimesh and particle hooks and their recording helpers                                                                              |
-| `hooks_lean.cpp`      | Registry-only thunks and the hooks shared by both thunk kinds                                                                         |
-| `hooks_json.cpp`      | Counter snapshots and JSON writers                                                                                                    |
+| Source                | Owns                                                                                                                                            |
+| --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `hooks.cpp`           | Hook planning, image bindings, placeholders, `OffmainGuard`, test controls, counter access, and resource adoption, release, and reset           |
+| `hooks_state.cpp`     | Shared state, startup initialization, and the `kSpecs` hook table                                                                               |
+| `hooks_canvas.cpp`    | Canvas item creation, clearing, drawing and setters, and their capture helpers                                                                  |
+| `hooks_textures.cpp`  | Texture payloads and their worker, texture and CanvasTexture hooks, and texture cache reporting                                                 |
+| `hooks_meshes.cpp`    | Mesh payloads, mesh hooks, and mesh adoption                                                                                                    |
+| `hooks_materials.cpp` | Shader and material hooks, shader source and material parameter capture, canvas modulation, light attachment, and global shader parameter calls |
+| `hooks_viewports.cpp` | Viewport and canvas hooks, texture proxies, scenarios, and the draw hook                                                                        |
+| `hooks_particles.cpp` | Multimesh and particle hooks and their recording helpers                                                                                        |
+| `hooks_lean.cpp`      | Registry-only thunks and the hooks shared by both thunk kinds                                                                                   |
+| `hooks_json.cpp`      | Counter snapshots and JSON writers                                                                                                              |
 
 `hooks_internal.h` holds the shared types, `extern` state declarations, `thunk_ptr` declarations,
 and 24 inline helpers. The source file that defines a hook also defines its `thunk_ptr<Id>()`.
