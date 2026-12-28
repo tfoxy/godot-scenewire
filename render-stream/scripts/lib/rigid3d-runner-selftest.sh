@@ -248,13 +248,19 @@ fi
 # The waits of a window end by the test's signal. Their limit only ends a hang, so that the window
 # stays open until the signal is sent. One that reaches it says so, and its case fails.
 window_wait() {
-	local status=0
-	read -r -t "$RIGID3D_TEST_TIMEOUT" -u "$1" || status=$?
-	if ((status == 142)); then : >"$out/window-expired"; fi
+	local ready="${1:-}" deadline
+	deadline=$((${EPOCHREALTIME/[.,]/} + RIGID3D_TEST_TIMEOUT * 1000000))
+	# A timed read can abandon the cleanup trap if its deadline passes during the trap.
+	# Short foreground sleeps let Bash handle a signal without a read deadline.
+	while (( ${EPOCHREALTIME/[.,]/} < deadline )); do
+		if [[ -n "$ready" && -e "$ready" ]]; then return 0; fi
+		sleep 0.05
+	done
+	: >"$out/window-expired"
 }
 pause_window() {
 	echo "window $window $BASHPID" >&9
-	window_wait 8
+	window_wait
 }
 # RIGID3D_TEST_MESSAGES makes the lock and the display say what the real ones do, the lock from a
 # program of its own, which holds after it has spoken.
@@ -526,8 +532,8 @@ ctypes.CDLL(None).syscall({"x86_64": 60, "aarch64": 93}[platform.machine()], 0)'
 	grep SigIgn /proc/self/status >>"$out/launched-ignores" || true
 	if [[ "$mode" == commands && "$window" == "$name" ]]; then pause_window; fi
 	if [[ "$window" == parent && "$name" == host ]]; then
-		echo ready >&7
-		window_wait 8
+		: >"$out/parent-ready"
+		window_wait
 	fi
 }
 gs_verify_display_ownership() {
@@ -544,8 +550,6 @@ gs_verify_display_ownership() {
 	fi
 }
 if [[ -n "$window" ]]; then
-	mkfifo "$out/pause" "$out/parent-ready"
-	exec 8<>"$out/pause" 7<>"$out/parent-ready"
 	parent_pid=$BASHPID
 	window_reached=false
 	window_debug() {
@@ -553,7 +557,7 @@ if [[ -n "$window" ]]; then
 		if [[ "$BASHPID" == "$parent_pid" ]]; then
 			if [[ "$window" == parent && "$1" == 'leg_pid=$!' ]]; then
 				window_reached=true
-				window_wait 7
+				window_wait "$out/parent-ready"
 				pause_window
 			fi
 			return
