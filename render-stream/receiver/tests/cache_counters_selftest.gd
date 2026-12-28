@@ -1,6 +1,115 @@
 extends SceneTree
 ## Disk counters match a real scan after every mutation, and getters never inspect the disk.
 
+class CountingCache extends RsResourceCache:
+	var scans := 0
+
+	func _evict_disk_over_budget() -> void:
+		scans += 1
+		super()
+
+
+func _seed(base: String, name: String, letters := "AB") -> CountingCache:
+	var path := base.path_join(name)
+	var seed := RsResourceCache.new()
+	_check(name + " seed", seed.open(path, "fresh", "") == "")
+	for letter: String in letters:
+		_check(name + " write " + letter, seed.add_fetched(letter.sha256_text(), letter.to_utf8_buffer(), name) == "")
+	var cache := CountingCache.new()
+	cache.cache_budget_bytes = 1
+	_check(name + " warm", cache.open(path, "warm", "") == "")
+	return cache
+
+
+func _after_apply(base: String) -> void:
+	var a := "A".sha256_text()
+	var b := "B".sha256_text()
+	var cache := _seed(base, "protected")
+	cache.set_needed([a, b])
+	cache.evict_after_apply()
+	_check("needed alone skips scan", cache.scans == 0)
+	cache.set_needed([])
+	cache.set_incoming([a, b])
+	cache.evict_after_apply()
+	_check("incoming alone skips scan", cache.scans == 0)
+	cache.set_needed([])
+	cache.hold([a, b])
+	cache.evict_after_apply()
+	_check("held alone skips scan", cache.scans == 0)
+	cache.clear_held()
+	cache.set_needed([a])
+	cache.no_evict = true
+	cache.evict_after_apply()
+	_check("disabled skips scan", cache.scans == 0)
+	cache.no_evict = false
+	cache.evict_after_apply()
+	_check("shrink removes only free file", cache.scans == 1 and cache.cache_has(a) and not cache.cache_has(b))
+	cache.set_needed([])
+	cache.evict_after_apply()
+	_check("within budget skips scan", cache.scans == 1)
+	_scan(cache)
+
+	cache = _seed(base, "missing")
+	_check("remove outside cache", DirAccess.remove_absolute(cache.dir.path_join("sha256").path_join(a + ".grt")) == OK)
+	cache.evict_after_apply()
+	_check("scan corrects both totals", cache.scans == 1 and cache.entries() == 1 and cache.bytes() == 1 and cache.cache_has(b))
+	cache.evict_after_apply()
+	_check("corrected totals skip scan", cache.scans == 1)
+
+	cache = _seed(base, "missing-over", "ABC")
+	cache.set_needed([b, "C".sha256_text()])
+	_check("remove only free file", DirAccess.remove_absolute(cache.dir.path_join("sha256").path_join(a + ".grt")) == OK)
+	cache.evict_after_apply()
+	cache.evict_after_apply()
+	_check("missing file does not trigger another scan", cache.scans == 1 and cache.entries() == 2 and cache.bytes() == 2)
+	_check("write retries despite blocked hash", cache.add_fetched(b, "B".to_utf8_buffer(), "rewrite") == "" and cache.scans == 2)
+
+	cache = _seed(base, "warm", "ABCD")
+	cache.cache_budget_bytes = 2
+	var order: Array[String] = cache._disk_order.keys()
+	cache.set_needed([order[0]])
+	cache.evict_after_apply()
+	_check("first apply keeps needed and most recent", cache.scans == 1 and cache.cache_has(order[0]) and cache.cache_has(order[3]))
+	_check("first apply evicts oldest free files", not cache.cache_has(order[1]) and not cache.cache_has(order[2]))
+	_scan(cache)
+
+	if OS.has_feature("linux") or OS.has_feature("macos"):
+		_permissions(base, a, b)
+
+
+func _permissions(base: String, a: String, b: String) -> void:
+	var cache := _seed(base, "read-only")
+	var folder := cache.dir.path_join("sha256")
+	var mode := FileAccess.get_unix_permissions(folder)
+	cache.set_needed([b])
+	_check("make directory read-only", FileAccess.set_unix_permissions(folder, FileAccess.UNIX_READ_OWNER | FileAccess.UNIX_EXECUTE_OWNER) == OK)
+	cache.evict_after_apply()
+	_check("deletion failed", cache.scans == 1 and cache.cache_has(a) and cache.evictions_disk == 0 and cache.bytes() == 2)
+	_check("restore directory", FileAccess.set_unix_permissions(folder, mode) == OK)
+	cache.evict_after_apply()
+	_check("failed deletion not retried", cache.scans == 1)
+	cache.set_needed([])
+	cache.evict_after_apply()
+	_check("newly free file triggers retry", cache.scans == 2 and cache.evictions_disk == 1)
+	_scan(cache)
+
+	cache = _seed(base, "unreadable")
+	var path := cache.dir.path_join("sha256").path_join(a + ".grt")
+	mode = FileAccess.get_unix_permissions(path)
+	_check("remove read permission", FileAccess.set_unix_permissions(path, 0) == OK)
+	_check("payload unreadable", FileAccess.open(path, FileAccess.READ) == null and FileAccess.get_size(path) == 1)
+	cache.set_needed([b])
+	cache.evict_after_apply()
+	_check("unreadable counts", cache.scans == 1 and cache.entries() == 2 and cache.bytes() == 2)
+	cache.evict_after_apply()
+	_check("unreadable skips second scan", cache.scans == 1)
+	cache.set_needed([])
+	cache.evict_after_apply()
+	_check("readable file goes", cache.scans == 2 and not cache.cache_has(b) and cache.entries() == 1 and cache.bytes() == 1)
+	_check("restore read permission", FileAccess.set_unix_permissions(path, mode) == OK)
+	_scan(cache)
+
+
 class ShortWriteCache extends RsResourceCache:
 	var truncate_to: int = -1
 
@@ -94,7 +203,16 @@ func _run() -> void:
 	DirAccess.rename_absolute(base + "-detached", base)
 	for name: String in DirAccess.get_files_at(base.path_join("sha256")):
 		DirAccess.remove_absolute(base.path_join("sha256").path_join(name))
+	# get_files_at omits the hidden staging file.
+	DirAccess.remove_absolute(base.path_join("sha256/.ignored.tmp"))
 	DirAccess.remove_absolute(base.path_join("sha256"))
+	_after_apply(base)
+	for name: String in DirAccess.get_directories_at(base):
+		var folder := base.path_join(name).path_join("sha256")
+		for file: String in DirAccess.get_files_at(folder):
+			DirAccess.remove_absolute(folder.path_join(file))
+		DirAccess.remove_absolute(folder)
+		DirAccess.remove_absolute(base.path_join(name))
 	DirAccess.remove_absolute(base)
 	if _failed == 0:
 		print("[cache-counters-selftest] ok (%d checks)" % _checks)

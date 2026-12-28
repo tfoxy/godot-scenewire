@@ -1097,6 +1097,9 @@ func _fetch_and_apply(stream_index: int, seq: int, prefetched: Dictionary = {}, 
 	if not refused_uploads.is_empty():
 		_note_variant_fallbacks(refused_uploads, stream_index, seq)
 		_fallback_due = true
+	else:
+		# A refused upload may still need its fallback from disk. Its next apply evicts.
+		_cache.evict_after_apply()
 	if stats.has("ablation_json"):
 		_ablation = JSON.parse_string(str(stats["ablation_json"]))
 	var applied: Dictionary = stats["resources"]

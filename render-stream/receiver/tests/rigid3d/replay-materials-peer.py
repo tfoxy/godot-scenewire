@@ -726,10 +726,21 @@ def check_requests(requests, states):
 
 
 def check_budgets(leg, report):
-    """The receiver ran with the leg's budgets, so one GET per hash says something."""
+    """Only the last picture's payloads should survive under these budgets."""
     cache = report.get("cache") or {}
     found = [cache.get("memory_budget_bytes"), cache.get("cache_budget_bytes")]
     require(found == [CACHE_LEGS[leg]] * 2, f"{leg}: the receiver's cache budgets were {found}")
+    states = leg_states(leg)
+    last = state_hashes(states[-1])
+    store = payloads()
+    fetched = set().union(*map(state_hashes, states))
+    for block, field, expected in (
+        ("cache", "entries_after", len(last)),
+        ("cache", "bytes_after", sum(len(store[h]) for h in last)),
+        ("resources_summary", "evictions_disk", len(fetched - last)),
+    ):
+        actual = report.get(block, {}).get(field)
+        require(actual == expected, f"{leg}: expected {field} {expected}, got {actual}")
 
 
 def require_unchanged(frames):
@@ -1317,7 +1328,11 @@ def synthetic(leg, directory):
     count = len(states)
     report = dict(status="ok", streams=[dict(end_seen=True)], live=dict(acks_sent=dict.fromkeys(STAGES, count)))
     if leg in CACHE_LEGS:
-        report["cache"] = dict(memory_budget_bytes=CACHE_LEGS[leg], cache_budget_bytes=CACHE_LEGS[leg])
+        last = state_hashes(states[-1])
+        store = payloads()
+        report["cache"] = dict(memory_budget_bytes=CACHE_LEGS[leg], cache_budget_bytes=CACHE_LEGS[leg],
+                               entries_after=len(last), bytes_after=sum(len(store[h]) for h in last))
+        report["resources_summary"] = dict(evictions_disk=len(requests) - len(last))
     if leg in FAILURES:
         report = dict(status="replay-failure", failure=dict(
             seq=2, reason=FAILURES[leg].code, detail="GET " + failure_detail(leg)))
@@ -1804,6 +1819,10 @@ def self_test():
             report = json.loads((directories[leg] / "applied.json").read_text())
             rejected(lambda: check_budgets(leg, dict(report, cache={})), "cache budgets were",
                      f"a {leg} run without its budgets")
+            for block, field in (("cache", "entries_after"), ("cache", "bytes_after"),
+                                 ("resources_summary", "evictions_disk")):
+                altered = {**report, block: {**report[block], field: report[block][field] + 1}}
+                rejected(lambda: check_budgets(leg, altered), f"expected {field}", f"a wrong {leg} {field}")
             rejected(lambda: check_requests([*data[leg][2], data[leg][2][-1]], states), "expected one GET",
                      f"a second GET under budgets of {budget} bytes")
 

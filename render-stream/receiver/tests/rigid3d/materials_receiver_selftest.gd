@@ -192,6 +192,110 @@ func _check_sessions(version: int) -> void:
 	view.close()
 
 
+func _warm_view(label: String, version: int, bodies: Array, budget: int) -> FetchTest.ApplyView:
+	var path := _base.path_join(label)
+	var seed := RsResourceCache.new()
+	_check(label + " seed", seed.open(path, "fresh", "") == "")
+	for body: PackedByteArray in bodies:
+		_check(label + " seed file", seed.add_fetched(RsWire.sha256_hex(body), body, "test") == "")
+	var view := FetchTest.ApplyView.new()
+	view._rigid3d_version = version
+	view._cache.memory_budget_bytes = 96
+	view._cache.cache_budget_bytes = budget
+	_check(label + " opens", view._cache.open(path, "warm", "") == "")
+	view._fetcher = RsResourceFetcher.new("127.0.0.1", 1, "/", 1, 0)
+	return view
+
+
+func _apply(view: FetchTest.ApplyView, seq: int, label: String) -> void:
+	var ok: bool = view._fetch_and_apply(1, seq)["ok"]
+	_check(label + " applies %d" % seq, ok)
+
+
+func _check_release(version: int, budget: int) -> void:
+	var label := "release-%d-%d" % [version, budget]
+	var first := _payload(64, 1)
+	var second := _payload(64, 2)
+	var a := RsWire.sha256_hex(first)
+	var b := RsWire.sha256_hex(second)
+	var view := _warm_view(label, version, [first, second], budget)
+	view.accept_picture(1, [a, b])
+	_apply(view, 1, label)
+	_check(label + " both needed", view._cache.cache_has(a) and view._cache.cache_has(b))
+	view.accept_picture(2, [b])
+	view.core.released = PackedStringArray([a])
+	view._take_released()
+	_check(label + " release on accept keeps both files", view._cache.cache_has(a) and view._cache.cache_has(b))
+	_apply(view, 2, label)
+	_check(label + " last release without write", view._cache.cache_has(a) == (budget == 0) and view._cache.cache_has(b))
+	_check(label + " no write", view._cache.entries() == (2 if budget == 0 else 1) and view._cache.evictions_disk == int(budget > 0))
+	view.close()
+
+
+func _check_replacement() -> void:
+	var first := _payload(64, 1)
+	var second := _payload(64, 2)
+	var a := RsWire.sha256_hex(first)
+	var b := RsWire.sha256_hex(second)
+	var view := _warm_view("replacement", 2, [first], 1)
+	view.accept_picture(1, [a])
+	_apply(view, 1, "replacement")
+	view.accept_picture(2, [b])
+	_check("replacement misses B", view._http_misses() == [b])
+	_check("replacement fetched B", view._cache.add_fetched(b, second, "test") == "")
+	_check("drawn A and incoming B held", view._cache.cache_has(a) and view._cache.cache_has(b))
+	view.core.released = PackedStringArray([a])
+	_apply(view, 2, "replacement")
+	_check("replacement apply removes released A only", view._cache.cache_hashes() == [b])
+	view.close()
+
+	view = _warm_view("other-held", 2, [first, second], 1)
+	view._cache.hold([a])
+	view.accept_picture(1, [b])
+	_apply(view, 1, "other-held")
+	_check("other picture's hold survives apply", view._cache.cache_has(a) and view._cache.cache_has(b))
+	view.close()
+
+
+func _check_warm_pair() -> void:
+	var first := _payload(64, 1)
+	var second := _payload(64, 2)
+	var a := RsWire.sha256_hex(first)
+	var b := RsWire.sha256_hex(second)
+	var view := _warm_view("warm-pair", 0, [first, second], 96)
+	view.accept_picture(1, [a])
+	_apply(view, 1, "warm-pair")
+	_check("warm A removes B", view._cache.cache_hashes() == [a])
+	view.accept_picture(2, [a, b])
+	var misses := view._http_misses()
+	_check("warm pair misses B once", misses == [b])
+	if misses == [b]:
+		_check("warm pair fetches B", view._cache.add_fetched(b, second, "test") == "")
+	_check("warm pair now complete", view._http_misses().is_empty())
+	_apply(view, 2, "warm-pair")
+	_check("warm pair quiet after apply", view._http_misses().is_empty() and view.core.applied == [[a], [a, b]])
+	view.close()
+
+
+func _check_refused_upload() -> void:
+	var variant := RsResourceCache.KTX2_IDENTIFIER_HEX.hex_decode()
+	var fallback := _payload(64, 2)
+	var a := RsWire.sha256_hex(variant)
+	var b := RsWire.sha256_hex(fallback)
+	var view := _warm_view("refused-upload", 0, [variant, fallback], 64)
+	view.core.variants = [a]
+	view.core.upload_fallback = b
+	view.accept_picture(1, [a])
+	_apply(view, 1, "refused-upload")
+	_check("refused upload preserves warm fallback", view._fallback_due and view._cache.cache_has(b))
+	_check("fallback needs no GET or store", view._http_misses().is_empty() and view._cache.store_dir == "")
+	if view._cache.cache_has(b):
+		_apply(view, 1, "fallback")
+		_check("fallback recovers", not view._fallback_due and view.core.applied == [[b]])
+		_check("fallback returns to budget", view._cache.cache_hashes() == [b] and view._cache.bytes() == 64)
+	view.close()
+
+
 func _check_bodies(version: int) -> void:
 	var label: String = "version %d" % version
 	var view := View.new()
@@ -258,6 +362,12 @@ func _run() -> void:
 		return
 	_base = ProjectSettings.globalize_path("res://../../.local/materials-receiver-%d" % OS.get_process_id())
 	DirAccess.make_dir_recursive_absolute(_base)
+	for version: int in [0, 2]:
+		_check_release(version, 96)
+		_check_release(version, 0)
+	_check_replacement()
+	_check_warm_pair()
+	_check_refused_upload()
 	for version: int in [0, 1]:
 		_check_incoming(version, true)
 		_check_incoming(version, false)

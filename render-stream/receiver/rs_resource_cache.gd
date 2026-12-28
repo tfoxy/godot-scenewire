@@ -44,6 +44,9 @@ extends RefCounted
 ## payload needed for the last apply or the newest incoming picture. These two sets can exceed
 ## both budgets until the incoming picture replaces the drawn one. Each new set of incoming
 ## needs replaces the previous one, even when several pictures fold into a single apply.
+## Disk eviction runs after each write and each successful picture apply. While fetches are
+## pending the directory may stay over budget until apply. When payloads do not fit together,
+## those evicted from both caches are fetched again each time they return.
 ## `no_evict` (RS_RECEIVER_SABOTAGE=no-evict)
 ## disables both budgets so a soak's residency-bounded check can fail on purpose.
 ## A rigid3d version 2 receiver also holds (hold()) every hash its incoming and drawn pictures
@@ -119,6 +122,8 @@ var _memory_total: int = 0
 ## hash -> the same, for the disk cache's files. Seeded from mtime for a warm cache's existing
 ## files (open()), updated on every write and cache-hit read.
 var _disk_order: Dictionary[String, int] = {}
+## Free hashes the last scan could not remove. Retry on a write or another hash becoming free.
+var _disk_blocked: Dictionary[String, bool] = {}
 ## Payload-file totals, seeded at open and maintained on successful writes and deletions.
 ## The cache directory is owned by this instance while open.
 var _disk_entries: int = 0
@@ -139,6 +144,7 @@ var _ever_evicted: Dictionary[String, bool] = {}
 ## created) or warm (it must exist). Returns "" or an error string (cache-not-fresh,
 ## resource-unavailable for a warm cache that is missing).
 func open(cache_dir: String, cache_mode: String, origin_dir: String) -> String:
+	_disk_blocked.clear()
 	dir = cache_dir
 	mode = cache_mode
 	store_dir = origin_dir
@@ -197,7 +203,7 @@ func bytes() -> int:
 	return _disk_bytes
 
 
-## Stat known payload paths without opening them, only for seeding and replacement accounting.
+## Stat known payload paths without opening them, for seeding, replacement and eviction accounting.
 ## A failed stat contributes zero bytes; per-frame accessors never inspect the filesystem.
 static func _file_bytes(path: String) -> int:
 	return maxi(FileAccess.get_size(path), 0)
@@ -312,42 +318,60 @@ func _must_retain_inline(hash: String) -> bool:
 	return retention_core != null and retention_core.check_fetch(hash) != ""
 
 
-## G6s: the same, for the cache directory's files, bounded by `cache_budget_bytes` (0: unlimited,
-## matching RS_RECEIVER_CACHE_BUDGET_BYTES's default). Called after every write to the cache.
+## A completed picture may have freed files without writing anything. Avoid directory I/O
+## unless the maintained totals and the last scan leave a candidate for eviction.
+func evict_after_apply() -> void:
+	if no_evict or dir == "" or cache_budget_bytes <= 0 or _disk_bytes <= cache_budget_bytes:
+		return
+	for hash: String in _disk_order:
+		if not _protected(hash) and not _disk_blocked.has(hash):
+			_evict_disk_over_budget()
+			return
+
+
+## Every write with a disk budget scans, even when the last scan found nothing it could remove.
 func _evict_disk_over_budget() -> void:
 	if no_evict or dir == "" or cache_budget_bytes <= 0:
 		return
+	_disk_blocked.clear()
+	_disk_entries = 0
+	_disk_bytes = 0
 	var base: String = dir.path_join(CACHE_SUBDIR)
 	var sized: Array[Dictionary] = []
-	var total: int = 0
 	for file_name: String in DirAccess.get_files_at(base):
 		if not _is_payload_file(file_name):
 			continue
-		var file: FileAccess = FileAccess.open(base.path_join(file_name), FileAccess.READ)
+		var path := base.path_join(file_name)
+		var file_bytes := _file_bytes(path)
+		_disk_entries += 1
+		_disk_bytes += file_bytes
+		var file := FileAccess.open(path, FileAccess.READ)
 		if file == null:
-			continue
-		var file_bytes: int = file.get_length()
+			continue  # Unreadable files still count, but are never removed.
 		file.close()
-		total += file_bytes
 		sized.append({"hash": file_name.get_basename(), "name": file_name, "bytes": file_bytes})
-	if total <= cache_budget_bytes:
+	if _disk_bytes <= cache_budget_bytes:
 		return
 	sized.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return _disk_order.get(a["hash"], 0) < _disk_order.get(b["hash"], 0))
 	for entry: Dictionary in sized:
-		if total <= cache_budget_bytes:
-			break
+		if _disk_bytes <= cache_budget_bytes:
+			return
 		var hash: String = entry["hash"]
 		if _protected(hash):
 			continue
 		var victim_name: String = entry["name"]
 		if DirAccess.remove_absolute(base.path_join(victim_name)) != OK:
 			continue
-		total -= RsWire.as_int(entry["bytes"])
 		_disk_entries -= 1
 		_disk_bytes -= RsWire.as_int(entry["bytes"])
 		_disk_order.erase(hash)
 		_ever_evicted[hash] = true
 		evictions_disk += 1
+	if _disk_bytes > cache_budget_bytes:
+		# Include missing files still in the access order along with unreadable or failed ones.
+		for hash: String in _disk_order:
+			if not _protected(hash):
+				_disk_blocked[hash] = true
 
 
 ## Whether a verified payload for `hash` is in memory already.

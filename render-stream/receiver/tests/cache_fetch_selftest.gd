@@ -14,6 +14,8 @@ class Core extends RefCounted:
 	var supplied: Array = []
 	var applied: Array = []
 	var released := PackedStringArray()
+	var upload_fallback := ""
+	var refused_upload := ""
 	var variants: Array = []
 	var screened: Array = []
 
@@ -47,8 +49,14 @@ class Core extends RefCounted:
 		if supplied != needed()["hashes"]:
 			return "missing payload"
 		supplied = []
-		drawn = picture.duplicate()
-		applied.append(drawn)
+		if upload_fallback != "":
+			refused_upload = picture.front()
+			picture = [upload_fallback]
+			upload_fallback = ""
+			variants.clear()
+		else:
+			drawn = picture.duplicate()
+			applied.append(drawn)
 		var resources := Receiver._empty_resources()
 		for key: String in Receiver.BACKBUFFER_COUNTERS:
 			resources[key] = 0
@@ -64,7 +72,9 @@ class Core extends RefCounted:
 		return "[]"
 
 	func take_refused_uploads() -> String:
-		return ""
+		var out := refused_upload
+		refused_upload = ""
+		return out
 
 	func take_released() -> PackedStringArray:
 		var out := released
@@ -203,6 +213,16 @@ func _case(label: String, pictures: Array, counts: Array, memory: int, disk: int
 		_check(label + " applied %d, GETs %s" % [seq, origin.gets], view.core.applied == expected and view._pending_apply.is_empty())
 		if not view._pending_apply.is_empty():
 			break
+		if seq == 1 and warm.length() > 1:
+			_check(label + " only A after first apply", view._cache.cache_hashes() == _names("A") and view._cache.bytes() == SIZE)
+	if warm == "AB":
+		var quiet := true
+		for frame: int in range(120):
+			origin.poll()
+			if not view._pending_apply.is_empty() or not view._http_misses().is_empty():
+				quiet = false
+				break
+		_check(label + " no further misses", quiet)
 	var actual := []
 	for h: String in _names("ABC"):
 		actual.append(origin.gets.get(h, 0))
@@ -251,7 +271,8 @@ func _run() -> void:
 		_case("one-%d" % version, ["A"], [1, 0, 0], 1, 1, "", version)
 		_case("pair-%d" % version, ["AB"], [1, 1, 0], TIGHT, TIGHT, "", version)
 	_case("add", ["A", "AB"], [1, 1, 0], TIGHT, TIGHT)
-	_case("warm-pair", ["A", "AB"], [0, 0, 0], TIGHT, TIGHT, "AB")
+	_case("warm-pair", ["A", "AB"], [0, 1, 0], TIGHT, TIGHT, "AB")
+	_case("warm-three", ["A", "B", "C", "A"], [1, 1, 1], TIGHT, TIGHT, "ABC")
 	_case("warm-B", ["A", "AB"], [1, 1, 0], TIGHT, TIGHT, "B")
 	_case("fold", ["A", "B"], [1, 1, 1], TIGHT, TIGHT, "", 0, true)
 	_case("alternate", ["A", "B", "A", "B", "A", "B", "A", "B", "A", "B"], [1, 1, 0], TIGHT, TIGHT)

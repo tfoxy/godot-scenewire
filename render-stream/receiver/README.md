@@ -121,7 +121,7 @@ gamescope.
 | `RS_RECEIVER_CACHE_MODE`                                            | `fresh` (default: the directory must be absent or empty, else `cache-not-fresh`) or `warm` (it must exist).                                                                                              |
 | `RS_RECEIVER_STORE_DIR`                                             | File mode: the capture's store, the origin for `fetch: "directory"`.                                                                                                                                     |
 | `RS_RECEIVER_SHADER_LIBRARY`                                        | Operator-local library (`sha256/<hash>.grp`) for shaders the host withholds. Without it a withheld shader is skipped and reported `shader-withheld`. Never fetched, never cached.                        |
-| `RS_RECEIVER_MEMORY_BUDGET_BYTES`, `RS_RECEIVER_CACHE_BUDGET_BYTES` | LRU byte budgets for memory and disk (default unlimited). Payloads needed for the last apply and the newest incoming picture stay protected even if together they exceed both budgets.                   |
+| `RS_RECEIVER_MEMORY_BUDGET_BYTES`, `RS_RECEIVER_CACHE_BUDGET_BYTES` | LRU byte budgets (default unlimited). Both protect payloads needed for the last apply and the newest incoming picture. Disk eviction runs after each write and each applied picture.                     |
 | `RS_RECEIVER_FETCH_TIMEOUT_MS`                                      | A GET not complete after this long is `resource-unavailable` (default 10000).                                                                                                                            |
 | `RS_RECEIVER_FETCH_DELAY_MS`                                        | Injected delay before each fetch (default 0).                                                                                                                                                            |
 | `RS_RECEIVER_ACCEPT_ENCODING`                                       | `Accept-Encoding` on native payload GETs: `auto` (default, `zstd, gzip`), `zstd`, `gzip`, `off`. Bodies are verified after decoding.                                                                     |
@@ -130,9 +130,15 @@ gamescope.
 | `RS_RECEIVER_VARIANT_POLICY`                                        | `keep` (default) or `upgrade`: whether a better variant that appears later is refetched.                                                                                                                 |
 | `RS_RECEIVER_CORE`, `RS_RECEIVER_CORE_EXT`                          | `rust` (the only core) and the adapter's `.gdextension` (default `res://ext/rs_core.gdextension`).                                                                                                       |
 
+The protected payloads can exceed both budgets. While the newest picture waits for fetches,
+the directory can stay over budget until that picture is applied. When payloads do not fit
+together, those evicted from both caches are fetched again each time they return.
+
 `RsResourceCache.entries()` and `bytes()` return maintained payload-file totals in constant time,
 with no filesystem I/O. A warm open scans once (one size read per payload); writes, replacements
 and evictions update the totals. The receiver owns its cache directory while it is open.
+Never use a capture's store or the shader library as the cache directory: with a disk budget,
+the receiver deletes files already there, also in a replay that writes nothing.
 
 ## Run: live mode
 
