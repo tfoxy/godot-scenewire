@@ -498,6 +498,79 @@ runs:
         path: ~/.cache/godot-render-stream/templates/4.5.1-stable
         key: ${{ steps.templates-cache.outputs.cache-primary-key }}
 
+    # Only jobs with the native adapter run the receiver. Leave the host's
+    # godot shim and template directory alone, including on a cache miss.
+    - name: Receiver engine pins
+      id: receiver-pins
+      if: inputs.rs-core-ext == 'true' && (inputs.godot == 'true' || inputs.templates == 'true')
+      shell: bash
+      run: |
+        source render-stream/scripts/lib/receiver-engine.sh
+        {
+          echo "version=$RECEIVER_VERSION"
+          echo "editor=$RECEIVER_EDITOR_SHA256"
+          echo "linux=$RECEIVER_TEMPLATE_SHA256"
+        } >>"$GITHUB_OUTPUT"
+
+    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      id: receiver-editor-cache
+      if: inputs.rs-core-ext == 'true' && inputs.godot == 'true'
+      with:
+        path: ~/.local/share/mise/installs/godot/${{ steps.receiver-pins.outputs.version }}/bin/godot
+        key: receiver-editor-linux-x86_64-${{ steps.receiver-pins.outputs.version }}-${{ steps.receiver-pins.outputs.editor }}
+
+    - name: Receiver editor
+      if: inputs.rs-core-ext == 'true' && inputs.godot == 'true'
+      shell: bash
+      run: |
+        source render-stream/scripts/lib/receiver-engine.sh
+        if ! receiver_editor_setup "" 2>/dev/null; then
+          d="$(mktemp -d)"
+          trap 'rm -rf "$d"' EXIT
+          asset="Godot_v${RECEIVER_VERSION}_linux.x86_64"
+          curl -fsSL --retry 3 -o "$d/editor.zip" \
+            "https://github.com/godotengine/godot/releases/download/$RECEIVER_VERSION/$asset.zip"
+          echo "$RECEIVER_EDITOR_ZIP_SHA256  $d/editor.zip" | sha256sum -c --quiet -
+          unzip -q "$d/editor.zip" "$asset" -d "$d"
+          install -Dm755 "$d/$asset" "$RECEIVER_EDITOR"
+          receiver_editor_setup ""
+        fi
+
+    - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      if: inputs.rs-core-ext == 'true' && inputs.godot == 'true' && inputs.save == 'true' && steps.receiver-editor-cache.outputs.cache-hit != 'true'
+      with:
+        path: ~/.local/share/mise/installs/godot/${{ steps.receiver-pins.outputs.version }}/bin/godot
+        key: ${{ steps.receiver-editor-cache.outputs.cache-primary-key }}
+
+    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      id: receiver-template-cache
+      if: inputs.rs-core-ext == 'true' && inputs.templates == 'true'
+      with:
+        path: ~/.cache/godot-render-stream/templates/${{ steps.receiver-pins.outputs.version }}/linux_release.x86_64
+        key: receiver-template-linux-x86_64-${{ steps.receiver-pins.outputs.version }}-${{ steps.receiver-pins.outputs.linux }}
+
+    - name: Receiver export template
+      if: inputs.rs-core-ext == 'true' && inputs.templates == 'true'
+      shell: bash
+      run: |
+        source render-stream/scripts/lib/receiver-engine.sh
+        if ! receiver_template_setup 2>/dev/null; then
+          d="$(mktemp -d)"
+          trap 'rm -rf "$d"' EXIT
+          curl -fsSL --retry 3 -o "$d/templates.tpz" \
+            "https://github.com/godotengine/godot/releases/download/$RECEIVER_VERSION/Godot_v${RECEIVER_VERSION}_export_templates.tpz"
+          echo "$RECEIVER_TPZ_SHA256  $d/templates.tpz" | sha256sum -c --quiet -
+          unzip -q -j "$d/templates.tpz" '*/linux_release.x86_64' -d "$d"
+          install -Dm755 "$d/linux_release.x86_64" "$RECEIVER_TEMPLATE_SOURCE"
+          receiver_template_setup
+        fi
+
+    - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      if: inputs.rs-core-ext == 'true' && inputs.templates == 'true' && inputs.save == 'true' && steps.receiver-template-cache.outputs.cache-hit != 'true'
+      with:
+        path: ~/.cache/godot-render-stream/templates/${{ steps.receiver-pins.outputs.version }}/linux_release.x86_64
+        key: ${{ steps.receiver-template-cache.outputs.cache-primary-key }}
+
     - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       id: emsdk-cache
       if: inputs.emsdk == 'true'
@@ -708,7 +781,10 @@ runs:
     - name: Receiver project import
       if: inputs.rs-core-ext == 'true' && inputs.godot == 'true'
       shell: bash
-      run: mise exec -- godot --headless --path render-stream/receiver --import
+      run: |
+        source render-stream/scripts/lib/receiver-engine.sh
+        receiver_editor_setup "$GITHUB_WORKSPACE/render-stream/receiver"
+        receiver_import
 
     # The client checks' browser renderer: ANGLE's Vulkan backend on Mesa's
     # lavapipe (--use-angle=vulkan with mesa-vulkan-drivers, the only Vulkan device on a GPU-less

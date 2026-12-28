@@ -34,6 +34,7 @@ on:
       - render-stream/receiver/ext/*.cpp
       - render-stream/receiver/ext/*.h
       - render-stream/scripts/build-rs-core-ext.sh
+      - render-stream/scripts/lib/receiver-engine.sh
       - render-stream/scripts/build-rs-net.sh
       - render-stream/scripts/run-gate0.sh
       - .github/actions/rs-setup/**

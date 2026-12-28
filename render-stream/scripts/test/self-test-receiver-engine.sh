@@ -77,4 +77,21 @@ receiver_render_args "$RECEIVER_EDITOR" "$RECEIVER_DIR" --script res://test.gd
 [[ "${RENDER_ARGV[*]}" = "$RECEIVER_EDITOR --path $RECEIVER_DIR --rendering-driver opengl3 --display-driver x11 --script res://test.gd" ]]
 RS_RECEIVER_TEMPLATE="$tmp/other" receiver_prepare "$RECEIVER_DIR"
 [[ "$RECEIVER_BINARY" -ef "$tmp/other" ]]
+# Exercise the composite action's actual import command in a clean checkout
+# with a stand-in editor. No installed engines or native extension are needed.
+(
+	mkdir -p "$tmp/render-stream/receiver"
+	ln -s "$here" "$tmp/render-stream/scripts"
+	cd "$tmp"
+	workflow_import="$(awk '
+		/^    - name: Receiver project import$/ { step=1; next }
+		step && /^      run: [|]$/ { script=1; next }
+		step && /^    - / { exit }
+		script && /^        / { print substr($0, 9) }
+	' "$here/../../.github/actions/rs-setup/action.yml")"
+	[[ -n "$workflow_import" ]] || { echo "missing receiver import in rs-setup" >&2; exit 1; }
+	GITHUB_WORKSPACE="$PWD" bash -eu -c "$workflow_import"
+	[[ "$(<render-stream/receiver/imports)" == import ]]
+	[[ "$(<render-stream/receiver/.godot/receiver-editor.sha256)" == "$(receiver_sha "$RS_RECEIVER_EDITOR")" ]]
+)
 echo "receiver-engine: PASS"
