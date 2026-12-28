@@ -172,6 +172,100 @@ describe("transpileGodotItemShader (item-space module)", () => {
     expect(burn).toContain("step(1e9, acc)");
   });
 
+  it("keeps the integers of texel functions, remainders and int arrays", () => {
+    const { glsl } = transpileGodotItemShader(
+      server(`shader_type canvas_item;
+
+float edge(sampler2D picture, ivec2 at) {
+	ivec2 size = textureSize(picture, 0);
+	return texelFetch(picture, clamp(at, ivec2(0), size - 1), 0).a;
+}
+
+void fragment() {
+	int[2] steps = {1, 3};
+	vec2 s = 2.0 / vec2(textureSize(TEXTURE, (0)));
+	float sum = max(0, edge(TEXTURE, ivec2(UV / s)));
+	for (int i = 0; i < 4; i++) {
+		sum += float(i * 672393 % 17) / 17.0 + float(7 % steps[i % 2]);
+	}
+	COLOR = vec4(sum, texelFetch(TEXTURE, ivec2(1, 2), 0).rgb);
+}
+`),
+    );
+    expect(glsl).toContain("ivec2 size = textureSize(picture, 0);");
+    expect(glsl).toContain("clamp(at, ivec2(0.0), size - 1), 0).a");
+    expect(glsl).toContain("int[2] steps = int[2](1, 3);");
+    expect(glsl).toContain("vec2(textureSize(TEXTURE, (0)))");
+    expect(glsl).toContain("max(0.0, edge(");
+    expect(glsl).toContain("float(i * 672393 % 17) / 17.0");
+    expect(glsl).toContain("float(7 % steps[i % 2])");
+    expect(glsl).toContain("texelFetch(TEXTURE, ivec2(1.0, 2.0), 0).rgb");
+  });
+
+  it("writes Godot's array initialisers as constructors, in both stages", () => {
+    const t = transpileGodotItemShader(
+      server(`shader_type canvas_item;
+
+const vec2 RING[2] = {
+	vec2(1, 0), vec2(0, 1)
+};
+
+vec2 ring(int i) {
+	return RING[i];
+}
+
+void vertex() {
+	VERTEX += ring(1);
+}
+
+void fragment() {
+	const float a[] = {1.0, 2.0}, b[2] = {3.0, 4.0};
+	COLOR.rg = ring(0) * a[0] * b[1];
+}
+`),
+    );
+    // Declarations after a label and in a for header.
+    const labelled = transpileGodotItemShader(
+      server(`shader_type canvas_item;
+void fragment() {
+	switch (int(UV.x)) {
+		case 0: float w[2] = {0.25, 0.75}; COLOR.r = w[1]; break;
+		default: float[2] v = {0.5, 1.0}; COLOR.r = v[0];
+	}
+	for (float s[2] = {0.0, 2.0}; s[0] < s[1]; s[0] += 1.0) COLOR.g += 0.1;
+}
+`),
+    ).glsl;
+    expect(labelled).toContain("case 0: float w[2] = float[2](0.25, 0.75);");
+    expect(labelled).toContain("default: float[2] v = float[2](0.5, 1.0);");
+    expect(labelled).toContain("for (float s[2] = float[2](0.0, 2.0);");
+    // Lists that declare nothing are refused, but light() is dropped before they are read.
+    const assigned = "float w[2]; w = {0.25, 0.75};";
+    expect(() =>
+      transpileGodotItemShader(
+        `shader_type canvas_item;\nvoid fragment() { ${assigned} COLOR.r = w[0]; }`,
+      ),
+    ).toThrow(/brace initialiser/);
+    expect(
+      transpileGodotItemShader(
+        `shader_type canvas_item;\nvoid fragment() { COLOR.r = 0.5; }\nvoid light() { ${assigned} LIGHT = vec4(w[0]); }`,
+      ).glsl,
+    ).toContain("COLOR.r = 0.5;");
+    // A list of constants hides no code, so lighting outputs may stand beside it.
+    expect(
+      transpileGodotItemShader(
+        "shader_type canvas_item;\nconst float k[2] = {1.0, 2.0};\nvoid fragment() {\n NORMAL.x = 0.5;\n}",
+      ).lightingOutputs,
+    ).toEqual(["NORMAL"]);
+    const ring = "const vec2 RING[2] = vec2[2](";
+    expect(t.glsl).toContain(ring);
+    expect(t.vertexGlsl).toContain(ring);
+    expect(t.glsl).toContain("vec2(1.0, 0.0), vec2(0.0, 1.0)");
+    expect(t.glsl).toContain(
+      "const float a[] = float[](1.0, 2.0), b[2] = float[2](3.0, 4.0);",
+    );
+  });
+
   it("declares instance uniforms like any other, flagged instance", () => {
     const t = transpileGodotItemShader(INST);
     expect(t.glsl).toContain("uniform vec4 inst_color;");
@@ -873,11 +967,7 @@ describe("transpileGodotItemShader lighting outputs", () => {
         /helper "g"/,
       ],
       // A top-level block that is no function cannot be looked into.
-      [
-        "NORMAL.x = 0.5;",
-        "const float k[2] = {1.0, 2.0};",
-        /top-level .*block/,
-      ],
+      ["NORMAL.x = 0.5;", "block { float k; }", /top-level .*block/],
     ];
     for (const [body, top, why] of refused) {
       const src = lit(body, top);

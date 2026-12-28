@@ -872,6 +872,52 @@ function mat2VaryingCase(): ProgramCase {
   };
 }
 
+// ---- integers and array initialisers ------------------------------------------------------
+
+// GLSL ES has no implicit conversions and no brace lists: a literal turned float, or a list left
+// as Godot writes it, in either stage and the program does not compile.
+const INTEGERS = server(`shader_type canvas_item;
+const vec2 SHADES[2] = {
+	vec2(0.2, 0.8), vec2(0.4, 0.6)
+};
+void vertex() {
+	int[2] shifts = {8, 24};
+	VERTEX.x += float(shifts[3 % 2]);
+}
+void fragment() {
+	ivec2 size = textureSize(TEXTURE, 0);
+	vec4 green = texelFetch(TEXTURE, size - 1 - ivec2(0, 1), 0);
+	COLOR = vec4(SHADES[7 % size.x].x, green.g * 0.6 + green.r, SHADES[0].y, 1.0);
+}
+`);
+
+function integersCase(): ProgramCase {
+  return {
+    name: "programIntegers",
+    items: scene(
+      "programIntegers",
+      [at(4, 4, 16, 16, { texture: 2, program: 1 })],
+      [QUADRANTS],
+    ),
+    programs: [{ id: 1, code: INTEGERS }],
+    bindings: [{ slot: 0, program: 1 }],
+    expect: [
+      {
+        rect: [28, 4, 16, 16],
+        rgba: px(0.4, 0.6, 0.8),
+        maxDelta: 0,
+        why: "7 % 2 picks the second shade, the fetched texel is the green one",
+      },
+      {
+        rect: [4, 4, 16, 16],
+        rgba: px(...CLEAR),
+        maxDelta: 0,
+        why: "vertex() moved the quad by the second shift",
+      },
+    ],
+  };
+}
+
 // ---- lighting outputs without lights -----------------------------------------------------
 
 // Every lighting output is written; without a light pass none of them reaches the colour.
@@ -1131,6 +1177,7 @@ export function buildProgramCases(): ProgramCase[] {
     ...msdfCases(),
     vertexCase(),
     mat2VaryingCase(),
+    integersCase(),
     lightingOutputsCase(),
     {
       name: "programTint",

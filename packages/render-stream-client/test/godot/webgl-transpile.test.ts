@@ -706,6 +706,14 @@ describe("promoteIntLiterals", () => {
       "6.283185 + .5 + 1.0",
     );
   });
+  it("keeps the integers of texel functions and remainders", () => {
+    for (const kept of [
+      "vec2(textureSize(TEXTURE, 0))",
+      "texelFetch(TEXTURE, at, 0).r",
+      "float(int(UV.x) % 7)",
+    ])
+      expect(promoteIntLiterals(kept)).toBe(kept);
+  });
 });
 
 // A GODOT TEXT RESOURCE, not a `.gdshader` — the shape a VisualShader is saved as, and the

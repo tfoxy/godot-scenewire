@@ -67,6 +67,7 @@
 // the model matrix); `world_vertex_coords` without one changes nothing.
 
 import {
+  arrayConstructors,
   hasToken,
   matchBrace,
   parseShader,
@@ -652,7 +653,7 @@ export function transpileGodotItemShader(
     );
   }
   // light() runs per light only; an item-space renderer has none, so it never runs.
-  let withoutLight = dropFunction(cleaned, "light");
+  let withoutLight = arrayConstructors(dropFunction(cleaned, "light"));
   // Varyings: a name the renderer's stages use for themselves is renamed throughout.
   const declaredVaryings = parseItemVaryings(withoutLight);
   for (const v of declaredVaryings) {

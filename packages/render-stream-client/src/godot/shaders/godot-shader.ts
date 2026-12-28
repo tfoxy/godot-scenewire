@@ -887,13 +887,16 @@ export function promoteIntLiterals(
     bitwise?: boolean;
   } = {},
 ): string {
-  const ranges = skipRanges(src);
+  const ranges = [...skipRanges(src), ...integerArguments(src)];
   const intNames = [...intIdentifiers];
   return src.replace(/(?<![\w.])(\d+)(?![\w.])/g, (match, _digits, offset) => {
     if (ranges.some(([start, end]) => offset >= start && offset < end)) {
       return match;
     }
     if (options.bitwise && isBitOperand(src, offset, match.length)) {
+      return match;
+    }
+    if (isIntegerOnly(src, offset, match.length)) {
       return match;
     }
     if (
@@ -915,6 +918,78 @@ function isBitOperand(src: string, offset: number, length: number): boolean {
     /(?:<<|>>|(?<!&)&|(?<!\|)\||(?<!\^)\^)=?\s*[-+~]?\s*$/.test(before) ||
     /^\s*(?:<<|>>|&(?!&)|\|(?!\|)|\^(?!\^))/.test(after)
   );
+}
+
+/** Whether the literal is the direct operand of `%` or a `case` label, integers in both languages. */
+function isIntegerOnly(src: string, offset: number, length: number): boolean {
+  return (
+    /(?:%=?|\bcase\b)\s*[-+]?\s*$/.test(
+      src.slice(Math.max(0, offset - 96), offset),
+    ) || /^\s*%/.test(src.slice(offset + length, offset + length + 96))
+  );
+}
+
+/** The ranges whose bare literals an `int` parameter or element takes: the whole arguments after
+ *  the sampler of a texel function (`textureSize(TEXTURE, 0)`), and an int array's elements. */
+function integerArguments(src: string): Array<[number, number]> {
+  const ranges: Array<[number, number]> = [];
+  for (const m of src.matchAll(
+    /\b(?:(textureSize|texelFetch|texelFetchOffset)|int\s*\[[^\]]*\])\s*\(/g,
+  )) {
+    const open = m.index + m[0].length - 1;
+    let depth = 0;
+    let start = open + 1;
+    let argument = 0;
+    for (let i = open; i < src.length; i++) {
+      const c = src[i];
+      if (c === "(" || c === "[") depth++;
+      else if (c === ")" || c === "]") depth--;
+      if (depth === 0 || (depth === 1 && c === ",")) {
+        if (
+          (m[1] === undefined || argument > 0) &&
+          /^[\s(]*[-+]?\s*\d+[\s)]*$/.test(src.slice(start, i))
+        ) {
+          ranges.push([start, i]);
+        }
+        argument++;
+        start = i + 1;
+      }
+      if (depth === 0) break;
+    }
+  }
+  return ranges;
+}
+
+/** Godot's array initialisers as GLSL ES 3.00 constructors: `const vec2 A[2] = { a, b };` becomes
+ *  `const vec2 A[2] = vec2[2](a, b);`. The size may follow the type (`vec2[2] A`), and may be
+ *  empty. Takes source without comments. */
+export function arrayConstructors(src: string): string {
+  let out = "";
+  let rest = src;
+  for (;;) {
+    const m = /[A-Za-z_]\w*\s*(\[[^\]]*\])?\s*=\s*\{/.exec(rest);
+    if (!m) return out + rest;
+    const open = m.index + m[0].length - 1;
+    const close = matchBrace(rest, open);
+    // The declaration starts after the last `;`, `{` or `}`: a list before this one in the same
+    // declaration has no braces any more.
+    const before = out + rest.slice(0, m.index);
+    const statement = before.slice(
+      Math.max(...[...";{}"].map((c) => before.lastIndexOf(c))) + 1,
+    );
+    const type =
+      /^\s*(?:(?:case\b[^:]*|default\s*):\s*|for\s*\(\s*)*(?:const\s+)?(?:(?:lowp|mediump|highp)\s+)?([A-Za-z_]\w*)\s*(\[[^\]]*\])?/.exec(
+        statement,
+      );
+    const size = m[1] ?? type?.[2];
+    if (!type || size === undefined) {
+      throw new UnsupportedShaderError(
+        "a brace initialiser outside an array declaration is not supported",
+      );
+    }
+    out = `${out}${rest.slice(0, open)}${type[1]}${size}(${rest.slice(open + 1, close)})`;
+    rest = rest.slice(close + 1);
+  }
 }
 
 function skipRanges(src: string): Array<[number, number]> {
