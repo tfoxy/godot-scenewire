@@ -233,13 +233,24 @@ reap() {
 # error, 126 or 127 a helper that did not start, 128 and above one that was killed.
 pidfd_wait() {
 	exec "$wait_python" -B - "$1" "$2" "${3:-1}" <<'PY'
+import errno
 import os
 import select
 import sys
+pid = int(sys.argv[1])
 try:
-    fd = os.pidfd_open(int(sys.argv[1]))
+    fd = os.pidfd_open(pid)
 except ProcessLookupError:
     sys.exit(0)
+except OSError as error:
+    # A reaped leader whose group still has members can give EINVAL, as can a
+    # live thread ID. Only a missing /proc entry confirms the leader is gone.
+    if error.errno == errno.EINVAL:
+        try:
+            os.stat(f"/proc/{pid}")
+        except FileNotFoundError:
+            sys.exit(0)
+    raise
 try:
     if not select.select([fd], [], [], float(sys.argv[2]))[0]:
         try:

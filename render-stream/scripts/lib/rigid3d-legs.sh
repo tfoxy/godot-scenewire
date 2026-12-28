@@ -14,6 +14,7 @@ rigid3d_stall_probe=(python3 -B "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && 
 rigid3d_sweep=(/usr/bin/python3 -B -)
 sweep_marked() {
 	"${rigid3d_sweep[@]}" "$@" <<'PY'
+import errno
 import os
 import select
 import signal
@@ -66,10 +67,21 @@ def marked():
         try:
             if os.stat(f"/proc/{name}").st_uid != os.getuid():
                 continue
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+        try:
             # Held before the check, so a reused PID is never signalled.
             fd = os.pidfd_open(int(name))
         except (FileNotFoundError, ProcessLookupError):
             continue
+        except OSError as error:
+            # Same reaped-leader check as pidfd_wait.
+            if error.errno == errno.EINVAL:
+                try:
+                    os.stat(f"/proc/{name}")
+                except FileNotFoundError:
+                    continue
+            raise
         try:
             with open(f"/proc/{name}/environ", "rb") as environ:
                 match = mark in environ.read().split(b"\0")

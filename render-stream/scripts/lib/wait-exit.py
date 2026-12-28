@@ -6,6 +6,7 @@ A pid that names no process counts as exited. Prints the pids still running and 
 timeout. Linux only.
 """
 
+import errno
 import os
 import select
 import sys
@@ -21,6 +22,14 @@ def main(argv: list[str]) -> int:
             fd = os.pidfd_open(pid)
         except ProcessLookupError:
             continue
+        except OSError as error:
+            # Same reaped-leader check as pidfd_wait.
+            if error.errno == errno.EINVAL:
+                try:
+                    os.stat(f"/proc/{pid}")
+                except FileNotFoundError:
+                    continue
+            raise
         running[fd] = pid
         poller.register(fd, select.POLLIN)
     while running and (left := deadline - time.monotonic()) > 0:

@@ -2,6 +2,7 @@
 """Bounded, event-driven waits for fixture records and owned child processes."""
 import argparse
 import ctypes
+import errno
 import json
 import os
 from pathlib import Path
@@ -31,7 +32,17 @@ def wait_for(directory, predicate, timeout, pid=None):
         if pid is not None:
             try:
                 proc = os.pidfd_open(pid)
-            except ProcessLookupError:
+            except OSError as error:
+                # Same reaped-leader check as pidfd_wait.
+                if error.errno == errno.EINVAL:
+                    try:
+                        os.stat(f"/proc/{pid}")
+                    except FileNotFoundError:
+                        pass
+                    else:
+                        raise
+                elif not isinstance(error, ProcessLookupError):
+                    raise
                 # A final record may already have been flushed.
                 result = predicate()
                 if result:

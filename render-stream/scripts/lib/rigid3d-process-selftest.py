@@ -124,6 +124,81 @@ def waiter(directory, pid):
     return result
 
 
+def pidfd_cases(directory):
+    """A reaped group leader and a live thread can both give EINVAL."""
+    runner = HERE.parent / "run-rigid3d.sh"
+    record = directory / "final.jsonl"
+    ready = {"event": "ready", "seq": 1}
+    record.write_text(json.dumps(ready) + "\n")
+    wait = [sys.executable, "-B", HERE / "rigid3d-wait.py", record, "--timeout", "1", "--pid"]
+    # Give marked() the listing and owner from just before the leader exited.
+    # The pidfd open and any later lookup see the real process table.
+    listing = """
+import os, sys
+pid = sys.argv[1]
+stat = os.stat
+def owner(path):
+    assert path == f"/proc/{pid}"
+    os.stat = stat
+    return stat("/proc/self")
+os.listdir = lambda path: [pid]
+os.stat = owner
+exec(sys.stdin.read())
+"""
+    commands = [
+        ("pidfd_wait", ["bash", "-c", 'source "$1"; wait_python=/usr/bin/python3; pidfd_wait "$2" 1',
+                        "bash", runner]),
+        ("wait-exit", [sys.executable, "-B", HERE / "wait-exit.py", "1"]),
+        ("rigid3d-wait", wait),
+        ("marked", ["bash", "-c", 'source "$1"; rigid3d_sweep=("$2" -B -c "$3"); sweep_marked "$4"',
+                    "bash", HERE / "rigid3d-legs.sh", sys.executable, listing]),
+    ]
+    failures = []
+
+    def check(name, command, status, message="", expect_ready=False):
+        begin(name)
+        result = subprocess.run(command, text=True, capture_output=True, timeout=TIMEOUT)
+        output_ok = not result.stdout
+        if expect_ready:
+            output_ok = result.stdout and json.loads(result.stdout) == ready
+        error_ok = message in result.stderr if message else not result.stderr
+        if result.returncode != status or not output_ok or not error_ok:
+            failures.append(f"{name}: exit {result.returncode}, stdout {result.stdout!r}\n{result.stderr}")
+            print(f"fail {failures[-1]}")
+        else:
+            print(f"pass {name}")
+
+    sleeper = ["sleep", str(STAND_IN)]
+    leader = subprocess.Popen(sleeper, process_group=0)
+    try:
+        member = subprocess.Popen(sleeper, process_group=leader.pid)
+    finally:
+        leader.kill()
+        leader.wait()
+    try:
+        for name, command in commands:
+            check(f"{name}-reaped-leader", [*command, str(leader.pid)], 0,
+                  expect_ready=name == "rigid3d-wait")
+        check("rigid3d-wait-reaped-before-record", [*wait, str(leader.pid), "--count", "2"],
+              2, "process exited before observation")
+        assert os.getpgid(member.pid) == leader.pid
+    finally:
+        member.kill()
+        member.wait()
+
+    done = threading.Event()
+    thread = threading.Thread(target=done.wait)
+    thread.start()
+    try:
+        for name, command in commands:
+            check(f"{name}-live-thread", [*command, str(thread.native_id)], 1,
+                  f"OSError: [Errno {errno.EINVAL}]")
+    finally:
+        done.set()
+        thread.join()
+    assert not failures, "\n".join(failures)
+
+
 def wait_cases(directory):
     directory.mkdir()
     begin("waiter-exited-child")
@@ -154,6 +229,7 @@ def wait_cases(directory):
             child.kill()
             child.wait()
     print("pass receiver-stop waiter ends a live child after ready")
+    pidfd_cases(directory)
 
 
 def deadline_cases(directory):
