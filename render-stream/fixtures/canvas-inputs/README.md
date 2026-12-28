@@ -111,7 +111,8 @@ each kind and expects the check to fail.
 With `--core DIR` (a build of `packages/render-stream-client/scripts/build-web.sh`), the runner then
 replays `mips-<delivery>`, `mips-off` and `globals-rendered` through the browser client in headless
 Chromium. `scripts/client-replay-check.ts --canvas-mips --source <out> --core DIR` does the same for
-a finished run; `--renderer gpu` draws on the GPU instead of SwiftShader.
+a finished run; `--renderer gpu` draws on the GPU instead of SwiftShader, and `--renderer phone` in
+the running Chrome of the phone that `ANDROID_SERIAL` names, one leg after another.
 
 A mips leg joins the recording at the first transaction that offers every encoded variant, and
 asserts, in order: the body each texture was uploaded from, the level colour of every draw, a second

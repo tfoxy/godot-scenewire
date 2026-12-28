@@ -7,10 +7,17 @@
 // Every wait is for an event of the client: a transaction's `submitted` ack (its frame is drawn)
 // or a drawn frame.
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { EventEmitter, once } from "node:events";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { Browser, Page, WebSocketRoute } from "@playwright/test";
+import {
+  type Browser,
+  type BrowserContext,
+  chromium,
+  type Page,
+  type WebSocketRoute,
+} from "@playwright/test";
 import type { ClientCheckPage } from "../../web/client-check/page";
 import {
   BACKGROUND_THROTTLING_ARGS,
@@ -40,8 +47,17 @@ import {
 import { loadCapture } from "./gate2b-checks";
 import { decodeRecording } from "./render-stream-2";
 
-/** `swiftshader` has every compressed format the legs want; `gpu` is the desktop renderer. */
-export type ReplayRenderer = "swiftshader" | "gpu";
+/** `swiftshader` has every compressed format the legs want; `gpu` is the desktop renderer; `phone`
+ * is the Chrome of the phone that ANDROID_SERIAL names, through adb. */
+export type ReplayRenderer = "swiftshader" | "gpu" | "phone";
+
+/** The phone's DevTools socket, forwarded here. */
+const PHONE_CDP_PORT = 9334;
+
+function adb(...args: string[]): void {
+  assert.ok(process.env.ANDROID_SERIAL, "ANDROID_SERIAL names no phone");
+  execFileSync("adb", args, { stdio: ["ignore", "ignore", "inherit"] });
+}
 
 const resourcePath = "/resources/";
 /** A wait that ends here fails its check. */
@@ -87,7 +103,8 @@ declare global {
 
 interface Session {
   browser: Browser;
-  launched: LaunchedBrowser;
+  /** null on a phone, whose browser was already running */
+  launched: LaunchedBrowser | null;
   renderer: ReplayRenderer;
   root: string;
   out: string;
@@ -95,7 +112,7 @@ interface Session {
 
 interface Mounted {
   page: Page;
-  server: HarnessServer;
+  close(): Promise<void>;
   renderer: string;
   gpuFormats: string;
   failures: string[];
@@ -137,9 +154,13 @@ async function mount(
   };
   const [width, height] = meta.viewport.presentation_size;
   const { origin } = await server.start();
-  const page = await session.browser.newPage({
-    viewport: { width, height },
-  });
+  const phonePort =
+    session.renderer === "phone" ? `tcp:${new URL(origin).port}` : null;
+  if (phonePort) adb("reverse", phonePort, phonePort);
+  const page = phonePort
+    ? await (session.browser.contexts()[0] as BrowserContext).newPage()
+    : await session.browser.newPage({ viewport: { width, height } });
+  if (phonePort) await page.setViewportSize({ width, height });
   const failures: string[] = [];
   page.on("pageerror", (e) => failures.push(String(e)));
   // Counted in the page: a second fetch of a body can come from the HTTP cache.
@@ -191,6 +212,7 @@ async function mount(
   await page.goto(new URL(origin).href);
   let renderer: string;
   if (session.renderer === "gpu") {
+    assert.ok(session.launched);
     const provenance = await checkBrowserProvenance(
       page,
       session.launched,
@@ -207,7 +229,9 @@ async function mount(
         ? String(gl.getParameter(info.UNMASKED_RENDERER_WEBGL))
         : "";
     });
-    assert.match(renderer, /SwiftShader/);
+    if (session.renderer === "phone")
+      assert.doesNotMatch(renderer, /SwiftShader|^$/);
+    else assert.match(renderer, /SwiftShader/);
   }
   const connected = once(messages, "hello", {
     signal: AbortSignal.timeout(WAIT_MS),
@@ -258,7 +282,11 @@ async function mount(
     .filter((r) => r.meta.type === "transaction").length;
   return {
     page,
-    server,
+    async close() {
+      await page.close();
+      if (phonePort) adb("reverse", "--remove", phonePort);
+      await server.stop();
+    },
     renderer,
     gpuFormats: hello.gpu_formats,
     failures,
@@ -573,8 +601,7 @@ async function mipsLeg(
       },
     };
   } finally {
-    await client.page.close();
-    await client.server.stop();
+    await client.close();
   }
 }
 
@@ -636,12 +663,12 @@ async function globalsLeg(session: Session, run: string): Promise<LegResult> {
       checks,
     };
   } finally {
-    await client.page.close();
-    await client.server.stop();
+    await client.close();
   }
 }
 
-/** Replays every leg of `run`, side by side. False when a check failed or a wanted format was not
+/** Replays every leg of `run`, side by side, on a phone one after another because Chrome stops the
+ * frames of a tab behind another. False when a check failed or a wanted format was not
  * covered. */
 export async function replayCanvasMips(options: {
   run: string;
@@ -654,15 +681,30 @@ export async function replayCanvasMips(options: {
   const layout = JSON.parse(
     await readFile(join(run, "projects", "mips", "mips.json"), "utf8"),
   ) as MipLayout;
-  const launched = await launchHarnessBrowser(
-    renderer === "swiftshader"
-      ? {
-          args: [...SABOTAGE_SWIFTSHADER_ARGS, ...BACKGROUND_THROTTLING_ARGS],
-        }
-      : {},
-  );
+  const phone = renderer === "phone";
+  if (phone)
+    adb(
+      "forward",
+      `tcp:${PHONE_CDP_PORT}`,
+      "localabstract:chrome_devtools_remote",
+    );
+  const launched = phone
+    ? null
+    : await launchHarnessBrowser(
+        renderer === "swiftshader"
+          ? {
+              args: [
+                ...SABOTAGE_SWIFTSHADER_ARGS,
+                ...BACKGROUND_THROTTLING_ARGS,
+              ],
+            }
+          : {},
+      );
+  const browser =
+    launched?.browser ??
+    (await chromium.connectOverCDP(`http://127.0.0.1:${PHONE_CDP_PORT}`));
   const session: Session = {
-    browser: launched.browser,
+    browser,
     launched,
     renderer,
     root,
@@ -685,7 +727,14 @@ export async function replayCanvasMips(options: {
   let ok = true;
   const results: LegResult[] = [];
   try {
-    const settled = await Promise.allSettled(legs.map(([, start]) => start()));
+    const settled: PromiseSettledResult<LegResult>[] = [];
+    if (phone)
+      for (const [, start] of legs)
+        settled.push(...(await Promise.allSettled([start()])));
+    else
+      settled.push(
+        ...(await Promise.allSettled(legs.map(([, start]) => start()))),
+      );
     for (const [i, outcome] of settled.entries()) {
       const name = (legs[i] as (typeof legs)[number])[0];
       if (outcome.status === "rejected") {
@@ -709,7 +758,8 @@ export async function replayCanvasMips(options: {
         console.log(`canvas-mips-replay: ${name} NOT COVERED ${missing}`);
     }
   } finally {
-    await launched.browser.close();
+    await browser.close();
+    if (phone) adb("forward", "--remove", `tcp:${PHONE_CDP_PORT}`);
   }
   const { success, line } = replayVerdict(results, ok);
   await writeFile(

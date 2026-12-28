@@ -89,7 +89,12 @@ async function main(): Promise<void> {
   const floatTextures = values["float-textures"];
   const canvasMips = values["canvas-mips"];
   const { renderer } = values;
-  assert.ok(renderer === "swiftshader" || renderer === "gpu", "--renderer");
+  assert.ok(
+    renderer === "swiftshader" ||
+      renderer === "gpu" ||
+      (renderer === "phone" && canvasMips),
+    "--renderer",
+  );
   const fixtures = (
     [
       {
