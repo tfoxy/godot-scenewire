@@ -1,6 +1,7 @@
 extends SceneTree
-# What becomes of an adapter's view when the adapter is freed without teardown(),
-# and when the view is touched inside a `capture_sample` handler. A viewer that
+# What becomes of an adapter's view when the adapter is freed without teardown()
+# or the view is touched inside a `capture_sample` handler, and whose view
+# teardown() and a refusal clear. A viewer that
 # never returns credit makes every completed capture emit one signal:
 # `capture_sample` when it carries a view, `capture_refused` when it carries none.
 # A release template reports no script error, so every claim is read from these
@@ -27,6 +28,26 @@ extends SceneTree
 #                    queue of deferred calls of its own
 #   loader-replaced  the same, with a replacement registered before the main
 #                    thread runs the clear
+#   old-teardown     teardown() after a newer adapter registered: that view stays
+#   old-refused      the adapter's own check refuses it after a newer adapter
+#                    registered: that view stays
+#   new-refused      a newer adapter's first registration is refused by its own
+#                    check: the older view stays
+#   sample-old-teardown
+#                    old-teardown, with teardown() inside the handler
+#   direct-view      teardown() of an adapter that never registered, on a capture
+#                    where none has: a view set with set_rigid3d_view directly
+#                    stays
+#   torn-direct-teardown
+#                    teardown(), a view set directly, teardown() again: the
+#                    direct view stays
+#   torn-direct-freed
+#                    teardown(), a view set directly, the adapter freed: the
+#                    direct view stays
+#   refused-busy-direct-freed, refused-invalid-direct-freed
+#                    the capture refuses a notify, with 44 inside the handler or
+#                    with 31 for its fov; then a view is set directly and the
+#                    adapter is freed: the direct view stays
 # Version 2 only, since version 1 watches no resource:
 #   capture-gone-changed
 #                    the capture is freed, then the surviving adapter hears a
@@ -114,6 +135,8 @@ func _run() -> void:
 		passed = await _capture_gone()
 	elif kind == "capture-gone-changed":
 		passed = await _capture_gone_changed()
+	elif kind == "direct-view":
+		passed = await _direct_view()
 	else:
 		passed = await _case()
 	if not passed:
@@ -472,7 +495,7 @@ func _capture_first() -> bool:
 	return true
 
 
-# What the capture-gone cases ask of the first adapter. Each in a function of its
+# What some cases ask of the first adapter. Each in a function of its
 # own, as _first_refusal() is.
 func _teardown_first() -> void:
 	holder[0].teardown()
@@ -539,14 +562,60 @@ func _capture_gone_changed() -> bool:
 	return true
 
 
-func _case() -> bool:
-	if not _register_first():
-		return false
+# Waits for the first capture with a view, then requires that they all have one.
+func _view_up(what: String) -> bool:
 	for tick in LIMIT:
 		await _frames(1)
 		if seen.has(true):
 			break
-	if not await _expect(true, "first registration"):
+	return await _expect(true, what)
+
+
+# No registration by an adapter comes first, so the capture has no number.
+func _direct_view() -> bool:
+	if capture.has_meta(AdapterV1.VIEW_NUMBER):
+		return _fail("an adapter has registered on this capture")
+	if not await _set_direct_view():
+		return false
+	newer = _new_adapter()
+	newer.teardown()
+	return await _expect(true, "teardown of an adapter that never registered")
+
+
+# Sets a view with set_rigid3d_view and waits for the captures to carry it.
+func _set_direct_view() -> bool:
+	var view := {
+		"camera": camera.global_transform,
+		"fov": camera.fov, "near": camera.near, "far": camera.far,
+		"meshes": [],
+	}
+	if version == 2:
+		view.merge({"textures": [], "objects": []})
+	var result: int = capture.call("set_rigid3d_view", view)
+	if result != OK:
+		return _fail("direct view refused: %d" % result)
+	return await _view_up("direct view")
+
+
+# teardown() and the first view gone, then a direct view in its place.
+func _torn_then_direct() -> bool:
+	_teardown_first()
+	if not await _expect(false, "torn down"):
+		return false
+	return await _set_direct_view()
+
+
+# Frees the first adapter, which has given its registration up, over a direct view.
+func _direct_view_outlives_first() -> bool:
+	if not _free_first():
+		return false
+	return await _expect(true, "freed over a direct view")
+
+
+func _case() -> bool:
+	if not _register_first():
+		return false
+	if not await _view_up("first registration"):
 		return false
 
 	match kind:
@@ -583,11 +652,7 @@ func _case() -> bool:
 				return false
 			return _check(false, "refused notify in the handler")
 		"sample-refused":
-			var hidden := func() -> void:
-				b.visible = false
-				_notify()
-				b.visible = true
-			if not await _refused_in_sample(hidden, "hidden mesh"):
+			if not await _refused_in_sample(_notify_hidden, "hidden mesh"):
 				return false
 			return _check(false, "adapter refusal in the handler")
 		"register-after":
@@ -601,6 +666,64 @@ func _case() -> bool:
 			return true
 		"two-handles":
 			return await _two_handles()
+		"old-teardown":
+			newer = _new_adapter()
+			if not _register(newer, [a, b]):
+				return false
+			_teardown_first()
+			return await _expect(true, "torn down after a newer registration")
+		"old-refused":
+			newer = _new_adapter()
+			if not _register(newer, [a, b]):
+				return false
+			_notify_hidden()
+			if taken or _first_refusal() != "hidden mesh":
+				return _fail("expected 'hidden mesh', got '%s'" % _first_refusal())
+			return await _expect(true, "refused after a newer registration")
+		"new-refused":
+			newer = _new_adapter()
+			b.visible = false
+			var accepted: bool = newer.register_view(camera, [a, b])
+			b.visible = true
+			if accepted or newer.last_refusal != "hidden mesh":
+				return _fail("expected 'hidden mesh', got '%s'" % newer.last_refusal)
+			return await _expect(true, "a newer adapter's first registration refused")
+		"sample-old-teardown":
+			newer = _new_adapter()
+			if not _register(newer, [a, b]):
+				return false
+			var torn := func(_info: Dictionary) -> void:
+				_teardown_first()
+				_done_in_sample()
+			if not await _in_sample(torn):
+				return false
+			return _check(true, "torn down in the handler after a newer registration")
+		"torn-direct-teardown":
+			if not await _torn_then_direct():
+				return false
+			_teardown_first()
+			return await _expect(true, "torn down again over a direct view")
+		"torn-direct-freed":
+			if not await _torn_then_direct():
+				return false
+			return await _direct_view_outlives_first()
+		"refused-busy-direct-freed":
+			if not await _refused_in_sample(_notify, "capture refused view (44)"):
+				return false
+			# The late clear has run: the refused adapter's view is gone.
+			if not _check(false, "refused notify in the handler") or not await _set_direct_view():
+				return false
+			return await _direct_view_outlives_first()
+		"refused-invalid-direct-freed":
+			var fov := camera.fov
+			camera.fov = 60.0
+			_notify()
+			camera.fov = fov
+			if taken or _first_refusal() != "capture refused view (31)":
+				return _fail("expected a 31 refusal, got '%s'" % _first_refusal())
+			if not await _expect(false, "refused with 31") or not await _set_direct_view():
+				return false
+			return await _direct_view_outlives_first()
 		"loader-freed":
 			if not _free_in_load():
 				return false
@@ -657,6 +780,13 @@ func _case() -> bool:
 
 func _notify() -> void:
 	taken = holder[0].notify_changed()
+
+
+# A notify that the adapter's own check refuses.
+func _notify_hidden() -> void:
+	b.visible = false
+	_notify()
+	b.visible = true
 
 
 func _edit_mesh() -> void:

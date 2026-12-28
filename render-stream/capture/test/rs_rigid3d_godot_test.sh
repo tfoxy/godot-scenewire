@@ -184,8 +184,8 @@ done
 	grep -Fc '(GRC_RIGID3D=2 requires GRC_TEXTURE_PENDING unset or hold)')" == 2 ]]
 
 # An adapter freed without teardown(), a view touched inside a capture_sample handler or from a
-# resource loading thread, one run per case. A release template reports a refused deferred call but
-# no script error.
+# resource loading thread, and whose view teardown() and a refusal clear, one run per case. A release
+# template reports a refused deferred call but no script error.
 lifetime() {
 	local version="$1" which="$2" name="lifetime-v$1-$2"
 	local options=(GRC_RIGID3D="$version" RIGID3D_LIFETIME_CASE="$which")
@@ -198,7 +198,9 @@ lifetime() {
 }
 for version in 1 2; do
 	for which in capture-first capture-gone freed replaced thread-freed thread-replaced sample-freed \
-		sample-notify sample-refused register-after reregister two-handles loader-freed loader-replaced; do
+		sample-notify sample-refused register-after reregister two-handles loader-freed loader-replaced \
+		old-teardown old-refused new-refused sample-old-teardown direct-view torn-direct-teardown \
+		torn-direct-freed refused-busy-direct-freed refused-invalid-direct-freed; do
 		lifetime "$version" "$which"
 	done
 done

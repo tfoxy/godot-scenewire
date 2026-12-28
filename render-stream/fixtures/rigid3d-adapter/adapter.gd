@@ -17,12 +17,27 @@ extends RefCounted
 ## From another thread, a resource loading thread included, the clear is left for
 ## the main thread, which runs it at the next SceneTree `process_frame`. One more
 ## picture can be captured with the old view, since the frame can be past that
-## signal already. Accepted registrations are numbered per capture, so a late
-## clear never removes a newer one, by this adapter or another. A view registered
-## with set_rigid3d_view directly, beside an adapter, has no number: a late clear
-## can remove it. When its capture has been freed, an adapter makes no call to it:
-## notify_changed() refuses with "missing capture", and teardown() and a `changed`
-## signal forget only the adapter's own state.
+## signal already. When its capture has been freed, an adapter makes no call to
+## it: notify_changed() refuses with "missing capture", and teardown() and a
+## `changed` signal forget only the adapter's own state.
+##
+## teardown() and a refusal end this adapter's registration and clear only the
+## view it registered. Accepted registrations are numbered per capture, so no
+## clear, late or not, removes a newer one, by this adapter or another. An adapter
+## without a registration, because it never had one or teardown() or a refusal
+## ended it, starts no clear: its refusal leaves an older adapter's view up, and a
+## view set with set_rigid3d_view directly stays. Such a direct view is removed by
+## the adapter's clear if it was set while the adapter was still registered, or
+## before a clear left for later has run.
+##
+## For refusals, this holds for those of the adapter's own checks and for the
+## capture's 44 and 2. When the capture refuses a malformed view (31), it drops
+## the current view, whoever registered it. An adapter can reach 31 although it
+## checks its values first, because it leaves some exact values to the capture:
+## in both versions fov, near and far, and a camera or mesh instance that is
+## scaled, mirrored or too far from the origin; in version 1 also the shape,
+## size and index order of a quad and which color it has; in version 2 also the
+## session's payload size limit and texture formats.
 
 # The capture's metadata holding the number of the last accepted registration.
 const VIEW_NUMBER := &"rigid3d_view_number"
@@ -39,7 +54,7 @@ var _camera: Camera3D
 var _meshes: Array[MeshInstance3D] = []
 var _material_defaults := StandardMaterial3D.new()
 var _geometry_defaults := {}
-# The number of this adapter's last accepted registration, 0 before the first.
+# The number of this adapter's registration, 0 when it has none.
 var _view_number := 0
 # Keeps the script of the static _clear_view alive for a deferred call.
 var _script: Script
@@ -194,10 +209,19 @@ func _accept_view(result: int) -> bool:
 		return true
 	_clear()
 	last_refusal = "capture refused view (%d)" % result
+	var number := _give_up()
 	# With 44 and 2 the capture keeps the previous view, which may be this adapter's.
-	if (result == 44 or result == 2) and _view_number > 0:
-		_clear_view(_capture, _view_number, _script)
+	if (result == 44 or result == 2) and number > 0:
+		_clear_view(_capture, number, _script)
 	return false
+
+
+# Ends the adapter's registration and returns its number, 0 without one. A clear
+# takes the number with it, so one left for later still finds its view.
+func _give_up() -> int:
+	var number := _view_number
+	_view_number = 0
+	return number
 
 
 # Clears the capture's view unless a registration numbered after `number` replaced
@@ -312,8 +336,9 @@ func _clear() -> void:
 
 func teardown() -> void:
 	_clear()
-	if is_instance_valid(_capture):
-		_clear_view(_capture, _capture.get_meta(VIEW_NUMBER, 0), _script)
+	var number := _give_up()
+	if number > 0:
+		_clear_view(_capture, number, _script)
 
 
 func _refuse(reason: String) -> bool:
