@@ -12,8 +12,8 @@
 # leg. It runs four ways -- exclusive side v1|v2 x shared side v1|v2 -- and checks, from each
 # command's own start/end timestamps (taken INSIDE the hold, so they are the real lock intervals):
 #   - exclusion: no exclusive command overlaps any other command, in every mix;
-#   - starvation: v1/v1 runs about one shared leg per exclusive gap; v2/v2 several, and finishes
-#     the shared work much sooner;
+#   - starvation: v1/v1 runs about one shared leg per exclusive gap; v2/v2 several, and starts
+#     every shared leg before the last exclusive leg, while v1/v1 leaves some until afterward;
 #   - mixed v1-exclusive/v2-shared and v2-exclusive/v1-shared: exclusion holds, nobody starves;
 #   - bound: a v2 exclusive waits at most about one window plus one shared leg behind a continuous
 #     shared stream;
@@ -146,10 +146,11 @@ check "starvation reproduced under v1: <= 1.5 shared legs per runner per exclusi
 	fle "$(field v1-v1 per_gap)" 1.5
 check "starvation fixed under v2: >= 2 shared legs per runner per exclusive gap ($(field v2-v2 per_gap))" \
 	fge "$(field v2-v2 per_gap)" 2
-v1s="$(field v1-v1 s_span)"
-v2s="$(field v2-v2 s_span)"
-check "v2 finishes the shared work sooner (v2 ${v2s}s <= 0.8 x v1 ${v1s}s)" \
-	fle "$v2s" "$(python3 -c "print(0.8 * $v1s)")"
+v1_before="$(field v1-v1 shared_before_last_x)"
+v2_before="$(field v2-v2 shared_before_last_x)"
+shared_total=$((2 * M))
+check "shared legs started before the last exclusive leg (v1 $v1_before < $shared_total, v2 $v2_before = $shared_total)" \
+	bash -c '[ "$1" -lt "$3" ] && [ "$2" -eq "$3" ]' _ "$v1_before" "$v2_before" "$shared_total"
 v2x="$(field v2-v2 x_span)"
 check "v2 does not starve the exclusive runner (exclusive span ${v2x}s <= 3 x ${K} x ${XS}s)" fle "$v2x" $((3 * K * XS))
 
