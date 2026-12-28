@@ -545,9 +545,43 @@ gs_teardown() {
 			waited=$((waited + 1))
 		done
 		if gs_is_ours "$pid" "$ticks"; then
-			kill -9 "$pid" 2>/dev/null || true
-			sleep 0.2
-			gs_is_ours "$pid" "$ticks" && gs_die "gamescope pid $pid survived teardown (SIGKILL included)"
+			local survived=0
+			# Bash itself reports a killed child on stderr. Collect it with stderr redirected
+			# so a lost reader cannot send SIGPIPE to the caller. Never wait on a survivor.
+			{
+				kill -9 "$pid" || true
+				sleep 0.2
+				if gs_is_ours "$pid" "$ticks"; then
+					survived=1
+				else
+					# An empty cmdline can be a dead leader with live worker threads.
+					# Wait only once this process has exited, including its other threads.
+					local limit=$((SECONDS + 5)) stat
+					local -a fields=() tasks=()
+					while [ -d "/proc/$pid" ]; do
+						stat=""
+						IFS= read -r -d '' stat <"/proc/$pid/stat" || true
+						# The state and start ticks follow the last ') ', even if the name contains ')'.
+						IFS=' ' read -r -a fields <<<"${stat##*) }"
+						if [ -n "$ticks" ] && [ -n "${fields[19]:-}" ] && [ "${fields[19]}" != "$ticks" ]; then
+							break
+						fi
+						if [ "${fields[0]:-}" = Z ]; then
+							tasks=("/proc/$pid/task/"*)
+							if [ "${#tasks[@]}" -eq 1 ] && [ "${tasks[0]}" = "/proc/$pid/task/$pid" ]; then
+								break
+							fi
+						fi
+						if [ "$SECONDS" -ge "$limit" ]; then
+							survived=1
+							break
+						fi
+						sleep 0.1
+					done
+					[ "$survived" = 1 ] || wait "$pid" || true
+				fi
+			} 2>/dev/null
+			[ "$survived" = 0 ] || gs_die "gamescope pid $pid survived teardown (SIGKILL included)"
 		fi
 	fi
 	rm -f "$pidfile" "$ticksfile"

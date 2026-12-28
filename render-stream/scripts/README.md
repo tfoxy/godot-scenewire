@@ -410,6 +410,10 @@ Most runs need none of these; runners set what their legs need.
   `self-test-fast-frames.sh`, `self-test-socket-owners.sh`, `self-test-free-port.sh`,
   `self-test-wire-budget.sh` and the bench self-tests. All use private locks and temporary
   directories.
+- `test/self-test-gamescope-teardown.sh` uses TERM-resistant stand-ins to check that SIGKILL
+  teardown lets the caller continue even when stderr has lost its reader, and reports a failure
+  within its deadline if a worker thread survives. It runs without a compositor or GPU in the
+  pure suite.
 - Checkers are tested against fabricated evidence trees: each `test/self-test-gate*.ts` drives its
   gate's `lib/gate*-checks.ts`. `python3 lib/tier-verdict.py --self-test` tests the tier verdict.
   `python3 lib/prune-run-evidence.py --self-test` tests the evidence pruner.
