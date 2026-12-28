@@ -1932,11 +1932,11 @@ async function buildLiveLegs(
 /** The fabricated receiver returns every credit this many frames after the send (so the host
  * sends every second frame, as in g1c), except the stalled seq's. */
 const G1D_ACK_LAG = 2;
-/** RS_RECEIVER_STALL=1:250 withholds the step 1 shot's credit 15 more frames (sim-kept-running
- * needs 0.8 x 60 x 0.25 = 12): step 2 (frame 50) is applied inside, step 2's window [57, 59] lies
- * inside, and the recovery at frame 64 follows step 3's change (frame 60). */
-const G1D_STALL_MS = 250;
-const G1D_STALL_FRAMES = 15;
+/** RS_RECEIVER_STALL=1:317 withholds the step 1 shot's credit 19 more frames: step 2
+ * (frame 50) is applied inside, step 2's window [57, 59] lies inside, and the recovery at
+ * frame 68 follows step 3's change (frame 60) and lies in its window [67, 69]. */
+const G1D_STALL_MS = 317;
+const G1D_STALL_FRAMES = 19;
 const G1D_RECONNECT_STEP = 4;
 const G1D_RESYNC_STEP = 6;
 const G1D_IGNORE_FRAME = LS + LN * 3;
@@ -3360,12 +3360,12 @@ const scenarios: Scenario[] = [
       );
       const stall = r.g1d?.["live-stall"]?.stall;
       assert(
-        "report: g1d live-stall numbers (stalled seq credited 17 frames later, step 2 inside, 14 coalesced, recovery a patch on the stalled seq)",
-        stall?.frames_during_stall === 17 &&
+        "report: g1d live-stall numbers (stalled seq credited 21 frames later, steps 2 and 3 inside, 18 coalesced, recovery a patch on the stalled seq)",
+        stall?.frames_during_stall === 21 &&
           stall.steps_applied_during.join() === "2,3" &&
-          stall.coalesced_delta === 14 &&
+          stall.coalesced_delta === 18 &&
           stall.first_pending_frame === 50 &&
-          stall.oldest_pending_frames === 14 &&
+          stall.oldest_pending_frames === 18 &&
           stall.max_pending === 1 &&
           stall.recovery?.base_seq === stall.stalled_seq &&
           stall.recovery?.frames_after_credit === 0 &&
@@ -4042,6 +4042,37 @@ const g1dScenarios: Scenario[] = [
       }),
     checks: { "newest-after-stall": false, "pending-bounded": true },
     classes: { "live-stall": "delivery-violation" },
+  },
+  {
+    name: "g1d: recovery between picture windows fails both stall legs",
+    mutate: async (out, projects) => {
+      await writeG1dLeg(out, projects, "live-stall", {
+        stall: true,
+        stallFrames: 15,
+      });
+      await writeG1dLeg(out, projects, "sabotage-stale-coalesce", {
+        stall: true,
+        stallFrames: 15,
+        staleFrom: G1D_STALE_FRAME,
+        sabotage: { kind: "stale-coalesce", frame: G1D_STALE_FRAME },
+      });
+    },
+    checks: {
+      "stall-pixels": false,
+      "leg-class-sabotage-stale-coalesce": false,
+    },
+    report: (r) => {
+      for (const id of ["stall-pixels", "leg-class-sabotage-stale-coalesce"]) {
+        const c = r.checks.find((x) => x.id === id);
+        assert(
+          `g1d gap recovery: ${id} names the recovery frame outside every window`,
+          c?.detail.includes(
+            "stall ended at frame 64, outside every window",
+          ) === true,
+          c?.detail,
+        );
+      }
+    },
   },
   {
     name: "g1d: a post-stall shot without the in-stall update fails stall-pixels (pixel-mismatch)",

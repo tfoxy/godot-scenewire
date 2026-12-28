@@ -37,7 +37,7 @@
 //                   evidence/resources.jsonl, tap/stream-1.rs24, tap/live-1.jsonl
 //   <leg>/receiver/ its live receiver: applied.json, received.rs24, cache/, shots/seq-<n>.png
 // Legs: live-mesh, live-mesh-warm (receiver on live-mesh's cache, mode warm), live-mesh-stall
-// (RS_RECEIVER_STALL=1:2000 after step 1), sabotage-mesh-stale-coalesce (the same stall, host
+// (RS_RECEIVER_STALL=1:2333 after step 1), sabotage-mesh-stale-coalesce (the same stall, host
 // GRC_SABOTAGE=stale-coalesce from step 1's frame).
 
 import { join } from "node:path";
@@ -113,7 +113,7 @@ export const G5F_STEP_FRAMES = 60;
 export const G5F_LAST_STEP = 9;
 export const G5F_QUIT_FRAME =
   G5F_START_FRAME + G5F_STEP_FRAMES * G5F_LAST_STEP + 11;
-export const G5F_STALL_SPEC = "1:2000";
+export const G5F_STALL_SPEC = "1:2333";
 /** DF is the only region a live shot's frame offset (from a stall) can move away from the
  * reference's; every other region is static between its own step. */
 export const G5F_CONTINUOUS_REGION = "DF";
@@ -912,8 +912,12 @@ export function checkMeshFetchesLatestOnly(evals: Evals): G2bCheck {
   const ev = evals.get("live-mesh-stall");
   const stall = ev?.stall;
   const step = ev?.postStallStep;
-  if (!ev || !stall?.recovery || step === null || step === undefined) {
+  if (!ev || !stall?.recovery) {
     problems.push("live-mesh-stall: no stall recovery evidence");
+  } else if (step === null || step === undefined) {
+    problems.push(
+      `stall ended at frame ${stall.recovery.frame}, outside every window`,
+    );
   } else {
     const r = stall.recovery;
     const windows = g5fWindows();
@@ -959,7 +963,7 @@ export function checkMeshFetchesLatestOnly(evals: Evals): G2bCheck {
  * (steps_applied_during; the fixture's own per-step region table, make_expected.py's prediction,
  * never a diff of rendered shots): DF is in every step's `fresh` set (it changes every frame)
  * union the other regions the swallowed steps themselves touch (step 2's
- * RM update and step 3's RM/DF/Marker change, both inside the 1:2000 stall, make RM and Marker
+ * RM update and step 3's RM/DF/Marker change, both inside the 1:2333 stall, make RM and Marker
  * stale too, not only DF). */
 function regionsChangedDuringStall(
   steps: readonly Pick<Gate5MeshStep, "step" | "fresh">[],
@@ -983,8 +987,12 @@ export function checkStaleCoalesce(
   const ev = evals.get("sabotage-mesh-stale-coalesce");
   const stall = ev?.stall;
   const step = ev?.postStallStep;
-  if (!ev || !stall?.recovery || step === null || step === undefined) {
+  if (!ev || !stall?.recovery) {
     problems.push("sabotage-mesh-stale-coalesce: no stall recovery evidence");
+  } else if (step === null || step === undefined) {
+    problems.push(
+      `stall ended at frame ${stall.recovery.frame}, outside every window`,
+    );
   } else {
     const r = stall.recovery;
     const expectedRegions = regionsChangedDuringStall(steps, stall);

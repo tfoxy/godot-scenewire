@@ -278,18 +278,15 @@ function frameLines(log: LiveLogLine[] | undefined): Map<number, LiveLogLine> {
   return out;
 }
 
-/** The step of the first shot after a stall's recovery send: the window that holds the recovery
- * frame, or, when it fell in the gap between two windows, the next one. The stall is wall-clock
- * (RS_RECEIVER_STALL ms) and a window gap is 7 frames, so the recovery frame is 487-497 against
- * step 3's window starting at 487: a runner a few percent slower than 60 frames/s lands it in the
- * gap. */
+/** The picture window containing the recovery transaction's own frame. A recovery in a
+ * gap has no picture window and must fail the stall check. */
 export function postStallStepOf(
   windows: readonly ShotWindow[],
   recoveryFrame: number,
 ): number | null {
   return (
     windows
-      .filter((w) => recoveryFrame <= w.to)
+      .filter((w) => w.from <= recoveryFrame && recoveryFrame <= w.to)
       .sort((a, b) => a.from - b.from)[0]?.step ?? null
   );
 }
@@ -726,7 +723,7 @@ export function checkStallObserved(evals: Evals): Gate1Check {
   }
   return check(
     "stall-observed",
-    "live-stall: the receiver blocked its main loop (an injected OS.delay_msec, declared live.stall.injected) for at least the requested 2000 ms, right after its step 1 shot and before that seq's submitted ack",
+    "live-stall: the receiver blocked its main loop (an injected OS.delay_msec, declared live.stall.injected) for at least the requested duration, right after its step 1 shot and before that seq's submitted ack",
     problems,
     s
       ? `blocked ${s.measured_ms?.toFixed(1)} ms after seq ${s.stalled_seq} (step ${s.step}); injected: ${s.mechanism}`
@@ -965,10 +962,15 @@ export async function checkStallPixels(
         );
     // The first shot after the stall shows the update applied inside it.
     const inStall = s.steps_applied_during[0];
-    const post = e.shots
-      .filter((x) => s.step !== null && x.step > s.step)
-      .sort((a, b) => a.step - b.step)[0];
-    if (inStall === undefined || !post || s.step === null)
+    const postStep = s.recovery
+      ? postStallStepOf(e.windows, s.recovery.frame)
+      : null;
+    const post = e.shots.find((x) => x.step === postStep);
+    if (s.recovery && postStep === null)
+      problems.push(
+        `stall ended at frame ${s.recovery.frame}, outside every window`,
+      );
+    else if (inStall === undefined || !post || s.step === null)
       problems.push("no in-stall step or no post-stall shot");
     else {
       const px = inStallUpdatePixels(expected, s.step, inStall, post.step);
@@ -1002,7 +1004,7 @@ export async function checkStallPixels(
   }
   return check(
     "stall-pixels",
-    "live-stall: the steps without a shot are exactly those whose whole window lies inside the stall (derived from the host log: after the stalled send, before the recovery send); every other step's shot equals the reference; the first post-stall shot shows the persistent update the fixture applied inside the stall (step 2's transforms and R1's colour)",
+    "live-stall: the steps without a shot are exactly those whose whole window lies inside the stall (derived from the host log: after the stalled send, before the recovery send); every other step's shot equals the reference; the recovery frame lies inside a picture window and its shot shows the persistent update the fixture applied inside the stall (step 2's transforms and R1's colour)",
     problems,
     notes.join("; "),
     e
@@ -1423,6 +1425,8 @@ export function checkG1dLegClass(e: G1dLegEvaluation): Gate1Check {
     const stale = e.delivery[0]?.stale_states ?? [];
     if (!r) problems.push("no transaction after the stall's credit");
     else {
+      if (postStallStepOf(e.windows, r.frame) === null)
+        problems.push(`stall ended at frame ${r.frame}, outside every window`);
       if (r.stale_from === null || r.state_equals_full !== false)
         problems.push(
           `the first post-stall transaction seq ${r.seq} is not stale (stale_from ${r.stale_from}, equals full ${r.state_equals_full})`,

@@ -20,16 +20,19 @@
 //
 // Exits non-zero if any assertion fails.
 
-import type { StallReport } from "../lib/gate1-g1d-checks";
+import { postStallStepOf, type StallReport } from "../lib/gate1-g1d-checks";
 import type { G2bCheck, G2bClassification } from "../lib/gate2b-checks";
 import type { G2cHost } from "../lib/gate2c-checks";
 import {
+  checkMeshFetchesLatestOnly,
   checkReceiverVsReferenceMesh,
+  checkStaleCoalesce,
   checkWarmHostNoGetsMesh,
   connTimelinesAtCallback,
   type G5fApplied,
   type G5fCheckpoint,
   type G5fEvaluation,
+  g5fWindows,
   pinsOfMesh,
   staleFromOfSeq,
   wireStateEqualsFullAtFrame,
@@ -347,6 +350,54 @@ const tx = (frame: number, state: unknown) => ({
     [[], 1, ["frame 851: pin Y with no viewer connected"]],
     "pinsOfMesh: a connection closed before the callback leaves a viewerless frame",
   );
+}
+
+// Recovery in a picture-window gap cannot be judged on the later step's shot.
+{
+  const frame = 484;
+  const step = postStallStepOf(g5fWindows(), frame);
+  const latest = fakeEval(null, { fetches: [{ seq: 7 }] }, step);
+  latest.stall = {
+    credit_frame: frame - 2,
+    recovery: { seq: 7, frame, state_equals_full: true, stale_from: null },
+  } as StallReport;
+  const stale = fakeEval(null, undefined, step, [
+    {
+      step: 3,
+      seq: 8,
+      frame: 489,
+      shot: "",
+      reference: "",
+      mismatched_pixels: 1,
+      regions: { DF: 1 },
+      benign: false,
+      stale_from: 368,
+      stale_exact: null,
+    },
+  ]);
+  stale.stall = {
+    ...latest.stall,
+    steps_applied_during: [2],
+    recovery: {
+      ...latest.stall.recovery!,
+      state_equals_full: false,
+      stale_from: 368,
+    },
+  };
+  const checks = [
+    checkMeshFetchesLatestOnly(new Map([["live-mesh-stall", latest]])),
+    checkStaleCoalesce(new Map([["sabotage-mesh-stale-coalesce", stale]]), [
+      { step: 2, fresh: { DF: true } },
+    ]),
+  ];
+  for (const c of checks)
+    assert(
+      !c.passed &&
+        c.detail.includes(
+          `stall ended at frame ${frame}, outside every window`,
+        ),
+      `${c.id}: recovery at ${frame} fails with the window gap reason (passed=${c.passed}, ${c.detail})`,
+    );
 }
 
 if (failures > 0) {

@@ -31,7 +31,7 @@
 # under <out>/mesh/ -- a rendered reference at that same timeline (so DF's per-frame band lines up
 # with the live shots), live-mesh (host + rendered live receiver, fresh cache), live-mesh-warm (a
 # new host + a new rendered receiver on live-mesh's cache), live-mesh-stall
-# (RS_RECEIVER_STALL=1:2000, step 1) and sabotage-mesh-stale-coalesce (the same stall, host
+# (RS_RECEIVER_STALL=1:2333, step 1) and sabotage-mesh-stale-coalesce (the same stall, host
 # GRC_SABOTAGE=stale-coalesce from step 1's frame); g5f imports both projects itself and can
 # be judged on its own; a full gate still requires the other groups) and g5g (G5g: fixtures/gate5-style
 # under <out>/style/ -- import, capture
@@ -89,7 +89,9 @@ G5F_QUIT_FRAME=$((G5F_START_FRAME + G5F_STEP_FRAMES * G5F_LAST_STEP + 11))
 # GRT3: in host frames at 60 fps; legs_stall_spec converts them at the leg's own host rate
 # (exactly these milliseconds at 60 fps).
 G5F_STALL_STEP=1
-G5F_STALL_FRAMES=120 # 2000 ms
+G5F_STALL_FRAMES=140 # 2333 ms; recovery near the middle of step 3's picture window
+# Skip step 2's hold, but wait at the end of step 3's picture window for recovery.
+G5F_STALL_HOLD_FRAMES=$((2 * G5F_STEP_FRAMES))
 G5F_STALL_SPEC=""
 
 usage() {
@@ -597,7 +599,7 @@ g5f_leg() {
 	if [ "$kind" = rendered ]; then
 		case " ${receiver_words[*]-} " in
 		*" RS_RECEIVER_STALL="*)
-			host_words+=(RS_LIVE_HOLD_WINDOWS="$(legs_hold_windows "$(g5f_windows)" "$G5F_STALL_STEP" "$G5F_STALL_FRAMES"),$G5F_QUIT_FRAME-$G5F_QUIT_FRAME")
+			host_words+=(RS_LIVE_HOLD_WINDOWS="$(legs_hold_windows "$(g5f_windows)" "$G5F_STALL_STEP" "$G5F_STALL_HOLD_FRAMES"),$G5F_QUIT_FRAME-$G5F_QUIT_FRAME")
 			host_words+=(RS_LIVE_HOLD_RECOVERY_FRAMES=$((G5F_STALL_FRAMES / 2)))
 			;;
 		*) host_words+=(RS_LIVE_HOLD_WINDOWS="$(legs_hold_windows "$(g5f_windows)"),$G5F_QUIT_FRAME-$G5F_QUIT_FRAME") ;;

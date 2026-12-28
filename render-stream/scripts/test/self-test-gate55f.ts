@@ -698,9 +698,7 @@ function fakeEval(
 }
 
 // ------------------------------------------------------------------------------------------- 10
-// G7w2c: the post-stall step when the recovery frame falls in the 7-frame gap between two windows
-// (step 3's window starts at 487; a runner slower than 60 frames/s recovers at 480-486). It used
-// to be null ("no stall recovery evidence"); it is the next window's step.
+// A recovery in the gap between two picture windows must fail, even if a later shot matches.
 {
   const stallHost = (
     recoveryFrame: number,
@@ -714,7 +712,12 @@ function fakeEval(
         ...(f === 367 ? { sent: { seq: 10 } } : {}),
         ...(f === recoveryFrame ? { sent: { seq: 11 } } : {}),
       });
-    log.push({ event: "ack", seq: 10, credited: true, frame: recoveryFrame });
+    log.push({
+      event: "ack",
+      seq: 10,
+      credited: true,
+      frame: recoveryFrame - 2,
+    });
     return {
       log,
       tap: { transactions: [] },
@@ -722,7 +725,7 @@ function fakeEval(
     } as unknown as G2cHost["connections"][number]["host"];
   };
   const applied = {
-    live: { stall: { after_seq: 10, step: 1, ms: 2000 } },
+    live: { stall: { after_seq: 10, step: 1, ms: 2333 } },
   } as unknown as G55fApplied;
   const stepAt = (frame: number): number | null =>
     g55fStallReport(stallHost(frame), applied, undefined).postStallStep;
@@ -738,14 +741,69 @@ function fakeEval(
   );
   assertEqual(
     stepAt(484),
-    3,
-    "recovery at 484 (in the gap before step 3): step 3, not null",
+    null,
+    "recovery at 484 (in the gap before step 3): no window",
   );
   assertEqual(
     stepAt(480),
-    3,
-    "recovery at 480 (the gap's first frame): step 3",
+    null,
+    "recovery at 480 (the gap's first frame): no window",
   );
+  for (const frame of [480, 484]) {
+    const { report, postStallStep } = g55fStallReport(
+      stallHost(frame),
+      applied,
+      undefined,
+    );
+    const recovery = report.recovery!;
+    const latest = fakeEval(
+      null,
+      undefined,
+      {
+        ...report,
+        recovery: { ...recovery, state_equals_full: true },
+      },
+      postStallStep,
+    );
+    const stale = fakeEval(
+      null,
+      undefined,
+      {
+        ...report,
+        recovery: { ...recovery, stale_from: 368, state_equals_full: false },
+      },
+      postStallStep,
+      [
+        {
+          step: 3,
+          seq: 12,
+          frame: 489,
+          shot: "",
+          reference: "",
+          mismatched_pixels: 1,
+          regions: { PH: 1 },
+          benign: false,
+          stale_from: 368,
+          stale_exact: null,
+        },
+      ],
+    );
+    stale.stall!.steps_applied_during = [2];
+    const checks = [
+      checkShaderFetchesLatestOnly(new Map([["live-shader-stall", latest]])),
+      checkStaleCoalesce(new Map([["sabotage-shader-stale-coalesce", stale]]), [
+        { step: 2, fresh: { PH: true } },
+      ]),
+    ];
+    for (const c of checks)
+      assert(
+        !c.passed &&
+          c.detail.includes(
+            `stall ended at frame ${frame}, outside every window`,
+          ),
+        `${c.id}: recovery at ${frame} fails with the window gap reason (passed=${c.passed}, ${c.detail})`,
+      );
+  }
   assertEqual(stepAt(479), 2, "recovery at 479 (step 2's last frame): step 2");
   assertEqual(
     g55fStallReport(stallHost(484), applied, undefined).report

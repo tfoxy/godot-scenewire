@@ -42,7 +42,7 @@
 # <out>/shader-live/ -- a rendered reference at that same timeline (so PH's per-frame phase lines
 # up with the live shots), live-shader (host + rendered live receiver, fresh cache),
 # live-shader-warm (a new host + a new rendered receiver on live-shader's cache),
-# live-shader-stall (RS_RECEIVER_STALL=1:2000, step 1) and sabotage-shader-stale-coalesce (the
+# live-shader-stall (RS_RECEIVER_STALL=1:2333, step 1) and sabotage-shader-stale-coalesce (the
 # same stall, host GRC_SABOTAGE=stale-coalesce from step 1's frame); g55f imports both projects
 # itself and does not need g55c's own legs) and g55s (P3-ST,
 # fixtures/gate55-screen under <out>/screen/ -- its import and the receiver's, a
@@ -108,7 +108,9 @@ G55F_QUIT_FRAME=$((G55F_START_FRAME + G55F_STEP_FRAMES * G55F_LAST_STEP + 11))
 # GRT3: in host frames at 60 fps; legs_stall_spec converts them at the leg's own host rate
 # (exactly these milliseconds at 60 fps).
 G55F_STALL_STEP=1
-G55F_STALL_FRAMES=120 # 2000 ms
+G55F_STALL_FRAMES=140 # 2333 ms; recovery near the middle of step 3's picture window
+# Skip step 2's hold, but wait at the end of step 3's picture window for recovery.
+G55F_STALL_HOLD_FRAMES=$((2 * G55F_STEP_FRAMES))
 G55F_STALL_SPEC=""
 
 usage() {
@@ -723,7 +725,7 @@ g55f_leg() {
 	if [ "$kind" = rendered ]; then
 		case " ${receiver_words[*]-} " in
 		*" RS_RECEIVER_STALL="*)
-			host_words+=(RS_LIVE_HOLD_WINDOWS="$(legs_hold_windows "$(g55f_windows)" "$G55F_STALL_STEP" "$G55F_STALL_FRAMES"),$G55F_QUIT_FRAME-$G55F_QUIT_FRAME")
+			host_words+=(RS_LIVE_HOLD_WINDOWS="$(legs_hold_windows "$(g55f_windows)" "$G55F_STALL_STEP" "$G55F_STALL_HOLD_FRAMES"),$G55F_QUIT_FRAME-$G55F_QUIT_FRAME")
 			host_words+=(RS_LIVE_HOLD_RECOVERY_FRAMES=$((G55F_STALL_FRAMES / 2)))
 			;;
 		*) host_words+=(RS_LIVE_HOLD_WINDOWS="$(legs_hold_windows "$(g55f_windows)"),$G55F_QUIT_FRAME-$G55F_QUIT_FRAME") ;;

@@ -39,7 +39,7 @@
 //                   evidence/resources.jsonl, tap/stream-1.rs24, tap/live-1.jsonl
 //   <leg>/receiver/ its live receiver: applied.json, received.rs24, cache/, shots/seq-<n>.png
 // Legs: live-shader, live-shader-warm (receiver on live-shader's cache, mode warm),
-// live-shader-stall (RS_RECEIVER_STALL=1:2000 after step 1), sabotage-shader-stale-coalesce (the
+// live-shader-stall (RS_RECEIVER_STALL=1:2333 after step 1), sabotage-shader-stale-coalesce (the
 // same stall, host GRC_SABOTAGE=stale-coalesce from step 1's frame).
 
 import { join } from "node:path";
@@ -115,7 +115,7 @@ export const G55F_STEP_FRAMES = 60;
 export const G55F_LAST_STEP = 9;
 export const G55F_QUIT_FRAME =
   G55F_START_FRAME + G55F_STEP_FRAMES * G55F_LAST_STEP + 11;
-export const G55F_STALL_SPEC = "1:2000";
+export const G55F_STALL_SPEC = "1:2333";
 /** PH is the one region a live shot's frame offset (from a stall) can move away from the
  * reference's; every other region is static between its own step. */
 export const G55F_CONTINUOUS_REGION = "PH";
@@ -913,8 +913,12 @@ export function checkShaderFetchesLatestOnly(evals: Evals): G2bCheck {
   const ev = evals.get("live-shader-stall");
   const stall = ev?.stall;
   const step = ev?.postStallStep;
-  if (!ev || !stall?.recovery || step === null || step === undefined) {
+  if (!ev || !stall?.recovery) {
     problems.push("live-shader-stall: no stall recovery evidence");
+  } else if (step === null || step === undefined) {
+    problems.push(
+      `stall ended at frame ${stall.recovery.frame}, outside every window`,
+    );
   } else {
     const r = stall.recovery;
     const windows = g55fWindows();
@@ -970,7 +974,7 @@ export function checkShaderFetchesLatestOnly(evals: Evals): G2bCheck {
  * (steps_applied_during; the fixture's own per-step region table, make_expected.py's prediction,
  * never a diff of rendered shots): PH is in every step's `fresh` set (it changes every frame)
  * union the other regions the swallowed steps themselves touch (step 2's
- * IN update and step 3's TI/RM/code change, both inside the 1:2000 stall, make those regions
+ * IN update and step 3's TI/RM/code change, both inside the 1:2333 stall, make those regions
  * stale too, not only PH). Generalizes gate5f-checks.ts's `regionsChangedDuringStall`
  * from Gate5MeshStep to Gate55ShaderStep -- same shape
  * ({step, fresh}), same rule, a different fixture's table. */
@@ -996,8 +1000,12 @@ export function checkStaleCoalesce(
   const ev = evals.get("sabotage-shader-stale-coalesce");
   const stall = ev?.stall;
   const step = ev?.postStallStep;
-  if (!ev || !stall?.recovery || step === null || step === undefined) {
+  if (!ev || !stall?.recovery) {
     problems.push("sabotage-shader-stale-coalesce: no stall recovery evidence");
+  } else if (step === null || step === undefined) {
+    problems.push(
+      `stall ended at frame ${stall.recovery.frame}, outside every window`,
+    );
   } else {
     const r = stall.recovery;
     const expectedRegions = regionsChangedDuringStall(steps, stall);

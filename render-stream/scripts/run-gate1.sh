@@ -99,7 +99,7 @@ DROP_MESSAGE_FRAME=$((LIVE_START_FRAME + LIVE_STEP_FRAMES * 4 + 20))
 LIVE_HOST_PID=""
 LIVE_PORT=""
 
-# g1d (G1d) legs, on the g1c host setup: the receiver stalls 2000 ms after
+# g1d (G1d) legs, on the g1c host setup: the receiver stalls about 2333 ms after
 # its step 1 shot (step 2 is applied inside the stall); reconnects after its step 4 shot; refuses
 # the first transaction of step 6's window and asks for a resync. The killed receiver is SIGKILLed
 # once the host's live log reaches frame S + 5 N. ignore-credit starts at S + 3 N; stale-coalesce
@@ -107,7 +107,7 @@ LIVE_PORT=""
 # GRT3: in host frames at 60 fps; legs_stall_spec converts them at the leg's own host rate
 # (exactly these milliseconds at 60 fps).
 STALL_STEP=1
-STALL_FRAMES=120 # 2000 ms
+STALL_FRAMES=140 # 2333 ms; recovery near the middle of step 3's picture window
 STALL_SPEC=""
 # ignore-credit needs a receiver that holds its credit at some point after the sabotage frame:
 # a receiver that returns credit within one frame makes a host
