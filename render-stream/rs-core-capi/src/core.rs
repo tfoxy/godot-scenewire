@@ -502,7 +502,7 @@ impl Core {
             verify_payload_hashes: true,
             early_prune: false,
             no_predict_reset: self.w11_sab.no_predict_reset,
-            canvas2d: self.canvas2d_enabled,
+            canvas2d: Some(u8::from(self.canvas2d_enabled)),
             item_meta: if self.movement.is_some() {
                 use render_stream_core::item_meta::{ItemMetaAsk, ItemMetaRequest, V2_FIELDS};
                 ItemMetaAsk::Asked(ItemMetaRequest {

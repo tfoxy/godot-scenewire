@@ -456,12 +456,10 @@ describe("WasmStreamCore executor preparation", () => {
 describe("WasmStreamCore canvas2d", () => {
   it("states each connection's offer to the instance", () => {
     const { core, instances } = harness();
-    core.beginConnection(24, true);
+    core.beginConnection(24, 1);
+    core.beginConnection(24, 2);
     core.beginConnection(24);
-    expect(instances[0].set_canvas2d_offer.mock.calls).toEqual([
-      [true],
-      [false],
-    ]);
+    expect(instances[0].set_canvas2d_offer.mock.calls).toEqual([[1], [2], [0]]);
     expect(libRs).toContain("pub fn set_canvas2d_offer(");
     core.dispose();
   });

@@ -5,7 +5,7 @@
 //
 //   tsx --conditions=development render-stream/scripts/client-live-check.ts \
 //     --dir <out> --port <page port> --ws ws://127.0.0.1:<p>/render-stream --http http://127.0.0.1:<p> \
-//     [--token-file <evidence>/live-token] [--protocol 24] [--viewports on|off] [--window 1..8] [--credit-stage submitted|applied] [--apply-on frame|message] [--canvas2d 1] [--core <build-web.sh out>] \
+//     [--token-file <evidence>/live-token] [--protocol 24] [--viewports on|off] [--window 1..8] [--credit-stage submitted|applied] [--apply-on frame|message] [--canvas2d 1|2] [--core <build-web.sh out>] \
 //     [--mounts 5] [--first-s 20] [--cycle-s 8] [--rss-tolerance 0.15]
 //
 // Run it as bench-live-scale.sh's host-only receiver (`--receiver host-only --rx-cmd ...`), which
@@ -26,7 +26,7 @@
 //                      ~220 MiB of [anon:partition_alloc] that the first stream leaves in the
 //                      renderer and that never grows
 // --core: build-web.sh's output; built into <dir>/core when absent.
-// --canvas2d 1: offer the `canvas2d` grant, which a host with GRC_CANVAS2D=1 requires.
+// --canvas2d 1|2: offer the `canvas2d` grant, which a host with the feature on requires.
 // --measure-s N: one uninterrupted throughput mount (no context loss or memory probes).
 // Requires a prebuilt --core; --cpu-throttle N uses CDP Emulation.setCPUThrottlingRate.
 // --calibrate-raf-s N: opt-in idle rAF sample before mounting, and rAF while streaming.
@@ -195,9 +195,9 @@ async function main(): Promise<number> {
   // PH3: the client's pacing options (omitted: the package's defaults).
   const creditStage = a["credit-stage"] as "submitted" | "applied" | undefined;
   const applyOn = a["apply-on"] as "frame" | "message" | undefined;
-  if (a.canvas2d !== undefined && a.canvas2d !== "1")
-    throw new Error("client-live-check: --canvas2d must be 1");
-  const offers = a.canvas2d ? { canvas2d: 1 as const } : {};
+  if (a.canvas2d !== undefined && a.canvas2d !== "1" && a.canvas2d !== "2")
+    throw new Error("client-live-check: --canvas2d must be 1 or 2");
+  const offers = a.canvas2d ? { canvas2d: Number(a.canvas2d) as 1 | 2 } : {};
   const staticDir = join(dir, "static");
   mkdirSync(join(staticDir, "core"), { recursive: true });
 

@@ -264,6 +264,7 @@ pub struct Item {
     /// `canvas_item_set_use_identity_transform(true)`: it draws with its canvas's transform alone,
     /// while its children keep the composed one.
     pub use_identity_transform: bool,
+    pub skeleton: Option<Id>,
     pub content_version: i64,
     pub xform: [f32; 6],
     pub modulate: [f32; 4],

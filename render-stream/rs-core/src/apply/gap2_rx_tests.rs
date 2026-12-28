@@ -158,6 +158,7 @@ fn adopted_canvas_named_by_a_command_names_its_diffuse() {
             canvas_group: None,
             copy_to_backbuffer: None,
             use_identity_transform: false,
+            skeleton: None,
             content_version: 1,
             xform: geom::IDENTITY,
             modulate: [1.0; 4],

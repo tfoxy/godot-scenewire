@@ -393,6 +393,7 @@ struct StructKey {
     copy_to_backbuffer: Option<[f32; 4]>,
     /// UIT: the /11 item flag (what the item draws with, not its children).
     use_identity_transform: bool,
+    skeleton: Option<Id>,
 }
 
 impl StructKey {
@@ -416,6 +417,7 @@ impl StructKey {
             && self.canvas_group == it.canvas_group
             && self.copy_to_backbuffer == it.copy_to_backbuffer
             && self.use_identity_transform == it.use_identity_transform
+            && self.skeleton == it.skeleton
     }
 
     fn of(it: &Item) -> Self {
@@ -438,6 +440,7 @@ impl StructKey {
             canvas_group: it.canvas_group,
             copy_to_backbuffer: it.copy_to_backbuffer,
             use_identity_transform: it.use_identity_transform,
+            skeleton: it.skeleton,
         }
     }
 }

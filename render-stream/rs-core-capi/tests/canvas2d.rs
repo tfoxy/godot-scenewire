@@ -18,6 +18,28 @@ fn a_canvas2d_session_is_refused() {
     assert!(result.contains("canvas2d-grant"), "{result}");
 }
 
+#[test]
+fn an_enabled_native_core_refuses_v2_live_and_replayed() {
+    for name in ["canvas2d-input-echo", "canvas2d-small"] {
+        let mut data = std::fs::read(format!(
+            "{}/../protocol/golden-24/canvas2d/{name}.rs24",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap();
+        let prefix = br#""canvas2d":{"version":"#;
+        let at = data.windows(prefix.len()).position(|w| w == prefix).unwrap() + prefix.len();
+        data[at] = b'2';
+        let mut core = Core::default();
+        core.enable_canvas2d(
+            FoundRootView { canvas_cull_mask: u32::MAX, snap_2d: [false, false] },
+            0,
+        );
+        assert_eq!(core.session(&data, wire::MAGIC_LEN, 24), KIND_ERROR);
+        let result = String::from_utf8_lossy(&core.vt.out);
+        assert!(result.contains("canvas2d-grant"), "{name}: {result}");
+    }
+}
+
 /// The golden recordings replay through a receiver that takes the grant. Their marked shader
 /// declares no global in its text, so it is noted rather than drawn with guessed values.
 #[test]

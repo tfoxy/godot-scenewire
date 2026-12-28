@@ -6990,7 +6990,7 @@ void test_canvas2d_hello() {
   const std::string root = std::string(GRC_GOLDEN24_DIR) + "/canvas2d/control";
   const auto valid = list_dir(root + "/valid");
   const auto invalid = list_dir(root + "/invalid");
-  check(valid.size() == 2, "2 valid canvas2d control goldens");
+  check(valid.size() == 3, "3 valid canvas2d control goldens");
   check(invalid.size() == 4, "4 invalid canvas2d control goldens");
   for (const auto &path : valid) {
     ControlMessage message;
@@ -7018,23 +7018,24 @@ void test_canvas2d_hello() {
     }
   }
 
-  const std::string offer = read_file(root + "/valid/hello-canvas2d.json");
-  for (const bool on : {false, true}) {
-    for (const bool offered : {false, true}) {
-      const std::string label = std::string("canvas2d host ") + (on ? "on" : "off") + ", viewer " +
-                                (offered ? "offers" : "does not offer") + ": ";
+  const std::string offers[] = {hello24(), read_file(root + "/valid/hello-canvas2d.json"),
+                                read_file(root + "/valid/hello-canvas2d-v2.json")};
+  for (int version : {0, 1, 2}) {
+    for (int offered : {0, 1, 2}) {
+      const std::string label = "canvas2d host " + std::to_string(version) + ", viewer " +
+                                std::to_string(offered) + ": ";
       FakeTransport transport;
       LiveConfig config;
-      config.canvas2d = on;
+      config.canvas2d = version;
       Session tmpl = make_template();
-      if (on) tmpl.canvas2d = grc::rs2::Canvas2dInfo{};
+      if (version == 1) tmpl.canvas2d = grc::rs2::Canvas2dInfo{};
       Hub hub(&transport, config, tmpl);
       hub.on_event(opened_with(3, kSubprotocolV24), 0);
-      hub.on_event(text(3, offered ? offer : hello24()), 0);
+      hub.on_event(text(3, offers[offered]), 0);
       frame_once(hub, 1);
       frame_once(hub, 2);
       const std::vector<Sent> binary = transport.of(Sent::Binary);
-      if (on && !offered) {
+      if (version && version != offered) {
         const std::vector<Sent> texts = transport.of(Sent::Text);
         const std::vector<Sent> closes = transport.of(Sent::Close);
         check(texts.size() == 1 && has(texts[0].text, "\"reason\":\"canvas2d-required\""),
@@ -7045,11 +7046,15 @@ void test_canvas2d_hello() {
         check(!hub.has_viewer(), label + "never a viewer");
       } else {
         check(transport.of(Sent::Close).empty() && binary.size() == 2, label + "streams");
-        if (binary.size() == 2) {
+        if (binary.size() == 2 && version == 0) {
+          check(!has(meta_at(binary[0].bytes, 8), "\"canvas2d\""), label + "no grant");
+        }
+        // The session writer currently emits only version 1.
+        if (binary.size() == 2 && version == 1) {
           check(has(meta_at(binary[0].bytes, 8),
                     "\"canvas2d\":{\"version\":1,\"mipmap_blend\":\"linear\",\"anisotropy\":4,"
-                    "\"mipmap_bias\":0}") == on,
-                label + "the session carries the grant exactly when the switch is on");
+                    "\"mipmap_bias\":0}"),
+                label + "the session carries the grant");
         }
       }
     }

@@ -1056,6 +1056,11 @@ pub(super) fn transaction(meta: &[u8], tx: &mut TxMeta) -> O<()> {
         // UIT: /11's optional key, only ever `true` (any
         // other spelling falls back to the general path, which reports it).
         let use_identity_transform = c.lit(b",\"use_identity_transform\":true").is_some();
+        let skeleton = if c.lit(b",\"skeleton\":").is_some() {
+            Some(c.id1()?)
+        } else {
+            None
+        };
         c.lit(b",\"content_version\":")?;
         let content_version = c.int()?;
         c.lit(b",\"commands\":")?;
@@ -1091,6 +1096,7 @@ pub(super) fn transaction(meta: &[u8], tx: &mut TxMeta) -> O<()> {
             canvas_group,
             copy_to_backbuffer,
             use_identity_transform,
+            skeleton,
             content_version,
             commands,
         });
@@ -1229,6 +1235,28 @@ pub(super) fn transaction(meta: &[u8], tx: &mut TxMeta) -> O<()> {
             clear_color: [0.0; 4],
         });
     }
+    if c.lit(b",\"skeletons\":").is_some() {
+        c.list(|c| {
+            c.lit(b"{\"id\":")?;
+            let id = c.id1()?;
+            c.lit(b",\"bones\":")?;
+            let bones = c.uint()?;
+            c.lit(b",\"f\":")?;
+            let f = c.uint()?;
+            c.lit(b"}")?;
+            tx.skeletons.push(SkeletonMeta { id, bones, f });
+            Some(())
+        })?;
+        if tx.skeletons.is_empty() {
+            return None;
+        }
+    }
+    if c.lit(b",\"removed_skeletons\":").is_some() {
+        ints(c, &mut tx.removed_skeletons)?;
+        if tx.removed_skeletons.is_empty() {
+            return None;
+        }
+    }
     // A /24 texture entry is the general parser's, and this stream's entries must be complete.
     let canvas2d =
         tx.root_view.is_some() || !tx.globals.is_empty() || !tx.removed_globals.is_empty();
@@ -1279,6 +1307,12 @@ pub(super) fn transaction(meta: &[u8], tx: &mut TxMeta) -> O<()> {
             count,
         });
         tx.has_pt_f32 = true;
+    }
+    if c.lit(b",{\"name\":\"skeleton_f32\",\"type\":\"f32\",\"count\":").is_some() {
+        let count = c.uint()?;
+        c.lit(b"}")?;
+        tx.skeleton_f32 = Some(tx.blocks.len());
+        tx.blocks.push(BlockDesc { ty: BlockType::F32, count });
     }
     // Viewport descriptors use the canonical parser. rigid3d is always last.
     if c.lit(b",{\"name\":\"rigid3d\",\"type\":\"u8\",\"count\":")

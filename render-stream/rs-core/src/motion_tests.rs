@@ -32,6 +32,7 @@ fn entry(id: Id, parent: Parent, commands: Commands) -> Item {
         canvas_group: None,
         copy_to_backbuffer: None,
         use_identity_transform: false,
+        skeleton: None,
         content_version: 1,
         xform: IDENTITY,
         modulate: [1.0; 4],
@@ -467,7 +468,7 @@ fn the_validator_measures_each_committed_transaction() {
         early_prune: false,
         no_predict_reset: false,
         item_meta: Default::default(),
-        canvas2d: true,
+        canvas2d: None,
     };
     let first = records[0];
     let mut v = Validator::new(first.bytes(&data), first.offset, opts.clone()).expect("session");
@@ -718,7 +719,7 @@ fn fix1_the_validator_classifies_viewport_changes() {
         early_prune: false,
         no_predict_reset: false,
         item_meta: Default::default(),
-        canvas2d: true,
+        canvas2d: None,
     };
     let first = records[0];
     let mut v = Validator::new(first.bytes(&data), first.offset, opts).expect("session");

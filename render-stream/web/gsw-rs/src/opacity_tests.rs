@@ -316,14 +316,25 @@ pub fn canvas2d_grant_needs_the_offer_on_a_live_session() {
     g.rx = session.to_vec();
     assert_eq!(g.live_session(g.rx.len(), 24.0), -1);
     assert!(g.error().starts_with("canvas2d-grant:"), "{}", g.error());
-    g.data = session.to_vec();
     g.spans = vec![spans[0]];
-    g.set_canvas2d_offer(true);
-    assert!(g.session_validator().unwrap().session().canvas2d.is_some());
-    g.set_canvas2d_offer(false);
-    assert!(g.session_validator().is_err_and(|e| e.starts_with("canvas2d-grant:")));
-    g.live = false;
-    assert!(g.session_validator().unwrap().session().canvas2d.is_some());
+    let prefix = br#""canvas2d":{"version":"#;
+    let at = session.windows(prefix.len()).position(|w| w == prefix).unwrap() + prefix.len();
+    for version in [1, 2] {
+        g.data = session.to_vec();
+        g.data[at] = b'0' + version;
+        g.live = true;
+        for offered in [0, 1, 2] {
+            g.set_canvas2d_offer(offered);
+            let result = g.session_validator();
+            if offered == version {
+                assert_eq!(result.unwrap().session().canvas2d.unwrap().version, version);
+            } else {
+                assert!(result.is_err_and(|e| e.starts_with("canvas2d-grant:")));
+            }
+        }
+        g.live = false;
+        assert_eq!(g.session_validator().unwrap().session().canvas2d.unwrap().version, version);
+    }
 }
 
 /// Every golden of the grant passes the browser core: the session, each record, and an apply of
@@ -342,7 +353,7 @@ pub fn canvas2d_goldens_pass_the_browser_core() {
         let spans = wire::split_records(data, 24).unwrap();
         let mut g = GswRs::new_without_canvas(r#"{"live_protocol":24}"#).unwrap();
         g.live = true;
-        g.set_canvas2d_offer(true);
+        g.set_canvas2d_offer(1);
         g.data = data[..spans[1].offset].to_vec();
         g.spans = vec![spans[0]];
         g.validator = Some(g.session_validator().unwrap());

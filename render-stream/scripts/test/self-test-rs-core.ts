@@ -56,6 +56,7 @@ import {
   sortedResolvedMultimeshes,
   sortedResolvedParticles,
   sortedResolvedShaders,
+  sortedResolvedSkeletons,
   sortedResolvedTextures,
   sortedResolvedViewports,
   splitRecords,
@@ -181,6 +182,9 @@ function resolvedTransaction(
       ...(state.root_view === undefined
         ? {}
         : { globals: state.globals ?? [], root_view: state.root_view }),
+      ...(state.skeletons?.size
+        ? { skeletons: sortedResolvedSkeletons(state) }
+        : {}),
       ...(state.viewports.size
         ? { viewports: sortedResolvedViewports(state) }
         : {}),

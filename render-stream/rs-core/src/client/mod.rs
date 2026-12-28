@@ -134,10 +134,10 @@ impl HelloParams {
             out["input_echo"] = true.into();
         }
         if let Some(version) = f.get("canvas2d") {
-            if json_integer(version, 1) != Some(1) {
-                return Err("render-stream client: canvas2d must be 1".into());
-            }
-            out["canvas2d"] = 1.into();
+            out["canvas2d"] = json_integer(version, 2)
+                .filter(|v| *v >= 1)
+                .ok_or("render-stream client: canvas2d must be 1 or 2")?
+                .into();
         }
         if let Some(version) = f.get("rigid3d") {
             use crate::rigid3d::{MATERIALS_VERSION, SIZE, VERSION};
@@ -318,9 +318,12 @@ pub fn resolve_descriptor(value: &Value, origin: &str) -> Result<Value, Endpoint
     if e.get("inputEcho").is_some_and(|v| !v.is_boolean()) {
         return Err(fail("inputEcho must be a boolean"));
     }
-    if e.get("canvas2d").is_some_and(|v| json_integer(v, 1) != Some(1)) {
-        return Err(fail("canvas2d must be 1"));
-    }
+    let canvas2d = e
+        .get("canvas2d")
+        .map(|v| {
+            json_integer(v, 2).filter(|v| *v >= 1).ok_or_else(|| fail("canvas2d must be 1 or 2"))
+        })
+        .transpose()?;
     let base = endpoint::origin(origin).map_err(resolution_error("origin"))?;
     let ws = endpoint::socket(url, &base).map_err(resolution_error("url"))?;
     let http = endpoint::resource(resource, &base).map_err(resolution_error("resourceBase"))?;
@@ -342,8 +345,8 @@ pub fn resolve_descriptor(value: &Value, origin: &str) -> Result<Value, Endpoint
     if let Some(input_echo) = e.get("inputEcho") {
         out["inputEcho"] = input_echo.clone();
     }
-    if e.get("canvas2d").is_some() {
-        out["canvas2d"] = 1.into();
+    if let Some(version) = canvas2d {
+        out["canvas2d"] = version.into();
     }
     Ok(out)
 }
@@ -643,12 +646,21 @@ mod tests {
             )
             .trim_end()
         );
-        for bad in [json!(2), json!(true), json!(0), json!("1"), json!(null)] {
+        let mut v2 = facts.clone();
+        v2["canvas2d"] = 2.into();
+        assert_eq!(
+            encode(&v2).unwrap(),
+            include_str!(
+                "../../../protocol/golden-24/canvas2d/control/valid/hello-canvas2d-v2.json"
+            )
+            .trim_end()
+        );
+        for bad in [json!(3), json!(true), json!(0), json!("1"), json!(null)] {
             let mut facts = facts.clone();
             facts["canvas2d"] = bad.clone();
             assert_eq!(
                 encode(&facts).unwrap_err(),
-                "render-stream client: canvas2d must be 1",
+                "render-stream client: canvas2d must be 1 or 2",
                 "{bad}"
             );
         }

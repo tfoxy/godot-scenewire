@@ -325,6 +325,7 @@ pub fn item(
         || o.canvas_group != n.canvas_group
         || o.copy_to_backbuffer != n.copy_to_backbuffer
         || o.use_identity_transform != n.use_identity_transform
+        || o.skeleton != n.skeleton
     {
         out.changes |= Change::APPEARANCE;
     }

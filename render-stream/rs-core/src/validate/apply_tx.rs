@@ -14,7 +14,7 @@ impl Validator {
     /// where `mm_f32` (`bl[8]`) starts, for [`MmBufferRef`]s.
     /// `bl[9]` is /12's optional `pt_f32`, `bl[10]` /16's optional `viewport_f32` (each empty when
     /// absent).
-    pub(super) fn apply(&mut self, bl: [&[u8]; 11], u8_start: usize, mm_start: usize) {
+    pub(super) fn apply(&mut self, bl: [&[u8]; 12], u8_start: usize, mm_start: usize) {
         // PH2: under `DigestPolicy::Never` the body digests are a cheaper identity.
         let body_digest = if self.opts.digest == DigestPolicy::Never {
             fast_identity
@@ -106,6 +106,11 @@ impl Validator {
                 &mut r.particles,
             );
             omitted(
+                st.skeletons.keys().copied(),
+                tx.skeletons.iter().map(|s| s.id),
+                &mut r.skeletons,
+            );
+            omitted(
                 st.viewports.keys().copied(),
                 tx.viewports.iter().map(|c| c.id),
                 &mut r.viewports,
@@ -125,6 +130,7 @@ impl Validator {
                 .extend(tx.removed_multimeshes.iter().map(|&i| i as Id));
             r.particles
                 .extend(tx.removed_particles.iter().map(|&i| i as Id));
+            r.skeletons.extend(tx.removed_skeletons.iter().map(|&i| i as Id));
             r.viewports
                 .extend(tx.removed_viewports.iter().map(|&i| i as Id));
         }
@@ -161,6 +167,20 @@ impl Validator {
         for &id in &r.particles {
             undo.push(Undo::Particles(id, st.particles.remove(&id)));
             d.particles.push(id);
+        }
+        for &id in &r.skeletons {
+            undo.push(Undo::Skeleton(id, st.skeletons.remove(&id)));
+        }
+        for pose in &tx.skeletons {
+            let start = pose.f as usize;
+            let end = start + pose.count().unwrap() as usize;
+            let block = F32s(bl[11]);
+            let resolved = Skeleton {
+                id: pose.id,
+                bones: pose.bones as usize,
+                floats: (start..end).map(|i| block.get(i)).collect(),
+            };
+            undo.push(Undo::Skeleton(pose.id, st.skeletons.insert(pose.id, resolved)));
         }
         for &id in &r.viewports {
             undo.push(Undo::Viewport(id, st.viewports.remove(&id)));
@@ -280,6 +300,7 @@ impl Validator {
                 .copy_to_backbuffer
                 .map(|f| backbuffer_f32.arr::<4>(f as usize));
             item.use_identity_transform = it.use_identity_transform;
+            item.skeleton = it.skeleton;
             item.content_version = it.content_version;
             item.xform = item_f32.arr(base);
             item.modulate = item_f32.arr(base + 6);
@@ -707,6 +728,12 @@ impl Validator {
                     match prev {
                         Some(p) => st.particles.insert(id, p),
                         None => st.particles.remove(&id),
+                    };
+                }
+                Undo::Skeleton(id, prev) => {
+                    match prev {
+                        Some(p) => st.skeletons.insert(id, p),
+                        None => st.skeletons.remove(&id),
                     };
                 }
                 Undo::Viewport(id, prev) => {

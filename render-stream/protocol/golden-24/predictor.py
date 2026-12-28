@@ -214,7 +214,7 @@ def mm_stride(entry: dict) -> int:
 # --------------------------------------------------------------------------- history
 
 def empty_state() -> dict:
-    return {"body": {}, "aabb": {}, "mm": {}}
+    return {"body": {}, "aabb": {}, "mm": {}, "skeleton": {}}
 
 
 def copy_state(r: dict) -> dict:
@@ -286,6 +286,18 @@ def mm_layout(meta: dict, n_floats: int):
     return out if run == n_floats else None
 
 
+def skeleton_layout(meta, block):
+    units = []
+    start = 0
+    for entry in meta.get("skeletons", []):
+        if 4 * entry["f"] != start:
+            return None
+        end = start + 24 * (1 + entry["bones"])
+        units.append((entry["id"], start, end))
+        start = end
+    return units if start == len(block) else None
+
+
 def advance(r: dict, meta: dict, blocks12: dict[str, bytes]) -> dict:
     """R(T) from R(T-1) (empty for a full) and T's /12 blocks."""
     r = empty_state() if meta.get("encoding") == "full" else copy_state(r)
@@ -327,6 +339,11 @@ def advance(r: dict, meta: dict, blocks12: dict[str, bytes]) -> dict:
                 r["mm"].pop(mmid, None)
     for mmid in meta.get("removed_multimeshes", []):
         r["mm"].pop(mmid, None)
+    poses = blocks12.get("skeleton_f32", b"")
+    for sid, start, end in skeleton_layout(meta, poses) or ():
+        r["skeleton"][sid] = poses[start:end]
+    for sid in meta.get("removed_skeletons", []):
+        r["skeleton"].pop(sid, None)
     return r
 
 
@@ -388,7 +405,7 @@ def _order(base, prev) -> int:
 
 def code_blocks(meta: dict, blocks: dict[str, bytes], h1: dict, h2: dict, *, inverse: bool,
                 trace: list | None = None) -> dict[str, bytes]:
-    """Predict (/12 -> /13) or un-predict (/13 -> /12) the three blocks of one transaction."""
+    """Predict (/12 -> /13) or un-predict (/13 -> /12) the predicted blocks of one transaction."""
     out = dict(blocks)
     # mesh_u8
     u8 = blocks.get("mesh_u8")
@@ -468,18 +485,29 @@ def code_blocks(meta: dict, blocks: dict[str, bytes], h1: dict, h2: dict, *, inv
             if trace is not None:
                 trace.append({"block": "mm_f32", "id": mmid, "order": _order(base, prev)})
         out["mm_f32"] = bytes(buf) if inverse else transpose4(bytes(buf))
+    poses = blocks.get("skeleton_f32")
+    if poses is not None and (units := skeleton_layout(meta, poses)) is not None:
+        buf = bytearray(untranspose4(poses) if inverse else poses)
+        for sid, start, end in units:
+            base = h1["skeleton"].get(sid, b"")
+            prev = h2["skeleton"].get(sid, b"")
+            if len(base) == end - start:
+                transform = unpredict_words if inverse else predict_words
+                buf[start:end] = transform(bytes(buf[start:end]), base,
+                                           prev if len(prev) == len(base) else None)
+        out["skeleton_f32"] = bytes(buf) if inverse else transpose4(bytes(buf))
     return out
 
 
 def check_hex(blocks12: dict[str, bytes]) -> str:
-    data = blocks12.get("mesh_f32", b"") + blocks12.get("mesh_u8", b"") + blocks12.get("mm_f32", b"")
+    data = b"".join(blocks12.get(name, b"") for name in PREDICTED)
     return f"{xxh64(data):016x}"
 
 
 # --------------------------------------------------------------------------- zero runs (W13r)
 #
 # The compact residual: each of mesh_u8, mesh_f32 and
-# mm_f32 carries its W13a coded bytes C (the plain length L = the descriptor's count x width) as
+# mm_f32 and skeleton_f32 carry its W13a coded bytes C (the plain length L = the descriptor's count x width) as
 # tokens `uvarint zeros, uvarint n, n literal bytes`, which expand to `zeros` zero bytes then the
 # literal, until L is covered. Canonical form: every maximal run of ZR_MIN or more zero bytes of C
 # is one token's `zeros`, whole; every other byte is literal; a token starts at each such run (and
@@ -491,7 +519,7 @@ ZR_MIN = 4
 # A decoder limit (post-freeze hardening, 2026-11-03): a predicted block's plain length above
 # this fails zr-length before any token is read.
 ZR_MAX_PLAIN = 1 << 28
-PREDICTED = ("mesh_u8", "mesh_f32", "mm_f32")
+PREDICTED = ("mesh_f32", "mesh_u8", "mm_f32", "skeleton_f32")
 TYPE_WIDTH = {"u8": 1, "i32": 4, "f32": 4, "f64": 8}
 
 
@@ -602,11 +630,11 @@ def _plain_len(meta: dict, name: str) -> int:
 
 
 def zr_blocks(named: dict[str, bytes], *, sabotage: str | None = None) -> dict[str, bytes]:
-    """The three predicted blocks of `named` (W13a coded bytes) as token streams. A sabotage acts
+    """The predicted blocks of `named` (W13a coded bytes) as token streams. A sabotage acts
     on the first block it can (one with a zero run; for short-run, one with a 3-byte run)."""
     out = dict(named)
     done = False
-    for name in ("mesh_f32", "mesh_u8", "mm_f32"):
+    for name in PREDICTED:
         if name not in named:
             continue
         plain = named[name]
@@ -620,7 +648,7 @@ def zr_blocks(named: dict[str, bytes], *, sabotage: str | None = None) -> dict[s
 
 
 def unzr_blocks(meta: dict, named: dict[str, bytes], seq) -> dict[str, bytes]:
-    """The W13a coded bytes of the three predicted blocks, in descriptor order."""
+    """The W13a coded bytes of the predicted blocks, in descriptor order."""
     out = dict(named)
     for d in meta.get("blocks", []):
         name = d.get("name")

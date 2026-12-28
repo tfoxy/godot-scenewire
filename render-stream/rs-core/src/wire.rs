@@ -226,14 +226,14 @@ pub struct BlockRange {
 }
 
 /// `decodeRecord()`'s block framing, after the meta checks: `truncated`, `record-length`,
-/// `block-length`. `names` labels messages only. `zero_runs` (a /13 transaction record, W13r):
-/// blocks 4, 7 and 8 (`mesh_f32`, `mesh_u8`, `mm_f32`) carry token streams, whose length
+/// `block-length`. `names` identifies optional blocks. `zero_runs` (a /13 transaction record, W13r):
+/// the mesh, multimesh and optional skeleton blocks carry token streams, whose length
 /// `block-length` does not judge (`zr-length` does, once they are expanded).
 pub fn read_blocks(
     record: &[u8],
     frame: &Frame<'_>,
     descs: &[BlockDesc],
-    names: &dyn Fn(usize) -> String,
+    names: &dyn Fn(usize) -> &'static str,
     offset: usize,
     zero_runs: bool,
     out: &mut Vec<BlockRange>,
@@ -274,10 +274,10 @@ pub fn read_blocks(
         pos += 4;
         let expected = d.count.checked_mul(d.ty.width());
         let coded = zero_runs
-            && matches!(
+            && (matches!(
                 i,
                 crate::predict::MESH_F32 | crate::predict::MESH_U8 | crate::predict::MM_F32
-            );
+            ) || (i > crate::predict::MM_F32 && names(i) == "skeleton_f32"));
         if !coded && expected != Some(block_len) {
             return Err(Error::new(
                 "block-length",

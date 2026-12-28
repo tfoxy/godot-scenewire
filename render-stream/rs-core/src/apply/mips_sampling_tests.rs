@@ -27,6 +27,7 @@ const ANISOTROPY_8: u32 = 3 << Sampler::ANISOTROPY_SHIFT;
 
 fn grant(blend: MipmapBlend, anisotropy: u8) -> Canvas2dGrant {
     Canvas2dGrant {
+        version: 1,
         mipmap_blend: blend,
         anisotropy,
         mipmap_bias: 0.0,

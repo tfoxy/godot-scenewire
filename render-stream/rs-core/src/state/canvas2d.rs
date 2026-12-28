@@ -5,13 +5,30 @@ use super::Id;
 
 wire_enum!(MipmapBlend { Nearest = "nearest", Linear = "linear" });
 
-/// The session's `canvas2d` object, version 1.
+/// The session's `canvas2d` object.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Canvas2dGrant {
+    pub version: u8,
     pub mipmap_blend: MipmapBlend,
     /// 1, 2, 4, 8 or 16.
     pub anisotropy: u8,
     pub mipmap_bias: f32,
+}
+
+/// A resolved 2D skeleton. The base transform precedes the bone transforms.
+#[derive(Clone, Debug)]
+pub struct Skeleton {
+    pub id: Id,
+    pub bones: usize,
+    pub floats: Vec<f32>,
+}
+
+impl PartialEq for Skeleton {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+            && self.bones == other.bones
+            && self.floats.iter().map(|v| v.to_bits()).eq(other.floats.iter().map(|v| v.to_bits()))
+    }
 }
 
 /// A transaction's `root_view`, with its clear colour lifted.

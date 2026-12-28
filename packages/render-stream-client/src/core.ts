@@ -221,7 +221,7 @@ export interface SessionMeta {
 export interface StreamCore {
   /** A fresh connection: a fresh live-coding decoder (W11c: one per connection). */
   /** `canvas2d`: the hello of this connection offers the grant, so its session may hold it. */
-  beginConnection(protocol: RenderStreamProtocol, canvas2d?: boolean): void;
+  beginConnection(protocol: RenderStreamProtocol, canvas2d?: 1 | 2): void;
   /** Use full item texture uploads on a granted desynchronized context. */
   enableItemRespecification?(): void;
   /** Prepare the context after opening transport; older cores do this at the session. */
@@ -743,7 +743,7 @@ export class WasmStreamCore implements StreamCore, ExtensionCore {
     return [row[0], row[1], row[2], row[3], row[4], row[5]];
   }
 
-  beginConnection(protocol = this.protocol, canvas2d = false): void {
+  beginConnection(protocol = this.protocol, canvas2d?: 1 | 2): void {
     this.sessionStarted = false;
     this.executorError = null;
     this.programsHeld = false;
@@ -793,7 +793,7 @@ export class WasmStreamCore implements StreamCore, ExtensionCore {
       this.overrideResend = this.overrideTable !== null;
     }
     // Per connection: a changed descriptor changes the offer without rebuilding the core.
-    this.instance?.set_canvas2d_offer?.(canvas2d);
+    this.instance?.set_canvas2d_offer?.(canvas2d ?? 0);
     this.coding =
       this.liveCoding !== ""
         ? new this.mod.LiveCoding(this.liveCoding, this.inboundBytes)

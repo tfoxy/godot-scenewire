@@ -218,7 +218,7 @@ struct ControlMessage {
   // asks for. Absent: not asked (the hello is byte for byte a no-extension client's).
   bool client_tweens = false;
   bool input_echo = false;
-  bool canvas2d = false;
+  int canvas2d = 0;
   int rigid3d = 0;  // the offered version, 0 when absent
   std::optional<PreviewGrant> loading_previews;
   bool client_flipbooks = false;
@@ -351,8 +351,8 @@ struct LiveConfig {
   // its own jobs and complete them before it returns, so a test reads the transport at once.
   Formation formation = default_formation();
   bool formation_wait = default_formation_wait();
-  // The host's canvas2d switch: a viewer that does not offer it is refused.
-  bool canvas2d = false;
+  // The required canvas2d version (zero when disabled).
+  int canvas2d = 0;
   // The rigid3d version this host was started with, 1 or 2; 0 is off.
   int rigid3d = 0;
   // HC5 sabotage `reorder` (GRC_HC_SABOTAGE=reorder, a test knob, never on the wire): from this

@@ -658,7 +658,7 @@ def _session_errors(suite):
     def grant(**changes):
         return session(SMALL, grant=SAMPLING | changes)
 
-    add("grant-version", "meta-schema", grant(version=2))
+    add("grant-version", "meta-schema", grant(version=3))
     add("grant-anisotropy", "meta-schema", grant(anisotropy=3))
     add("grant-mipmap-blend", "meta-schema", grant(mipmap_blend="cubic"))
     add("grant-mipmap-bias", "meta-schema", grant(mipmap_bias=0.1))
@@ -679,11 +679,12 @@ def _control(suite):
     preview = dict(page=16, region=16)
     valid = {
         "hello-canvas2d": hello(canvas2d=1),
+        "hello-canvas2d-v2": hello(canvas2d=2),
         "hello-canvas2d-suffix": hello(input_echo=True, canvas2d=1, loading_previews=preview,
                                        client_flipbooks=True),
     }
     invalid = {
-        "hello-canvas2d-version": hello(canvas2d=2),
+        "hello-canvas2d-version": hello(canvas2d=3),
         "hello-canvas2d-boolean": hello(canvas2d=True),
         "hello-canvas2d-after-preview": hello(loading_previews=preview, canvas2d=1),
         # A whole rigid3d version 2 offer, with `canvas2d` added.

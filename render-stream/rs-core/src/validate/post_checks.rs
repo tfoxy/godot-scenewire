@@ -22,6 +22,18 @@ impl Validator {
         self.check_unnamed(offset)?;
         self.check_id_reuse(offset)?;
         self.check_viewports(offset)?;
+        // An inherited reference can become invalid only on removal.
+        if self.session.canvas2d.is_some_and(|g| g.version == 2) {
+            let missing = |id: &Id| !self.state.skeletons.contains_key(id);
+            let dangling = if self.removed.skeletons.is_empty() {
+                self.tx.items.iter().filter_map(|it| it.skeleton).find(missing)
+            } else {
+                self.state.items.values().filter_map(|it| it.skeleton).find(missing)
+            };
+            if let Some(id) = dangling {
+                return Err(Error::new("skeleton-ref", format!("record at offset {offset}: missing skeleton {id}")));
+            }
+        }
         Ok(())
     }
 

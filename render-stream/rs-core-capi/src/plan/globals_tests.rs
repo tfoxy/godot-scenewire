@@ -202,6 +202,7 @@ impl Receiver {
                 canvas_group: None,
                 copy_to_backbuffer: None,
                 use_identity_transform: false,
+                skeleton: None,
                 content_version: 1,
                 xform: IDENTITY,
                 modulate: WHITE,

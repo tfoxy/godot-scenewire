@@ -54,7 +54,7 @@ fn resolve(data: &[u8], general: bool) -> Result<Vec<Value>, Error> {
 #[test]
 fn valid_recordings_resolve_to_their_companions_on_both_paths() {
     let valid = entries("valid");
-    assert_eq!(valid.len(), 5);
+    assert_eq!(valid.len(), 7);
     for entry in valid {
         let file = entry["file"].as_str().unwrap();
         let data = read(&entry["file"]);
@@ -79,7 +79,7 @@ fn valid_recordings_resolve_to_their_companions_on_both_paths() {
 #[test]
 fn invalid_recordings_report_their_code_on_both_paths() {
     let invalid = entries("invalid");
-    assert!(invalid.len() >= 76);
+    assert!(invalid.len() >= 94);
     let mut wrong = Vec::new();
     for entry in invalid {
         let data = read(&entry["file"]);
@@ -127,7 +127,7 @@ fn a_consumer_that_does_not_take_the_grant_refuses_the_session() {
         let first = &wire::split_records(&data, 24).unwrap()[0];
         let session = first.bytes(&data);
         let refusing = Options {
-            canvas2d: false,
+            canvas2d: Some(0),
             ..options()
         };
         let code = |r: Result<Validator, Error>| r.err().map(|e| e.code);
@@ -250,5 +250,64 @@ fn the_root_view_and_globals_are_a_resource_change_only_when_a_value_differs() {
         v.accept(&third, records[3].offset)
             .unwrap_or_else(|e| panic!("{name}: {e}"));
         assert_eq!(v.motion().unwrap().changes, want, "{name}");
+    }
+}
+
+#[test]
+fn skeleton_patch_uses_fast_parser() {
+    use render_stream_core::meta::{decode_record, DecodeBufs, TxMeta};
+    let data = read(&json!("canvas2d/skeletons.rs24"));
+    let records = wire::split_records(&data, 24).unwrap();
+    for seq in [2, 6, 7, 8] {
+        let mut bufs = DecodeBufs::default();
+        let mut tx = TxMeta::default();
+        let patch = &records[seq];
+        decode_record(patch.bytes(&data), patch.offset, 24, &mut bufs, &mut tx).unwrap();
+        // Only the general path allocates JSON document buffers.
+        assert!(bufs.json.is_none(), "patch {seq} fell back");
+    }
+}
+
+#[test]
+fn damaged_pose_resyncs_at_next_full() {
+    let data = read(&json!("canvas2d/skeletons.rs24"));
+    let records = wire::split_records(&data, 24).unwrap();
+    for general in [false, true] {
+        let new = || {
+            let mut v = Validator::new(records[0].bytes(&data), records[0].offset, options()).unwrap();
+            v.set_general_parser(general);
+            v
+        };
+        let (mut good, mut recovering) = (new(), new());
+        for (seq, r) in records.iter().enumerate().take(11).skip(1) {
+            if seq == 3 {
+                // Flip the first literal in the last block, preserving the zero-run framing.
+                let mut bad = r.bytes(&data).to_vec();
+                let mut bufs = render_stream_core::meta::DecodeBufs::default();
+                let mut tx = render_stream_core::meta::TxMeta::default();
+                render_stream_core::meta::decode_record(&bad, r.offset, 24, &mut bufs, &mut tx).unwrap();
+                let pos = bufs.blocks[tx.skeleton_f32.unwrap()].start;
+                assert_eq!(&bad[pos..pos + 3], &[10, 1, 255]);
+                bad[pos + 2] ^= 1;
+                let err = recovering.accept(&bad, r.offset).err().unwrap();
+                assert_eq!(err.code, "predict-check");
+                assert_eq!(recovering.state().seq, 2);
+                assert_eq!(recovering.prediction_history().h1(), good.prediction_history().h1());
+                assert_eq!(recovering.prediction_history().h2(), good.prediction_history().h2());
+                recovering.transport_skip();
+            }
+            good.accept(r.bytes(&data), r.offset).unwrap();
+            if (3..9).contains(&seq) {
+                continue;
+            }
+            recovering.accept(r.bytes(&data), r.offset).unwrap();
+            let snapshot = |v: &Validator| {
+                let mut out = Vec::new();
+                canon::write_state(&mut out, v.state());
+                out
+            };
+            assert_eq!(snapshot(&recovering), snapshot(&good));
+        }
+        assert_eq!(recovering.state().seq, 10);
     }
 }

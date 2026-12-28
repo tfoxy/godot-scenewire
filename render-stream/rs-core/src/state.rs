@@ -84,7 +84,7 @@ pub use canvas::{
     Axis, Canvas, CanvasGroup, CanvasGroupMode, Command, Commands, Item, Parent, ParentKind, Span,
     UnsupportedCmdReason,
 };
-pub use canvas2d::{CanvasMaps, Canvas2dGrant, MipmapBlend, RootView};
+pub use canvas2d::{CanvasMaps, Canvas2dGrant, MipmapBlend, RootView, Skeleton};
 pub use material::{
     assign_params, BlendMode, Builtin, DefaultTexture, LightMode, Material, Param, ParamValue,
     Shader, ShaderMode, ShaderSource, ShaderUse, VariantType,
@@ -180,6 +180,7 @@ pub struct ResolvedState {
     pub globals: Vec<Param>,
     /// `canvas2d`: `Some` after every transaction of a granted stream, and never without the grant.
     pub root_view: Option<RootView>,
+    pub skeletons: IdTable<Skeleton>,
 }
 
 impl ResolvedState {
@@ -208,6 +209,7 @@ impl ResolvedState {
             viewports: IdTable::new(),
             globals: Vec::new(),
             root_view: None,
+            skeletons: IdTable::new(),
         }
     }
 }

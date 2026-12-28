@@ -71,8 +71,8 @@ export class FakeCore implements StreamCore {
   copyDecoded = 0;
   private decoded: Uint8Array | null = null;
   /** What each connection offered for `canvas2d`. */
-  readonly canvas2dOffers: (boolean | undefined)[] = [];
-  beginConnection(_protocol?: number, canvas2d?: boolean): void {
+  readonly canvas2dOffers: (1 | 2 | undefined)[] = [];
+  beginConnection(_protocol?: number, canvas2d?: 1 | 2): void {
     this.calls.push("begin");
     this.canvas2dOffers.push(canvas2d);
   }

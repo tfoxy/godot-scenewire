@@ -1149,6 +1149,32 @@
         "f6627c820b3e0bce58471b2441627478709cf7d6f4886776d91f01ced28d48f3",
         "2caeb3ac168881aa04708631b7cc1427c452c1a0393d096451a9eef6841bc740"
       ]
+    },
+    {
+      "file": "canvas2d/skeletons.rs24",
+      "sha256": "18660fe0d5cda8dc32f834e7c1d9a832f6f30293648c10f85adac3690b8915ef",
+      "decoded": {
+        "file": "canvas2d/skeletons.decoded.json",
+        "sha256": "ad848071eb2c6002311291ed1c1128613dde57507c60e20675c83eb5cb054c83"
+      },
+      "resolved": {
+        "file": "canvas2d/skeletons.resolved.json",
+        "sha256": "87ecec37e93685705351d4ec926a3f0e1753a259252b1a14ec44efa996ca75e7"
+      },
+      "store": []
+    },
+    {
+      "file": "canvas2d/skeletons-viewports.rs24",
+      "sha256": "0b27adb2d04b49217c4726b7dbd6273dcb826966ab4f2ea5260a1266b8f9557b",
+      "decoded": {
+        "file": "canvas2d/skeletons-viewports.decoded.json",
+        "sha256": "6985be47069b919973da56559a44bc34d98cd602f69e562458812b7dd3de8867"
+      },
+      "resolved": {
+        "file": "canvas2d/skeletons-viewports.resolved.json",
+        "sha256": "533879802551be24d2708ba402640fef414608bf1ba2aaad56e76e388cb18716"
+      },
+      "store": []
     }
   ],
   "invalid": [
@@ -3914,7 +3940,7 @@
     },
     {
       "file": "canvas2d/invalid/grant-version.rs24",
-      "sha256": "f6069093aff4954c4881c7055442eed6474b3ea2632fe26d788698525d048f25",
+      "sha256": "f881b2067c1288743acb908d1d491a394a125686b9a051bd7503e6abab16ce83",
       "version": 24,
       "error": "meta-schema"
     },
@@ -3959,6 +3985,114 @@
       "sha256": "0f18501d227b66c98885e79ff8b8f0d6c10062896d229d371197a4ee69014c98",
       "version": 24,
       "error": "rigid3d-grant"
+    },
+    {
+      "file": "canvas2d/invalid/skeleton-plain-skeletons.rs24",
+      "sha256": "17ae992ebbe26a1f371031d18652071426b9772a445f8c700fa96f14bafe6cfe",
+      "version": 24,
+      "error": "canvas2d-grant"
+    },
+    {
+      "file": "canvas2d/invalid/skeleton-plain-removed_skeletons.rs24",
+      "sha256": "f25a6349798242c9c71a964c3eab9b24f4fa38ea078c3361a3161cdd3017e167",
+      "version": 24,
+      "error": "canvas2d-grant"
+    },
+    {
+      "file": "canvas2d/invalid/skeleton-plain-item.rs24",
+      "sha256": "36de182db5f7ee2ec9423651190f886287076203e6780b2d3df1baef81440d80",
+      "version": 24,
+      "error": "canvas2d-grant"
+    },
+    {
+      "file": "canvas2d/invalid/skeleton-plain-block.rs24",
+      "sha256": "df3166c3336bcbe5d6582b532dbc8b639b14a50a66f3583120fd8dbd2ebbc310",
+      "version": 24,
+      "error": "canvas2d-grant"
+    },
+    {
+      "file": "canvas2d/invalid/skeleton-v1-skeletons.rs24",
+      "sha256": "af93de8db7a2b1a2b358324ec2b0cd7dc1bba7d26341ceb4070c51a936429acd",
+      "version": 24,
+      "error": "canvas2d-grant"
+    },
+    {
+      "file": "canvas2d/invalid/skeleton-v1-removed_skeletons.rs24",
+      "sha256": "88a156368575009b184abe0e6b8cffbde2b67837149569bfec23ee87455d1509",
+      "version": 24,
+      "error": "canvas2d-grant"
+    },
+    {
+      "file": "canvas2d/invalid/skeleton-v1-item.rs24",
+      "sha256": "858b5542661f2e5828d7016d0019f3d6b6e82f2ae1f83194b56f70f091260eed",
+      "version": 24,
+      "error": "canvas2d-grant"
+    },
+    {
+      "file": "canvas2d/invalid/skeleton-v1-block.rs24",
+      "sha256": "3f8f6654fb507fca35bb6cc153c2bc01ef7f675c29e64e85c06a53d7b38c3816",
+      "version": 24,
+      "error": "canvas2d-grant"
+    },
+    {
+      "file": "canvas2d/invalid/skeleton-unknown.rs24",
+      "sha256": "f6d128b0d7815826fba077a1832ebc6d281b44542bde8392efca96fe16d50614",
+      "version": 24,
+      "error": "skeleton-ref"
+    },
+    {
+      "file": "canvas2d/invalid/skeleton-null.rs24",
+      "sha256": "aa297d9b70474f5b92b1e7a3ce12289f2e4459c57293ba8337676f0a4cce8ad2",
+      "version": 24,
+      "error": "meta-schema"
+    },
+    {
+      "file": "canvas2d/invalid/skeleton-still-named.rs24",
+      "sha256": "2747a4008eeebdd83b63999ef5ad4a8c298ccac03a7a3c3c309b780f98b7da9f",
+      "version": 24,
+      "error": "skeleton-ref"
+    },
+    {
+      "file": "canvas2d/invalid/skeleton-order.rs24",
+      "sha256": "12a8041933182baed4ba346f20b810e0a2de20b804a3104f2e7c31ac9bcf4375",
+      "version": 24,
+      "error": "meta-schema"
+    },
+    {
+      "file": "canvas2d/invalid/skeleton-key-order.rs24",
+      "sha256": "144a211b7884ff4d059bdaaf2bd7819f592478c083643117f07aea2354807101",
+      "version": 24,
+      "error": "meta-schema"
+    },
+    {
+      "file": "canvas2d/invalid/skeleton-offset.rs24",
+      "sha256": "0235336c36bb5a7b8fa09dbf1b096ca337e4a2445e5cab2bca1424d8e25c377d",
+      "version": 24,
+      "error": "skeleton-offset"
+    },
+    {
+      "file": "canvas2d/invalid/skeleton-length.rs24",
+      "sha256": "e81bd3f26b239eb70ea747a49256541c5f13665a4004bad9e946bae003e2152b",
+      "version": 24,
+      "error": "viewport-offset"
+    },
+    {
+      "file": "canvas2d/invalid/skeleton-no-block.rs24",
+      "sha256": "980cf25cc52ff1456ecf80d1d75cc5078fa08f934acd386d9a82dc1e8b7ca28a",
+      "version": 24,
+      "error": "viewport-offset"
+    },
+    {
+      "file": "canvas2d/invalid/skeleton-no-table.rs24",
+      "sha256": "f6199d75fdf517ff6bbf466d198e16ab5d9cd768c742cca96e120bb1bcb0bc66",
+      "version": 24,
+      "error": "viewport-offset"
+    },
+    {
+      "file": "canvas2d/invalid/skeleton-nan.rs24",
+      "sha256": "72c54bab9ec1c7f6c4674e5467d056b9a45fa1b97d6231a332305326bf1aba6a",
+      "version": 24,
+      "error": "meta-schema"
     }
   ],
   "store": [

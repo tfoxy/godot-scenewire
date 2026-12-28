@@ -169,6 +169,8 @@ pub(super) fn check_transaction(ck: &mut Ck, meta: Value, tx: &mut TxMeta) -> Re
     let has_gl = ck.has_key(meta, "globals");
     let has_rg = ck.has_key(meta, "removed_globals");
     let has_root = ck.has_key(meta, "root_view");
+    let has_skeletons = ck.has_key(meta, "skeletons");
+    let removes_skeletons = ck.has_key(meta, "removed_skeletons");
     // /13's `predict_check`, on every transaction, right
     // before `blocks` (after `shader_time` when present).
     // render-stream.md "Non-root viewports": /16's optional `removed_viewports` and
@@ -190,6 +192,8 @@ pub(super) fn check_transaction(ck: &mut Ck, meta: Value, tx: &mut TxMeta) -> Re
         (has_gl, "globals"),
         (has_rg, "removed_globals"),
         (has_root, "root_view"),
+        (has_skeletons, "skeletons"),
+        (removes_skeletons, "removed_skeletons"),
         (has_time, "shader_time"),
         (has_rv, "removed_viewports"),
         (has_vp, "viewports"),
@@ -220,6 +224,8 @@ pub(super) fn check_transaction(ck: &mut Ck, meta: Value, tx: &mut TxMeta) -> Re
         + has_gl as usize
         + has_rg as usize
         + has_root as usize
+        + has_skeletons as usize
+        + removes_skeletons as usize
         + has_rv as usize
         + has_vp as usize
         + 1;
@@ -451,7 +457,20 @@ pub(super) fn check_transaction(ck: &mut Ck, meta: Value, tx: &mut TxMeta) -> Re
         } else {
             ITEM_KEYS
         };
-        let cv_at = if identity { 20 } else { 19 };
+        // One key more than usual, else the search of every item for it is spared.
+        let skeleton = ck.doc.obj(iv).is_some_and(|e| e.len() > 2 * ikeys.len())
+            && ck.has_key(iv, "skeleton");
+        let mut with_skeleton;
+        let ikeys = if skeleton {
+            with_skeleton = [""; ITEM_KEYS_IDENTITY.len() + 1];
+            let at = ikeys.len() - 2;
+            with_skeleton[..at].copy_from_slice(&ikeys[..at]);
+            with_skeleton[at..at + 3].copy_from_slice(&["skeleton", "content_version", "commands"]);
+            &with_skeleton[..at + 3]
+        } else {
+            ikeys
+        };
+        let cv_at = ikeys.len() - 2;
         let it = (|| {
             let itf = ck.fields(iv, ikeys)?;
             let id = ck.id(itf.at(0))?;
@@ -494,6 +513,7 @@ pub(super) fn check_transaction(ck: &mut Ck, meta: Value, tx: &mut TxMeta) -> Re
                     canvas_group: None,
                     copy_to_backbuffer: None,
                     use_identity_transform: identity,
+                    skeleton: if skeleton { Some(ck.id1(itf.at(cv_at - 1))?) } else { None },
                     content_version,
                     commands: None,
                 },
@@ -774,6 +794,27 @@ pub(super) fn check_transaction(ck: &mut Ck, meta: Value, tx: &mut TxMeta) -> Re
         };
         tx.root_view = Some(view);
     }
+    if has_skeletons {
+        let Some(entries) = ck.arr(f.at(keys.iter().position(|&k| k == "skeletons").unwrap())).filter(|s| !s.is_empty()) else {
+            return Err(ck.schema("skeletons must be a nonempty array"));
+        };
+        for &entry in entries {
+            let pose = (|| {
+                let fields = ck.fields(entry, &["id", "bones", "f"])?;
+                Some(SkeletonMeta {
+                    id: ck.id1(fields.at(0))?,
+                    bones: ck.uint(fields.at(1))?,
+                    f: ck.uint(fields.at(2))?,
+                })
+            })();
+            tx.skeletons.push(pose.ok_or_else(|| ck.schema("invalid skeleton entry"))?);
+        }
+    }
+    if removes_skeletons && (!ck.int_array(f.at(keys.iter().position(|&k| k == "removed_skeletons").unwrap()), &mut tx.removed_skeletons)
+        || tx.removed_skeletons.is_empty())
+    {
+        return Err(ck.schema("removed_skeletons must be a nonempty array of integers"));
+    }
     if has_time {
         let at = keys.iter().position(|&k| k == "shader_time").unwrap();
         let t = (|| {
@@ -831,6 +872,10 @@ pub(super) fn check_transaction(ck: &mut Ck, meta: Value, tx: &mut TxMeta) -> Re
         && entries.last().and_then(|&entry| ck.doc.get(entry, "name"))
             .and_then(|v| ck.string(v)) == Some(b"rigid3d");
     let listed = entries.len() - usize::from(tx.has_rigid3d);
+    let skeleton = listed > n && entries.get(listed - 1)
+        .and_then(|&entry| ck.doc.get(entry, "name"))
+        .and_then(|v| ck.string(v)) == Some(b"skeleton_f32");
+    let listed = listed - usize::from(skeleton);
     if listed > n {
         // after every /15 block (after `pt_f32` when
         // present); one extra block is `pt_f32` only when it is so named.
@@ -842,8 +887,8 @@ pub(super) fn check_transaction(ck: &mut Ck, meta: Value, tx: &mut TxMeta) -> Re
         tx.has_pt_f32 = pt;
         tx.has_viewport_f32 = listed == n + 2 || !pt;
     }
-    let mut names = [""; 12];
-    let mut types_buf = [BlockType::F32; 12];
+    let mut names = [""; 13];
+    let mut types_buf = [BlockType::F32; 13];
     names[..n].copy_from_slice(&TRANSACTION_BLOCK_NAMES[..n]);
     types_buf[..n].copy_from_slice(&TRANSACTION_BLOCK_TYPES[..n]);
     if tx.has_pt_f32 {
@@ -854,6 +899,11 @@ pub(super) fn check_transaction(ck: &mut Ck, meta: Value, tx: &mut TxMeta) -> Re
     if tx.has_viewport_f32 {
         names[n] = VIEWPORT_F32_NAME;
         types_buf[n] = BlockType::F32;
+        n += 1;
+    }
+    if skeleton {
+        tx.skeleton_f32 = Some(n);
+        names[n] = "skeleton_f32";
         n += 1;
     }
     if tx.has_rigid3d {

@@ -422,6 +422,7 @@ fn blocks(t: &Tx) -> Blocks<'_> {
         mesh_f32: &t.mesh_f32,
         mesh_u8: &t.mesh_u8,
         mm_f32: &t.mm_f32,
+        skeleton_f32: &[],
     }
 }
 
@@ -455,6 +456,7 @@ fn run(seed: u64, n: usize) -> Seen {
                 mesh_f32: &mut cf,
                 mesh_u8: &mut cu,
                 mm_f32: &mut cm,
+                skeleton_f32: &mut [],
             },
             h1,
             h2,
@@ -484,11 +486,13 @@ fn run(seed: u64, n: usize) -> Seen {
                 mesh_f32: &cf,
                 mesh_u8: &cu,
                 mm_f32: &cm,
+                skeleton_f32: &[],
             },
             BlocksMut {
                 mesh_f32: &mut pf,
                 mesh_u8: &mut pu,
                 mm_f32: &mut pm,
+                skeleton_f32: &mut [],
             },
             d1,
             d2,
@@ -506,7 +510,8 @@ fn run(seed: u64, n: usize) -> Seen {
             check(Blocks {
                 mesh_f32: &pf,
                 mesh_u8: &pu,
-                mm_f32: &pm
+                mm_f32: &pm,
+                skeleton_f32: &[],
             }),
             check(blocks(&t))
         );
@@ -534,13 +539,14 @@ fn run(seed: u64, n: usize) -> Seen {
                     len: parts[k].len(),
                 };
             }
-            let dst = crate::predict::blocks_of_mut(&mut buf, &ranges);
+            let dst = crate::predict::blocks_of_mut(&mut buf, &ranges, &t.meta);
             code_blocks(
                 &t.meta,
                 Blocks {
                     mesh_f32: &cf,
                     mesh_u8: &cu,
                     mm_f32: &cm,
+                    skeleton_f32: &[],
                 },
                 dst,
                 d1,
@@ -549,7 +555,7 @@ fn run(seed: u64, n: usize) -> Seen {
                 &mut sr,
                 None,
             );
-            let got = crate::predict::blocks_of(&buf, &ranges);
+            let got = crate::predict::blocks_of(&buf, &ranges, &t.meta);
             assert!(
                 got.mesh_f32 == &t.mesh_f32[..] && got.mesh_u8 == &t.mesh_u8[..] && got.mm_f32 == &t.mm_f32[..],
                 "seed {seed} seq {seq}: retained-record round trip"
@@ -565,6 +571,7 @@ fn run(seed: u64, n: usize) -> Seen {
                 mesh_f32: &pf,
                 mesh_u8: &pu,
                 mm_f32: &pm,
+                skeleton_f32: &[],
             },
             false,
             &mut sd,
@@ -663,7 +670,8 @@ fn xxh64_hex_matches_the_reference() {
         check_hex(check(Blocks {
             mesh_f32: &[],
             mesh_u8: &[],
-            mm_f32: &[]
+            mm_f32: &[],
+            skeleton_f32: &[],
         })),
         "ef46db3751d8e999"
     );
@@ -671,12 +679,14 @@ fn xxh64_hex_matches_the_reference() {
         check(Blocks {
             mesh_f32: b"a",
             mesh_u8: &[],
-            mm_f32: &[]
+            mm_f32: &[],
+            skeleton_f32: &[],
         }),
         check(Blocks {
             mesh_f32: &[],
             mesh_u8: &[],
-            mm_f32: b"a"
+            mm_f32: b"a",
+            skeleton_f32: &[],
         })
     );
 }
@@ -862,17 +872,18 @@ fn predict_phase_bench() {
             }
             let w0 = Instant::now();
             for _ in 0..4 {
-                let dst = crate::predict::blocks_of_mut(&mut again, &bufs.blocks);
+                let dst = crate::predict::blocks_of_mut(&mut again, &bufs.blocks, &tx);
                 let src = crate::predict::Blocks {
                     mesh_f32: &zr[0],
                     mesh_u8: &zr[1],
                     mm_f32: &zr[2],
+                    skeleton_f32: &[],
                 };
                 code_blocks(&tx, src, dst, h1, h2, true, &mut sc, None);
             }
             let w1 = Instant::now();
             assert!(again == plain);
-            let u8_len = crate::predict::blocks_of(&plain, &bufs.blocks).mesh_u8.len();
+            let u8_len = crate::predict::blocks_of(&plain, &bufs.blocks, &tx).mesh_u8.len();
             let a0 = Instant::now();
             hist.accept_plain(&tx, plain, &bufs.blocks, false, &mut sc);
             let a1 = Instant::now();

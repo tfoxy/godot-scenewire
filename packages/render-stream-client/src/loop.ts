@@ -1348,7 +1348,7 @@ export class StreamLoop {
     this.firstFrameSent = false;
     const protocol = this.endpoint.protocol;
     try {
-      core.beginConnection(protocol, this.endpoint.canvas2d === 1);
+      core.beginConnection(protocol, this.endpoint.canvas2d);
     } catch (e) {
       this.fail(
         e instanceof StreamFailure

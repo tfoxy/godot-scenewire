@@ -50,6 +50,7 @@ fn item(id: Id, parent: Option<Id>, xform: Xform, rect: Rect, drawn: bool) -> It
         canvas_group: None,
         copy_to_backbuffer: None,
         use_identity_transform: false,
+        skeleton: None,
         content_version: 1,
         xform,
         modulate: [1.0; 4],

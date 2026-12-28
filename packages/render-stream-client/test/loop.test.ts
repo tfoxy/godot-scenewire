@@ -1034,16 +1034,16 @@ describe("render-stream client loop", () => {
   });
 
   it("offers canvas2d in the hello and to the core only when the descriptor does", () => {
-    for (const offered of [false, true]) {
+    for (const offered of [undefined, 1, 2] as const) {
       const h = harness(
         2,
         {},
         undefined,
-        offered ? { ...ENDPOINT, canvas2d: 1 } : ENDPOINT,
+        offered ? { ...ENDPOINT, canvas2d: offered } : ENDPOINT,
       );
       h.loop.connect();
       h.last().on.open();
-      expect(h.last().sent[0]?.canvas2d).toBe(offered ? 1 : undefined);
+      expect(h.last().sent[0]?.canvas2d).toBe(offered);
       expect(h.core.canvas2dOffers).toEqual([offered]);
     }
   });

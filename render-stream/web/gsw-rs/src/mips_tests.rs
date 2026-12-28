@@ -89,7 +89,7 @@ pub fn canvas2d_the_session_grant_sets_the_store_and_a_later_session_without_it_
     canvas: JsValue,
 ) {
     let mut g = session_client(canvas.clone());
-    g.set_canvas2d_offer(true);
+    g.set_canvas2d_offer(1);
     live(GRANTED, &mut g);
     assert!(g.payloads.lower_levels() && g.stage.lower_levels);
     // The applier has the grant too: it counts the fixture's mipmap bias of -0.5.
@@ -102,7 +102,7 @@ pub fn canvas2d_the_session_grant_sets_the_store_and_a_later_session_without_it_
     g.applier = Some(a);
 
     assert_eq!(g.live_reset(true), 0, "{}", g.error());
-    g.set_canvas2d_offer(false);
+    g.set_canvas2d_offer(0);
     live(UNGRANTED, &mut g);
     assert!(!g.payloads.lower_levels() && !g.stage.lower_levels);
     let a = g.applier.as_ref().unwrap();
@@ -159,7 +159,7 @@ pub fn regression_canvas2d_a_refetched_body_is_released_after_its_levels_upload(
 #[wasm_bindgen]
 pub fn canvas2d_a_body_the_newest_state_no_longer_names_is_not_fetched(canvas: JsValue) {
     let mut g = session_client(canvas.clone());
-    g.set_canvas2d_offer(true);
+    g.set_canvas2d_offer(1);
     live(GRANTED, &mut g);
     let (hash, body) = grt("RGBA8", 8, 8, &vec![3; (LEVEL0 + LOWER) as usize]);
     for named in [false, true] {
@@ -253,7 +253,7 @@ pub fn regression_canvas2d_the_reported_memory_counts_the_levels_in_memory_and_o
 pub fn canvas2d_the_memory_budget_counts_the_levels_on_the_gpu(canvas: JsValue) {
     for levels in [0, 100_000] {
         let mut g = session_client(canvas.clone());
-        g.set_canvas2d_offer(true);
+        g.set_canvas2d_offer(1);
         live(GRANTED, &mut g);
         g.opts.memory_budget_bytes = Some(20_000);
         let unused = Hash([1; 32]);
@@ -312,7 +312,7 @@ pub fn canvas2d_the_retry_after_an_oversized_upload_takes_the_levels_its_revisit
     canvas: JsValue,
 ) {
     let mut g = session_client(canvas);
-    g.set_canvas2d_offer(true);
+    g.set_canvas2d_offer(1);
     live(INLINE, &mut g);
     for span in &wire::split_records(INLINE, 24).unwrap()[1..] {
         let mut record = INLINE[span.offset..span.offset + span.byte_length].to_vec();
@@ -401,7 +401,7 @@ pub fn canvas2d_a_rebuild_keeps_the_mipmap_sampling_of_the_session(canvas: JsVal
     for reupload in [false, true] {
         // Levels already up when the applier is replaced.
         let mut g = session_client(canvas.clone());
-        g.set_canvas2d_offer(true);
+        g.set_canvas2d_offer(1);
         g.opts.rebuild_reupload = reupload;
         accept_first_transaction(&mut g, INLINE, drawing_the_chain);
         assert!(g.apply() >= 0, "{}", g.error());
@@ -417,7 +417,7 @@ pub fn canvas2d_a_rebuild_keeps_the_mipmap_sampling_of_the_session(canvas: JsVal
         // Level 0 alone when the applier is replaced: a resync whose full transaction is the
         // first to draw the texture with a mipmap filter.
         let mut g = session_client(canvas.clone());
-        g.set_canvas2d_offer(true);
+        g.set_canvas2d_offer(1);
         g.opts.rebuild_reupload = reupload;
         let full = accept_first_transaction(&mut g, INLINE, <[u8]>::to_vec);
         assert!(g.apply() >= 0, "{}", g.error());
@@ -457,7 +457,7 @@ pub fn canvas2d_a_restored_draw_reports_the_levels_it_uploads(
     lose_and_restore: &js_sys::Function,
 ) {
     let mut g = session_client(canvas);
-    g.set_canvas2d_offer(true);
+    g.set_canvas2d_offer(1);
     accept_first_transaction(&mut g, INLINE, drawing_the_chain);
     assert!(g.apply() >= 0, "{}", g.error());
     assert!(g.draw() >= 0, "{}", g.error());

@@ -773,6 +773,7 @@ export interface TransactionItem {
   copy_to_backbuffer?: { f: number } | null;
   /** Present only when true. */
   use_identity_transform?: true;
+  skeleton?: number;
   content_version: number;
   commands: Command[] | null;
 }
@@ -798,7 +799,7 @@ export interface TransactionCanvas {
 
 /** render-stream.md "Canvas 2D": the session's `canvas2d` grant. */
 export interface Canvas2dGrant {
-  version: 1;
+  version: 1 | 2;
   mipmap_blend: "nearest" | "linear";
   anisotropy: 1 | 2 | 4 | 8 | 16;
   mipmap_bias: number;
@@ -1036,6 +1037,12 @@ export function particlesFloatCount(trailPoses: number): number {
   return PARTICLES_BASE_FLOAT_COUNT + PARTICLES_TRAIL_POSE_FLOATS * trailPoses;
 }
 
+export interface TransactionSkeleton {
+  id: number;
+  bones: number;
+  f: number;
+}
+
 export interface TransactionMeta {
   type: "transaction";
   seq: number;
@@ -1059,6 +1066,8 @@ export interface TransactionMeta {
   removed_globals?: string[];
   /** `canvas2d`: on every transaction of a granted stream, and never without the grant. */
   root_view?: TransactionRootView;
+  skeletons?: TransactionSkeleton[];
+  removed_skeletons?: number[];
   /** Present when an ok shader uses time. The host's shader time is the last param_f64 float. */
   shader_time?: { f: number };
   /** new at /11 (PM1, 1): present only when non-empty,
@@ -1089,7 +1098,7 @@ export interface TransactionMeta {
   shaders?: TransactionShader[];
   materials?: TransactionMaterial[];
   /** new at /13 (W13a): on every transaction, right
-   * before `blocks`: the XXH64 of the reconstructed mesh_f32 || mesh_u8 || mm_f32, 16 lowercase
+   * before `blocks`: the XXH64 of the reconstructed mesh_f32 || mesh_u8 || mm_f32 || skeleton_f32, 16 lowercase
    * hex digits. */
   predict_check?: string;
   /** new at /16 (render-stream.md "Non-root viewports"): a patch's removed viewport ids, present
@@ -1883,6 +1892,7 @@ export const PT_F32_BLOCK = 9;
 /** render-stream.md "Non-root viewports": the optional last transaction block (after pt_f32 when
  * present), type "f32". */
 export const VIEWPORT_F32_NAME = "viewport_f32";
+const SKELETON_F32_NAME = "skeleton_f32";
 /** The decoded index of pt_f32 in a transaction, or -1 when it has none (at /16 block 9 may be
  * viewport_f32 instead). A meta without descriptors (a caller's synthetic transaction) keeps the
  * positional block 9. */
@@ -1897,8 +1907,10 @@ export function viewportF32Index(meta: {
   blocks?: readonly BlockDescriptor[];
 }): number {
   if (!Array.isArray(meta.blocks)) return -1;
-  const last = meta.blocks.length - 1;
-  return last >= 9 && meta.blocks[last]?.name === VIEWPORT_F32_NAME ? last : -1;
+  const i =
+    meta.blocks.length -
+    (meta.blocks.at(-1)?.name === SKELETON_F32_NAME ? 2 : 1);
+  return i >= 9 && meta.blocks[i]?.name === VIEWPORT_F32_NAME ? i : -1;
 }
 
 const FILTERS = [
@@ -2575,7 +2587,7 @@ function checkSessionSchema(
     if (
       !isPlainObject(grant) ||
       !hasExactKeys(grant, CANVAS2D_KEYS) ||
-      grant.version !== 1 ||
+      (grant.version !== 1 && grant.version !== 2) ||
       !isOneOf(grant.mipmap_blend, ["nearest", "linear"] as const) ||
       ![1, 2, 4, 8, 16].some((n) => n === grant.anisotropy) ||
       !isBinary32(grant.mipmap_bias)
@@ -3477,6 +3489,29 @@ function checkCanvas2dKeys(
         '"root_view" must be {canvas_cull_mask, snap_2d, f}: a u32, two booleans and an offset',
       );
   }
+  if ("skeletons" in meta) {
+    if (!Array.isArray(meta.skeletons) || meta.skeletons.length === 0)
+      return err("skeletons must be a nonempty array");
+    for (const pose of meta.skeletons) {
+      if (
+        !isPlainObject(pose) ||
+        !hasExactKeys(pose, ["id", "bones", "f"]) ||
+        !isInt(pose.id) ||
+        pose.id < 1 ||
+        pose.id > 0xffffffff ||
+        !isInt(pose.bones) ||
+        pose.bones < 0 ||
+        !isInt(pose.f) ||
+        pose.f < 0
+      )
+        return err("invalid skeleton entry");
+    }
+  }
+  if (
+    "removed_skeletons" in meta &&
+    (!isIntArray(meta.removed_skeletons) || meta.removed_skeletons.length === 0)
+  )
+    return err("removed_skeletons must be a nonempty array of integers");
   return [];
 }
 
@@ -3520,7 +3555,13 @@ function checkTransactionSchema(
         : "materials";
     // `canvas2d`: after particle_emits and before shader_time. The keys are read whatever the
     // session says; the validator checks them against its grant.
-    for (const key of ["root_view", "removed_globals", "globals"]) {
+    for (const key of [
+      "removed_skeletons",
+      "skeletons",
+      "root_view",
+      "removed_globals",
+      "globals",
+    ]) {
       if (key in meta) expectedKeys = keysWith(expectedKeys, anchor, key);
     }
     if (hasParticleEmits)
@@ -3567,7 +3608,11 @@ function checkTransactionSchema(
   // on the wire after those, so that a global's param-entry fault is reported where rs-core
   // reports it. Without them the order is the older one.
   const canvas2dKeys =
-    "globals" in meta || "removed_globals" in meta || "root_view" in meta;
+    "globals" in meta ||
+    "removed_globals" in meta ||
+    "root_view" in meta ||
+    "skeletons" in meta ||
+    "removed_skeletons" in meta;
   const checkViewportKeys = (): string[] => {
     if (!isLowerHex(meta.predict_check, 16))
       return err('"predict_check" is not 16 lowercase hex digits');
@@ -3823,9 +3868,19 @@ function checkTransactionSchema(
         'an items[] entry has an invalid "use_identity_transform" (only true is written)',
       );
     }
+    let itemKeys = hasIdentity ? ITEM_KEYS_WITH_IDENTITY : ITEM_KEYS;
+    if (isPlainObject(it) && "skeleton" in it) {
+      if (!isInt(it.skeleton) || it.skeleton < 1 || it.skeleton > 0xffffffff)
+        return err("invalid skeleton ID");
+      itemKeys = keysWith(
+        itemKeys,
+        hasIdentity ? "use_identity_transform" : "copy_to_backbuffer",
+        "skeleton",
+      );
+    }
     if (
       !isPlainObject(it) ||
-      !hasExactKeys(it, hasIdentity ? ITEM_KEYS_WITH_IDENTITY : ITEM_KEYS) ||
+      !hasExactKeys(it, itemKeys) ||
       !isInt(it.id) ||
       !isOneOf(it.origin, ["created", "root-query", "adopted"] as const) ||
       typeof it.visible !== "boolean" ||
@@ -4142,9 +4197,14 @@ function checkTransactionSchema(
 
   const blocksError = checkBlocksField(meta.blocks, offset);
   if (blocksError !== null) return [blocksError];
-  // render-stream.md "Non-root viewports": the optional last block, after every /15 block (its
-  // presence and count are viewport-offset's, checked by the validator).
+  // Peel off the optional blocks in reverse wire order. The validator checks
+  // their presence and counts against the tables.
   let txBlocks = meta.blocks as BlockDescriptor[];
+  if (txBlocks.length > 9 && txBlocks.at(-1)?.name === SKELETON_F32_NAME) {
+    if (txBlocks.at(-1)?.type !== "f32")
+      return err("skeleton_f32 must have type f32");
+    txBlocks = txBlocks.slice(0, -1);
+  }
   if (txBlocks.length > 9) {
     const last = txBlocks[txBlocks.length - 1];
     if (last.name === VIEWPORT_F32_NAME) {
@@ -4976,7 +5036,7 @@ function decodeRecordOnce(
         : descriptor.type === "f64"
           ? 8 * descriptor.count
           : descriptor.count;
-    // W13r: a /13 transaction's three predicted blocks
+    // W13r: a /13 transaction's predicted blocks
     // carry zero-run token streams, whose length zr-length checks after the meta.
     const zeroRuns =
       (meta as { type?: unknown }).type === "transaction" &&
@@ -5102,9 +5162,9 @@ export function decodeRecording(
 // --------------------------------------------------------------------------------------- render-stream/13 prediction
 //
 // The binary transaction metadata includes the
-// transaction key `predict_check` and three predicted blocks: mesh_u8, mesh_f32 and mm_f32 carry
+// transaction key `predict_check` and predicted blocks: mesh_u8, mesh_f32, mm_f32 and skeleton_f32 carry
 // residuals against the stream's two previous transactions. Decoding reconstructs the
-// three blocks before the normal validation and state resolution rules run.
+// blocks before the normal validation and state resolution rules run.
 
 const XXH_M64 = (1n << 64n) - 1n;
 const XXH_P1 = 0x9e3779b185ebca87n;
@@ -5394,14 +5454,25 @@ interface Rs13State {
   body: Map<unknown, Rs13Bodies>;
   aabb: Map<unknown, Uint8Array>;
   mm: Map<unknown, Rs13Buffer>;
+  skeleton: Map<unknown, Uint8Array>;
 }
 
 function rs13EmptyState(): Rs13State {
-  return { body: new Map(), aabb: new Map(), mm: new Map() };
+  return {
+    body: new Map(),
+    aabb: new Map(),
+    mm: new Map(),
+    skeleton: new Map(),
+  };
 }
 
 function rs13CopyState(r: Rs13State): Rs13State {
-  return { body: new Map(r.body), aabb: new Map(r.aabb), mm: new Map(r.mm) };
+  return {
+    body: new Map(r.body),
+    aabb: new Map(r.aabb),
+    mm: new Map(r.mm),
+    skeleton: new Map(r.skeleton),
+  };
 }
 
 /** The meta's list under `key` (absent: empty); null when present but not an array. */
@@ -5524,6 +5595,35 @@ function rs13MmLayout(
   return run === nFloats ? out : null;
 }
 
+/** Use the same partition for prediction and validation. Invalid layouts pass
+ * through prediction unchanged to preserve the offset or count diagnosis. */
+function skeletonLayout(
+  entries: unknown[] | null,
+  count: number,
+):
+  | Array<{ id: number; start: number; end: number }>
+  | "skeleton-offset"
+  | "viewport-offset" {
+  if (!entries) return "viewport-offset";
+  const units = [];
+  let start = 0;
+  for (const pose of entries) {
+    if (
+      !isPlainObject(pose) ||
+      !isInt(pose.id) ||
+      !isInt(pose.bones) ||
+      pose.bones < 0 ||
+      pose.f !== start
+    )
+      return "skeleton-offset";
+    const end = start + 6 * (1 + pose.bones);
+    if (!Number.isSafeInteger(end)) return "viewport-offset";
+    units.push({ id: pose.id, start, end });
+    start = end;
+  }
+  return start === count ? units : "viewport-offset";
+}
+
 const RS13_EMPTY = new Uint8Array(0);
 
 /** R(T) from R(T-1) (empty for a full) and T's /12 blocks. */
@@ -5597,6 +5697,15 @@ function rs13Advance(
   }
   for (const mmid of rs13List(meta, "removed_multimeshes") ?? [])
     r.mm.delete(mmid);
+  const poses = blocks12.get(SKELETON_F32_NAME);
+  if (poses) {
+    const units = skeletonLayout(rs13List(meta, "skeletons"), poses.length / 4);
+    if (typeof units !== "string")
+      for (const { id, start, end } of units)
+        r.skeleton.set(id, poses.slice(4 * start, 4 * end));
+  }
+  for (const id of rs13List(meta, "removed_skeletons") ?? [])
+    r.skeleton.delete(id);
   return r;
 }
 
@@ -5637,7 +5746,7 @@ class Rs13History {
 
 /** One predicted unit of a transaction. */
 export interface Rs13TraceUnit {
-  block: "mesh_u8" | "mesh_f32" | "mm_f32";
+  block: "mesh_u8" | "mesh_f32" | "mm_f32" | "skeleton_f32";
   id: unknown;
   /** 0 raw, 1 first order, 2 second order. */
   order: 0 | 1 | 2;
@@ -5686,7 +5795,7 @@ function rs13MmRefs(
   return [b.bytes, p.bytes];
 }
 
-/** Predict (/12 -> /13) or un-predict (/13 -> /12) the three blocks of one transaction. */
+/** Predict (/12 -> /13) or un-predict (/13 -> /12) the predicted blocks of one transaction. */
 function rs13CodeBlocks(
   meta: Record<string, unknown>,
   blocks: Map<string, Uint8Array>,
@@ -5823,23 +5932,49 @@ function rs13CodeBlocks(
     }
     out.set("mm_f32", inverse ? buf : rs13Transpose4(buf));
   }
+  const poses = blocks.get(SKELETON_F32_NAME);
+  if (poses) {
+    const units = skeletonLayout(rs13List(meta, "skeletons"), poses.length / 4);
+    if (typeof units === "string") return out;
+    const buf = inverse ? rs13Untranspose4(poses) : poses.slice();
+    for (const { id, start, end } of units) {
+      const seg = buf.slice(4 * start, 4 * end);
+      const first = h1.skeleton.get(id);
+      const second = h2.skeleton.get(id);
+      const base = first?.length === seg.length ? first : null;
+      const prev = base && second?.length === seg.length ? second : null;
+      buf.set(
+        inverse
+          ? rs13UnpredictWords(seg, base, prev)
+          : rs13PredictWords(seg, base, prev),
+        4 * start,
+      );
+      trace?.push({
+        block: SKELETON_F32_NAME,
+        id,
+        order: rs13Order(base, prev),
+      });
+    }
+    out.set(SKELETON_F32_NAME, inverse ? buf : rs13Transpose4(buf));
+  }
   return out;
 }
 
-/** predict_check: XXH64 of /12's mesh_f32 || mesh_u8 || mm_f32, 16 lowercase hex digits. */
+/** predict_check: XXH64 of /12's mesh_f32 || mesh_u8 || mm_f32 || skeleton_f32, 16 lowercase hex digits. */
 function rs13CheckHex(blocks12: Map<string, Uint8Array>): string {
   return xxh64Hex(
     rs13Concat([
       blocks12.get("mesh_f32") ?? RS13_EMPTY,
       blocks12.get("mesh_u8") ?? RS13_EMPTY,
       blocks12.get("mm_f32") ?? RS13_EMPTY,
+      blocks12.get(SKELETON_F32_NAME) ?? RS13_EMPTY,
     ]),
   );
 }
 
 // --- zero runs (W13r) -----------------------------------------------------------------------------
 //
-// each of mesh_u8, mesh_f32 and mm_f32 carries its W13a coded
+// each of mesh_u8, mesh_f32, mm_f32 and skeleton_f32 carries its W13a coded
 // bytes C (plain length L = the descriptor's count x width) as tokens `uvarint zeros, uvarint n, n
 // literal bytes` until L is covered. Canonical: every maximal run of RS13_ZR_MIN or more zero bytes
 // is one token's `zeros`, whole; everything else is literal (make_golden.py zr_encode/zr_decode).
@@ -5848,10 +5983,15 @@ export const RS13_ZR_MIN = 4;
 /** Decoder limit (post-freeze hardening, fix batch B2): the most plain bytes one predicted block
  * may expand to (2^28). A longer one is `zr-length`, before any token is read or buffer sized. */
 export const RS13_ZR_MAX_PLAIN = 2 ** 28;
-const RS13_PREDICTED_BLOCKS = ["mesh_f32", "mesh_u8", "mm_f32"] as const;
+const RS13_PREDICTED_BLOCKS = [
+  "mesh_f32",
+  "mesh_u8",
+  "mm_f32",
+  SKELETON_F32_NAME,
+] as const;
 const RS13_PREDICTED_SET: ReadonlySet<string> = new Set(RS13_PREDICTED_BLOCKS);
 
-/** Whether `name` is one of /13's three predicted (zero-run coded) blocks. */
+/** Whether `name` is one of the predicted (zero-run coded) blocks. */
 export function isRs13PredictedBlock(name: unknown): boolean {
   return typeof name === "string" && RS13_PREDICTED_SET.has(name);
 }
@@ -6031,7 +6171,7 @@ function rs13TypeWidth(type: unknown): number {
   return type === "f32" || type === "i32" ? 4 : type === "f64" ? 8 : 1;
 }
 
-/** The three predicted blocks of `named` (W13a coded bytes) as token streams; a sabotage acts on
+/** The predicted blocks of `named` (W13a coded bytes) as token streams; a sabotage acts on
  * the first block it changes (make_golden.py zr_blocks). */
 function rs13ZrBlocks(
   named: Map<string, Uint8Array>,
@@ -6055,7 +6195,7 @@ function rs13ZrBlocks(
   return out;
 }
 
-/** The W13a coded bytes of the three predicted blocks, expanded in descriptor order; throws the
+/** The W13a coded bytes of the predicted blocks, expanded in descriptor order; throws the
  * first block's zr-length / zr-noncanonical (make_golden.py unzr_blocks). */
 function rs13UnzrBlocks(
   meta: Record<string, unknown>,
@@ -6277,7 +6417,7 @@ export interface DecodeRs13Options {
 
 /** Prediction history for one stream. Feed transactions in wire order after record validation. */
 export interface Rs13Unpredictor {
-  /** The record with its three predicted blocks replaced by /12's (same offset; W13r: its own
+  /** The record with its predicted blocks replaced by /12's (same offset; W13r: its own
    * byte_length, the plain blocks being longer than the token streams; the meta, predict_check
    * included, unchanged), or the `zr-length`, `zr-noncanonical` or `predict-check` error. Advances
    * the history when the check holds. */
@@ -6902,6 +7042,7 @@ export interface ResolvedItem {
   copy_to_backbuffer?: { rect: [number, number, number, number] } | null;
   /** UIT: present (true) only when the item set it. */
   use_identity_transform?: true;
+  skeleton?: number;
   content_version: number;
   xform: [number, number, number, number, number, number];
   modulate: [number, number, number, number];
@@ -7053,6 +7194,12 @@ function liftViewport(
   };
 }
 
+export interface ResolvedSkeleton {
+  id: number;
+  bones: number;
+  floats: number[];
+}
+
 export interface ResolvedState {
   canvases: Map<number, ResolvedCanvas>;
   items: Map<number, ResolvedItem>;
@@ -7071,6 +7218,7 @@ export interface ResolvedState {
   /** `canvas2d` only, both together: the known globals, ascending by name, and the root view. */
   globals?: ResolvedParam[];
   root_view?: ResolvedRootView;
+  skeletons?: Map<number, ResolvedSkeleton>;
 }
 
 export function emptyResolvedState(): ResolvedState {
@@ -7536,6 +7684,7 @@ function liftItem(
     ...(it.use_identity_transform === true
       ? { use_identity_transform: true as const }
       : {}),
+    ...(it.skeleton === undefined ? {} : { skeleton: it.skeleton }),
     content_version: it.content_version,
     xform: itemF32.slice(0, 6) as [
       number,
@@ -7980,6 +8129,19 @@ export function applyTransaction(
     const vpF32 = vp >= 0 ? ((blocks[vp] ?? []) as number[]) : [];
     for (const v of meta.viewports) viewports.set(v.id, liftViewport(v, vpF32));
   }
+  let skeletons = meta.encoding === "full" ? undefined : base.skeletons;
+  if (meta.skeletons || meta.removed_skeletons) {
+    skeletons = new Map(skeletons);
+    for (const id of meta.removed_skeletons ?? []) skeletons.delete(id);
+    const floats =
+      blocks[meta.blocks.findIndex((b) => b.name === SKELETON_F32_NAME)] ?? [];
+    for (const { id, bones, f } of meta.skeletons ?? [])
+      skeletons.set(id, {
+        id,
+        bones,
+        floats: floats.slice(f, f + 6 * (bones + 1)),
+      });
+  }
   // `canvas2d`: `root_view` is complete, `globals` is a table keyed by name.
   let canvas2d: Pick<ResolvedState, "globals" | "root_view"> = {};
   if (meta.root_view !== undefined) {
@@ -8015,6 +8177,7 @@ export function applyTransaction(
     default_texture_filter: meta.default_texture_filter,
     default_texture_repeat: meta.default_texture_repeat,
     ...canvas2d,
+    ...(skeletons?.size ? { skeletons } : {}),
   };
 }
 
@@ -8050,6 +8213,12 @@ export function sortedResolvedMaterials(
   state: ResolvedState,
 ): ResolvedMaterial[] {
   return [...state.materials.values()].sort((a, b) => a.id - b.id);
+}
+
+export function sortedResolvedSkeletons(
+  state: ResolvedState,
+): ResolvedSkeleton[] {
+  return [...(state.skeletons?.values() ?? [])].sort((a, b) => a.id - b.id);
 }
 
 export function sortedResolvedViewports(
@@ -10961,7 +11130,18 @@ export function createRecordingValidator(
           meta.globals !== undefined ||
           meta.removed_globals !== undefined ||
           meta.textures.some((t) => t.canvas?.f !== undefined);
-      if (grantMismatch) {
+      const poseIndex = meta.blocks.findIndex(
+        (b) => b.name === SKELETON_F32_NAME,
+      );
+      const hasSkeletonData =
+        poseIndex >= 0 ||
+        meta.skeletons !== undefined ||
+        meta.removed_skeletons !== undefined ||
+        meta.items.some((it) => it.skeleton !== undefined);
+      if (
+        grantMismatch ||
+        (hasSkeletonData && sessionMeta.canvas2d?.version !== 2)
+      ) {
         return [
           `canvas2d-grant: record at offset ${offset}: a transaction key or a "canvas" shape does not match the session's canvas2d grant`,
         ];
@@ -11023,6 +11203,12 @@ export function createRecordingValidator(
             offset,
           ),
         ],
+        ...checkIdOrdering("skeletons", meta.skeletons ?? [], offset),
+        ...checkIdListAscendingNoDup(
+          "removed_skeletons",
+          meta.removed_skeletons ?? [],
+          offset,
+        ),
         // removed_viewports as the other removed lists (the viewports
         // list's own order is viewport-entry's).
         ...checkIdListAscendingNoDup(
@@ -11314,6 +11500,22 @@ export function createRecordingValidator(
         if (!paramF64.slice(f, f + 4).every(isBinary32))
           return [
             `meta-schema: record at offset ${offset}: ${what} is not a finite binary32 value`,
+          ];
+      }
+      if (meta.skeletons !== undefined || poseIndex >= 0) {
+        if (meta.skeletons === undefined || poseIndex < 0)
+          return [
+            `viewport-offset: record at offset ${offset}: skeletons and skeleton_f32 must occur together`,
+          ];
+        const poses = (decoded.record.blocks as number[][])[poseIndex];
+        const layout = skeletonLayout(meta.skeletons, poses.length);
+        if (typeof layout === "string")
+          return [
+            `${layout}: record at offset ${offset}: invalid skeleton_f32 layout`,
+          ];
+        if (!poses.every(Number.isFinite))
+          return [
+            `meta-schema: record at offset ${offset}: nonfinite skeleton transform`,
           ];
       }
       const resolveT0 = timer ? timer.now() : 0;
@@ -11683,6 +11885,16 @@ export function createRecordingValidator(
         offset,
       );
       if (vpErrors.length > 0) return vpErrors;
+      if (sessionMeta.canvas2d?.version === 2) {
+        for (const it of nextState.items.values())
+          if (
+            it.skeleton !== undefined &&
+            !nextState.skeletons?.has(it.skeleton)
+          )
+            return [
+              `skeleton-ref: record at offset ${offset}: item ${it.id} names missing skeleton ${it.skeleton}`,
+            ];
+      }
       if (tweenError !== null) return tweenError;
       if (decreasingTweenTime)
         return [`tween-time: record at offset ${offset}: decreasing t_us`];
@@ -11943,6 +12155,7 @@ function checkPatchRules(
       (meta.removed_multimeshes?.length ?? 0) > 0 ||
       (meta.removed_particles?.length ?? 0) > 0 ||
       (meta.removed_viewports?.length ?? 0) > 0 ||
+      (meta.removed_skeletons?.length ?? 0) > 0 ||
       (meta.removed_globals?.length ?? 0) > 0
     ) {
       return [
@@ -12149,6 +12362,19 @@ function checkPatchRules(
       ];
     }
   }
+  if (meta.removed_skeletons) {
+    const removed = new Set(meta.removed_skeletons);
+    for (const id of removed)
+      if (!baseState.skeletons?.has(id))
+        return [
+          `patch-removed: record at offset ${offset}: removed skeleton ${id} is absent from the base`,
+        ];
+    for (const { id } of meta.skeletons ?? [])
+      if (removed.has(id))
+        return [
+          `patch-removed: record at offset ${offset}: skeleton ${id} is both removed and present`,
+        ];
+  }
   // removed_viewports are ids of the base table, never also in
   // viewports.
   const removedViewportSet = new Set<number>();
@@ -12231,6 +12457,7 @@ export interface ResolvedTransaction {
     /** `canvas2d` only, both together, right after "particles". */
     globals?: ResolvedParam[];
     root_view?: ResolvedRootView;
+    skeletons?: ResolvedSkeleton[];
     /** new at /16: present only when the viewport table is
      * non-empty, right after "particles". */
     viewports?: ResolvedViewport[];
@@ -12360,6 +12587,9 @@ export function resolveRecording(
         ...(state.root_view === undefined
           ? {}
           : { globals: state.globals ?? [], root_view: state.root_view }),
+        ...(state.skeletons?.size
+          ? { skeletons: sortedResolvedSkeletons(state) }
+          : {}),
         ...(state.viewports.size > 0
           ? { viewports: sortedResolvedViewports(state) }
           : {}),

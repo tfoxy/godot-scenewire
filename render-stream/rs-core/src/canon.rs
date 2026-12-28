@@ -640,6 +640,11 @@ fn item(w: &mut W, it: &Item) {
         w.bool(true);
     }
     w.raw(",");
+    if let Some(id) = it.skeleton {
+        w.key("skeleton");
+        w.int(i64::from(id));
+        w.raw(",");
+    }
     w.key("content_version");
     w.int(it.content_version);
     w.raw(",");
@@ -1410,7 +1415,22 @@ fn write_state_as(out: &mut Vec<u8>, st: &ResolvedState, godot: bool) {
         w.floats(&view.clear_color);
         w.raw("}");
     }
-    // right after `particles`, only when non-empty.
+    if !st.skeletons.is_empty() {
+        w.raw(",");
+        w.key("skeletons");
+        list(w, st.skeletons.values(), |w, pose| {
+            w.raw("{");
+            w.key("id");
+            w.int(i64::from(pose.id));
+            w.raw(",");
+            w.key("bones");
+            w.int(pose.bones as i64);
+            w.raw(",");
+            w.key("floats");
+            w.floats(&pose.floats);
+            w.raw("}");
+        });
+    }
     if !st.viewports.is_empty() {
         w.raw(",");
         w.key("viewports");
@@ -1544,7 +1564,7 @@ pub fn decoded_recording(data: &[u8], version: u8) -> Result<serde_json::Value, 
                 ));
             }
             out.push(decoded_form(rec, r.offset, &bufs.descs, &plain, &bufs.blocks)?);
-            hist.accept(&tx, crate::predict::blocks_of(&plain, &bufs.blocks), false, &mut sc);
+            hist.accept(&tx, crate::predict::blocks_of(&plain, &bufs.blocks, &tx), false, &mut sc);
         }
     }
     Ok(serde_json::json!({

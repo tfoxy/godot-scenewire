@@ -1,4 +1,4 @@
-//! The predictor codes `mesh_u8`, `mesh_f32` and `mm_f32` as residuals against the two
+//! The predictor codes `mesh_u8`, `mesh_f32`, `mm_f32` and `skeleton_f32` as residuals against the two
 //! previous transactions, with history reset by a full transaction. The residual bytes travel
 //! as zero runs and expand into [`Scratch`] before [`unpredict_record`] reconstructs the blocks.
 //!
@@ -15,7 +15,7 @@ use std::hash::BuildHasherDefault;
 
 type Map<V> = HashMap<Id, V, BuildHasherDefault<IdHasher>>;
 
-/// Transaction block indices of the three predicted blocks.
+/// Transaction block indices of the predicted blocks.
 pub const MESH_F32: usize = 4;
 pub const MESH_U8: usize = 7;
 pub const MM_F32: usize = 8;
@@ -333,7 +333,7 @@ pub struct PredState<'a> {
 
 impl PredState<'_> {
     pub fn is_empty(&self) -> bool {
-        self.counts() == (0, 0, 0)
+        self.counts() == (0, 0, 0) && self.h.skeleton.len_at(self.at) == 0
     }
     /// (bodies, AABBs, buffers) held.
     pub fn counts(&self) -> (usize, usize, usize) {
@@ -353,6 +353,7 @@ impl PartialEq for PredState<'_> {
         self.h.body.same_at(self.at, &o.h.body, o.at, bodies)
             && self.h.aabb.same_at(self.at, &o.h.aabb, o.at, |a, b| a == b)
             && self.h.mm.same_at(self.at, &o.h.mm, o.at, |a, b| a == b)
+            && self.h.skeleton.same_at(self.at, &o.h.skeleton, o.at, |a, b| a == b)
     }
 }
 
@@ -414,6 +415,7 @@ pub struct History {
     body: Track<Bodies>,
     aabb: Track<[u8; 24]>,
     mm: Track<MmBuf>,
+    skeleton: Track<Vec<u8>>,
     recs: Vec<Rec>,
 }
 
@@ -441,9 +443,11 @@ impl History {
             self.body.clear();
             self.aabb.clear();
             self.mm.clear();
+            self.skeleton.clear();
         }
         advance(
             (&mut self.body, &mut self.aabb, &mut self.mm),
+            &mut self.skeleton,
             t,
             tx,
             b,
@@ -457,6 +461,7 @@ impl History {
         self.body.prune(t);
         self.aabb.prune(t);
         self.mm.prune(t);
+        self.skeleton.prune(t);
         self.now = t;
     }
 
@@ -559,15 +564,17 @@ impl History {
             self.body.clear();
             self.aabb.clear();
             self.mm.clear();
+            self.skeleton.clear();
         }
         let i = self.store(t, plain);
         let at = blocks.get(MESH_U8).map_or(0, |b| b.start);
         let Rec { buf, ids, .. } = &mut self.recs[i];
         advance(
             (&mut self.body, &mut self.aabb, &mut self.mm),
+            &mut self.skeleton,
             t,
             tx,
-            blocks_of(buf, blocks),
+            blocks_of(buf, blocks, tx),
             sc,
             Some((i as u32, at, ids)),
         );
@@ -597,18 +604,20 @@ impl History {
     }
 }
 
-/// The three predicted blocks of one transaction.
+/// The predicted blocks of one transaction.
 #[derive(Clone, Copy)]
 pub struct Blocks<'a> {
     pub mesh_f32: &'a [u8],
     pub mesh_u8: &'a [u8],
     pub mm_f32: &'a [u8],
+    pub skeleton_f32: &'a [u8],
 }
 
 pub struct BlocksMut<'a> {
     pub mesh_f32: &'a mut [u8],
     pub mesh_u8: &'a mut [u8],
     pub mm_f32: &'a mut [u8],
+    pub skeleton_f32: &'a mut [u8],
 }
 
 /// One predicted unit (what the reference's `trace` lists): the block, the entry id and the
@@ -627,10 +636,10 @@ pub struct Scratch {
     f32u: Vec<(Id, usize)>,
     mmu: Vec<(Id, i64, u64, usize)>,
     words: Vec<u8>,
-    /// W13r: the three predicted blocks' W13a coded bytes (`mesh_f32`, `mesh_u8`, `mm_f32`):
+    /// W13r: the predicted blocks' W13a coded bytes (`mesh_f32`, `mesh_u8`, `mm_f32`, `skeleton_f32`):
     /// expanded from the zero runs (decoder, every byte written) or the coder's output before
     /// the runs are formed (encoder).
-    coded: [Vec<u8>; 3],
+    coded: [Vec<u8>; 4],
 }
 
 // --------------------------------------------------------------------------- zero runs (W13r)
@@ -1106,6 +1115,7 @@ fn order(base: bool, prev: bool) -> u8 {
 /// place there; without, they are copied.
 fn advance(
     (body, aabb, mm): (&mut Track<Bodies>, &mut Track<[u8; 24]>, &mut Track<MmBuf>),
+    skeleton: &mut Track<Vec<u8>>,
     t: u64,
     tx: &TxMeta,
     b: Blocks<'_>,
@@ -1189,6 +1199,18 @@ fn advance(
     }
     for id in &tx.removed_multimeshes {
         mm.drop_at(*id as Id, t);
+    }
+    if tx.skeleton_layout(b.skeleton_f32.len() / 4).is_ok() {
+        for pose in &tx.skeletons {
+            let start = 4 * pose.f as usize;
+            let end = start + 4 * pose.count().unwrap() as usize;
+            let unit = skeleton.set(pose.id, t);
+            unit.clear();
+            unit.extend_from_slice(&b.skeleton_f32[start..end]);
+        }
+    }
+    for &id in &tx.removed_skeletons {
+        skeleton.drop_at(id as Id, t);
     }
 }
 
@@ -1924,9 +1946,49 @@ fn code_words(
     }
 }
 
-/// `code_blocks`: predicts (`inverse` false: /12 → /13) or un-predicts (/13 → /12) the three
+fn code_skeletons(
+    tx: &TxMeta,
+    src: &[u8],
+    dst: &mut [u8],
+    h1: PredState<'_>,
+    h2: PredState<'_>,
+    inverse: bool,
+    words: &mut Vec<u8>,
+    mut trace: Option<&mut Vec<Unit>>,
+) {
+    if !src.is_empty() {
+        if tx.skeleton_layout(src.len() / 4).is_ok() {
+            let units = tx.skeletons.iter().map(|pose| {
+                let n = pose.count().unwrap() as usize;
+                // Every pose has a base, so equal byte lengths imply equal bone counts.
+                let (base, prev) = pair(h1, h2, |h| &h.skeleton, pose.id);
+                let same = |v: &&Vec<u8>| v.len() == 4 * n;
+                let base = base.filter(same).map(Vec::as_slice);
+                let prev = base.and(prev.filter(same).map(Vec::as_slice));
+                if let Some(t) = trace.as_deref_mut() {
+                    t.push(Unit {
+                        block: "skeleton_f32",
+                        id: pose.id,
+                        order: order(base.is_some(), prev.is_some()),
+                    });
+                }
+                (pose.f as usize, n, base, prev)
+            });
+            if inverse {
+                unpredict_words(src, dst, words, units);
+            } else {
+                let units: Vec<_> = units.collect();
+                code_words(src, dst, &units, false, words);
+            }
+        } else {
+            dst.copy_from_slice(src);
+        }
+    }
+}
+
+/// `code_blocks`: predicts (`inverse` false: /12 → /13) or un-predicts (/13 → /12) the predicted
 /// blocks of one transaction against (H1, H2). `dst` has `src`'s lengths. `trace` collects the
-/// units in the reference's order (mesh_u8, mesh_f32, mm_f32).
+/// units in the reference's order (mesh_u8, mesh_f32, mm_f32, skeleton_f32).
 pub fn code_blocks(
     tx: &TxMeta,
     src: Blocks<'_>,
@@ -1997,6 +2059,7 @@ pub fn code_blocks(
     } else {
         dst.mm_f32.copy_from_slice(src.mm_f32);
     }
+    code_skeletons(tx, src.skeleton_f32, dst.skeleton_f32, h1, h2, false, &mut sc.words, trace);
 }
 
 /// [`code_blocks`] with `inverse`: no per-transaction allocation.
@@ -2057,14 +2120,16 @@ fn unpredict_blocks(
     } else {
         dst.mm_f32.copy_from_slice(src.mm_f32);
     }
+    code_skeletons(tx, src.skeleton_f32, dst.skeleton_f32, h1, h2, true, &mut sc.words, trace);
 }
 
-/// `predict_check`'s value: XXH64 (seed 0) of /12's `mesh_f32` ‖ `mesh_u8` ‖ `mm_f32`.
+/// `predict_check`'s value: XXH64 (seed 0) of /12's `mesh_f32` ‖ `mesh_u8` ‖ `mm_f32` ‖ `skeleton_f32`.
 pub fn check(b: Blocks<'_>) -> u64 {
     let mut h = Xxh64::new(0);
     h.update(b.mesh_f32);
     h.update(b.mesh_u8);
     h.update(b.mm_f32);
+    h.update(b.skeleton_f32);
     h.digest()
 }
 
@@ -2416,19 +2481,26 @@ fn block<'r>(record: &'r [u8], blocks: &[BlockRange], i: usize) -> &'r [u8] {
         .unwrap_or(&[])
 }
 
-/// The three predicted blocks of a record.
-pub fn blocks_of<'r>(record: &'r [u8], blocks: &[BlockRange]) -> Blocks<'r> {
+/// The predicted blocks of a record.
+pub fn blocks_of<'r>(record: &'r [u8], blocks: &[BlockRange], tx: &TxMeta) -> Blocks<'r> {
     Blocks {
         mesh_f32: block(record, blocks, MESH_F32),
         mesh_u8: block(record, blocks, MESH_U8),
         mm_f32: block(record, blocks, MM_F32),
+        skeleton_f32: tx.skeleton_f32.map_or(&[], |i| block(record, blocks, i)),
     }
 }
 
-/// Mutable views of the three predicted blocks of `record` (a transaction record with at least
+/// Mutable views of the predicted blocks of `record` (a transaction record with at least
 /// nine blocks: `mesh_f32` before `mesh_u8` before `mm_f32`).
-pub fn blocks_of_mut<'r>(record: &'r mut [u8], blocks: &[BlockRange]) -> BlocksMut<'r> {
+pub fn blocks_of_mut<'r>(record: &'r mut [u8], blocks: &[BlockRange], tx: &TxMeta) -> BlocksMut<'r> {
     let (f, u, m) = (blocks[MESH_F32], blocks[MESH_U8], blocks[MM_F32]);
+    let (record, skeleton_f32) = if let Some(i) = tx.skeleton_f32 {
+        let (head, tail) = record.split_at_mut(blocks[i].start);
+        (head, &mut tail[..blocks[i].len])
+    } else {
+        (record, &mut [][..])
+    };
     let (head, rest) = record.split_at_mut(u.start);
     let (mesh_u8, tail) = rest.split_at_mut(u.len);
     let m0 = m.start - (u.start + u.len);
@@ -2436,6 +2508,7 @@ pub fn blocks_of_mut<'r>(record: &'r mut [u8], blocks: &[BlockRange]) -> BlocksM
         mesh_f32: &mut head[f.start..f.start + f.len],
         mesh_u8,
         mm_f32: &mut tail[m0..m0 + m.len],
+        skeleton_f32,
     }
 }
 
@@ -2459,32 +2532,33 @@ pub(crate) fn make_record(out: &mut Vec<u8>, meta_parts: &[&[u8]], body: &[u8]) 
 }
 
 /// The plain length (descriptor `count` × width) of each predicted block of `tx`, in
-/// `[mesh_f32, mesh_u8, mm_f32]` order (0 for a block the meta does not list).
+/// `[mesh_f32, mesh_u8, mm_f32, skeleton_f32]` order (0 for a block the meta does not list).
 /// A length that overflows `u64` is `u64::MAX`, past [`ZR_MAX_PLAIN`], so `zr_decode` rejects it.
-fn plain_lens(tx: &TxMeta) -> [u64; 3] {
+fn plain_lens(tx: &TxMeta) -> [u64; 4] {
     let len = |i: usize| {
         tx.blocks
             .get(i)
             .map(|d| d.count.checked_mul(d.ty.width()).unwrap_or(u64::MAX))
             .unwrap_or(0)
     };
-    [len(MESH_F32), len(MESH_U8), len(MM_F32)]
+    [len(MESH_F32), len(MESH_U8), len(MM_F32), tx.skeleton_f32.map_or(0, len)]
 }
 
 const PREDICTED: [(usize, &str); 3] = [(MESH_F32, "mesh_f32"), (MESH_U8, "mesh_u8"), (MM_F32, "mm_f32")];
 
-/// The predicted slot (0, 1, 2) of block index `i`, if it is one.
-fn predicted_slot(i: usize) -> Option<usize> {
+/// The predicted slot of block index `i`, if it is one.
+fn predicted_slot(tx: &TxMeta, i: usize) -> Option<usize> {
     match i {
         MESH_F32 => Some(0),
         MESH_U8 => Some(1),
         MM_F32 => Some(2),
+        _ if tx.skeleton_f32 == Some(i) => Some(3),
         _ => None,
     }
 }
 
 /// The validator's /13 step: writes into `plain` the /12 record equivalent to the /13 transaction
-/// `record` (its meta without `predict_check`; its three predicted blocks' zero runs expanded
+/// `record` (its meta without `predict_check`; its predicted blocks' zero runs expanded
 /// (W13r: `zr-length`, `zr-noncanonical`, blocks in descriptor order) and un-predicted against
 /// (H1, H2)), sets `blocks` to index `plain`, and returns `(declared, computed)` check values.
 /// `tx` is the record's checked meta (`predict_check` present). On an error `blocks` is
@@ -2513,7 +2587,8 @@ pub fn unpredict_record(
     // W13r: the zero runs, expanded into the buffers the un-predict reads.
     let lens = plain_lens(tx);
     let mut coded = std::mem::take(&mut sc.coded);
-    for (slot, &(i, name)) in PREDICTED.iter().enumerate() {
+    let optional = tx.skeleton_f32.map(|i| (i, "skeleton_f32"));
+    for (slot, (i, name)) in PREDICTED.into_iter().chain(optional).enumerate() {
         let r = zr_decode(block(record, blocks, i), lens[slot], &mut coded[slot], &|| {
             format!("transaction seq {}: {name}", tx.seq)
         });
@@ -2534,14 +2609,14 @@ pub fn unpredict_record(
         + blocks
             .iter()
             .enumerate()
-            .map(|(i, b)| 4 + predicted_slot(i).map_or(b.len, |slot| lens[slot]))
+            .map(|(i, b)| 4 + predicted_slot(tx, i).map_or(b.len, |slot| lens[slot]))
             .sum::<usize>();
     plain.resize(total, 0);
     plain[..cut].copy_from_slice(&record[..cut]);
     plain[cut..head].copy_from_slice(&record[cut + CHECK_BYTES..body + 4]);
     let mut at = head;
     for (i, b) in blocks.iter_mut().enumerate() {
-        match predicted_slot(i) {
+        match predicted_slot(tx, i) {
             Some(slot) => {
                 plain[at..at + 4].copy_from_slice(&(lens[slot] as u32).to_le_bytes());
                 *b = BlockRange {
@@ -2569,11 +2644,12 @@ pub fn unpredict_record(
         mesh_f32: &coded[0],
         mesh_u8: &coded[1],
         mm_f32: &coded[2],
+        skeleton_f32: if tx.skeleton_f32.is_some() { &coded[3] } else { &[] },
     };
-    let dst = blocks_of_mut(plain, blocks);
+    let dst = blocks_of_mut(plain, blocks, tx);
     code_blocks(tx, src, dst, h1, h2, true, sc, None);
     sc.coded = coded;
-    let computed = check(blocks_of(plain, blocks));
+    let computed = check(blocks_of(plain, blocks, tx));
     Ok((declared, computed))
 }
 
@@ -2596,19 +2672,20 @@ pub(crate) fn predict_record(
     let end = blocks_mark(meta).expect("a transaction meta has \"blocks\"") - 1;
     let start = end - 16;
     assert!(meta[..start].ends_with(CHECK_KEY));
-    let src = blocks_of(record, blocks);
+    let src = blocks_of(record, blocks, tx);
     let hex = check_hex(check(src));
     let mut coded = std::mem::take(&mut sc.coded);
-    for (c, b) in coded.iter_mut().zip([src.mesh_f32, src.mesh_u8, src.mm_f32]) {
+    for (c, b) in coded.iter_mut().zip([src.mesh_f32, src.mesh_u8, src.mm_f32, src.skeleton_f32]) {
         c.clear();
         c.resize(b.len(), 0);
     }
     {
-        let [f, u, m] = &mut coded;
+        let [f, u, m, s] = &mut coded;
         let dst = BlocksMut {
             mesh_f32: f,
             mesh_u8: u,
             mm_f32: m,
+            skeleton_f32: s,
         };
         code_blocks(tx, src, dst, h1, h2, false, sc, trace);
     }
@@ -2621,7 +2698,7 @@ pub(crate) fn predict_record(
     out.extend_from_slice(&record[body..body + 4]);
     let mut sabotage = zr;
     for (k, b) in blocks.iter().enumerate() {
-        match predicted_slot(k) {
+        match predicted_slot(tx, k) {
             Some(slot) => {
                 let len_at = out.len();
                 out.extend_from_slice(&[0; 4]);

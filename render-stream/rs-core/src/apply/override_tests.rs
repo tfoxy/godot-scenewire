@@ -119,6 +119,7 @@ pub(super) fn item(id: Id, parent: Parent, children: Vec<Id>, rect: Option<[f32;
         canvas_group: None,
         copy_to_backbuffer: None,
         use_identity_transform: false,
+        skeleton: None,
         content_version: 1,
         xform: geom::IDENTITY,
         modulate: [1.0; 4],

@@ -128,7 +128,7 @@ pub fn resolve_recording(data: &[u8], version: u8, opts: GoldenOptions) -> Resul
             early_prune: opts.early_prune,
             no_predict_reset: opts.no_predict_reset,
             item_meta: Default::default(),
-            canvas2d: true,
+            canvas2d: None,
         },
     )
 }
@@ -279,7 +279,7 @@ impl Suite<'_> {
             early_prune: self.opts.early_prune,
             no_predict_reset: self.opts.no_predict_reset,
             item_meta: Default::default(),
-            canvas2d: true,
+            canvas2d: None,
         }
     }
 

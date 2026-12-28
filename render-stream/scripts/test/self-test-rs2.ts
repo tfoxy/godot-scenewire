@@ -6,6 +6,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import {
+  createRs13Unpredictor,
   decodeKtx2Payload,
   decodeOpacityPayload,
   decodeRecord,
@@ -14,6 +15,7 @@ import {
   expectedDataBytes,
   type ItemMetaRequest,
   payloadSha256,
+  rawRecordBlock,
   recordSha256,
   resolveRecording,
   rs13ZrDecode,
@@ -245,6 +247,45 @@ async function runGolden24(): Promise<void> {
   );
 }
 
+async function skeletonPrediction(): Promise<void> {
+  const dir = resolve(SCRIPT_DIR, "../../protocol/golden-24/canvas2d");
+  const { records } = splitRecords(await readFile(join(dir, "skeletons.rs24")));
+  const expected = JSON.parse(
+    await readFile(join(dir, "skeletons.decoded.json"), "utf8"),
+  );
+  const predictor = createRs13Unpredictor();
+  for (const [seq, raw] of records.entries()) {
+    if (seq === 0 || seq === records.length - 1) continue;
+    const { record, errors } = decodeRecord(raw, 24);
+    if (record?.meta.type !== "transaction") throw new Error(errors.join(", "));
+    const meta = record.meta;
+    const last = meta.blocks.length - 1;
+    if (seq === 3) {
+      const damaged = { ...raw, bytes: new Uint8Array(raw.bytes) };
+      const pose = rawRecordBlock(damaged, last);
+      pose[2] ^= 1; // first literal, leaving the zero runs intact
+      const rejected = predictor.transaction(damaged, meta);
+      ok(
+        "error" in rejected && rejected.error.startsWith("predict-check:"),
+        "a damaged pose fails its prediction check",
+      );
+    }
+    // Retrying 3 uses both previous poses. Full 9 must clear both before patch 10.
+    const result = predictor.transaction(raw, meta);
+    if ("error" in result) throw new Error(result.error);
+    if (meta.blocks[last].name === "skeleton_f32") {
+      const plain = decodeRecord(result.raw, 24).record;
+      ok(
+        isDeepStrictEqual(
+          plain?.blocks[last],
+          expected.records[seq].blocks[last],
+        ),
+        `skeleton predictor reconstructs the pose at seq ${seq}`,
+      );
+    }
+  }
+}
+
 async function main(): Promise<void> {
   for (const [protocol, magic] of [
     [11, "GRSB"],
@@ -261,6 +302,7 @@ async function main(): Promise<void> {
     );
   }
   await runGolden24();
+  await skeletonPrediction();
   console.log(`self-test-rs2: ${checks - failures}/${checks} checks passed`);
   if (failures > 0) process.exitCode = 1;
 }

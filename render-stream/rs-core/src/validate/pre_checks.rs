@@ -37,7 +37,9 @@ impl Validator {
                 || !tx.removed_globals.is_empty()
                 || !tx.map_shading.is_empty()
         };
-        if mismatch {
+        let has_skeleton_data = tx.skeleton_f32.is_some() || !tx.skeletons.is_empty()
+            || !tx.removed_skeletons.is_empty() || tx.items.iter().any(|it| it.skeleton.is_some());
+        if mismatch || (has_skeleton_data && self.session.canvas2d.map(|g| g.version) != Some(2)) {
             return Err(Error::new(
                 "canvas2d-grant",
                 format!(
@@ -152,6 +154,8 @@ impl Validator {
         // /16: `removed_viewports` as the other removed lists; the order of `viewports` is
         // `viewport-entry`'s.
         ascending("removed_viewports", &tx.removed_viewports)?;
+        ordering("skeletons", &mut tx.skeletons.iter().map(|s| i64::from(s.id)))?;
+        ascending("removed_skeletons", &tx.removed_skeletons)?;
         // W11d: after a transport skip ([`Validator::transport_skip`]) the next transaction is
         // the full one the resync forces, at any later seq.
         let skipped = self.skipping && tx.is_full() && tx.seq > self.prev_seq;
@@ -799,6 +803,7 @@ impl Validator {
                 || !tx.removed_multimeshes.is_empty()
                 || !tx.removed_particles.is_empty()
                 || !tx.removed_viewports.is_empty()
+                || !tx.removed_skeletons.is_empty()
                 || !tx.removed_globals.is_empty()
             {
                 return Err(e(
@@ -926,6 +931,8 @@ impl Validator {
                 ));
             }
         }
+        pr(absent("skeleton", &tx.removed_skeletons, &st.skeletons))?;
+        pr(both("skeleton", &tx.removed_skeletons, &mut tx.skeletons.iter().map(|s| s.id)))?;
         pr(absent("viewport", &tx.removed_viewports, &st.viewports))?;
         pr(both(
             "viewport",

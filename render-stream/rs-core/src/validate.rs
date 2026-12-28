@@ -98,10 +98,9 @@ pub struct Options {
     /// `Unknown` (the default: a recording) accepts and validates `item_meta` records; `NotAsked`
     /// refuses them (`item-meta-unexpected`); `Asked` checks each grant against the request.
     pub item_meta: ItemMetaAsk,
-    /// Whether the consumer takes the `canvas2d` grant (render-stream.md "Canvas 2D"). `true`
-    /// (the default: recordings and tools) accepts and validates it; `false` refuses a session
-    /// that has it (`canvas2d-grant`).
-    pub canvas2d: bool,
+    /// Offered canvas2d version (zero for no offer). Recordings and tools default to
+    /// None to accept either version. A host may always omit the grant.
+    pub canvas2d: Option<u8>,
 }
 
 impl Options {
@@ -113,7 +112,7 @@ impl Options {
             early_prune: false,
             no_predict_reset: false,
             item_meta: ItemMetaAsk::Unknown,
-            canvas2d: true,
+            canvas2d: None,
         }
     }
 }
@@ -402,6 +401,7 @@ fn measure_motion(
             Undo::Texture(..)
             | Undo::Shader(..)
             | Undo::Material(..)
+            | Undo::Skeleton(..)
             | Undo::Canvas2d(..) => {
                 m.changes |= Change::RESOURCE
             }
@@ -502,6 +502,7 @@ struct Removed {
     particles: Vec<Id>,
     /// /16.
     viewports: Vec<Id>,
+    skeletons: Vec<Id>,
 }
 
 impl Removed {
@@ -515,6 +516,7 @@ impl Removed {
         self.multimeshes.clear();
         self.particles.clear();
         self.viewports.clear();
+        self.skeletons.clear();
     }
 }
 
@@ -530,6 +532,7 @@ enum Undo {
     Particles(Id, Option<Particles>),
     /// /16.
     Viewport(Id, Option<ViewportSurface>),
+    Skeleton(Id, Option<Skeleton>),
     /// `canvas2d`: the previous root view, and the previous globals when they changed.
     Canvas2d(Option<RootView>, Option<Vec<Param>>),
 }
@@ -915,7 +918,7 @@ impl Validator {
         mut opts: Options,
     ) -> Result<Validator, Error> {
         opts.item_meta = ItemMetaAsk::NotAsked;
-        opts.canvas2d = false;
+        opts.canvas2d = Some(0);
         Self::new_session(session_record, offset, opts, Some(crate::rigid3d::VERSION))
     }
 
@@ -927,7 +930,7 @@ impl Validator {
         mut opts: Options,
     ) -> Result<Validator, Error> {
         opts.item_meta = ItemMetaAsk::NotAsked;
-        opts.canvas2d = false;
+        opts.canvas2d = Some(0);
         Self::new_session(
             session_record,
             offset,
@@ -969,7 +972,9 @@ impl Validator {
                 ));
             }
         };
-        if session.canvas2d.is_some() && !opts.canvas2d {
+        if session.canvas2d.as_ref().is_some_and(|grant| {
+            opts.canvas2d.is_some_and(|v| v != grant.version)
+        }) {
             return Err(Error::new(
                 "canvas2d-grant",
                 "this consumer does not take the canvas2d grant",
@@ -1422,7 +1427,7 @@ impl Validator {
     }
 
     /// /13: the last accepted transaction as its /12
-    /// record: the meta without `predict_check`, the three predicted blocks reconstructed. Every
+    /// record: the meta without `predict_check`, the predicted blocks reconstructed. Every
     /// byte range this validator reports for that transaction ([`Validator::dynamic_bodies`],
     /// [`Validator::multimesh_buffers`]) indexes this record, not the /13 one `accept` was given,
     /// so a /13 receiver feeds it to its /12 path unchanged. `None` below /13, after a resource

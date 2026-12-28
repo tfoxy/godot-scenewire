@@ -492,7 +492,7 @@ void Hub::handle_text(Conn &c, const LiveEvent &event, std::uint64_t frame) {
                     1008, frame, event.t_ns);
         return;
       }
-      if (config_.canvas2d && !message.canvas2d) {
+      if (config_.canvas2d && message.canvas2d != config_.canvas2d) {
         error_close(c, "canvas2d-required", "this host's streams need the canvas2d offer", 1008,
                     frame, event.t_ns);
         return;

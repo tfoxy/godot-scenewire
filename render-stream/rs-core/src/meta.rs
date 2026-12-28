@@ -703,6 +703,20 @@ pub struct ParamMeta {
     pub f: u64,
 }
 
+/// One complete pose, addressed in floats.
+#[derive(Clone, Copy, Debug)]
+pub struct SkeletonMeta {
+    pub id: Id,
+    pub bones: u64,
+    pub f: u64,
+}
+
+impl SkeletonMeta {
+    pub fn count(&self) -> Option<u64> {
+        self.bones.checked_add(1)?.checked_mul(6)
+    }
+}
+
 /// A transaction's `root_view` as on the wire, plus its lifted colour.
 #[derive(Clone, Copy, Debug)]
 pub struct RootViewMeta {
@@ -749,6 +763,7 @@ pub struct ItemMeta {
     pub copy_to_backbuffer: Option<u64>,
     /// UIT, /11 only: the key is present (it is only ever `true`).
     pub use_identity_transform: bool,
+    pub skeleton: Option<Id>,
     pub content_version: i64,
     pub commands: Option<Rng>,
 }
@@ -932,12 +947,15 @@ pub struct TxMeta {
     /// P3-TM: `/10`'s `shader_time.f`, the host's shader time's offset in `param_f64`.
     pub shader_time_f: Option<u64>,
     /// /13: `predict_check`, the XXH64 of the
-    /// reconstructed `mesh_f32` ‖ `mesh_u8` ‖ `mm_f32`.
+    /// reconstructed `mesh_f32` ‖ `mesh_u8` ‖ `mm_f32` ‖ `skeleton_f32`.
     pub predict_check: Option<u64>,
     /// `canvas2d`: `globals`, `removed_globals` and `root_view` (each absent without the grant).
     pub globals: Vec<ParamMeta>,
     pub removed_globals: Vec<Box<str>>,
     pub root_view: Option<RootViewMeta>,
+    pub skeletons: Vec<SkeletonMeta>,
+    pub removed_skeletons: Vec<i64>,
+    pub skeleton_f32: Option<usize>,
     /// `canvas2d`: for each `textures` entry with maps, its index there and its `f`.
     pub map_shading: Vec<(u32, u64)>,
     pub default_texture_filter: Option<Filter>,
@@ -998,6 +1016,9 @@ impl TxMeta {
         self.globals.clear();
         self.removed_globals.clear();
         self.root_view = None;
+        self.skeletons.clear();
+        self.removed_skeletons.clear();
+        self.skeleton_f32 = None;
         self.map_shading.clear();
         self.removed_canvases.clear();
         self.removed_items.clear();
@@ -1046,10 +1067,28 @@ impl TxMeta {
         self.has_viewport_f32.then(|| PT_F32_BLOCK + usize::from(self.has_pt_f32))
     }
 
+    /// The predictor passes an invalid partition through unchanged so validation
+    /// can diagnose the offset or block length after the checksum.
+    pub fn skeleton_layout(&self, count: usize) -> Result<(), &'static str> {
+        let mut at = 0u64;
+        for pose in &self.skeletons {
+            if pose.f != at {
+                return Err("skeleton-offset");
+            }
+            at = pose.count().and_then(|n| at.checked_add(n)).ok_or("viewport-offset")?;
+        }
+        if at != count as u64 || self.skeleton_f32.is_some() == self.skeletons.is_empty() {
+            return Err("viewport-offset");
+        }
+        Ok(())
+    }
+
     /// A transaction block's name by index (for messages).
     pub fn block_name(&self, i: usize) -> &'static str {
         if self.has_rigid3d && i == self.blocks.len() - 1 {
             "rigid3d"
+        } else if self.skeleton_f32 == Some(i) {
+            "skeleton_f32"
         } else if self.viewport_f32_index() == Some(i) {
             VIEWPORT_F32_NAME
         } else {
@@ -1261,7 +1300,7 @@ pub fn decode_record_with(
         && frame.meta.starts_with(b"{\"type\":\"transaction\",")
         && fast::transaction(frame.meta, tx).is_some()
     {
-        let names = |i: usize| tx.block_name(i).to_string();
+        let names = |i: usize| tx.block_name(i);
         bufs.descs.clear();
         bufs.descs.extend_from_slice(&tx.blocks);
         wire::read_blocks(
@@ -1302,24 +1341,23 @@ pub fn decode_record_with(
             format!("record at offset {offset}: meta is not canonical JSON"),
         ));
     }
-    let names = |i: usize| -> String {
+    let names = |i: usize| {
         match &decoded {
             Decoded::Session(_) => SESSION_BLOCK_NAMES
                 .get(i)
                 .copied()
-                .unwrap_or("?")
-                .to_string(),
-            Decoded::Transaction => tx.block_name(i).to_string(),
-            Decoded::Resource(_) => "payload".to_string(),
-            Decoded::LoadingPreview(_) => "rgba8".to_string(),
-            Decoded::Tween(_) => "tween_f32".to_string(),
+                .unwrap_or("?"),
+            Decoded::Transaction => tx.block_name(i),
+            Decoded::Resource(_) => "payload",
+            Decoded::LoadingPreview(_) => "rgba8",
+            Decoded::Tween(_) => "tween_f32",
             Decoded::Flipbook(_)
             | Decoded::End(_)
             | Decoded::ItemMeta(_)
             | Decoded::ResourceHint(_)
             | Decoded::ResourceUnhint(_)
             | Decoded::InputEchoReady(_)
-            | Decoded::InputEcho(_) => "?".to_string(),
+            | Decoded::InputEcho(_) => "?",
         }
     };
     let descs = std::mem::take(&mut bufs.descs);
@@ -1372,7 +1410,7 @@ pub(crate) fn plain_transaction_for_test(
         record,
         &frame,
         &tx.blocks,
-        &|i| tx.block_name(i).to_string(),
+        &|i| tx.block_name(i),
         0,
         false,
         &mut blocks,
