@@ -90,6 +90,7 @@ void Mirror::reset() {
   global_current_ = kIdentityXform;
   snap_transforms_ = false;
   snap_vertices_ = false;
+  rejudged_.clear();  // a new stream's log never held the old shaders
   root_start_ = rs2::RootView();
   canvas_texture_headless_ = false;
   canvas_texture_created_ = false;
@@ -157,6 +158,13 @@ void Mirror::reset() {
   failures_.clear();
   session_unsupported_.clear();
   stats_ = MirrorStats();
+  // canvas2d: the globals outlive a stream, but what was published of them does not: a sampler is
+  // known only while this stream's table has its texture.
+  pub_globals_.reset();
+  pub_global_types_.clear();
+  global_samplers_.clear();
+  globals_dirty_ = true;
+  if (canvas2d_) publish_globals();
   // HC4a: the next snapshot rebuilds the published tables (items_.clear() marked every item).
   pub_valid_ = false;
   withheld_prev_.clear();
@@ -640,6 +648,7 @@ void Mirror::free_rid_locked(std::uint64_t rid, std::uint64_t frame) {
   if (!root_calls_.empty()) {
     root_calls_.erase(rid);  // canvas2d: a freed viewport's setter records
   }
+  global_texture_gone(rid);
   forget_map_rid(rid);
   if (Item *item = find_item(rid)) {
     ++epoch_;
@@ -1074,10 +1083,28 @@ void Mirror::note_viewport_snap_vertices(std::uint64_t viewport, bool on) {
   note_root_call(viewport, &RootCalls::snap_vertices, on);
 }
 
-void Mirror::note_global_shader_call(GlobalShaderRecord record) {
+void Mirror::global_shader_call(const GlobalShaderRecord &record) {
   std::lock_guard<std::mutex> lock(mutex_);
   ++global_shader_calls_;
-  last_global_shader_call_ = std::move(record);
+  globals_.apply(record);
+  globals_dirty_ = true;
+}
+
+bool Mirror::state_project_globals(const std::vector<GlobalsTable::Declaration> &declared) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!globals_.state_project(declared)) return false;
+  globals_dirty_ = true;
+  return true;
+}
+
+void Mirror::service_globals() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (canvas2d_) publish_globals();
+}
+
+std::vector<std::uint64_t> Mirror::global_sampler_textures() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return globals_.sampler_textures();
 }
 
 std::uint64_t Mirror::global_shader_call_count() {
@@ -1085,16 +1112,17 @@ std::uint64_t Mirror::global_shader_call_count() {
   return global_shader_calls_;
 }
 
-GlobalShaderRecord Mirror::last_global_shader_call() {
+std::optional<GlobalWire> Mirror::global_shader_value(const std::string &name) {
   std::lock_guard<std::mutex> lock(mutex_);
-  return last_global_shader_call_;
+  return globals_.value(name);
 }
 
-void Mirror::forget_root_calls(std::uint64_t rid) {
+void Mirror::forget_freed_rid(std::uint64_t rid) {
   std::lock_guard<std::mutex> lock(mutex_);
   if (root_calls_.erase(rid) != 0 && rid == root_viewport_rid_) {
     ++epoch_;
   }
+  global_texture_gone(rid);
 }
 
 void Mirror::viewport_set_canvas_transform(std::uint64_t viewport, std::uint64_t canvas,

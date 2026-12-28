@@ -1,0 +1,88 @@
+; Canvas 2D globals fixture: the capture is loaded before any script changes a global. See ../README.md.
+
+config_version=5
+
+[application]
+
+config/name="render-stream-canvas-globals-fixture"
+config/features=PackedStringArray("4.5")
+run/main_scene="res://globals.tscn"
+
+[autoload]
+
+Loader="*res://loader.gd"
+
+[debug]
+
+; Typed-GDScript discipline, as every gate fixture (fixtures/gate2/project.godot).
+gdscript/warnings/untyped_declaration=2
+gdscript/warnings/unsafe_property_access=2
+gdscript/warnings/unsafe_method_access=2
+gdscript/warnings/unsafe_cast=2
+gdscript/warnings/unsafe_call_argument=2
+
+[display]
+
+window/size/viewport_width=640
+window/size/viewport_height=360
+window/vsync/vsync_mode=0
+
+[rendering]
+
+renderer/rendering_method="gl_compatibility"
+renderer/rendering_method.mobile="gl_compatibility"
+anti_aliasing/quality/msaa_2d=0
+viewport/hdr_2d=false
+environment/defaults/default_clear_color=Color(0.2, 0.2, 0.4, 1)
+textures/canvas_textures/default_texture_filter=0
+
+[shader_globals]
+
+rs_float={
+"type": "float",
+"value": 0.0
+}
+rs_int={
+"type": "int",
+"value": 3
+}
+rs_vec2={
+"type": "vec2",
+"value": Vector2(0.25, 0.5)
+}
+rs_color={
+"type": "color",
+"value": Color(0.25, 0.5, 0.75, 1)
+}
+rs_bool={
+"type": "bool",
+"value": true
+}
+rs_transform={
+"type": "transform_2d",
+"value": Transform2D(1, 0, 0, 1, 0.25, 0.5)
+}
+rs_mat2={
+"type": "mat2",
+"value": PackedFloat32Array(0.25, 0.5, 0.75, 1)
+}
+rs_sampler={
+"type": "sampler2D",
+"value": "res://sampler.tres"
+}
+rs_empty={
+"type": "sampler2D",
+"value": ""
+}
+rs_by_loaded={
+"type": "sampler2D",
+"value": ""
+}
+rs_removed={
+"type": "float",
+"value": 0.5
+}
+rs_volume={
+"type": "sampler3D",
+"value": ""
+}

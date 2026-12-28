@@ -16,6 +16,12 @@ uniform sampler2D picture;
 void fragment() { COLOR = texture(picture, UV); }
 """
 
+## Drawn under GRC_GLOBALS only, where the runner declares the project global it reads.
+const GLOBAL_SHADER_CODE: String = """shader_type canvas_item;
+global uniform vec4 rs_color;
+void fragment() { COLOR = rs_color; }
+"""
+
 var _frame: int = 0
 var _quit_frame: int = QUIT_FRAME_DEFAULT
 
@@ -89,7 +95,7 @@ func _replace_and_draw() -> void:
 	_draw_mesh(mesh_flat, Vector2(16, 176))
 	_draw_mesh(mesh_deep, Vector2(176, 176))
 
-	_log_step({
+	var entry: Dictionary = {
 		"mesh_flat": str(mesh_flat.get_id()),
 		"mesh_deep": str(mesh_deep.get_id()),
 		# The engine's own format of the 3D surface, so the check cannot pass on a 2D one.
@@ -99,7 +105,13 @@ func _replace_and_draw() -> void:
 		"material_named": str(material_named.get_id()),
 		"material_replaced": str(material_replaced.get_id()),
 		"later": str(later.get_id()),
-	})
+	}
+	if OS.has_environment("GRC_GLOBALS"):
+		var global_shader: RID = _own(RenderingServer.shader_create())
+		RenderingServer.shader_set_code(global_shader, GLOBAL_SHADER_CODE)
+		_draw_with(_material(global_shader), Rect2(336, 176, 128, 128))
+		entry["global_shader"] = str(global_shader.get_id())
+	_log_step(entry)
 
 
 func _own(rid: RID) -> RID:

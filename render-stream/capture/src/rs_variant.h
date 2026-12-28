@@ -7,6 +7,7 @@
 #ifndef GRC_RS_VARIANT_H
 #define GRC_RS_VARIANT_H
 
+#include <array>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -55,6 +56,34 @@ struct DecodedParam {
   std::int64_t array_n = 0;
   std::vector<double> array_f;
 };
+
+// A Variant given to a global shader parameter call, kept with enough of it that it can be cast to
+// any declared type later, as Godot's own casts would (rs_globals.h).
+struct GlobalValue {
+  enum class Kind : std::uint8_t {
+    Unknown,  // the host cannot read it
+    Nil, Bool, Int, Float, String,
+    Vector2, Vector2i, Rect2, Rect2i, Vector3, Vector3i, Transform2D, Vector4, Vector4i, Plane,
+    Quaternion, Aabb, Basis, Transform3D, Projection, Color, Rid, Object,
+    Array,  // an Array or a packed array
+    Other,  // a type that no cast of a global's value reads
+  };
+  Kind kind = Kind::Unknown;
+  bool truthy = false;          // Variant::booleanize
+  std::int64_t i = 0;           // Int and Bool; String: String::to_int
+  double d = 0.0;               // Float; String: String::to_float
+  std::array<float, 4> color{};  // String: Color(String)
+  std::vector<double> f;        // a math type's components, as DecodedParam::f
+  std::uint64_t rid = 0;        // Rid; Object: what get_rid() answers, 0 when not an RID
+  std::int64_t size = 0;        // Array: its length
+  std::vector<GlobalValue> elements;  // Array: the first four, which are all that a cast reads
+  std::string type;             // the Variant's type, as DecodedParam::type spells it
+};
+
+// Reads a `const Variant *` a global shader parameter call was given. It asks the engine for what
+// only the engine can answer: booleanize, a String's conversions and an Object's get_rid(), which
+// is why it must not run under a capture lock.
+GlobalValue read_global_value(const void *variant_ptr);
 
 // Decodes a `const Variant *` the engine passed into a hook argument (D8, Q2). `variant_ptr` may
 // be null (treated as NIL).

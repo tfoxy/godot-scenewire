@@ -504,6 +504,64 @@ bool texture_entry_equal(const TextureEntry &a, const TextureEntry &b) {
   return true;
 }
 
+// canvas2d "Canvas 2D": `globals` lists new and changed entries (by their bits, so a NaN equals
+// itself) and `removed_globals` the names that left, both by a merge of the two sorted tables.
+void diff_globals(const std::shared_ptr<const std::vector<Param>> &base,
+                  const std::shared_ptr<const std::vector<Param>> &cur, Transaction *t) {
+  if (base == cur) {
+    return;
+  }
+  static const std::vector<Param> kNone;
+  const std::vector<Param> &b = base ? *base : kNone;
+  const std::vector<Param> &c = cur ? *cur : kNone;
+  std::size_t i = 0;
+  std::size_t j = 0;
+  while (i < b.size() || j < c.size()) {
+    if (j == c.size() || (i < b.size() && param_name_less(b[i].name, c[j].name))) {
+      t->removed_globals.push_back(b[i++].name);
+    } else if (i == b.size() || param_name_less(c[j].name, b[i].name)) {
+      t->globals.push_back(c[j++]);
+    } else {
+      if (!param_equal(b[i], c[j])) {
+        t->globals.push_back(c[j]);
+      }
+      ++i;
+      ++j;
+    }
+  }
+}
+
+// The globals of the state that `txn` makes of `base` (null for a full).
+std::shared_ptr<const std::vector<Param>> resolve_globals(
+    const std::shared_ptr<const std::vector<Param>> &base, const Transaction &txn) {
+  if (txn.globals.empty() && txn.removed_globals.empty()) {
+    return base;
+  }
+  const auto less = [](const std::string &a, const std::string &b) { return param_name_less(a, b); };
+  std::map<std::string, Param, decltype(less)> globals(less);
+  if (base) {
+    for (const Param &global : *base) {
+      globals[global.name] = global;
+    }
+  }
+  for (const std::string &name : txn.removed_globals) {
+    globals.erase(name);
+  }
+  for (const Param &global : txn.globals) {
+    globals[global.name] = global;
+  }
+  if (globals.empty()) {
+    return nullptr;
+  }
+  auto out = std::make_shared<std::vector<Param>>();
+  out->reserve(globals.size());
+  for (auto &[name, global] : globals) {
+    (void)name;
+    out->push_back(std::move(global));
+  }
+  return out;
+}
+
 ItemEntry full_entry(const ItemState &item) {
   ItemEntry entry;
   entry.state = item;
@@ -534,6 +592,9 @@ Transaction make_full(const Snapshot &cur, const TxMeta &meta) {
   t.unknown_items = cur.unknown_items;
   t.shader_time = cur.shader_time;  // P3-TM: complete, never patched
   t.root_view = cur.root_view;      // canvas2d: complete, never patched
+  if (cur.globals) {
+    t.globals = *cur.globals;
+  }
   t.default_texture_filter = cur.default_texture_filter;
   t.default_texture_repeat = cur.default_texture_repeat;
   t.canvases = cur.canvases.vector();
@@ -696,6 +757,7 @@ static Transaction make_patch_impl(const Snapshot &base, const Snapshot &cur, co
   t.root_view = cur.root_view;      // canvas2d: complete, never patched
   t.default_texture_filter = cur.default_texture_filter;
   t.default_texture_repeat = cur.default_texture_repeat;
+  diff_globals(base.globals, cur.globals, &t);
 
   // P3-CAP: sorted id indexes (one allocation per table) instead of node-based maps and sets.
 
@@ -844,6 +906,7 @@ Snapshot resolve(const Snapshot &base, const Transaction &txn) {
   out.unknown_items = txn.unknown_items;
   out.shader_time = txn.shader_time;
   out.root_view = txn.root_view;
+  out.globals = resolve_globals(txn.encoding == Encoding::Full ? nullptr : base.globals, txn);
   out.default_texture_filter = txn.default_texture_filter;
   out.default_texture_repeat = txn.default_texture_repeat;
 

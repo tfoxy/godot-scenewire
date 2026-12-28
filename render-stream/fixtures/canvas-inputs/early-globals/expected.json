@@ -1,0 +1,28 @@
+{
+  "note": "start is the project's globals as a transaction states them before globals.gd changes one. areas are the flat areas after the last change, in root viewport pixels: rect is x, y, width, height, rgb the 8-bit colour the engine draws.",
+  "start": {
+    "rs_float": 0.0,
+    "rs_int": 3,
+    "rs_vec2": [0.25, 0.5],
+    "rs_color": [0.25, 0.5, 0.75, 1.0],
+    "rs_bool": true,
+    "rs_transform": [1.0, 0.0, 0.0, 1.0, 0.25, 0.5],
+    "rs_mat2": [0.25, 0.5, 0.75, 1.0],
+    "rs_sampler": { "texture": "project" },
+    "rs_empty": { "texture": null },
+    "rs_by_loaded": { "texture": null },
+    "rs_removed": 0.5
+  },
+  "tolerance": 1,
+  "areas": [
+    { "name": "color", "rect": [20, 20, 40, 40], "rgb": [191, 64, 128] },
+    { "name": "scalars", "rect": [80, 20, 40, 40], "rgb": [159, 64, 0] },
+    { "name": "matrix", "rect": [140, 20, 40, 40], "rgb": [191, 32, 32] },
+    { "name": "sampler", "rect": [200, 20, 40, 40], "rgb": [32, 159, 96] },
+    { "name": "held", "rect": [260, 20, 40, 40], "rgb": [159, 32, 223] },
+    { "name": "added", "rect": [320, 20, 40, 40], "rgb": [191, 191, 0] },
+    { "name": "loaded", "rect": [200, 80, 40, 40], "rgb": [96, 192, 64] },
+    { "name": "specular", "rect": [20, 80, 40, 40], "rgb": [128, 64, 191] },
+    { "name": "shininess", "rect": [80, 80, 40, 40], "rgb": [64, 64, 64] }
+  ]
+}

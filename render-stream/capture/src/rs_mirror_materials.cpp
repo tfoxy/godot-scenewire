@@ -823,6 +823,7 @@ void Mirror::take_shader_code(Shader *shader, const ShaderCodeInput &code,
                               std::uint64_t frame) const {
   shader->has_code = true;
   shader->copy = code.copy;
+  shader->globals_ready = globals_ready(shader->copy);
   shader->bytes = code.bytes;
   if (perturb_shader_frame_ == 0 || frame < perturb_shader_frame_ || code.copy.builtin ||
       code.bytes == nullptr) {
@@ -842,8 +843,149 @@ void Mirror::take_shader_code(Shader *shader, const ShaderCodeInput &code,
   shader->bytes = std::move(payload);
 }
 
+bool Mirror::globals_ready(const ShaderCopy &copy) const {
+  if (!copy.globals_parsed || copy.globals.empty()) return false;
+  return std::all_of(copy.globals.begin(), copy.globals.end(), [this](const ShaderGlobal &global) {
+    const auto it = pub_global_types_.find(global.name);
+    return it != pub_global_types_.end() && global.type == global_shader_datatype(it->second);
+  });
+}
+
+void Mirror::global_texture_gone(std::uint64_t rid) {
+  if (globals_.texture_freed(rid)) globals_dirty_ = true;
+}
+
+namespace {
+
+// Whether two published globals are the same on the wire, their numbers bit for bit.
+bool same_global(const rs2::Param &a, const rs2::Param &b) {
+  return a.name == b.name && a.type == b.type && a.n == b.n && a.has_tex == b.has_tex &&
+         a.tex == b.tex && a.floats.size() == b.floats.size() &&
+         (a.floats.empty() ||
+          std::memcmp(a.floats.data(), b.floats.data(), a.floats.size() * sizeof(double)) == 0);
+}
+
+}  // namespace
+
+void Mirror::publish_globals() {
+  const auto id_of = [this](std::uint64_t rid) -> std::uint32_t {
+    const auto it = texture_by_rid_.find(rid);
+    return it == texture_by_rid_.end() ? 0 : it->second;
+  };
+  for (const GlobalSampler &sampler : global_samplers_) {
+    if (id_of(sampler.rid) != sampler.id) globals_dirty_ = true;
+  }
+  if (globals_dirty_) {
+    globals_dirty_ = false;
+    global_samplers_.clear();
+    auto table = std::make_shared<std::vector<rs2::Param>>();
+    std::map<std::string, std::int32_t> types;
+    for (const std::string &name : globals_.declared()) {
+      std::optional<GlobalWire> value = globals_.value(name);
+      if (!value) continue;
+      rs2::Param param;
+      param.name = name;
+      param.type = value->type;
+      param.n = value->n;
+      param.floats = std::move(value->floats);
+      if (value->tex_rid != 0) {
+        param.has_tex = true;
+        param.tex = id_of(value->tex_rid);
+        global_samplers_.push_back({value->tex_rid, param.tex});
+        if (param.tex == 0) continue;  // no texture table holds it: the global is not known
+      }
+      types.emplace(name, globals_.known_type(name));
+      table->push_back(std::move(param));
+    }
+    std::sort(table->begin(), table->end(), [](const rs2::Param &a, const rs2::Param &b) {
+      return rs2::param_name_less(a.name, b.name);
+    });
+    static const std::vector<rs2::Param> kNone;
+    const std::vector<rs2::Param> &published = pub_globals_ ? *pub_globals_ : kNone;
+    if (!std::equal(table->begin(), table->end(), published.begin(), published.end(), same_global)) {
+      ++epoch_;
+      pub_globals_ = table->empty() ? nullptr : std::move(table);
+    }
+    if (types != pub_global_types_) {
+      std::set<std::string> moved;
+      for (const auto &entry : types) {
+        const auto was = pub_global_types_.find(entry.first);
+        if (was == pub_global_types_.end() || was->second != entry.second) moved.insert(entry.first);
+      }
+      for (const auto &entry : pub_global_types_) {
+        if (types.count(entry.first) == 0) moved.insert(entry.first);
+      }
+      pub_global_types_ = std::move(types);
+      rejudge_global_readers(moved);
+    }
+  }
+  for (const GlobalSampler &sampler : global_samplers_) {
+    if (sampler.id != 0) note_proxy_use(sampler.id, 0);  // VS2: an unresolved proxy gains a consumer
+  }
+}
+
+void Mirror::rejudge_global_readers(const std::set<std::string> &names) {
+  ResMap<Shader>::Map &map = shaders_.unmarked();
+  for (auto &entry : map) {
+    Shader &shader = entry.second;
+    const auto &globals = shader.copy.globals;
+    if (std::none_of(globals.begin(), globals.end(), [&names](const ShaderGlobal &global) {
+          return names.count(global.name) != 0;
+        })) {
+      continue;
+    }
+    const std::string before = shader_reason(shader);
+    shader.globals_ready = globals_ready(shader.copy);
+    if (shader_reason(shader) != before) {
+      ++epoch_;
+      shaders_.mark(entry.first, &shader);
+      ++shader.version;
+      GlobalShaderVerdict verdict;
+      verdict.shader_rid = shader.rid;
+      verdict.material_rids = shader_defaults_changed(shader.id);  // its materials change with it
+      rejudged_.push_back(std::move(verdict));
+    }
+  }
+}
+
+std::vector<GlobalShaderVerdict> Mirror::take_global_shader_verdicts() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  std::vector<GlobalShaderVerdict> out;
+  out.swap(rejudged_);
+  for (GlobalShaderVerdict &verdict : out) {
+    const auto id = shader_by_rid_.find(verdict.shader_rid);
+    if (id == shader_by_rid_.end()) continue;
+    const Shader *shader = shaders_.find(id->second);
+    if (shader == nullptr) continue;
+    verdict.known = true;
+    verdict.reason = shader_reason(*shader);
+  }
+  return out;
+}
+
+void Mirror::judge_shader_copy(std::uint64_t rid, ShaderCopy *copy) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (copy->reason != "shader-global-uniform") return;
+  const auto id = shader_by_rid_.find(rid);
+  if (id == shader_by_rid_.end()) return;
+  const Shader *shader = shaders_.find(id->second);
+  if (shader == nullptr) return;
+  copy->reason = shader_reason(*shader);
+  copy->status = copy->reason.empty() ? "ok" : "unsupported";
+}
+
+std::string Mirror::shader_reason(const Shader &shader) const {
+  const ShaderCopy &copy = shader.copy;
+  if (copy.status == "ok") return std::string();
+  if (!canvas2d_ || !shader.globals_ready || copy.reason != "shader-global-uniform") {
+    return copy.reason.empty() ? std::string("payload-unavailable") : copy.reason;
+  }
+  // The scan's next reason in its order (rs_shader_payload.cpp).
+  return copy.mode.empty() || copy.mode == "canvas_item" ? std::string() : "shader-mode";
+}
+
 bool Mirror::reads_time(const Shader &shader) const {
-  if (shader.refused || !shader.has_code || shader.copy.status != "ok") {
+  if (shader.refused || !shader.has_code || !shader_reason(shader).empty()) {
     return false;
   }
   ShaderMode mode = ShaderMode::CanvasItem;
@@ -916,10 +1058,10 @@ ShaderEntry Mirror::wire_shader(const Shader &shader) const {
     return std::string(to_wire(a)) < std::string(to_wire(b));
   });
   out.uses.erase(std::unique(out.uses.begin(), out.uses.end()), out.uses.end());
-  if (copy.status != "ok") {
+  if (const std::string reason = shader_reason(shader); !reason.empty()) {
     out.status = ShaderStatus::Unsupported;
     out.has_reason = true;
-    if (!shader_reason_from_text(copy.reason, &out.reason)) {
+    if (!shader_reason_from_text(reason, &out.reason)) {
       out.reason = ShaderReason::PayloadUnavailable;
     }
   }
@@ -952,7 +1094,8 @@ bool Mirror::unresolved_shader_defaults(const Material &material) const {
   return shader != nullptr && !shader->unresolvable_defaults.empty();
 }
 
-void Mirror::shader_defaults_changed(std::uint32_t shader) {
+std::vector<std::uint64_t> Mirror::shader_defaults_changed(std::uint32_t shader) {
+  std::vector<std::uint64_t> changed;
   // A default's resolvability changes the material entry even though no material setter ran.
   // Propagate at the mutation, like shader free, so idle snapshots need no additional walk.
   for (auto &entry : materials_.unmarked()) {
@@ -960,8 +1103,10 @@ void Mirror::shader_defaults_changed(std::uint32_t shader) {
     if (material.has_shader && material.shader == shader) {
       materials_.mark(entry.first, &material);
       ++material.version;
+      changed.push_back(material.rid);
     }
   }
+  return changed;
 }
 
 MaterialEntry Mirror::wire_material(const Material &material) const {

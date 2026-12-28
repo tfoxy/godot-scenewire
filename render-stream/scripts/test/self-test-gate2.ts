@@ -398,6 +398,70 @@ async function textureLog16Cases(): Promise<void> {
     meshFree.length === 0,
     meshFree.join("; "),
   );
+  // canvas2d: a normal map is freed and its channel is not set again. The canvas texture's
+  // version moves in the table alone, and its tombstone keeps that version.
+  const canvasLine = (frame: number, op: string, version: number) =>
+    hook({
+      frame,
+      op,
+      id: 3,
+      by_id: null,
+      rid: "3",
+      version,
+      kind: "canvas",
+      status: op === "free" ? "freed" : "ok",
+      hash: null,
+    });
+  const canvasDivergence = (
+    granted: boolean,
+    version: number,
+    status = "ok",
+  ) => {
+    const recorded = rec([
+      {
+        seq: 1,
+        frame: status === "ok" ? 5 : 6,
+        textures: [
+          {
+            id: 3,
+            origin: "created",
+            kind: "canvas",
+            status,
+            version,
+            hash: null,
+          },
+        ],
+      },
+    ]);
+    if (granted)
+      Object.assign(recorded.transactions[0].state, { root_view: {} });
+    return textureLogDivergence(
+      [
+        canvasLine(4, "canvas_texture_create", 2),
+        ...(status === "ok" ? [] : [canvasLine(6, "free", 3)]),
+      ],
+      recorded,
+    );
+  };
+  assert(
+    "texture-log canvas2d: a canvas texture's table version may be ahead of the log's under the grant",
+    canvasDivergence(true, 3).length === 0 &&
+      canvasDivergence(true, 2).length === 0 &&
+      canvasDivergence(true, 4, "freed").length === 0,
+    [...canvasDivergence(true, 3), ...canvasDivergence(true, 4, "freed")].join(
+      "; ",
+    ),
+  );
+  assert(
+    "texture-log canvas2d: without the grant the versions must be equal",
+    canvasDivergence(false, 3).length > 0 &&
+      canvasDivergence(false, 4, "freed").length > 0,
+  );
+  assert(
+    "texture-log canvas2d: a table version behind the log's fails under the grant",
+    canvasDivergence(true, 1).length > 0 &&
+      canvasDivergence(true, 2, "freed").length > 0,
+  );
 }
 
 function pureCases(): void {

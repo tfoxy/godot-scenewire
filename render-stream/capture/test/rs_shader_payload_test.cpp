@@ -130,6 +130,26 @@ void test_scan_global_and_instance_uniform() {
   check(has_instance, "uses lists instance_uniform");
 }
 
+// canvas2d: each `global uniform` declaration's shader type and name.
+void test_scan_global_declarations() {
+  const auto scan = grc::rs::scan_shader_code(
+      "shader_type canvas_item;\n"
+      "global uniform vec4 g_tint : source_color;\n"
+      "global /* a */ uniform highp float g_wind; // global uniform int no;\n"
+      "global uniform sampler2D g_noise : filter_nearest, repeat_enable;\n"
+      "instance uniform float own;\nvoid fragment() {}\n");
+  std::string listed;
+  for (const auto &global : scan.globals) listed += global.type + " " + global.name + ";";
+  check(listed == "vec4 g_tint;float g_wind;sampler2D g_noise;", "global declarations are listed");
+  check(scan.globals_parsed, "and all of them were read");
+  for (const char *code : {"global uniform float[4] g;", "global uniform float", "global uniform ;",
+                           "global uniform vec2 (g);", "global uniform lowp g;"}) {
+    const auto odd = grc::rs::scan_shader_code(code);
+    check(!odd.globals_parsed && odd.reason == "shader-global-uniform",
+          "an unreadable declaration says so");
+  }
+}
+
 void test_scan_light_function() {
   const grc::rs::ShaderScan scan = grc::rs::scan_shader_code(
       "shader_type canvas_item;\nvoid light() { LIGHT = vec4(0.0); }\n");
@@ -256,6 +276,7 @@ int main() {
   test_scan_screen_texture();
   test_scan_sdf();
   test_scan_global_and_instance_uniform();
+  test_scan_global_declarations();
   test_scan_light_function();
   test_scan_mode_other_than_canvas_item();
   test_scan_ignores_comments_and_dotted_access();

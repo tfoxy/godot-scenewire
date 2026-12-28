@@ -137,9 +137,11 @@ of 4.5.1, a custom build among them, is refused.
 
 The fork's build ID is read from the running image's own note. Its version string is what any
 custom build of 4.7.2 reports, so another build ID, or none, is refused. A record or ABI table for
-the fork must also name exactly the fork's slots (`slot-mask-mismatch`). One for official 4.7.2 may
-omit a call, but may not move one or name a call the capture does not have. All of these checks run on
-the offline-record path and on the live-table path, before the capture calls any engine slot.
+the fork must also name exactly the fork's slots (`slot-mask-mismatch`), except that it may omit the
+four `global_shader_parameter_*` calls, without which only `GRC_CANVAS2D` is refused. One for
+official 4.7.2 may omit a call, but may not move one or name a call the capture does not have. All of
+these checks run on the offline-record path and on the live-table path, before the capture calls any
+engine slot.
 
 - For the live-table path, set `GRC_ABI_TABLE` to
   `calibration/abi/godot-4.7.2-custom_build-e8990dcbf06a-rendering-server.json`.

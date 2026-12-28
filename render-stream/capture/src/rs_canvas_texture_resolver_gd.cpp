@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 
 #if defined(__linux__)
 #include <link.h>
@@ -24,7 +25,9 @@ namespace {
 CanvasTextureResolver resolver;
 bool attachment_initialized = false;
 void *server = nullptr, *device = nullptr;
-bool device_initialized = false;
+// A global call may ask first, on any thread, so the one lookup of `device` is published.
+std::atomic<bool> device_initialized{false};
+std::mutex device_mutex;
 GDExtensionMethodBindPtr render_call = nullptr, sync_call = nullptr;
 GDExtensionMethodBindPtr format_call = nullptr, native_call = nullptr;
 GDExtensionMethodBindPtr rd_texture_call = nullptr, rd_valid_call = nullptr;
@@ -338,11 +341,14 @@ bool canvas_texture_resolver_attach(const Calibration &calib, const ProcessFinge
 }
 
 bool canvas_texture_readback_requires_2d() {
-  if (!device_initialized) {
-    auto device_call = method_bind("RenderingServer", "get_rendering_device", 1405107940LL);
-    void *render_server = singleton_object("RenderingServer");
-    call_object_getter(device_call, render_server, &device);
-    device_initialized = true;
+  if (!device_initialized.load(std::memory_order_acquire)) {
+    std::lock_guard<std::mutex> lock(device_mutex);
+    if (!device_initialized.load(std::memory_order_relaxed)) {
+      auto device_call = method_bind("RenderingServer", "get_rendering_device", 1405107940LL);
+      void *render_server = singleton_object("RenderingServer");
+      call_object_getter(device_call, render_server, &device);
+      device_initialized.store(true, std::memory_order_release);
+    }
   }
   return device == nullptr;
 }

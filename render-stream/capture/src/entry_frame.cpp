@@ -430,6 +430,11 @@ void stream_publish(uint64_t frame) {
   // P3-TM: this iteration's shader time (a mirror change only while a TIME reader exists).
   rs::mirror_instance().set_shader_time(rs::shader_clock().total);
   read_root_clear_color();  // canvas2d; off, one branch
+  if (g_rearm.canvas2d) {
+    // Before the epoch is read, so that a global's change counts in this frame's.
+    rs::mirror_instance().service_globals();
+    hooks_log_global_verdicts();
+  }
   hints_frame(frame);  // off, one branch
   uint64_t epoch = rs::mirror_epoch();
   // With a live server the served set holds the current state's payloads, pinned
@@ -501,6 +506,9 @@ void stream_publish(uint64_t frame) {
 #endif
   const uint64_t t0 = monotonic_ns();
   rs::Captured snapshot = rs::mirror_snapshot(0, frame);
+  if (g_rearm.canvas2d) {
+    hooks_log_global_verdicts();  // a global changed since service_globals()
+  }
   if (g_rearm.rigid3d) {
     rs::rigid3d::attach_world(snapshot, g_stream.rigid3d.world);
     // Both counters advance monotonically within an arm. Camera-only updates

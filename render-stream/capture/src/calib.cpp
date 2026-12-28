@@ -822,13 +822,25 @@ bool check_profile_slots(const EngineProfile &profile, const Calibration &calib,
   const auto misplaced = [](const std::string &name, int64_t found, int64_t expected) {
     return name + " is at " + std::to_string(found) + ", not " + std::to_string(expected);
   };
+  // canvas2d's four global calls may be absent from a calibration made before it: only the grant
+  // needs them (hooks_canvas2d_planned). One that is named is held to its slot like any other.
+  const auto may_omit = [](std::string_view name) {
+    return name.rfind("global_shader_parameter_", 0) == 0;
+  };
+  std::size_t omitted = 0;
+  for (std::size_t i = 0; i < profile.slot_total; ++i) {
+    if (may_omit(profile.slots[i].name) && calib.slot(std::string(profile.slots[i].name)) < 0) {
+      ++omitted;
+    }
+  }
   if (calib.object_prefix != profile.object_prefix || calib.slot_count != profile.slot_count) {
     wrong = "table " + std::to_string(calib.object_prefix) + "+" +
             std::to_string(calib.slot_count - calib.object_prefix) + ", not " +
             std::to_string(profile.object_prefix) + "+" +
             std::to_string(profile.slot_count - profile.object_prefix);
-  } else if (profile.every_slot_required && calib.slots.size() != profile.slot_total) {
-    wrong = std::to_string(calib.slots.size()) + " slots, not " + std::to_string(profile.slot_total);
+  } else if (profile.every_slot_required && calib.slots.size() != profile.slot_total - omitted) {
+    wrong = std::to_string(calib.slots.size()) + " slots, not " +
+            std::to_string(profile.slot_total - omitted);
   }
   const EngineSlot *const end = profile.slots + profile.slot_total;
   for (const auto &[name, found] : calib.slots) {
@@ -845,6 +857,7 @@ bool check_profile_slots(const EngineProfile &profile, const Calibration &calib,
        ++i) {
     const std::string name(profile.slots[i].name);
     const int64_t found = calib.slot(name);
+    if (found < 0 && may_omit(name)) continue;
     if (found != profile.slots[i].slot) wrong = misplaced(name, found, profile.slots[i].slot);
   }
   record(checks, "engine_profile_slots", wrong.empty(),

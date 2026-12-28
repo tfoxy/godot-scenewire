@@ -4,6 +4,7 @@
 // records every slot call.
 #include <sys/mman.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -403,10 +404,44 @@ int main() {
   wrong.slot_count = official.slot_count;
   refused(live(wrong, server, server.fp), "slot-mask-mismatch", "engine_profile_slots",
           "a record with official 4.7.2's table size");
-  wrong = record;
-  wrong.slots.pop_back();
-  refused(live(wrong, server, server.fp), "slot-mask-mismatch", "engine_profile_slots",
-          "a record without one of the slots");
+  // canvas2d added the four global calls. A table or record made before them loads as it did:
+  // only the grant needs them. One that names them names the fork's slots, and every other slot
+  // is still required.
+  const auto is_global = [](const std::string &name) {
+    return name.rfind("global_shader_parameter_", 0) == 0;
+  };
+  for (const grc::Calibration *source : {&calib, &record}) {
+    auto older = *source;
+    std::vector<std::string> globals, others;
+    older.slots.clear();
+    for (const auto &slot : source->slots) {
+      if (is_global(slot.first)) {
+        globals.push_back(slot.first);
+      } else {
+        older.slots.push_back(slot);
+        others.push_back(slot.first);
+      }
+    }
+    check(globals.size() == 4, "the fork names four global calls");
+    const Outcome before = live(older, server, server.fp);
+    check(before.refusal.empty(), "a calibration without the global calls passes: " + before.detail);
+    for (const std::string &name : globals) {
+      wrong = *source;
+      for (auto &slot : wrong.slots) {
+        if (slot.first == name) ++slot.second;
+      }
+      refused(live(wrong, server, server.fp), "slot-mask-mismatch", "engine_profile_slots",
+              "a global call at another slot: " + name);
+    }
+    for (const std::string &name : others) {
+      wrong = older;
+      wrong.slots.erase(std::remove_if(wrong.slots.begin(), wrong.slots.end(),
+                                       [&](const auto &slot) { return slot.first == name; }),
+                        wrong.slots.end());
+      refused(live(wrong, server, server.fp), "slot-mask-mismatch", "engine_profile_slots",
+              "a calibration without " + name);
+    }
+  }
 
   official_472();
   builds_of_451();

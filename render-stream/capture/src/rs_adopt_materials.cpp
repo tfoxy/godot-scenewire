@@ -1155,6 +1155,24 @@ void adopt_materials_test_clock(std::uint64_t (*clock)()) {
   g_arm_clock = clock ? clock : now_ns;
 }
 
+namespace {
+// canvas2d: the textures that a global's resource proved 2D. The statement that finds them comes
+// before the first stream, which resets the per-stream proofs; a free drops an entry.
+std::mutex g_global_proof_mutex;
+std::unordered_set<std::uint64_t> g_global_proofs;
+// The set's size, so that a free takes no lock while no global has proved a texture.
+std::atomic<std::size_t> g_global_proof_count{0};
+
+bool materialize_global(std::uint64_t rid) {
+  TextureProof proof = TextureProof::Unknown;
+  {
+    std::lock_guard<std::mutex> lock(g_global_proof_mutex);
+    if (g_global_proofs.count(rid) != 0) proof = TextureProof::Proven;
+  }
+  return materialize_param_texture(rid, false, proof);
+}
+}  // namespace
+
 void adopt_materials_at_arm() {
   if (!g_res_active.load(std::memory_order_acquire) || fault() == AdoptFault::NoResources ||
       !mirror_enabled() ||
@@ -1171,6 +1189,11 @@ void adopt_materials_at_arm() {
   node_map_connect();
   arm_phase(&AdoptMaterialStats::arm_resolve_pending_ns);
   resolve_pending(true);
+  // canvas2d: a texture that only a global names is adopted like one a material names (none
+  // without the grant, whose hooks alone record globals).
+  for (std::uint64_t rid : mirror_instance().global_sampler_textures()) {
+    materialize_global(rid);
+  }
   arm_phase(&AdoptMaterialStats::arm_instance_params_ns);
   if (mat_sabotage() != AdoptMaterialSabotage::SkipParams) {
     for (std::uint64_t item : g_walk_material_items) {
@@ -1236,6 +1259,31 @@ bool materialize_param_texture(std::uint64_t rid, bool shader_default, TexturePr
     g_arm_profile->arm_default_textures_ns += g_arm_clock() - start;
   }
   return result;
+}
+
+void prove_global_texture(void *resource, std::uint64_t rid) {
+  if (texture_resource_proof(resource, rid) != TextureProof::Proven) return;
+  std::lock_guard<std::mutex> lock(g_global_proof_mutex);
+  g_global_proofs.insert(rid);
+  g_global_proof_count.store(g_global_proofs.size(), std::memory_order_release);
+}
+
+void drop_global_texture_proof(std::uint64_t rid) {
+  if (g_global_proof_count.load(std::memory_order_acquire) == 0) return;
+  std::lock_guard<std::mutex> lock(g_global_proof_mutex);
+  g_global_proofs.erase(rid);
+  g_global_proof_count.store(g_global_proofs.size(), std::memory_order_release);
+}
+
+std::size_t global_texture_proof_count() {
+  return g_global_proof_count.load(std::memory_order_acquire);
+}
+
+void materialize_global_texture(const std::string &name) {
+  const std::optional<GlobalWire> shown = mirror_instance().global_shader_value(name);
+  if (shown && shown->tex_rid != 0) {
+    materialize_global(shown->tex_rid);
+  }
 }
 
 void adopt_materials_resolve() {

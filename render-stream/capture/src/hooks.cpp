@@ -261,9 +261,11 @@ void hooks_set_canvas2d(bool enabled) {
 bool hooks_canvas2d_planned() {
   if (!g_canvas2d) return false;
   for (const HookId id : {kViewportSetCanvasCullMask, kViewportSetSnap2dTransformsToPixel,
-                          kViewportSetSnap2dVerticesToPixel, kGlobalShaderParameterAdd,
-                          kGlobalShaderParameterRemove, kGlobalShaderParameterSet,
-                          kGlobalShaderParameterSetOverride}) {
+                          kViewportSetSnap2dVerticesToPixel, kCanvasTextureCreate,
+                          kCanvasTextureSetChannel, kCanvasTextureSetShadingParameters,
+                          kCanvasTextureSetTextureFilter, kCanvasTextureSetTextureRepeat,
+                          kGlobalShaderParameterAdd, kGlobalShaderParameterRemove,
+                          kGlobalShaderParameterSet, kGlobalShaderParameterSetOverride}) {
     if (g_skipped[id] || g_omitted[id]) return false;
   }
   return true;
@@ -602,6 +604,7 @@ bool hooks_adopt_shader(uint64_t rid, const std::string &code) {
     return false;
   }
   mirror().shader_adopt(rid, input, current_frame());
+  mirror().judge_shader_copy(rid, &input.copy);
 #if SCENEWIRE_DEV_PATHS
   if (g_test_admission_delay_ms.load(std::memory_order_relaxed) != 0) {
     const char *dir = grc::rs::env("GRC_EVIDENCE_DIR");
@@ -610,6 +613,15 @@ bool hooks_adopt_shader(uint64_t rid, const std::string &code) {
 #endif
   resources().shader_create_from_code(tap_context(), rid, input.copy, false);
   return true;
+}
+
+void hooks_log_global_verdicts() {
+  // The shader hooks hold this order across their mirror and log calls, so each verdict taken here
+  // names entries that the log holds.
+  std::lock_guard<std::mutex> order(g_texture_order);
+  for (const rs::GlobalShaderVerdict &verdict : mirror().take_global_shader_verdicts()) {
+    resources().shader_rejudged(tap_context(), verdict);
+  }
 }
 
 bool hooks_adopt_shader_refused(uint64_t rid, rs2::ShaderReason reason) {

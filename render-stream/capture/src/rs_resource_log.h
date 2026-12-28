@@ -155,6 +155,7 @@
 #ifndef GRC_RS_RESOURCE_LOG_H
 #define GRC_RS_RESOURCE_LOG_H
 
+#include "rs_shader_payload.h"
 #include "rs2_snapshot_wire.h"
 #include "rs_dev_paths.h"
 #include "rs_globals.h"
@@ -162,6 +163,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <set>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -266,6 +268,9 @@ struct ShaderCopy {
                                        // payload-unavailable
   std::string mode;                    // the first `shader_type <id>;`'s id, "" when none found
   std::vector<std::string> uses;       // D11's informational categories
+  // canvas2d: the `global uniform` declarations (rs_shader_payload.h ShaderScan); never logged.
+  std::vector<ShaderGlobal> globals;
+  bool globals_parsed = true;
   bool builtin = false;                // D7: CanvasItemMaterial-recognized
   std::string builtin_blend_mode;      // valid iff builtin
   std::string builtin_light_mode;      // valid iff builtin
@@ -517,6 +522,11 @@ class ResourceLog {
   // logged with a null id and changes nothing (as an unknown texture's update, Q3).
   void shader_set_code(const TapContext &ctx, std::uint64_t rid, const ShaderCopy &copy,
                        bool omitted = false);
+  // canvas2d: the mirror judged a shader again because the known globals changed
+  // (Mirror::take_global_shader_verdicts): the shader takes that verdict and a new version, and so
+  // do the materials the mirror listed. One line, for the shader; a reader replays it as a free of a
+  // shader, over every material whose last shader was this one.
+  void shader_rejudged(const TapContext &ctx, const GlobalShaderVerdict &verdict);
   // shader_set_default_texture_parameter: the existing shader's version + 1; unknown as above.
   // `name` is the decoded parameter name (`param`); `texture` is resolved against this log's own
   // texture registry for `ref_id` when known.
@@ -766,6 +776,12 @@ class ResourceLog {
   bool canvas2d_ = false;  // under mutex_
   std::uint64_t next_id_ = 1;
   std::map<std::uint64_t, Entry> by_rid_;
+  // canvas2d: a normal or specular map's RID, to the canvas textures that draw with it, so that a
+  // free visits those and not every entry.
+  std::unordered_map<std::uint64_t, std::set<std::uint64_t>> map_users_;
+  // `rid`'s entry takes (`use`) or leaves (`drop`) its places in map_users_; under mutex_.
+  void use_maps_locked(std::uint64_t rid, const Entry &entry);
+  void drop_maps_locked(std::uint64_t rid, const Entry &entry);
   // VS2: viewport RID -> its `viewport` texture (id, version); render-target RID -> viewport RID.
   std::map<std::uint64_t, Entry> viewport_by_rid_;
   std::map<std::uint64_t, std::uint64_t> rt_viewport_;
