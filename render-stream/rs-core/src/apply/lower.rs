@@ -291,6 +291,10 @@ pub struct Lowered {
     pub texture_deps: Vec<Id>,
     /// Wire mesh ids whose geometry was used (re-lower when one changes version).
     pub mesh_deps: Vec<Id>,
+    /// The pose and canvas-relative item transform used for a weighted mesh.
+    pub skin: Option<(Id, Xform)>,
+    /// A weighted 2D mesh can acquire a pose without replacing its commands.
+    pub skinnable: bool,
     /// PM3: wire multimesh ids drawn, with [`MultimeshDraw::key`] as lowered (re-lower when it
     /// moves; the instances themselves are written at assembly, not lowered).
     pub multimesh_deps: Vec<(Id, u64)>,
@@ -442,7 +446,13 @@ impl<'a> Builder<'a> {
 
     /// One mesh surface's triangles (GLES3 TYPE_MESH and TYPE_MULTIMESH): `modulate` times the
     /// colour attribute, through the current draw transform.
-    fn surface(&mut self, s: &MeshGeometry, modulate: &[f32; 4], cols_buf: &mut Vec<[f32; 4]>) {
+    fn surface(
+        &mut self,
+        s: &MeshGeometry,
+        positions: &[[f32; 2]],
+        modulate: &[f32; 4],
+        cols_buf: &mut Vec<[f32; 4]>,
+    ) {
         let n = s.positions.len();
         // GLES3 TYPE_MESH: modulation = base_color · modulate times the colour attribute.
         // G7o3: without a colour attribute, one colour (what `polygon` makes of one
@@ -458,8 +468,8 @@ impl<'a> Builder<'a> {
         let uvs: &[[f32; 2]] = s.uvs.as_deref().unwrap_or(&[]);
         let idx: &[u32] = s.indices.as_deref().unwrap_or(&[]);
         match s.primitive {
-            Primitive::Triangles => self.polygon(&s.positions, cols, uvs, idx, false),
-            Primitive::TriangleStrip => self.polygon(&s.positions, cols, uvs, idx, true),
+            Primitive::Triangles => self.polygon(positions, cols, uvs, idx, false),
+            Primitive::TriangleStrip => self.polygon(positions, cols, uvs, idx, true),
             // GL_LINES, GL_LINE_STRIP and GL_POINTS (size 1): the hairline quads.
             Primitive::Lines | Primitive::LineStrip | Primitive::Points => {
                 self.out.note(Shortcut::HairlineAsQuads);
@@ -474,7 +484,7 @@ impl<'a> Builder<'a> {
                     } else {
                         *modulate
                     };
-                    (s.positions[i], c)
+                    (positions[i], c)
                 };
                 match s.primitive {
                     Primitive::Points => {
@@ -987,7 +997,7 @@ pub fn lower_reusing(
     sab: LowerSabotage,
     spare: Lowered,
 ) -> Lowered {
-    lower_commands(commands, tables, sab, spare, |_| None)
+    lower_commands(commands, tables, sab, spare, None, |_| None)
 }
 
 pub(super) fn lower_flipbook(
@@ -995,19 +1005,21 @@ pub(super) fn lower_flipbook(
     tables: &dyn Tables,
     sab: LowerSabotage,
     spare: Lowered,
+    skin: Option<(&crate::state::Skeleton, Xform)>,
     command: usize,
     frame: &crate::flipbooks::Frame,
 ) -> Lowered {
-    lower_commands(commands, tables, sab, spare, |index| {
+    lower_commands(commands, tables, sab, spare, skin, |index| {
         (index == command).then_some(frame)
     })
 }
 
-fn lower_commands<'a>(
+pub(super) fn lower_commands<'a>(
     commands: &Commands,
     tables: &dyn Tables,
     sab: LowerSabotage,
     mut spare: Lowered,
+    skin: Option<(&crate::state::Skeleton, Xform)>,
     frame_at: impl Fn(usize) -> Option<&'a crate::flipbooks::Frame>,
 ) -> Lowered {
     spare.verts.clear();
@@ -1017,6 +1029,8 @@ fn lower_commands<'a>(
     spare.shortcuts.clear();
     spare.texture_deps.clear();
     spare.mesh_deps.clear();
+    spare.skin = None;
+    spare.skinnable = false;
     spare.multimesh_deps.clear();
     spare.multimesh_drawn = 0;
     spare.particles_deps.clear();
@@ -1086,7 +1100,7 @@ fn lower_commands<'a>(
                 for s in surfaces {
                     // GLES3 draws surface by surface, every instance of one before the next.
                     let d = b.begin(texref, false);
-                    b.surface(s, &[1.0; 4], &mut cols_buf);
+                    b.surface(s, &s.positions, &[1.0; 4], &mut cols_buf);
                     b.end(d);
                     if let Some(ld) = b.out.draws.get_mut(d) {
                         ld.instanced = Some(instanced);
@@ -1137,7 +1151,7 @@ fn lower_commands<'a>(
                 let mut cols_buf: Vec<[f32; 4]> = Vec::new();
                 for s in surfaces {
                     let d = b.begin(texref, false);
-                    b.surface(s, &[1.0; 4], &mut cols_buf);
+                    b.surface(s, &s.positions, &[1.0; 4], &mut cols_buf);
                     b.end(d);
                     if let Some(ld) = b.out.draws.get_mut(d) {
                         ld.instanced = Some(instanced);
@@ -1634,17 +1648,43 @@ fn lower_commands<'a>(
                     b.out.note(Shortcut::TextureUnavailableSkipped);
                     continue;
                 };
-                // get_rect: mesh_get_aabb through the draw transform only (not the command's).
-                b.add_rect_bounds(aabb);
                 let saved = b.xf;
+                let weighted = surfaces.iter().any(|s| s.has_2d_skin());
+                b.out.skinnable |= weighted;
+                let bent = skin.filter(|_| weighted);
+                if let Some((pose, item)) = bent {
+                    b.out.skin = Some((pose.id, item));
+                } else {
+                    // get_rect: mesh_get_aabb through the draw transform only.
+                    b.add_rect_bounds(aabb);
+                }
                 b.xf = Some(match &saved {
                     Some(d) => geom::mul(d, transform),
                     None => *transform,
                 });
                 let d = b.begin(texref, false);
                 let mut cols_buf: Vec<[f32; 4]> = Vec::new();
+                let start = b.out.verts.len();
+                let old_rect = b.rect;
                 for s in surfaces {
-                    b.surface(s, modulate, &mut cols_buf);
+                    let points;
+                    let positions = if let Some((pose, item)) = bent.filter(|_| s.has_2d_skin()) {
+                        let Some(p) = s.bent_positions(pose, &item) else {
+                            // Reject all surfaces of this command together. Keep its dependencies.
+                            b.out.verts.truncate(start);
+                            b.out.idx.truncate(b.out.draws[d].first_index as usize);
+                            b.rect = old_rect;
+                            break;
+                        };
+                        points = p;
+                        &points
+                    } else {
+                        &s.positions
+                    };
+                    if bent.is_some() {
+                        b.add_rect_bounds(geom::points_box(positions.iter().copied()));
+                    }
+                    b.surface(s, positions, modulate, &mut cols_buf);
                 }
                 b.end(d);
                 b.xf = saved;

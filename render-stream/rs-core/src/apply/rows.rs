@@ -117,6 +117,7 @@ impl Applier {
             .and_then(|(_, frame)| flipbook::frame_map(tables.state, frame.texture))
             .filter(|_| self.item_reads_maps(tables.state, it));
         let resident = |id| flipbook::frame_resident(tables.state, &self.resident, id);
+        let skin = skin::binding(tables.state, it);
         let mut lowered = match selected {
             Some((command, frame)) if resident(frame.texture) && map.is_none_or(resident) => {
                 lower::lower_flipbook(
@@ -124,11 +125,19 @@ impl Applier {
                     tables,
                     self.sabotage.lower,
                     spare.lowered,
+                    skin,
                     command,
                     frame,
                 )
             }
-            _ => lower::lower_reusing(&it.commands, tables, self.sabotage.lower, spare.lowered),
+            _ => lower::lower_commands(
+                &it.commands,
+                tables,
+                self.sabotage.lower,
+                spare.lowered,
+                skin,
+                |_| None,
+            ),
         };
         // The selected page is a dependency even when the original command is the fallback.
         let frame = selected.map(|(_, frame)| frame.texture);
@@ -189,6 +198,7 @@ impl Applier {
         tex_draws: TexDraws,
         mesh_versions: Vec<(Id, i64)>,
     ) {
+        rec.skin_stale = false;
         spare.lowered = std::mem::replace(&mut rec.lowered, lowered);
         spare.tex_draws = std::mem::replace(&mut rec.tex_draws, tex_draws);
         spare.mesh_versions = std::mem::replace(&mut rec.mesh_versions, mesh_versions);

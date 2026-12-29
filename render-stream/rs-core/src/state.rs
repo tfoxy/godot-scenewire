@@ -241,6 +241,8 @@ pub struct TxDelta {
     /// /11: multimesh entries the transaction carried (each counts as upserted) and removed.
     pub multimeshes_upserted: Vec<Id>,
     pub multimeshes_removed: Vec<Id>,
+    pub skeletons_upserted: Vec<Id>,
+    pub skeletons_removed: Vec<Id>,
     /// /12: particles entries the transaction carried (each counts as upserted) and removed.
     pub particles_upserted: Vec<Id>,
     pub particles_removed: Vec<Id>,
@@ -299,6 +301,8 @@ impl TxDelta {
         union(&mut self.materials_removed, &later.materials_removed);
         union(&mut self.multimeshes_upserted, &later.multimeshes_upserted);
         union(&mut self.multimeshes_removed, &later.multimeshes_removed);
+        union(&mut self.skeletons_upserted, &later.skeletons_upserted);
+        union(&mut self.skeletons_removed, &later.skeletons_removed);
         union(&mut self.particles_upserted, &later.particles_upserted);
         union(&mut self.particles_removed, &later.particles_removed);
         self.defaults_changed |= later.defaults_changed;

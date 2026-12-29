@@ -499,6 +499,13 @@ impl Projection {
             delta.full || first,
         );
         sync_delta_table(
+            &mut out.skeletons,
+            &state.skeletons,
+            &delta.skeletons_upserted,
+            &delta.skeletons_removed,
+            delta.full || first,
+        );
+        sync_delta_table(
             &mut out.particles,
             &state.particles,
             &delta.particles_upserted,
@@ -774,12 +781,17 @@ impl Tables for SharedTables<'_> {
     }
 }
 
+fn lower_shared(item: &Item, tables: &SharedTables<'_>) -> lower::Lowered {
+    lower::lower_commands(&item.commands, tables, Default::default(), Default::default(),
+        super::skin::binding(tables.0, item), |_| None)
+}
+
 /// The per-item fallback for a clip or input node without an explicit rectangle.
 /// State provides texture dimensions. Payload-only geometry contributes no guessed bounds.
 pub(super) fn movement_content_rect(state: &ResolvedState, item: &Item) -> geom::Rect {
     let payloads = PayloadStore::default();
     let tables = SharedTables(state, &payloads, &payloads.dynamic, false);
-    lower::lower(&item.commands, &tables).rect
+    lower_shared(item, &tables).rect
 }
 
 /// Classes available to every receiver. Neither shader reflection nor cover participates.
@@ -803,7 +815,7 @@ pub fn classify_shared_with_dynamic(
     let lowered: BTreeMap<_, _> = state
         .items
         .iter()
-        .map(|(&id, it)| (id, lower::lower(&it.commands, &tables)))
+        .map(|(&id, it)| (id, lower_shared(it, &tables)))
         .collect();
     let passes = canvas_passes(state, viewport);
     classify_items(
@@ -1866,8 +1878,17 @@ impl ClassificationCache {
                 self.alpha_inputs.remove(&id);
             }
         }
+        // An ancestor transform can change a selected mesh's clip bounds
+        // without changing any of the inherited alpha inputs.
+        if !delta.items_upserted.is_empty() && !state.skeletons.is_empty() {
+            roots.extend(self.classes.items.keys().copied().filter(|id| {
+                state.items.get(id).is_some_and(|it| it.skeleton.is_some())
+            }));
+        }
         let (mm, pt) = self.instance_changes(state, payloads);
-        if !mm.is_empty() || !pt.is_empty() {
+        if !mm.is_empty() || !pt.is_empty()
+            || !delta.skeletons_upserted.is_empty() || !delta.skeletons_removed.is_empty()
+        {
             roots.extend(self.classes.items.keys().copied());
         }
         if !self.classes.items.is_empty() {
@@ -1933,7 +1954,7 @@ impl ClassificationCache {
             if visible
                 && canvas.map_or(1.0, |c| c.modulate[3]) * alpha * item.self_modulate[3] == 0.0
             {
-                let lowered = lower::lower(&item.commands, &tables);
+                let lowered = lower_shared(item, &tables);
                 self.lowered_items += 1;
                 self.classes.rects.insert(id, lowered.rect);
                 self.classes.draws.insert(id, lowered.draws.len());
@@ -2132,6 +2153,12 @@ impl ClassificationCache {
         } else {
             dirty.extend(resource_roots);
         }
+        if !delta.skeletons_upserted.is_empty() || !delta.skeletons_removed.is_empty() {
+            dirty.extend(self.lowered.iter().filter_map(|(&id, old)| {
+                let item = state.items.get(&id)?;
+                super::skin::changed(state, delta, item, old).then_some(id)
+            }));
+        }
         dirty = descendants(&dirty, &self.children);
         self.lowered.retain(|id, _| state.items.contains_key(id));
         self.lowered_versions
@@ -2157,9 +2184,10 @@ impl ClassificationCache {
                             || state.particles.get(p).and_then(|p| p.draw_passes.first().copied().flatten()).is_some_and(|m| mesh.contains(&m)))
                 });
                 if self.lowered_versions.get(&id) != Some(&item.content_version) || geometry_changed
+                    || self.lowered.get(&id).is_some_and(|old| super::skin::changed(state, delta, item, old))
                 {
                     self.lowered
-                        .insert(id, lower::lower(&item.commands, &tables));
+                        .insert(id, lower_shared(item, &tables));
                     self.lowered_versions.insert(id, item.content_version);
                     self.lowered_items += 1;
                 }

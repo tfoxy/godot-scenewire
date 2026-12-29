@@ -591,6 +591,12 @@ impl Validator {
         d.shaders_removed.extend(&r.shaders);
         d.materials_removed.extend(&r.materials);
         d.multimeshes_removed.extend(&r.multimeshes);
+        if !tx.skeletons.is_empty() {
+            d.skeletons_upserted.extend(tx.skeletons.iter().map(|s| s.id));
+        }
+        if !r.skeletons.is_empty() {
+            d.skeletons_removed.extend(&r.skeletons);
+        }
         d.particles_removed.extend(&r.particles);
         d.defaults_changed =
             self.old_defaults != (st.default_texture_filter, st.default_texture_repeat);

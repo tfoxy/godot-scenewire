@@ -28,6 +28,7 @@ pub mod dynamic;
 mod flipbook;
 pub mod geom;
 pub mod lower;
+mod skin;
 mod maps;
 mod mips;
 mod loading_previews;
@@ -498,6 +499,7 @@ struct DepIndex {
     tex: IdMap<Vec<Id>>,
     mesh: IdMap<Vec<Id>>,
     instanced: Vec<Id>,
+    skinned: Vec<Id>,
     /// Listings made since the last rebuild.
     entries: usize,
 }
@@ -517,6 +519,10 @@ impl DepIndex {
                 self.mesh.entry(*m).or_default().push(id);
                 self.entries += 1;
             }
+        }
+        if lowered.skin.is_some() && !old.is_some_and(|o| o.lowered.skin.is_some()) {
+            self.skinned.push(id);
+            self.entries += 1;
         }
         let instanced = |l: &Lowered| !l.multimesh_deps.is_empty() || !l.particles_deps.is_empty();
         if instanced(lowered) && !old.is_some_and(|o| instanced(&o.lowered)) {
@@ -546,6 +552,8 @@ impl DepIndex {
 struct ItemRec {
     row: u32,
     content_version: i64,
+    // A plain freeze kept the old points after the host changed their pose.
+    skin_stale: bool,
     /// Whether the held item had commands (canvas groups distinguish empty command lists).
     has_commands: bool,
     lowered: Lowered,

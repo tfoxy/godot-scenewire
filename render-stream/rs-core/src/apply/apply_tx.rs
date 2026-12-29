@@ -440,6 +440,7 @@ impl Applier {
                 let mut rec = ItemRec {
                     row,
                     content_version: it.content_version,
+                    skin_stale: false,
                     has_commands: !it.commands.list.is_empty(),
                     lowered,
                     vstart: 0,
@@ -508,7 +509,11 @@ impl Applier {
                     rec.self_modulate = it.self_modulate;
                     moved.push(id);
                 }
-                if content_changed {
+                if content_changed
+                    || rec.skin_stale
+                    || (rec.lowered.skinnable
+                        && rec.lowered.skin.map(|(id, _)| id) != it.skeleton)
+                {
                     self.count_commands(it);
                     let (lowered, tex_draws, mesh_versions) = self.lower_item(it, &tables);
                     self.stats.relowered += 1;
@@ -554,7 +559,12 @@ impl Applier {
         let lower0 = prof::get(prof::LOWER);
         // Dependencies: texture draw states and mesh versions an existing lowering used, and
         // meshes whose resident geometry changed.
-        let dep_mesh_changed = !delta.meshes_upserted.is_empty()
+        let check_skin = !self.deps.skinned.is_empty()
+            && (!delta.skeletons_upserted.is_empty()
+                || !delta.skeletons_removed.is_empty()
+                || !delta.items_upserted.is_empty());
+        let dep_mesh_changed = check_skin
+            || !delta.meshes_upserted.is_empty()
             || !delta.meshes_removed.is_empty()
             || !mesh_res.changed.is_empty()
             || !delta.multimeshes_upserted.is_empty()
@@ -616,6 +626,9 @@ impl Applier {
                 {
                     c.extend_from_slice(&d.instanced);
                 }
+                if check_skin {
+                    c.extend_from_slice(&d.skinned);
+                }
                 c.sort_unstable();
                 c.dedup();
                 c
@@ -632,8 +645,10 @@ impl Applier {
             };
             let mut stale: Vec<Id> = listed
                 .filter(|(_, rec)| rec.lowered_at != serial)
-                .filter(|(_, rec)| {
-                    rec.tex_draws.iter().any(|(t, draw)| {
+                .filter(|(id, rec)| {
+                    (check_skin && state.items.get(id).is_some_and(|it| {
+                        skin::changed(state, delta, it, &rec.lowered)
+                    })) || rec.tex_draws.iter().any(|(t, draw)| {
                         if resized.contains(t) || lower::Tables::texture_draw(&tables, *t) != *draw {
                             return true;
                         }
@@ -677,10 +692,16 @@ impl Applier {
                     continue;
                 };
                 if frozen && self.frozen.contains_key(&id) {
-                    // Refresh resources only while the host still has the held commands.
-                    // Unfreeze reconciles any newer commands.
-                    if hold_frozen && it.content_version != self.items[&id].content_version {
-                        continue;
+                    // Refresh resources only while the host still has both the held
+                    // commands and the pose. Unfreeze reconciles even on an empty delta.
+                    if hold_frozen {
+                        let rec = self.items.get_mut(&id).unwrap();
+                        if check_skin && skin::changed(state, delta, it, &rec.lowered) {
+                            rec.skin_stale = true;
+                        }
+                        if rec.skin_stale || it.content_version != rec.content_version {
+                            continue;
+                        }
                     }
                     self.frozen_res_dirty = true;
                 }

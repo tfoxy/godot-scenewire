@@ -151,7 +151,13 @@ impl Applier {
                 Some(InvalidationReason::Structure)
             } else if bake.target != self.list.target {
                 Some(InvalidationReason::Target)
-            } else if bake.global_programs.iter().any(|h| {
+            } else if ((!delta.skeletons_upserted.is_empty()
+                || !delta.skeletons_removed.is_empty()
+                || !delta.items_upserted.is_empty()) && bake.members.iter().any(|id| {
+                    self.items.get(id).zip(state.items.get(id)).is_some_and(|(rec, it)| {
+                        super::skin::changed(state, delta, it, &rec.lowered)
+                    })
+                })) || bake.global_programs.iter().any(|h| {
                 self.global_programs
                     .get(h)
                     .is_some_and(|p| p.reads_global(&self.changed_globals))

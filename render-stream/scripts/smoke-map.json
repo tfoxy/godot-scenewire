@@ -145,6 +145,15 @@
       "reach": ["pure"]
     },
     {
+      "why": "run-skeleton-pixel.sh, its generators, comparison and Godot pictures: a runner that no validation target runs",
+      "paths": [
+        "render-stream/scripts/run-skeleton-pixel.sh",
+        "render-stream/scripts/skeleton-pixel/**",
+        "render-stream/web/canvas-pixel/skeleton/**"
+      ],
+      "reach": ["pure"]
+    },
+    {
       "why": "Pinned host trace converter fetch tooling needs pure checks only",
       "paths": ["render-stream/scripts/fetch-traceconv.py"],
       "reach": ["pure"]
