@@ -2,24 +2,24 @@
   "schema": "render-stream-instr-baseline/1",
   "rustc": "rustc 1.95.0 (59807616e 2026-04-14)",
   "valgrind": "valgrind-3.22.0",
-  "cpu_model": "AMD Ryzen 5 5500",
+  "cpu_model": "Intel(R) Xeon(R) 6975P-C",
   "repeats": 3,
   "cases": {
     "draw-inline": {
       "recording": "golden-24/draw-inline.rs24",
-      "ir": 133587560
+      "ir": 133313680
     },
     "scene-inline": {
       "recording": "golden-24/scene-inline.rs24",
-      "ir": 116327282
+      "ir": 117401622
     },
     "snap": {
       "recording": "golden-24/snap.rs24",
-      "ir": 2919199
+      "ir": 2949965
     },
     "rate-window2": {
       "recording": "golden-24/rate-window2.rs24",
-      "ir": 3109543
+      "ir": 3130440
     }
   }
 }
