@@ -652,21 +652,21 @@ impl Planner {
                     );
                     let short =
                         if self.sab.short_astc_image && chosen.encoding.starts_with("astc") { 16 } else { 0 };
-                    let image = |ops: &mut OpBuf| {
-                        ops.u(image_format(&p.format) as u32);
-                        ops.i64(p.width);
-                        ops.i64(p.height);
-                        ops.b(p.mipmaps);
-                        ops.bytes(&p.data[..p.data.len() - short]);
-                    };
+                    let image = |ops: &mut OpBuf| image_operands(ops, &p, short);
                     let op_name;
                     match resident {
                         None => {
                             let h = self.handle(2);
                             let serial = self.serial();
-                            ops.op(Op::Texture2dCreate, 1);
-                            ops.u(h);
-                            image(ops);
+                            if let Some(slot) = self.uploaded.remove(&hash) {
+                                ops.op(Op::Texture2dAdopt, 1);
+                                ops.u(h);
+                                ops.u(slot);
+                            } else {
+                                ops.op(Op::Texture2dCreate, 1);
+                                ops.u(h);
+                                image(ops);
+                            }
                             self.textures.insert(
                                 id,
                                 TexM {

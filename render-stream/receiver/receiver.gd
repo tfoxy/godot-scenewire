@@ -405,6 +405,10 @@ var reject_resource_redirects: bool = false
 var _fetcher: RsResourceFetcher = null
 ## The transaction waiting for its fetches: {entry, meta, resources (its fetch counters so far)}.
 var _pending_apply: Dictionary = {}
+## How long one frame may spend checking and uploading what a state needs before it is applied.
+## The frame passes this by the one payload it is at.
+const LOAD_BUDGET_US: int = 33000
+var _load_budget_us: int = LOAD_BUDGET_US
 var _delivery: String = ""
 var _sabotage: String = ""
 var _hsr_enabled: bool = false
@@ -1033,7 +1037,7 @@ static func _empty_resources() -> Dictionary:
 ## returns "" or "<code>: <detail>".
 func _fetch_and_apply(stream_index: int, seq: int, prefetched: Dictionary = {}, prepare: Callable = Callable()) -> Dictionary:
 	var resources: Dictionary = _empty_resources()
-	for key: String in ["fetched", "fetched_bytes", "fetch_us", "shader_payload_fetches"]:
+	for key: String in ["fetched", "fetched_bytes", "fetch_us", "shader_payload_fetches", "cache_hits"]:
 		if prefetched.has(key):
 			resources[key] = prefetched[key]
 	resources["inline_received"] = _inline_since_applied
@@ -1759,6 +1763,8 @@ func _finish() -> void:
 func _ready_live() -> void:
 	var has_descriptor: bool = _client != null and not _client.descriptor.is_empty()
 	_live = true
+	# A 3D picture installs its world, resources and evidence in one step.
+	_cache.background = _rigid3d == null
 	_data_received_bytes = 0
 	_out_path = RsConfig.get_env("RS_RECEIVER_OUT")
 	if _out_path == "" or not _out_path.is_absolute_path():
@@ -2360,12 +2366,13 @@ func _process_live() -> void:
 		return
 	# An end record can still have a final apply in flight. Only abandon it if
 	# the disconnected host would otherwise leave us retrying indefinitely.
-	var retrying := not _pending_apply.is_empty() and _fetcher.retry_hash() != ""
+	var retrying := not _pending_apply.is_empty() and _fetcher != null and _fetcher.retry_hash() != ""
 	if state != WebSocketPeer.STATE_OPEN and (not _end_seen or retrying or _rigid3d != null):
 		if state == WebSocketPeer.STATE_CLOSING:
 			return  # wait for the handshake to finish; the code is final then
 		if not _pending_apply.is_empty():
-			_fetcher.cancel()
+			if _fetcher != null:
+				_fetcher.cancel()
 			_pending_apply = {}
 		var code: int = lost_code if lost_submit else _client.close_code()
 		var reason: String = lost_reason if lost_submit else _client.close_reason()
@@ -2398,9 +2405,14 @@ func _process_live() -> void:
 		return
 	# A transaction waiting for its HTTP fetches (G2c2) is applied once they are all in.
 	if not _pending_apply.is_empty() and (_rigid3d == null or state == WebSocketPeer.STATE_OPEN):
-		_poll_fetches()
+		if _cache.background:
+			_poll_load()
+		else:
+			_poll_fetches()
 		if _finished or not _pending_apply.is_empty():
 			return
+	elif _cache.background and not _collect_files(0):
+		return
 	# Apply the newest accepted transaction, at most one per _process, never while a submit is
 	# pending (the host waits for it under submitted credit anyway).
 	if not _waiting.is_empty() and not _submit_pending and (_rigid3d == null or state == WebSocketPeer.STATE_OPEN):
@@ -2592,6 +2604,12 @@ func _start_next_connection() -> void:
 	# map survives, content-addressed and verified by hash, so nothing held is fetched again.
 	reconnect["memory"] = _reconnect_memory
 	reconnect["memory_hashes"] = _cache.memory_hashes()
+	if _cache.background:
+		_cache.drop_reads()
+		var unwritten: String = _cache.flush_files()
+		if unwritten != "":
+			_fail_with_error(_last_seq_or_null(), unwritten)
+			return
 	reconnect["cache_hashes"] = _cache.cache_hashes()
 	if _reconnect_memory == "drop":
 		_cache.clear_memory()
@@ -2995,6 +3013,9 @@ func _hold_rigid3d_needs(hashes: Array) -> void:
 func _begin_apply(entry: Dictionary, meta: Dictionary, resources: Dictionary) -> void:
 	# G8kf: transcode what is already here first; a refused variant makes the entry need `decoded`,
 	# which the miss check below then fetches.
+	if _cache.background:
+		_begin_load(entry, meta, resources)
+		return
 	var entry_seq: int = entry["seq"]
 	for _round: int in range(64):
 		# A refusal can select another file from the directory on the next round.
@@ -3052,51 +3073,8 @@ func _poll_fetches() -> void:
 	var resources: Dictionary = pending["resources"]
 	var seq: int = entry["seq"]
 	for result: Dictionary in _fetcher.results:
-		var hash: String = result["hash"]
-		var start_us: int = result["start_us"]
-		var end_us: int = result["end_us"]
-		var got_bytes: int = result["bytes"]
-		var error: String = result["error"]
-		var fetch_entry: Dictionary = {
-			"stream": _conn_index, "seq": seq, "hash": hash, "source": "http",
-			"status": result["status"], "bytes": got_bytes, "start_us": start_us, "end_us": end_us,
-			"verified": false, "delay_us": result["delay_us"], "headers": result["headers"],
-			# G8kz: the bytes that crossed the wire (the coded body's length), the coding the
-			# response named, and the time spent decoding it; `bytes` is the identity size.
-			"wire_bytes": result["wire_bytes"], "content_encoding": result["content_encoding"],
-			"decode_us": result["decode_us"],
-		}
-		resources["fetch_us"] = RsWire.as_int(resources["fetch_us"]) + (end_us - start_us)
-		if error == "":
-			# A 200 body: verified against its name first (a mismatch leaves verified false).
-			var body: PackedByteArray = result["data"]
-			fetch_entry["kind"] = RsResourceCache.payload_kind(body)
-			if fetch_entry["kind"] == "shader":
-				resources["shader_payload_fetches"] = RsWire.as_int(resources.get("shader_payload_fetches", 0)) + 1
-			error = _cache.add_fetched(hash, body, "GET %s" % hash)
-			fetch_entry["verified"] = not error.begins_with("resource-hash-mismatch")
-			if _rigid3d_version == 2:
-				# The cache owns the payload now; a released one must not live on here.
-				result["data"] = PackedByteArray()
-		# G6s: dropped under RS_RECEIVER_LOG=summary (fetch_entry is still mutated above, just
-		# never kept). P3-HX: the row log snapshots a row, so it is appended once it is final.
-		if _log_mode != "summary":
-			_fetches.append(fetch_entry)
-		# Version 2: a receiver stopped from outside writes no applied.json, so the journal
-		# gets the row too.
-		if _rigid3d_version == 2 and _rigid3d_observer != null:
-			var verified: bool = fetch_entry["verified"]
-			if not _rigid3d_observer.fetched(_rigid3d_picture, hash, result["status"], verified):
-				_fail(seq, "rigid3d-observer", "could not record a finished fetch")
-				return
-		if error != "":
-			_fail_with_error(seq, error)
+		if not _take_fetched(result, seq, resources):
 			return
-		resources["fetched"] = RsWire.as_int(resources["fetched"]) + 1
-		resources["fetched_bytes"] = RsWire.as_int(resources["fetched_bytes"]) + got_bytes
-		_summary["fetched_bytes"] = RsWire.as_int(_summary["fetched_bytes"]) + got_bytes
-		_fetched_hashes[hash] = true
-		_summary["distinct_fetched"] = _fetched_hashes.size()
 	var meta: Dictionary = pending["meta"]
 	if (_granted_window > 1 or entry.has("fallback")) and not _waiting.is_empty():
 		# G7q: newer transactions arrived while this one fetched, and the resolved state is the
@@ -3117,6 +3095,207 @@ func _poll_fetches() -> void:
 		_begin_apply(newest_entry, newest_meta, resources)
 		return
 	_begin_apply(entry, meta, resources)
+
+
+## Verifies and keeps one completed GET and records it. False when it failed the replay.
+func _take_fetched(result: Dictionary, seq: int, resources: Dictionary) -> bool:
+	var hash: String = result["hash"]
+	var start_us: int = result["start_us"]
+	var end_us: int = result["end_us"]
+	var got_bytes: int = result["bytes"]
+	var error: String = result["error"]
+	var fetch_entry: Dictionary = {
+		"stream": _conn_index, "seq": seq, "hash": hash, "source": "http",
+		"status": result["status"], "bytes": got_bytes, "start_us": start_us, "end_us": end_us,
+		"verified": false, "delay_us": result["delay_us"], "headers": result["headers"],
+		# G8kz: the bytes that crossed the wire (the coded body's length), the coding the
+		# response named, and the time spent decoding it; `bytes` is the identity size.
+		"wire_bytes": result["wire_bytes"], "content_encoding": result["content_encoding"],
+		"decode_us": result["decode_us"],
+	}
+	resources["fetch_us"] = RsWire.as_int(resources["fetch_us"]) + (end_us - start_us)
+	if error == "":
+		# A 200 body: verified against its name first (a mismatch leaves verified false).
+		var body: PackedByteArray = result["data"]
+		fetch_entry["kind"] = RsResourceCache.payload_kind(body)
+		if fetch_entry["kind"] == "shader":
+			resources["shader_payload_fetches"] = RsWire.as_int(resources.get("shader_payload_fetches", 0)) + 1
+		error = _cache.add_fetched(hash, body, "GET %s" % hash)
+		fetch_entry["verified"] = not error.begins_with("resource-hash-mismatch")
+		if _rigid3d_version == 2:
+			# The cache owns the payload now; a released one must not live on here.
+			result["data"] = PackedByteArray()
+	# G6s: dropped under RS_RECEIVER_LOG=summary (fetch_entry is still mutated above, just
+	# never kept). P3-HX: the row log snapshots a row, so it is appended once it is final.
+	if _log_mode != "summary":
+		_fetches.append(fetch_entry)
+	# Version 2: a receiver stopped from outside writes no applied.json, so the journal
+	# gets the row too.
+	if _rigid3d_version == 2 and _rigid3d_observer != null:
+		var verified: bool = fetch_entry["verified"]
+		if not _rigid3d_observer.fetched(_rigid3d_picture, hash, result["status"], verified):
+			_fail(seq, "rigid3d-observer", "could not record a finished fetch")
+			return false
+	if error != "":
+		_fail_with_error(seq, error)
+		return false
+	resources["fetched"] = RsWire.as_int(resources["fetched"]) + 1
+	resources["fetched_bytes"] = RsWire.as_int(resources["fetched_bytes"]) + got_bytes
+	_summary["fetched_bytes"] = RsWire.as_int(_summary["fetched_bytes"]) + got_bytes
+	_fetched_hashes[hash] = true
+	_summary["distinct_fetched"] = _fetched_hashes.size()
+	return true
+
+
+## A 2D live stream's _begin_apply(). What the newest state needs is read, checked and uploaded
+## first, over as many frames as LOAD_BUDGET_US asks for, while the last picture stays. A state
+## whose needs are in memory and fit the budget is applied in the frame it arrives in. A cached
+## file takes one frame more: the worker reads it. Without a fetcher (inline delivery) there is
+## nothing to wait for but files and uploads.
+func _begin_load(entry: Dictionary, meta: Dictionary, resources: Dictionary) -> void:
+	_pending_apply = {"entry": entry, "meta": meta, "resources": resources}
+	if _start_misses(RsWire.as_int(entry["seq"])):
+		_poll_load()
+
+
+## Queues the GETs for what neither memory nor the cache directory has. False when it failed.
+func _start_misses(seq: int) -> bool:
+	var misses: Array[String] = _http_misses()
+	# W11d: inline-fetch-zero, before every GET.
+	for miss: String in misses:
+		var refused: String = _applier.check_fetch(miss)
+		if refused != "":
+			_fail_with_error(seq, refused)
+			return false
+	if _fetcher != null:
+		_fetcher.start(misses)
+	return true
+
+
+## One _process step of a load; the apply runs in the step that finds nothing missing.
+func _poll_load() -> void:
+	var deadline_us: int = Time.get_ticks_usec() + _load_budget_us
+	# Each round refuses a variant for good or folds in what arrived, so this ends.
+	while _advance_load(deadline_us):
+		var entry: Dictionary = _pending_apply["entry"]
+		var seq: int = entry["seq"]
+		var refused: Array[Dictionary] = _applier.screen_variants(_cache)
+		if not refused.is_empty():
+			_note_variant_fallbacks(refused, _conn_index, seq)
+		elif (_granted_window > 1 or entry.has("fallback")) and not _waiting.is_empty():
+			# G7q: the resolved state is the newest's: this transaction folds into it.
+			if not _fold_pending():
+				return
+		elif _http_misses().is_empty():
+			var meta: Dictionary = _pending_apply["meta"]
+			var resources: Dictionary = _pending_apply["resources"]
+			_pending_apply = {}
+			_finish_apply(entry, meta, resources)
+			return
+		if not _start_misses(seq):
+			return
+
+
+## Moves the pending load to the newest waiting transaction. False when that one is refused.
+func _fold_pending() -> bool:
+	var entry: Dictionary = _pending_apply["entry"]
+	if not entry.has("fallback"):
+		_coalesced.append(entry)
+	var newest: Dictionary = _waiting[_waiting.size() - 1]
+	for index: int in range(_waiting.size() - 1):
+		_coalesced.append(_waiting[index]["entry"])
+	_waiting.clear()
+	var newest_entry: Dictionary = newest["entry"]
+	_end_wait_on_folded_full(newest_entry)
+	_mark_coalesced(newest_entry)
+	if _refuse_for_resync(newest_entry):
+		_pending_apply = {}
+		_refuse_coalesced()
+		return false
+	_pending_apply["entry"] = newest_entry
+	_pending_apply["meta"] = newest["meta"]
+	return true
+
+
+## Fetches, reads, checks and uploads until `deadline_us`. True when everything that the newest
+## state needs and that can be had without another GET is in memory and uploaded.
+func _advance_load(deadline_us: int) -> bool:
+	var retry: String = _fetcher.retry_hash() if _fetcher != null else ""
+	if _fetcher != null and not _waiting.is_empty() and (_pending_apply.get("checked_count") != _waiting.size() \
+			or (retry != "" and _pending_apply.get("checked_hash") != retry)):
+		# Once per newer state and blocked hash, before a due retry can run.
+		_pending_apply["checked_count"] = _waiting.size()
+		_pending_apply["checked_hash"] = retry
+		_fetcher.retain_needed(_http_misses())
+	var fetched: bool = _fetcher == null or _fetcher.poll()
+	# A WebTransport session that ended took its GETs with it. The close is what to report (and
+	# may reconnect from): _process_live sees it closed and drops this load.
+	if _fetcher != null and fetched and _fetcher.session_lost() and not _end_seen:
+		return false
+	var entry: Dictionary = _pending_apply["entry"]
+	var seq: int = entry["seq"]
+	var resources: Dictionary = _pending_apply["resources"]
+	# Each step does at least one payload, whatever the time, so that a load ends.
+	var progress: bool = false
+	while _fetcher != null and not _fetcher.results.is_empty():
+		var result: Dictionary = _fetcher.results.pop_front()
+		# A newer state may have released it: kept now, nothing would let go of it again.
+		if result["error"] == "" and not _waiting.is_empty():
+			var wanted: Array = _applier.needed()["hashes"]
+			if not wanted.has(result["hash"]):
+				continue
+		if not _take_fetched(result, seq, resources):
+			return false
+		progress = true
+		if Time.get_ticks_usec() >= deadline_us:
+			break
+	if not _collect_files(deadline_us, not progress):
+		return false
+	progress = progress or _cache.collected
+	var need: Dictionary = _applier.needed()
+	var hashes: Array = need["hashes"]
+	var mesh_hashes: Array = need["mesh_hashes"]
+	var shader_hashes: Array = need["shader_hashes"]
+	var ktx2_hashes: Array = need["ktx2_hashes"] if need.has("ktx2_hashes") else []
+	var variant_hashes: Array = need["variant_hashes"] if need.has("variant_hashes") else []
+	_cache.set_incoming(hashes)
+	var reading: bool = false
+	for value: Variant in hashes:
+		var hash: String = value
+		if _cache.has_in_memory(hash):
+			continue
+		if _cache.reading(hash):
+			reading = true
+			continue
+		var ktx2: bool = ktx2_hashes.has(hash)
+		if _cache.ignore_cache or not _cache.cache_has(hash, mesh_hashes.has(hash), shader_hashes.has(hash), ktx2):
+			continue
+		reading = _cache.read_ahead(hash, mesh_hashes.has(hash), shader_hashes.has(hash), ktx2, false,
+				not ktx2 and not variant_hashes.has(hash)) or reading
+	if reading and not OS.has_feature("threads"):
+		# Read already: there is no worker to wait for.
+		if not _collect_files(deadline_us, not progress):
+			return false
+		progress = progress or _cache.collected
+		reading = hashes.any(_cache.reading)
+	var hits: int = _cache.read_hashes.size()
+	resources["cache_hits"] = RsWire.as_int(resources["cache_hits"]) + hits
+	_summary["cache_hits"] = RsWire.as_int(_summary["cache_hits"]) + hits
+	_cache.read_hashes.clear()
+	var refused: Array[Dictionary] = []
+	var uploaded: bool = _applier.upload_ahead(_cache, deadline_us, not progress, refused)
+	if not refused.is_empty():
+		_note_variant_fallbacks(refused, _conn_index, seq)  # the next step reads or fetches the fallbacks
+	return uploaded and fetched and not reading and (_fetcher == null or _fetcher.results.is_empty())
+
+
+## Takes in what the cache's worker finished. False when that failed the replay.
+func _collect_files(deadline_us: int, force: bool = true) -> bool:
+	var error: String = _cache.collect_files(deadline_us, force)
+	if error == "":
+		return true
+	_fail_with_error(_last_seq_or_null(), error)
+	return false
 
 
 func _finish_apply(entry: Dictionary, meta: Dictionary, prefetched: Dictionary) -> void:
@@ -4051,6 +4230,11 @@ func _finish_live() -> void:
 		# No later picture of the stream replaced the one lost with its connection.
 		_fail(_last_seq_or_null(), "live-disconnected", "the stream ended after a lost connection had left %s" % _rigid3d_lost_unsettled)
 		return
+	if _cache.background:
+		var unwritten: String = _cache.flush_files()
+		if unwritten != "":
+			_fail_with_error(_last_seq_or_null(), unwritten)
+			return
 	var missed: Array[int] = []
 	for window: Dictionary in _windows:
 		if not window["shot"]:
@@ -4108,6 +4292,11 @@ func _received_sha256() -> String:
 
 
 func _write_report() -> void:
+	if _cache.background:
+		# The report describes the directory: an error here has no transaction left to fail.
+		var unwritten: String = _cache.flush_files()
+		if unwritten != "":
+			_log("cache: " + unwritten)
 	if _ablate != "":
 		_report["ablation"] = _ablation
 		_log("ablation %s" % JSON.stringify(_ablation))
@@ -4257,6 +4446,7 @@ func _dispose_applier() -> void:
 		var freed: int = _applier.dispose()
 		_log("disposed: %d RIDs freed" % freed)
 		_applier = null
+	_cache.close_files()
 	_cache.stager = null
 	_cache.retention_core = null
 

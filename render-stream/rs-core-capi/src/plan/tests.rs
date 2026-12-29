@@ -451,6 +451,45 @@ mod awaited_astc {
     }
 
     #[test]
+    fn an_early_upload_is_the_create_the_apply_would_send() {
+        let mut st = scene(false);
+        let hash = st.textures[&5].hash.unwrap();
+        let body = image_body("RGBA8", 8, 8, false, &[7; 256]);
+        let mut plain = planner(false);
+        let (created, _) = plan_image(&mut plain, &st, body.clone());
+        let mut p = planner(false);
+        p.touched.items.extend(st.items.keys());
+        p.touched.canvases.insert(1);
+        p.touched.textures.insert(5);
+        let needed = p.needed(&st);
+        assert_eq!(p.uploadable(&st, &needed), [hash]);
+        let mut early = OpBuf::default();
+        assert!(p.upload(hash, &body, &mut early));
+        assert_eq!(early.words[..2], [Op::Texture2dUpload as u32, 0]);
+        assert_eq!(
+            image_bytes(&early, Op::Texture2dUpload, 5, 8, 8, false),
+            image_bytes(&created, Op::Texture2dCreate, 5, 8, 8, false)
+        );
+        // Once per payload, and never for something that is not an image.
+        assert!(!p.upload(hash, &body, &mut OpBuf::default()));
+        assert!(!p.upload(Hash([9; 32]), b"not an image", &mut OpBuf::default()));
+
+        let (ops, _) = plan_image(&mut p, &st, body.clone());
+        let handle = p.textures[&5].handle;
+        assert!(ops.words.windows(3).any(|w| w == [Op::Texture2dAdopt as u32, handle, 0]));
+        assert!(ops.arena.is_empty(), "the image is not sent twice");
+        assert_eq!(ops.rs_calls, created.rs_calls);
+        assert!(p.uploaded.is_empty());
+        // What is being drawn is updated by the apply only.
+        let t = st.textures.get_mut(&5).unwrap();
+        (t.version, t.hash) = (t.version + 1, Some(Hash([8; 32])));
+        p.touched.textures.insert(5);
+        let needed = p.needed(&st);
+        assert_eq!(needed.hashes, [Hash([8; 32])]);
+        assert!(p.uploadable(&st, &needed).is_empty());
+    }
+
+    #[test]
     fn decoded_limit_rounds_up_level_zero_and_floors_each_mip_side() {
         let mut st = scene(false);
         let t = st.textures.get_mut(&5).unwrap();

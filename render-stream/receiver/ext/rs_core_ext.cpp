@@ -675,6 +675,8 @@ struct Instance {
   // Texture uploads of the running op stream that Godot refused (rsc_uploads_failed's words), and
   // the variants refused for them since the last take_refused_uploads().
   std::vector<uint32_t> failed_uploads;
+  // Textures made ahead of the apply (`upload`), by slot; 0 when Godot refused it or it was adopted.
+  std::vector<uint64_t> early_textures;
   std::string refused_uploads;
   // W11d: the connection's live-coding decoder
   // (coding_open), and its last decoded message (valid until the next coding_decode).
@@ -1150,6 +1152,14 @@ void release_image(GDExtensionObjectPtr image) {
   if (last) gd.object_destroy(image);
 }
 
+// Frees the textures made ahead of an apply that did not use them.
+void release_early_textures(Instance *inst) {
+  for (uint64_t rid : inst->early_textures) {
+    if (rid != 0) rs_call(RS_FREE_RID, {&rid});
+  }
+  inst->early_textures.clear();
+}
+
 void variant_from_bytes(Instance *inst, std::pair<const uint8_t *, size_t> b, Variant *out) {
   VtReader v{b.first, b.second, 0, inst};
   v.read(out);
@@ -1255,6 +1265,22 @@ int64_t execute(Instance *inst) {
       case rsc::Texture2dCreate: {
         uint32_t h = r.u();
         uint64_t rid = create_texture(make_image(r, inst));
+        if (rid == 0) inst->failed_uploads.push_back(h | 1u << 31);
+        inst->texture_slot(h, rid);
+        break;
+      }
+      case rsc::Texture2dUpload: {
+        uint32_t slot = r.u();
+        uint64_t rid = create_texture(make_image(r, inst));
+        if (slot >= inst->early_textures.size()) inst->early_textures.resize(slot + 1, 0);
+        inst->early_textures[slot] = rid;
+        break;
+      }
+      case rsc::Texture2dAdopt: {
+        uint32_t h = r.u();
+        uint32_t slot = r.u();
+        uint64_t rid = 0;
+        if (slot < inst->early_textures.size()) std::swap(rid, inst->early_textures[slot]);
         if (rid == 0) inst->failed_uploads.push_back(h | 1u << 31);
         inst->texture_slot(h, rid);
         break;
@@ -2155,6 +2181,8 @@ enum Method : int {
   M_ENABLE_RIGID3D_MATERIALS,
   M_RIGID3D_RESOURCE,
   M_ENABLE_CANVAS2D,
+  M_UPLOADABLE,
+  M_UPLOAD,
   M_COUNT,
 };
 
@@ -2224,6 +2252,8 @@ constexpr MethodSpec METHODS[M_COUNT] = {
     // (found cull mask: int, found snap transforms: bool, found snap vertices: bool,
     //  highest n of the project's own gsw_g<n>_ globals: int) -> void
     {"enable_canvas2d", 4},
+    {"uploadable", 0},       // () -> String: of the last needed(), what `upload` can make, comma-separated
+    {"upload", 1},           // (hash: String) -> bool: one staged payload's texture, ahead of the apply
 };
 
 void method_call(void *userdata, GDExtensionClassInstancePtr instance, const GDExtensionConstVariantPtr *args,
@@ -2351,6 +2381,7 @@ void method_call(void *userdata, GDExtensionClassInstancePtr instance, const GDE
         text_string(inst, static_cast<Variant *>(ret));
       }
       release_pretranscoded(inst);  // G8kf: images of files this apply did not use
+      release_early_textures(inst);
       return;
     }
     case M_STAGE: {
@@ -2362,6 +2393,17 @@ void method_call(void *userdata, GDExtensionClassInstancePtr instance, const GDE
       } else {
         text_string(inst, static_cast<Variant *>(ret));
       }
+      return;
+    }
+    case M_UPLOADABLE:
+      rsc_uploadable(inst->core);
+      text_string(inst, static_cast<Variant *>(ret));
+      return;
+    case M_UPLOAD: {
+      std::string hash = arg_string(args[0]);
+      bool made = rsc_upload(inst->core, reinterpret_cast<const uint8_t *>(hash.data()), hash.size()) == 1;
+      if (made) execute(inst);
+      ret_bool(ret, made);
       return;
     }
     case M_UNSTAGE: {
@@ -2433,6 +2475,7 @@ void method_call(void *userdata, GDExtensionClassInstancePtr instance, const GDE
     case M_DISPOSE: {
       int64_t n = rsc_dispose(inst->core);
       execute(inst);
+      release_early_textures(inst);
       if (inst->ct_ledger) std::printf("%s\n", inst->ct_ledger->summary().c_str());
       ret_int(ret, n);
       return;

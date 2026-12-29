@@ -317,15 +317,16 @@ func screen_variants(cache: RsResourceCache, load_from_directory: bool = false) 
 			var obtain_error: String = got["error"]
 			if obtain_error != "":
 				continue  # _obtain_needed reports it with the transaction's seq
+		if _screened.has(hash):
+			continue
 		var body: PackedByteArray = cache.raw(hash)
 		var ok: bool = not variants.has(hash) or _core.call("check_variant", hash, body)
 		if ok and ktx2:
 			ok = _core.call("pretranscode", hash, body)
 		if ok:
+			_screened[hash] = true
 			continue
-		_core.call("refuse_variant", hash)
-		_refused[hash] = true
-		out.append({"hash": hash})
+		_refuse(hash, out)
 	if not out.is_empty():
 		_need = {}
 	return out
@@ -335,9 +336,73 @@ func screen_variants(cache: RsResourceCache, load_from_directory: bool = false) 
 ## shaders' library hashes), ...} as rs-core-capi answers it.
 func needed() -> Dictionary:
 	if _need.is_empty():
+		_screened.clear()
 		var need: Dictionary = _core.call("needed")
 		_need = need
 	return _need
+
+
+## Textures made by upload_ahead() since the last apply, and the ones it left for the apply.
+var _ahead: Dictionary[String, bool] = {}
+## Variants found fit for the entries of the state that `_need` describes.
+var _screened: Dictionary[String, bool] = {}
+
+
+## Makes the textures of the next apply, and transcodes its KTX2 files, from the payloads that are
+## in memory, until `deadline_us` has passed; with `force` at least one. The drawn picture does not
+## change. A variant that fails is refused at once and added to `refused`: needed() then names its
+## fallback. Returns whether nothing is left to do for the payloads in memory.
+func upload_ahead(cache: RsResourceCache, deadline_us: int, force: bool, refused: Array[Dictionary]) -> bool:
+	var need: Dictionary = needed()
+	if not need.has("uploadable"):
+		var listed: String = _core.call("uploadable")
+		need["uploadable"] = listed.split(",", false)
+	var variants: Array = need["variant_hashes"] if need.has("variant_hashes") else []
+	var ktx2: Array = need["ktx2_hashes"] if need.has("ktx2_hashes") else []
+	var made: bool = not force
+	for hash: String in need["uploadable"]:
+		if _ahead.has(hash) or not cache.has_in_memory(hash):
+			continue
+		if made and Time.get_ticks_usec() >= deadline_us:
+			if not refused.is_empty():
+				_need = {}
+			return false
+		made = true
+		_ahead[hash] = true
+		if variants.has(hash) and not _core.call("check_variant", hash, cache.raw(hash)):
+			_refuse(hash, refused)
+			continue
+		_screened[hash] = true
+		if not _core.call("upload", hash) and cache.stager != null and _core.call("stage", hash, cache.raw(hash)) == "":
+			# An earlier apply took the staged copy, and another texture shows the same image now.
+			_core.call("upload", hash)
+	# The rest of what screen_variants() would check in one step: KTX2 files, whose transcoded image
+	# the extension keeps, replacements, and what a newer state's entries must be checked against.
+	for value: Variant in ktx2 + variants:
+		var hash: String = value
+		if _screened.has(hash) or _refused.has(hash) or not cache.has_in_memory(hash):
+			continue
+		if made and Time.get_ticks_usec() >= deadline_us:
+			if not refused.is_empty():
+				_need = {}
+			return false
+		made = true
+		var body: PackedByteArray = cache.raw(hash)
+		if (variants.has(hash) and not _core.call("check_variant", hash, body)) \
+				or (ktx2.has(hash) and not _core.call("pretranscode", hash, body)):
+			_refuse(hash, refused)
+			continue
+		_screened[hash] = true
+	if not refused.is_empty():
+		_need = {}
+		return false
+	return true
+
+
+func _refuse(hash: String, refused: Array[Dictionary]) -> void:
+	_core.call("refuse_variant", hash)
+	_refused[hash] = true
+	refused.append({"hash": hash})
 
 
 ## Hands the needed payloads (and library code) to the core, then applies. On a payload the core
@@ -346,6 +411,7 @@ func apply_state(cache: RsResourceCache) -> Dictionary:
 	var provide_t0: int = Time.get_ticks_usec()
 	var need: Dictionary = needed()
 	_need = {}
+	_ahead.clear()
 	var hashes: Array = need["hashes"]
 	for value: Variant in hashes:
 		var hash: String = value
@@ -521,6 +587,7 @@ func payload_counters() -> Dictionary:
 
 func dispose() -> int:
 	_need = {}
+	_ahead.clear()
 	var freed: int = _core.call("dispose")
 	_refresh_counters()
 	disposed_frees = freed

@@ -129,6 +129,16 @@ var _disk_blocked: Dictionary[String, bool] = {}
 var _disk_entries: int = 0
 var _disk_bytes: int = 0
 var _access_counter: int = 0
+## Writes and reads of cache files run on a worker thread, and collect_files() accounts for them.
+## Off, every file operation finishes inside the call that asks for it.
+var background: bool = false
+var _writes := RsDiskQueue.new()
+var _reads := RsDiskQueue.new()
+## Payloads whose file is not known to be written yet: hash -> bytes.
+var _writing: Dictionary[String, PackedByteArray] = {}
+## Hashes being read: hash -> path.
+var _reading: Dictionary[String, String] = {}
+var _counted: Dictionary[String, bool] = {}
 ## This transaction's needed set (set_needed()): hashes eviction must not
 ## touch. Replaced, never accumulated, on every call.
 var _needed: Dictionary[String, bool] = {}
@@ -239,7 +249,7 @@ func set_incoming(hashes: Array) -> void:
 
 
 func _protected(hash: String) -> bool:
-	return _needed.has(hash) or _incoming.has(hash) or _held.has(hash)
+	return _needed.has(hash) or _incoming.has(hash) or _held.has(hash) or _reading.has(hash)
 
 
 ## Protect every hash returned by RsRustApplier.needed() from eviction by obtain()
@@ -445,6 +455,8 @@ static func file_name(hash: String, mesh: bool, shader: bool = false, ktx2: bool
 func cache_has(hash: String, mesh: bool = false, shader: bool = false, ktx2: bool = false, mesh3d: bool = false) -> bool:
 	if parameters_only and shader:
 		return false
+	if _writing.has(hash):
+		return true
 	return dir != "" and FileAccess.file_exists(dir.path_join(CACHE_SUBDIR).path_join(file_name(hash, mesh, shader, ktx2, mesh3d)))
 
 
@@ -501,6 +513,8 @@ var released_bytes: int = 0
 
 func release(hash: String) -> void:
 	_held.erase(hash)
+	# A read still under way has no taker: kept, nothing would release it again.
+	_reading.erase(hash)
 	if not _memory.has(hash):
 		return
 	_memory_total -= _lengths[hash]
@@ -514,6 +528,7 @@ func release(hash: String) -> void:
 ## Forgets every payload held in memory (a live reconnect: the new session's payloads come from
 ## the stream's inline records, the cache directory or a fetch, never from the old session).
 func clear_memory() -> void:
+	drop_reads()
 	if stager != null:
 		for hash: String in _memory:
 			stager.unstage(hash)
@@ -530,7 +545,10 @@ func add_fetched(hash: String, payload: PackedByteArray, origin: String) -> Stri
 	var fetched_decoded: Dictionary = _verified(hash, payload, origin, true)
 	if not fetched_decoded["ok"]:
 		return fetched_decoded["error"]
-	if dir != "":
+	if dir != "" and background:
+		_writing[hash] = payload
+		_writes.add(_write_file, {"hash": hash, "base": dir.path_join(CACHE_SUBDIR), "payload": payload})
+	elif dir != "":
 		var write_error: String = _write_cache(hash, payload)
 		if write_error != "":
 			return write_error
@@ -540,6 +558,114 @@ func add_fetched(hash: String, payload: PackedByteArray, origin: String) -> Stri
 		refetch_after_evict += 1
 	_keep(hash, payload)
 	return ""
+
+
+## `background` only: starts reading a file that cache_has() found. collect_files() keeps the
+## payload, and names it in read_hashes when `counted`. False when that file is being read already,
+## or there is nothing to read.
+func read_ahead(hash: String, mesh: bool = false, shader: bool = false, ktx2: bool = false, mesh3d: bool = false, counted: bool = true) -> bool:
+	if _reading.has(hash) or _memory.has(hash):
+		return false
+	var path: String = dir.path_join(CACHE_SUBDIR).path_join(file_name(hash, mesh, shader, ktx2, mesh3d))
+	_reading[hash] = path
+	if counted:
+		_counted[hash] = true
+	else:
+		_counted.erase(hash)
+	if _writing.has(hash):
+		_read_done.append({"hash": hash, "bytes": _writing[hash]})
+		return true
+	_reads.add(_read_file, {"hash": hash, "path": path})
+	return true
+
+
+## Read, and waiting for collect_files() to check them.
+var _read_done: Array[Dictionary] = []
+## Whether the last collect_files() checked a payload.
+var collected: bool = false
+## The payloads read from the directory and kept, until the caller has counted them.
+var read_hashes: Array[String] = []
+
+
+func reading(hash: String) -> bool:
+	return _reading.has(hash)
+
+
+## Takes in what the worker finished: accounts for written files, then checks and keeps read
+## payloads until `deadline_us` has passed; with `force` at least one, which `collected` tells.
+## Returns "" or the first error, worded as the same operation without a worker words it.
+func collect_files(deadline_us: int, force: bool = true) -> String:
+	var wrote: bool = false
+	var write_error: String = ""
+	collected = false
+	for answer: Dictionary in _writes.take():
+		var hash: String = answer["hash"]
+		_writing.erase(hash)
+		var error: String = answer["error"]
+		if error != "":
+			# The others are in the directory all the same.
+			write_error = error if write_error == "" else write_error
+			continue
+		wrote = true
+		_disk_entries += RsWire.as_int(answer["entries"])
+		_disk_bytes += RsWire.as_int(answer["bytes"])
+		_touch(_disk_order, hash)
+	if wrote:
+		_evict_disk_over_budget()
+	if write_error != "":
+		return write_error
+	_read_done.append_array(_reads.take())
+	while not _read_done.is_empty():
+		var answer: Dictionary = _read_done[0]
+		var hash: String = answer["hash"]
+		if not _reading.has(hash):
+			_read_done.pop_front()
+			continue
+		if Time.get_ticks_usec() >= deadline_us and (collected or not force):
+			break
+		_read_done.pop_front()
+		var path: String = _reading[hash]
+		_reading.erase(hash)
+		collected = true
+		if not _memory.has(hash):
+			var bytes: PackedByteArray = answer["bytes"]
+			var decoded: Dictionary = _verified(hash, bytes, "cached %s" % path, true, "cached %s does not hash to its name" % path)
+			if not decoded["ok"]:
+				return decoded["error"]
+			_touch(_disk_order, hash)
+			_keep(hash, bytes)
+			if _counted.has(hash):
+				read_hashes.append(hash)
+	return ""
+
+
+## Waits for the writes, so that the directory holds every payload kept so far.
+func flush_files() -> String:
+	_writes.flush()
+	return collect_files(0)
+
+
+## Ends the worker's use of the directory. Payloads not written yet are fetched again next time.
+func close_files() -> void:
+	_writes.close()
+	_writes.take()
+	_writing.clear()
+	drop_reads()
+
+
+## Forgets every read under way: a new connection names what it needs again.
+func drop_reads() -> void:
+	_reads.close()
+	_reads.take()
+	_reading.clear()
+	_counted.clear()
+	_read_done.clear()
+	read_hashes.clear()
+
+
+static func _read_file(job: Dictionary) -> Dictionary:
+	var path: String = job["path"]
+	return {"hash": job["hash"], "bytes": FileAccess.get_file_as_bytes(path)}
 
 
 ## A payload as it arrives, checked before anything keeps it: against its name (`check_hash`;
@@ -607,8 +733,8 @@ func obtain(hash: String, mesh: bool = false, shader: bool = false, ktx2: bool =
 		_touch(_memory_order, hash)
 		return out
 	var cached: String = dir.path_join(CACHE_SUBDIR).path_join(file_name(hash, mesh, shader, ktx2, mesh3d)) if dir != "" else ""
-	if cached != "" and not ignore_cache and FileAccess.file_exists(cached):
-		var cache_bytes: PackedByteArray = FileAccess.get_file_as_bytes(cached)
+	if cached != "" and not ignore_cache and (_writing.has(hash) or FileAccess.file_exists(cached)):
+		var cache_bytes: PackedByteArray = _writing[hash] if _writing.has(hash) else FileAccess.get_file_as_bytes(cached)
 		out["source"] = "cache"
 		out["bytes"] = cache_bytes.size()
 		var cache_decoded: Dictionary = _verified(hash, cache_bytes, "cached %s" % cached, true, "cached %s does not hash to its name" % cached)
@@ -658,7 +784,18 @@ func obtain(hash: String, mesh: bool = false, shader: bool = false, ktx2: bool =
 ## payload, `.grg` for a GRG1 one, `.grp` for a GRP1 one, `.ktx2` for a KTX2 file (G8ku), `.grt`
 ## otherwise).
 func _write_cache(hash: String, payload: PackedByteArray) -> String:
-	var base: String = dir.path_join(CACHE_SUBDIR)
+	var answer: Dictionary = _write_file({"hash": hash, "base": dir.path_join(CACHE_SUBDIR), "payload": payload, "measure": _staged_bytes})
+	_disk_entries += RsWire.as_int(answer["entries"])
+	_disk_bytes += RsWire.as_int(answer["bytes"])
+	return answer["error"]
+
+
+## Static, and only on its own arguments: a worker thread may run it.
+static func _write_file(job: Dictionary) -> Dictionary:
+	var hash: String = job["hash"]
+	var base: String = job["base"]
+	var payload: PackedByteArray = job["payload"]
+	var answer: Dictionary = {"hash": hash, "error": "", "entries": 0, "bytes": 0}
 	var final_path: String = base.path_join(file_name(hash, is_mesh_payload(payload), is_shader_payload(payload),
 			is_ktx2_payload(payload), is_mesh3d_payload(payload)))
 	var existed: bool = FileAccess.file_exists(final_path)
@@ -666,13 +803,16 @@ func _write_cache(hash: String, payload: PackedByteArray) -> String:
 	var temp_path: String = base.path_join(".%s.tmp" % hash)
 	var file: FileAccess = FileAccess.open(temp_path, FileAccess.WRITE)
 	if file == null:
-		return RsWire.err("resource-unavailable", "cannot write %s: %s" % [temp_path, error_string(FileAccess.get_open_error())])
+		answer["error"] = RsWire.err("resource-unavailable", "cannot write %s: %s" % [temp_path, error_string(FileAccess.get_open_error())])
+		return answer
 	file.store_buffer(payload)
 	file.close()
-	var stored: int = _staged_bytes(temp_path)
+	var measure: Callable = job.get("measure", FileAccess.get_size)
+	var stored: int = measure.call(temp_path)
 	var renamed: Error = DirAccess.rename_absolute(temp_path, final_path)
 	if renamed != OK:
-		return RsWire.err("resource-unavailable", "cannot rename %s: %s" % [temp_path, error_string(renamed)])
-	_disk_entries += 0 if existed else 1
-	_disk_bytes += stored - previous_bytes
-	return ""
+		answer["error"] = RsWire.err("resource-unavailable", "cannot rename %s: %s" % [temp_path, error_string(renamed)])
+		return answer
+	answer["entries"] = 0 if existed else 1
+	answer["bytes"] = stored - previous_bytes
+	return answer

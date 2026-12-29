@@ -88,6 +88,8 @@ pub struct Core {
     /// `provide` moves one into `provided` without hashing it again; `unstage` drops one the
     /// receiver's memory cache evicted, so this never outgrows the cache.
     staged: HashMap<Hash, Vec<u8>>,
+    /// The last `needed()`'s payloads that become new textures (`Planner::uploadable`).
+    uploadable: Vec<Hash>,
     /// G7o3: payload counters since the core was made (`payload_counters`).
     pub payloads: PayloadCounters,
     library: HashMap<String, Library>,
@@ -1122,6 +1124,10 @@ impl Core {
     /// there are any, `variant_hashes` (every variant chosen that `check_variant` must pass).
     pub fn needed(&mut self) {
         let n = self.needed_raw();
+        self.uploadable = match self.validator.as_ref() {
+            Some(v) => self.planner.uploadable(v.state(), &n),
+            None => Vec::new(),
+        };
         // rigid3d 2: what the newest world names and this core does not hold.
         let materials = self.rigid3d_offered == Some(RIGID3D_MATERIALS);
         let missing = self
@@ -1304,6 +1310,25 @@ impl Core {
         }
     }
 
+    pub fn uploadable(&mut self) {
+        let list: Vec<String> = self.uploadable.iter().map(Hash::to_hex).collect();
+        self.text = list.join(",").into_bytes();
+    }
+
+    /// Makes one staged payload's texture ahead of the apply that first uses it. The drawn state
+    /// does not change: nothing names the texture until that apply adopts it. False when the
+    /// payload is not staged, is not an image, or was uploaded already.
+    pub fn upload(&mut self, hash_hex: &str) -> bool {
+        self.ops.clear();
+        let Some(h) = Hash::from_hex(hash_hex) else {
+            return false;
+        };
+        let Some(bytes) = self.staged.get(&h) else {
+            return false;
+        };
+        self.planner.upload(h, bytes, &mut self.ops)
+    }
+
     pub fn staged_len(&self) -> usize {
         self.staged.len()
     }
@@ -1386,6 +1411,8 @@ impl Core {
         self.particle_emits.clear();
         self.provided.clear();
         self.library.clear();
+        // The caller frees the slots this apply did not adopt.
+        self.planner.uploaded.clear();
         // W11d: what the apply stopped drawing may now leave the store.
         self.sweep();
         r
@@ -1396,6 +1423,7 @@ impl Core {
         self.ops.clear();
         self.rigid3d_resources.clear();
         self.planner.drawn_world.clear();
+        self.planner.uploaded.clear();
         self.planner.dispose(&mut self.ops)
     }
 

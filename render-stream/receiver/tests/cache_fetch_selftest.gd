@@ -18,6 +18,30 @@ class Core extends RefCounted:
 	var refused_upload := ""
 	var variants: Array = []
 	var screened: Array = []
+	## Textures made before the apply that draws them.
+	var uploaded: Array = []
+	## Payloads whose staged copy an earlier apply took.
+	var unstaged: Array = []
+	var restaged: Array = []
+
+	func stage(h: String, body: PackedByteArray) -> String:
+		if unstaged.has(h):
+			unstaged.erase(h)
+			restaged.append(h)
+		return "" if RsWire.sha256_hex(body) == h else "resource-hash-mismatch: wrong"
+
+	func unstage(_h: String) -> void:
+		pass
+
+	func uploadable() -> String:
+		var hashes: Array = needed()["hashes"]
+		return ",".join(PackedStringArray(hashes)) if variants.is_empty() else ""
+
+	func upload(h: String) -> bool:
+		if unstaged.has(h):
+			return false
+		uploaded.append(h)
+		return true
 
 	func accept(_data: PackedByteArray, seq: int) -> Dictionary:
 		return {"kind": "transaction", "record": {"meta": {"seq": seq}}}
@@ -27,7 +51,11 @@ class Core extends RefCounted:
 		return {"hashes": hashes, "mesh_hashes": [], "shader_hashes": [], "library": [],
 			"ktx2_hashes": hashes if not variants.is_empty() else []}
 
+	var transcodes := 0
+
 	func pretranscode(h: String, body: PackedByteArray) -> bool:
+		if not screened.has(h) or h != variants.back():
+			transcodes += 1  # a made image is kept, a failed one is not
 		if not screened.has(h):
 			screened.append(h)
 		return RsWire.sha256_hex(body) == h and h == variants.back()
@@ -148,6 +176,8 @@ var _failed := 0
 var _base: String
 var _hashes: Dictionary = {}
 var _bodies: Dictionary = {}
+## Whether the cases use the live 2D path: files on a worker, checks and uploads by budget.
+var background := false
 
 
 func _check(label: String, ok: bool) -> void:
@@ -182,6 +212,8 @@ func _case(label: String, pictures: Array, counts: Array, memory: int, disk: int
 	for h: String in _names(warm):
 		var body: PackedByteArray = _bodies[h]
 		_check(label + " warm", seed.add_fetched(h, body, "seed") == "")
+	view._cache.background = background
+	view._load_budget_us = 0  # one payload a step
 	view._cache.memory_budget_bytes = memory
 	view._cache.cache_budget_bytes = disk
 	_check(label + " open", view._cache.open(path, "warm", "") == "")
@@ -206,13 +238,19 @@ func _case(label: String, pictures: Array, counts: Array, memory: int, disk: int
 			if view._pending_apply.is_empty() or Time.get_ticks_msec() >= deadline:
 				break
 			origin.poll()
-			view._poll_fetches()
+			if background:
+				view._poll_load()
+			else:
+				view._poll_fetches()
 			if origin.gets.keys().any(func(h: String) -> bool: return origin.gets[h] - before.get(h, 0) > 1):
 				break
 			OS.delay_usec(50)
 		_check(label + " applied %d, GETs %s" % [seq, origin.gets], view.core.applied == expected and view._pending_apply.is_empty())
 		if not view._pending_apply.is_empty():
 			break
+		if background:
+			_check(label + " uploaded ahead %d" % seq, hashes.all(func(h: String) -> bool: return view.core.uploaded.has(h)))
+			_check(label + " files", view._cache.flush_files() == "")
 		if seq == 1 and warm.length() > 1:
 			_check(label + " only A after first apply", view._cache.cache_hashes() == _names("A") and view._cache.bytes() == SIZE)
 	if warm == "AB":
@@ -248,11 +286,137 @@ func _variant(label: String, disk: int, fallback: bool) -> void:
 	_check(label + " open", view._cache.open(path, "warm", "") == "")
 	view.core.variants = choices.duplicate()
 	view.accept_picture(1, [choices.front()])
+	if background:
+		view._cache.background = true
+		view._fetcher = RsResourceFetcher.new("127.0.0.1", 9, "/", 1000, 0)
 	view._begin_apply({"seq": 1, "frame": 1}, {"unsupported": []}, Receiver._empty_resources())
+	for frame: int in range(2000):
+		if view._pending_apply.is_empty():
+			break
+		view._poll_load()
+		OS.delay_usec(50)
 	_check(label + " screened each choice", view.core.screened == choices)
+	_check(label + " transcoded each once", not background or view.core.transcodes == choices.size())
 	_check(label + " refused only the bad choice", view._variant_fallbacks.size() == int(fallback))
 	_check(label + " applied healthy file", view.core.applied == [[choices.back()]])
 	view.close()
+
+
+## The worker's files: complete after a flush, dropped by a close, read back checked.
+func _files() -> void:
+	background = true
+	var path := _base.path_join("files")
+	var cache := RsResourceCache.new()
+	cache.background = true
+	_check("files open", cache.open(path, "fresh", "") == "")
+	for h: String in _names("ABC"):
+		var body: PackedByteArray = _bodies[h]
+		_check("files add", cache.add_fetched(h, body, "test") == "")
+		_check("files known while written", cache.cache_has(h) and cache.has_in_memory(h))
+	_check("files flush", cache.flush_files() == "" and cache.entries() == 3 and cache.bytes() == 3 * SIZE)
+	_check("files on disk", cache.cache_hashes().size() == 3)
+	cache.clear_memory()
+	for h: String in _names("ABC"):
+		_check("files read once", cache.read_ahead(h) and not cache.read_ahead(h) and cache.reading(h))
+	for i: int in range(3):
+		var before := cache.memory_entries()
+		for wait: int in range(2000):
+			_check("files collect", cache.collect_files(0) == "")
+			if cache.memory_entries() > before:
+				break
+			OS.delay_usec(500)
+		_check("files one payload a step", cache.memory_entries() == before + 1)
+	cache.clear_memory()
+	var bad: String = _names("A")[0]
+	var file := FileAccess.open(path.path_join("sha256").path_join(bad + ".grt"), FileAccess.WRITE)
+	file.store_string("not the payload")
+	file.close()
+	cache.read_ahead(bad)
+	var error := ""
+	for wait: int in range(2000):
+		error = cache.collect_files(0)
+		if error != "":
+			break
+		OS.delay_usec(500)
+	_check("files refuse a changed file", error.begins_with("resource-hash-mismatch"))
+	cache.close_files()
+	# A directory that is gone: the error arrives with the write, as it does without a worker.
+	cache.dir = _base.path_join("nowhere")
+	var body: PackedByteArray = _bodies[bad]
+	cache.add_fetched(bad, body, "test")
+	_check("files report a failed write", cache.flush_files().begins_with("resource-unavailable: cannot write"))
+	cache.close_files()
+	background = false
+
+
+## Loads that a newer state, a budget or a missing fetcher changes while they run.
+func _loads() -> void:
+	background = true
+	var names := _names("ABC")
+	var path := _base.path_join("loads")
+	var seed := RsResourceCache.new()
+	_check("loads seed", seed.open(path, "fresh", "") == "")
+	for h: String in names:
+		var body: PackedByteArray = _bodies[h]
+		seed.add_fetched(h, body, "seed")
+
+	# A read whose payload is released before it is taken in: not kept, and never an error.
+	var cache := RsResourceCache.new()
+	cache.background = true
+	cache.cache_budget_bytes = TIGHT
+	_check("loads open", cache.open(path, "warm", "") == "")
+	for h: String in names:
+		cache.read_ahead(h)
+	cache._evict_disk_over_budget()
+	_check("loads keep a file being read", cache.cache_hashes().size() == 3)
+	var gone: String = names[0]
+	cache.release(gone)
+	cache._reads.flush()
+	_check("loads collect", cache.collect_files(0) == "" and cache.collect_files(0) == "" and cache.collect_files(0) == "")
+	_check("loads count what was kept", cache.read_hashes.size() == 2)
+	_check("loads drop a released read", not cache.has_in_memory(gone) and cache.memory_entries() == 2)
+	cache.close_files()
+
+	# One failed write of several: the rest is accounted for.
+	var failing := RsResourceCache.new()
+	failing.background = true
+	_check("loads fresh", failing.open(_base.path_join("failing"), "fresh", "") == "")
+	DirAccess.make_dir_absolute(failing.dir.path_join("sha256").path_join(".%s.tmp" % names[0]))
+	for h: String in names:
+		var body: PackedByteArray = _bodies[h]
+		failing.add_fetched(h, body, "test")
+	_check("loads report the failed write", failing.flush_files().begins_with("resource-unavailable"))
+	_check("loads count the others", failing.entries() == 2 and failing.bytes() == 2 * SIZE and failing.cache_hashes().size() == 2)
+	failing.close_files()
+
+	# No fetcher (inline delivery), files only: applied, counted per transaction, staged again when
+	# an earlier apply took the staged copy.
+	var view := ApplyView.new()
+	view._cache.background = true
+	view._load_budget_us = 0
+	view._cache.stager = view._applier
+	seed.open(path, "warm", "")
+	for h: String in names:
+		var body: PackedByteArray = _bodies[h]
+		seed.add_fetched(h, body, "seed")
+	_check("loads view open", view._cache.open(path, "warm", "") == "")
+	view.core.unstaged = [names[1]]
+	view.core.uploaded = []
+	view.accept_picture(1, names)
+	var entry: Dictionary = {"seq": 1, "frame": 1}
+	view._begin_apply(entry, {"unsupported": []}, Receiver._empty_resources())
+	var steps := 0
+	while not view._pending_apply.is_empty() and steps < 2000:
+		steps += 1
+		view._poll_load()
+		OS.delay_usec(100)
+	_check("loads without a fetcher", view.core.applied == [names])
+	_check("loads upload each", view.core.uploaded.size() == 3)
+	var resources: Dictionary = entry.get("resources", {})
+	var hits: int = resources.get("cache_hits", -1)
+	_check("loads count cache hits (%d)" % hits, hits == 3)
+	view.close()
+	background = false
 
 
 func _run() -> void:
@@ -267,7 +431,19 @@ func _run() -> void:
 		var h := RsWire.sha256_hex(body)
 		_hashes[letter] = h
 		_bodies[h] = body
-	for version: int in [0, 1]:
+	_files()
+	_loads()
+	_cases()
+	background = true
+	_remove(_base)
+	_cases()
+	_remove(_base)
+	print("[cache-fetch-selftest] %d checks, %d failed" % [_checks, _failed])
+	quit(0 if _failed == 0 else 1)
+
+
+func _cases() -> void:
+	for version: int in [0] if background else [0, 1]:
 		_case("one-%d" % version, ["A"], [1, 0, 0], 1, 1, "", version)
 		_case("pair-%d" % version, ["AB"], [1, 1, 0], TIGHT, TIGHT, "", version)
 	_case("add", ["A", "AB"], [1, 1, 0], TIGHT, TIGHT)
@@ -282,9 +458,6 @@ func _run() -> void:
 	_variant("uastc", 1, false)
 	_variant("uastc-memory", 0, false)
 	_variant("uastc-next", 1, true)
-	_remove(_base)
-	print("[cache-fetch-selftest] %d checks, %d failed" % [_checks, _failed])
-	quit(0 if _failed == 0 else 1)
 
 
 static func _remove(path: String) -> void:

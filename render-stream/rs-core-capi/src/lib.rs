@@ -503,6 +503,26 @@ pub unsafe extern "C" fn rsc_stage(
     })
 }
 
+/// The textures that `rsc_upload` can make before the next apply (see `Planner::uploadable`), as
+/// comma-separated hashes in text.
+///
+/// # Safety
+/// `h` is a live handle.
+#[no_mangle]
+pub unsafe extern "C" fn rsc_uploadable(h: *mut RsCore) {
+    guard(h, (), |c| c.uploadable());
+}
+
+/// One texture made before the apply that first uses it: 1 with a `Texture2dUpload` in ops.
+///
+/// # Safety
+/// `hash` points to `hlen` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn rsc_upload(h: *mut RsCore, hash: *const u8, hlen: usize) -> i32 {
+    let hash = text(hash, hlen).to_string();
+    guard(h, 0, |c| i32::from(c.upload(&hash)))
+}
+
 /// G7o3: drops a staged payload (the receiver's memory cache evicted it).
 ///
 /// # Safety

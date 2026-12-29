@@ -256,6 +256,15 @@ impl Payloads<'_> {
     }
 }
 
+/// The image operands of a texture op: format, width, height, mipmaps, bytes less `short`.
+fn image_operands(ops: &mut OpBuf, p: &TexturePayload, short: usize) {
+    ops.u(image_format(&p.format) as u32);
+    ops.i64(p.width);
+    ops.i64(p.height);
+    ops.b(p.mipmaps);
+    ops.bytes(&p.data[..p.data.len() - short]);
+}
+
 fn missing(h: &Hash) -> String {
     format!(
         "resource-unavailable: payload {} was not provided before apply",
@@ -1011,6 +1020,8 @@ pub struct Planner {
     /// Images whose upload Godot refused with nothing resident before it: loading, like an awaited
     /// one, until the fallback uploads.
     failed_uploads: BTreeSet<Id>,
+    /// Textures made ahead of the next apply (`upload`): payload -> the executor's slot.
+    pub(crate) uploaded: HashMap<Hash, u32>,
     /// Resident image -> live CanvasTextures currently binding it, on any channel.
     canvas_channel_users: BTreeMap<Id, BTreeSet<Id>>,
     /// G8kf (render-stream.md "Textures and variants"): texture id -> the items whose last replay
@@ -1678,6 +1689,48 @@ impl Planner {
             }
         }
         out
+    }
+
+    /// Of `needed`, the payloads that become textures nothing holds yet, which `upload` can make
+    /// ahead of the apply. An update or a replacement changes a texture that is being drawn, and
+    /// a KTX2 file is transcoded by the engine against its entry: both wait for the apply.
+    pub fn uploadable(&self, st: &ResolvedState, needed: &Needed) -> Vec<Hash> {
+        if self.sab.short_astc_image {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for id in &needed.texture_ids {
+            if self.textures.contains_key(id) {
+                continue;
+            }
+            let Some(sel) = st.textures.get(id).and_then(|e| self.delivery.select(e)) else {
+                continue;
+            };
+            if sel.encoding != "uastc" && !out.contains(&sel.hash) {
+                out.push(sel.hash);
+            }
+        }
+        out
+    }
+
+    /// The image of one payload as a texture in a slot of its own, exactly as the apply's own
+    /// create would send it.
+    pub fn upload(&mut self, hash: Hash, payload: &[u8], ops: &mut OpBuf) -> bool {
+        if self.uploaded.contains_key(&hash) {
+            return false;
+        }
+        let Ok(image) = payload::decode_texture(payload) else {
+            return false;
+        };
+        let mut reduced = Vec::new();
+        let p = image::fit(image, self.delivery.limit(), &mut reduced);
+        let slot = self.uploaded.len() as u32;
+        // Counted when an apply adopts it, so an apply reports the same calls either way.
+        ops.op(Op::Texture2dUpload, 0);
+        ops.u(slot);
+        image_operands(ops, &p, 0);
+        self.uploaded.insert(hash, slot);
+        true
     }
 }
 

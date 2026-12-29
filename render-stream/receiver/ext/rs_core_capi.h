@@ -114,6 +114,12 @@ void rsc_needed(RsCore *h);
 int32_t rsc_provide(RsCore *h, const uint8_t *hash, size_t hlen, const uint8_t *data, size_t len);
 // G7o3: a payload as it arrives: 1 staged (verified, decoded), 0 with "<code>: <detail>" in text.
 int32_t rsc_stage(RsCore *h, const uint8_t *hash, size_t hlen, const uint8_t *data, size_t len);
+// Textures ahead of the apply that first draws them. rsc_uploadable: the staged-or-not hashes of the
+// last rsc_needed that will become new textures, comma-separated, in text. rsc_upload: 1 with one
+// Texture2dUpload in ops, else 0 (not staged, not a texture, or done already). The next rsc_apply
+// adopts the slots it can use; the caller frees every other slot when that apply is over.
+void rsc_uploadable(RsCore *h);
+int32_t rsc_upload(RsCore *h, const uint8_t *hash, size_t hlen);
 // G7o3: drops a staged payload (evicted by the receiver's memory cache).
 void rsc_unstage(RsCore *h, const uint8_t *hash, size_t hlen);
 void rsc_provide_library(RsCore *h, const uint8_t *hash, size_t hlen, int32_t ok,
@@ -355,7 +361,9 @@ enum Op : uint32_t {
   GlobalShaderRemove = 95,
   CanvasTextureSetShading = 96,
   ViewportSetSnap2d = 97,
-  OP_COUNT = 98,
+  Texture2dUpload = 98,
+  Texture2dAdopt = 99,
+  OP_COUNT = 100,
 };
 
 // PM6a: the `which` operand of the generic particles setters (ops.rs PT_*).

@@ -413,6 +413,10 @@ opcodes! {
     CanvasTextureSetShading = 96,
     // `canvas2d` root view. i64 snap transforms, i64 snap vertices (0 or 1), on the root viewport
     ViewportSetSnap2d = 97,
+    // u32 slot, image: a texture made before the apply that uses it (Planner::upload)
+    Texture2dUpload = 98,
+    // texture handle, u32 slot: the slot's texture becomes this handle's
+    Texture2dAdopt = 99,
 }
 
 // PM6a: the `which` operand of the generic particles setters (mirrored in rs_core_capi.h).
