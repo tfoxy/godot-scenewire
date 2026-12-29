@@ -37,9 +37,22 @@ impl Validator {
                 || !tx.removed_globals.is_empty()
                 || !tx.map_shading.is_empty()
         };
+        let version = self.session.canvas2d.map_or(0, |g| g.version);
+        let has_ungranted_item = version < 3
+            && tx.items.iter().any(|it| {
+                it.light_mask != 1 || (version < 2 && it.skeleton.is_some())
+            });
         let has_skeleton_data = tx.skeleton_f32.is_some() || !tx.skeletons.is_empty()
-            || !tx.removed_skeletons.is_empty() || tx.items.iter().any(|it| it.skeleton.is_some());
-        if mismatch || (has_skeleton_data && self.session.canvas2d.map(|g| g.version) != Some(2)) {
+            || !tx.removed_skeletons.is_empty();
+        let has_light_data = tx.light_f32.is_some() || !tx.lights.is_empty()
+            || !tx.removed_lights.is_empty();
+        if mismatch
+            || has_ungranted_item
+            || (version < 2 && has_skeleton_data)
+            || (version < 3
+                && (has_light_data
+                    || tx.unsupported.iter().any(|u| light_unsupported_op(u.reason).is_some())))
+        {
             return Err(Error::new(
                 "canvas2d-grant",
                 format!(
@@ -156,6 +169,8 @@ impl Validator {
         ascending("removed_viewports", &tx.removed_viewports)?;
         ordering("skeletons", &mut tx.skeletons.iter().map(|s| i64::from(s.id)))?;
         ascending("removed_skeletons", &tx.removed_skeletons)?;
+        ordering("lights", &mut tx.lights.iter().map(|s| i64::from(s.id)))?;
+        ascending("removed_lights", &tx.removed_lights)?;
         // W11d: after a transport skip ([`Validator::transport_skip`]) the next transaction is
         // the full one the resync forces, at any later seq.
         let skipped = self.skipping && tx.is_full() && tx.seq > self.prev_seq;
@@ -804,6 +819,7 @@ impl Validator {
                 || !tx.removed_particles.is_empty()
                 || !tx.removed_viewports.is_empty()
                 || !tx.removed_skeletons.is_empty()
+                || !tx.removed_lights.is_empty()
                 || !tx.removed_globals.is_empty()
             {
                 return Err(e(
@@ -931,6 +947,8 @@ impl Validator {
                 ));
             }
         }
+        pr(absent("light", &tx.removed_lights, &st.lights))?;
+        pr(both("light", &tx.removed_lights, &mut tx.lights.iter().map(|s| s.id)))?;
         pr(absent("skeleton", &tx.removed_skeletons, &st.skeletons))?;
         pr(both("skeleton", &tx.removed_skeletons, &mut tx.skeletons.iter().map(|s| s.id)))?;
         pr(absent("viewport", &tx.removed_viewports, &st.viewports))?;

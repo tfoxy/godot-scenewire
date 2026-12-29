@@ -277,7 +277,7 @@ pub fn read_blocks(
             && (matches!(
                 i,
                 crate::predict::MESH_F32 | crate::predict::MESH_U8 | crate::predict::MM_F32
-            ) || (i > crate::predict::MM_F32 && names(i) == "skeleton_f32"));
+            ) || (i > crate::predict::MM_F32 && matches!(names(i), "skeleton_f32" | "light_f32")));
         if !coded && expected != Some(block_len) {
             return Err(Error::new(
                 "block-length",

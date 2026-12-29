@@ -51,6 +51,7 @@ import {
   setHashImpl,
   sortedResolvedCanvases,
   sortedResolvedItems,
+  sortedResolvedLights,
   sortedResolvedMaterials,
   sortedResolvedMeshes,
   sortedResolvedMultimeshes,
@@ -185,6 +186,7 @@ function resolvedTransaction(
       ...(state.skeletons?.size
         ? { skeletons: sortedResolvedSkeletons(state) }
         : {}),
+      ...(state.lights?.size ? { lights: sortedResolvedLights(state) } : {}),
       ...(state.viewports.size
         ? { viewports: sortedResolvedViewports(state) }
         : {}),

@@ -645,6 +645,11 @@ fn item(w: &mut W, it: &Item) {
         w.int(i64::from(id));
         w.raw(",");
     }
+    if it.light_mask != 1 {
+        w.key("light_mask");
+        w.int(i64::from(it.light_mask));
+        w.raw(",");
+    }
     w.key("content_version");
     w.int(it.content_version);
     w.raw(",");
@@ -1431,6 +1436,40 @@ fn write_state_as(out: &mut Vec<u8>, st: &ResolvedState, godot: bool) {
             w.raw("}");
         });
     }
+    if !st.lights.is_empty() {
+        w.raw(",");
+        w.key("lights");
+        list(w, st.lights.values(), |w, light| {
+            w.raw("{");
+            w.key("id");
+            w.int(i64::from(light.id));
+            w.raw(",");
+            w.key("canvas");
+            w.int(i64::from(light.canvas));
+            w.raw(",");
+            w.key("order");
+            w.int(light.order as i64);
+            w.raw(",");
+            w.key("blend");
+            w.str(light.blend.as_str());
+            w.raw(",");
+            w.key("item_mask");
+            w.int(i64::from(light.item_mask));
+            w.raw(",");
+            w.key("z");
+            list(w, light.z.iter(), |w, &v| w.int(i64::from(v)));
+            w.raw(",");
+            w.key("layers");
+            list(w, light.layers.iter(), |w, &v| w.int(i64::from(v)));
+            w.raw(",");
+            w.key("texture");
+            w.int(i64::from(light.texture));
+            w.raw(",");
+            w.key("floats");
+            w.floats(&light.floats);
+            w.raw("}");
+        });
+    }
     if !st.viewports.is_empty() {
         w.raw(",");
         w.key("viewports");
@@ -1530,6 +1569,11 @@ fn decoded_form(
 
 /// `decodeRecording()`: the whole recording's decoded form.
 pub fn decoded_recording(data: &[u8], version: u8) -> Result<serde_json::Value, Error> {
+    decoded_recording_with(data, version, true)
+}
+
+/// Decode a recording using the selected transaction metadata parser.
+pub fn decoded_recording_with(data: &[u8], version: u8, fast_path: bool) -> Result<serde_json::Value, Error> {
     let records = wire::split_records(data, version)?;
     let mut out = Vec::with_capacity(records.len());
     {
@@ -1542,7 +1586,7 @@ pub fn decoded_recording(data: &[u8], version: u8) -> Result<serde_json::Value, 
         let mut tx = TxMeta::default();
         for r in &records {
             let rec = r.bytes(data);
-            let d = meta::decode_record(rec, r.offset, version, &mut bufs, &mut tx)?;
+            let d = meta::decode_record_with(rec, r.offset, version, &mut bufs, &mut tx, fast_path)?;
             if !matches!(d, meta::Decoded::Transaction) {
                 out.push(decoded_form(rec, r.offset, &bufs.descs, rec, &bufs.blocks)?);
                 continue;

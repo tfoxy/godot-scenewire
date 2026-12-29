@@ -6990,7 +6990,7 @@ void test_canvas2d_hello() {
   const std::string root = std::string(GRC_GOLDEN24_DIR) + "/canvas2d/control";
   const auto valid = list_dir(root + "/valid");
   const auto invalid = list_dir(root + "/invalid");
-  check(valid.size() == 3, "3 valid canvas2d control goldens");
+  check(valid.size() == 4, "4 valid canvas2d control goldens");
   check(invalid.size() == 4, "4 invalid canvas2d control goldens");
   for (const auto &path : valid) {
     ControlMessage message;
@@ -7019,9 +7019,10 @@ void test_canvas2d_hello() {
   }
 
   const std::string offers[] = {hello24(), read_file(root + "/valid/hello-canvas2d.json"),
-                                read_file(root + "/valid/hello-canvas2d-v2.json")};
-  for (int version : {0, 1, 2}) {
-    for (int offered : {0, 1, 2}) {
+                                read_file(root + "/valid/hello-canvas2d-v2.json"),
+                                read_file(root + "/valid/hello-canvas2d-v3.json")};
+  for (int version : {0, 1, 2, 3}) {
+    for (int offered : {0, 1, 2, 3}) {
       const std::string label = "canvas2d host " + std::to_string(version) + ", viewer " +
                                 std::to_string(offered) + ": ";
       FakeTransport transport;

@@ -410,6 +410,7 @@ def _item_differs(a: dict, b: dict) -> bool:
     # UIT: use_identity_transform is a JSON value of the entry (absent is false).
     return (g10_item_differs(a, b)
             or a.get("skeleton") != b.get("skeleton")
+            or a.get("light_mask", 1) != b.get("light_mask", 1)
             or a.get("use_identity_transform", False) != b.get("use_identity_transform", False))
 
 

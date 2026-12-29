@@ -482,8 +482,8 @@ bool parse_control(const std::string &text, ControlMessage *out, std::string *er
     if (hello && field.first == "canvas2d") {
       const Value &value = field.second;
       if (value.is_string || value.is_bool || value.is_null || value.is_object ||
-          (value.number != 1 && value.number != 2)) {
-        return fail("canvas2d must be integer 1 or 2");
+          (value.number != 1 && value.number != 2 && value.number != 3)) {
+        return fail("canvas2d must be integer 1, 2 or 3");
       }
       message.canvas2d = static_cast<int>(value.number);
       continue;

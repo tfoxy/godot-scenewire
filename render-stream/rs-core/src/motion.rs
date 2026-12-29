@@ -326,6 +326,7 @@ pub fn item(
         || o.copy_to_backbuffer != n.copy_to_backbuffer
         || o.use_identity_transform != n.use_identity_transform
         || o.skeleton != n.skeleton
+        || o.light_mask != n.light_mask
     {
         out.changes |= Change::APPEARANCE;
     }

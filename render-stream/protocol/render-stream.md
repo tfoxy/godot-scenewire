@@ -113,7 +113,7 @@ host's `GRC_LIVE_MAX_MESSAGE_BYTES` setting, which defaults to 16 MiB.
 | `item_meta` | An object with exactly `fields`, `groups` and `meta_keys`, each an array of strings. Host policy `GRC_ITEM_META` grants individual field names and the whole requested `groups` or `meta_keys` list when its `groups` or `meta` permission is enabled. An empty grant suppresses metadata records. |
 | `client_tweens` | `true`. The host grants it by echoing `true` in the session. |
 | `input_echo` | `true`. The host grants it by echoing `true` in the session. Place it before any preview or flip-book request. |
-| `canvas2d` | The integer `1` or `2`. It goes where `input_echo` may go, before a `rigid3d`, preview or flip-book request. The host grants it by the session key `canvas2d`. |
+| `canvas2d` | The integer `1`, `2` or `3`. It goes where `input_echo` may go, before a `rigid3d`, preview or flip-book request. The host grants it by the session key `canvas2d`. |
 | `rigid3d` | Experimental native-only offer. The value is the integer `1` or `2`, a [Rigid3D world](#rigid3d-world) version. Place it immediately before the preview and flip-book suffix, or last when that suffix is absent. The host echoes the same value in the session. |
 | `loading_previews` | Use the exact spelling `{"page":<n>,"region":<n>}` with no whitespace or leading zeros. Page is 16, 32 or 64. Region is 0, 16 or 32, with 0 disabling region previews. The host echoes the object bytes verbatim as the session grant. Place this last, or immediately before `client_flipbooks`. |
 | `client_flipbooks` | `true`. The host grants it by echoing `true` in the session. This key must be last. |
@@ -130,7 +130,7 @@ A host whose capture has `canvas2d` switched on refuses a viewer that does not
 offer the exact version in its descriptor. The session grants that same
 version. On a missing or different offer the host sends the error reason `canvas2d-required` and closes with code
 1008, before any session or resource. An offer without a grant is not an error,
-and a host with the feature off accepts either version and grants neither. An offer of both `canvas2d` and
+and a host with the feature off accepts any offer and grants none. An offer of both `canvas2d` and
 `rigid3d` is an incompatible offer.
 
 Both rigid3d versions use one profile, which requires `receiver_kind:"native"`,
@@ -396,7 +396,7 @@ The session has five `f32` blocks in order:
 | `content_scale_factor` | 1 | Root window content scale factor |
 
 The `canvas2d` object states how the host's renderer samples canvas textures
-whose filter uses mipmaps. `version` is 1 or 2. `mipmap_blend` is `nearest` or
+whose filter uses mipmaps. `version` is 1, 2 or 3. `mipmap_blend` is `nearest` or
 `linear`, the blend between levels. `anisotropy` is 1, 2, 4, 8 or 16, the limit
 used by the `_anisotropic` filters. `mipmap_bias` is the level bias, a finite
 binary32 value in the ECMAScript number spelling. The session's `viewport`
@@ -419,7 +419,7 @@ removed_canvases, removed_items, removed_textures, removed_meshes,
 removed_shaders, removed_materials, canvases, items, textures, meshes,
 shaders, materials, [multimeshes], [removed_multimeshes], [particles],
 [removed_particles], [particle_emits], [globals], [removed_globals],
-[root_view], [skeletons], [removed_skeletons], [shader_time], [removed_viewports], [viewports], predict_check,
+[root_view], [skeletons], [removed_skeletons], [lights], [removed_lights], [shader_time], [removed_viewports], [viewports], predict_check,
 blocks
 ```
 
@@ -465,7 +465,7 @@ uses `encoding:"patch"` and the previous transaction's `seq` as its base.
 It lists removed IDs and entries that are new or changed. Apply deletions
 then replace or insert entries by ID. Tables are strictly ascending by ID.
 An ID is positive, local to its table and session, and never reused
-for another object. A [skeleton](#skeletons) may reappear under its old ID.
+for another object. A [skeleton](#skeletons) or [light](#point-lights) may reappear under its old ID.
 Removal
 lists are strictly ascending, disjoint from replacement IDs and refer to
 the base. Compare carried numeric data bitwise, ignoring changes in offsets.
@@ -520,6 +520,7 @@ are both unsupported.
 | `pt_f32` | `f32` | Particle state and emission data, when nonempty |
 | `viewport_f32` | `f32` | Viewport transforms, exactly when the transaction lists viewports |
 | `skeleton_f32` | `f32` | Predicted transforms, exactly when the transaction lists skeletons |
+| `light_f32` | `f32` | Predicted point-light values, exactly when the transaction lists lights |
 | `rigid3d` | `u8` | Complete world in the granted version's layout, present exactly when the session grants rigid3d |
 
 The first nine descriptors always appear, including when empty. Offsets
@@ -528,14 +529,16 @@ the running position in table order, without gaps or unused tails.
 
 ### Canvas 2D
 
-Both versions of the `canvas2d` grant add the root view, global shader parameters
+All versions of the `canvas2d` grant add the root view, global shader parameters
 and the maps of canvas textures. Without the grant none of the three
 transaction keys may appear and canvas textures have their short `canvas`
 object. A key or a `canvas` object that does not match the session's grant is a
 `canvas2d-grant` error. A consumer that does not take the grant refuses the
 session with the same code. Version 2 adds [skeletons](#skeletons) to version 1.
-The native receiver offers only version 1 and refuses version 2 with
-`canvas2d-grant` both live and in a recording.
+Version 3 adds [point lights](#point-lights) and item light masks to version 2.
+The native receiver offers only version 1 and refuses versions 2 and 3 with
+`canvas2d-grant` both live and in a recording. The browser client refuses a
+version 3 descriptor and refuses to replay a recording granting version 3.
 
 `root_view` is in every transaction, full or patch, and is complete:
 
@@ -619,7 +622,7 @@ the texture entry, so its version increases.
 
 #### Skeletons
 
-Only a `canvas2d` version 2 grant permits `skeletons`, `removed_skeletons`, the
+Only a `canvas2d` version 2 or 3 grant permits `skeletons`, `removed_skeletons`, the
 item key `skeleton` or the block `skeleton_f32` (otherwise `canvas2d-grant`).
 The optional table and removal list follow the full and patch rules for ID
 tables. Omit each when empty. Each entry has exactly these keys in order.
@@ -632,8 +635,8 @@ skeleton: id, bones, f
 float offset in `skeleton_f32`. Pack one complete base transform followed by
 one transform per bone in bone order, in table order without gaps. Compute
 `6 + 6 * bones` and the running count without overflow. A wrong `f` is
-`skeleton-offset`. The block comes last, immediately after `viewport_f32`
-when present. Its presence must match the table and its count must match
+`skeleton-offset`. The block follows `viewport_f32` when present, or the preceding block
+when absent. Its presence must match the table and its count must match
 the total (`viewport-offset` for either error). Each skeleton float must
 be finite (`meta-schema`). This finite check does not apply to `viewport_f32`.
 
@@ -649,6 +652,70 @@ numbers at or above the bone count are legal.
 In resolved companions, keep the item key in place and the nonempty table
 after `root_view`, replacing each `f` with `floats`, its array of transforms
 as consecutive numbers.
+
+#### Point lights
+
+Only a `canvas2d` version 3 grant permits `lights`, `removed_lights`, the item
+key `light_mask` or the block `light_f32` (otherwise `canvas2d-grant`). The
+optional table and removal list follow the full and patch rules for ID tables.
+Omit each when empty. Each entry has exactly these keys in order.
+
+```text
+light: id, canvas, order, blend, item_mask, z, layers, texture, f
+```
+
+`canvas` names a canvas of the resolved state (`light-ref` otherwise).
+`order` is a nonnegative integer. A negative or non-integer `order` is
+`meta-schema`. A repeated `order` in the resolved table is `light-order`.
+Point lights illuminate every canvas within the
+light's layer limits and act on an item in ascending `order`. The host walks
+the root viewport's canvases in attachment order, then canvases held only by
+other viewports in first attachment order, and each canvas's light set in
+engine iteration order (removing a light replaces it with the last light).
+If any viewport's own order differs from the table's order restricted to
+that viewport's canvases, the host reports the session-level entry with op
+`viewport_attach_canvas` and reason `canvas-light-order`, once. This can occur
+when the root holds canvas A and a second viewport holds B then A.
+
+`blend` is `add`, `sub` or `mix`. `item_mask` is a u32. `z` and `layers` each
+hold two i32 values, the minimum and maximum inclusive. A minimum above the
+maximum is legal and lights nothing. `texture` is a non-null texture ID
+following the rule for canvas texture maps (`texture-ref` otherwise). Both
+references must hold in every resolved state, including after removals or
+changes. The host lists only enabled point lights attached to a carried
+canvas and having a deliverable texture. The decoder cannot check this
+converse. A light may leave the table and later reappear under its ID.
+
+`f` is the zero-based float offset in `light_f32` (`light-offset` for a wrong
+offset). Pack 15 finite floats per listed light in table order, without gaps:
+transform (six), colour RGBA, energy, height, texture scale and texture offset
+XY. The block follows `skeleton_f32`, or the preceding block when absent.
+Presence and count errors are `viewport-offset`, nonfinite floats are
+`meta-schema`. A patch lists the complete light only on addition or when a
+field other than `f` or a bit of its floats changes.
+
+The optional item's `light_mask` is a u32, absent for the engine default of 1.
+An explicit 1 is `meta-schema`. The mask participates in item state equality.
+
+The following session-level entries (`item:null`) are legal only under
+version 3, each at most once and with the specified op. The host reports them
+when it cannot deliver that feature. An incorrect or repeated op is
+`unsupported-mismatch`.
+
+| Op | Reason |
+| --- | --- |
+| `canvas_light_set_mode` | `canvas-light-directional` |
+| `canvas_light_set_shadow_enabled` | `canvas-light-shadow` |
+| `canvas_light_set_texture` | `canvas-light-texture` |
+| `viewport_attach_canvas` | `canvas-light-order` |
+
+The existing entry `canvas_light_attach_to_canvas`, reason `canvas-light`,
+remains legal. Under version 3 it indicates lights or light masks set before
+capture started that are missing from the picture.
+
+In resolved companions, keep the item key in place and the nonempty `lights`
+table after the skeleton table (after `root_view` when there are no skeletons),
+replacing each `f` with `floats`, the array of 15 consecutive numbers.
 
 ### Rigid3D world
 
@@ -781,7 +848,7 @@ item:   id, origin, parent, children, visible, draw_index, z_index,
         z_relative, behind, clip, custom_rect, visibility_layer,
         texture_filter, texture_repeat, material, use_parent_material,
         instance_params, canvas_group, copy_to_backbuffer,
-        [use_identity_transform], [skeleton], content_version, commands
+        [use_identity_transform], [skeleton], [light_mask], content_version, commands
 ```
 
 Canvas 1 is the sole `role:"root"` canvas and can have origin `root-query`.
@@ -1156,17 +1223,17 @@ by one transform per canvas row.
 ### Lossless transaction prediction
 
 Prediction always applies to `mesh_f32`, `mesh_u8` and `mm_f32`, including
-on full transactions. It also applies to `skeleton_f32` whenever present.
+on full transactions. It also applies to `skeleton_f32` and `light_f32` whenever present.
 Each descriptor's `count` is the reconstructed
 element count. Its binary `block_len` is the encoded byte count.
 After reconstruction, `predict_check` is the 16-character lowercase
 hexadecimal XXH64 with seed zero of the concatenated plain blocks
-`mesh_f32 || mesh_u8 || mm_f32 || skeleton_f32`, omitting the last block
-when absent.
+`mesh_f32 || mesh_u8 || mm_f32 || skeleton_f32 || light_f32`, omitting
+absent optional blocks.
 
 Keep the two previous reconstructed transaction states, H1 (most recent)
 and H2, separately for each viewer. A full clears both before decoding. Unchanged units carry through
-patches. Removed meshes, multimeshes and skeletons drop their units. An emitted mesh
+patches. Removed meshes, multimeshes, skeletons and lights drop their units. An emitted mesh
 body or AABB replaces the old unit. Leaving the dynamic mesh shape drops
 the body, and an absent AABB drops that unit. An `ok` multimesh with a null
 buffer offset preserves its buffer, and leaving `ok` drops it.
@@ -1175,7 +1242,8 @@ A mesh body predicts from H1 when its surface shapes match (same number
 of surfaces and the same primitive, format, vertex and index counts).
 A mesh AABB predicts from H1 when that ID has an AABB. A multimesh buffer
 predicts from H1 when instance count and stride match. A skeleton predicts as
-one unit including its base, matching by ID and bone count. For matching
+one unit including its base, matching by ID and bone count. A light predicts
+as one unit of 15 floats, matching by ID. For matching
 units, use second order if the corresponding H2 unit also matches,
 otherwise first order. For a 32-bit float word `v`, order its unsigned
 bits with `ord(v) = v ^ 0x80000000` if the sign bit is clear, or `~v`
@@ -1192,7 +1260,7 @@ skin and indices. Separate colors from the interleaved UV attributes.
 Byte-plane transpose the geometry, positions and UV word streams.
 For a stream of `n` words, byte `j` of word `k` goes at `j*n+k`.
 Concatenate the six streams in that order. For `mesh_f32`,
-`mm_f32` and `skeleton_f32`, transpose each entire block in the same way after prediction.
+`mm_f32`, `skeleton_f32` and `light_f32`, transpose each entire block in the same way after prediction.
 A block whose offsets do not partition its plain layout is passed
 through before zero-run coding, so the offset error can be diagnosed
 after decoding.

@@ -247,11 +247,14 @@ async function runGolden24(): Promise<void> {
   );
 }
 
-async function skeletonPrediction(): Promise<void> {
+async function statePrediction(
+  name: "skeletons" | "lights",
+  block: "skeleton_f32" | "light_f32",
+): Promise<void> {
   const dir = resolve(SCRIPT_DIR, "../../protocol/golden-24/canvas2d");
-  const { records } = splitRecords(await readFile(join(dir, "skeletons.rs24")));
+  const { records } = splitRecords(await readFile(join(dir, `${name}.rs24`)));
   const expected = JSON.parse(
-    await readFile(join(dir, "skeletons.decoded.json"), "utf8"),
+    await readFile(join(dir, `${name}.decoded.json`), "utf8"),
   );
   const predictor = createRs13Unpredictor();
   for (const [seq, raw] of records.entries()) {
@@ -262,25 +265,25 @@ async function skeletonPrediction(): Promise<void> {
     const last = meta.blocks.length - 1;
     if (seq === 3) {
       const damaged = { ...raw, bytes: new Uint8Array(raw.bytes) };
-      const pose = rawRecordBlock(damaged, last);
-      pose[2] ^= 1; // first literal, leaving the zero runs intact
+      const damagedBlock = rawRecordBlock(damaged, last);
+      damagedBlock[2] ^= 1; // first literal, leaving the zero runs intact
       const rejected = predictor.transaction(damaged, meta);
       ok(
         "error" in rejected && rejected.error.startsWith("predict-check:"),
-        "a damaged pose fails its prediction check",
+        `a damaged ${block} fails its prediction check`,
       );
     }
-    // Retrying 3 uses both previous poses. Full 9 must clear both before patch 10.
+    // Retrying 3 uses both previous samples. A full clears both before the next patch.
     const result = predictor.transaction(raw, meta);
     if ("error" in result) throw new Error(result.error);
-    if (meta.blocks[last].name === "skeleton_f32") {
+    if (meta.blocks[last].name === block) {
       const plain = decodeRecord(result.raw, 24).record;
       ok(
         isDeepStrictEqual(
           plain?.blocks[last],
           expected.records[seq].blocks[last],
         ),
-        `skeleton predictor reconstructs the pose at seq ${seq}`,
+        `${block} predictor reconstructs the block at seq ${seq}`,
       );
     }
   }
@@ -302,7 +305,8 @@ async function main(): Promise<void> {
     );
   }
   await runGolden24();
-  await skeletonPrediction();
+  await statePrediction("skeletons", "skeleton_f32");
+  await statePrediction("lights", "light_f32");
   console.log(`self-test-rs2: ${checks - failures}/${checks} checks passed`);
   if (failures > 0) process.exitCode = 1;
 }

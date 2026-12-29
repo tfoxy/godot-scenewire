@@ -276,7 +276,7 @@ pub(super) fn check_session(ck: &mut Ck, meta: Value, blocks: &mut Vec<BlockDesc
     let canvas2d = if canvas2d {
         let grant = (|| {
             let g = ck.fields(at("canvas2d"), CANVAS2D_KEYS)?;
-            let version = ck.int(g.at(0)).filter(|n| matches!(n, 1 | 2))? as u8;
+            let version = ck.int(g.at(0)).filter(|n| matches!(n, 1 | 2 | 3))? as u8;
             let mipmap_blend = enum_of(ck, g.at(1), MipmapBlend::ALL, MipmapBlend::as_str)?;
             let anisotropy = ck.int(g.at(2)).filter(|n| [1, 2, 4, 8, 16].contains(n))? as u8;
             let bias = ck.doc.as_num(g.at(3))?;

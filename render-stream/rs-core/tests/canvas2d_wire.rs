@@ -54,7 +54,11 @@ fn resolve(data: &[u8], general: bool) -> Result<Vec<Value>, Error> {
 #[test]
 fn valid_recordings_resolve_to_their_companions_on_both_paths() {
     let valid = entries("valid");
-    assert_eq!(valid.len(), 7);
+    assert_eq!(valid.len(), 14);
+    check_valid(valid);
+}
+
+fn check_valid(valid: Vec<Value>) {
     for entry in valid {
         let file = entry["file"].as_str().unwrap();
         let data = read(&entry["file"]);
@@ -68,18 +72,24 @@ fn valid_recordings_resolve_to_their_companions_on_both_paths() {
                 "{file}, general {general}"
             );
         }
-        let decoded = canon::decoded_recording(&data, 24).unwrap();
         let text = read(&entry["decoded"]["file"]);
         let mut expected: Value = serde_json::from_slice(&text).unwrap();
         exact_blocks(&mut expected, &text).unwrap();
-        assert!(deep_equal(&decoded, &expected), "{file} decoded");
+        for fast in [false, true] {
+            let decoded = canon::decoded_recording_with(&data, 24, fast).unwrap();
+            assert!(deep_equal(&decoded, &expected), "{file} decoded, fast {fast}");
+        }
     }
 }
 
 #[test]
 fn invalid_recordings_report_their_code_on_both_paths() {
     let invalid = entries("invalid");
-    assert!(invalid.len() >= 94);
+    assert!(invalid.len() >= 123);
+    check_invalid(invalid);
+}
+
+fn check_invalid(invalid: Vec<Value>) {
     let mut wrong = Vec::new();
     for entry in invalid {
         let data = read(&entry["file"]);
@@ -309,5 +319,61 @@ fn damaged_pose_resyncs_at_next_full() {
             assert_eq!(snapshot(&recovering), snapshot(&good));
         }
         assert_eq!(recovering.state().seq, 10);
+    }
+}
+
+#[test]
+fn a_light_only_patch_uses_fast_parser() {
+    use render_stream_core::meta::{decode_record, DecodeBufs, TxMeta};
+    let data = read(&json!("canvas2d/lights.rs24"));
+    let records = wire::split_records(&data, 24).unwrap();
+    let mut bufs = DecodeBufs::default();
+    let mut tx = TxMeta::default();
+    let patch = &records[2];
+    decode_record(patch.bytes(&data), patch.offset, 24, &mut bufs, &mut tx).unwrap();
+    assert!(bufs.json.is_none(), "light-only patch fell back");
+    assert!(tx.items.is_empty());
+    assert_eq!(tx.lights.len(), 1);
+}
+
+#[test]
+fn damaged_light_resyncs_at_next_full() {
+    let data = read(&json!("canvas2d/lights.rs24"));
+    let records = wire::split_records(&data, 24).unwrap();
+    for general in [false, true] {
+        let new = || {
+            let mut v = Validator::new(records[0].bytes(&data), records[0].offset, options()).unwrap();
+            v.set_general_parser(general);
+            v
+        };
+        let (mut good, mut recovering) = (new(), new());
+        for (seq, r) in records.iter().enumerate().take(13).skip(1) {
+            if seq == 3 {
+                let mut bad = r.bytes(&data).to_vec();
+                let mut bufs = render_stream_core::meta::DecodeBufs::default();
+                let mut tx = render_stream_core::meta::TxMeta::default();
+                render_stream_core::meta::decode_record(&bad, r.offset, 24, &mut bufs, &mut tx).unwrap();
+                let pos = bufs.blocks[tx.light_f32.unwrap()].start;
+                // Both run and literal lengths in this 60-byte block fit one byte.
+                assert!(bad[pos + 1] > 0 && bad[pos + 1] < 128);
+                bad[pos + 2] ^= 1;
+                let err = recovering.accept(&bad, r.offset).err().unwrap();
+                assert_eq!(err.code, "predict-check");
+                assert_eq!(recovering.state().seq, 2);
+                assert_eq!(recovering.prediction_history().h1(), good.prediction_history().h1());
+                assert_eq!(recovering.prediction_history().h2(), good.prediction_history().h2());
+                recovering.transport_skip();
+            }
+            good.accept(r.bytes(&data), r.offset).unwrap();
+            if (3..11).contains(&seq) { continue; }
+            recovering.accept(r.bytes(&data), r.offset).unwrap();
+            let snapshot = |v: &Validator| {
+                let mut out = Vec::new();
+                canon::write_state(&mut out, v.state());
+                out
+            };
+            assert_eq!(snapshot(&recovering), snapshot(&good));
+        }
+        assert_eq!(recovering.state().seq, 12);
     }
 }

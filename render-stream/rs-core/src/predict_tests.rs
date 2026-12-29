@@ -423,6 +423,7 @@ fn blocks(t: &Tx) -> Blocks<'_> {
         mesh_u8: &t.mesh_u8,
         mm_f32: &t.mm_f32,
         skeleton_f32: &[],
+        light_f32: &[],
     }
 }
 
@@ -457,6 +458,7 @@ fn run(seed: u64, n: usize) -> Seen {
                 mesh_u8: &mut cu,
                 mm_f32: &mut cm,
                 skeleton_f32: &mut [],
+                light_f32: &mut [],
             },
             h1,
             h2,
@@ -487,12 +489,14 @@ fn run(seed: u64, n: usize) -> Seen {
                 mesh_u8: &cu,
                 mm_f32: &cm,
                 skeleton_f32: &[],
+                light_f32: &[],
             },
             BlocksMut {
                 mesh_f32: &mut pf,
                 mesh_u8: &mut pu,
                 mm_f32: &mut pm,
                 skeleton_f32: &mut [],
+                light_f32: &mut [],
             },
             d1,
             d2,
@@ -512,6 +516,7 @@ fn run(seed: u64, n: usize) -> Seen {
                 mesh_u8: &pu,
                 mm_f32: &pm,
                 skeleton_f32: &[],
+                light_f32: &[],
             }),
             check(blocks(&t))
         );
@@ -547,6 +552,7 @@ fn run(seed: u64, n: usize) -> Seen {
                     mesh_u8: &cu,
                     mm_f32: &cm,
                     skeleton_f32: &[],
+                    light_f32: &[],
                 },
                 dst,
                 d1,
@@ -572,6 +578,7 @@ fn run(seed: u64, n: usize) -> Seen {
                 mesh_u8: &pu,
                 mm_f32: &pm,
                 skeleton_f32: &[],
+                light_f32: &[],
             },
             false,
             &mut sd,
@@ -672,6 +679,7 @@ fn xxh64_hex_matches_the_reference() {
             mesh_u8: &[],
             mm_f32: &[],
             skeleton_f32: &[],
+            light_f32: &[],
         })),
         "ef46db3751d8e999"
     );
@@ -681,12 +689,14 @@ fn xxh64_hex_matches_the_reference() {
             mesh_u8: &[],
             mm_f32: &[],
             skeleton_f32: &[],
+            light_f32: &[],
         }),
         check(Blocks {
             mesh_f32: &[],
             mesh_u8: &[],
             mm_f32: b"a",
             skeleton_f32: &[],
+            light_f32: &[],
         })
     );
 }
@@ -878,6 +888,7 @@ fn predict_phase_bench() {
                     mesh_u8: &zr[1],
                     mm_f32: &zr[2],
                     skeleton_f32: &[],
+                    light_f32: &[],
                 };
                 code_blocks(&tx, src, dst, h1, h2, true, &mut sc, None);
             }

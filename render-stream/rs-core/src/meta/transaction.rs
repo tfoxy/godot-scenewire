@@ -171,6 +171,8 @@ pub(super) fn check_transaction(ck: &mut Ck, meta: Value, tx: &mut TxMeta) -> Re
     let has_root = ck.has_key(meta, "root_view");
     let has_skeletons = ck.has_key(meta, "skeletons");
     let removes_skeletons = ck.has_key(meta, "removed_skeletons");
+    let has_lights = ck.has_key(meta, "lights");
+    let removes_lights = ck.has_key(meta, "removed_lights");
     // /13's `predict_check`, on every transaction, right
     // before `blocks` (after `shader_time` when present).
     // render-stream.md "Non-root viewports": /16's optional `removed_viewports` and
@@ -194,6 +196,8 @@ pub(super) fn check_transaction(ck: &mut Ck, meta: Value, tx: &mut TxMeta) -> Re
         (has_root, "root_view"),
         (has_skeletons, "skeletons"),
         (removes_skeletons, "removed_skeletons"),
+        (has_lights, "lights"),
+        (removes_lights, "removed_lights"),
         (has_time, "shader_time"),
         (has_rv, "removed_viewports"),
         (has_vp, "viewports"),
@@ -226,6 +230,8 @@ pub(super) fn check_transaction(ck: &mut Ck, meta: Value, tx: &mut TxMeta) -> Re
         + has_root as usize
         + has_skeletons as usize
         + removes_skeletons as usize
+        + has_lights as usize
+        + removes_lights as usize
         + has_rv as usize
         + has_vp as usize
         + 1;
@@ -458,15 +464,24 @@ pub(super) fn check_transaction(ck: &mut Ck, meta: Value, tx: &mut TxMeta) -> Re
             ITEM_KEYS
         };
         // One key more than usual, else the search of every item for it is spared.
-        let skeleton = ck.doc.obj(iv).is_some_and(|e| e.len() > 2 * ikeys.len())
-            && ck.has_key(iv, "skeleton");
-        let mut with_skeleton;
-        let ikeys = if skeleton {
-            with_skeleton = [""; ITEM_KEYS_IDENTITY.len() + 1];
-            let at = ikeys.len() - 2;
-            with_skeleton[..at].copy_from_slice(&ikeys[..at]);
-            with_skeleton[at..at + 3].copy_from_slice(&["skeleton", "content_version", "commands"]);
-            &with_skeleton[..at + 3]
+        let extra = ck.doc.obj(iv).map_or(0, |e| e.len().saturating_sub(2 * ikeys.len()) / 2);
+        let skeleton = extra > 0 && ck.has_key(iv, "skeleton");
+        let light_mask = extra > usize::from(skeleton) && ck.has_key(iv, "light_mask");
+        let mut with_extra;
+        let ikeys = if skeleton || light_mask {
+            with_extra = [""; ITEM_KEYS_IDENTITY.len() + 2];
+            let mut at = ikeys.len() - 2;
+            with_extra[..at].copy_from_slice(&ikeys[..at]);
+            if skeleton {
+                with_extra[at] = "skeleton";
+                at += 1;
+            }
+            if light_mask {
+                with_extra[at] = "light_mask";
+                at += 1;
+            }
+            with_extra[at..at + 2].copy_from_slice(&["content_version", "commands"]);
+            &with_extra[..at + 2]
         } else {
             ikeys
         };
@@ -513,7 +528,8 @@ pub(super) fn check_transaction(ck: &mut Ck, meta: Value, tx: &mut TxMeta) -> Re
                     canvas_group: None,
                     copy_to_backbuffer: None,
                     use_identity_transform: identity,
-                    skeleton: if skeleton { Some(ck.id1(itf.at(cv_at - 1))?) } else { None },
+                    skeleton: if skeleton { Some(ck.id1(itf.at(cv_at - 1 - usize::from(light_mask)))?) } else { None },
+                    light_mask: if light_mask { ck.id(itf.at(cv_at - 1)).filter(|&mask| mask != 1)? } else { 1 },
                     content_version,
                     commands: None,
                 },
@@ -815,6 +831,38 @@ pub(super) fn check_transaction(ck: &mut Ck, meta: Value, tx: &mut TxMeta) -> Re
     {
         return Err(ck.schema("removed_skeletons must be a nonempty array of integers"));
     }
+    if has_lights {
+        let Some(entries) = ck.arr(f.at(keys.iter().position(|&k| k == "lights").unwrap())).filter(|s| !s.is_empty()) else {
+            return Err(ck.schema("lights must be a nonempty array"));
+        };
+        for &entry in entries {
+            let light = (|| {
+                let fields = ck.fields(entry, &["id", "canvas", "order", "blend", "item_mask", "z", "layers", "texture", "f"])?;
+                let range = |v| {
+                    let a = ck.arr(v)?;
+                    if a.len() != 2 { return None; }
+                    Some([i32::try_from(ck.int(a[0])?).ok()?, i32::try_from(ck.int(a[1])?).ok()?])
+                };
+                Some(LightMeta {
+                    id: ck.id1(fields.at(0))?,
+                    canvas: ck.id1(fields.at(1))?,
+                    order: ck.uint(fields.at(2))?,
+                    blend: enum_of(ck, fields.at(3), LightBlend::ALL, LightBlend::as_str)?,
+                    item_mask: ck.id(fields.at(4))?,
+                    z: range(fields.at(5))?,
+                    layers: range(fields.at(6))?,
+                    texture: ck.id1(fields.at(7))?,
+                    f: ck.uint(fields.at(8))?,
+                })
+            })();
+            tx.lights.push(light.ok_or_else(|| ck.schema("invalid light entry"))?);
+        }
+    }
+    if removes_lights && (!ck.int_array(f.at(keys.iter().position(|&k| k == "removed_lights").unwrap()), &mut tx.removed_lights)
+        || tx.removed_lights.is_empty())
+    {
+        return Err(ck.schema("removed_lights must be a nonempty array of integers"));
+    }
     if has_time {
         let at = keys.iter().position(|&k| k == "shader_time").unwrap();
         let t = (|| {
@@ -872,6 +920,10 @@ pub(super) fn check_transaction(ck: &mut Ck, meta: Value, tx: &mut TxMeta) -> Re
         && entries.last().and_then(|&entry| ck.doc.get(entry, "name"))
             .and_then(|v| ck.string(v)) == Some(b"rigid3d");
     let listed = entries.len() - usize::from(tx.has_rigid3d);
+    let light = listed > n && entries.get(listed - 1)
+        .and_then(|&entry| ck.doc.get(entry, "name"))
+        .and_then(|v| ck.string(v)) == Some(b"light_f32");
+    let listed = listed - usize::from(light);
     let skeleton = listed > n && entries.get(listed - 1)
         .and_then(|&entry| ck.doc.get(entry, "name"))
         .and_then(|v| ck.string(v)) == Some(b"skeleton_f32");
@@ -887,8 +939,8 @@ pub(super) fn check_transaction(ck: &mut Ck, meta: Value, tx: &mut TxMeta) -> Re
         tx.has_pt_f32 = pt;
         tx.has_viewport_f32 = listed == n + 2 || !pt;
     }
-    let mut names = [""; 13];
-    let mut types_buf = [BlockType::F32; 13];
+    let mut names = [""; 14];
+    let mut types_buf = [BlockType::F32; 14];
     names[..n].copy_from_slice(&TRANSACTION_BLOCK_NAMES[..n]);
     types_buf[..n].copy_from_slice(&TRANSACTION_BLOCK_TYPES[..n]);
     if tx.has_pt_f32 {
@@ -904,6 +956,11 @@ pub(super) fn check_transaction(ck: &mut Ck, meta: Value, tx: &mut TxMeta) -> Re
     if skeleton {
         tx.skeleton_f32 = Some(n);
         names[n] = "skeleton_f32";
+        n += 1;
+    }
+    if light {
+        tx.light_f32 = Some(n);
+        names[n] = "light_f32";
         n += 1;
     }
     if tx.has_rigid3d {

@@ -440,6 +440,20 @@ impl Validator {
                         && t.target.and_then(|tg| st.textures.get(&tg)).is_some_and(plain))
             })
         };
+        if !st.lights.is_empty() {
+            let mut orders = std::collections::HashSet::new();
+            for light in st.lights.values() {
+                if !st.canvases.contains_key(&light.canvas) {
+                    return Err(Error::new("light-ref", format!("{w}: light {} names absent canvas {}", light.id, light.canvas)));
+                }
+                if !orders.insert(light.order) {
+                    return Err(Error::new("light-order", format!("{w}: light order {} is repeated", light.order)));
+                }
+                if !may_be_map(light.texture) {
+                    return Err(Error::new("texture-ref", format!("{w}: light {} names invalid texture {}", light.id, light.texture)));
+                }
+            }
+        }
         let mut check: Vec<Id> = Vec::new();
         let changed = tx.textures.iter().map(|t| t.id);
         for id in changed.chain(self.removed.textures.iter().copied()) {
@@ -496,6 +510,7 @@ impl Validator {
         let mut declared_stack = false;
         let mut declared_snap = false;
         let mut declared_channel = false;
+        let mut declared_light_ops = [false; 4];
         // Under `canvas2d` the snap flags are this transaction's, not the session's.
         let snap_declared = tx
             .root_view
@@ -548,6 +563,17 @@ impl Validator {
                     return Err(mm(format!(
                         "non-root-viewport entry (op {op}) under \"viewports\":\"on\" (the host captures non-root viewports)"
                     )));
+                }
+                if let Some(want) = light_unsupported_op(reason) {
+                    let index = match reason {
+                        "canvas-light-directional" => 0,
+                        "canvas-light-shadow" => 1,
+                        "canvas-light-texture" => 2,
+                        _ => 3,
+                    };
+                    if op != want || std::mem::replace(&mut declared_light_ops[index], true) {
+                        return Err(mm(format!("{reason} entry names wrong or repeated op {op}, expected {want}")));
+                    }
                 }
                 match reason {
                     "canvas-stacking-tie" => {

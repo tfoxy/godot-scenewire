@@ -402,6 +402,7 @@ fn measure_motion(
             | Undo::Shader(..)
             | Undo::Material(..)
             | Undo::Skeleton(..)
+            | Undo::Light(..)
             | Undo::Canvas2d(..) => {
                 m.changes |= Change::RESOURCE
             }
@@ -503,6 +504,7 @@ struct Removed {
     /// /16.
     viewports: Vec<Id>,
     skeletons: Vec<Id>,
+    lights: Vec<Id>,
 }
 
 impl Removed {
@@ -517,6 +519,7 @@ impl Removed {
         self.particles.clear();
         self.viewports.clear();
         self.skeletons.clear();
+        self.lights.clear();
     }
 }
 
@@ -533,6 +536,7 @@ enum Undo {
     /// /16.
     Viewport(Id, Option<ViewportSurface>),
     Skeleton(Id, Option<Skeleton>),
+    Light(Id, Option<Light>),
     /// `canvas2d`: the previous root view, and the previous globals when they changed.
     Canvas2d(Option<RootView>, Option<Vec<Param>>),
 }

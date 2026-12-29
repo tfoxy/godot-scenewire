@@ -108,6 +108,10 @@ export type UnsupportedReason =
   | "unknown-material"
   | "param-type"
   | "canvas-light"
+  | "canvas-light-directional"
+  | "canvas-light-shadow"
+  | "canvas-light-texture"
+  | "canvas-light-order"
   | "canvas-stacking-tie"
   | "canvas-repeat"
   | "canvas-follow-viewport"
@@ -774,6 +778,7 @@ export interface TransactionItem {
   /** Present only when true. */
   use_identity_transform?: true;
   skeleton?: number;
+  light_mask?: number;
   content_version: number;
   commands: Command[] | null;
 }
@@ -799,7 +804,7 @@ export interface TransactionCanvas {
 
 /** render-stream.md "Canvas 2D": the session's `canvas2d` grant. */
 export interface Canvas2dGrant {
-  version: 1 | 2;
+  version: 1 | 2 | 3;
   mipmap_blend: "nearest" | "linear";
   anisotropy: 1 | 2 | 4 | 8 | 16;
   mipmap_bias: number;
@@ -1043,6 +1048,18 @@ export interface TransactionSkeleton {
   f: number;
 }
 
+export interface TransactionLight {
+  id: number;
+  canvas: number;
+  order: number;
+  blend: "add" | "sub" | "mix";
+  item_mask: number;
+  z: [number, number];
+  layers: [number, number];
+  texture: number;
+  f: number;
+}
+
 export interface TransactionMeta {
   type: "transaction";
   seq: number;
@@ -1068,6 +1085,8 @@ export interface TransactionMeta {
   root_view?: TransactionRootView;
   skeletons?: TransactionSkeleton[];
   removed_skeletons?: number[];
+  lights?: TransactionLight[];
+  removed_lights?: number[];
   /** Present when an ok shader uses time. The host's shader time is the last param_f64 float. */
   shader_time?: { f: number };
   /** new at /11 (PM1, 1): present only when non-empty,
@@ -1893,6 +1912,7 @@ export const PT_F32_BLOCK = 9;
  * present), type "f32". */
 export const VIEWPORT_F32_NAME = "viewport_f32";
 const SKELETON_F32_NAME = "skeleton_f32";
+const LIGHT_F32_NAME = "light_f32";
 /** The decoded index of pt_f32 in a transaction, or -1 when it has none (at /16 block 9 may be
  * viewport_f32 instead). A meta without descriptors (a caller's synthetic transaction) keeps the
  * positional block 9. */
@@ -1907,9 +1927,9 @@ export function viewportF32Index(meta: {
   blocks?: readonly BlockDescriptor[];
 }): number {
   if (!Array.isArray(meta.blocks)) return -1;
-  const i =
-    meta.blocks.length -
-    (meta.blocks.at(-1)?.name === SKELETON_F32_NAME ? 2 : 1);
+  let i = meta.blocks.length - 1;
+  if (meta.blocks[i]?.name === LIGHT_F32_NAME) i--;
+  if (meta.blocks[i]?.name === SKELETON_F32_NAME) i--;
   return i >= 9 && meta.blocks[i]?.name === VIEWPORT_F32_NAME ? i : -1;
 }
 
@@ -2054,6 +2074,10 @@ const SESSION_UNSUPPORTED_REASONS = [
   "extra-canvas",
   "degenerate-host-size",
   "canvas-light",
+  "canvas-light-directional",
+  "canvas-light-shadow",
+  "canvas-light-texture",
+  "canvas-light-order",
   "canvas-stacking-tie",
   "canvas-repeat",
   "canvas-follow-viewport",
@@ -2064,6 +2088,13 @@ const SESSION_UNSUPPORTED_REASONS = [
   "viewport-hdr-2d",
   "viewport-msaa-2d",
 ] as const;
+const LIGHT_REASON_OPS: Readonly<Record<string, string>> = {
+  "canvas-light-directional": "canvas_light_set_mode",
+  "canvas-light-shadow": "canvas_light_set_shadow_enabled",
+  "canvas-light-texture": "canvas_light_set_texture",
+  "canvas-light-order": "viewport_attach_canvas",
+};
+
 const VIEWPORT_REASON_OPS: Readonly<Record<string, string>> = {
   "viewport-3d": "viewport_attach_camera",
   "viewport-hdr-2d": "viewport_set_use_hdr_2d",
@@ -2587,7 +2618,7 @@ function checkSessionSchema(
     if (
       !isPlainObject(grant) ||
       !hasExactKeys(grant, CANVAS2D_KEYS) ||
-      (grant.version !== 1 && grant.version !== 2) ||
+      (grant.version !== 1 && grant.version !== 2 && grant.version !== 3) ||
       !isOneOf(grant.mipmap_blend, ["nearest", "linear"] as const) ||
       ![1, 2, 4, 8, 16].some((n) => n === grant.anisotropy) ||
       !isBinary32(grant.mipmap_bias)
@@ -3512,6 +3543,50 @@ function checkCanvas2dKeys(
     (!isIntArray(meta.removed_skeletons) || meta.removed_skeletons.length === 0)
   )
     return err("removed_skeletons must be a nonempty array of integers");
+  if ("lights" in meta) {
+    if (!Array.isArray(meta.lights) || meta.lights.length === 0)
+      return err("lights must be a nonempty array");
+    const u32 = (v: unknown): v is number =>
+      isInt(v) && v >= 0 && v <= 0xffffffff;
+    const id = (v: unknown) => u32(v) && v !== 0;
+    const range = (v: unknown) =>
+      isIntArray(v) &&
+      v.length === 2 &&
+      v.every((n) => n >= -0x80000000 && n <= 0x7fffffff);
+    for (const light of meta.lights) {
+      if (
+        !isPlainObject(light) ||
+        !hasExactKeys(light, [
+          "id",
+          "canvas",
+          "order",
+          "blend",
+          "item_mask",
+          "z",
+          "layers",
+          "texture",
+          "f",
+        ]) ||
+        !id(light.id) ||
+        !id(light.canvas) ||
+        !isInt(light.order) ||
+        light.order < 0 ||
+        !isOneOf(light.blend, ["add", "sub", "mix"] as const) ||
+        !u32(light.item_mask) ||
+        !range(light.z) ||
+        !range(light.layers) ||
+        !id(light.texture) ||
+        !isInt(light.f) ||
+        light.f < 0
+      )
+        return err("invalid light entry");
+    }
+  }
+  if (
+    "removed_lights" in meta &&
+    (!isIntArray(meta.removed_lights) || meta.removed_lights.length === 0)
+  )
+    return err("removed_lights must be a nonempty array of integers");
   return [];
 }
 
@@ -3556,6 +3631,8 @@ function checkTransactionSchema(
     // `canvas2d`: after particle_emits and before shader_time. The keys are read whatever the
     // session says; the validator checks them against its grant.
     for (const key of [
+      "removed_lights",
+      "lights",
       "removed_skeletons",
       "skeletons",
       "root_view",
@@ -3612,7 +3689,9 @@ function checkTransactionSchema(
     "removed_globals" in meta ||
     "root_view" in meta ||
     "skeletons" in meta ||
-    "removed_skeletons" in meta;
+    "removed_skeletons" in meta ||
+    "lights" in meta ||
+    "removed_lights" in meta;
   const checkViewportKeys = (): string[] => {
     if (!isLowerHex(meta.predict_check, 16))
       return err('"predict_check" is not 16 lowercase hex digits');
@@ -3876,6 +3955,24 @@ function checkTransactionSchema(
         itemKeys,
         hasIdentity ? "use_identity_transform" : "copy_to_backbuffer",
         "skeleton",
+      );
+    }
+    if (isPlainObject(it) && "light_mask" in it) {
+      if (
+        !isInt(it.light_mask) ||
+        it.light_mask < 0 ||
+        it.light_mask > 0xffffffff ||
+        it.light_mask === 1
+      )
+        return err("invalid light_mask");
+      itemKeys = keysWith(
+        itemKeys,
+        "skeleton" in it
+          ? "skeleton"
+          : hasIdentity
+            ? "use_identity_transform"
+            : "copy_to_backbuffer",
+        "light_mask",
       );
     }
     if (
@@ -4200,6 +4297,11 @@ function checkTransactionSchema(
   // Peel off the optional blocks in reverse wire order. The validator checks
   // their presence and counts against the tables.
   let txBlocks = meta.blocks as BlockDescriptor[];
+  if (txBlocks.length > 9 && txBlocks.at(-1)?.name === LIGHT_F32_NAME) {
+    if (txBlocks.at(-1)?.type !== "f32")
+      return err("light_f32 must have type f32");
+    txBlocks = txBlocks.slice(0, -1);
+  }
   if (txBlocks.length > 9 && txBlocks.at(-1)?.name === SKELETON_F32_NAME) {
     if (txBlocks.at(-1)?.type !== "f32")
       return err("skeleton_f32 must have type f32");
@@ -5455,6 +5557,7 @@ interface Rs13State {
   aabb: Map<unknown, Uint8Array>;
   mm: Map<unknown, Rs13Buffer>;
   skeleton: Map<unknown, Uint8Array>;
+  light: Map<unknown, Uint8Array>;
 }
 
 function rs13EmptyState(): Rs13State {
@@ -5463,6 +5566,7 @@ function rs13EmptyState(): Rs13State {
     aabb: new Map(),
     mm: new Map(),
     skeleton: new Map(),
+    light: new Map(),
   };
 }
 
@@ -5472,6 +5576,7 @@ function rs13CopyState(r: Rs13State): Rs13State {
     aabb: new Map(r.aabb),
     mm: new Map(r.mm),
     skeleton: new Map(r.skeleton),
+    light: new Map(r.light),
   };
 }
 
@@ -5624,6 +5729,27 @@ function skeletonLayout(
   return start === count ? units : "viewport-offset";
 }
 
+function lightLayout(
+  entries: unknown[] | null,
+  count: number,
+):
+  | Array<{ id: number; start: number; end: number }>
+  | "light-offset"
+  | "viewport-offset" {
+  if (!entries) return "viewport-offset";
+  const units = [];
+  let start = 0;
+  for (const pose of entries) {
+    if (!isPlainObject(pose) || !isInt(pose.id) || pose.f !== start)
+      return "light-offset";
+    const end = start + 15;
+    if (!Number.isSafeInteger(end)) return "viewport-offset";
+    units.push({ id: pose.id, start, end });
+    start = end;
+  }
+  return start === count ? units : "viewport-offset";
+}
+
 const RS13_EMPTY = new Uint8Array(0);
 
 /** R(T) from R(T-1) (empty for a full) and T's /12 blocks. */
@@ -5706,6 +5832,14 @@ function rs13Advance(
   }
   for (const id of rs13List(meta, "removed_skeletons") ?? [])
     r.skeleton.delete(id);
+  const lights = blocks12.get(LIGHT_F32_NAME);
+  if (lights) {
+    const units = lightLayout(rs13List(meta, "lights"), lights.length / 4);
+    if (typeof units !== "string")
+      for (const { id, start, end } of units)
+        r.light.set(id, lights.slice(4 * start, 4 * end));
+  }
+  for (const id of rs13List(meta, "removed_lights") ?? []) r.light.delete(id);
   return r;
 }
 
@@ -5746,7 +5880,7 @@ class Rs13History {
 
 /** One predicted unit of a transaction. */
 export interface Rs13TraceUnit {
-  block: "mesh_u8" | "mesh_f32" | "mm_f32" | "skeleton_f32";
+  block: "mesh_u8" | "mesh_f32" | "mm_f32" | "skeleton_f32" | "light_f32";
   id: unknown;
   /** 0 raw, 1 first order, 2 second order. */
   order: 0 | 1 | 2;
@@ -5935,12 +6069,38 @@ function rs13CodeBlocks(
   const poses = blocks.get(SKELETON_F32_NAME);
   if (poses) {
     const units = skeletonLayout(rs13List(meta, "skeletons"), poses.length / 4);
+    if (typeof units !== "string") {
+      const buf = inverse ? rs13Untranspose4(poses) : poses.slice();
+      for (const { id, start, end } of units) {
+        const seg = buf.slice(4 * start, 4 * end);
+        const first = h1.skeleton.get(id);
+        const second = h2.skeleton.get(id);
+        const base = first?.length === seg.length ? first : null;
+        const prev = base && second?.length === seg.length ? second : null;
+        buf.set(
+          inverse
+            ? rs13UnpredictWords(seg, base, prev)
+            : rs13PredictWords(seg, base, prev),
+          4 * start,
+        );
+        trace?.push({
+          block: SKELETON_F32_NAME,
+          id,
+          order: rs13Order(base, prev),
+        });
+      }
+      out.set(SKELETON_F32_NAME, inverse ? buf : rs13Transpose4(buf));
+    }
+  }
+  const lights = blocks.get(LIGHT_F32_NAME);
+  if (lights) {
+    const units = lightLayout(rs13List(meta, "lights"), lights.length / 4);
     if (typeof units === "string") return out;
-    const buf = inverse ? rs13Untranspose4(poses) : poses.slice();
+    const buf = inverse ? rs13Untranspose4(lights) : lights.slice();
     for (const { id, start, end } of units) {
       const seg = buf.slice(4 * start, 4 * end);
-      const first = h1.skeleton.get(id);
-      const second = h2.skeleton.get(id);
+      const first = h1.light.get(id);
+      const second = h2.light.get(id);
       const base = first?.length === seg.length ? first : null;
       const prev = base && second?.length === seg.length ? second : null;
       buf.set(
@@ -5950,12 +6110,12 @@ function rs13CodeBlocks(
         4 * start,
       );
       trace?.push({
-        block: SKELETON_F32_NAME,
+        block: LIGHT_F32_NAME,
         id,
         order: rs13Order(base, prev),
       });
     }
-    out.set(SKELETON_F32_NAME, inverse ? buf : rs13Transpose4(buf));
+    out.set(LIGHT_F32_NAME, inverse ? buf : rs13Transpose4(buf));
   }
   return out;
 }
@@ -5968,6 +6128,7 @@ function rs13CheckHex(blocks12: Map<string, Uint8Array>): string {
       blocks12.get("mesh_u8") ?? RS13_EMPTY,
       blocks12.get("mm_f32") ?? RS13_EMPTY,
       blocks12.get(SKELETON_F32_NAME) ?? RS13_EMPTY,
+      blocks12.get(LIGHT_F32_NAME) ?? RS13_EMPTY,
     ]),
   );
 }
@@ -5988,6 +6149,7 @@ const RS13_PREDICTED_BLOCKS = [
   "mesh_u8",
   "mm_f32",
   SKELETON_F32_NAME,
+  LIGHT_F32_NAME,
 ] as const;
 const RS13_PREDICTED_SET: ReadonlySet<string> = new Set(RS13_PREDICTED_BLOCKS);
 
@@ -7043,6 +7205,7 @@ export interface ResolvedItem {
   /** UIT: present (true) only when the item set it. */
   use_identity_transform?: true;
   skeleton?: number;
+  light_mask?: number;
   content_version: number;
   xform: [number, number, number, number, number, number];
   modulate: [number, number, number, number];
@@ -7200,6 +7363,10 @@ export interface ResolvedSkeleton {
   floats: number[];
 }
 
+export interface ResolvedLight extends Omit<TransactionLight, "f"> {
+  floats: number[];
+}
+
 export interface ResolvedState {
   canvases: Map<number, ResolvedCanvas>;
   items: Map<number, ResolvedItem>;
@@ -7219,6 +7386,7 @@ export interface ResolvedState {
   globals?: ResolvedParam[];
   root_view?: ResolvedRootView;
   skeletons?: Map<number, ResolvedSkeleton>;
+  lights?: Map<number, ResolvedLight>;
 }
 
 export function emptyResolvedState(): ResolvedState {
@@ -7685,6 +7853,7 @@ function liftItem(
       ? { use_identity_transform: true as const }
       : {}),
     ...(it.skeleton === undefined ? {} : { skeleton: it.skeleton }),
+    ...(it.light_mask === undefined ? {} : { light_mask: it.light_mask }),
     content_version: it.content_version,
     xform: itemF32.slice(0, 6) as [
       number,
@@ -8142,6 +8311,15 @@ export function applyTransaction(
         floats: floats.slice(f, f + 6 * (bones + 1)),
       });
   }
+  let lights = meta.encoding === "full" ? undefined : base.lights;
+  if (meta.lights || meta.removed_lights) {
+    lights = new Map(lights);
+    for (const id of meta.removed_lights ?? []) lights.delete(id);
+    const floats =
+      blocks[meta.blocks.findIndex((b) => b.name === LIGHT_F32_NAME)] ?? [];
+    for (const { f, ...light } of meta.lights ?? [])
+      lights.set(light.id, { ...light, floats: floats.slice(f, f + 15) });
+  }
   // `canvas2d`: `root_view` is complete, `globals` is a table keyed by name.
   let canvas2d: Pick<ResolvedState, "globals" | "root_view"> = {};
   if (meta.root_view !== undefined) {
@@ -8178,6 +8356,7 @@ export function applyTransaction(
     default_texture_repeat: meta.default_texture_repeat,
     ...canvas2d,
     ...(skeletons?.size ? { skeletons } : {}),
+    ...(lights?.size ? { lights } : {}),
   };
 }
 
@@ -8219,6 +8398,10 @@ export function sortedResolvedSkeletons(
   state: ResolvedState,
 ): ResolvedSkeleton[] {
   return [...(state.skeletons?.values() ?? [])].sort((a, b) => a.id - b.id);
+}
+
+export function sortedResolvedLights(state: ResolvedState): ResolvedLight[] {
+  return [...(state.lights?.values() ?? [])].sort((a, b) => a.id - b.id);
 }
 
 export function sortedResolvedViewports(
@@ -8956,6 +9139,22 @@ function checkResolvedInvariants(
           plain(textureById.get(t.target)))
       );
     };
+    const orders = new Set<number>();
+    for (const light of state.lights?.values() ?? []) {
+      if (!state.canvases.has(light.canvas))
+        return [
+          `light-ref: ${where}: light ${light.id} names absent canvas ${light.canvas}`,
+        ];
+      if (orders.has(light.order))
+        return [
+          `light-order: ${where}: light order ${light.order} is repeated`,
+        ];
+      orders.add(light.order);
+      if (!mayBeMap(light.texture))
+        return [
+          `texture-ref: ${where}: light ${light.id} names invalid texture ${light.texture}`,
+        ];
+    }
     for (const t of textures) {
       for (const map of [t.canvas?.normal, t.canvas?.specular]) {
         if (typeof map === "number" && !mayBeMap(map))
@@ -9192,6 +9391,7 @@ function checkResolvedInvariants(
   let declaredStackingTie = false;
   let declaredSnap2d = false;
   let declaredChannel = false;
+  const declaredLightOps = new Set<string>();
   for (const entry of meta.unsupported) {
     if (entry.item === null) {
       if (itemLevelStarted) {
@@ -9215,6 +9415,14 @@ function checkResolvedInvariants(
       // it outright, exactly as /5 rejects unsupported-state naming canvas_item_set_material.
       // each viewport-* reason has one op, and under "viewports":"on" the
       // host captures non-root viewports, so non-root-viewport never occurs.
+      const lightOp = LIGHT_REASON_OPS[entry.reason];
+      if (lightOp !== undefined) {
+        if (entry.op !== lightOp || declaredLightOps.has(entry.op))
+          return [
+            `unsupported-mismatch: ${where}: ${entry.reason} entry names wrong or repeated op ${entry.op}, expected ${lightOp}`,
+          ];
+        declaredLightOps.add(entry.op);
+      }
       const viewportOp = VIEWPORT_REASON_OPS[entry.reason];
       if (viewportOp !== undefined && entry.op !== viewportOp) {
         return [
@@ -11133,6 +11341,15 @@ export function createRecordingValidator(
       const poseIndex = meta.blocks.findIndex(
         (b) => b.name === SKELETON_F32_NAME,
       );
+      const lightIndex = meta.blocks.findIndex(
+        (b) => b.name === LIGHT_F32_NAME,
+      );
+      const hasLightData =
+        lightIndex >= 0 ||
+        meta.lights !== undefined ||
+        meta.removed_lights !== undefined ||
+        meta.items.some((it) => it.light_mask !== undefined) ||
+        meta.unsupported?.some((u) => LIGHT_REASON_OPS[u.reason] !== undefined);
       const hasSkeletonData =
         poseIndex >= 0 ||
         meta.skeletons !== undefined ||
@@ -11140,7 +11357,8 @@ export function createRecordingValidator(
         meta.items.some((it) => it.skeleton !== undefined);
       if (
         grantMismatch ||
-        (hasSkeletonData && sessionMeta.canvas2d?.version !== 2)
+        (hasSkeletonData && (sessionMeta.canvas2d?.version ?? 0) < 2) ||
+        (hasLightData && (sessionMeta.canvas2d?.version ?? 0) < 3)
       ) {
         return [
           `canvas2d-grant: record at offset ${offset}: a transaction key or a "canvas" shape does not match the session's canvas2d grant`,
@@ -11203,6 +11421,12 @@ export function createRecordingValidator(
             offset,
           ),
         ],
+        ...checkIdOrdering("lights", meta.lights ?? [], offset),
+        ...checkIdListAscendingNoDup(
+          "removed_lights",
+          meta.removed_lights ?? [],
+          offset,
+        ),
         ...checkIdOrdering("skeletons", meta.skeletons ?? [], offset),
         ...checkIdListAscendingNoDup(
           "removed_skeletons",
@@ -11516,6 +11740,22 @@ export function createRecordingValidator(
         if (!poses.every(Number.isFinite))
           return [
             `meta-schema: record at offset ${offset}: nonfinite skeleton transform`,
+          ];
+      }
+      if (meta.lights !== undefined || lightIndex >= 0) {
+        if (meta.lights === undefined || lightIndex < 0)
+          return [
+            `viewport-offset: record at offset ${offset}: lights and light_f32 must occur together`,
+          ];
+        const lights = (decoded.record.blocks as number[][])[lightIndex];
+        const layout = lightLayout(meta.lights, lights.length);
+        if (typeof layout === "string")
+          return [
+            `${layout}: record at offset ${offset}: invalid light_f32 layout`,
+          ];
+        if (!lights.every(Number.isFinite))
+          return [
+            `meta-schema: record at offset ${offset}: nonfinite light value`,
           ];
       }
       const resolveT0 = timer ? timer.now() : 0;
@@ -11885,7 +12125,7 @@ export function createRecordingValidator(
         offset,
       );
       if (vpErrors.length > 0) return vpErrors;
-      if (sessionMeta.canvas2d?.version === 2) {
+      if ((sessionMeta.canvas2d?.version ?? 0) >= 2) {
         for (const it of nextState.items.values())
           if (
             it.skeleton !== undefined &&
@@ -12156,6 +12396,7 @@ function checkPatchRules(
       (meta.removed_particles?.length ?? 0) > 0 ||
       (meta.removed_viewports?.length ?? 0) > 0 ||
       (meta.removed_skeletons?.length ?? 0) > 0 ||
+      (meta.removed_lights?.length ?? 0) > 0 ||
       (meta.removed_globals?.length ?? 0) > 0
     ) {
       return [
@@ -12375,6 +12616,19 @@ function checkPatchRules(
           `patch-removed: record at offset ${offset}: skeleton ${id} is both removed and present`,
         ];
   }
+  if (meta.removed_lights) {
+    const removed = new Set(meta.removed_lights);
+    for (const id of removed)
+      if (!baseState.lights?.has(id))
+        return [
+          `patch-removed: record at offset ${offset}: removed light ${id} is absent from the base`,
+        ];
+    for (const { id } of meta.lights ?? [])
+      if (removed.has(id))
+        return [
+          `patch-removed: record at offset ${offset}: light ${id} is both removed and present`,
+        ];
+  }
   // removed_viewports are ids of the base table, never also in
   // viewports.
   const removedViewportSet = new Set<number>();
@@ -12458,6 +12712,7 @@ export interface ResolvedTransaction {
     globals?: ResolvedParam[];
     root_view?: ResolvedRootView;
     skeletons?: ResolvedSkeleton[];
+    lights?: ResolvedLight[];
     /** new at /16: present only when the viewport table is
      * non-empty, right after "particles". */
     viewports?: ResolvedViewport[];
@@ -12590,6 +12845,7 @@ export function resolveRecording(
         ...(state.skeletons?.size
           ? { skeletons: sortedResolvedSkeletons(state) }
           : {}),
+        ...(state.lights?.size ? { lights: sortedResolvedLights(state) } : {}),
         ...(state.viewports.size > 0
           ? { viewports: sortedResolvedViewports(state) }
           : {}),

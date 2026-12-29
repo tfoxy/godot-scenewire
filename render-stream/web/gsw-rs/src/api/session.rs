@@ -135,6 +135,9 @@ impl GswRs {
             },
         };
         let mut v = Validator::new(span.bytes(&self.data), span.offset, opts).map_err(fail)?;
+        if v.session().canvas2d.is_some_and(|grant| grant.version > 2) {
+            return Err("canvas2d-grant: this consumer does not take the canvas2d grant".into());
+        }
         if self.opts.parameters_only {
             v = v.parameters_only();
         }

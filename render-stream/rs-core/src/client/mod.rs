@@ -134,9 +134,9 @@ impl HelloParams {
             out["input_echo"] = true.into();
         }
         if let Some(version) = f.get("canvas2d") {
-            out["canvas2d"] = json_integer(version, 2)
+            out["canvas2d"] = json_integer(version, 3)
                 .filter(|v| *v >= 1)
-                .ok_or("render-stream client: canvas2d must be 1 or 2")?
+                .ok_or("render-stream client: canvas2d must be 1, 2 or 3")?
                 .into();
         }
         if let Some(version) = f.get("rigid3d") {
@@ -321,7 +321,7 @@ pub fn resolve_descriptor(value: &Value, origin: &str) -> Result<Value, Endpoint
     let canvas2d = e
         .get("canvas2d")
         .map(|v| {
-            json_integer(v, 2).filter(|v| *v >= 1).ok_or_else(|| fail("canvas2d must be 1 or 2"))
+            json_integer(v, 3).filter(|v| *v >= 1).ok_or_else(|| fail("canvas2d must be 1, 2 or 3"))
         })
         .transpose()?;
     let base = endpoint::origin(origin).map_err(resolution_error("origin"))?;
@@ -655,12 +655,18 @@ mod tests {
             )
             .trim_end()
         );
-        for bad in [json!(3), json!(true), json!(0), json!("1"), json!(null)] {
+        let mut v3 = facts.clone();
+        v3["canvas2d"] = 3.into();
+        assert_eq!(
+            encode(&v3).unwrap(),
+            include_str!("../../../protocol/golden-24/canvas2d/control/valid/hello-canvas2d-v3.json").trim_end()
+        );
+        for bad in [json!(4), json!(true), json!(0), json!("1"), json!(null)] {
             let mut facts = facts.clone();
             facts["canvas2d"] = bad.clone();
             assert_eq!(
                 encode(&facts).unwrap_err(),
-                "render-stream client: canvas2d must be 1 or 2",
+                "render-stream client: canvas2d must be 1, 2 or 3",
                 "{bad}"
             );
         }

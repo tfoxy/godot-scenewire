@@ -23,6 +23,7 @@ fn item(id: Id, parent: Parent) -> Item {
         material: None, use_parent_material: false, instance_params: Vec::new(),
         canvas_group: None, copy_to_backbuffer: None, use_identity_transform: false,
         skeleton: None,
+        light_mask: 1,
         content_version: 1, xform: geom::IDENTITY, modulate: WHITE, self_modulate: WHITE,
         custom_rect_rect: [0.0; 4],
         commands: Commands {

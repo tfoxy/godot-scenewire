@@ -319,21 +319,26 @@ pub fn canvas2d_grant_needs_the_offer_on_a_live_session() {
     g.spans = vec![spans[0]];
     let prefix = br#""canvas2d":{"version":"#;
     let at = session.windows(prefix.len()).position(|w| w == prefix).unwrap() + prefix.len();
-    for version in [1, 2] {
+    for version in [1, 2, 3] {
         g.data = session.to_vec();
         g.data[at] = b'0' + version;
         g.live = true;
-        for offered in [0, 1, 2] {
+        for offered in [0, 1, 2, 3] {
             g.set_canvas2d_offer(offered);
             let result = g.session_validator();
-            if offered == version {
+            if offered == version && version <= 2 {
                 assert_eq!(result.unwrap().session().canvas2d.unwrap().version, version);
             } else {
                 assert!(result.is_err_and(|e| e.starts_with("canvas2d-grant:")));
             }
         }
         g.live = false;
-        assert_eq!(g.session_validator().unwrap().session().canvas2d.unwrap().version, version);
+        let result = g.session_validator();
+        if version <= 2 {
+            assert_eq!(result.unwrap().session().canvas2d.unwrap().version, version);
+        } else {
+            assert!(result.is_err_and(|e| e.starts_with("canvas2d-grant:")));
+        }
     }
 }
 

@@ -214,7 +214,7 @@ def mm_stride(entry: dict) -> int:
 # --------------------------------------------------------------------------- history
 
 def empty_state() -> dict:
-    return {"body": {}, "aabb": {}, "mm": {}, "skeleton": {}}
+    return {"body": {}, "aabb": {}, "mm": {}, "skeleton": {}, "light": {}}
 
 
 def copy_state(r: dict) -> dict:
@@ -298,6 +298,18 @@ def skeleton_layout(meta, block):
     return units if start == len(block) else None
 
 
+def light_layout(meta, block):
+    units = []
+    start = 0
+    for entry in meta.get("lights", []):
+        if 4 * entry["f"] != start:
+            return None
+        end = start + 60
+        units.append((entry["id"], start, end))
+        start = end
+    return units if start == len(block) else None
+
+
 def advance(r: dict, meta: dict, blocks12: dict[str, bytes]) -> dict:
     """R(T) from R(T-1) (empty for a full) and T's /12 blocks."""
     r = empty_state() if meta.get("encoding") == "full" else copy_state(r)
@@ -344,6 +356,11 @@ def advance(r: dict, meta: dict, blocks12: dict[str, bytes]) -> dict:
         r["skeleton"][sid] = poses[start:end]
     for sid in meta.get("removed_skeletons", []):
         r["skeleton"].pop(sid, None)
+    lights = blocks12.get("light_f32", b"")
+    for sid, start, end in light_layout(meta, lights) or ():
+        r["light"][sid] = lights[start:end]
+    for sid in meta.get("removed_lights", []):
+        r["light"].pop(sid, None)
     return r
 
 
@@ -496,6 +513,17 @@ def code_blocks(meta: dict, blocks: dict[str, bytes], h1: dict, h2: dict, *, inv
                 buf[start:end] = transform(bytes(buf[start:end]), base,
                                            prev if len(prev) == len(base) else None)
         out["skeleton_f32"] = bytes(buf) if inverse else transpose4(bytes(buf))
+    lights = blocks.get("light_f32")
+    if lights is not None and (units := light_layout(meta, lights)) is not None:
+        buf = bytearray(untranspose4(lights) if inverse else lights)
+        for sid, start, end in units:
+            base = h1["light"].get(sid, b"")
+            prev = h2["light"].get(sid, b"")
+            if len(base) == end - start:
+                transform = unpredict_words if inverse else predict_words
+                buf[start:end] = transform(bytes(buf[start:end]), base,
+                                           prev if len(prev) == len(base) else None)
+        out["light_f32"] = bytes(buf) if inverse else transpose4(bytes(buf))
     return out
 
 
@@ -519,7 +547,7 @@ ZR_MIN = 4
 # A decoder limit (post-freeze hardening, 2026-11-03): a predicted block's plain length above
 # this fails zr-length before any token is read.
 ZR_MAX_PLAIN = 1 << 28
-PREDICTED = ("mesh_f32", "mesh_u8", "mm_f32", "skeleton_f32")
+PREDICTED = ("mesh_f32", "mesh_u8", "mm_f32", "skeleton_f32", "light_f32")
 TYPE_WIDTH = {"u8": 1, "i32": 4, "f32": 4, "f64": 8}
 
 

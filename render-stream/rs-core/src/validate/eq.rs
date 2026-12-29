@@ -330,6 +330,7 @@ pub(crate) fn blank_item() -> Item {
         copy_to_backbuffer: None,
         use_identity_transform: false,
         skeleton: None,
+        light_mask: 1,
         content_version: 0,
         xform: [0.0; 6],
         modulate: [0.0; 4],
@@ -410,6 +411,7 @@ pub(super) fn item_head_identical(a: &Item, b: &Item) -> bool {
         && canvas_group_identical(&a.canvas_group, &b.canvas_group)
         && a.use_identity_transform == b.use_identity_transform
         && a.skeleton == b.skeleton
+        && a.light_mask == b.light_mask
         && match (&a.copy_to_backbuffer, &b.copy_to_backbuffer) {
             (None, None) => true,
             (Some(x), Some(y)) => bits_eq(x, y),

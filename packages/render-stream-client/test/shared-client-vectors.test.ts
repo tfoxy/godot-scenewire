@@ -19,6 +19,7 @@ interface Vector {
   input: string;
   output?: string;
   error?: string;
+  browser_error?: string;
 }
 const vectors = JSON.parse(
   readFileSync(
@@ -92,7 +93,8 @@ describe("shared Rust/browser client protocol vectors", () => {
   // The browser currently uses URL; strict refusal vectors apply when it adopts the shared resolver.
   for (const v of vectors.filter((v) => v.category !== "strict")) {
     it(v.name, () => {
-      if (v.error !== undefined) expect(() => run(v)).toThrow(v.error);
+      const error = v.browser_error ?? v.error;
+      if (error !== undefined) expect(() => run(v)).toThrow(error);
       else expect(run(v)).toBe(v.output);
     });
   }

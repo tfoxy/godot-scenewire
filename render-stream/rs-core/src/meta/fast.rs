@@ -274,6 +274,10 @@ const FAST_SESSION_UNSUPPORTED_REASONS: &[&str] = &[
     "extra-canvas",
     "degenerate-host-size",
     "canvas-light",
+    "canvas-light-directional",
+    "canvas-light-shadow",
+    "canvas-light-texture",
+    "canvas-light-order",
     "canvas-stacking-tie",
     "canvas-repeat",
     "canvas-follow-viewport",
@@ -1061,7 +1065,14 @@ pub(super) fn transaction(meta: &[u8], tx: &mut TxMeta) -> O<()> {
         } else {
             None
         };
-        c.lit(b",\"content_version\":")?;
+        let light_mask = if c.lit(b",\"content_version\":").is_some() {
+            1
+        } else {
+            c.lit(b",\"light_mask\":")?;
+            let mask = c.id().filter(|&mask| mask != 1)?;
+            c.lit(b",\"content_version\":")?;
+            mask
+        };
         let content_version = c.int()?;
         c.lit(b",\"commands\":")?;
         let commands = if c.null() {
@@ -1097,6 +1108,7 @@ pub(super) fn transaction(meta: &[u8], tx: &mut TxMeta) -> O<()> {
             copy_to_backbuffer,
             use_identity_transform,
             skeleton,
+            light_mask,
             content_version,
             commands,
         });
@@ -1257,6 +1269,58 @@ pub(super) fn transaction(meta: &[u8], tx: &mut TxMeta) -> O<()> {
             return None;
         }
     }
+    if c.lit(b",\"lights\":").is_some() {
+        c.list(|c| {
+            c.lit(b"{\"id\":")?;
+            let id = c.id1()?;
+            c.lit(b",\"canvas\":")?;
+            let canvas = c.id1()?;
+            c.lit(b",\"order\":")?;
+            let order = c.uint()?;
+            c.lit(b",\"blend\":")?;
+            let blend = c.enum_of(LightBlend::ALL, LightBlend::as_str)?;
+            c.lit(b",\"item_mask\":")?;
+            let item_mask = c.id()?;
+            let range = |c: &mut Cur| {
+                c.lit(b"[")?;
+                let min = i32::try_from(c.int()?).ok()?;
+                c.lit(b",")?;
+                let max = i32::try_from(c.int()?).ok()?;
+                c.lit(b"]")?;
+                Some([min, max])
+            };
+            c.lit(b",\"z\":")?;
+            let z = range(c)?;
+            c.lit(b",\"layers\":")?;
+            let layers = range(c)?;
+            c.lit(b",\"texture\":")?;
+            let texture = c.id1()?;
+            c.lit(b",\"f\":")?;
+            let f = c.uint()?;
+            c.lit(b"}")?;
+            tx.lights.push(LightMeta {
+                id,
+                canvas,
+                order,
+                blend,
+                item_mask,
+                z,
+                layers,
+                texture,
+                f,
+            });
+            Some(())
+        })?;
+        if tx.lights.is_empty() {
+            return None;
+        }
+    }
+    if c.lit(b",\"removed_lights\":").is_some() {
+        ints(c, &mut tx.removed_lights)?;
+        if tx.removed_lights.is_empty() {
+            return None;
+        }
+    }
     // A /24 texture entry is the general parser's, and this stream's entries must be complete.
     let canvas2d =
         tx.root_view.is_some() || !tx.globals.is_empty() || !tx.removed_globals.is_empty();
@@ -1312,6 +1376,12 @@ pub(super) fn transaction(meta: &[u8], tx: &mut TxMeta) -> O<()> {
         let count = c.uint()?;
         c.lit(b"}")?;
         tx.skeleton_f32 = Some(tx.blocks.len());
+        tx.blocks.push(BlockDesc { ty: BlockType::F32, count });
+    }
+    if c.lit(b",{\"name\":\"light_f32\",\"type\":\"f32\",\"count\":").is_some() {
+        let count = c.uint()?;
+        c.lit(b"}")?;
+        tx.light_f32 = Some(tx.blocks.len());
         tx.blocks.push(BlockDesc { ty: BlockType::F32, count });
     }
     // Viewport descriptors use the canonical parser. rigid3d is always last.

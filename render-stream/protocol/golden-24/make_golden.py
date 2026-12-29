@@ -13,6 +13,7 @@ import states_draw as draw
 from associated_cases import flipbook_cases
 from canvas2d_cases import canvas2d_cases
 from skeleton_cases import skeleton_cases
+from light_cases import light_cases
 from case_builders import draw_cases
 from control_cases import control_cases, payload_cases
 from metadata_cases import hint_cases, metadata_cases
@@ -285,6 +286,7 @@ def main():
     coded_cases(suite)
     canvas2d_cases(Subdirectory(suite, "canvas2d"))
     skeleton_cases(Subdirectory(suite, "canvas2d"))
+    light_cases(Subdirectory(suite, "canvas2d"))
     suite.finish()
 
 

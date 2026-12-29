@@ -1,7 +1,33 @@
 //! The `canvas2d` grant (render-stream.md "Canvas 2D"): how the host samples mipmapped canvas
-//! textures, the root view and the maps of canvas textures.
+//! textures, the root view, the maps of canvas textures and point lights.
 
 use super::Id;
+
+wire_enum!(LightBlend { Add = "add", Sub = "sub", Mix = "mix" });
+
+/// An enabled point light in the resolved state, in canvas coordinates.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Light {
+    pub id: Id,
+    pub canvas: Id,
+    pub order: u64,
+    pub blend: LightBlend,
+    pub item_mask: u32,
+    pub z: [i32; 2],
+    pub layers: [i32; 2],
+    pub texture: Id,
+    pub floats: [f32; 15],
+}
+
+pub fn light_unsupported_op(reason: &str) -> Option<&'static str> {
+    match reason {
+        "canvas-light-directional" => Some("canvas_light_set_mode"),
+        "canvas-light-shadow" => Some("canvas_light_set_shadow_enabled"),
+        "canvas-light-texture" => Some("canvas_light_set_texture"),
+        "canvas-light-order" => Some("viewport_attach_canvas"),
+        _ => None,
+    }
+}
 
 wire_enum!(MipmapBlend { Nearest = "nearest", Linear = "linear" });
 

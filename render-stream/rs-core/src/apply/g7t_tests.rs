@@ -386,6 +386,7 @@ fn item_with(id: Id, commands: Commands) -> Item {
         copy_to_backbuffer: None,
         use_identity_transform: false,
         skeleton: None,
+        light_mask: 1,
         content_version: 1,
         xform: geom::IDENTITY,
         modulate: [1.0; 4],

@@ -13,8 +13,8 @@ impl Validator {
     /// `u8_start`: where `mesh_u8` (`bl[7]`) starts in the record, for [`BodyRef`]s; `mm_start`
     /// where `mm_f32` (`bl[8]`) starts, for [`MmBufferRef`]s.
     /// `bl[9]` is /12's optional `pt_f32`, `bl[10]` /16's optional `viewport_f32` (each empty when
-    /// absent).
-    pub(super) fn apply(&mut self, bl: [&[u8]; 12], u8_start: usize, mm_start: usize) {
+    /// absent). `bl[11]` and `bl[12]` are the optional skeleton and light blocks.
+    pub(super) fn apply(&mut self, bl: [&[u8]; 13], u8_start: usize, mm_start: usize) {
         // PH2: under `DigestPolicy::Never` the body digests are a cheaper identity.
         let body_digest = if self.opts.digest == DigestPolicy::Never {
             fast_identity
@@ -106,6 +106,11 @@ impl Validator {
                 &mut r.particles,
             );
             omitted(
+                st.lights.keys().copied(),
+                tx.lights.iter().map(|s| s.id),
+                &mut r.lights,
+            );
+            omitted(
                 st.skeletons.keys().copied(),
                 tx.skeletons.iter().map(|s| s.id),
                 &mut r.skeletons,
@@ -131,6 +136,7 @@ impl Validator {
             r.particles
                 .extend(tx.removed_particles.iter().map(|&i| i as Id));
             r.skeletons.extend(tx.removed_skeletons.iter().map(|&i| i as Id));
+            r.lights.extend(tx.removed_lights.iter().map(|&i| i as Id));
             r.viewports
                 .extend(tx.removed_viewports.iter().map(|&i| i as Id));
         }
@@ -181,6 +187,23 @@ impl Validator {
                 floats: (start..end).map(|i| block.get(i)).collect(),
             };
             undo.push(Undo::Skeleton(pose.id, st.skeletons.insert(pose.id, resolved)));
+        }
+        for &id in &r.lights {
+            undo.push(Undo::Light(id, st.lights.remove(&id)));
+        }
+        for light in &tx.lights {
+            let resolved = Light {
+                id: light.id,
+                canvas: light.canvas,
+                order: light.order,
+                blend: light.blend,
+                item_mask: light.item_mask,
+                z: light.z,
+                layers: light.layers,
+                texture: light.texture,
+                floats: F32s(bl[12]).arr(light.f as usize),
+            };
+            undo.push(Undo::Light(light.id, st.lights.insert(light.id, resolved)));
         }
         for &id in &r.viewports {
             undo.push(Undo::Viewport(id, st.viewports.remove(&id)));
@@ -301,6 +324,7 @@ impl Validator {
                 .map(|f| backbuffer_f32.arr::<4>(f as usize));
             item.use_identity_transform = it.use_identity_transform;
             item.skeleton = it.skeleton;
+            item.light_mask = it.light_mask;
             item.content_version = it.content_version;
             item.xform = item_f32.arr(base);
             item.modulate = item_f32.arr(base + 6);
@@ -728,6 +752,12 @@ impl Validator {
                     match prev {
                         Some(p) => st.particles.insert(id, p),
                         None => st.particles.remove(&id),
+                    };
+                }
+                Undo::Light(id, prev) => {
+                    match prev {
+                        Some(p) => st.lights.insert(id, p),
+                        None => st.lights.remove(&id),
                     };
                 }
                 Undo::Skeleton(id, prev) => {

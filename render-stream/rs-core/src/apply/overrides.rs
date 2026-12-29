@@ -808,6 +808,7 @@ impl Applier {
                     copy_to_backbuffer: key.copy_to_backbuffer,
                     use_identity_transform: key.use_identity_transform,
                     skeleton: key.skeleton,
+                    light_mask: key.light_mask,
                     content_version: rec.content_version,
                     xform: rec.xform,
                     modulate: rec.modulate,

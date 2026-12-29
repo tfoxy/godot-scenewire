@@ -84,7 +84,7 @@ pub use canvas::{
     Axis, Canvas, CanvasGroup, CanvasGroupMode, Command, Commands, Item, Parent, ParentKind, Span,
     UnsupportedCmdReason,
 };
-pub use canvas2d::{CanvasMaps, Canvas2dGrant, MipmapBlend, RootView, Skeleton};
+pub use canvas2d::{CanvasMaps, Canvas2dGrant, MipmapBlend, RootView, Skeleton, Light, LightBlend, light_unsupported_op};
 pub use material::{
     assign_params, BlendMode, Builtin, DefaultTexture, LightMode, Material, Param, ParamValue,
     Shader, ShaderMode, ShaderSource, ShaderUse, VariantType,
@@ -181,6 +181,7 @@ pub struct ResolvedState {
     /// `canvas2d`: `Some` after every transaction of a granted stream, and never without the grant.
     pub root_view: Option<RootView>,
     pub skeletons: IdTable<Skeleton>,
+    pub lights: IdTable<Light>,
 }
 
 impl ResolvedState {
@@ -210,6 +211,7 @@ impl ResolvedState {
             globals: Vec::new(),
             root_view: None,
             skeletons: IdTable::new(),
+            lights: IdTable::new(),
         }
     }
 }
@@ -243,6 +245,8 @@ pub struct TxDelta {
     pub multimeshes_removed: Vec<Id>,
     pub skeletons_upserted: Vec<Id>,
     pub skeletons_removed: Vec<Id>,
+    pub lights_upserted: Vec<Id>,
+    pub lights_removed: Vec<Id>,
     /// /12: particles entries the transaction carried (each counts as upserted) and removed.
     pub particles_upserted: Vec<Id>,
     pub particles_removed: Vec<Id>,
@@ -303,6 +307,8 @@ impl TxDelta {
         union(&mut self.multimeshes_removed, &later.multimeshes_removed);
         union(&mut self.skeletons_upserted, &later.skeletons_upserted);
         union(&mut self.skeletons_removed, &later.skeletons_removed);
+        union(&mut self.lights_upserted, &later.lights_upserted);
+        union(&mut self.lights_removed, &later.lights_removed);
         union(&mut self.particles_upserted, &later.particles_upserted);
         union(&mut self.particles_removed, &later.particles_removed);
         self.defaults_changed |= later.defaults_changed;

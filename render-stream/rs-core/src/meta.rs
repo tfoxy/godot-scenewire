@@ -717,6 +717,20 @@ impl SkeletonMeta {
     }
 }
 
+/// One complete point light addressed in floats.
+#[derive(Clone, Copy, Debug)]
+pub struct LightMeta {
+    pub id: Id,
+    pub canvas: Id,
+    pub order: u64,
+    pub blend: LightBlend,
+    pub item_mask: u32,
+    pub z: [i32; 2],
+    pub layers: [i32; 2],
+    pub texture: Id,
+    pub f: u64,
+}
+
 /// A transaction's `root_view` as on the wire, plus its lifted colour.
 #[derive(Clone, Copy, Debug)]
 pub struct RootViewMeta {
@@ -764,6 +778,7 @@ pub struct ItemMeta {
     /// UIT, /11 only: the key is present (it is only ever `true`).
     pub use_identity_transform: bool,
     pub skeleton: Option<Id>,
+    pub light_mask: u32,
     pub content_version: i64,
     pub commands: Option<Rng>,
 }
@@ -956,6 +971,9 @@ pub struct TxMeta {
     pub skeletons: Vec<SkeletonMeta>,
     pub removed_skeletons: Vec<i64>,
     pub skeleton_f32: Option<usize>,
+    pub lights: Vec<LightMeta>,
+    pub removed_lights: Vec<i64>,
+    pub light_f32: Option<usize>,
     /// `canvas2d`: for each `textures` entry with maps, its index there and its `f`.
     pub map_shading: Vec<(u32, u64)>,
     pub default_texture_filter: Option<Filter>,
@@ -1019,6 +1037,9 @@ impl TxMeta {
         self.skeletons.clear();
         self.removed_skeletons.clear();
         self.skeleton_f32 = None;
+        self.lights.clear();
+        self.removed_lights.clear();
+        self.light_f32 = None;
         self.map_shading.clear();
         self.removed_canvases.clear();
         self.removed_items.clear();
@@ -1083,10 +1104,26 @@ impl TxMeta {
         Ok(())
     }
 
+    pub fn light_layout(&self, count: usize) -> Result<(), &'static str> {
+        let mut at = 0u64;
+        for light in &self.lights {
+            if light.f != at {
+                return Err("light-offset");
+            }
+            at += 15;
+        }
+        if at != count as u64 || self.light_f32.is_some() == self.lights.is_empty() {
+            return Err("viewport-offset");
+        }
+        Ok(())
+    }
+
     /// A transaction block's name by index (for messages).
     pub fn block_name(&self, i: usize) -> &'static str {
         if self.has_rigid3d && i == self.blocks.len() - 1 {
             "rigid3d"
+        } else if self.light_f32 == Some(i) {
+            "light_f32"
         } else if self.skeleton_f32 == Some(i) {
             "skeleton_f32"
         } else if self.viewport_f32_index() == Some(i) {

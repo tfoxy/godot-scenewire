@@ -591,6 +591,12 @@ impl Validator {
         d.shaders_removed.extend(&r.shaders);
         d.materials_removed.extend(&r.materials);
         d.multimeshes_removed.extend(&r.multimeshes);
+        if !tx.lights.is_empty() {
+            d.lights_upserted.extend(tx.lights.iter().map(|s| s.id));
+        }
+        if !r.lights.is_empty() {
+            d.lights_removed.extend(&r.lights);
+        }
         if !tx.skeletons.is_empty() {
             d.skeletons_upserted.extend(tx.skeletons.iter().map(|s| s.id));
         }

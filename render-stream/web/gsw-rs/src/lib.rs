@@ -1524,7 +1524,7 @@ impl GswRs {
     }
 
     /// A live session may grant only the offered version (zero for no offer).
-    /// A recording accepts either version by its session record.
+    /// A recording accepts version 1 or 2 by its session record.
     pub fn set_canvas2d_offer(&mut self, offered: u8) {
         self.canvas2d_offered = offered;
     }

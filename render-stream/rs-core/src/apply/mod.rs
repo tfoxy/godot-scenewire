@@ -395,6 +395,7 @@ struct StructKey {
     /// UIT: the /11 item flag (what the item draws with, not its children).
     use_identity_transform: bool,
     skeleton: Option<Id>,
+    light_mask: u32,
 }
 
 impl StructKey {
@@ -419,6 +420,7 @@ impl StructKey {
             && self.copy_to_backbuffer == it.copy_to_backbuffer
             && self.use_identity_transform == it.use_identity_transform
             && self.skeleton == it.skeleton
+            && self.light_mask == it.light_mask
     }
 
     fn of(it: &Item) -> Self {
@@ -442,6 +444,7 @@ impl StructKey {
             copy_to_backbuffer: it.copy_to_backbuffer,
             use_identity_transform: it.use_identity_transform,
             skeleton: it.skeleton,
+            light_mask: it.light_mask,
         }
     }
 }

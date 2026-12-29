@@ -706,6 +706,13 @@ impl Validator {
         if poses.chunks_exact(4).any(|b| !f32::from_le_bytes(b.try_into().unwrap()).is_finite()) {
             return Err(Error::new("meta-schema", format!("record at offset {offset}: nonfinite skeleton transform")));
         }
+        let lights = tx.light_f32.map_or(&[][..], blk);
+        tx.light_layout(lights.len() / 4).map_err(|code| {
+            Error::new(code, format!("record at offset {offset}: invalid light_f32 layout"))
+        })?;
+        if lights.chunks_exact(4).any(|b| !f32::from_le_bytes(b.try_into().unwrap()).is_finite()) {
+            return Err(Error::new("meta-schema", format!("record at offset {offset}: nonfinite light value")));
+        }
         let bl = [
             blk(0),
             blk(1),
@@ -719,6 +726,7 @@ impl Validator {
             pt,
             vp,
             poses,
+            lights,
         ];
         let u8_start = blocks.get(7).map(|b| b.start).unwrap_or(0);
         let mm_start = blocks.get(8).map(|b| b.start).unwrap_or(0);
