@@ -275,7 +275,25 @@ PYCOUNT
 fi
 
 B="$CAPTURE/build$mode_suffix"
-"${CMAKE}" -S "$CAPTURE" -B "$B" -DCMAKE_BUILD_TYPE="$BUILD_TYPE" -DSCENEWIRE_DEV_PATHS="$DEV_PATHS"
+# Local builds reuse compiled files through ccache when its cache is on this checkout's filesystem,
+# where a hit shares disk blocks instead of writing the object again. CI and callers that set the
+# launchers keep theirs. Otherwise the launchers are passed empty, because CMake remembers them in an
+# existing build folder. SCENEWIRE_CCACHE=0 turns it off. The code is the same either way, but a cached
+# build names its sources relative to the build folder (debug info, __FILE__), so its library's hash
+# differs from an uncached build's. Cached builds of the same sources agree with each other.
+launchers=()
+if [ -z "${CI:-}" ] && [ -z "${CMAKE_C_COMPILER_LAUNCHER+set}${CMAKE_CXX_COMPILER_LAUNCHER+set}" ]; then
+	launcher=
+	if [ "${SCENEWIRE_CCACHE:-1}" != 0 ] && ccache_bin="$(command -v ccache)" &&
+		cache_dir="$("$ccache_bin" --get-config cache_dir 2>/dev/null)" && [ -d "$cache_dir" ] &&
+		[ "$(stat -c %d "$cache_dir")" = "$(stat -c %d "$CAPTURE")" ]; then
+		launcher="$ccache_bin"
+	fi
+	launchers=("-DCMAKE_C_COMPILER_LAUNCHER=$launcher" "-DCMAKE_CXX_COMPILER_LAUNCHER=$launcher")
+	echo "build-capture: compiler cache ${launcher:-off}"
+fi
+"${CMAKE}" -S "$CAPTURE" -B "$B" -DCMAKE_BUILD_TYPE="$BUILD_TYPE" -DSCENEWIRE_DEV_PATHS="$DEV_PATHS" \
+	${launchers[@]+"${launchers[@]}"}
 "${CMAKE}" --build "$B" -j"${CMAKE_BUILD_PARALLEL_LEVEL:-$(nproc)}"
 scan_dev_paths "$B/librender_stream_capture.so"
 (cd "$B" && ctest --output-on-failure)
