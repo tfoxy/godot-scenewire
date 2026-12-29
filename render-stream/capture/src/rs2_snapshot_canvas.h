@@ -238,6 +238,7 @@ struct ItemState {
   // state, never content_version; kept by canvas_item_clear. Encoded at /11 only, and only when
   // true ("use_identity_transform": true after copy_to_backbuffer; absent when false).
   bool use_identity_transform = false;
+  std::uint32_t skeleton = 0;  // canvas2d version 2, omitted when zero
 };
 
 struct CanvasState {

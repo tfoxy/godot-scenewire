@@ -1,5 +1,5 @@
-"""The calls that can hand a headless shim's private RID to the engine: a CanvasTexture or a
-particles one. free() is judged by itself (fork_layouts.py, private-rid-free).
+"""The calls that can hand a headless shim's private CanvasTexture, particles or skeleton RID
+to the engine. free() is judged by itself (fork_layouts.py, private-rid-free).
 
 Each entry says where the RID arrives, where the call and the command it queues may write it,
 and, where the walk (rid_walk.py) cannot show the call, what it reports there. fork_layouts.py
@@ -157,6 +157,17 @@ ENTRIES: dict[str, Entry] = {
     "particles_request_process": entry(reg("rsi"), command(40)),
     "particles_restart": entry(reg("rsi"), command(40)),
     "particles_set_subemitter#sub": entry(reg("rdx"), command(40)),
+    # Skeletons. The transform getters return through a hidden first argument.
+    "skeleton_allocate_data": entry(reg("rsi"), command(48)),
+    "skeleton_get_bone_count": entry(reg("rsi"), command(48)),
+    "skeleton_bone_set_transform": entry(reg("rsi"), command(96)),
+    "skeleton_bone_get_transform": entry(reg("rdx"), command(56), sret=True),
+    "skeleton_bone_set_transform_2d": entry(reg("rsi"), command(72), unnamed()),
+    "skeleton_bone_get_transform_2d": entry(reg("rdx"), command(56), sret=True),
+    "skeleton_set_base_transform_2d": entry(reg("rsi"), command(64)),
+    "skeleton_set_bone_transforms_2d": entry(reg("rsi"), command(72)),
+    "canvas_item_attach_skeleton": entry(reg("rdx"), command(40), unnamed()),
+    "instance_attach_skeleton": entry(reg("rdx"), command(40), unnamed()),
 }
 
 # Never walked: the RIDs arrive in an array, which the walk does not follow.
@@ -218,6 +229,12 @@ _POLYGON = (("command", 40, 8), ("returned", 48, 8))
 # Walked, and not shown. Each is walked all the same: the walk has to report exactly what is
 # listed, so that this list stays true. label -> {engine: NotShown}.
 NOT_SHOWN: dict[str, dict[str, NotShown]] = {
+    "canvas_item_attach_skeleton": {engine: _not_shown(
+        ADDRESS, hand="the addresses are in the item's command list, separate from its skeleton field")
+        for engine in BOTH},
+    "instance_attach_skeleton": {engine: _not_shown(
+        ADDRESS, UNMODELLED, hand="the bit test uses the instance base type and the addresses come "
+        "from its geometry data, separate from its skeleton field") for engine in BOTH},
     "canvas_item_add_polygon": {
         FORK: _not_shown(STATES, writes=_POLYGON),
         OFFICIAL: _not_shown(BRANCH, writes=(*_POLYGON, ("unnamed", None, 8), ("unnamed", None, 16)),
@@ -257,9 +274,9 @@ def variant_calls() -> list[str]:
 
 # --- The comparison with the capture's hooks ----------------------------------------------
 
-# Parameter names that are never a CanvasTexture or particles RID, nor a Variant.
+# Parameter names that are never a headless shim's private RID or a Variant.
 OTHER_OBJECTS = frozenset(
-    "item viewport canvas parent mesh multimesh material shader light skeleton camera scenario instance "
+    "item viewport canvas parent mesh multimesh material shader light camera scenario instance "
     "next next_pass".split())
 # (method, parameter) the name alone does not settle: a material's RID.
 OTHER_PARAMETERS = frozenset({("material_set_next_pass", "rid"), ("material_set_render_priority", "rid")})

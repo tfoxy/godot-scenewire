@@ -1073,6 +1073,16 @@ else()
 endif()
 
 # PM5: the particles RID shim and the pre-draw pump's option parsing.
+add_executable(rs_skeleton_round_test test/rs_skeleton_round_test.cpp)
+target_include_directories(rs_skeleton_round_test PRIVATE src)
+target_link_libraries(rs_skeleton_round_test PRIVATE grc_warnings)
+grc_add_test(NAME rs_skeleton_round COMMAND rs_skeleton_round_test)
+
+add_executable(rs_skeleton_shim_test test/rs_skeleton_shim_test.cpp)
+target_include_directories(rs_skeleton_shim_test PRIVATE src)
+target_link_libraries(rs_skeleton_shim_test PRIVATE grc_warnings Threads::Threads)
+grc_add_test(NAME rs_skeleton_shim COMMAND rs_skeleton_shim_test)
+
 add_executable(rs_particles_shim_test test/rs_particles_shim_test.cpp src/rs_particles_shim.cpp)
 target_include_directories(rs_particles_shim_test PRIVATE src)
 target_link_libraries(rs_particles_shim_test PRIVATE grc_warnings Threads::Threads)

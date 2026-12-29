@@ -243,7 +243,7 @@ MIPS_DELIVERIES=(passthrough astc basis-uastc)
 MIPS_ENV=(GRC_TEXTURE_ENCODE_WAIT_FRAME=24)
 
 headless_leg capture
-headless_leg refuse-value GRC_CANVAS2D=2
+headless_leg refuse-value GRC_CANVAS2D=3
 headless_leg refuse-rigid3d GRC_CANVAS2D=1 GRC_RIGID3D=1
 # GRC_GLOBALS is read only with the switch: another value refuses the load there alone.
 headless_leg refuse-globals GRC_CANVAS2D=1 GRC_GLOBALS=off

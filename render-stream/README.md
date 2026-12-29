@@ -122,6 +122,19 @@ fills the capture's persisted texture cache before a session runs.
 Build outputs and run evidence go under the repo's ignored `artifacts/render-stream/` (or the
 ignored `build/` directories next to the sources). Nothing generated is committed.
 
+To compare Canvas 2D version 2 on a headless display and in a private gamescope session
+with llvmpipe, build capture and the release `rs-core-check` binary, then run from the repo root
+with `T47` set to the 4.7.2 Linux release template.
+
+```bash
+render-stream/scripts/run-skeletons-2d.sh \
+  --calibration render-stream/calibration/godot-4.7.2-stable-linux-release.json \
+  --binary "$T47" --out artifacts/skeletons-2d
+```
+
+The fixture checks 4- and 8-weight meshes, a correction at pre-draw, detachment,
+reattachment and freeing a skeleton still named by both items. Use an empty output directory.
+
 ## Calibration records and hook versions
 
 ### Supported engines
@@ -143,8 +156,9 @@ of 4.5.1, a custom build among them, is refused.
 The fork's build ID is read from the running image's own note. Its version string is what any
 custom build of 4.7.2 reports, so another build ID, or none, is refused. A record or ABI table for
 the fork must also name exactly the fork's slots (`slot-mask-mismatch`), except that it may omit the
-four `global_shader_parameter_*` calls, without which only `GRC_CANVAS2D` is refused. One for
-official 4.7.2 may omit a call, but may not move one or name a call the capture does not have. All of
+four `global_shader_parameter_*` calls required for Canvas 2D and the five `skeleton_*` calls
+required only for Canvas 2D version 2. A record or table for official 4.7.2 may omit a call,
+but may not move one or name a call the capture does not have. All of
 these checks run on the offline-record path and on the live-table path, before the capture calls any
 engine slot.
 

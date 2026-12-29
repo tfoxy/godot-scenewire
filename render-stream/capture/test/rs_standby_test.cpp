@@ -206,6 +206,7 @@ void expected_list() {
       "shader_create_from_code",
       "shader_set_code",
       "shader_set_default_texture_parameter",
+      "skeleton_create",
       "texture_2d_create",
       "texture_2d_placeholder_create",
       "texture_2d_update",

@@ -726,6 +726,7 @@ Captured Mirror::snapshot(std::uint64_t seq, std::uint64_t frame) {
   out.unsupported.insert(out.unsupported.end(), item_level_.begin(), item_level_.end());
   out.canvases = pub_canvases_;
   out.items = pub_items_;
+  if (canvas2d_ >= 2) publish_skeletons(out);
   if (viewports_live_) {
     // VS2 (render-stream.md "Non-root viewports"): every entry, by id (the codec assigns `f`).
     out.viewports.reserve(viewports_.size());

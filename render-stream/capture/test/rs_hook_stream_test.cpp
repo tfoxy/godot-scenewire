@@ -15,6 +15,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <limits>
 #include <memory>
 #include <new>
 #include <optional>
@@ -27,8 +28,10 @@
 
 #include "abi.h"
 #include "calib.h"
+#include "entry_internal.h"
 #include "fake_godot_iface.h"
 #include "hooks.h"
+#include "rs_skeleton_shim.h"
 #include "rs2_codec.h"
 #include "rs2_diff.h"
 #include "rs_adopt.h"
@@ -1161,6 +1164,290 @@ int test_converted_meshes(Server &s) {
   return g_replace_failures - before;
 }
 
+// Drive the fork's real slot numbers with a dummy server. A lean creator
+// must still synthesize a RID, but never seed the streaming mirror.
+int test_skeletons() {
+  int failed = 0;
+  const auto check = [&](bool ok, const char *what) {
+    if (!ok) {
+      std::fprintf(stderr, "FAIL skeletons %s\n", what);
+      ++failed;
+    }
+  };
+  const auto calibration = [](const EngineProfile &profile) {
+    select_engine_profile(profile);
+    Calibration c;
+    for (std::size_t i = 0; i < profile.slot_total; ++i)
+      c.slots.emplace_back(profile.slots[i].name, profile.slots[i].slot);
+    return c;
+  };
+  const auto check_methods = [&](int version, bool fork) {
+    auto counts = hooks_method_counts();
+    std::erase_if(counts, [](const auto &p) { return !p.first.starts_with("skeleton_"); });
+    const bool common = version == 2;
+    for (const char *name : {"skeleton_create", "skeleton_allocate_data",
+                             "skeleton_bone_set_transform_2d", "skeleton_set_base_transform_2d"})
+      check(counts.contains(name) == common, name);
+    check(counts.contains("skeleton_set_bone_transforms_2d") == (common && fork),
+          "only the fork lists the batch hook under version 2");
+    check(counts.size() == (common ? (fork ? 5u : 4u) : 0u), "installed skeleton count");
+  };
+  auto c = calibration(kGodot472);
+  HookPlan plan;
+  hooks_set_canvas2d(2);
+  hooks_plan(c, &plan);
+  check(hooks_canvas2d_refusal(false, false).empty(), "official needs no batch");
+  check(hooks_canvas2d_refusal(true, false).find("GRC_PREDRAW_PUMP") != std::string::npos,
+        "headless requires pump");
+  check_methods(2, false);
+  // No real server is installed here. Reaching the clear-color read means the pump passed.
+  g_state.pump = true;
+  for (int version : {1, 2}) {
+    hooks_set_canvas2d(version);
+    hooks_plan(c, &plan);
+    g_rearm.canvas2d = version;
+    for (bool headless : {false, true}) {
+      g_state.display_server = headless ? "headless" : "x11";
+      for (bool connected : {false, true}) {
+        g_state.pump_connected = connected;
+        const auto reason = open_canvas2d();
+        check(version == 2 && headless && !connected
+                  ? reason.find("predraw-pump") != std::string::npos
+                  : reason == "canvas2d-clear-color-unavailable",
+              "only headless version 2 requires a connected pre-draw pump");
+      }
+    }
+  }
+  g_state.pump = g_state.pump_connected = false;
+  g_state.display_server.clear();
+  g_rearm.canvas2d = 0;
+  c = calibration(kGodot472Fork);
+  auto old = c;
+  std::erase_if(old.slots, [](const auto &p) { return p.first.starts_with("skeleton_"); });
+  for (int version : {0, 1, 2}) {
+    hooks_set_canvas2d(version);
+    hooks_plan(old, &plan);
+    if (version < 2) check_methods(version, true);
+    const auto why = hooks_canvas2d_refusal(true, true);
+    check(version == 2 ? why == "canvas2d-hooks-unavailable: skeleton_create" : why.empty(),
+          "old calibration");
+    if (version == 1) check(hooks_canvas2d_planned(), "version one");
+  }
+  auto missing = c;
+  std::erase_if(missing.slots, [](const auto &p) { return p.first == "skeleton_set_bone_transforms_2d"; });
+  hooks_plan(missing, &plan);
+  check(hooks_canvas2d_refusal(true, true) ==
+        "canvas2d-hooks-unavailable: skeleton_set_bone_transforms_2d", "missing batch");
+  hooks_plan(c, &plan);
+  check_methods(2, true);
+  check(hooks_canvas2d_planned() && c.slot("skeleton_set_bone_transforms_2d") == 141, "fork batch");
+  std::vector<void *> table(kGodot472Fork.slot_count);
+  void *lean = nullptr;
+  struct Dummy {
+    std::uint64_t last = 0;
+    int batches = 0;
+    static RID create(void *) { return {}; }
+    static void allocate(void *p, RID rid, int, bool) { static_cast<Dummy *>(p)->last = rid.id; }
+    static void single(void *, RID, int, const Transform2D *) {}
+    static void base(void *, RID, const Transform2D *) {}
+    static void batch(void *p, RID rid, const Vector<int> *, const Vector<float> *) {
+      auto *self = static_cast<Dummy *>(p);
+      self->last = rid.id;
+      ++self->batches;
+    }
+    static void attach(void *p, RID, RID rid) { static_cast<Dummy *>(p)->last = rid.id; }
+    static void free(void *p, RID rid) { static_cast<Dummy *>(p)->last = rid.id; }
+  } dummy;
+  const auto bind = [&](const char *name, auto fn) {
+    const auto index = static_cast<std::size_t>(c.slot(name));
+    for (const auto &slot : plan.replacements) {
+      if (slot.index != index) continue;
+      *slot.original_out = reinterpret_cast<void *>(fn);
+      table[index] = slot.hook;
+      if (std::string_view(name) == "skeleton_create" && slot.standby) lean = slot.lean_hook;
+    }
+    return reinterpret_cast<decltype(fn)>(table.at(index));
+  };
+  auto create = bind("skeleton_create", &Dummy::create);
+  auto allocate = bind("skeleton_allocate_data", &Dummy::allocate);
+  auto single = bind("skeleton_bone_set_transform_2d", &Dummy::single);
+  auto base = bind("skeleton_set_base_transform_2d", &Dummy::base);
+  auto batch = bind("skeleton_set_bone_transforms_2d", &Dummy::batch);
+  auto attach = bind("canvas_item_attach_skeleton", &Dummy::attach);
+  auto release = bind("free", &Dummy::free);
+  if (!lean || !create || !allocate || !single || !base || !batch || !attach || !release) return failed + 1;
+  auto &shim = rs::skeleton_shim();
+  start_stream();
+  auto &mirror = rs::mirror_instance();
+  hooks_set_canvas2d(2);
+  hooks_attachment_open();
+  check(!create(&dummy).id, "off passes through null");
+  shim.configure(true);
+  auto standby = reinterpret_cast<decltype(create)>(lean)(&dummy);
+  allocate(&dummy, standby, 1, true);
+  check(standby.id && mirror.skeleton_pose(standby.id).empty(), "unseen standby allocation");
+  auto other = create(&dummy);
+  allocate(&dummy, other, 3, false);
+  check(other.id && dummy.last == other.id && mirror.skeleton_pose(other.id).empty(), "3D");
+  shim.configure(true);
+  auto rid = create(&dummy);
+  check(rid.id != other.id && rid.id != standby.id, "rearm");
+  allocate(&dummy, rid, 4, true);
+  single(&dummy, rid, 3, &kIdentity);
+  allocate(&dummy, rid, 4, true);
+  check(mirror.skeleton_pose(rid.id).at(24) == 1, "repeat allocation retains pose");
+  // CowData in 4.7.2 stores its size at byte 16 and elements at byte 32.
+  struct { std::uint64_t header[4]; int data[3]; } indices{{1, 3, 3, 0}, {3, 8, 1}};
+  struct { std::uint64_t header[4]; float data[18]; } transforms{
+      {1, 18, 18, 0}, {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18}};
+  Vector<int> bones{0, indices.data};
+  Vector<float> values{0, transforms.data};
+  batch(&dummy, rid, &bones, &values);
+  transforms.header[2] = 12;
+  transforms.data[0] = -1;
+  batch(&dummy, rid, &bones, &values);
+  check(dummy.batches == 2 && dummy.last == rid.id, "forward both batches");
+  const std::vector<float> expected{1,0,0,1,0,0, 0,0,0,0,0,0, 13,14,15,16,17,18,
+                                    0,0,0,0,0,0, 1,2,3,4,5,6};
+  check(mirror.skeleton_pose(rid.id) == expected, "mixed order, correction, range, gap, short batch");
+  mirror.canvas_item_create(42, 1);
+  mirror.set_parent(42, 2, 1);
+  attach(&dummy, RID{42}, rid);
+  check(dummy.last == rid.id, "attachment forwarded");
+  const auto published = mirror.snapshot(1, 1).state;
+  check(published.skeletons.size() == 1 && published.skeletons.front().floats == expected &&
+        published.items.size() == 1 && published.items[0].skeleton == published.skeletons[0].id,
+        "batch pose published");
+  for (auto unknown : {standby, other, RID{1001}}) {
+    attach(&dummy, RID{42}, unknown);
+    const auto unsupported = mirror.snapshot(2, 2).state;
+    check(unsupported.skeletons.empty() && unsupported.items.size() == 1 &&
+          !unsupported.items[0].skeleton, "unseen or 3D attachment has no skeleton key");
+  }
+  attach(&dummy, RID{42}, rid);
+  allocate(&dummy, rid, 1, true);
+  check(mirror.skeleton_pose(rid.id) == std::vector<float>({1,0,0,1,0,0,0,0,0,0,0,0}), "resize");
+  const auto pose_id = published.skeletons.at(0).id;
+  const float nan = std::numeric_limits<float>::quiet_NaN();
+  const float inf = std::numeric_limits<float>::infinity();
+  std::uint64_t seq = 2;
+  const auto snapshot = [&]() {
+    ++seq;
+    return mirror.snapshot(seq, seq).state;
+  };
+  single(&dummy, rid, 0, &kIdentity);
+  auto good = snapshot();
+  const auto invalid = [&](const auto &write, const auto &repair, const char *what) {
+    write();
+    const auto bad = snapshot();
+    const auto drop = rs2::make_patch(good, bad);
+    check(bad.skeletons.empty() && bad.items.size() == 1 && !bad.items[0].skeleton &&
+          drop.skeletons.empty() && drop.removed_skeletons == std::vector<std::uint32_t>{pose_id} &&
+          drop.items.size() == 1 && !drop.items[0].state.skeleton &&
+          drop.unsupported.size() == 1 && drop.unsupported[0].has_item &&
+          drop.unsupported[0].item == bad.items[0].id &&
+          drop.unsupported[0].op == "canvas_item_attach_skeleton" &&
+          drop.unsupported[0].reason == rs2::UnsupportedReason::UnsupportedState, what);
+    repair();
+    const auto restored = snapshot();
+    const auto patch = rs2::make_patch(bad, restored);
+    check(patch.unsupported.empty() && patch.items.size() == 1 &&
+          patch.items[0].state.skeleton == pose_id && patch.skeletons.size() == 1 &&
+          patch.skeletons[0].id == pose_id &&
+          patch.skeletons[0].floats == good.skeletons.at(0).floats, "full pose restored by patch");
+    good = restored;
+  };
+  indices.header[2] = 1;
+  indices.data[0] = 0;
+  transforms.header[2] = 6;
+  for (float bad : {nan, inf}) {
+    auto t = kIdentity;
+    t.columns[2].x = bad;
+    invalid([&] { single(&dummy, rid, 0, &t); }, [&] { single(&dummy, rid, 0, &kIdentity); },
+            "nonfinite bone");
+    const auto batch_one = [&](const Transform2D &value) {
+      std::memcpy(transforms.data, &value, sizeof(value));
+      batch(&dummy, rid, &bones, &values);
+    };
+    invalid([&] { batch_one(t); }, [&] { batch_one(kIdentity); }, "nonfinite batch");
+    invalid([&] { base(&dummy, rid, &t); }, [&] { base(&dummy, rid, &kIdentity); },
+            "nonfinite base");
+  }
+  auto provisional = kIdentity;
+  provisional.columns[0].y = nan;
+  single(&dummy, rid, 0, &provisional);
+  single(&dummy, rid, 0, &kIdentity);
+  const auto corrected = rs2::make_patch(good, snapshot());
+  check(corrected.items.empty() && corrected.skeletons.empty() &&
+        corrected.removed_skeletons.empty() && corrected.unsupported.empty(),
+        "same-frame correction leaves no trace");
+  single(&dummy, rid, 0, &provisional);
+  base(&dummy, rid, &provisional);
+  allocate(&dummy, rid, 2, true);
+  check(snapshot().skeletons.empty(), "reallocation preserves a nonfinite base");
+  base(&dummy, rid, &kIdentity);
+  auto resized = snapshot();
+  check(resized.skeletons.size() == 1 && resized.skeletons[0].id == pose_id &&
+        resized.skeletons[0].floats.size() == 18 && resized.unsupported.empty() &&
+        std::all_of(resized.skeletons[0].floats.begin() + 6, resized.skeletons[0].floats.end(),
+                    [](float f) { return f == 0; }), "reallocation clears bad bones");
+  single(&dummy, rid, 0, &provisional);
+  allocate(&dummy, rid, 1, true);
+  check(snapshot().items[0].skeleton == pose_id, "resize alone restores a valid skeleton");
+  // The region write moves a point without changing the stored AABB.
+  // A cached turn grid from the first publication would lose this rotation.
+  rs::MeshSurfaceInput surface;
+  surface.copy.status = "ok";
+  surface.copy.format = rs::kArrayFlagUse2dVertices | rs::kArrayFormatVertex |
+                        rs::kArrayFormatBones | rs::kArrayFormatWeights;
+  surface.copy.primitive = 3;
+  surface.copy.vertex_count = 3;
+  surface.copy.index_count = 0;
+  constexpr std::size_t vertex = 12 + 40;
+  auto payload = std::make_shared<rs::PayloadBytes>(std::vector<std::uint8_t>(vertex + 3 * 24));
+  std::memcpy(payload->data(), rs::kMeshPayloadMagic, 8);
+  std::memset(payload->data() + vertex + 24 + 8, 0xff, 2);
+  surface.bytes = payload;
+  mirror.mesh_create(60, 2);
+  mirror.mesh_add_surface(60, surface, 2);
+  mirror.add_mesh(42, 60, rs2::kIdentityXform, {1,1,1,1}, 0, 2);
+  mirror.set_skeleton_grids({64, 16384});
+  const float small_turn[6] = {1, 1.f/262144, 0, 1, 0, 0};
+  const int first = 0;
+  mirror.skeleton_bones(rid.id, &first, small_turn, 1);
+  check(snapshot().skeletons.at(0).floats[7] == 0, "initial coarse grid");
+  mirror.set_viewports(true);
+  for (std::uint64_t viewport : {71, 72}) {
+    mirror.viewport_create(viewport, seq);
+    mirror.viewport_attach_canvas(viewport, 2, seq);
+  }
+  mirror.viewport_set_canvas_transform(71, 2, {4,0,0,4,0,0}, seq);
+  mirror.viewport_set_canvas_transform(72, 2, {2,0,0,2,0,0}, seq);
+  mirror.viewport_set_global_canvas_transform(72, {16,0,0,16,0,0}, seq);
+  const float translation[6] = {1, 0, 0, 1, 0.007f, 0.003f};
+  mirror.skeleton_bones(rid.id, &first, translation, 1);
+  const auto shared = snapshot();
+  const auto &rounded = shared.skeletons.at(0).floats;
+  check(shared.viewports.size() == 2 &&
+        std::hypot(rounded[10] - translation[4], rounded[11] - translation[5]) * 32 <= 0.125,
+        "rounding covers the largest viewport global times canvas stretch");
+  mirror.skeleton_bones(rid.id, &first, small_turn, 1);
+  const float far = 20000;
+  rs::MeshRegionWrite write{vertex, reinterpret_cast<const std::uint8_t *>(&far), sizeof(far)};
+  mirror.mesh_surface_update_region(60, "mesh_surface_update_vertex_region", 0, true, &write, 4);
+  check(snapshot().skeletons.at(0).floats[7] == small_turn[1],
+        "region invalidates point bounds");
+  for (RID id : {rid, rid, RID{999}}) {
+    dummy.last = 0;
+    release(&dummy, id);
+    check(dummy.last == id.id && mirror.skeleton_pose(rid.id).empty(), "free forwarded");
+  }
+  shim.configure(false);
+  hooks_set_canvas2d(0);
+  select_engine_profile(kGodot451);
+  return failed;
+}
+
 }  // namespace
 
 int main(int argc, char **argv) {
@@ -1168,6 +1455,7 @@ int main(int argc, char **argv) {
   const bool wide_digest = mode == "digest-wide";
   fake::install();
   hooks_set_main_thread();
+  if (mode.empty() && test_skeletons()) return 1;
   Server server;
   if (!server.arm()) {
     std::fprintf(stderr, "FAIL the fake server's table arms\n");

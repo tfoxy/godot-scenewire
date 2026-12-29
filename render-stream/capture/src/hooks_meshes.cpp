@@ -41,6 +41,7 @@
 #include "rs_variant.h"
 
 #include "hooks_internal.h"
+#include "rs_skeleton_shim.h"
 
 #include <optional>
 
@@ -229,6 +230,54 @@ rs::MeshSurfaceCopy rehash_mesh_surface(const MeshSurfaceBuffer &buffer,
   copy.hash_ns = static_cast<int64_t>(t2 - t1);
   *payload_out = std::move(payload);
   return copy;
+}
+
+RID hook_skeleton_create(void *self) {
+  OffmainGuard inflight;
+  bump(kSkeletonCreate);
+  RID result = original<FnCreate>(kSkeletonCreate)(self);
+  result.id = rs::skeleton_shim().on_create(result.id);
+  if (!inflight.standby() && streaming()) mirror().skeleton_create(result.id);
+  return result;
+}
+
+void hook_skeleton_allocate_data(void *self, RID rid, int count, bool two_d) {
+  OffmainGuard inflight;
+  bump(kSkeletonAllocate);
+  if (!inflight.standby() && streaming()) mirror().skeleton_allocate(rid.id, count, two_d);
+  original<decltype(&hook_skeleton_allocate_data)>(kSkeletonAllocate)(self, rid, count, two_d);
+}
+
+void hook_skeleton_bone_set_transform_2d(void *self, RID rid, int bone, const Transform2D *value) {
+  OffmainGuard inflight;
+  bump(kSkeletonBone);
+  if (!inflight.standby() && streaming() && value) {
+    float floats[6];
+    std::memcpy(floats, value, sizeof(floats));
+    mirror().skeleton_bones(rid.id, &bone, floats, 1);
+  }
+  original<decltype(&hook_skeleton_bone_set_transform_2d)>(kSkeletonBone)(self, rid, bone, value);
+}
+
+void hook_skeleton_set_base_transform_2d(void *self, RID rid, const Transform2D *value) {
+  OffmainGuard inflight;
+  bump(kSkeletonBase);
+  if (!inflight.standby() && streaming() && value) {
+    float floats[6];
+    std::memcpy(floats, value, sizeof(floats));
+    mirror().skeleton_base(rid.id, floats);
+  }
+  original<decltype(&hook_skeleton_set_base_transform_2d)>(kSkeletonBase)(self, rid, value);
+}
+
+void hook_skeleton_set_bone_transforms_2d(void *self, RID rid, const Vector<int32_t> *bones,
+                                          const Vector<float> *values) {
+  OffmainGuard inflight;
+  bump(kSkeletonBatch);
+  if (!inflight.standby() && streaming() && bones && values && values->size() % 6 == 0 &&
+      values->size() / 6 == bones->size() && bones->size() > 0)
+    mirror().skeleton_bones(rid.id, bones->ptr(), values->ptr(), bones->size());
+  original<decltype(&hook_skeleton_set_bone_transforms_2d)>(kSkeletonBatch)(self, rid, bones, values);
 }
 
 RID hook_mesh_create(void *self) {
@@ -707,6 +756,11 @@ bool hooks_adopt_mesh(uint64_t rid, const std::vector<rs::AdoptSurface> &surface
 
 namespace hooks_impl {
 
+template <> void *thunk_ptr<kSkeletonCreate>() { return as_ptr(&AttachmentThunk<kSkeletonCreate, &hook_skeleton_create>::call); }
+template <> void *thunk_ptr<kSkeletonAllocate>() { return as_ptr(&AttachmentThunk<kSkeletonAllocate, &hook_skeleton_allocate_data>::call); }
+template <> void *thunk_ptr<kSkeletonBone>() { return as_ptr(&AttachmentThunk<kSkeletonBone, &hook_skeleton_bone_set_transform_2d>::call); }
+template <> void *thunk_ptr<kSkeletonBase>() { return as_ptr(&AttachmentThunk<kSkeletonBase, &hook_skeleton_set_base_transform_2d>::call); }
+template <> void *thunk_ptr<kSkeletonBatch>() { return as_ptr(&AttachmentThunk<kSkeletonBatch, &hook_skeleton_set_bone_transforms_2d>::call); }
 template <> void *thunk_ptr<kMeshCreate>() { return as_ptr(&AttachmentThunk<kMeshCreate, &hook_mesh_create>::call); }
 template <> void *thunk_ptr<kMeshAddSurface>() { return as_ptr(&AttachmentThunk<kMeshAddSurface, &hook_mesh_add_surface>::call); }
 template <> void *thunk_ptr<kMeshUpdateVertexRegion>() { return as_ptr(&AttachmentThunk<kMeshUpdateVertexRegion, &hook_mesh_update_vertex_region>::call); }

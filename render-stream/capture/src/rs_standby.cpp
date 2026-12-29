@@ -20,6 +20,7 @@ std::vector<std::string> make_names() {
       "multimesh_create",
       "shader_create",
       "shader_create_from_code",
+      "skeleton_create",  // Only planned under Canvas 2D version 2. The shim also runs in standby.
       "material_create",
       "material_create_from_shader",
       "particles_create",

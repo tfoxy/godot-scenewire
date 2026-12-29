@@ -121,6 +121,8 @@ void Mirror::reset() {
   meshes_.clear();
   mesh_by_rid_.clear();
   next_mesh_id_ = 1;
+  skeletons_.clear();
+  next_skeleton_id_ = 1;
   multimeshes_.clear();
   multimesh_by_rid_.clear();
   next_multimesh_id_ = 1;
@@ -648,6 +650,11 @@ void Mirror::free_rid_locked(std::uint64_t rid, std::uint64_t frame) {
   if (!root_calls_.empty()) {
     root_calls_.erase(rid);  // canvas2d: a freed viewport's setter records
   }
+  if (canvas2d_ >= 2 && skeletons_.erase(rid)) {
+    ++epoch_;
+    update_skeleton_items(rid, true);
+    return;
+  }
   global_texture_gone(rid);
   forget_map_rid(rid);
   if (Item *item = find_item(rid)) {
@@ -1004,7 +1011,7 @@ void Mirror::set_snap_2d(bool transforms, bool vertices) {
   snap_vertices_ = vertices;
 }
 
-void Mirror::set_canvas2d(bool on) {
+void Mirror::set_canvas2d(int on) {
   std::lock_guard<std::mutex> lock(mutex_);
   ++epoch_;
   canvas2d_ = on;
@@ -1316,13 +1323,104 @@ void Mirror::set_behind(std::uint64_t rid, bool behind, std::uint64_t frame) {
   }
 }
 
+void Mirror::set_skeleton_grids(skeleton::Grids grids) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  skeleton_grids_ = grids;
+}
+
+void Mirror::skeleton_create(std::uint64_t rid) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (canvas2d_ < 2 || !rid) return;
+  skeletons_[rid].id = next_skeleton_id_++;
+}
+
+namespace {
+bool nonfinite_transform(const float *value) {
+  return std::any_of(value, value + 6, [](float f) { return !std::isfinite(f); });
+}
+}  // namespace
+
+void Mirror::Skeleton::write(std::size_t index, const float *value) {
+  float *current = pose.data() + index * 6;
+  if (nonfinite && nonfinite_transform(current)) --nonfinite;
+  if (nonfinite_transform(value)) ++nonfinite;
+  std::copy_n(value, 6, current);
+}
+
+void Mirror::resolve_skeleton(Item &item) {
+  const auto it = skeletons_.find(item.skeleton_rid);
+  const bool known = it != skeletons_.end() && it->second.publishable();
+  item.unsupported_skeleton = item.skeleton_rid && !known;
+  item.state.skeleton = known ? it->second.id : 0;
+}
+
+void Mirror::update_skeleton_items(std::uint64_t rid, bool freed) {
+  for (const auto &[id, item] : items_.all()) {
+    if (item.skeleton_rid != rid) continue;
+    auto *held = items_.mut(id);
+    if (freed) held->skeleton_rid = 0;
+    resolve_skeleton(*held);
+  }
+}
+
+void Mirror::skeleton_allocate(std::uint64_t rid, int count, bool two_d) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  auto it = skeletons_.find(rid);
+  if (it == skeletons_.end() || count < 0) return;
+  auto &s = it->second;
+  const std::size_t size = 6 + 6 * static_cast<std::size_t>(two_d ? count : 0);
+  if (s.two_d == two_d && s.pose.size() == size) return;
+  ++epoch_;
+  // Reallocation preserves the base, but clears every bone, including the common prefix.
+  const bool was_publishable = s.publishable();
+  s.pose.resize(6);
+  s.pose.resize(size);
+  s.nonfinite = nonfinite_transform(s.pose.data()) ? 1 : 0;
+  s.two_d = two_d;
+  if (s.publishable() != was_publishable) update_skeleton_items(rid, false);
+}
+
+void Mirror::skeleton_base(std::uint64_t rid, const float *value) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  auto it = skeletons_.find(rid);
+  if (it == skeletons_.end() || !it->second.two_d) return;
+  auto &s = it->second;
+  const bool was_publishable = s.publishable();
+  s.write(0, value);
+  if (s.publishable() != was_publishable) update_skeleton_items(rid, false);
+  ++epoch_;
+}
+
+void Mirror::skeleton_bones(std::uint64_t rid, const std::int32_t *bones, const float *values,
+                            std::size_t count) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  auto it = skeletons_.find(rid);
+  if (it == skeletons_.end() || !it->second.two_d) return;
+  auto &s = it->second;
+  const bool was_publishable = s.publishable();
+  for (std::size_t i = 0; i < count; ++i) {
+    if (bones[i] < 0 || static_cast<std::size_t>(bones[i]) >= s.pose.size() / 6 - 1) continue;
+    s.write(1 + static_cast<std::size_t>(bones[i]), values + i * 6);
+  }
+  if (s.publishable() != was_publishable) update_skeleton_items(rid, false);
+  ++epoch_;
+}
+
+std::vector<float> Mirror::skeleton_pose(std::uint64_t rid) const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  auto it = skeletons_.find(rid);
+  if (it == skeletons_.end() || !it->second.two_d) return {};
+  return it->second.pose;
+}
+
 void Mirror::attach_skeleton(std::uint64_t rid, std::uint64_t skeleton, std::uint64_t frame) {
   std::lock_guard<std::mutex> lock(mutex_);
   if (dropped("canvas_item_attach_skeleton", frame)) {
     return;
   }
   if (Item *item = item_for(rid, "canvas_item_attach_skeleton", frame)) {
-    item->unsupported_skeleton = skeleton != 0;
+    item->skeleton_rid = skeleton;
+    resolve_skeleton(*item);
   }
 }
 

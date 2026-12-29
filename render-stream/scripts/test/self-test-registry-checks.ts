@@ -1048,6 +1048,39 @@ expect(
     ok.problems.length === 0 && ok.hot_planned === 2 && ok.standby_calls === 13,
     "standby-hot-zero passes",
   );
+  const withSkeleton = {
+    ...result,
+    vtable: {
+      ...result.vtable,
+      standby_hooks: [...result.vtable.standby_hooks, "skeleton_create"],
+    },
+  };
+  const v2 = {
+    hooks_planned: [...planned, "skeleton_create", "skeleton_allocate_data"],
+    counts: { ...counts, skeleton_create: 2, skeleton_allocate_data: 0 },
+  };
+  expect(
+    standbyHotZero(
+      "s",
+      withSkeleton,
+      { hooks_planned: planned, counts },
+      STANDBY_HOOKS,
+    ).problems.some((p) => p.includes("skeleton_create")),
+    "standby rejects unplanned skeleton creation",
+  );
+  expect(
+    standbyHotZero("s", result, v2, STANDBY_HOOKS).problems.some((p) =>
+      p.includes("skeleton_create"),
+    ),
+    "standby requires skeleton creation when planned",
+  );
+  const skeleton = standbyHotZero("s", withSkeleton, v2, STANDBY_HOOKS);
+  expect(
+    skeleton.problems.length === 0 &&
+      skeleton.hot_planned === 3 &&
+      skeleton.standby_calls === 15,
+    "only skeleton creation runs in standby under Canvas 2D version 2",
+  );
   const full = standbyHotZero(
     "s",
     { ...result, vtable: { published: "standby", standby_hooks: planned } },

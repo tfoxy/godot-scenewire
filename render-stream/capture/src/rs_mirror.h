@@ -64,6 +64,7 @@
 #include <vector>
 
 #include "rs2_snapshot.h"
+#include "rs_skeleton_round.h"
 #include "rs_captured.h"
 #include "rs_command_digest.h"
 #include "rs_command_pool.h"
@@ -332,7 +333,15 @@ class Mirror {
   // LAR3: true when the call left the item naming a material RID the table does not know (the
   // hooks then adopt a registered one and repeat the call).
   bool set_material(std::uint64_t item, std::uint64_t material, std::uint64_t frame);
-  // canvas_item_attach_skeleton (calibrator 7): a non-null skeleton is
+  void set_skeleton_grids(skeleton::Grids grids);
+  void skeleton_create(std::uint64_t rid);
+  void skeleton_allocate(std::uint64_t rid, int count, bool two_d);
+  void skeleton_base(std::uint64_t rid, const float *value);
+  void skeleton_bones(std::uint64_t rid, const std::int32_t *bones, const float *values,
+                      std::size_t count);
+  std::vector<float> skeleton_pose(std::uint64_t rid) const;
+
+  // Outside version 2 or without a known 2D allocation, a non-null skeleton is
   // reported in Snapshot::unsupported only, as a non-null material is -- its own op name,
   // {"op":"canvas_item_attach_skeleton","reason":"unsupported-state"} -- never content_version.
   void attach_skeleton(std::uint64_t item, std::uint64_t skeleton, std::uint64_t frame);
@@ -887,7 +896,7 @@ class Mirror {
   // Canvas 2D (render-stream.md "Canvas 2D"). The host's switch, set once before arming; it
   // survives reset(). While on, every snapshot carries the root view, and the root view's snap
   // flags, not set_snap_2d's, decide the snap-2d entry.
-  void set_canvas2d(bool on);
+  void set_canvas2d(int on);
   bool canvas2d() const;  // adoption reads a canvas texture's shading only under it
   // The root query's values at arm. A recorded root setter call wins over them.
   void set_root_view_start(std::uint32_t cull_mask, bool snap_transforms, bool snap_vertices);
@@ -1371,6 +1380,7 @@ class Mirror {
     std::map<std::string, std::uint64_t> instance_param_unsupported;  // pending texture RID, or 0
     // Non-null skeleton (calibrator 7): same idea, its own op name.
     bool unsupported_skeleton = false;
+    std::uint64_t skeleton_rid = 0;
     // Skip policy only: the unknown RID this item was parented to (state.parent is then None and
     // the item is in no child list); 0 otherwise.
     std::uint64_t unknown_parent = 0;
@@ -1480,9 +1490,11 @@ class Mirror {
     std::int32_t index_count = 0;
     // perturb-vertex: the published copy of `bytes` (built when published, dropped on change).
     mutable PayloadPtr perturbed;
+    mutable std::shared_ptr<const skeleton::Box> skin_box;
     // W11b: the /11 body of `bytes` (built at the first snapshot that needs it, then shared).
     mutable std::shared_ptr<const std::vector<std::uint8_t>> body;
   };
+  static skeleton::Box skin_bounds(const MeshSurf &surface);
   struct Mesh {
     std::uint32_t id = 0;
     bool hc_dirty = false;  // HC4b: in its table's dirty set (ResMap::mark)
@@ -2042,7 +2054,7 @@ class Mirror {
   rs2::RootView root_view_locked() const;
   template <typename Value>
   void note_root_call(std::uint64_t viewport, std::optional<Value> RootCalls::*field, Value value);
-  bool canvas2d_ = false;
+  int canvas2d_ = 0;
   std::map<std::uint64_t, RootCalls> root_calls_;  // by viewport RID; survives reset()
   std::uint64_t global_shader_calls_ = 0;          // survives reset(), as root_calls_ does
   GlobalsTable globals_;
@@ -2371,6 +2383,23 @@ class Mirror {
     std::uint32_t id = 0;
     Mesh *mesh = nullptr;
   };
+  struct Skeleton {
+    std::uint32_t id = 0;
+    bool two_d = false;
+    // Count transforms with at least one nonfinite component as they are written.
+    // An unchanged pose needs no scan at publication.
+    std::size_t nonfinite = 0;
+    bool publishable() const { return two_d && !nonfinite; }
+    void write(std::size_t index, const float *value);
+    std::vector<float> pose{1, 0, 0, 1, 0, 0};  // base, then six floats per bone
+  };
+  skeleton::Grids skeleton_grids_;
+  void publish_skeletons(rs2::Snapshot &out);
+  RidMap<Skeleton> skeletons_;
+  std::uint32_t next_skeleton_id_ = 1;
+  void update_skeleton_items(std::uint64_t rid, bool freed);
+  void resolve_skeleton(Item &item);
+
   RidMap<MeshRef> mesh_by_rid_;
   std::uint32_t next_mesh_id_ = 1;
   // PM1: multimeshes (tombstones included), the options (survive reset()) and the state notes.

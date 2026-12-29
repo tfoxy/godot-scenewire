@@ -34,13 +34,13 @@ import fork_binary
 import fork_layouts
 import raw_reads
 from calibrate import (
-    WANTED_SLOTS,
     CalibrationError,
     build_record,
     engine_version_string,
     format_abi_table,
     load_abi_table,
     sha256_file,
+    wanted_aliases,
     wanted_indices,
 )
 
@@ -73,6 +73,7 @@ REFUSABLE = {
 }
 # The checks each headless shim rests on. The profile has no way to turn a shim off.
 SHIM_CHECKS = {
+    "headless skeleton shim": ("private-rid-free", "private-rid-calls"),
     "headless particles shim": ("headless-particles-shim", "private-rid-free", "private-rid-calls"),
     "headless CanvasTexture shim": ("headless-canvas-texture-shim", "private-rid-free", "private-rid-calls"),
 }
@@ -130,6 +131,7 @@ def apply_insertions(base: dict, insertions: list[dict]) -> dict:
                              "destructor": False, "line": line})
     table = dict(base, virtuals=virtuals)
     table["wanted_slots"] = wanted_indices(new_virtuals(table), 0, base["abstract_class"])
+    table["wanted_slot_aliases"] = wanted_aliases(table["wanted_slots"])
     return table
 
 
@@ -382,7 +384,7 @@ def verify(args: argparse.Namespace) -> list[str]:
 
     counts: dict[str, int] = {}
     calls = {key: prefix + index for key, index in table["wanted_slots"].items()}
-    for key, _accepted in sorted(WANTED_SLOTS, key=lambda item: calls[item[0]]):
+    for key in sorted(calls, key=calls.__getitem__):
         slot = calls[key]
         name = declared[table["wanted_slots"][key]]["name"]
         kind, detail = evidence.judge(name, slot)

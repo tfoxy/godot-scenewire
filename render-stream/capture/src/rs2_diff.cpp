@@ -114,6 +114,7 @@ bool item_state_equal(const ItemState &a, const ItemState &b) {
   if (!backbuffer_state_equal(a, b)) {
     return false;
   }
+  if (a.skeleton != b.skeleton) return false;
   if (a.use_identity_transform != b.use_identity_transform) {
     return false;
   }
@@ -609,6 +610,7 @@ Transaction make_full(const Snapshot &cur, const TxMeta &meta) {
   t.particles = cur.particles;
   append_emits(cur.emit_tail, cur.frame - 1, cur.frame, &t.particle_emits);
   t.perturb_seed = meta.perturb_seed;
+  t.skeletons = cur.skeletons;
   t.viewports = cur.viewports;  // a full lists every entry, no removed
   t.items.reserve(cur.items.size());
   for (const ItemState &item : cur.items) {
@@ -867,6 +869,17 @@ static Transaction make_patch_impl(const Snapshot &base, const Snapshot &cur, co
   }
   append_emits(cur.emit_tail, base.frame, cur.frame, &t.particle_emits);
 
+  if (!cur.skeletons.empty() || !base.skeletons.empty()) {
+    const IdIndex<SkeletonEntry> before(base.skeletons);
+    before.removed_from(IdIndex<SkeletonEntry>(cur.skeletons), &t.removed_skeletons);
+    for (const auto &s : cur.skeletons) {
+      const auto *prev = before.find(s.id);
+      if (!prev || prev->floats.size() != s.floats.size() ||
+          std::memcmp(prev->floats.data(), s.floats.data(), s.floats.size() * sizeof(float)))
+        t.skeletons.push_back(s);
+    }
+  }
+
   if (!cur.viewports.empty() || !base.viewports.empty()) {
     // the entries new or differing since the base, and the base ids
     // the target no longer names.
@@ -918,6 +931,7 @@ Snapshot resolve(const Snapshot &base, const Transaction &txn) {
     out.materials = txn.materials;
     out.multimeshes = txn.multimeshes;
     out.particles = txn.particles;
+    out.skeletons = txn.skeletons;
     out.viewports = txn.viewports;
     out.items.reserve(txn.items.size());
     for (const ItemEntry &entry : txn.items) {
@@ -1047,6 +1061,11 @@ Snapshot resolve(const Snapshot &base, const Transaction &txn) {
   // base minus the removed ids, each listed entry replacing or
   // inserting.
   std::map<std::uint32_t, ViewportEntry> vps;
+  std::map<std::uint32_t, SkeletonEntry> skeletons;
+  for (const auto &s : base.skeletons) skeletons[s.id] = s;
+  for (auto id : txn.removed_skeletons) skeletons.erase(id);
+  for (const auto &s : txn.skeletons) skeletons[s.id] = s;
+  for (auto &[id, s] : skeletons) out.skeletons.push_back(std::move(s));
   for (const ViewportEntry &v : base.viewports) {
     vps[v.id] = v;
   }
@@ -1279,6 +1298,7 @@ const char *item_state_difference(const ItemState &a, const ItemState &b) {
       !bits_equal(a.copy_to_backbuffer_rect, b.copy_to_backbuffer_rect)) {
     return "copy_to_backbuffer";
   }
+  if (a.skeleton != b.skeleton) return "skeleton";
   if (a.use_identity_transform != b.use_identity_transform) return "use_identity_transform";
   return nullptr;
 }

@@ -2319,6 +2319,123 @@ std::vector<Param> typed_globals(std::uint32_t tex) {
 // canvas2d (render-stream.md "Canvas 2D"): the session grant, root_view's place and the param_f64
 // order. GRC_CANVAS2D_RECORDING=<path> also writes its states as a canvas2d recording without canvas
 // textures, for `rs-core-check validate`.
+void test_skeletons(bool vp) {
+  const auto name = vp ? "canvas2d/skeletons-viewports.rs24" : "canvas2d/skeletons.rs24";
+  const std::string digit = vp ? "b" : "a";
+  Session session = scene_session(Encoding::Patch, std::string(31, '0') + digit,
+                                 std::string(29, '0') + "10" + digit, Delivery::OutOfBand);
+  session.resources.decode = TextureDecode::Off;
+  session.resources.texture_delivery = {};
+  session.adoption = {};
+  session.canvas2d = Canvas2dInfo{false, 4, -0.5f, 2};
+  if (vp) session.viewports = ViewportsMode::On;
+  auto bytes = magic(ProtocolVersion::V24);
+  End end;
+  end.transactions = 10;
+  end.reason = EndReason::Shutdown;
+  end.stats.encode_ns_total = 250000;
+  end.stats.snapshot_ns_total = 40000;
+  end.stats.diff_ns_total = 12345;
+  end.stats.full_transactions = 2;
+  end.stats.patch_transactions = 8;
+  const auto append = [&](const Bytes &r) {
+    bytes.insert(bytes.end(), r.begin(), r.end());
+    end.stats.max_record_bytes = std::max<std::uint64_t>(end.stats.max_record_bytes, r.size());
+  };
+  append(encode_session(session));
+
+  Snapshot s = mini_state(false);
+  s.root_view = RootView{0xffffffffu, false, false, {0.25f, 0.25f, 0.5f, 1}};
+  s.canvases.mut(0).items = {1, 2};
+  s.items.clear();
+  for (unsigned i = 0; i < 2; ++i) {
+    ItemState item;
+    item.id = i + 1;
+    item.parent = {ParentKind::Canvas, 1};
+    item.draw_index = i;
+    item.xform[5] = 64;
+    item.skeleton = 7;
+    item.use_identity_transform = i == 1;
+    item.content_version = 1;
+    item.commands = {golden::add_mesh(i + 1, kIdentityXform)};
+    s.items.set(std::move(item));
+  }
+  auto tri = std::make_shared<Bytes>();
+  const float points[] = {0,0,0,32,32,0,1,1,0,0, 0,0,32,0,0,32};
+  const auto *p = reinterpret_cast<const std::uint8_t *>(points);
+  tri->insert(tri->end(), p, p + sizeof(points));
+  for (std::uint8_t bone : {1, 0, 1})
+    tri->insert(tri->end(), {bone,0,99,0,0,0,0,0,255,255,0,0,0,0,0,0});
+  s.meshes.clear();
+  for (unsigned i = 0; i < 2; ++i) {
+    MeshEntry mesh;
+    mesh.id = i + 1;
+    mesh.dynamic = true;
+    mesh.surfaces = {i ? dynamic_surface(bodies().mesh2_tri, 33554440, 3, 0)
+                       : dynamic_surface(tri, 33557504, 3, 0)};
+    s.meshes.set(std::move(mesh));
+  }
+  if (vp) {
+    TextureEntry t;
+    t.id = 4;
+    t.kind = TextureKind::Viewport;
+    t.viewport = 1;
+    s.textures = {t};
+    auto &v = s.viewports.emplace_back();
+    v.id = v.active_seq = 1;
+    v.has_parent = v.active = true;
+    v.size_w = 64;
+    v.size_h = 48;
+    v.update = ViewportUpdate::Always;
+    v.default_texture_filter = Filter::Linear;
+  }
+
+  rs13::Predictor writer, reader;
+  Snapshot previous, first;
+  int seq = 0;
+  for (float x : {8,40,48,48,52,56,56,12,16,32}) {
+    s.seq = s.frame = ++seq;
+    s.skeletons.clear();
+    if (seq >= 6) {
+      s.items.mut(1).skeleton = 3;
+      s.skeletons.push_back({3, {1,0,0,1,0,0}});
+    }
+    s.items.mut(0).skeleton = seq == 7 ? 0 : 7;
+    if (seq != 7) {
+      s.skeletons.push_back({7, {1,0,0,1,0,0, 1,0,0,1,x,0, 1,0,0,1,0,0}});
+      if (seq >= 6) {
+        auto &f = s.skeletons.back().floats;
+        f.insert(f.end(), {1,0,0,1,0,0});
+      }
+    }
+    if (seq == 1) first = s;
+    const auto tx = seq == 1 || seq == 9 ? make_full(s) : make_patch(previous, s);
+    if (seq == 4) {
+      check(tx.skeletons.empty(), "resting pose omitted");
+      check(make_patch(first, s).skeletons.size() == 1, "skipped publication compares with viewer");
+      auto changed = s;
+      changed.skeletons[0].floats[1] = -0.0f;
+      check(make_patch(s, changed).skeletons.size() == 1, "signed zero changes the pose bits");
+    }
+    const auto plain = encode_transaction(tx);
+    Bytes wire, recovered;
+    check(writer.encode(tx, plain, &wire) == rs13::Status::Ok, "skeleton predict");
+    check(reader.decode(wire.data(), wire.size(), &recovered) == rs13::Status::Ok &&
+          recovered == plain, "skeleton prediction round trip");
+    append(wire);
+    previous = s;
+  }
+  end.stats.bytes_total = bytes.size();
+  append(encode_end(end));
+  const auto golden = read_file(fixture(name));
+  if (golden != bytes) {
+    const auto mismatch = std::mismatch(bytes.begin(), bytes.end(), golden.begin(), golden.end());
+    std::fprintf(stderr, "%s first difference at %td, got %zu expected %zu bytes\n", name,
+                 mismatch.first - bytes.begin(), bytes.size(), golden.size());
+  }
+  check(golden == bytes, name);
+}
+
 void test_canvas2d() {
   Session session = draw_session(Encoding::Patch, std::string(32, 'a'), std::string(32, 'b'),
                                  Delivery::OutOfBand);
@@ -2501,6 +2618,8 @@ void test_canvas2d() {
 }  // namespace
 
 int main() {
+  test_skeletons(false);
+  test_skeletons(true);
   test_canvas2d();
   test_draw_and_scene();
   test_hand_built_draw_patches();

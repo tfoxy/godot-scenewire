@@ -7,8 +7,8 @@
 //
 //   - the late-arm registry's tracked slots: every hook that records into the registry (creates,
 //     frees, the setters), so an arm finds every live resource;
-//   - the shims' slots (canvas_texture_create, particles_create and free), so a RID the shims hand
-//     out is the one the engine later names;
+//   - the shims' slots (canvas_texture_create, particles_create, skeleton_create in Canvas 2D
+//     version 2, and free), so the game keeps using the same RID across arms;
 //   - texture_set_path (D5: the reload path, recorded from LS4), planned always;
 //   - draw: on a rendered host the shader clock advances only through the hooked draw
 //     (rs_shader_clock.cpp), so without it TIME would freeze in standby.

@@ -849,7 +849,7 @@ async function canvasChecks(out: string, rsCore: string): Promise<Verdict[]> {
     await checkRefused(
       out,
       "refuse-value",
-      "invalid GRC_CANVAS2D (expected 1)",
+      "invalid GRC_CANVAS2D (expected 1 or 2)",
     ),
     await checkRefused(
       out,

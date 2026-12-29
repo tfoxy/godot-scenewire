@@ -105,6 +105,11 @@ class OfficialBuild(unittest.TestCase):
         self.assertIn("2^31 live entries", lines(False, True))
 
 
+def omit_viewport_insertion(entries):
+    # Keep every hooked call so the test measures the slot shift after the omission.
+    return [entry for entry in entries if entry["name"] != "viewport_set_canvas_modulate"]
+
+
 class Tables(unittest.TestCase):
     def test_committed_live_table_is_the_insertion_files(self):
         self.assertTrue(insertion_paths(), "no insertion file")
@@ -130,7 +135,7 @@ class Tables(unittest.TestCase):
     def test_a_missing_insertion_moves_the_calls_after_it(self):
         insertions = verify_fork.load_insertions(insertion_paths()[0])["insertions"]
         whole = verify_fork.apply_insertions(base_table(), insertions)
-        missing = verify_fork.apply_insertions(base_table(), insertions[1:])
+        missing = verify_fork.apply_insertions(base_table(), omit_viewport_insertion(insertions))
         moved = [key for key in whole["wanted_slots"]
                  if whole["wanted_slots"][key] != missing["wanted_slots"][key]]
         self.assertTrue(moved)
@@ -408,18 +413,30 @@ class PrivateRidFree(unittest.TestCase):
 class PrivateRidCalls(unittest.TestCase):
     ENTRY = rid_entries.entry(rid_entries.reg("rsi"), rid_entries.command(0x28), rid_entries.unnamed())
 
-    def judge(self, found: list, listed: dict | None = None, official: bool = False) -> str:
+    def test_every_skeleton_consumer_has_an_entry_even_without_a_hook(self):
+        for path in insertion_paths():
+            table = verify_fork.apply_insertions(base_table(), verify_fork.load_insertions(path)["insertions"])
+            for method in verify_fork.new_virtuals(table):
+                name = method["name"]
+                if "skeleton" in name and name != "skeleton_create":
+                    self.assertIn(name, rid_entries.ENTRIES)
+
+    def judge(self, found: list, listed: dict | None = None, official: bool = False,
+              batch: bool = False) -> str:
         def owners(_binary, _derived, compared):
             # An object called "unlimited" is constructed with chunk_limit 0, any other with a limit.
             return [("7Another", "", offset, [[(offset - 4, 16, ("C", 0x1000 | (obj != "unlimited") << 96))]])
                     for _table, obj, offset in compared]
 
-        context = fork_layouts.Context(None, [0x1000, 0x2000], {}, {}, None,
-                                       {"init": [0], "some_call": [1]}, official=official)
+        server = {"init": [0], "some_call": [1]}
+        if batch:
+            server["skeleton_set_bone_transforms_2d"] = [2]
+        context = fork_layouts.Context(None, [0x1000, 0x2000, 0x3000], {}, {}, None, server, official=official)
         derived = types.SimpleNamespace(vtables={}, occlusion="occlusion", occlusion_tables=[[0]])
         with mock.patch.object(fork_layouts.rid_globals, "derive", return_value=derived), \
                 mock.patch.object(fork_layouts.rid_walk, "walk_call", return_value=found), \
-                mock.patch.object(rid_entries, "ENTRIES", {"some_call": self.ENTRY}), \
+                mock.patch.object(rid_entries, "ENTRIES", {
+                    "some_call": self.ENTRY, "skeleton_set_bone_transforms_2d": self.ENTRY}), \
                 mock.patch.object(rid_entries, "NOT_WALKED", {}), \
                 mock.patch.object(rid_entries, "NOT_SHOWN", listed or {}), \
                 mock.patch.object(fork_layouts.rid_owners, "find", side_effect=owners):
@@ -428,6 +445,10 @@ class PrivateRidCalls(unittest.TestCase):
     def assert_fails(self, why: str, found: list, **how) -> None:
         with self.assertRaisesRegex(fork_layouts.Unproved, why):
             self.judge(found, **how)
+
+    def test_batch_is_walked_only_when_the_engine_declares_it(self):
+        self.assertIn("1 of 1 calls", self.judge(walks()))
+        self.assertIn("2 of 2 calls", self.judge(walks(), batch=True))
 
     def test_a_call_that_writes_where_its_entry_says(self):
         self.assertIn("1 of 1 calls", self.judge(walks()))
@@ -630,6 +651,7 @@ class Shims(unittest.TestCase):
 
 # The checks each headless shim rests on, written out: a check dropped from the verifier's list fails here.
 SHIMS = {
+    "headless skeleton shim": ("private-rid-free", "private-rid-calls"),
     "headless particles shim": ("headless-particles-shim", "private-rid-free", "private-rid-calls"),
     "headless CanvasTexture shim": ("headless-canvas-texture-shim", "private-rid-free", "private-rid-calls"),
 }
@@ -675,7 +697,7 @@ def judged(forked: bool, **changed: str | None) -> tuple[list[str], list[str]]:
 class ShimRefusals(unittest.TestCase):
     """A headless shim is refused when a check it rests on is missing or does not match."""
 
-    def test_every_check_matching_leaves_both_shims_on(self):
+    def test_every_check_matching_leaves_all_shims_on(self):
         for forked in (True, False):
             failures, printed = judged(forked)
             self.assertEqual(failures, [], forked)
@@ -809,7 +831,7 @@ def engine_cases(fork: str, official: str) -> int:
                 with open(shifted, "rb") as handle:
                     supplied = handle.read()
                 missing = write_json(folder, "missing.json", dict(
-                    insertions, insertions=insertions["insertions"][1:]))
+                    insertions, insertions=omit_viewport_insertion(insertions["insertions"])))
                 other = write_json(folder, "other-build.json", dict(
                     insertions, build_id="0" * 40))
                 cases = [

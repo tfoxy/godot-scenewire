@@ -1,4 +1,5 @@
 #include "rs_mirror.h"
+#include "rs_skeleton_points.h"
 
 #include "rs_command_digest.h"
 #include "rs_flipbooks.h"
@@ -148,6 +149,86 @@ bool perturb_moves(const PayloadBytes &payload) {
 
 }  // namespace
 
+void Mirror::publish_skeletons(Snapshot &out) {
+  using skeleton::Transform;
+  struct Published {
+    const Skeleton *source = nullptr;
+    skeleton::Bounds bounds;
+  };
+  std::map<std::uint32_t, Published> used;
+  for (const auto &item : out.items) {
+    if (!item.skeleton) continue;
+    auto &entry = used[item.skeleton];
+    entry.source = &skeletons_.find(items_.find(item.id)->skeleton_rid)->second;
+    if (!skeleton_grids_.position) continue;
+
+    const Transform identity(kIdentityXform.data());
+    const Transform base(entry.source->pose.data());
+    Transform x(item.xform.data()), canvas = identity;
+    auto parent = item.parent;
+    std::size_t depth = 0;
+    while (parent.kind == ParentKind::Item) {
+      const auto *p = out.items.find(parent.id);
+      if (!p || ++depth > out.items.size()) {
+        entry.bounds.box.known = false;
+        break;
+      }
+      x = Transform(p->xform.data()) * x;
+      parent = p->parent;
+    }
+    if (item.use_identity_transform) x = identity;
+    if (parent.kind == ParentKind::Canvas) {
+      if (const auto *c = out.canvases.find(parent.id)) canvas = Transform(c->xform.data());
+    }
+    if (!x.det() || !base.det()) entry.bounds.box.known = false;
+    Transform draw = identity;
+    for (const auto &cmd : item.commands) {
+      if (cmd.kind == CommandKind::AddSetTransform) draw = Transform(cmd.transform.data());
+      if (cmd.kind != CommandKind::AddMesh) continue;
+      const auto mesh = meshes_.all().find(cmd.mesh);
+      if (mesh == meshes_.all().end() || mesh->second.status != MeshStatus::Ok) {
+        entry.bounds.box.known = false;
+        continue;
+      }
+      for (const auto &surface : mesh->second.surfaces) {
+        if (!(surface.format & kArrayFormatBones)) continue;
+        if (!surface.skin_box) {
+          surface.skin_box = std::make_shared<skeleton::Box>(skin_bounds(surface));
+        }
+        const auto command = draw * Transform(cmd.transform.data());
+        entry.bounds.include(*surface.skin_box, base, x, canvas, command);
+        // A shared canvas also draws under each viewport's own global and row transforms.
+        if (viewports_live_ && parent.kind == ParentKind::Canvas) {
+          for (const auto &[id, viewport] : viewports_) {
+            for (const auto &row : viewport.entry.canvases) {
+              if (row.canvas != parent.id) continue;
+              const auto c = Transform(viewport.entry.global_xform.data()) * Transform(row.xform.data());
+              entry.bounds.include(*surface.skin_box, base, x, c, command);
+            }
+          }
+        }
+      }
+    }
+  }
+  for (const auto &[id, entry] : used) {
+    auto &published = out.skeletons.emplace_back(SkeletonEntry{id, {}});
+    entry.bounds.round_pose(skeleton_grids_, entry.source->pose, &published.floats);
+  }
+}
+
+skeleton::Box Mirror::skin_bounds(const MeshSurf &surface) {
+  const auto &bytes = surface.perturb ? surface.perturbed : surface.bytes;
+  const auto offset = bytes ? first_vertex_offset(*bytes) : 0;
+  if (!offset) {
+    skeleton::Box unknown;
+    unknown.known = false;
+    return unknown;
+  }
+  const auto body = offset - 40;  // geometry block before the first vertex
+  return skeleton::points(bytes->data() + body, bytes->size() - body,
+                          surface.format, surface.vertex_count);
+}
+
 bool Mirror::apply_region(MeshSurf *surface, const MeshRegionWrite &write, std::uint64_t frame) {
   if (!surface->ok || surface->bytes == nullptr || write.data == nullptr || write.size == 0 ||
       write.offset > surface->bytes->size() || write.size > surface->bytes->size() - write.offset) {
@@ -180,6 +261,7 @@ bool Mirror::apply_region(MeshSurf *surface, const MeshRegionWrite &write, std::
     surface->hash.clear();
     surface->perturbed.reset();
     surface->body.reset();
+    surface->skin_box.reset();
   }
   if (changed) {
     surface->key = next_surface_key_++;

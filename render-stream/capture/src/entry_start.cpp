@@ -131,23 +131,6 @@ bool parse_unknown_item_policy(const char *value, rs2::UnknownItemPolicy *out) {
 
 // GRC_FREEZE_PARTICLES, read at arm. off/0/empty (default) = off;
 // on/1 = the seat is particle-frozen. Any other value refuses.
-// canvas2d: what the stream needs before it opens. Returns the refusal reason, empty when ready.
-std::string open_canvas2d() {
-  if (!hooks_canvas2d_planned()) return "canvas2d-hooks-unavailable";
-  const int64_t slot = g_state.calib.slot("get_default_clear_color");
-  auto *const table = reinterpret_cast<void **>(g_state.facts.expected_vptr);
-  if (slot < 0 || table == nullptr || g_state.facts.singleton == nullptr) {
-    return "canvas2d-clear-color-unavailable";
-  }
-  rs2::Canvas2dInfo sampling;
-  if (!rs::canvas2d_sampling_run(g_state.rendering_method == "gl_compatibility", &sampling)) {
-    return "canvas2d-sampling-unreadable";
-  }
-  g_stream.canvas2d = sampling;
-  g_stream.clear_color_getter = table[slot];
-  return std::string();
-}
-
 bool parse_freeze_particles(const char *value, bool *out) {
   if (value == nullptr || std::strcmp(value, "") == 0 || std::strcmp(value, "off") == 0 ||
       std::strcmp(value, "0") == 0) {
@@ -302,6 +285,26 @@ void scrub_tls_pem() {
     s->clear();
     s->shrink_to_fit();
   }
+}
+
+// canvas2d: what the stream needs before it opens. Returns the refusal reason, empty when ready.
+std::string open_canvas2d() {
+  if (!hooks_canvas2d_planned()) return "canvas2d-hooks-unavailable";
+  if (g_rearm.canvas2d >= 2 && g_state.display_server == "headless" && !g_state.pump_connected)
+    return "canvas2d-predraw-pump-not-connected";
+  const int64_t slot = g_state.calib.slot("get_default_clear_color");
+  auto *const table = reinterpret_cast<void **>(g_state.facts.expected_vptr);
+  if (slot < 0 || table == nullptr || g_state.facts.singleton == nullptr) {
+    return "canvas2d-clear-color-unavailable";
+  }
+  rs2::Canvas2dInfo sampling;
+  if (!rs::canvas2d_sampling_run(g_state.rendering_method == "gl_compatibility", &sampling)) {
+    return "canvas2d-sampling-unreadable";
+  }
+  sampling.version = g_rearm.canvas2d;
+  g_stream.canvas2d = sampling;
+  g_stream.clear_color_getter = table[slot];
+  return std::string();
 }
 
 void stream_start() {

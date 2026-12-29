@@ -574,8 +574,11 @@ def private_rid_calls(context: Context) -> tuple[str, str]:
     require(bool(derived.occlusion_tables), "no occlusion culling class")
     engine = rid_entries.OFFICIAL if context.official else rid_entries.FORK
     listed = rid_entries.not_shown(engine)
-    failures, shown, guards = [], 0, {}
+    failures, shown, total, guards = [], 0, 0, {}
     for label, entry in rid_entries.ENTRIES.items():
+        if label == "skeleton_set_bone_transforms_2d" and label not in context.server:
+            continue  # Only some builds declare the batch setter.
+        total += 1
         if label in rid_entries.NOT_WALKED:
             continue
         try:
@@ -599,7 +602,7 @@ def private_rid_calls(context: Context) -> tuple[str, str]:
     if failures:
         raise Unproved(f"{len(failures)} calls: " + " | ".join(failures[:6]))
     return "matches", (
-        f"{shown} of {len(rid_entries.ENTRIES)} calls only carry a private RID and write it where their "
+        f"{shown} of {total} calls only carry a private RID and write it where their "
         f"entry says; {len(listed)} are listed as not shown")
 
 

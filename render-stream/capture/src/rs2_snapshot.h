@@ -265,6 +265,7 @@ struct Canvas2dInfo {
   bool mipmap_blend_nearest = false;  // `mipmap_blend` "nearest", else "linear"
   std::uint32_t anisotropy = 4;       // 1, 2, 4, 8 or 16
   float mipmap_bias = 0.0f;           // finite
+  int version = 1;
 };
 
 // render-stream.md "Canvas 2D": the root viewport state a `canvas2d` transaction carries, always
@@ -512,6 +513,11 @@ struct UnknownItems {
 };
 
 // The mirror's complete captured state for one frame.
+struct SkeletonEntry {
+  std::uint32_t id = 0;
+  std::vector<float> floats;  // base followed by one transform per bone
+};
+
 struct Snapshot {
   ProtocolVersion version = ProtocolVersion::V24;
   std::uint64_t seq = 0;
@@ -539,6 +545,7 @@ struct Snapshot {
   SharedTable<ShaderEntry> shaders;      // sorted by id ascending; new at /5
   SharedTable<MaterialEntry> materials;  // sorted by id ascending; new at /5
   // the host's non-root viewports, sorted by id ascending. Encoded at /16 only.
+  std::vector<SkeletonEntry> skeletons;
   std::vector<ViewportEntry> viewports;
   // PM1: the multimeshes an add_multimesh command
   // of this state names, sorted by id ascending. Encoded at /11 only.
@@ -623,7 +630,9 @@ struct Transaction {
   // render-stream.md "Non-root viewports": the viewport entries (full entries, ascending by
   // id) and, on a patch, the base ids no longer in the table (ascending). Each key is encoded only
   // when non-empty, at /16 only; their floats go in the trailing block viewport_f32.
+  std::vector<SkeletonEntry> skeletons;
   std::vector<ViewportEntry> viewports;
+  std::vector<std::uint32_t> removed_skeletons;
   std::vector<std::uint32_t> removed_viewports;
   // Sabotage perturb-seed: the encoder adds 1 to the seed of the first particles entry it writes.
   bool perturb_seed = false;

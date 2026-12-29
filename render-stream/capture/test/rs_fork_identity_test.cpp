@@ -405,12 +405,16 @@ int main() {
   refused(live(wrong, server, server.fp), "slot-mask-mismatch", "engine_profile_slots",
           "a record with official 4.7.2's table size");
   // canvas2d added the four global calls. A table or record made before them loads as it did:
-  // only the grant needs them. One that names them names the fork's slots, and every other slot
+  // only the grant needs them. One that names them names the fork's slots, and every non-skeleton slot
   // is still required.
   const auto is_global = [](const std::string &name) {
     return name.rfind("global_shader_parameter_", 0) == 0;
   };
   for (const grc::Calibration *source : {&calib, &record}) {
+    auto version_one = *source;
+    const auto is_skeleton = [](const auto &slot) { return slot.first.rfind("skeleton_", 0) == 0; };
+    check(std::erase_if(version_one.slots, is_skeleton) == 5, "five fork skeleton slots");
+    passes(live(version_one, server, server.fp), "a calibration made before canvas2d version 2");
     auto older = *source;
     std::vector<std::string> globals, others;
     older.slots.clear();
@@ -419,7 +423,7 @@ int main() {
         globals.push_back(slot.first);
       } else {
         older.slots.push_back(slot);
-        others.push_back(slot.first);
+        if (!is_skeleton(slot)) others.push_back(slot.first);
       }
     }
     check(globals.size() == 4, "the fork names four global calls");

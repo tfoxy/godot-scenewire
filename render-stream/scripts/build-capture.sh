@@ -186,7 +186,8 @@ for directory in manifest["data"]:
               for digest in entry["store"]}
     files = recordings | {entry["file"] for entry in index["store"] if entry["sha256"] in hashes}
     files.update(("dynamic/mesh1-dyn.body", "dynamic/mesh1-tri.body", "dynamic/mesh2-tri.body",
-                  "uastc-opacity-hinted.rs24", "zero-runs.json"))
+                  "uastc-opacity-hinted.rs24", "zero-runs.json",
+                  "canvas2d/skeletons.rs24", "canvas2d/skeletons-viewports.rs24"))
     files.update("astc-" + name + ".rs24" for name in (
         "only", "opacity", "block", "pending-ready", "pending-dropped", "pending-block", "hinted",
         "hinted-block", "carried", "delayed-carried", "odd-mips", "optional-blocks", "optional-decoded"))
@@ -228,8 +229,8 @@ manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
 size = sum(p.stat().st_size for p in bundle.rglob("*") if p.is_file())
 # headroom for statically linked capture tests (about 3 MB each) and the optional FMOD host module
 # and its smoke loader (~1.5 MB stripped); the uploaded artifact compresses to about a third
-if size > 330_000_000:
-    raise ValueError(f"bundle exceeds 330 MB: {size} bytes")
+if size > 340_000_000:
+    raise ValueError(f"bundle exceeds 340 MB: {size} bytes")
 print(f"wlive-probe bundle: total bundle bytes={size}")
 PYPROBE
 	python3 -I - "$B" "$HERE/w-imports.py" "$LLVM_MINGW_ROOT/bin/llvm-objdump" <<'PYIMPORTS'

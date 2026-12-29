@@ -34,6 +34,7 @@
 #include "rs_adopt.h"
 #include "rs_canvas_texture_shim.h"
 #include "rs_particles_shim.h"
+#include "rs_skeleton_shim.h"
 #include "rs_registry.h"
 #include "rs_canvas_texture_resolver.h"
 #include "rs_gate8_policy.h"
@@ -302,6 +303,8 @@ std::string api_arm_failure() {
 // Runs the full check pipeline, and arms when asked to. `phase` names the
 // callback it runs from, for the log. Returns true once a decision was made.
 bool attempt(const char *phase) {
+  const std::string skeleton_mode =
+      g_rearm.canvas2d >= 2 ? env_string("GRC_HEADLESS_SKELETONS") : "";
   if (g_state.identity_pending) return false;
   if (g_state.decided) {
     return true;
@@ -658,6 +661,21 @@ bool attempt(const char *phase) {
     }
   }
 
+  if (g_rearm.canvas2d >= 2) {
+    std::string why;
+    const char *round = rs::env("GRC_SKELETON_ROUND");
+    rs::skeleton::Grids grids;
+    if (round && !rs::skeleton::parse(round, &grids)) {
+      refuse("invalid GRC_SKELETON_ROUND (expected off or P,T)");
+      return true;
+    }
+    rs::mirror_instance().set_skeleton_grids(grids);
+    if (!rs::SkeletonShim::validate(skeleton_mode, g_state.display_server, &why)) {
+      refuse(why);
+      return true;
+    }
+  }
+
   // The particles RID shim and pre-draw pump can arm only on a headless display server.
   {
     std::string why;
@@ -682,6 +700,11 @@ bool attempt(const char *phase) {
     }
     if (!ok) {
       rs::particles_shim().configure(rs::ParticlesShimMode::Off);
+      refuse(why);
+      return true;
+    }
+    why = hooks_canvas2d_refusal(g_state.display_server == "headless", g_state.pump);
+    if (!why.empty()) {
       refuse(why);
       return true;
     }
@@ -788,6 +811,7 @@ bool attempt(const char *phase) {
     emit_headless_texture_release();
 #endif
     // PM5: configured before the vptr store, so the first hooked particles_create already sees it.
+    rs::skeleton_shim().configure(skeleton_mode == "synthesize");
     rs::particles_shim().configure(g_state.pt_shim_mode);
     if (g_state.pt_shim_mode == rs::ParticlesShimMode::Synthesize) {
       log_line("particles shim: synthesize armed (display server " + g_state.display_server + ")");

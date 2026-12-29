@@ -251,7 +251,7 @@ void hooks_set_viewports(bool enabled, bool no_adjacency) {
 
 bool hooks_viewports_planned() { return g_viewports_hooked; }
 
-void hooks_set_canvas2d(bool enabled) {
+void hooks_set_canvas2d(int enabled) {
   g_canvas2d = enabled;
   rs::mirror_instance().set_canvas2d(enabled);
   rs::resource_log().set_canvas2d(enabled);
@@ -268,7 +268,26 @@ bool hooks_canvas2d_planned() {
                           kGlobalShaderParameterSet, kGlobalShaderParameterSetOverride}) {
     if (g_skipped[id] || g_omitted[id]) return false;
   }
+  if (g_canvas2d >= 2) {
+    for (const auto &spec : kSpecs) {
+      if (spec.id >= kSkeletonCreate && g_omitted[spec.id]) return false;
+    }
+    if (g_omitted[kAttachSkeleton]) return false;
+  }
   return true;
+}
+
+std::string hooks_canvas2d_refusal(bool headless, bool pump) {
+  if (g_canvas2d < 2) return {};
+  if (!hooks_canvas2d_planned()) {
+    for (const auto &spec : kSpecs) {
+      if ((spec.id >= kSkeletonCreate || spec.id == kAttachSkeleton) && g_omitted[spec.id])
+        return std::string("canvas2d-hooks-unavailable: ") + spec.name;
+    }
+    return "canvas2d-hooks-unavailable";
+  }
+  if (headless && !pump) return "canvas2d-predraw-pump-required: GRC_PREDRAW_PUMP=1";
+  return {};
 }
 
 void hooks_set_viewports_live() {
@@ -781,6 +800,12 @@ bool hooks_plan(const Calibration &calib, HookPlan *plan) {
     const bool required = spec.id < kRequiredHookCount;
     g_omitted[spec.id] = false;
     g_skipped[spec.id] = false;
+    if (spec.id >= kSkeletonCreate &&
+        (g_canvas2d < 2 || (spec.id == kSkeletonBatch && engine_profile().slots != kForkSlots))) {
+      g_skipped[spec.id] = true;
+      --g_hooks_total;
+      continue;
+    }
     if (is_global_shader_hook(spec.id) && !g_canvas2d) {
       // Without GRC_CANVAS2D these are neither planned nor omitted.
       g_skipped[spec.id] = true;
@@ -966,6 +991,7 @@ std::map<std::string, uint64_t> hooks_method_counts() {
   std::map<std::string, uint64_t> out;
   for (const auto &spec : kSpecs) {
     if (is_global_shader_hook(spec.id) && !g_canvas2d) continue;  // no such hook in this run
+    if (spec.id >= kSkeletonCreate && g_skipped[spec.id]) continue;
     out[spec.name] = g_count[spec.id].load(std::memory_order_relaxed);
   }
   return out;

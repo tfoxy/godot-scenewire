@@ -25,6 +25,7 @@
 #include "rs_mirror.h"
 #include "rs_standby.h"
 #include "rs_particles_shim.h"
+#include "rs_skeleton_shim.h"
 #include "rs_registry.h"
 #include "rs_resource_log.h"
 #include "rs_sha256.h"
@@ -97,6 +98,13 @@ RID lean_multimesh_create(void *self) {
   bump(kMultimeshCreate);
   const RID result = original<FnCreate>(kMultimeshCreate)(self);
   registry_create(result.id, rs::RegistryKind::Multimesh);
+  return result;
+}
+
+RID lean_skeleton_create(void *self) {
+  bump(kSkeletonCreate);
+  RID result = original<FnCreate>(kSkeletonCreate)(self);
+  result.id = rs::skeleton_shim().on_create(result.id);
   return result;
 }
 
@@ -564,6 +572,8 @@ void *lean_hook(HookId id) {
     return g_canvas2d ? as_ptr(&LeanThunk<kViewportSetSnap2dTransformsToPixel, &lean_viewport_set_snap_2d_transforms_to_pixel>::call) : nullptr;
   case kViewportSetSnap2dVerticesToPixel:
     return g_canvas2d ? as_ptr(&LeanThunk<kViewportSetSnap2dVerticesToPixel, &lean_viewport_set_snap_2d_vertices_to_pixel>::call) : nullptr;
+  case kSkeletonCreate:
+    return as_ptr(&LeanThunk<kSkeletonCreate, &lean_skeleton_create>::call);
   case kGlobalShaderParameterAdd:
     return g_canvas2d ? as_ptr(&LeanThunk<kGlobalShaderParameterAdd, &lean_global_shader_parameter_add>::call) : nullptr;
   case kGlobalShaderParameterRemove:

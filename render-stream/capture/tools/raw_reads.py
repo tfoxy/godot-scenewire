@@ -90,7 +90,7 @@ HEAD = ("these checks are a hand-made model of the instructions, tested on made-
 
 # Engine behaviour a feature rests on that no check reads from the binary, on either engine.
 NOT_SHOWN = {
-    "free() of a headless shim's private RID":
+    "free() of a headless shim's private RID (CanvasTexture, particles or skeleton)":
         "that lightmap instances and occluders, whose construction codes no limit, keep max_alloc below "
         "2^31, which private-rid-free assumes without one, and that an owner whose construction codes a "
         "chunk limit has an allocator that stops there, as the engine's source does",
@@ -176,7 +176,8 @@ def report(verdicts: dict[str, str], forked: bool, official: bool = False) -> li
         lines += [f"not shown: {behaviour}: {why}" for behaviour, why in NOT_SHOWN.items()]
     if official:
         named = ", ".join(rid_owners.OFFICIAL_UNLIMITED.values())
-        lines.append(f"not shown: free() of a headless shim's private RID: that {named} keep max_alloc "
+        lines.append(f"not shown: free() of a headless shim's private RID (CanvasTexture, particles or "
+                     f"skeleton): that {named} keep max_alloc "
                      f"below 2^31: the official dummy renderer constructs their owners with chunk_limit 0, "
                      f"so it would take 2^31 live entries in one owner to reach the index")
     if forked or official:

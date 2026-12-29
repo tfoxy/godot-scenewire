@@ -259,8 +259,10 @@ development builds, diagnostic evidence; files are mode 0600 where they hold a s
 | `GRC_EVIDENCE_DIR` | Optional. Directory for credential files, derived calibration, and diagnostic evidence such as `result.json` in development builds. Unset, nothing is written and credentials stay in memory. |
 | `GRC_STREAM_VERSION` | Leave unset or empty, or set `24`. File sinks write `render-stream/24`, and the live listener accepts only `render-stream.24`. Any other value refuses the load before hooks install, including in validate-only and sinkless modes. |
 | `GRC_VIEWPORTS` | `on` (default) or `off`, read at load. With `on`, the capture mirrors non-root viewports such as a `SubViewport`, a `SubViewportContainer`, or an embedded window. If calibration lacks a viewport hook, the session reports `"viewports":"unavailable"` and behaves as with `off`. With `off`, the host sends an empty viewport table and reports unsupported uses as `non-root-viewport`. The client can disable its viewport rendering with `viewports: false` without restarting the host. |
-| `GRC_CANVAS2D` | `1` makes the stream [Canvas 2D](#canvas-2d-capture). Unset or empty is off, and any other value refuses the load. Read at load. |
-| `GRC_GLOBALS` | `project` states that no script has touched a global shader parameter yet, so the capture reads the project's declarations: see [`GRC_GLOBALS=project`](#grc_globalsproject). Unset or empty states nothing. It is read only with `GRC_CANVAS2D=1`: there, any other value refuses the load, and without the switch the variable is ignored. Read at load. |
+| `GRC_CANVAS2D` | `1` or `2` makes the stream [Canvas 2D](#canvas-2d-capture). Unset or empty is off, and any other value refuses the load. Read at load. |
+| `GRC_HEADLESS_SKELETONS` | With Canvas 2D version 2, `synthesize` gives each skeleton created on a headless display a distinct RID. Unset, empty or `off` leaves engine IDs unchanged. |
+| `GRC_SKELETON_ROUND` | With Canvas 2D version 2, unset or `off` sends exact poses. `P,T` enables [rounding](#skeleton-capture) at arm. |
+| `GRC_GLOBALS` | `project` states that no script has touched a global shader parameter yet, so the capture reads the project's declarations: see [`GRC_GLOBALS=project`](#grc_globalsproject). Unset or empty states nothing. It is read only with `GRC_CANVAS2D=1` or `2`: there, any other value refuses the load, and without the switch the variable is ignored. Read at load. |
 | `GRC_RESOURCE_HINTS` | `on` (default) sends `create` and `warm` hints for eligible out-of-band textures, `off` disables hints, and `integrator` hints only pristine textures listed in `GRC_RESOURCE_HINT_PATHS`, with cause `integrator`. Integrator mode requires the texture registry (`GRC_ADOPT=arm`), even on hosts that arm immediately. Clients keep hints when the `resourceHints` option is enabled. |
 | `GRC_RESOURCE_HINT_PATHS` | Comma-separated `res://` texture paths, highest priority first. The host trims whitespace, logs and drops empty entries and entries without the `res://` prefix, and keeps the first occurrence of each path. List order applies to sources ready in the same frame. An unset or empty list after parsing disables integrator hints. The host logs and ignores this setting in `on` mode. |
 | `GRC_STREAM_OUT`, `GRC_STREAM_PATCH_OUT` | File sinks: a recording with full transactions, and one with patches. |
@@ -323,7 +325,7 @@ A live viewer must offer the grant. One that does not gets the error `canvas2d-r
 close with code 1008, before the session and any resource. Without the switch the offer is
 accepted and not granted.
 
-The load is refused with a value other than `1`, or with `GRC_RIGID3D`. The stream is refused as
+The load is refused with a value other than `1` or `2`, or with `GRC_RIGID3D`. The stream is refused as
 `canvas2d-hooks-unavailable`, `canvas2d-clear-color-unavailable` or `canvas2d-sampling-unreadable`
 when the engine does not give the capture what the grant states. `canvas2d-hooks-unavailable` means
 the calibration lacks one of the root view's three setters, one of the five canvas texture calls
@@ -338,6 +340,37 @@ the stream describes it, with its maps and shading, as on any host. With that de
 canvas texture that predates the load, draws that name it are `canvas-texture-headless`. On other
 hosts a canvas texture that predates the load is adopted only where its colour and shininess can be
 read from a cached resource, so `GRC_CANVAS_TEXTURE_RESOLVE` does not apply to this stream.
+
+#### Skeleton capture
+
+`GRC_CANVAS2D=2` includes version 1 and adds [skeletons](render-stream.md#skeletons).
+A live viewer must offer version 2. The calibration must also name skeleton creation,
+allocation, 2D bone and base setters, attachment and the batch setter where the engine
+provides it. A missing call gives `canvas2d-hooks-unavailable` with the call name.
+A headless display requires the pre-draw pump (`GRC_PREDRAW_PUMP=1`) so the pose
+includes changes made in `frame_pre_draw`. The skeleton shim is opt-in and refuses
+other displays with `skeleton-shim-not-headless`.
+
+Only items referencing a known 2D allocation carry a skeleton ID. A non-null skeleton
+created before capture or during standby, or a 3D skeleton, gives the item an
+unsupported `canvas_item_attach_skeleton` report. A null RID means no attachment.
+A nonfinite base or bone transform also makes the attachment unsupported until the
+entire pose is finite again.
+A pose leaves the stream with its last reference and can return with the same ID.
+
+For optional rounding, set `GRC_SKELETON_ROUND=P,T`, for example `64,16384`.
+Both numbers must be positive powers of two, P at most 4096 and T at most 1048576.
+Invalid settings refuse the stream. Position and basis grids start at 1/P and 1/T.
+At each publication the capture uses the current skinned vertices, item, canvas
+and draw transforms to refine the grids for the whole skeleton. It compensates the
+origin for basis rounding at the centre of the transformed bounds. The base stays
+exact. Each pose starts from the exact engine values.
+
+The rounding error bound is 1/8 pixel per bent point on the host canvas before
+`vertex()`. It covers ordinary mesh commands and the first four influences per
+point. It excludes later shader deformation and receiver scaling. If the required
+precision exceeds either limit, a base or item transform is singular, point data is
+unknown or the four weights sum to more than 1 + 4/65535, capture sends the exact pose.
 
 #### Global shader parameters
 

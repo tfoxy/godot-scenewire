@@ -738,7 +738,7 @@ export function standbyHotZero(
   const expected = counters.hooks_planned.filter((h) => want.has(h)).sort();
   if (installed.join(",") !== expected.join(","))
     problems.push(
-      `${name}: the standby table installs [${installed.filter((h) => !want.has(h)).join(",")}] beyond and lacks [${expected.filter((h) => !installed.includes(h)).join(",")}] of the standby set`,
+      `${name}: the standby table installs [${installed.filter((h) => !expected.includes(h)).join(",")}] beyond and lacks [${expected.filter((h) => !installed.includes(h)).join(",")}] of the standby set`,
     );
   for (const h of counters.hooks_planned) {
     const n = counters.counts[h] ?? 0;
@@ -825,6 +825,7 @@ export const STANDBY_HOOKS: readonly string[] = [
   "shader_create_from_code",
   "shader_set_code",
   "shader_set_default_texture_parameter",
+  "skeleton_create", // Planned only under Canvas 2D version 2.
   "texture_2d_create",
   "texture_2d_placeholder_create",
   "texture_2d_update",

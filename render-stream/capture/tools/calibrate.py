@@ -193,6 +193,10 @@ WANTED_SLOTS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("multimesh_set_buffer_interpolated", ("multimesh_set_buffer_interpolated",)),
     ("multimesh_set_physics_interpolated", ("multimesh_set_physics_interpolated",)),
     ("multimesh_set_visible_instances", ("multimesh_set_visible_instances",)),
+    ("skeleton_create", ("skeleton_create",)),
+    ("skeleton_allocate_data", ("skeleton_allocate_data",)),
+    ("skeleton_bone_set_transform_2d", ("skeleton_bone_set_transform_2d",)),
+    ("skeleton_set_base_transform_2d", ("skeleton_set_base_transform_2d",)),
     # The 33 particles mutators in servers/rendering_server.h:770-842.
     ("particles_create", ("particles_create",)),
     ("particles_set_mode", ("particles_set_mode",)),
@@ -362,6 +366,11 @@ FAMILIES = {
     "multimesh_set_buffer_interpolated": "multimesh",
     "multimesh_set_physics_interpolated": "multimesh",
     "multimesh_set_visible_instances": "multimesh",
+    "skeleton_create": "skeletons",
+    "skeleton_allocate_data": "skeletons",
+    "skeleton_bone_set_transform_2d": "skeletons",
+    "skeleton_set_base_transform_2d": "skeletons",
+    "skeleton_set_bone_transforms_2d": "skeletons",
     "particles_create": "particles",
     "particles_set_mode": "particles",
     "particles_set_emitting": "particles",
@@ -1399,7 +1408,20 @@ def wanted_indices(new_slots: list[dict], prefix: int, abstract_class: str) -> d
                 f"{abstract_class}::{'/'.join(accepted)} not declared in the header"
             )
         wanted[key] = index_by_name[match]
+    # Only the fork declares the batch setter. Its insertion participates in the
+    # same slot checks and direct-call census as the common skeleton methods.
+    batch = "skeleton_set_bone_transforms_2d"
+    if batch in index_by_name:
+        wanted[batch] = index_by_name[batch]
     return wanted
+
+
+def wanted_aliases(wanted: dict[str, int]) -> dict[str, list[str]]:
+    aliases = {key: list(accepted) for key, accepted in WANTED_SLOTS}
+    batch = "skeleton_set_bone_transforms_2d"
+    if batch in wanted:
+        aliases[batch] = [batch]
+    return aliases
 
 
 def build_abi_table(header_path: str, abstract_class: str, defines: set[str],
@@ -1407,6 +1429,7 @@ def build_abi_table(header_path: str, abstract_class: str, defines: set[str],
     """Only header-derived facts; no executable identities or addresses."""
     virtuals = parse_virtuals(header_path, abstract_class, defines)
     new_slots = [v for v in virtuals if not v["override"] and not v["destructor"]]
+    wanted = wanted_indices(new_slots, 0, abstract_class)
     return {
         "schema": ABI_TABLE_SCHEMA,
         "version_name": version_name,
@@ -1414,8 +1437,8 @@ def build_abi_table(header_path: str, abstract_class: str, defines: set[str],
         "header_sha256": sha256_file(header_path),
         "defines": sorted(defines),
         "virtuals": virtuals,
-        "wanted_slots": wanted_indices(new_slots, 0, abstract_class),
-        "wanted_slot_aliases": {key: list(accepted) for key, accepted in WANTED_SLOTS},
+        "wanted_slots": wanted,
+        "wanted_slot_aliases": wanted_aliases(wanted),
         "anchor_selection": ANCHOR_SELECTION,
     }
 
@@ -1457,7 +1480,7 @@ def load_abi_table(path: str, abstract_class: str, defines: set[str]) -> dict:
                 raise ValueError("invalid virtual declaration")
         new_slots = [v for v in virtuals if not v["override"] and not v["destructor"]]
         wanted = table["wanted_slots"]
-        if table["wanted_slot_aliases"] != {key: list(accepted) for key, accepted in WANTED_SLOTS}:
+        if table["wanted_slot_aliases"] != wanted_aliases(wanted):
             raise ValueError("wanted slot aliases differ from accepted header names")
         if (not isinstance(wanted, dict) or any(type(v) is not int for v in wanted.values())
                 or wanted != wanted_indices(new_slots, 0, abstract_class)):

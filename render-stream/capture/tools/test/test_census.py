@@ -109,7 +109,7 @@ def main():
         return bool(failed)
 
     def partition():
-        require(set(calibrate.FAMILIES) == {key for key, _ in calibrate.WANTED_SLOTS}, 'family keys differ')
+        require(set(calibrate.FAMILIES) == {key for key, _ in calibrate.WANTED_SLOTS} | {"skeleton_set_bone_transforms_2d"}, 'family keys differ')
         require(sum(f == 'required' for f in calibrate.FAMILIES.values()) == 8, 'required count')
     test('family-partition', partition)
 

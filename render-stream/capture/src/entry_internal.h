@@ -455,7 +455,7 @@ struct HintState {
 struct Rearm {
   int rigid3d = 0;  // GRC_RIGID3D: the version, 1 or 2; 0 is off.
   const char *rigid3d_config_error = nullptr;  // Per load, survives detach and standby rebuilds.
-  bool canvas2d = false;                       // GRC_CANVAS2D=1
+  int canvas2d = 0;                           // GRC_CANVAS2D version
   const char *canvas2d_config_error = nullptr;  // Per load, like rigid3d_config_error.
   bool project_globals = false;                 // GRC_GLOBALS=project, with canvas2d
 #if SCENEWIRE_DEV_PATHS
@@ -803,6 +803,7 @@ void read_root_clear_color();
 
 void rebase_mirror_viewport(const rs::RootInfo &root);
 
+std::string open_canvas2d();
 void stream_start();
 
 void live_drain(uint64_t frame);

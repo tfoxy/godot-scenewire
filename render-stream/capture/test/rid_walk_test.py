@@ -2024,6 +2024,8 @@ class Entries(unittest.TestCase):
         self.assertEqual(self.hooks(shader_set_value="RID shader, const void *name, const void *value"),
                          ["shader_set_value: value in variant rcx"])
         self.assertEqual(self.hooks(particles_set_flag="RID p, bool on"), ["particles_set_flag: p in reg rsi"])
+        self.assertEqual(self.hooks(mesh_set_skeleton="RID mesh, RID skeleton"),
+                         ["mesh_set_skeleton: skeleton in reg rdx"])
 
     def test_an_entry_names_where_the_rid_arrives(self):
         moved = dict(rid_entries.ENTRIES,

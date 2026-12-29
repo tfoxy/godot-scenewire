@@ -363,6 +363,11 @@ enum HookId : size_t {
   kGlobalShaderParameterRemove,
   kGlobalShaderParameterSet,
   kGlobalShaderParameterSetOverride,
+  kSkeletonCreate,
+  kSkeletonAllocate,
+  kSkeletonBone,
+  kSkeletonBase,
+  kSkeletonBatch,
   kHookCount,
 };
 
@@ -403,7 +408,7 @@ extern std::vector<std::string> g_planned_names;
 extern std::vector<std::string> g_omitted_names;
 extern std::atomic<bool> g_viewports_live;
 extern bool g_viewport_no_adjacency;
-extern bool g_canvas2d;  // GRC_CANVAS2D, set before hooks_plan()
+extern int g_canvas2d;  // GRC_CANVAS2D, set before hooks_plan()
 extern std::atomic<uint64_t> g_frame;
 extern std::atomic<uint64_t> g_log_frame;
 
@@ -1278,6 +1283,11 @@ template <> void *thunk_ptr<kSetModulate>();
 template <> void *thunk_ptr<kCanvasItemCreate>();
 template <> void *thunk_ptr<kCanvasItemClear>();
 template <> void *thunk_ptr<kSetMaterial>();
+template <> void *thunk_ptr<kSkeletonCreate>();
+template <> void *thunk_ptr<kSkeletonAllocate>();
+template <> void *thunk_ptr<kSkeletonBone>();
+template <> void *thunk_ptr<kSkeletonBase>();
+template <> void *thunk_ptr<kSkeletonBatch>();
 template <> void *thunk_ptr<kMeshCreate>();
 template <> void *thunk_ptr<kMeshAddSurface>();
 template <> void *thunk_ptr<kMeshUpdateVertexRegion>();

@@ -426,7 +426,7 @@ struct Meta {
   std::string type;
   bool has_type = false;
   bool full = false;  // "encoding" == "full"
-  JValue meshes, removed_meshes, multimeshes, removed_multimeshes, blocks;
+  JValue meshes, removed_meshes, multimeshes, removed_multimeshes, skeletons, removed_skeletons, blocks;
 };
 
 enum class MetaParse { Ok, Json, NotObject };
@@ -453,6 +453,10 @@ MetaParse parse_meta(const std::uint8_t *data, std::size_t size, Meta *meta, boo
         target = &meta->meshes;
       } else if (key == "removed_meshes") {
         target = &meta->removed_meshes;
+      } else if (key == "skeletons") {
+        target = &meta->skeletons;
+      } else if (key == "removed_skeletons") {
+        target = &meta->removed_skeletons;
       } else if (key == "multimeshes") {
         target = &meta->multimeshes;
       } else if (key == "removed_multimeshes") {
@@ -564,6 +568,10 @@ void to_typed(const Meta &meta, PredictMeta *out) {
       out->removed_meshes.push_back(num_of(v));
     }
   }
+  for (const auto &e : meta.skeletons.a) {
+    out->skeletons.push_back({num_of(at(e, "id")), num_of(at(e, "bones")), num_of(at(e, "f"))});
+  }
+  for (const auto &v : meta.removed_skeletons.a) out->removed_skeletons.push_back(num_of(v));
   out->multimeshes_list = list_of(meta.multimeshes);
   for (const JValue &e : meta.multimeshes.a) {
     MetaMultimesh m;
@@ -592,6 +600,7 @@ void to_typed(const Meta &meta, PredictMeta *out) {
         n = name.s == "mesh_u8"    ? BlockName::MeshU8
             : name.s == "mesh_f32" ? BlockName::MeshF32
             : name.s == "mm_f32"   ? BlockName::MmF32
+            : name.s == "skeleton_f32" ? BlockName::SkeletonF32
                                    : BlockName::Other;
       }
       out->blocks.push_back(n);
@@ -1041,6 +1050,33 @@ bool f32_layout(const PredictMeta &meta, std::size_t n_floats,
   return run == static_cast<std::int64_t>(n_floats);
 }
 
+// One prediction unit includes the base. Equal byte lengths imply equal bone counts.
+struct PoseLayout {
+  std::int64_t id;
+  std::size_t offset, words;
+};
+
+bool pose_layout(const PredictMeta &meta, std::size_t words, std::vector<PoseLayout> *out) {
+  out->clear();
+  std::size_t run = 0;
+  for (const auto &s : meta.skeletons) {
+    std::int64_t id, bones;
+    if (!s.id.as_int(&id) || !s.bones.as_int(&bones) || !s.offset.equals_int(run) ||
+        bones < 0 || static_cast<std::uint64_t>(bones) >= (words - run) / 6)
+      return false;
+    const auto n = 6 * (1 + static_cast<std::size_t>(bones));
+    out->push_back({id, run, n});
+    run += n;
+  }
+  return run == words;
+}
+
+const std::uint8_t *pose_ref(const PredictState &state, const PoseLayout &unit) {
+  auto it = state.skeletons.find(unit.id);
+  if (it == state.skeletons.end() || it->second->size() != unit.words * 4) return nullptr;
+  return it->second->data();
+}
+
 struct MmLayout {
   std::int64_t id = 0, instances = 0, stride = 0;
   std::size_t offset = 0;
@@ -1098,7 +1134,7 @@ bool is_dynamic(const PredictMeta &meta, const MetaMesh &e) {
 
 struct Named {
   // Index (in the record's block list) of mesh_u8, mesh_f32 and mm_f32, -1 when absent.
-  int u8 = -1, f32 = -1, mm = -1;
+  int u8 = -1, f32 = -1, mm = -1, pose = -1;
 };
 
 Named named_blocks(const PredictMeta &meta, std::size_t block_count) {
@@ -1109,6 +1145,7 @@ Named named_blocks(const PredictMeta &meta, std::size_t block_count) {
     case BlockName::MeshU8: out.u8 = idx; break;
     case BlockName::MeshF32: out.f32 = idx; break;
     case BlockName::MmF32: out.mm = idx; break;
+    case BlockName::SkeletonF32: out.pose = idx; break;
     case BlockName::Other: break;
     }
   }
@@ -1384,9 +1421,10 @@ void code_u8(const U8Layout &layout, const std::uint8_t *in, std::uint8_t *out, 
 }
 
 // make_golden.py check_hex() over the /12 blocks: mesh_f32 || mesh_u8 || mm_f32.
-std::uint64_t check_of(XXH64_state_t *state, const Span &mf, const Span &u8, const Span &mm) {
+std::uint64_t check_of(XXH64_state_t *state, const Span &mf, const Span &u8, const Span &mm,
+                       const Span &pose) {
   XXH64_reset(state, 0);
-  for (const Span *s : {&mf, &u8, &mm}) {
+  for (const Span *s : {&mf, &u8, &mm, &pose}) {
     if (s->n != 0) {
       XXH64_update(state, s->p, s->n);
     }
@@ -1447,7 +1485,16 @@ struct Cursor {
 };
 
 void advance(PredictState *r, const PredictMeta &meta, const U8Layout *layout, const Span &u8,
-             const Span &mf, const Span &mm, BytesPool *pool) {
+             const Span &mf, const Span &mm, const Span &pose,
+             const std::vector<PoseLayout> *poses, BytesPool *pool) {
+  if (poses) {
+    for (const auto &s : *poses)
+      r->skeletons[s.id] = take_bytes(pool, pose.p + 4 * s.offset, 4 * s.words);
+  }
+  for (const auto &v : meta.removed_skeletons) {
+    std::int64_t id;
+    if (v.as_int(&id)) r->skeletons.erase(id);
+  }
   // The layout's entries are the meshes entries with a non-null `u8`, in order; json.loads keeps
   // the last of duplicate ids (bodies[e.id] = ...), so look for a later one only when ids repeat.
   bool ascending = true;
@@ -1570,6 +1617,7 @@ const char *to_wire(UnitBlock block) {
   case UnitBlock::MeshU8: return "mesh_u8";
   case UnitBlock::MeshF32: return "mesh_f32";
   case UnitBlock::MmF32: return "mm_f32";
+  case UnitBlock::SkeletonF32: return "skeleton_f32";
   }
   return "mesh_u8";
 }
@@ -1811,6 +1859,8 @@ void PredictMeta::clear() {
   removed_meshes.clear();
   multimeshes.clear();
   removed_multimeshes.clear();
+  skeletons.clear();
+  removed_skeletons.clear();
   blocks.clear();
   block_bytes.clear();
 }
@@ -1819,7 +1869,8 @@ bool PredictMeta::operator==(const PredictMeta &o) const {
   return transaction == o.transaction && full == o.full && meshes_list == o.meshes_list &&
          multimeshes_list == o.multimeshes_list && meshes == o.meshes && surfaces == o.surfaces &&
          removed_meshes == o.removed_meshes && multimeshes == o.multimeshes &&
-         removed_multimeshes == o.removed_multimeshes && blocks == o.blocks;
+         removed_multimeshes == o.removed_multimeshes && skeletons == o.skeletons &&
+         removed_skeletons == o.removed_skeletons && blocks == o.blocks;
 }
 
 void predict_meta(const rs2::Transaction &t, PredictMeta *out) {
@@ -1904,6 +1955,22 @@ void predict_meta(const rs2::Transaction &t, PredictMeta *out) {
   out->blocks[4] = BlockName::MeshF32;
   out->blocks[7] = BlockName::MeshU8;
   out->blocks[8] = BlockName::MmF32;
+  if (!t.skeletons.empty()) {
+    std::int64_t offset = 0;
+    for (const auto &s : t.skeletons) {
+      const auto n = static_cast<std::int64_t>(s.floats.size());
+      out->skeletons.push_back({MetaNum::of(s.id), MetaNum::of(n / 6 - 1), MetaNum::of(offset)});
+      offset += n;
+    }
+    if (!t.particle_emits.empty() ||
+        std::any_of(t.particles.begin(), t.particles.end(), [](const auto &p) {
+          return p.status != rs2::ParticlesStatus::Freed && p.floats && !p.floats->empty();
+        }))
+      out->blocks.push_back(BlockName::Other);
+    if (!t.viewports.empty()) out->blocks.push_back(BlockName::Other);
+    out->blocks.push_back(BlockName::SkeletonF32);
+  }
+  for (auto id : t.removed_skeletons) out->removed_skeletons.push_back(MetaNum::of(id));
 }
 
 void set_verify_meta(bool on) { verify_meta_flag = on; }
@@ -1924,11 +1991,13 @@ struct Predictor::Scratch {
   bool u8_ok = false;
   std::vector<std::pair<std::int64_t, std::size_t>> f32;
   std::vector<MmLayout> mm;
+  std::vector<PoseLayout> poses;
+  std::vector<std::uint8_t> dec_pose;
   std::vector<std::uint8_t> dec_u8, dec_f32, dec_mm;  // the reader's reconstructed blocks
   // W13r, grown only (no zero fill per transaction): the writer's W13a coded blocks and their
   // tokens, the reader's expanded blocks; each indexed mesh_u8, mesh_f32, mm_f32.
-  std::array<std::vector<std::uint8_t>, 3> coded, tokens, expanded;
-  std::array<std::size_t, 3> token_len{};
+  std::array<std::vector<std::uint8_t>, 4> coded, tokens, expanded;
+  std::array<std::size_t, 4> token_len{};
   std::vector<std::uint8_t> sabotaged;
   std::vector<Span> rebuilt;
   BytesPool pool;
@@ -2026,6 +2095,7 @@ std::shared_ptr<PredictState> Predictor::next_state(bool full) {
       next->body.clear();
       next->aabb.clear();
       next->mm.clear();
+      next->skeletons.clear();
     } else {
       *next = *h1_;
     }
@@ -2147,11 +2217,14 @@ Status Predictor::encode_typed(const PredictMeta &meta, const std::uint8_t *reco
   const Span u8 = block_or_empty(blocks, named.u8);
   const Span mf = block_or_empty(blocks, named.f32);
   const Span mm = block_or_empty(blocks, named.mm);
+  const Span pose = block_or_empty(blocks, named.pose);
   sc.u8_ok = named.u8 >= 0 && u8_layout(meta, u8.n, &sc.u8);
   const bool has_u8 = sc.u8_ok;
   const bool has_f32 = named.f32 >= 0 && mf.n % 4 == 0 && f32_layout(meta, mf.n / 4, &sc.f32);
+  const bool has_pose = named.pose >= 0 && pose.n % 4 == 0 &&
+                        pose_layout(meta, pose.n / 4, &sc.poses);
   const bool has_mm = named.mm >= 0 && mm.n % 4 == 0 && mm_layout(meta, mm.n / 4, &sc.mm);
-  const std::uint64_t hash = check_of(sc.xxh, mf, u8, mm);
+  const std::uint64_t hash = check_of(sc.xxh, mf, u8, mm, pose);
 
   // W13a's coding of the three blocks, into scratch (W13r: the record carries their tokens).
   auto room = [](std::vector<std::uint8_t> &v, std::size_t n) {
@@ -2203,20 +2276,32 @@ Status Predictor::encode_typed(const PredictMeta &meta, const std::uint8_t *reco
     code_words_any(0, mm.p + 4 * done, nw - done, nullptr, nullptr, coded_mm + done, nw);
   }
 
+  auto *coded_pose = has_pose ? room(sc.coded[3], pose.n) : nullptr;
+  if (has_pose) {
+    for (const auto &s : sc.poses) {
+      const auto *base = pose_ref(*h1, s);
+      const auto *prev = base ? pose_ref(*h2, s) : nullptr;
+      code_words_any(order_of(base, prev), pose.p + 4 * s.offset, s.words, base, prev,
+                     coded_pose + s.offset, pose.n / 4);
+      if (tr) tr->push_back(Unit{UnitBlock::SkeletonF32, s.id, order_of(base, prev)});
+    }
+  }
+
   // W13r: each present block's tokens (a pass-through block's from its /12 bytes), in
   // make_golden.py zr_blocks()'s order; a sabotage takes the first block it changes.
   const ZrSabotage sabotage = zr_overrun     ? ZrSabotage::Overrun
                               : zr_short_run ? ZrSabotage::ShortRun
                                              : ZrSabotage::None;
   bool sabotage_done = sabotage == ZrSabotage::None;
-  for (const int i : {1, 0, 2}) {
-    const int idx = i == 0 ? named.u8 : i == 1 ? named.f32 : named.mm;
+  for (const int i : {1, 0, 2, 3}) {
+    const int idx = i == 0 ? named.u8 : i == 1 ? named.f32 : i == 2 ? named.mm : named.pose;
     if (idx < 0) {
       continue;
     }
     const Span src = i == 0   ? (has_u8 ? Span{coded_u8, u8.n} : u8)
                      : i == 1 ? (has_f32 ? Span{coded_f32, mf.n} : mf)
-                              : (has_mm ? Span{coded_mm, mm.n} : mm);
+                     : i == 2 ? (has_mm ? Span{coded_mm, mm.n} : mm)
+                              : (has_pose ? Span{coded_pose, pose.n} : pose);
     std::uint8_t *dst = room(sc.tokens[static_cast<std::size_t>(i)], zr_bound(src.n));
     std::size_t len = zr_encode(src.p, src.n, dst);
     if (!sabotage_done) {
@@ -2238,6 +2323,7 @@ Status Predictor::encode_typed(const PredictMeta &meta, const std::uint8_t *reco
     case BlockName::MeshU8: return 0;
     case BlockName::MeshF32: return 1;
     case BlockName::MmF32: return 2;
+    case BlockName::SkeletonF32: return 3;
     case BlockName::Other: break;
     }
     return -1;
@@ -2283,7 +2369,8 @@ Status Predictor::encode_typed(const PredictMeta &meta, const std::uint8_t *reco
 
   // History::accept() from the /12 blocks.
   std::shared_ptr<PredictState> next = next_state(full);
-  advance(next.get(), meta, sc.u8_ok ? &sc.u8 : nullptr, u8, mf, mm, &sc.pool);
+  advance(next.get(), meta, sc.u8_ok ? &sc.u8 : nullptr, u8, mf, mm, pose,
+          has_pose ? &sc.poses : nullptr, &sc.pool);
   advance_history(std::move(next), full);
   if (trace != nullptr) {
     *trace = std::move(units);
@@ -2330,17 +2417,18 @@ Status Predictor::decode_typed(const PredictMeta &meta, const std::uint8_t *reco
   const Named named = named_blocks(meta, blocks.size());
   // W13r: expand the zero runs (make_golden.py unzr_blocks(): descriptors in order, each the
   // named block's tokens against the first descriptor of its name's plain length).
-  std::array<Span, 3> expanded{};
+  std::array<Span, 4> expanded{};
   for (std::size_t k = 0; k < meta.blocks.size() && k < blocks.size(); ++k) {
     const BlockName name = meta.blocks[k];
     const int i = name == BlockName::MeshU8    ? 0
                   : name == BlockName::MeshF32 ? 1
                   : name == BlockName::MmF32   ? 2
+                  : name == BlockName::SkeletonF32 ? 3
                                                : -1;
     if (i < 0) {
       continue;
     }
-    const int idx = i == 0 ? named.u8 : i == 1 ? named.f32 : named.mm;
+    const int idx = i == 0 ? named.u8 : i == 1 ? named.f32 : i == 2 ? named.mm : named.pose;
     std::int64_t length = -1;
     for (std::size_t d = 0; d < meta.blocks.size(); ++d) {
       if (meta.blocks[d] == name) {
@@ -2368,9 +2456,12 @@ Status Predictor::decode_typed(const PredictMeta &meta, const std::uint8_t *reco
   const Span u8 = expanded[0];
   const Span mf = expanded[1];
   const Span mm = expanded[2];
+  const Span pose = expanded[3];
   sc.u8_ok = named.u8 >= 0 && u8_layout(meta, u8.n, &sc.u8);
   const bool has_u8 = sc.u8_ok;
   const bool has_f32 = named.f32 >= 0 && mf.n % 4 == 0 && f32_layout(meta, mf.n / 4, &sc.f32);
+  const bool has_pose = named.pose >= 0 && pose.n % 4 == 0 &&
+                        pose_layout(meta, pose.n / 4, &sc.poses);
   const bool has_mm = named.mm >= 0 && mm.n % 4 == 0 && mm_layout(meta, mm.n / 4, &sc.mm);
   std::vector<Unit> units;
   std::vector<Unit> *tr = trace != nullptr ? &units : nullptr;
@@ -2403,10 +2494,21 @@ Status Predictor::decode_typed(const PredictMeta &meta, const std::uint8_t *reco
       }
     }
   }
+  if (has_pose) {
+    sc.dec_pose.resize(pose.n);
+    untranspose4(pose.p, pose.n, sc.dec_pose.data());
+    for (const auto &s : sc.poses) {
+      const auto *base = pose_ref(*h1, s);
+      const auto *prev = base ? pose_ref(*h2, s) : nullptr;
+      unpredict_words(sc.dec_pose.data() + 4 * s.offset, 4 * s.words, base, prev);
+      if (tr) tr->push_back(Unit{UnitBlock::SkeletonF32, s.id, order_of(base, prev)});
+    }
+  }
+  const Span pose_12 = has_pose ? span_of(sc.dec_pose) : pose;
   const Span u8_12 = has_u8 ? span_of(sc.dec_u8) : u8;
   const Span mf_12 = has_f32 ? span_of(sc.dec_f32) : mf;
   const Span mm_12 = has_mm ? span_of(sc.dec_mm) : mm;
-  if (check_hex(check_of(sc.xxh, mf_12, u8_12, mm_12)) != check) {
+  if (check_hex(check_of(sc.xxh, mf_12, u8_12, mm_12, pose_12)) != check) {
     return Status::PredictCheck;
   }
   // _rebuild_blocks(): every descriptor named like a predicted block carries the decoded bytes
@@ -2420,6 +2522,8 @@ Status Predictor::decode_typed(const PredictMeta &meta, const std::uint8_t *reco
       sc.rebuilt[k] = mf_12;
     } else if (n == BlockName::MmF32) {
       sc.rebuilt[k] = mm_12;
+    } else if (n == BlockName::SkeletonF32) {
+      sc.rebuilt[k] = pose_12;
     }
   }
   std::vector<std::uint8_t> record_out;
@@ -2427,7 +2531,8 @@ Status Predictor::decode_typed(const PredictMeta &meta, const std::uint8_t *reco
 
   // History::accept() from the /12 blocks.
   std::shared_ptr<PredictState> next = next_state(full);
-  advance(next.get(), meta, sc.u8_ok ? &sc.u8 : nullptr, u8_12, mf_12, mm_12, &sc.pool);
+  advance(next.get(), meta, sc.u8_ok ? &sc.u8 : nullptr, u8_12, mf_12, mm_12, pose_12,
+          has_pose ? &sc.poses : nullptr, &sc.pool);
   advance_history(std::move(next), full);
 
   *out = std::move(record_out);

@@ -149,7 +149,8 @@ void hooks_set_viewports(bool enabled, bool no_adjacency);
 // canvas2d: call before hooks_plan(), at load. Keeps the root view's setters hooked whatever
 // GRC_VIEWPORTS says, in the armed, standby and lean tables, and switches the mirror's root view
 // on. hooks_canvas2d_planned(): the last hooks_plan() planned all of them.
-void hooks_set_canvas2d(bool enabled);
+void hooks_set_canvas2d(int enabled);
+std::string hooks_canvas2d_refusal(bool headless, bool pump);
 bool hooks_canvas2d_planned();
 bool hooks_viewports_planned();
 void hooks_set_viewports_live();
