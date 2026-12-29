@@ -665,7 +665,7 @@ bool attempt(const char *phase) {
     std::string why;
     const char *round = rs::env("GRC_SKELETON_ROUND");
     rs::skeleton::Grids grids;
-    if (round && !rs::skeleton::parse(round, &grids)) {
+    if (!rs::skeleton::parse(round, &grids)) {
       refuse("invalid GRC_SKELETON_ROUND (expected off or P,T)");
       return true;
     }

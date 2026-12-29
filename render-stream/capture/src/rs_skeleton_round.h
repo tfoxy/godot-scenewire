@@ -19,7 +19,14 @@ struct Grids {
   int turn = 0;
 };
 
-inline bool parse(std::string_view text, Grids *out) {
+inline constexpr Grids kDefaultGrids{16, 4096};
+
+inline bool parse(const char *env_value, Grids *out) {
+  if (!env_value) {
+    *out = kDefaultGrids;
+    return true;
+  }
+  const std::string_view text(env_value);
   *out = {};
   if (text == "off") return true;
   const auto comma = text.find(',');

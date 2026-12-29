@@ -16,7 +16,7 @@ void check(bool ok, const char *message) {
 const Transform identity(1, 0, 0, 1, 0, 0);
 const Grids coarse{64, 16384};
 
-Grids measure(double width, double centre, Transform base, Transform item,
+Grids measure(Grids requested, double width, double centre, Transform base, Transform item,
               Transform canvas, Transform draw, bool exact = false) {
   const Box points{{centre-width/2, -width/2}, {centre+width/2, width/2}};
   Bounds bounds;
@@ -29,9 +29,9 @@ Grids measure(double width, double centre, Transform base, Transform item,
     std::vector<float> pose{1,0,0,1,0,0,dist(rng),dist(rng),dist(rng),dist(rng),
                             10*dist(rng),10*dist(rng)};
     std::vector<float> rounded;
-    grids = bounds.round_pose(coarse, pose, &rounded);
+    grids = bounds.round_pose(requested, pose, &rounded);
     std::vector<float> repeat;
-    bounds.round_pose(coarse, pose, &repeat);
+    bounds.round_pose(requested, pose, &repeat);
     check(!std::memcmp(repeat.data(), rounded.data(), 12 * sizeof(float)), "repeatable");
     if (exact) {
       check(!grids.turn && pose == rounded, "exact fallback");
@@ -54,7 +54,7 @@ Grids measure(double width, double centre, Transform base, Transform item,
   return grids;
 }
 
-void check_float_storage() {
+void check_float_storage(Grids requested) {
   std::mt19937 rng(1742);
   std::uniform_real_distribution<float> variation(-0.25f, 0.25f);
   for (double centre : {16790., 20000.}) {
@@ -69,7 +69,7 @@ void check_float_storage() {
         const std::vector<float> pose{1,0,0,1,0,0, a,b,variation(rng),1 + variation(rng),
                                       static_cast<float>(-a * centre), static_cast<float>(-b * centre)};
         std::vector<float> stored;
-        if (!bounds.round_pose(coarse, pose, &stored).turn) ++exact;
+        if (!bounds.round_pose(requested, pose, &stored).turn) ++exact;
         const Transform before(pose.data() + 6), after(stored.data() + 6);
         for (double x : {box.lo.x, box.hi.x}) {
           for (double y : {box.lo.y, box.hi.y}) {
@@ -91,30 +91,36 @@ void check_float_storage() {
   const std::vector<float> pose{1,0,0,1,0,0, 1,0,0,1,0.007f,0,
                                 1 + 0x1p-22f,0,0,1,-20000,0};
   std::vector<float> stored;
-  check(!bounds.round_pose(coarse, pose, &stored).turn && stored == pose,
+  check(!bounds.round_pose(requested, pose, &stored).turn && stored == pose,
         "one unrepresentable offset keeps every bone exact");
 }
 }  // namespace
 
 int main() {
-  check_float_storage();
   Grids g;
-  check(parse("off", &g) && !g.turn && parse("64,16384", &g) && g.position == 64 &&
-        g.turn == 16384 && parse("4096,1048576", &g), "valid grids");
-  for (auto text : {"", "1", "1,0", "-1,1", "3,2", "2,5", "8192,1", "1,2097152", "2,1,"})
+  check(parse(nullptr, &g) && g.position == 16 && g.turn == 4096, "unset uses default grids");
+  check(parse("off", &g) && !g.position && !g.turn, "off uses exact poses");
+  check(parse("64,16384", &g) && g.position == 64 && g.turn == 16384 &&
+        parse("4096,1048576", &g), "valid grids");
+  check(!parse("", &g), "empty value refused");
+  for (auto text : {"1", "1,0", "-1,1", "3,2", "2,5", "8192,1", "1,2097152", "2,1,"})
     check(!parse(text, &g), "invalid grid");
   const Transform ten(10,0,0,10,0,0), singular(1,0,2,0,0,0), huge(500,0,0,500,0,0);
-  const auto a = measure(100, 0, identity, identity, identity, identity);
-  const auto b = measure(100, 16000, identity, identity, identity, identity);
-  check(a.position == 64 && a.turn == 16384 && a.position == b.position && a.turn == b.turn,
-        "translation leaves grids unchanged");
-  const auto c = measure(20000, 0, identity, identity, identity, identity);
-  check(c.turn > a.turn, "large mesh");
-  const auto d = measure(100, 0, ten, ten, ten, identity);
-  check(d.turn > a.turn && d.position > a.position, "base and canvas stretch");
-  measure(100, 0, identity, identity, huge, identity, true);
-  measure(100, 0, singular, identity, identity, identity, true);
-  measure(100, 0, identity, singular, identity, identity, true);
+  for (Grids requested : {Grids{16, 4096}, coarse}) {
+    std::printf("requested grids %d,%d\n", requested.position, requested.turn);
+    check_float_storage(requested);
+    const auto a = measure(requested, 100, 0, identity, identity, identity, identity);
+    const auto b = measure(requested, 100, 16000, identity, identity, identity, identity);
+    check(a.position == requested.position && a.turn == requested.turn &&
+          a.position == b.position && a.turn == b.turn, "translation leaves grids unchanged");
+    const auto c = measure(requested, 20000, 0, identity, identity, identity, identity);
+    check(c.turn > a.turn, "large mesh");
+    const auto d = measure(requested, 100, 0, ten, ten, ten, identity);
+    check(d.turn > a.turn && d.position > a.position, "base and canvas stretch");
+    measure(requested, 100, 0, identity, identity, huge, identity, true);
+    measure(requested, 100, 0, singular, identity, identity, identity, true);
+    measure(requested, 100, 0, identity, singular, identity, identity, true);
+  }
   Bounds command;
   Box box{{0,0},{100,100}};
   command.include(box, identity, identity, identity, Transform(32,0,0,32,0,0));

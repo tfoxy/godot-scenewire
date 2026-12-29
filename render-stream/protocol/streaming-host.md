@@ -261,7 +261,7 @@ development builds, diagnostic evidence; files are mode 0600 where they hold a s
 | `GRC_VIEWPORTS` | `on` (default) or `off`, read at load. With `on`, the capture mirrors non-root viewports such as a `SubViewport`, a `SubViewportContainer`, or an embedded window. If calibration lacks a viewport hook, the session reports `"viewports":"unavailable"` and behaves as with `off`. With `off`, the host sends an empty viewport table and reports unsupported uses as `non-root-viewport`. The client can disable its viewport rendering with `viewports: false` without restarting the host. |
 | `GRC_CANVAS2D` | `1` or `2` makes the stream [Canvas 2D](#canvas-2d-capture). Unset or empty is off, and any other value refuses the load. Read at load. |
 | `GRC_HEADLESS_SKELETONS` | With Canvas 2D version 2, `synthesize` gives each skeleton created on a headless display a distinct RID. Unset, empty or `off` leaves engine IDs unchanged. |
-| `GRC_SKELETON_ROUND` | With Canvas 2D version 2, unset or `off` sends exact poses. `P,T` enables [rounding](#skeleton-capture) at arm. |
+| `GRC_SKELETON_ROUND` | With Canvas 2D version 2, [rounding](#skeleton-capture) defaults to `16,4096`. Set `off` for exact poses or `P,T` for other grids, read at arm. |
 | `GRC_GLOBALS` | `project` states that no script has touched a global shader parameter yet, so the capture reads the project's declarations: see [`GRC_GLOBALS=project`](#grc_globalsproject). Unset or empty states nothing. It is read only with `GRC_CANVAS2D=1` or `2`: there, any other value refuses the load, and without the switch the variable is ignored. Read at load. |
 | `GRC_RESOURCE_HINTS` | `on` (default) sends `create` and `warm` hints for eligible out-of-band textures, `off` disables hints, and `integrator` hints only pristine textures listed in `GRC_RESOURCE_HINT_PATHS`, with cause `integrator`. Integrator mode requires the texture registry (`GRC_ADOPT=arm`), even on hosts that arm immediately. Clients keep hints when the `resourceHints` option is enabled. |
 | `GRC_RESOURCE_HINT_PATHS` | Comma-separated `res://` texture paths, highest priority first. The host trims whitespace, logs and drops empty entries and entries without the `res://` prefix, and keeps the first occurrence of each path. List order applies to sources ready in the same frame. An unset or empty list after parsing disables integrator hints. The host logs and ignores this setting in `on` mode. |
@@ -358,7 +358,10 @@ A nonfinite base or bone transform also makes the attachment unsupported until t
 entire pose is finite again.
 A pose leaves the stream with its last reference and can return with the same ID.
 
-For optional rounding, set `GRC_SKELETON_ROUND=P,T`, for example `64,16384`.
+Rounding defaults to `GRC_SKELETON_ROUND=16,4096` when the variable is unset.
+A host needs exact poses only if it wants the engine's bits. Set
+`GRC_SKELETON_ROUND=off` to send exact poses, or set `GRC_SKELETON_ROUND=P,T`
+to use other grids, for example `64,16384`.
 Both numbers must be positive powers of two, P at most 4096 and T at most 1048576.
 Invalid settings refuse the stream. Position and basis grids start at 1/P and 1/T.
 At each publication the capture uses the current skinned vertices, item, canvas
