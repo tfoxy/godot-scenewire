@@ -294,6 +294,15 @@ struct Stream {
   bool freeze_particles = false;
 };
 
+// Admission is shared across carriers, with separate pools for viewers and tracks.
+constexpr uint64_t kLiveMaxConnections = 64;
+constexpr uint64_t kLiveMaxTracks = 64;
+
+inline std::string invalid_live_max_connections() {
+  return "invalid GRC_LIVE_MAX_CONNECTIONS (a decimal integer 1.." +
+         std::to_string(kLiveMaxConnections) + ")";
+}
+
 // How long the host waits for receivers to close after their end record (rs_live.h, finish).
 constexpr uint64_t kLiveLingerNs = 1500ull * 1000ull * 1000ull;
 

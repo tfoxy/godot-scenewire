@@ -863,9 +863,9 @@ void stream_start() {
       live_ok = false;
       why = "invalid GRC_PUBLISH_FPS (uncapped, or a decimal integer 1..240)";
     } else if (!env_positive("GRC_LIVE_MAX_CONNECTIONS", 1, &live_max_connections) ||
-               live_max_connections > 4) {
+               live_max_connections > kLiveMaxConnections) {
       live_ok = false;
-      why = "invalid GRC_LIVE_MAX_CONNECTIONS (a decimal integer 1..4)";
+      why = invalid_live_max_connections();
 #if SCENEWIRE_DEV_PATHS
     } else if (!live_config.tap_dir.empty() && !rs::is_absolute_path(live_config.tap_dir)) {
       live_ok = false;
@@ -1585,8 +1585,7 @@ void stream_start() {
     live::ServerConfig server_config;
     server_config.host = live_host;
     server_config.port = live_port;
-    // D5 default 1 (one receiver at a time, a second gets 503); GRC_LIVE_MAX_CONNECTIONS (D13,
-    // G6r) raises it up to 4.
+    // One viewer by default. An upgrade beyond GRC_LIVE_MAX_CONNECTIONS gets 503.
     server_config.max_clients = static_cast<std::size_t>(live_max_connections);
     server_config.max_http_clients = live::http_clients_for_viewers(server_config.max_clients);
     server_config.tls = g_live.tls.get();  // CAR4 (D12): wss beside ws when a pair is set

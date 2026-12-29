@@ -593,7 +593,8 @@ that version activated if it lives outside `~/.cache/godot-render-stream/emsdk`.
 | `GRC_LIVE_EXPOSE` | `loopback` (default) or `lan` (then `GRC_LIVE_LISTEN` may name `0.0.0.0`, `::` or a host IP, and `GRC_LIVE_AUTH=token` is required). |
 | `GRC_LIVE_AUTH` | `none` or `token`: a bearer token the receivers present in their hello and on every GET. |
 | `GRC_LIVE_ALLOWED_ORIGINS` | The browser origins allowed to connect (origin check and CORS). |
-| `GRC_LIVE_MAX_CONNECTIONS`, `GRC_LIVE_MAX_MESSAGE_BYTES` | Admitted viewers (1..4, default 1; viewers share each published snapshot) and the message ceiling. |
+| `GRC_LIVE_MAX_CONNECTIONS`, `GRC_LIVE_MAX_MESSAGE_BYTES` | Admitted viewers across carriers (1..64, default 1) and the message ceiling. Viewers share each published snapshot. Excess WebSocket upgrades receive 503. |
+| `GRC_LIVE_MAX_TRACKS` | Separate admission limit across track kinds and carriers (1..64, default 4). Set at load time when tracks are enabled. |
 | `GRC_LIVE_CREDIT_WINDOW_MAX` | The largest credit window granted to a receiver, from 1 to 8. Default 8. |
 | `GRC_LIVE_CODING` | Live message coding. Use `zstd-base` (default), `zstd` or `off`. |
 | `GRC_PUBLISH_FPS` | `uncapped` or a target rate from 1 to 240 for publication. Each connection schedules against that period independently and may publish more slowly when it runs out of credit. |

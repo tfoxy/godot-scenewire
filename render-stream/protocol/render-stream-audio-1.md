@@ -13,8 +13,9 @@ never FMOD banks, engine code, or client-side event/parameter replay.
   is a per-arm secret or a capability with kind `audio`, separate from view and
   input credentials. The host's consumer reads the secret from the audio cue ABI's
   `credential` entry with the arm's view token; with `GRC_EVIDENCE_DIR` set it is
-  also written to `evidence/live-track-audio-token`. Admission uses `GRC_LIVE_MAX_TRACKS` and the
-  carrier's track pool; granted subprotocols include `render-stream-audio.1`.
+  also written to `evidence/live-track-audio-token`. Audio shares the track
+  pool with other kinds across carriers. `GRC_LIVE_MAX_TRACKS` sets its size at
+  load time (1..64, default 4). Granted subprotocols include `render-stream-audio.1`.
 - The built-in audio receiver is the only audio receiver. Script `bind("audio")`
   returns `track-kind-bound`. Hello receiver check succeeds only if Godot sample
   capture or an attached cue producer is armed; otherwise `track-no-receiver`.

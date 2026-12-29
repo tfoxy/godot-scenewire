@@ -165,7 +165,7 @@ func _one_signal(arg: Variant, event: String) -> void:
 		# Observe standby before shutdown can stop resources left behind by rollback.
 		_arm_failed_capture = _read_capture_api()
 		# arm() after arm_failed is accepted; a disarm while arming cancels it unspent.
-		_refusal("R12", "arm")
+		_refusal("R12", "arm", {"GRC_LIVE_MAX_CONNECTIONS": 64})
 		_refusal("R12c", "disarm", {}, true)
 		_refusal("R13", "disarm", {}, true)
 		_arm_failed_frame = _frame
@@ -345,7 +345,10 @@ func _process(_delta: float) -> void:
 		_refusal("R3", "arm", {"GRC_NOT_A_KNOB": "1"})
 		_refusal("R4", "arm", {"GRC_ROOT_SIZE": "banana"})
 		_refusal("R5", "arm", {"GRC_LIVE_MAX_CONNECTIONS": [2]})
-		_refusal("R5b", "arm", {"GRC_LIVE_MAX_CONNECTIONS": "9"})
+		_refusal("R5b", "arm", {"GRC_LIVE_MAX_CONNECTIONS": "65"})
+		_refusal("R5c", "arm", {"GRC_LIVE_MAX_CONNECTIONS": 0})
+		_refusal("R5d", "arm", {"GRC_LIVE_MAX_CONNECTIONS": "many"})
+		_refusal("R5e", "arm", {"GRC_LIVE_MAX_TRACKS": 64})
 		_refusal("R6", "arm", {}, false, true)
 	if _frame == 10 and _api != null:
 		var state: Dictionary = _api.call("state")

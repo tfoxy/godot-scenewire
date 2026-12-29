@@ -18,6 +18,14 @@ refuses() { # expected-exit cmd...
 	"$@" >/dev/null 2>&1
 	[ "$?" = "$want" ]
 }
+# Stop at the template check even for an accepted count, before the benchmark takes its lock.
+viewer_check() {
+	local message
+	message="$(bash "$B" --extension "$B" --receiver null --viewers "$1" --binary "$T/none" 2>&1)"
+	[ "$?" = 2 ] && [[ "$message" == *"$2"* ]]
+}
+check "8 viewers accepted" viewer_check 8 "no template at"
+check "9 viewers refused" viewer_check 9 "--viewers 1..8"
 check "no --extension: exit 2" refuses 2 bash "$B" --receiver native --out "$T/a"
 check "an unknown argument: exit 2" refuses 2 bash "$B" --bogus
 check "a bad --receiver: exit 2" refuses 2 bash "$B" --extension "$B" --receiver chrome --out "$T/b"

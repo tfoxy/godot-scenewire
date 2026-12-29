@@ -249,7 +249,7 @@ bool tracks_configure(std::string *why) {
   };
   uint64_t rate = 0;
   uint64_t keepalive = 0;
-  if (!ranged("GRC_LIVE_MAX_TRACKS", 4, 1, 16, &g_live.max_tracks, "track-max-invalid") ||
+  if (!ranged("GRC_LIVE_MAX_TRACKS", 4, 1, kLiveMaxTracks, &g_live.max_tracks, "track-max-invalid") ||
       !ranged("GRC_LIVE_TRACK_RATE", 1000, 1, 10000, &rate, "track-rate-invalid") ||
       !ranged("GRC_LIVE_TRACK_KEEPALIVE_MS", 1000, 250, 30000, &keepalive, "track-keepalive-invalid")) {
     return false;

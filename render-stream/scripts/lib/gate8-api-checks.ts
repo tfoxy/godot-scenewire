@@ -30,6 +30,9 @@ const API_REFUSALS: Record<string, [number, string, string]> = {
   R4: [31, "arm-config-invalid", "standby"],
   R5: [31, "arm-config-invalid", "standby"],
   R5b: [31, "arm-config-invalid", "standby"],
+  R5c: [31, "arm-config-invalid", "standby"],
+  R5d: [31, "arm-config-invalid", "standby"],
+  R5e: [31, "arm-config-invalid", "standby"],
   R6: [2, "not-main-thread", "standby"],
   R7: [44, "busy", "arming"],
   R8: [44, "busy", "armed"],
@@ -424,6 +427,9 @@ export function apiArmFailedProblems(
       "R4",
       "R5",
       "R5b",
+      "R5c",
+      "R5d",
+      "R5e",
       "R6",
       "R7",
       "R12",
@@ -868,6 +874,13 @@ export async function runApiChecks(out: string): Promise<G8aCheck[]> {
     !existsSync(join(dir, "rearm-quit-pending"))
   )
     return [evidenceDirCheck];
+  const stdout = (leg: string): string => {
+    try {
+      return readFileSync(join(dir, leg, "stdout.log"), "utf8");
+    } catch {
+      return "";
+    }
+  };
   // The focused iteration knob writes five independent runs; the full group writes one.
   const focused = existsSync(join(dir, "rearm-quit-pending-1"));
   const quitChecks: G8aCheck[] = [];
@@ -875,10 +888,6 @@ export async function runApiChecks(out: string): Promise<G8aCheck[]> {
     ? [1, 2, 3, 4, 5].map((n) => `rearm-quit-pending-${n}`)
     : ["rearm-quit-pending"]) {
     const pending = await load(leg);
-    let log = "";
-    try {
-      log = readFileSync(join(dir, leg, "stdout.log"), "utf8");
-    } catch {}
     quitChecks.push(
       check(
         `g8l-${leg}`,
@@ -888,7 +897,7 @@ export async function runApiChecks(out: string): Promise<G8aCheck[]> {
             pending.driver,
             pending.teardown1,
             pending.exit,
-            log,
+            stdout(leg),
           ),
           ...(pending.readers.reader_after_release === 0
             ? []
@@ -899,6 +908,16 @@ export async function runApiChecks(out: string): Promise<G8aCheck[]> {
   }
   if (focused) return quitChecks;
   const host = await load("host");
+  const refusalProblems = apiRefusalProblems(host.driver);
+  // R5b, R5c and R5d each reject a value in the arm validator.
+  const limitMessages = stdout("host").match(
+    /arm: refused \(invalid GRC_LIVE_MAX_CONNECTIONS \(a decimal integer 1\.\.64\)\)/g,
+  );
+  if (limitMessages?.length !== 3)
+    refusalProblems.push(
+      "expected three GRC_LIVE_MAX_CONNECTIONS refusals naming 1..64 in host/stdout.log, got " +
+        (limitMessages?.length ?? 0),
+    );
   const common: string[] = [];
   if ((await exitCode(join(dir, "import/fixture"))) !== "0")
     common.push("fixture import did not exit 0");
@@ -943,8 +962,8 @@ export async function runApiChecks(out: string): Promise<G8aCheck[]> {
     ),
     check(
       "g8l-api-refusals",
-      "every specified refusal preserves state and emits no signals",
-      [...common, ...apiRefusalProblems(host.driver)],
+      "refusals preserve state and emit no signals, and invalid viewer limits log the range",
+      [...common, ...refusalProblems],
     ),
     check(
       "g8l-main-thread-stall",

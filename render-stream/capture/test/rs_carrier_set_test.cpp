@@ -576,6 +576,40 @@ std::vector<Event> wait_events(CarrierSet &set, std::size_t n, int timeout_ms) {
   return out;
 }
 
+void test_ws_viewer_limit() {
+  grc::live::ServerConfig config;
+  config.max_clients = 64;
+  config.max_http_clients = grc::live::http_clients_for_viewers(config.max_clients);
+  check(config.max_http_clients == 386, "ws: HTTP capacity scales with 64 viewers");
+  CarrierSet set(config.max_clients, CarrierServices());
+  auto ws = std::make_unique<grc::live::WsCarrier>(config, nullptr, 500);
+  auto *server = ws.get();
+  std::string error;
+  if (!set.add(grc::live::kCarrierWs, std::move(ws), &error) || !set.start(&error)) {
+    check(false, "ws: viewer limit setup " + error);
+    return;
+  }
+  std::vector<SocketHandle> viewers;
+  int status = 0;
+  for (std::size_t i = 0; i < config.max_clients; ++i) {
+    const auto fd = connect_upgrade(server->port(), &status);
+    check(status == 101, "ws: admit viewer " + std::to_string(i + 1));
+    viewers.push_back(fd);
+  }
+  check(wait_events(set, 64, 2000).size() == 64 && set.admitted() == 64, "ws: 64 viewers open");
+  const auto extra = connect_upgrade(server->port(), &status);
+  check(status == 503, "ws: viewer 65 gets 503");
+  if (extra != kInvalidSocket) grc::rs::socket_close(extra);
+  grc::rs::socket_close(viewers.back());
+  const auto events = wait_events(set, 1, 2000);
+  check(events.size() == 1 && events.front().kind == Event::Closed && set.admitted() == 63,
+        "ws: one viewer released");
+  viewers.back() = connect_upgrade(server->port(), &status);
+  check(status == 101 && set.admitted() == 64, "ws: replacement viewer admitted");
+  for (auto fd : viewers) if (fd != kInvalidSocket) grc::rs::socket_close(fd);
+  set.stop();
+}
+
 void test_ws_shares_admission() {
   Fake b("fb");
   CarrierSet set(1, CarrierServices());
@@ -920,6 +954,7 @@ int main() {
   test_resources_and_services();
   test_start_failure();
   test_carrier_list();
+  test_ws_viewer_limit();
   test_ws_shares_admission();
   test_two_pools();
   test_admit_subprotocol();

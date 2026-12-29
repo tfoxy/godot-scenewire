@@ -39,7 +39,7 @@
 // Usage: mise exec -- pnpm exec tsx --conditions=development \
 //          render-stream/scripts/test/self-test-tracks.ts [--only X] [--keep]
 
-import { type ChildProcess, spawn } from "node:child_process";
+import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -805,6 +805,27 @@ const CAP_SABOTAGES: Record<string, string> = {
   "track-cap-mac-ignored": "cap-bad-mac",
 };
 
+function trackLimitPass(): Results {
+  const results: Results = new Map();
+  for (const limit of [64, 65]) {
+    const option = `--max-tracks=${limit}`;
+    const { status, stderr } = spawnSync(
+      HOST,
+      ["--tracks=input", option, "--frames=1"],
+      { env: cleanEnv(), encoding: "utf8", timeout: 10000 },
+    );
+    const ok =
+      limit === 64
+        ? status === 0
+        : status === 2 && stderr.includes("track-max-invalid");
+    console.log(
+      `  [limits] ${ok ? "ok  " : "FAIL"} ${option} (exit ${status})`,
+    );
+    results.set(option, ok);
+  }
+  return results;
+}
+
 async function main(): Promise<number> {
   if (!existsSync(HOST)) {
     console.error(
@@ -816,6 +837,7 @@ async function main(): Promise<number> {
   if (only === null || only === "honest") {
     console.log("honest:");
     const all = new Map([
+      ...trackLimitPass(),
       ...(await mainPass("honest", null)),
       ...(await noReceiverPass()),
       ...(await capsPass("caps", null)),

@@ -678,7 +678,7 @@ int main(int argc, char **argv) {
     return 2;
   }
   if (tracks_on) {
-    if (max_tracks < 1 || max_tracks > 16) {
+    if (max_tracks < 1 || max_tracks > 64) {
       std::fprintf(stderr, "rs_live_host: track-max-invalid\n");
       return 2;
     }

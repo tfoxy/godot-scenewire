@@ -21,6 +21,9 @@ const expectedRefusals: Record<string, [number, string, string]> = {
   R4: [31, "arm-config-invalid", "standby"],
   R5: [31, "arm-config-invalid", "standby"],
   R5b: [31, "arm-config-invalid", "standby"],
+  R5c: [31, "arm-config-invalid", "standby"],
+  R5d: [31, "arm-config-invalid", "standby"],
+  R5e: [31, "arm-config-invalid", "standby"],
   R6: [2, "not-main-thread", "standby"],
   R7: [44, "busy", "arming"],
   R8: [44, "busy", "armed"],
@@ -177,9 +180,21 @@ failed.final = { ...state, arm_count: 1, last_reason: "listen-bind" };
 failed.rounds = [];
 failed.refusals = [
   ...failed.refusals.filter((r) =>
-    ["R1", "R2", "R3", "R4", "R5", "R5b", "R6", "R7", "R12", "R13"].includes(
-      r.id,
-    ),
+    [
+      "R1",
+      "R2",
+      "R3",
+      "R4",
+      "R5",
+      "R5b",
+      "R5c",
+      "R5d",
+      "R5e",
+      "R6",
+      "R7",
+      "R12",
+      "R13",
+    ].includes(r.id),
   ),
   {
     id: "R12c",
@@ -331,6 +346,8 @@ const admissionLeg = (
     inflight_max: 0,
   },
 });
+const limitRefusal =
+  "[grc] arm: refused (invalid GRC_LIVE_MAX_CONNECTIONS (a decimal integer 1..64))\n";
 const baseline = {
   "rearm-admission-standby": admissionLeg("standby"),
   "rearm-admission-counted": admissionLeg("counted"),
@@ -364,6 +381,7 @@ const baseline = {
     teardown2: teardown(2),
   },
   host: {
+    stdout: limitRefusal.repeat(3),
     driver,
     evidence: finalEvidence,
     result: { status: "standby" },
@@ -471,7 +489,8 @@ function write(tree: Tree): void {
     json(join(dir, "exit-code.txt"), 0);
     writeFileSync(
       join(dir, "stdout.log"),
-      "[grc] root-call: get-min-size\n[grc] shutdown: root-finalized\n",
+      ("stdout" in leg ? leg.stdout : "") +
+        "[grc] root-call: get-min-size\n[grc] shutdown: root-finalized\n",
     );
   }
 }
@@ -509,6 +528,12 @@ try {
     JSON.stringify(checks),
   );
   assertions += 2;
+  for (const count of [0, 2, 4])
+    await rejected(
+      "host.stdout",
+      limitRefusal.repeat(count),
+      "g8l-api-refusals",
+    );
   // Shutdown detaches after the live driver observed re-armable standby.
   const detached = structuredClone(baseline);
   for (const leg of ["arm-failed", "arm-failed-ws"] as const) {

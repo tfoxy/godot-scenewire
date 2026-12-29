@@ -1,7 +1,7 @@
 // A protocol 24 viewer for capture and live-scale checks. It acknowledges each transaction
 // on arrival and can fetch the first transaction's out-of-band resources for the HTTP check.
 import { createHash } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { zstdDecompressSync } from "node:zlib";
 import { clientHello } from "../../../packages/render-stream-client/src/hello";
@@ -15,6 +15,9 @@ function arg(name: string, fallback?: string): string {
 
 const url = arg("--url");
 const out = arg("--out");
+const token = process.argv.includes("--token-file")
+  ? readFileSync(arg("--token-file"), "utf8").trim()
+  : null;
 const window = Number(arg("--window", "2"));
 const timeoutS = Number(arg("--timeout-s", "600"));
 const protocol = arg("--protocol", "24");
@@ -44,6 +47,7 @@ function recordMeta(bytes: Uint8Array, at: number): Record<string, unknown> {
 }
 
 const stats = {
+  stream_id: "",
   transactions: 0,
   resource_records: 0,
   bytes: 0,
@@ -60,7 +64,6 @@ const stats = {
 const inlineHashes = new Set<string>();
 let fetching: Promise<void> | null = null;
 const t0 = performance.now();
-let streamId = "";
 let finished = false;
 
 if (delayMs > 0) await new Promise((r) => setTimeout(r, delayMs));
@@ -84,7 +87,7 @@ ws.addEventListener("open", () => {
   const hello = clientHello({
     protocol: 24,
     creditWindow: window as 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8,
-    token: null,
+    token,
     backing: [1920, 1080],
     css: [1920, 1080],
     dprMilli: 1000,
@@ -105,7 +108,7 @@ function ack(seq: number): void {
     ws.send(
       JSON.stringify({
         type: "ack",
-        stream_id: streamId,
+        stream_id: stats.stream_id,
         seq,
         stage,
         t_us: tUs,
@@ -167,16 +170,16 @@ ws.addEventListener("message", (event: MessageEvent) => {
   if (bytes.byteLength >= 24) {
     const head = new DataView(bytes.buffer, bytes.byteOffset, 24);
     const magic = head.getUint32(0, true);
-    if (magic === ENVELOPE_MAGIC && streamId !== "") {
+    if (magic === ENVELOPE_MAGIC && stats.stream_id !== "") {
       ack(Number(head.getBigUint64(8, true)));
       return;
     }
     if (magic === ZSTD_MAGIC) bytes = new Uint8Array(zstdDecompressSync(bytes));
   }
   // The first message is the 8-byte magic and the session record.
-  if (streamId === "") {
+  if (stats.stream_id === "") {
     const session = recordMeta(bytes, 8) as { stream?: { stream_id?: string } };
-    streamId = session.stream?.stream_id ?? "";
+    stats.stream_id = session.stream?.stream_id ?? "";
     return;
   }
   const meta = recordMeta(bytes, 0);

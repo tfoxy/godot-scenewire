@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Check capture load policy with the cached, calibrated Godot release template.
+# Check stream version and live admission settings at load with the calibrated release template.
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 binary="$HOME/.cache/godot-render-stream/templates/4.5.1-stable/linux_release.x86_64"
@@ -25,7 +25,9 @@ run() {
 	local -a settings=()
 	mkdir -p "$dir/evidence"
 	if [[ "$version" != '<unset>' ]]; then settings+=(GRC_STREAM_VERSION="$version"); fi
-	if [[ "$leg" != sinkless ]]; then
+	if [[ "$leg" == live-* ]]; then
+		settings+=(GRC_LIVE_LISTEN=127.0.0.1:0 GRC_LIVE_TRACKS=input "$4")
+	elif [[ "$leg" != sinkless ]]; then
 		settings+=(GRC_STREAM_OUT="$dir/recording.rs24" GRC_RESOURCE_STORE_DIR="$dir/store")
 	fi
 	"${clean_env[@]}" "${settings[@]}" \
@@ -50,7 +52,15 @@ run standby standby 23
 run detached detached abc
 run sinkless arm 23
 
-python3 - "$work" <<'PY_CHECK'
+limits=()
+for key in GRC_LIVE_MAX_CONNECTIONS GRC_LIVE_MAX_TRACKS; do
+	for value in 64 65 0 many; do
+		limits+=("$key=$value")
+		run "live-$key=$value" arm 24 "$key=$value"
+	done
+done
+
+python3 - "$work" "${limits[@]}" <<'PY_CHECK'
 import json
 from pathlib import Path
 import struct
@@ -98,4 +108,19 @@ for name, version in [("arm-23", "23"), ("arm-abc", "abc"), ("validate-23", "23"
     assert not evidence(leg, "calibration-check")["checks"], name
     assert not (leg / "recording.rs24").exists(), name
 print("stream version: 2 armed and 7 refused as expected")
+
+failures = []
+for setting in sys.argv[2:]:
+    key, value = setting.split("=")
+    live = evidence(work / f"live-{setting}", "live")
+    reason = live["reason"] or ""
+    if value == "64":
+        ok = live["status"] == "listening"
+    else:
+        ok = live["status"] == "refused" and key in reason and "1..64" in reason
+    if not ok:
+        failures.append(f"{setting}: {live['status']} {reason}")
+if failures:
+    raise SystemExit("\n".join(failures))
+print("live limits: 2 listening and 6 refused as expected")
 PY_CHECK

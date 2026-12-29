@@ -68,14 +68,14 @@
 // (rs_carrier_set.h) whose `ws` carrier (index 0) is that rs_ws server, so connection ids, logs
 // and taps are unchanged. GRC_LIVE_CARRIERS (comma list, default `ws`) names the carriers to
 // start (`carriers-invalid` for a malformed list, `carrier-unregistered` for a name neither
-// built in nor registered). GRC_LIVE_MAX_CONNECTIONS is a total across carriers (D6).
+// built in nor registered). GRC_LIVE_MAX_CONNECTIONS (1..64, default 1) is a total across carriers.
 // evidence/live-carriers.json (render-stream-live-carriers/1) records each carrier at listen, rewrites
 // atomically on every connection open or close (CAR8), and again at stop. The per-connection
 // `carrier` is a field of each `open` line in the live log, live.jsonl (rs_live.cpp).
 //
 // Tracks: GRC_LIVE_TRACKS (a comma list of kinds; `/1` builds
 // `input`) opens render-stream-track.1 connections on the same listener, admitted from their own
-// pool (GRC_LIVE_MAX_TRACKS, 1..16, default 4), each authorized by its kind's credential (never
+// pool (GRC_LIVE_MAX_TRACKS, 1..64, default 4), each authorized by its kind's credential (never
 // the view token), kept in memory and served for `audio` by the audio cue ABI's `credential`
 // entry; with GRC_EVIDENCE_DIR also written to evidence/live-track-<kind>-token (mode 0600).
 // live_drain hands every track connection to rs::tracks::TrackHub (rs_tracks.h) before the view

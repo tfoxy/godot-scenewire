@@ -1319,10 +1319,18 @@ bool api_validate(const rs::Settings &settings, std::string *detail) {
                                             [](char c) { return c >= '0' && c <= '9'; });
       if (ok) {
         const auto n = std::strtoull(value.c_str(), nullptr, 10);
-        ok = n > 0 && (key != "GRC_LIVE_MAX_CONNECTIONS" || n <= 4);
+        ok = n > 0 && (key != "GRC_LIVE_MAX_CONNECTIONS" || n <= kLiveMaxConnections);
       }
     }
-    if (!ok) { *detail = "invalid " + key; return false; }
+    if (!ok) {
+      if (key == "GRC_LIVE_MAX_CONNECTIONS") {
+        *detail = invalid_live_max_connections();
+        log_line("arm: refused (" + *detail + ")");
+      } else {
+        *detail = "invalid " + key;
+      }
+      return false;
+    }
   }
   return true;
 }

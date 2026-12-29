@@ -2,7 +2,13 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -32,10 +38,14 @@ function frame(op, payload) {
   }
   return Buffer.concat([head, payload]);
 }
-async function run(protocol, window, mode = "success") {
+const scaleReceiver = fileURLToPath(
+  new URL("../lib/null-receiver.ts", import.meta.url),
+);
+async function run(protocol, window, mode = "success", script = receiver) {
   const dir = mkdtempSync(join(tmpdir(), "rs-null-window-"));
   const tokenFile = join(dir, "token");
-  writeFileSync(tokenFile, "test-token\n");
+  const token = mode === "wrong-token" ? "wrong-token" : "test-token";
+  writeFileSync(tokenFile, `${token}\n`);
   const server = createServer();
   const sockets = new Set();
   let hello;
@@ -43,6 +53,10 @@ async function run(protocol, window, mode = "success") {
   const acks = [];
   server.on("upgrade", (req, socket) => {
     sockets.add(socket);
+    // The scale receiver exits as soon as it writes its report, before the close reply.
+    socket.on("error", (error) => {
+      if (error.code !== "ECONNRESET" || script !== scaleReceiver) throw error;
+    });
     origin = req.headers.origin;
     const accept = createHash("sha1")
       .update(
@@ -83,6 +97,12 @@ async function run(protocol, window, mode = "success") {
             socket.end(frame(8, Buffer.from([3, 232])));
             return;
           }
+          if (mode !== "no-token" && hello.token !== "test-token") {
+            socket.write(
+              frame(1, Buffer.from('{"type":"error","code":"unauthorized"}')),
+            );
+            continue;
+          }
           if (mode === "error") {
             socket.write(
               frame(1, Buffer.from('{"type":"error","code":"test-error"}')),
@@ -119,7 +139,7 @@ async function run(protocol, window, mode = "success") {
     const child = spawn(process.execPath, [
       tsx,
       "--conditions=development",
-      receiver,
+      script,
       "--url",
       `ws://127.0.0.1:${server.address().port}/render-stream`,
       "--origin",
@@ -128,8 +148,7 @@ async function run(protocol, window, mode = "success") {
       String(protocol),
       "--window",
       String(window),
-      "--token-file",
-      tokenFile,
+      ...(mode === "no-token" ? [] : ["--token-file", tokenFile]),
       "--out",
       dir,
       "--timeout-s",
@@ -139,17 +158,40 @@ async function run(protocol, window, mode = "success") {
     child.stderr.on("data", (d) => {
       output += d;
     });
-    const code = await new Promise((r) => child.on("exit", r));
-    const stats =
-      code === 0
-        ? JSON.parse(readFileSync(join(dir, "null-receiver.json"), "utf8"))
-        : null;
+    child.stdout.on("data", (d) => {
+      output += d;
+    });
+    const code = await new Promise((r) => child.on("close", r));
+    const report = join(dir, "null-receiver.json");
+    const contents = existsSync(report) ? readFileSync(report, "utf8") : "";
+    assert.ok(
+      !output.includes(token) && !contents.includes(token),
+      "token leaked",
+    );
+    const stats = contents ? JSON.parse(contents) : null;
     return { code, output, hello, origin, acks, stats };
   } finally {
     for (const socket of sockets) socket.destroy();
     await new Promise((r) => server.close(r));
     rmSync(dir, { recursive: true, force: true });
   }
+}
+for (const mode of ["success", "no-token", "wrong-token"]) {
+  test(`live-scale receiver: ${mode}`, async () => {
+    const r = await run(24, 2, mode, scaleReceiver);
+    if (mode === "wrong-token") {
+      assert.equal(r.hello.token, "wrong-token");
+      assert.equal(r.code, 1);
+      assert.equal(r.stats.transactions, 0);
+      assert.equal(r.acks.length, 0);
+    } else {
+      assert.equal(r.code, 0, r.output);
+      assert.equal(r.hello.token, mode === "no-token" ? null : "test-token");
+      assert.equal(r.stats.transactions, 2);
+      assert.equal(r.stats.stream_id, "test-stream");
+      assert.equal(r.stats.end, true);
+    }
+  });
 }
 for (const window of [2, 8]) {
   const protocol = 24;

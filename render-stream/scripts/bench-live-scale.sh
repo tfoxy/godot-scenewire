@@ -17,7 +17,7 @@
 # CMD uses client-live-check.ts --measure-s N --core PREBUILT_DIR (no build in the leg).
 # This path uses the production hub with an animated rectangle scene at 60 Hz; no Godot.
 #
-# --viewers N (1..4, P3-SP) subscribes N receivers of KIND at once (GRC_LIVE_MAX_CONNECTIONS=N, one
+# --viewers N (1..8 for this benchmark) subscribes N receivers of KIND at once (GRC_LIVE_MAX_CONNECTIONS=N, one
 # page port each for a browser kind): their directories are <out>/rx1 .. rxN instead of <out>/rx,
 # and the checks are judged on the slowest viewer. The summary adds the host's own cost (frame rate,
 # frame callback, CPU cores, RSS) for every N. --perf samples the host with `perf record -g` for the
@@ -94,7 +94,7 @@ case "$KIND" in native | null | host-only) ;; *) echo "bench-live-scale: --recei
 [ -z "$RX_CMD" ] || [ "$KIND" = host-only ] || { echo "bench-live-scale: --rx-cmd needs --receiver host-only" >&2; exit 2; }
 case "$WINDOW" in 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8) ;; *) echo "bench-live-scale: --window 1..8" >&2 && exit 2 ;; esac
 [ "$PROTOCOL" = 24 ] || { echo "bench-live-scale: --protocol must be 24" >&2; exit 2; }
-case "$VIEWERS" in 1 | 2 | 3 | 4) ;; *) echo "bench-live-scale: --viewers 1..4" >&2 && exit 2 ;; esac
+case "$VIEWERS" in [1-8]) ;; *) echo "bench-live-scale: --viewers 1..8" >&2 && exit 2 ;; esac
 [ -x "$BINARY" ] || { echo "bench-live-scale: no template at $BINARY" >&2; exit 2; }
 [ -f "$CALIBRATION" ] || { echo "bench-live-scale: no calibration at $CALIBRATION" >&2; exit 2; }
 EXTENSION="$(realpath "$EXTENSION")"
