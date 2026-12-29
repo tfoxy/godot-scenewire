@@ -133,25 +133,31 @@ gs_start() {
 
 	command -v gamescope >/dev/null 2>&1 || gs_die "gamescope is not installed"
 	gs_refuse_live_record "$run_dir"
+	# Clear old readiness markers before the background launch races the reader.
+	: >"$GS_LOG"
 
 	# THE WAYLAND TRAP (also in the couch-coop QA notes and bring-up-gamescope-instance.sh): with an
 	# inherited WAYLAND_DISPLAY, a client's display auto-detection can sail past this private
 	# display onto the real desktop compositor. -u strips both before gamescope even forks; the
 	# launched godot process (gs_launch_godot) strips them again on top of that, belt and braces.
 	#
-	# gamescope 3.16 segfaults in its own exit path after SIGTERM (right after "Primary child shut
-	# down!"); harmless, so the subshell only stops it writing a core file each run. `exec` keeps
-	# $! the compositor's own pid.
-	#
+	# Gamescope 3.16 can call into NVIDIA's unloaded EGL driver from an exit
+	# handler. Keep it loaded for the compositor and its children only.
+	local -a driver_env=()
+	if [[ -d /proc/driver/nvidia ]] && PATH="$PATH:/usr/sbin:/sbin" ldconfig -p 2>/dev/null | grep -F 'libEGL_nvidia.so.0 ' >/dev/null; then
+		driver_env+=("LD_PRELOAD=libEGL_nvidia.so.0${LD_PRELOAD:+:$LD_PRELOAD}")
+	fi
+
 	# LIFETIME: the compositor never outlives GS_OWNER_PID. Its primary child is a watchdog that
 	# exits when the owner does, and gamescope shuts itself down when its primary child exits. An
 	# EXIT trap alone is not enough: setsid puts gamescope outside the runner's process group, so a
 	# harness that kills the group (timeout, agent teardown, session exit) misses it, and SIGKILL
 	# never runs the trap. Each headless compositor burns a CPU share even with no client.
+	# Limit core dumps in the subshell and exec so $! remains the compositor PID.
 	(
 		ulimit -c 0
 		exec env -u DISPLAY -u WAYLAND_DISPLAY XDG_SESSION_TYPE=x11 \
-			setsid gamescope --backend headless -W "$width" -H "$height" -w "$width" -h "$height" \
+			setsid env "${driver_env[@]}" gamescope --backend headless -W "$width" -H "$height" -w "$width" -h "$height" \
 			-- sh -c 'echo "GAMESCOPE_CHILD_DISPLAY=$DISPLAY"; exec tail --pid="$1" -f /dev/null' \
 			gs-owner "$GS_OWNER_PID"
 	) >"$GS_LOG" 2>&1 &

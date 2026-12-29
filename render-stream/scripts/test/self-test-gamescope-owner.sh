@@ -121,16 +121,20 @@ fi
 
 # (c) normal teardown
 dir_c="$TMP/teardown"
-if (gs_start 320 180 "$dir_c") 2>"$TMP/c.stderr"; then
-	pid="$(cat "$dir_c/gamescope.pid")"
-	ticks="$(cat "$dir_c/gamescope.start-ticks")"
-	if (gs_teardown "$dir_c") 2>>"$TMP/c.stderr" && gone "$pid" "$ticks" 1 && [ ! -f "$dir_c/gamescope.pid" ]; then
-		echo "self-test-gamescope-owner: (c) gs_teardown stopped compositor $pid"
+# Keep the compositor a child of this shell so its exit status is available.
+if (
+	gs_start 320 180 "$dir_c" || exit 1
+	gs_teardown "$dir_c" || exit 1
+	gone "$GS_PID" "$GS_START_TICKS" 1 || exit 1
+	wait "$GS_PID"
+) 2>"$TMP/c.stderr"; then
+	if [ -f "$dir_c/gamescope.pid" ]; then
+		fail "(c) gs_teardown left its record"
 	else
-		fail "(c) gs_teardown left compositor $pid or its record: $(cat "$TMP/c.stderr")"
+		echo "self-test-gamescope-owner: (c) compositor exited cleanly"
 	fi
 else
-	fail "(c) gs_start failed: $(cat "$TMP/c.stderr")"
+	fail "(c) compositor start or shutdown failed ($?): $(cat "$TMP/c.stderr")"
 fi
 
 if [ "$fails" = 0 ]; then
