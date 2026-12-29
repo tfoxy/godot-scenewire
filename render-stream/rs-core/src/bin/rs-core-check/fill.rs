@@ -1527,6 +1527,7 @@ mod tests {
         }
         l.draws[0].program = 1;
         l.bindings.push(Binding {
+            lit_program: 0,
             program: 1,
             post_modulate: [1.; 4],
             uniforms: vec![],

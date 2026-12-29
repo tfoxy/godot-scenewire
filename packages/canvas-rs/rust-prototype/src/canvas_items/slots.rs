@@ -326,7 +326,8 @@ fn delete_link_state(gl: &glow::Context, state: DepthProgram) {
 #[derive(Default)]
 pub(super) struct SlotPlan {
     valid: bool,
-    key: Vec<(Draw, Option<u32>, Option<usize>, bool)>,
+    key: Vec<(Draw, Option<u32>, Option<usize>, Option<SelectedProgram>)>,
+    lighting_key: Vec<Option<gsw_canvas_draw_list::DrawLighting>>,
     index_len: usize,
     pub calls: Vec<Call>,
     pub counts: gsw_canvas_draw_list::plan::PlanCounts,
@@ -342,8 +343,7 @@ impl SlotPlan {
     pub fn update(
         &mut self,
         list: &DrawList,
-        texture: impl Fn(u32) -> bool,
-        binding: impl Fn(u32) -> bool,
+        admitted: impl Fn(usize) -> Option<SelectedProgram>,
     ) {
         let key: Vec<_> = list
             .draws
@@ -354,23 +354,23 @@ impl SlotPlan {
                     *d,
                     gsw_canvas_draw_list::depth_level(list, i as u32),
                     list.group_cells.iter().position(|g| g.draws.contains(&i)),
-                    drawable(d, list.indices.len(), &texture, &binding),
+                    admitted(i),
                 )
             })
             .collect();
         self.dirty.clear();
         if !self.valid
             || key != self.key
+            || self.lighting_key != list.draw_lighting
             || list.dirty.all
             || !list.dirty.indices.is_empty()
             || self.stream.len() != list.vertices.len()
             || self.index_len != list.indices.len()
         {
-            self.counts = gsw_canvas_draw_list::plan::plan_calls_with_slots(
+            self.counts = gsw_canvas_draw_list::plan::plan_calls_with_slots_admitted(
                 list,
                 gsw_canvas_draw_list::plan::PlanOptions { texture_slots: 4 },
-                texture,
-                binding,
+                |i| key[i].3.is_some(),
                 &mut self.calls,
                 &mut self.stream,
                 &mut self.dirty,
@@ -383,6 +383,7 @@ impl SlotPlan {
             }
             self.valid = true;
             self.key = key;
+            self.lighting_key.clone_from(&list.draw_lighting);
             self.index_len = list.indices.len();
         }
     }

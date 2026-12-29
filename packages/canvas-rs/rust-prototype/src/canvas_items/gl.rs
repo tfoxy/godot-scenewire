@@ -17,10 +17,10 @@
 //! `dirty.all` and every texture re-queued.
 use super::{
     CANVAS_INVERSE_UNIFORM, CANVAS_MATRIX_UNIFORM, Call, ExecOptions, ExecStats,
-    FIRST_SAMPLER_UNIT, ITEM_TEXELS, ITEMS_PER_ROW, MAX_PROGRAM_SAMPLERS, Sabotage, blend_state,
+    ITEM_TEXELS, ITEMS_PER_ROW, Sabotage, blend_state,
     downscale_factor, downscale_rgba8, downscale_texels_nearest, downscaled_size, gl_enum,
     gl_scissor, gl_scissor_y_up, godot_screen_transform, item_program_fragment,
-    item_program_vertex, item_rows_for, msdf_fragment, plan_calls,
+    item_program_vertex, item_rows_for, msdf_fragment,
     SurfacePass, drawable, call_bounds, effective_scissor, partial_back_work, damage_trigger,
     group_depth::{GroupDepth, depth_ndc},
     program_poll::{link_ready, poll_links},
@@ -44,6 +44,10 @@ use gsw_canvas_draw_list::{damage::{DamageFacts, FullTrigger, Plan, PlanOptions,
 #[path = "slots.rs"]
 mod slots;
 use slots::{SlotPrograms, SlotPlan, SLOT_UNITS};
+#[path = "lighting_gl.rs"]
+mod lighting_gl;
+use lighting_gl::LightingObjects;
+use super::lighting::{self, LightLayout, LightRevision, LightSource};
 #[cfg(feature = "world3d")]
 #[path = "world3d_gl.rs"]
 mod world3d_gl;
@@ -324,6 +328,7 @@ struct Cache {
 /// An item-space program as GL holds it.
 struct CompiledItem {
     program: glow::Program,
+    lit: bool,
     u_projection: Option<glow::UniformLocation>,
     u_godot_screen: Option<glow::UniformLocation>,
     u_screen: Option<glow::UniformLocation>,
@@ -360,6 +365,13 @@ struct CompiledItem {
     u_texture_pixel_size: Option<glow::UniformLocation>,
     u_time: Option<glow::UniformLocation>,
     time: Option<u32>,
+    /// Present only in the lit variants.
+    u_light_layout: Option<glow::UniformLocation>,
+    u_has_normal: Option<glow::UniformLocation>,
+    u_normal_sign: Option<glow::UniformLocation>,
+    u_normal_transpose: Option<glow::UniformLocation>,
+    u_specular_shininess: Option<glow::UniformLocation>,
+    u_use_specular: Option<glow::UniformLocation>,
 }
 
 /// An MSDF draw's fragment uniforms as GL holds them: `[px_range, outline]` as bits, and whether
@@ -424,6 +436,8 @@ struct TargetObjects {
     width: u32,
     height: u32,
     format: Format,
+    /// Revision of the last render of the surface colour texture, for light atlas sources.
+    render_revision: u64,
     /// A DEPTH_COMPONENT16 renderbuffer on the framebuffer, attached at the first list with depth
     /// tables (root targets only); `depth_failed` once the attachment left it incomplete.
     depth: Option<glow::Renderbuffer>,
@@ -504,6 +518,7 @@ struct ListObjects {
     instance_capacity: usize,
     item_texture: glow::Texture,
     item_rows: u32,
+    lighting: LightingObjects,
     target: Option<TargetObjects>,
     /// The back buffer, made at the first screen copy for the target's size and format.
     screen: Option<ScreenObjects>,
@@ -656,6 +671,7 @@ impl ListObjects {
                 instance_capacity: INITIAL_INSTANCES,
                 item_texture,
                 item_rows,
+                lighting: LightingObjects::default(),
                 target: None,
                 screen: None,
                 needs_full: true,
@@ -675,6 +691,7 @@ impl ListObjects {
             gl.delete_buffer(self.index_buffer);
             gl.delete_buffer(self.instance_buffer);
             gl.delete_texture(self.item_texture);
+            self.lighting.delete(gl);
             if let Some(t) = self.target {
                 gl.delete_framebuffer(t.framebuffer);
                 gl.delete_texture(t.texture);
@@ -1357,7 +1374,7 @@ fn compile_item(
     shared: &mut ItemShaders<glow::Shader>,
 ) -> Result<CompiledItem, String> {
     let (program, shaders) = start_item(gl, module, vertex, shared)?;
-    finish_item(gl, program, shaders, shared)
+    finish_item(gl, program, shaders, shared, lighting::is_lit(module))
 }
 
 /// [`compile_item`]'s compile and link, reading no status.
@@ -1367,7 +1384,11 @@ fn start_item(
     vertex: Option<&str>,
     shared: &mut ItemShaders<glow::Shader>,
 ) -> Result<(glow::Program, LinkShaders<glow::Shader>), String> {
-    let vertex = vertex.map(item_program_vertex);
+    let vertex = if lighting::is_lit(module) {
+        Some(lighting::vertex(&vertex.map(item_program_vertex).unwrap_or_else(|| VERT.to_owned()), vertex.is_some()))
+    } else {
+        vertex.map(item_program_vertex)
+    };
     shared.start(gl, vertex.as_deref(), VERT, &item_program_fragment(module))
 }
 
@@ -1377,6 +1398,7 @@ fn finish_item(
     program: glow::Program,
     shaders: LinkShaders<glow::Shader>,
     shared: &mut ItemShaders<glow::Shader>,
+    lit: bool,
 ) -> Result<CompiledItem, String> {
     let program = shared.finish(gl, program, shaders)?;
     unsafe {
@@ -1421,14 +1443,14 @@ fn finish_item(
                 // case-sensitive) takes a unit here as the program's own samplers do, so the unit
                 // cache restores 12..14 after it for slot batching and 15 for the screen pass.
                 // One sampler too many refuses the program.
-                if sampler_units.len() >= MAX_PROGRAM_SAMPLERS || active.size != 1 {
+                let unit = match super::program_sampler_unit(&name, active.size, sampler_units.len()) {
+                    Ok(unit) => unit,
+                    Err(error) => {
                     gl.use_program(None);
                     gl.delete_program(program);
-                    return Err(format!(
-                        "sampler {name}: more than {MAX_PROGRAM_SAMPLERS} samplers or a sampler array"
-                    ));
-                }
-                let unit = FIRST_SAMPLER_UNIT + sampler_units.len() as u32;
+                    return Err(error);
+                    }
+                };
                 gl.uniform_1_i32(Some(&location), unit as i32);
                 sampler_units.push((name, unit));
             } else {
@@ -1441,6 +1463,7 @@ fn finish_item(
         }
         let compiled = CompiledItem {
             program,
+            lit,
             u_projection: gl.get_uniform_location(program, "u_projection"),
             u_godot_screen: gl.get_uniform_location(program, "u_godot_screen"),
             u_screen: gl.get_uniform_location(program, "u_screen"),
@@ -1462,6 +1485,12 @@ fn finish_item(
             u_texture_pixel_size: gl.get_uniform_location(program, "GSW_TEXTURE_PIXEL_SIZE"),
             u_time: gl.get_uniform_location(program, "TIME"),
             time: None,
+            u_light_layout: lit.then(|| gl.get_uniform_location(program, "gsw_light_layout")).flatten(),
+            u_has_normal: lit.then(|| gl.get_uniform_location(program, "gsw_has_normal")).flatten(),
+            u_normal_sign: lit.then(|| gl.get_uniform_location(program, "gsw_normal_sign")).flatten(),
+            u_normal_transpose: lit.then(|| gl.get_uniform_location(program, "gsw_normal_transpose")).flatten(),
+            u_specular_shininess: lit.then(|| gl.get_uniform_location(program, "gsw_specular_shininess")).flatten(),
+            u_use_specular: lit.then(|| gl.get_uniform_location(program, "gsw_use_specular")).flatten(),
         };
         gl.use_program(None);
         Ok(compiled)
@@ -1852,6 +1881,41 @@ fn specify_items(gl: &glow::Context, rows: u32, bytes: Option<&[u8]>) {
 // traversal also issue GL calls, so their tables keep their existing hasher.
 type IdMap<V> = HashMap<u32, V, BuildHasherDefault<gsw_canvas_draw_list::integer_hash::IntegerHasher>>;
 
+/// The program that would actually draw this item. Linkers can optimize away any lighting
+/// uniform, so only the variant's recorded kind and link state determine readiness.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SelectedProgram {
+    Builtin,
+    Item { id: u32, lit: bool },
+}
+
+fn selected_program(
+    list: &DrawList,
+    index: usize,
+    programs: &HashMap<u32, ItemProgram>,
+) -> Option<SelectedProgram> {
+    let draw = &list.draws[index];
+    let binding = if draw.program == BUILTIN_PROGRAM {
+        None
+    } else {
+        Some(list.bindings.get((draw.program - 1) as usize)?)
+    };
+    let ready = |id, lit| {
+        programs.get(&id).and_then(|p| p.compiled.as_ref()).is_some_and(|p| p.lit == lit)
+    };
+    if list.draw_lighting.get(index).is_some_and(Option::is_some) {
+        let id = binding.map_or(list.builtin_lit_program, |b| b.lit_program);
+        if ready(id, true) {
+            return Some(SelectedProgram::Item { id, lit: true });
+        }
+    }
+    match binding {
+        None => Some(SelectedProgram::Builtin),
+        Some(b) if ready(b.program, false) => Some(SelectedProgram::Item { id: b.program, lit: false }),
+        _ => None,
+    }
+}
+
 /// Admission and shader facts shared by full call planning and damage snapshots.
 struct FrameFacts<'a> {
     list: &'a DrawList,
@@ -1866,11 +1930,28 @@ impl FrameFacts<'_> {
         id == WHITE_TEXTURE || DEFAULT_TEXTURE_IDS.contains(&id)
             || self.textures.contains_key(&id) || self.aliases.contains_key(&id)
     }
-    fn known_binding(&self, program: u32) -> bool {
-        self.list.bindings.get(program as usize - 1).is_some_and(|b| {
-            self.programs.get(&b.program).is_some_and(|p| p.compiled.is_some())
-                && b.samplers.iter().all(|s| s.texture == SCREEN_TEXTURE || self.known_texture(s.texture))
-        })
+    fn admitted_program(&self, index: usize) -> Option<SelectedProgram> {
+        let program = selected_program(self.list, index, self.programs)?;
+        let draw = &self.list.draws[index];
+        drawable(
+            draw,
+            self.list.indices.len(),
+            |id| self.known_texture(id),
+            |slot| {
+                let binding = &self.list.bindings[(slot - 1) as usize];
+                let resident = |s: &gsw_canvas_draw_list::SamplerUniform| {
+                    s.texture == SCREEN_TEXTURE || self.known_texture(s.texture)
+                };
+                if binding.lit_program == 0 {
+                    return binding.samplers.iter().all(resident);
+                }
+                let SelectedProgram::Item { id, .. } = program else { return false; };
+                let compiled = self.programs[&id].compiled.as_ref().unwrap();
+                binding.samplers.iter().all(|s| {
+                    !compiled.sampler_units.iter().any(|(name, _)| &*s.name == name.as_str()) || resident(s)
+                })
+            },
+        ).then_some(program)
     }
     fn item_program(&self, slot: u32) -> Option<&ItemProgram> {
         let binding = self.list.bindings.get(slot as usize)?;
@@ -1900,8 +1981,8 @@ impl DamageFacts for FrameFacts<'_> {
     fn program_revision(&self, slot: u32) -> u32 {
         self.list.bindings.get(slot as usize).and_then(|b| self.program_revisions.get(&b.program)).copied().unwrap_or(0)
     }
-    fn admitted(&self, list: &DrawList, d: usize) -> bool {
-        drawable(&list.draws[d], list.indices.len(), |id| self.known_texture(id), |p| self.known_binding(p))
+    fn admitted(&self, _list: &DrawList, d: usize) -> bool {
+        self.admitted_program(d).is_some()
     }
 }
 
@@ -1930,6 +2011,9 @@ pub struct CanvasItemsExecutor {
     cache: Cache,
     textures: HashMap<u32, glow::Texture>,
     texture_sizes: IdMap<[u32; 2]>,
+    /// Original level-zero sizes and revisions (logical size overrides and mip uploads do not
+    /// modify a light's atlas region).
+    light_sources: IdMap<LightSource>,
     /// The textures that hold levels below level 0 ([`TextureOp::UploadLevels`]), with how many.
     texture_levels: IdMap<u32>,
     /// [`TextureOp::Surface`] aliases: texture id to the surface whose colour texture it
@@ -1944,10 +2028,12 @@ pub struct CanvasItemsExecutor {
     copy_calls: Vec<Call>,
     active_slots: bool,
     slot_units_touched: bool,
+    lit_units_touched: bool,
     slots_failed: bool,
     max_side: u32,
     fence: Option<(glow::Fence, u32)>,
     frames: u32,
+    surface_render_revision: u64,
     /// Merged calls planned since creation: [`Sabotage::DropDraws`] skips the odd ones, counted
     /// across frames, so a list of one call per frame loses every second frame's draw.
     planned_calls: u64,
@@ -2020,6 +2106,7 @@ impl CanvasItemsExecutor {
             cache: Cache::default(),
             textures: HashMap::new(),
             texture_sizes: IdMap::default(),
+            light_sources: IdMap::default(),
             texture_levels: IdMap::default(),
             surface_aliases: IdMap::default(),
             surface_copies: std::collections::HashSet::new(),
@@ -2028,10 +2115,12 @@ impl CanvasItemsExecutor {
             copy_calls: Vec::new(),
             active_slots: false,
             slot_units_touched: false,
+            lit_units_touched: false,
             slots_failed: false,
             max_side,
             fence: None,
             frames: 0,
+            surface_render_revision: 0,
             planned_calls: 0,
             programs: HashMap::new(),
             item_shaders: ItemShaders::default(),
@@ -2088,6 +2177,28 @@ impl CanvasItemsExecutor {
     /// ([`downscale_factor`]). 0 when the context was lost before it was read.
     pub fn max_texture_side(&self) -> u32 {
         self.max_side
+    }
+
+    /// Test the linker's permitted removal of an unused lighting-layout uniform, even on
+    /// drivers that retain its location for an unshaded normal-output shader.
+    #[cfg(feature = "canvas-items-test")]
+    pub(super) fn omit_light_layout_location(&mut self, id: u32) {
+        self.programs.get_mut(&id).unwrap().compiled.as_mut().unwrap().u_light_layout = None;
+    }
+
+    /// Omitted point lights from the last pass for `surface`, as (record index, texture id).
+    /// This works for the active list and parked child surfaces; an unknown surface returns
+    /// an empty slice. A missing or oversized source or a full atlas contributes no light.
+    pub fn omitted_lights(&self, surface: u32) -> &[(u32, u32)] {
+        self.objects.as_ref().and_then(|o| {
+            if o.active == surface { Some(&o.list) } else { o.parked.get(&surface) }
+        }).map_or(&[], |list| list.lighting.omitted.as_slice())
+    }
+
+    /// Ask for the independently registered builtin lit variant. The same nonblocking
+    /// admission and polling contract as a material's lit variant applies to this id.
+    pub fn begin_builtin_lit_program(&mut self, id: u32) -> Result<(), String> {
+        self.begin_program(id, super::BUILTIN_LIT_MODULE, None)
     }
 
     /// Register item-space program `id` (> 0): the module `@godot-scene-web/effects`'s
@@ -2235,7 +2346,7 @@ impl CanvasItemsExecutor {
                 return ControlFlow::Continue(None);
             }
             let link = p.pending.take().unwrap();
-            let result = match finish_item(&self.gl.raw, link.program, link.shaders, &mut self.item_shaders) {
+            let result = match finish_item(&self.gl.raw, link.program, link.shaders, &mut self.item_shaders, lighting::is_lit(&p.module)) {
                 Ok(compiled) => {
                     p.compiled = Some(compiled);
                     Ok(())
@@ -2386,6 +2497,7 @@ impl CanvasItemsExecutor {
             // Every handle belongs to the dead context: forget them without calling GL.
             self.textures.clear();
             self.texture_sizes.clear();
+            self.light_sources.clear();
             self.texture_levels.clear();
             self.surface_aliases.clear();
             self.target_unit_stale = false;
@@ -2576,8 +2688,7 @@ impl CanvasItemsExecutor {
             stats.draws += pass.list.draws.len() as u32;
             let result = self.activate(pass.list.target.surface).and_then(|()| {
                 self.ensure_target(&pass.list.target, false)?;
-                self.run_list::<LAT>(pass.list, pass.clear, None, &mut stats);
-                Ok(())
+                self.run_list::<LAT>(pass.list, pass.clear, None, &mut stats)
             });
             if let Err(e) = result {
                 // The root is active outside a frame, whatever failed.
@@ -2634,7 +2745,7 @@ impl CanvasItemsExecutor {
                 partial = Some((regions.clone(), back_regions.clone()));
             }
             if matches!(plan, Plan::Skip) {
-                self.upload(root, &mut stats);
+                self.upload(root, false, &mut stats);
                 self.version_bindings(root);
                 if let Some(o) = self.objects.as_mut() { o.list.needs_full = false; }
                 stats.gl_calls = self.gl.calls.get();
@@ -2642,7 +2753,7 @@ impl CanvasItemsExecutor {
                 return Ok(stats);
             }
         }
-        self.run_list::<LAT>(root, true, partial.as_ref().map(|(r, b)| (r.as_slice(), b.as_slice())), &mut stats);
+        self.run_list::<LAT>(root, true, partial.as_ref().map(|(r, b)| (r.as_slice(), b.as_slice())), &mut stats)?;
         let blit_start = if LAT { performance_now() } else { 0.0 };
         self.blit(root.target.format);
         if LAT {
@@ -2661,8 +2772,22 @@ impl CanvasItemsExecutor {
     }
 
     /// Upload the active list's dirty ranges, plan its calls and draw them into its target.
-    fn run_list<const LAT: bool>(&mut self, list: &DrawList, clear: bool, partial: Option<(&[[i32; 4]], &[[i32; 4]])>, stats: &mut ExecStats) {
-        self.upload(list, stats);
+    fn run_list<const LAT: bool>(&mut self, list: &DrawList, clear: bool, partial: Option<(&[[i32; 4]], &[[i32; 4]])>, stats: &mut ExecStats) -> Result<(), ExecError> {
+        let atlas_changed = if let Some(objects) = self.objects.as_mut() {
+            if !list.lights.is_empty() || objects.list.lighting.layout.total() > 0 {
+                let sources = lighting_gl::atlas_sources(list, &self.light_sources, &self.textures, &self.surface_aliases, objects);
+                objects.list.lighting.update_atlas(
+                    &self.gl, &mut self.cache, list, sources,
+                    objects.samplers[0], objects.present_vertex_array, self.max_side,
+                ).map_err(ExecError::Invalid)?
+            } else {
+                objects.list.lighting.omitted.clear();
+                false
+            }
+        } else {
+            false
+        };
+        self.upload(list, atlas_changed, stats);
         self.version_bindings(list);
         let requested_slots = self.options.batching & super::batching::SLOTS != 0;
         let was_ready = self.objects.as_ref().is_some_and(|o| matches!(o.slots, SlotPrograms::Ready(_)));
@@ -2685,7 +2810,7 @@ impl CanvasItemsExecutor {
             };
             let mut counts = if ready {
                 let plan = &mut self.objects.as_mut().unwrap().list.slot_plan;
-                plan.update(list, |id| facts.known_texture(id), |p| facts.known_binding(p));
+                plan.update(list, |i| facts.admitted_program(i));
                 calls.clear();
                 calls.extend_from_slice(&plan.calls);
                 self.active_slots = plan.counts.slot_fallbacks == 0;
@@ -2694,7 +2819,7 @@ impl CanvasItemsExecutor {
             } else {
                 self.active_slots = false;
                 self.objects.as_mut().unwrap().list.slot_plan.invalidate();
-                plan_calls(list, |id| facts.known_texture(id), |p| facts.known_binding(p), &mut calls)
+                gsw_canvas_draw_list::plan::plan_calls_admitted(list, |i| facts.admitted_program(i).is_some(), &mut calls)
             };
             // COPY's texels are already premultiplied; ordinary Disabled draws need their
             // own uniform state. Split after planning so cover/depth facts and the slot stream
@@ -2732,7 +2857,12 @@ impl CanvasItemsExecutor {
         self.calls = calls;
         if let Some(o) = self.objects.as_mut() {
             o.list.needs_full = false;
+            if let Some(target) = o.list.target.as_mut() {
+                self.surface_render_revision += 1;
+                target.render_revision = self.surface_render_revision;
+            }
         }
+        Ok(())
     }
 
     /// Whether the active list's objects need a `dirty.all` list (fresh, or no objects at all).
@@ -2988,6 +3118,28 @@ impl CanvasItemsExecutor {
                 list.items.len()
             )));
         }
+        if !list.item_lighting.is_empty() {
+            let layout = LightLayout::for_list(list.item_lighting.len(), list.lights.len());
+            if list.item_lighting.len() != list.items.len()
+                || item_rows_for(list.items.len()).max(1).next_power_of_two() + layout.total() > self.max_side
+            {
+                return Err(ExecError::Invalid("item lighting rows exceed the item texture or do not match items".into()));
+            }
+            for (index, item) in list.item_lighting.iter().enumerate() {
+                if item.lights.len() > 15
+                    || item.lights.windows(2).any(|w| w[0] >= w[1])
+                    || item.lights.last().is_some_and(|&light| light as usize >= list.lights.len())
+                {
+                    return Err(ExecError::Invalid(format!("item {index}: invalid point light list")));
+                }
+            }
+        }
+        if !list.draw_lighting.is_empty()
+            && (list.draw_lighting.len() != list.draws.len()
+                || (list.item_lighting.is_empty() && list.draw_lighting.iter().any(Option::is_some)))
+        {
+            return Err(ExecError::Invalid("draw lighting rows do not match draws or items".into()));
+        }
         for op in &list.texture_ops {
             match *op {
                 TextureOp::Upload {
@@ -3130,6 +3282,17 @@ impl CanvasItemsExecutor {
             }
             let revision = self.texture_revisions.entry(id).or_default();
             *revision = revision.wrapping_add(1);
+            match *op {
+                TextureOp::Upload { width, height, .. }
+                | TextureOp::UploadHalf { width, height, .. }
+                | TextureOp::UploadCompressed { width, height, .. } => {
+                    self.light_sources.insert(id, LightSource { size: [width, height], revision: LightRevision::Image(*revision) });
+                }
+                TextureOp::Free { .. } | TextureOp::Surface { .. } => {
+                    self.light_sources.remove(&id);
+                }
+                _ => {}
+            }
             match *op {
                 TextureOp::Size { .. } => {}
                 TextureOp::Upload { id, width, height, .. } => {
@@ -3469,6 +3632,7 @@ impl CanvasItemsExecutor {
             width: target.width,
             height: target.height,
             format: target.format,
+            render_revision: 0,
             depth: None,
             depth_failed: false,
         });
@@ -3594,7 +3758,7 @@ impl CanvasItemsExecutor {
         complete
     }
 
-    fn upload(&mut self, list: &DrawList, stats: &mut ExecStats) {
+    fn upload(&mut self, list: &DrawList, atlas_changed: bool, stats: &mut ExecStats) {
         let Some(objects) = self.objects.as_mut() else {
             return;
         };
@@ -3602,12 +3766,42 @@ impl CanvasItemsExecutor {
         let gl = &self.gl;
         let cache = &mut self.cache;
 
+        // The existing item rows keep their exact layout. Extra records live in appended
+        // rows only for lists that carry lighting. Reallocation restores all item rows.
+        let layout = LightLayout::for_list(list.item_lighting.len(), list.lights.len());
+        let old_layout = objects.list.lighting.layout;
+        let base_rows = item_rows_for(list.items.len()).max(1);
+        let mut item_all = all;
+        let mut options = self.options;
+        let layout_changed = layout != old_layout;
+        if layout.total() != 0 {
+            // A lighting-only row patch can leave unit 1 active, including while a lit
+            // variant is still linking and its fallback draws.
+            self.lit_units_touched = true;
+            let resized = base_rows > objects.list.item_rows
+                || objects.list.item_rows + layout.total() > self.max_side;
+            if resized {
+                objects.list.item_rows = base_rows.next_power_of_two();
+            }
+            if resized || layout_changed {
+                set_active_unit(gl, cache, UNIT_ITEMS);
+                specify_items(gl.c(), objects.list.item_rows + layout.total(), None);
+                item_all = true;
+            }
+            // Re-specification of ordinary item rows cannot discard the appended table.
+            options.respecify_items = false;
+        } else if old_layout.total() != 0 {
+            objects.list.item_rows = 0;
+            item_all = true;
+        }
+        objects.list.lighting.layout = layout;
+
         // Unit 1 holds the active list's item texture.
         upload_items(
             list,
-            all,
+            item_all,
             &mut objects.list.item_rows,
-            self.options,
+            options,
             &mut self.item_upload_scratch,
             stats,
             |upload| {
@@ -3630,6 +3824,30 @@ impl CanvasItemsExecutor {
                 }
             },
         );
+        if layout.total() != 0 {
+            let mut patch = |x, y, width, bytes: &[u8]| {
+                set_active_unit(gl, cache, UNIT_ITEMS);
+                unsafe {
+                    gl.c().tex_sub_image_2d(glow::TEXTURE_2D, 0, x as i32, y as i32,
+                        width as i32, 1, glow::RGBA, glow::FLOAT,
+                        glow::PixelUnpackData::Slice(Some(bytes)));
+                }
+                stats.item_bytes += bytes.len() as u32;
+                stats.upload_calls += 1;
+            };
+            lighting::upload_records(
+                list.item_lighting.len(), &list.dirty.item_lighting, item_all,
+                objects.list.item_rows, |i| lighting::item_texels(&list.item_lighting[i]), &mut patch,
+            );
+            lighting::upload_records(
+                list.lights.len(), &list.dirty.lights, item_all || atlas_changed,
+                objects.list.item_rows + layout.item_rows,
+                |i| {
+                    let light = &list.lights[i];
+                    lighting::light_texels(light, objects.list.lighting.atlas.rect(light.texture))
+                }, patch,
+            );
+        }
 
         // Vertices: ARRAY_BUFFER is not vertex-array state.
         let mut vertices_all = all;
@@ -3915,6 +4133,12 @@ impl CanvasItemsExecutor {
                 continue;
             }
             let draw = &list.draws[call.draw as usize];
+            let Some(selected) = selected_program(list, call.draw as usize, &self.programs) else { continue; };
+            let lit_program = match selected {
+                SelectedProgram::Item { id, lit: true } => Some(id),
+                _ => None,
+            };
+            let lighting = lit_program.and_then(|_| list.draw_lighting.get(call.draw as usize).and_then(Option::as_ref));
             // An open canvas group's draws go into the back buffer, blended as into a
             // transparent target; every other draw into the target.
             let to_back_buffer = draw.flags & DRAW_TO_BACK_BUFFER != 0;
@@ -3974,7 +4198,7 @@ impl CanvasItemsExecutor {
                 && self.surface_copies.contains(&draw.texture);
             let premultiply = !surface_copy && premultiplies(blend, opaque);
             let msdf = draw.flags & DRAW_MSDF != 0;
-            let slot_call = self.active_slots && gsw_canvas_draw_list::plan::slot_eligible(draw);
+            let slot_call = self.active_slots && gsw_canvas_draw_list::plan::list_slot_eligible(list, call.draw as usize);
             if objects.list.slot_attribute != slot_call {
                 unsafe {
                     if slot_call { gl.c().enable_vertex_attrib_array(8); }
@@ -4021,7 +4245,7 @@ impl CanvasItemsExecutor {
                     cache.units[UNIT_SCREEN_PASS as usize] = Some(back);
                     stats.texture_binds += 1;
                 }
-            } else if draw.program == BUILTIN_PROGRAM && msdf {
+            } else if draw.program == BUILTIN_PROGRAM && msdf && lit_program.is_none() {
                 // The builtin's MSDF variant.
                 let m = &mut objects.msdf;
                 if cache.program != Some(m.program) {
@@ -4051,7 +4275,7 @@ impl CanvasItemsExecutor {
                     set_msdf(gl, [&m.u_msdf, &m.u_msdf_no_median], draw.msdf, state);
                     cache.msdf_state = Some(state);
                 }
-            } else if draw.program == BUILTIN_PROGRAM {
+            } else if draw.program == BUILTIN_PROGRAM && lit_program.is_none() {
                 if cache.program != Some(objects.program) {
                     gl.use_program(Some(objects.program));
                     cache.program = Some(objects.program);
@@ -4072,11 +4296,12 @@ impl CanvasItemsExecutor {
                 }
             } else {
                 // An item-space program (plan_calls admitted only a compiled one).
-                let slot = draw.program - 1;
-                let binding = &list.bindings[slot as usize];
+                let slot = draw.program.wrapping_sub(1);
+                let binding = list.bindings.get(slot as usize);
+                let SelectedProgram::Item { id: program_id, .. } = selected else { continue; };
                 let Some(item) = self
                     .programs
-                    .get_mut(&binding.program)
+                    .get_mut(&program_id)
                     .and_then(|p| p.compiled.as_mut())
                 else {
                     continue;
@@ -4121,7 +4346,7 @@ impl CanvasItemsExecutor {
                     .get(slot as usize)
                     .copied()
                     .unwrap_or(0);
-                if item.applied != Some((slot, version)) {
+                if let Some(binding) = binding && item.applied != Some((slot, version)) {
                     let [r, g, b, a] = binding.post_modulate;
                     unsafe {
                         gl.c()
@@ -4153,6 +4378,21 @@ impl CanvasItemsExecutor {
                     }
                     item.applied = Some((slot, version));
                     stats.binding_uploads += 1;
+                }
+                if let Some(lighting) = lighting {
+                    let layout = objects.list.lighting.layout;
+                    let has_normal = lighting.normal_map != WHITE_TEXTURE
+                        && lookup_texture(&self.textures, &self.surface_aliases, objects, lighting.normal_map).is_some();
+                    let [r, g, b, a] = lighting.specular_shininess.map(|value| (value * 255.0).clamp(0.0, 255.0).trunc() / 255.0);
+                    unsafe {
+                        gl.c().uniform_2_i32(item.u_light_layout.as_ref(), objects.list.item_rows as i32,
+                            (objects.list.item_rows + layout.item_rows) as i32);
+                        gl.c().uniform_1_i32(item.u_has_normal.as_ref(), has_normal as i32);
+                        gl.c().uniform_2_f32(item.u_normal_sign.as_ref(), lighting.normal_sign[0], lighting.normal_sign[1]);
+                        gl.c().uniform_1_i32(item.u_normal_transpose.as_ref(), lighting.transpose as i32);
+                        gl.c().uniform_4_f32(item.u_specular_shininess.as_ref(), r, g, b, a);
+                        gl.c().uniform_1_i32(item.u_use_specular.as_ref(), (lighting.specular_shininess[3] < 0.999) as i32);
+                    }
                 }
                 if item.u_screen_pixel_size.is_some()
                     && item.screen_pixel_size != Some((width, height))
@@ -4190,8 +4430,20 @@ impl CanvasItemsExecutor {
                     item.time = Some(time);
                 }
                 for (name, unit) in &item.sampler_units {
-                    let bound = binding.samplers.iter().find(|s| &*s.name == name.as_str());
-                    let (texture, sampler) = match bound {
+                    let bound = binding.and_then(|b| b.samplers.iter().find(|s| &*s.name == name.as_str()));
+                    let internal = lighting.and_then(|lighting| match name.as_str() {
+                        "GSW_LIGHT_ATLAS" => Some((
+                            objects.list.lighting.texture(objects.white),
+                            objects.samplers[plain_index(draw.sampler & Sampler::LINEAR)],
+                        )),
+                        "GSW_NORMAL_MAP_TEXTURE" | "GSW_SPECULAR_MAP" => {
+                            let id = if name == "GSW_NORMAL_MAP_TEXTURE" { lighting.normal_map } else { lighting.specular_map };
+                            let texture = lookup_texture(&self.textures, &self.surface_aliases, objects, id).unwrap_or(objects.white);
+                            Some((texture, sampler_object(gl, objects, &self.texture_levels, &self.loss, id, draw.sampler)))
+                        }
+                        _ => None,
+                    });
+                    let (texture, sampler) = if let Some(pair) = internal { pair } else { match bound {
                         // The back buffer, with its own fixed sampler; white for a draw
                         // into the back buffer (canvas_begin binds white there).
                         Some(s) if s.texture == SCREEN_TEXTURE => match objects.list.screen.as_ref() {
@@ -4222,7 +4474,7 @@ impl CanvasItemsExecutor {
                             }
                         }
                         _ => (objects.white, objects.samplers[0]),
-                    };
+                    }};
                     let at = *unit as usize;
                     if cache.units[at] != Some((texture, sampler)) {
                         set_active_unit(gl, cache, *unit);
@@ -4239,11 +4491,12 @@ impl CanvasItemsExecutor {
             // hold; every other draw untested.
             let test = tested
                 && draw.program == BUILTIN_PROGRAM
+                && lit_program.is_none()
                 && !msdf
                 && group_mode == 0
                 && !to_back_buffer;
             let level = call.depth.filter(|_| test);
-            let group_test = to_back_buffer && back_depth_live.is_some()
+            let group_test = lit_program.is_none() && to_back_buffer && back_depth_live.is_some()
                 && group_depth.tests(call.draw as usize);
             if depth_live || back_depth_live.is_some() {
                 set_depth_test(gl, cache, level.is_some() || group_test);
@@ -4271,7 +4524,7 @@ impl CanvasItemsExecutor {
             }
             set_blend(gl, cache, blend, opaque, stats);
             // (The MSDF variant holds its own `u_premultiply_out`, set above.)
-            if !slot_call && draw.program == BUILTIN_PROGRAM
+            if !slot_call && draw.program == BUILTIN_PROGRAM && lit_program.is_none()
                 && !msdf
                 && group_mode == 0
                 && cache.premultiply != Some(premultiply)
@@ -4519,10 +4772,10 @@ impl CanvasItemsExecutor {
     }
 
     fn bind_draw_texture(&mut self, texture: glow::Texture, stats: &mut ExecStats) {
-        if self.active_slots || self.slot_units_touched {
-            // Keep this guard after toggling off or falling back: intervening item uploads
-            // can select another unit even though a K=1 draw cache-hits the draw texture.
-            // An executor that never used slots retains its original GL sequence.
+        if self.active_slots || self.slot_units_touched || self.lit_units_touched {
+            // Keep this guard after slot or lit work: intervening item uploads can select
+            // another unit even though a K=1 draw cache-hits the draw texture.
+            // An executor that never used slots or lighting rows retains its original GL sequence.
             set_active_unit(&self.gl, &mut self.cache, UNIT_DRAW);
         }
         bind_draw_texture_with(&self.gl, &mut self.cache, texture, stats);

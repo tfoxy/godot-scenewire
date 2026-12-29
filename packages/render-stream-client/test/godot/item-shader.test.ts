@@ -15,6 +15,139 @@ import {
 // written out here so this package test needs nothing outside the package.
 const server = (text: string) => text.replace(/[ \t]+/g, " ");
 
+describe("lit item shader", () => {
+  const translate = (fragment: string, light = "", declarations = "") =>
+    transpileGodotItemShader(
+      `shader_type canvas_item;
+      ${declarations}
+      void fragment() { ${fragment} }
+      void light() { ${light} }`,
+      { lit: true },
+    );
+
+  it("keeps a single fragment entry and a per-light entry with all RD inputs", () => {
+    const shader = translate(
+      "frag_value = gain; NORMAL_MAP = texture(TEXTURE, UV).rgb; NORMAL_MAP_DEPTH = gain; LIGHT_VERTEX.z = gain; SHADOW_VERTEX += vec2(1.0);",
+      `if (LIGHT_IS_DIRECTIONAL) return;
+      float angle = shade(NORMAL, LIGHT_DIRECTION);
+      LIGHT = COLOR * LIGHT_COLOR * LIGHT_ENERGY * angle * gain;
+      LIGHT += vec4(LIGHT_POSITION - LIGHT_VERTEX, 0.0);
+      LIGHT += vec4(SCREEN_UV + UV + TEXTURE_PIXEL_SIZE, FRAGCOORD.zw);
+      LIGHT += texture(TEXTURE, UV) * SPECULAR_SHININESS * frag_value;
+      SHADOW_MODULATE = vec4(0.5);`,
+      `uniform float gain = 0.5;
+      varying float frag_value;
+      float shade(vec3 normal, vec3 direction) { return dot(normal, direction); }`,
+    );
+    expect(shader.lit).toBe(true);
+    expect(shader.specularShininess).toBe(true);
+    expect(shader.glsl).toContain("#define GSW_LIT");
+    expect(shader.glsl).toContain("#define GSW_LIGHT_CODE");
+    expect(shader.glsl).toContain("#define GSW_NORMAL_MAP_USED");
+    expect(shader.glsl).toContain("#define GSW_SPECULAR_SHININESS_USED");
+    expect(shader.glsl).toContain(
+      "#define FRAGCOORD vec4(gl_FragCoord.xy, 0.0, gl_FragCoord.w)",
+    );
+    expect(shader.glsl).toContain("inout vec3 NORMAL_MAP");
+    expect(shader.glsl).toContain("inout float NORMAL_MAP_DEPTH");
+    expect(shader.glsl).toContain("inout vec3 LIGHT_VERTEX");
+    expect(shader.glsl).toContain("inout vec2 SHADOW_VERTEX");
+    expect(shader.glsl).toContain("void godot_item_light(inout vec4 LIGHT");
+    expect(shader.glsl).toContain("if (LIGHT_IS_DIRECTIONAL) return;");
+    expect(shader.glsl).toContain("float shade(vec3 normal, vec3 direction)");
+    expect(shader.glsl).toContain("float frag_value;");
+    expect(shader.uniforms.map((uniform) => uniform.name)).toEqual(["gain"]);
+    expect(shader.screenPixelSize).toBe(true);
+  });
+
+  it("keeps globals used only by light() and lets NORMAL affect COLOR", () => {
+    const shader = translate(
+      "COLOR.rgb = NORMAL;",
+      "LIGHT = vec4(light_value);",
+      "global uniform float light_value;",
+    );
+    expect(shader.glsl).toContain("COLOR.rgb = NORMAL;");
+    expect(shader.glsl).toContain("#define GSW_NORMAL_USED");
+    expect(shader.uniforms[0]).toMatchObject({
+      name: "light_value",
+      global: true,
+    });
+  });
+
+  it("emits the engine light mode when there is no light()", () => {
+    const shader = transpileGodotItemShader(
+      "shader_type canvas_item; render_mode light_only; void fragment() {}",
+      { lit: true },
+    );
+    expect(shader.glsl).toContain("#define GSW_LIGHT_ONLY");
+    expect(shader.glsl).not.toContain("GSW_LIGHT_CODE");
+    expect(shader.glsl).not.toContain("godot_item_light");
+    expect(translate("", "", "render_mode unshaded;").glsl).toContain(
+      "#define GSW_UNSHADED",
+    );
+  });
+
+  it.each([
+    "NORMAL_TEXTURE",
+    "SPECULAR_SHININESS_TEXTURE",
+    "REGION_RECT",
+    "POINT_COORD",
+    "VERTEX",
+    "MODEL_MATRIX",
+    "texture_sdf",
+    "texture_sdf_normal",
+    "sdf_to_screen_uv",
+    "screen_uv_to_sdf",
+    "NORMAL_MAP",
+    "NORMAL_MAP_DEPTH",
+    "SHADOW_VERTEX",
+    "AT_LIGHT_PASS",
+    "SCREEN_PIXEL_SIZE",
+  ])("refuses unsupported light() input %s by name", (name) => {
+    expect(() => translate("", `LIGHT = vec4(${name});`)).toThrow(name);
+  });
+
+  it("renames a user sampler colliding with the lit atlas", () => {
+    const shader = translate(
+      "",
+      "LIGHT = texture(GSW_LIGHT_ATLAS, UV);",
+      "uniform sampler2D GSW_LIGHT_ATLAS;",
+    );
+    expect(shader.samplers[0]).toMatchObject({
+      name: "GSW_LIGHT_ATLAS",
+      glslName: "GSW_UNIFORM_GSW_LIGHT_ATLAS",
+    });
+    expect(shader.glsl).toContain("texture(GSW_UNIFORM_GSW_LIGHT_ATLAS, UV)");
+  });
+
+  it("keeps a colliding screen sampler alias out of the lit executor", () => {
+    const shader = translate(
+      "COLOR *= texture(GSW_LIGHT_ATLAS, SCREEN_UV);",
+      "LIGHT = LIGHT_COLOR;",
+      "uniform sampler2D GSW_LIGHT_ATLAS : hint_screen_texture;",
+    );
+    expect(shader.screenTexture?.names).toEqual(["GSW_LIGHT_ATLAS"]);
+    expect(shader.glsl).not.toContain("#define GSW_LIGHT_ATLAS SCREEN_TEXTURE");
+    expect(shader.glsl).toContain(
+      "#define GSW_UNIFORM_GSW_LIGHT_ATLAS SCREEN_TEXTURE",
+    );
+    expect(shader.glsl).toContain(
+      "texture(GSW_UNIFORM_GSW_LIGHT_ATLAS, SCREEN_UV)",
+    );
+  });
+
+  it("preserves the old translation and refusals without the opt-in", () => {
+    const code =
+      "shader_type canvas_item; void fragment() { COLOR.rgb = NORMAL; }";
+    expect(() => transpileGodotItemShader(code)).toThrow("NORMAL");
+    const old =
+      "shader_type canvas_item; void fragment() {} void light() { LIGHT = vec4(NORMAL_TEXTURE); }";
+    expect(transpileGodotItemShader(old)).toEqual(
+      transpileGodotItemShader("shader_type canvas_item; void fragment() {}"),
+    );
+  });
+});
+
 const TINT = server(`shader_type canvas_item;
 
 @@>res://inc/common.gdshaderinc

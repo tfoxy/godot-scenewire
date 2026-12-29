@@ -69,6 +69,8 @@ pub struct BreakCounts {
     pub undrawable: u32,
 }
 
+// One caller: a struct for the four answers would only name them twice.
+#[allow(clippy::too_many_arguments)]
 fn count_break(
     list: &DrawList,
     a: &Draw,
@@ -76,6 +78,7 @@ fn count_break(
     depth_changed: bool,
     group_changed: bool,
     texture_ok: bool,
+    lit: bool,
     h: &mut BreakCounts,
 ) {
     let untextured = (a.flags | b.flags) & DRAW_UNTEXTURED != 0;
@@ -85,7 +88,7 @@ fn count_break(
         DRAW_UNTEXTURED | DRAW_SCREEN_OPS | DRAW_MSDF | DRAW_SCISSOR | group_flags | DRAW_INSTANCED;
     if !texture_ok && !untextured && a.texture != b.texture {
         h.texture += 1;
-    } else if !texture_ok && !untextured && a.sampler != b.sampler {
+    } else if !texture_ok && (!untextured || lit) && a.sampler != b.sampler {
         h.sampler += 1;
     } else if a.blend != b.blend {
         h.blend += 1;
@@ -173,7 +176,11 @@ pub fn plan_calls_with_options(
         "texture_slots must be 1 or 4"
     );
     if options.texture_slots == 1 {
-        return plan_inner(list, options, known_texture, known_binding, out, None).unwrap();
+        return plan_calls_admitted(
+            list,
+            |i| drawable(&list.draws[i], list.indices.len(), &known_texture, &known_binding),
+            out,
+        );
     }
     plan_calls_with_slots(
         list,
@@ -184,6 +191,15 @@ pub fn plan_calls_with_options(
         &mut Vec::new(),
         &mut Vec::new(),
     )
+}
+
+/// Plan with admission already resolved per draw (including independently linked lit variants).
+pub fn plan_calls_admitted(
+    list: &DrawList,
+    admitted: impl Fn(usize) -> bool,
+    out: &mut Vec<Call>,
+) -> PlanCounts {
+    plan_inner(list, PlanOptions::default(), admitted, out, None).unwrap()
 }
 
 /// Plan and update one slot byte per vertex, preserving the caller's allocation. `dirty` is
@@ -199,6 +215,22 @@ pub fn plan_calls_with_slots(
     stream: &mut Vec<u8>,
     dirty: &mut Vec<std::ops::Range<usize>>,
 ) -> PlanCounts {
+    plan_calls_with_slots_admitted(
+        list, options,
+        |i| drawable(&list.draws[i], list.indices.len(), &known_texture, &known_binding),
+        out, stream, dirty,
+    )
+}
+
+/// Retained slot planning with per-draw admission, shared with the single-slot planner.
+pub fn plan_calls_with_slots_admitted(
+    list: &DrawList,
+    options: PlanOptions,
+    admitted: impl Fn(usize) -> bool,
+    out: &mut Vec<Call>,
+    stream: &mut Vec<u8>,
+    dirty: &mut Vec<std::ops::Range<usize>>,
+) -> PlanCounts {
     assert!(
         matches!(options.texture_slots, 1 | 4),
         "texture_slots must be 1 or 4"
@@ -207,8 +239,7 @@ pub fn plan_calls_with_slots(
     let result = plan_inner(
         list,
         options,
-        &known_texture,
-        &known_binding,
+        &admitted,
         out,
         (options.texture_slots == 4).then_some(owners.as_mut_slice()),
     );
@@ -219,8 +250,7 @@ pub fn plan_calls_with_slots(
             let mut c = plan_inner(
                 list,
                 PlanOptions::default(),
-                known_texture,
-                known_binding,
+                admitted,
                 out,
                 None,
             )
@@ -258,6 +288,12 @@ pub fn slot_eligible(d: &Draw) -> bool {
             == 0
 }
 
+/// Lit calls use their program's light and map samplers instead of the four-slot program.
+pub fn list_slot_eligible(list: &DrawList, index: usize) -> bool {
+    list.draw_lighting.get(index).copied().flatten().is_none()
+        && slot_eligible(&list.draws[index])
+}
+
 fn slot_for(d: &Draw, slots: &[(u32, u32); 4], used: &[bool; 4]) -> Option<usize> {
     if d.flags & DRAW_UNTEXTURED != 0 {
         return Some(0);
@@ -271,8 +307,7 @@ fn slot_for(d: &Draw, slots: &[(u32, u32); 4], used: &[bool; 4]) -> Option<usize
 fn plan_inner(
     list: &DrawList,
     options: PlanOptions,
-    known_texture: impl Fn(u32) -> bool,
-    known_binding: impl Fn(u32) -> bool,
+    admitted: impl Fn(usize) -> bool,
     out: &mut Vec<Call>,
     mut owners: Option<&mut [Option<u8>]>,
 ) -> Option<PlanCounts> {
@@ -286,7 +321,7 @@ fn plan_inner(
         if draw.index_count == 0 {
             continue;
         }
-        if !drawable(draw, list.indices.len(), &known_texture, &known_binding) {
+        if !admitted(i) {
             counts.skipped += 1;
             counts.breaks.undrawable += 1;
             run = None;
@@ -294,11 +329,15 @@ fn plan_inner(
         }
         let depth = crate::depth_level(list, i as u32);
         let next_group = list.group_cells.iter().position(|g| g.draws.contains(&i));
-        let multi =
-            options.texture_slots == 4 && slot_eligible(draw) && run.as_ref().is_some_and(slot_eligible);
+        let eligible = list_slot_eligible(list, i);
+        let multi = options.texture_slots == 4
+            && eligible
+            && out.last().is_some_and(|call| list_slot_eligible(list, call.draw as usize));
         let candidate = slot_for(draw, &slots, &used);
         let texture_ok = multi && candidate.is_some();
         let joins = if let (Some(r), Some(call)) = (run, out.last()) {
+            let lighting = list.draw_lighting.get(i).copied().flatten();
+            let previous = list.draw_lighting.get(call.draw as usize).copied().flatten();
             count_break(
                 list,
                 &r,
@@ -306,6 +345,7 @@ fn plan_inner(
                 call.depth != depth,
                 group != next_group,
                 texture_ok,
+                lighting.is_some() && lighting == previous,
                 &mut counts.breaks,
             );
             let mut next = *draw;
@@ -313,7 +353,11 @@ fn plan_inner(
                 next.texture = r.texture;
                 next.sampler = r.sampler;
             }
-            call.depth == depth && group == next_group && mergeable(&r, &next)
+            call.depth == depth
+                && group == next_group
+                && lighting == previous
+                && (lighting.is_none() || r.sampler == draw.sampler)
+                && mergeable(&r, &next)
         } else {
             false
         };
@@ -341,7 +385,7 @@ fn plan_inner(
         }
         group = next_group;
         let call = out.last_mut().unwrap();
-        let slot = if options.texture_slots == 4 && slot_eligible(draw) {
+        let slot = if options.texture_slots == 4 && eligible {
             let slot = slot_for(draw, &slots, &used).unwrap();
             if draw.flags & DRAW_UNTEXTURED == 0 {
                 used[slot] = true;

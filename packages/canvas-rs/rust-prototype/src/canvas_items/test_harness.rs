@@ -16,6 +16,77 @@ fn js(error: impl std::fmt::Display) -> JsValue {
     JsValue::from_str(&error.to_string())
 }
 
+fn set_lighting_rows(list: &mut DrawList, json: &str) -> Result<(), JsValue> {
+    use gsw_canvas_draw_list::{DrawLighting, ItemLighting, LightBlend, PointLight};
+    use serde::Deserialize;
+    #[derive(Deserialize)]
+    struct Input {
+        lights: Vec<Light>,
+        items: Vec<LitItem>,
+        draws: Vec<Option<LitDraw>>,
+        builtin: u32,
+    }
+    #[derive(Deserialize)]
+    struct Light {
+        texture: u32,
+        texture_matrix: [f32; 6],
+        position: [f32; 3],
+        color: [f32; 4],
+        energy: f32,
+        blend: u32,
+    }
+    #[derive(Deserialize)]
+    struct LitItem {
+        lights: Vec<u32>,
+        modulate: [f32; 4],
+        canvas_tint: [f32; 4],
+        item_transform: [f32; 4],
+        canvas_transform: [f32; 4],
+    }
+    #[derive(Deserialize)]
+    struct LitDraw {
+        normal_map: u32,
+        specular_map: u32,
+        specular_shininess: [f32; 4],
+        normal_sign: [f32; 2],
+        transpose: bool,
+    }
+    let input: Input = serde_json::from_str(json).map_err(js)?;
+    let lights: Vec<_> = input.lights.into_iter().map(|light| Ok(PointLight {
+        texture: light.texture, texture_matrix: light.texture_matrix,
+        position: light.position, color: light.color, energy: light.energy,
+        blend: match light.blend {
+            0 => LightBlend::Add, 1 => LightBlend::Sub, 2 => LightBlend::Mix,
+            value => return Err(js(format!("light blend {value}"))),
+        },
+    })).collect::<Result<_, JsValue>>()?;
+    let items: Vec<_> = input.items.into_iter().map(|item| ItemLighting {
+        lights: item.lights, modulate: item.modulate, canvas_tint: item.canvas_tint,
+        item_transform: item.item_transform, canvas_transform: item.canvas_transform,
+    }).collect();
+    let draws: Vec<_> = input.draws.into_iter().map(|draw| draw.map(|draw| DrawLighting {
+        normal_map: draw.normal_map, specular_map: draw.specular_map,
+        specular_shininess: draw.specular_shininess, normal_sign: draw.normal_sign,
+        transpose: draw.transpose,
+    })).collect();
+    for (i, light) in lights.iter().enumerate() {
+        if list.lights.get(i) != Some(light) {
+            list.dirty.lights.add(i as u32, i as u32 + 1);
+        }
+    }
+    for (i, item) in items.iter().enumerate() {
+        if list.item_lighting.get(i) != Some(item) {
+            list.dirty.item_lighting.add(i as u32, i as u32 + 1);
+        }
+    }
+    list.dirty.draws |= list.draw_lighting != draws;
+    list.lights = lights;
+    list.item_lighting = items;
+    list.draw_lighting = draws;
+    list.builtin_lit_program = input.builtin;
+    Ok(())
+}
+
 #[wasm_bindgen]
 pub struct CanvasItemsTestHarness {
     executor: CanvasItemsExecutor,
@@ -101,10 +172,11 @@ impl CanvasItemsTestHarness {
     }
 
     /// Draw one surface pass with the held root's bindings, then the root, consuming it on success.
-    pub fn execute_surface(&mut self, surface: u32, pdl: &[u8]) -> Result<String, JsValue> {
+    pub fn execute_surface(&mut self, surface: u32, pdl: &[u8], lighting: Option<String>) -> Result<String, JsValue> {
         let mut list = pdl1::decode(pdl).map_err(js)?;
         list.bindings = self.list.bindings.clone();
         list.target.surface = surface;
+        if let Some(lighting) = lighting { set_lighting_rows(&mut list, &lighting)?; }
         let pass = SurfacePass { list: &list, clear: true };
         let stats = self.executor
             .execute_frame(&self.list, &[pass], &[])
@@ -215,6 +287,25 @@ impl CanvasItemsTestHarness {
             self.list.dirty.instances.add(0, 2);
         }
         Ok(())
+    }
+
+    /// Hand-authored light data beside the geometry dump. Replacing these tables observes
+    /// the same dirty range contract as a stream producer.
+    pub fn set_lighting(&mut self, json: &str) -> Result<(), JsValue> {
+        set_lighting_rows(&mut self.list, json)
+    }
+
+    pub fn begin_builtin_lit_program(&mut self, id: u32) -> Result<(), JsValue> {
+        self.executor.begin_builtin_lit_program(id).map_err(js)
+    }
+
+    /// Simulate a driver optimizing an unused layout uniform out of a linked lit variant.
+    pub fn omit_light_layout_location(&mut self, id: u32) {
+        self.executor.omit_light_layout_location(id);
+    }
+
+    pub fn omitted_lights(&self, surface: Option<u32>) -> String {
+        serde_json::to_string(self.executor.omitted_lights(surface.unwrap_or(gsw_canvas_draw_list::ROOT_SURFACE))).unwrap_or_default()
     }
 
     /// Mark everything dirty (after a restored context).
@@ -364,6 +455,7 @@ impl CanvasItemsTestHarness {
         self.list.set_binding(
             slot,
             Binding {
+                lit_program: v["lit_program"].as_u64().unwrap_or(0) as u32,
                 program: v["program"].as_u64().unwrap_or(0) as u32,
                 post_modulate,
                 uniforms,

@@ -244,6 +244,9 @@ export interface TranspiledItemShader {
   /** fragment() reads SPECULAR_SHININESS from a canvas texture's map (`canvasMaps` only; absent
    *  otherwise): the renderer supplies `specularMap` and `specularShininess` per draw. */
   specularShininess?: true;
+  /** This module has the lit fragment signature and, if present, the per-light entry. The
+   *  executor registers it independently of the unlit module. */
+  lit?: true;
   /** The program needs its own vertex stage (a `vertex()`, or `skip_vertex_transform`):
    *  `vertexGlsl` is its module (see the file note). False: the renderer's plain vertex stage. */
   vertexStage: boolean;
@@ -327,6 +330,24 @@ const ITEM_UNSUPPORTED_BUILTINS = [
   "texture_sdf_normal",
   "sdf_to_screen_uv",
   "screen_uv_to_sdf",
+];
+
+const FRAGMENT_LIGHT_OUTPUTS = [
+  "NORMAL",
+  "NORMAL_MAP",
+  "NORMAL_MAP_DEPTH",
+  "LIGHT_VERTEX",
+  "SHADOW_VERTEX",
+] as const;
+
+const LIGHT_ONLY_BUILTINS = [
+  "LIGHT",
+  "LIGHT_POSITION",
+  "LIGHT_DIRECTION",
+  "LIGHT_COLOR",
+  "LIGHT_ENERGY",
+  "LIGHT_IS_DIRECTIONAL",
+  "SHADOW_MODULATE",
 ];
 
 /** Names `vertex()` (and the helpers it reaches) may not use, each with why. The rest of Godot
@@ -636,7 +657,12 @@ function unsetValue(
  */
 export function transpileGodotItemShader(
   code: string,
-  options: { texturePixelSizeUniform?: boolean; canvasMaps?: boolean } = {},
+  options: {
+    texturePixelSizeUniform?: boolean;
+    canvasMaps?: boolean;
+    /** Emit the RD canvas point-light variant with real fragment lighting inputs and outputs. */
+    lit?: boolean;
+  } = {},
 ): TranspiledItemShader {
   const stripped = stripComments(stripIncludeMarkers(code));
   // A global is looked up by name in the stream's table, which may hold the renamed spelling
@@ -653,11 +679,19 @@ export function transpileGodotItemShader(
     );
   }
   // light() runs per light only; an item-space renderer has none, so it never runs.
-  let withoutLight = arrayConstructors(dropFunction(cleaned, "light"));
+  let withoutLight = arrayConstructors(
+    options.lit ? cleaned : dropFunction(cleaned, "light"),
+  );
   // Varyings: a name the renderer's stages use for themselves is renamed throughout.
   const declaredVaryings = parseItemVaryings(withoutLight);
+  const rendererName = (name: string) =>
+    RENDERER_NAME.test(name) ||
+    (options.lit === true &&
+      /^(GSW_(?:LIT|LIGHT_CODE|NORMAL_USED|NORMAL_MAP_USED|SPECULAR_SHININESS_USED|LIGHT_ONLY|UNSHADED|LIGHT_ATLAS|NORMAL_MAP_TEXTURE|SPECULAR_MAP)|godot_item_light)$/.test(
+        name,
+      ));
   for (const v of declaredVaryings) {
-    if (!RENDERER_NAME.test(v.name)) continue;
+    if (!rendererName(v.name)) continue;
     const to = `gsw_vary_${v.name}`;
     withoutLight = renameIdentifier(withoutLight, v.name, to);
     v.name = to;
@@ -670,7 +704,10 @@ export function transpileGodotItemShader(
   for (const m of [...withoutLight.matchAll(UNIFORM_DECLARATION)]) {
     const [, global, name, rest] = m;
     if (global !== undefined) hasGlobal = true;
-    if (!RENDERER_NAME.test(name) || /\bhint_screen_texture\b/.test(rest))
+    if (
+      !rendererName(name) ||
+      (!options.lit && /\bhint_screen_texture\b/.test(rest))
+    )
       continue;
     const prefix = global !== undefined ? "GSW_GLOBAL" : "GSW_UNIFORM";
     let to = `${prefix}_${name}`;
@@ -687,7 +724,17 @@ export function transpileGodotItemShader(
   // Godot runs a missing fragment() as an empty one (COLOR stays the texture × colour).
   if (!/void\s+fragment\s*\(\s*\)\s*\{/.test(withoutLight))
     withoutLight = `${withoutLight}\nvoid fragment() {}\n`;
-  const parsed = parseShader(withoutLight);
+  // Extract after renaming declarations, so light() sees the same uniforms and varyings.
+  const lightHead = options.lit
+    ? /void\s+light\s*\(\s*\)\s*\{/.exec(withoutLight)
+    : null;
+  const lightOpen = lightHead ? lightHead.index + lightHead[0].length - 1 : -1;
+  const lightBody = lightHead
+    ? withoutLight.slice(lightOpen + 1, matchBrace(withoutLight, lightOpen))
+    : null;
+  const parsed = parseShader(
+    options.lit ? dropFunction(withoutLight, "light") : withoutLight,
+  );
   const modes = parseRenderModes(withoutLight);
   // GLES3 skips the model matrix under skip_vertex_transform whether or not there is a vertex().
   const vertexStage = parsed.vertexBody !== null || modes.skipVertexTransform;
@@ -713,8 +760,11 @@ export function transpileGodotItemShader(
     ...(v.arrayLength !== undefined ? { arrayLength: v.arrayLength } : {}),
     fromVertex: vertexStage && hasToken(vertexLogic, v.name),
   }));
-  const logic = `${parsed.helpers}\n${parsed.fragmentBody}`;
+  const logic = options.lit
+    ? `${parsed.helpers}\n${parsed.fragmentBody}\n${lightBody ?? ""}`
+    : `${parsed.helpers}\n${parsed.fragmentBody}`;
   for (const builtin of ITEM_UNSUPPORTED_BUILTINS) {
+    if (options.lit && builtin === "FRAGCOORD") continue;
     // SCREEN_TEXTURE is a Godot 3 built-in (refused); a `hint_screen_texture` sampler may be
     // named so (Godot 4), and is handled below.
     if (
@@ -725,6 +775,39 @@ export function transpileGodotItemShader(
     if (hasToken(logic, builtin)) {
       throw new UnsupportedShaderError(`unsupported built-in "${builtin}"`);
     }
+  }
+  if (options.lit) {
+    const stageOnly = [
+      ...FRAGMENT_LIGHT_OUTPUTS,
+      ...LIGHT_ONLY_BUILTINS,
+      "SPECULAR_SHININESS",
+    ];
+    for (const name of stageOnly) {
+      if (hasToken(parsed.helpers, name))
+        throw new UnsupportedShaderError(
+          `unsupported built-in "${name}" outside fragment() or light()`,
+        );
+      if (hasToken(vertexLogic, name))
+        throw new UnsupportedShaderError(
+          `vertex(): unsupported built-in "${name}"`,
+        );
+    }
+    for (const name of LIGHT_ONLY_BUILTINS)
+      if (hasToken(parsed.fragmentBody, name))
+        throw new UnsupportedShaderError(
+          `fragment(): unsupported built-in "${name}"`,
+        );
+    for (const name of [
+      "NORMAL_MAP",
+      "NORMAL_MAP_DEPTH",
+      "SHADOW_VERTEX",
+      "AT_LIGHT_PASS",
+      "SCREEN_PIXEL_SIZE",
+    ])
+      if (lightBody !== null && hasToken(lightBody, name))
+        throw new UnsupportedShaderError(
+          `light(): unsupported built-in "${name}"`,
+        );
   }
   // A global of such a type needs the type in the code that reads it.
   const unsignedGlobal = parsed.uniforms.some(
@@ -741,19 +824,27 @@ export function transpileGodotItemShader(
     );
   }
   const pieces = splitTopLevel(parsed.helpers);
-  const lighting = checkLightingOutputs({
-    body: parsed.fragmentBody,
-    helperText: parsed.helpers,
-    helpers: pieces.flatMap((p) =>
-      p.fn ? [{ name: p.fn, text: p.text }] : [],
-    ),
-    unnamedBlock: pieces.some((p) => p.fn === ""),
-    varyings: varyings.map((v) => v.name),
-    canvasMaps: options.canvasMaps,
-  });
-  const specularShininess =
-    options.canvasMaps === true &&
-    hasToken(parsed.fragmentBody, "SPECULAR_SHININESS");
+  const lighting = options.lit
+    ? {
+        locals: [],
+        written: FRAGMENT_LIGHT_OUTPUTS.filter((name) =>
+          hasToken(parsed.fragmentBody, name),
+        ),
+      }
+    : checkLightingOutputs({
+        body: parsed.fragmentBody,
+        helperText: parsed.helpers,
+        helpers: pieces.flatMap((p) =>
+          p.fn ? [{ name: p.fn, text: p.text }] : [],
+        ),
+        unnamedBlock: pieces.some((p) => p.fn === ""),
+        varyings: varyings.map((v) => v.name),
+        canvasMaps: options.canvasMaps,
+      });
+  const specularShininess = options.lit
+    ? hasToken(logic, "SPECULAR_SHININESS")
+    : options.canvasMaps === true &&
+      hasToken(parsed.fragmentBody, "SPECULAR_SHININESS");
   const { blend, lightMode, skipVertexTransform, worldVertexCoords } = modes;
 
   const declOf = (name: string) =>
@@ -895,7 +986,10 @@ export function transpileGodotItemShader(
       )
         mipmaps = true;
     }
-    screenTexture = { names: [...parsed.screenTextureNames], mipmaps };
+    screenTexture = {
+      names: parsed.screenTextureNames.map(sourceName),
+      mipmaps,
+    };
   }
   const usesScreenUv = hasToken(logic, "SCREEN_UV");
   const screenPixelSize = usesScreenUv || hasToken(logic, "SCREEN_PIXEL_SIZE");
@@ -982,7 +1076,7 @@ export function transpileGodotItemShader(
   if (screenTexture) {
     const screen = ITEM_SHADER_PRELUDE_NAMES.screenTexture;
     decls.push(`uniform sampler2D ${screen};`);
-    for (const name of screenTexture.names)
+    for (const name of parsed.screenTextureNames)
       if (name !== screen) decls.push(`#define ${name} ${screen}`);
   }
   if (screenPixelSize)
@@ -992,12 +1086,26 @@ export function transpileGodotItemShader(
     decls.push(
       `#define SCREEN_UV (gl_FragCoord.xy * ${ITEM_SHADER_PRELUDE_NAMES.screenPixelSize})`,
     );
-  if (specularShininess)
+  if (specularShininess && !options.lit)
     decls.push(
       `uniform sampler2D ${ITEM_SHADER_PRELUDE_NAMES.specularMap};`,
       `uniform vec4 ${ITEM_SHADER_PRELUDE_NAMES.specularShininess};`,
     );
   decls.push(...builtinDefines(logic));
+  if (options.lit) {
+    decls.push("#define GSW_LIT");
+    if (lightBody !== null) decls.push("#define GSW_LIGHT_CODE");
+    if (lightMode === "unshaded") decls.push("#define GSW_UNSHADED");
+    if (lightMode === "light_only") decls.push("#define GSW_LIGHT_ONLY");
+    if (hasToken(logic, "NORMAL")) decls.push("#define GSW_NORMAL_USED");
+    if (hasToken(parsed.fragmentBody, "NORMAL_MAP"))
+      decls.push("#define GSW_NORMAL_MAP_USED");
+    if (specularShininess) decls.push("#define GSW_SPECULAR_SHININESS_USED");
+    if (hasToken(logic, "FRAGCOORD"))
+      decls.push(
+        "#define FRAGCOORD vec4(gl_FragCoord.xy, 0.0, gl_FragCoord.w)",
+      );
+  }
   for (const v of varyings)
     decls.push(varyingDecl(v, v.fromVertex ? "in" : null));
   const indentBody = (text: string) =>
@@ -1010,18 +1118,28 @@ export function transpileGodotItemShader(
   const body = [
     ...lighting.locals.map((line) => `  ${line}`),
     // canvas.glsl:670-673 samples it before the fragment code, at the UV the code starts from.
-    ...(specularShininess
+    ...(specularShininess && !options.lit
       ? [
           `  vec4 SPECULAR_SHININESS = texture(${ITEM_SHADER_PRELUDE_NAMES.specularMap}, UV) * ${ITEM_SHADER_PRELUDE_NAMES.specularShininess};`,
         ]
       : []),
     indentBody(promote(parsed.fragmentBody)),
   ].join("\n");
-  const glsl = `${decls.join("\n")}
-${helpers ? `${helpers}\n` : ""}void ${ITEM_SHADER_PRELUDE_NAMES.entry}(inout vec4 COLOR, in vec2 UV) {
-${body}
+  const fragmentArgs = options.lit
+    ? ", inout vec3 NORMAL, inout vec3 NORMAL_MAP, inout float NORMAL_MAP_DEPTH, inout vec3 LIGHT_VERTEX, inout vec2 SHADOW_VERTEX, in vec4 SPECULAR_SHININESS"
+    : "";
+  const lightEntry =
+    lightBody === null
+      ? ""
+      : `void godot_item_light(inout vec4 LIGHT, in vec3 NORMAL, in vec3 LIGHT_VERTEX, in vec3 LIGHT_POSITION, in vec3 LIGHT_DIRECTION, in vec4 LIGHT_COLOR, in float LIGHT_ENERGY, in bool LIGHT_IS_DIRECTIONAL, in vec4 COLOR, in vec2 UV, in vec4 SPECULAR_SHININESS, inout vec4 SHADOW_MODULATE) {
+${indentBody(promote(lightBody))}
 }
 `;
+  const glsl = `${decls.join("\n")}
+${helpers ? `${helpers}\n` : ""}void ${ITEM_SHADER_PRELUDE_NAMES.entry}(inout vec4 COLOR, in vec2 UV${fragmentArgs}) {
+${body}
+}
+${lightEntry}`;
 
   let vertexGlsl: string | null = null;
   if (vertexStage) {
@@ -1055,6 +1173,7 @@ ${indentBody(promote(vertexBody))}
     blend,
     lightMode,
     lightingOutputs: lighting.written,
+    ...(options.lit ? { lit: true as const } : {}),
     ...(specularShininess ? { specularShininess: true as const } : {}),
     vertexStage,
     vertexGlsl,

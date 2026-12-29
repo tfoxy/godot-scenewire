@@ -460,6 +460,7 @@ impl Applier {
         texs.dedup();
         (
             Binding {
+                lit_program: 0,
                 program: info.program,
                 post_modulate,
                 uniforms,

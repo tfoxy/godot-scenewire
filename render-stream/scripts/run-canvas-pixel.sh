@@ -14,13 +14,14 @@ bash "$SCRIPT_DIR/lib/quiet.sh" shared --label validate:canvas-pixel --log "$OUT
 	bash -euo pipefail -c '
 		cd "$1"
 		export GSW_CANVAS_ITEMS_PIXEL=1
+		export GSW_CANVAS_LIGHT_OUT="$2/light"
 		export GSW_CANVAS_ITEMS_OUT="$1/artifacts/canvas-items-pixel/wasm"
 		export GSW_CANVAS_ITEMS_TARGET="$1/artifacts/canvas-items-pixel/target"
 		export GSW_CANVAS_ITEMS_WASM="$GSW_CANVAS_ITEMS_OUT"
 		mise exec -- bash packages/canvas-rs/rust-prototype/scripts/build-canvas-items-test.sh
 		mise exec -- pnpm exec vitest run --no-file-parallelism \
 			render-stream/web/canvas-pixel/test/canvasItemsProgramPixel.test.ts
-	' _ "$ROOT" || rc=$?
+	' _ "$ROOT" "$OUT" || rc=$?
 bash "$SCRIPT_DIR/lib/quiet.sh" summary "$OUT/quiet-lock.jsonl" \
 	--out "$OUT/quiet-lock-summary.json" >/dev/null
 exit "$rc"

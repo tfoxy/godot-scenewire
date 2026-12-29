@@ -1,0 +1,14 @@
+config_version=5
+
+[application]
+config/name="Point light reference"
+run/main_scene="res://reference.tscn"
+
+[display]
+window/size/viewport_width=128
+window/size/viewport_height=128
+
+[rendering]
+environment/defaults/default_clear_color=Color(0,0,0,1)
+renderer/rendering_method="mobile"
+viewport/hdr_2d=false

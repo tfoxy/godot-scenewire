@@ -404,11 +404,106 @@ pub struct Binding {
     /// The executor's program id (registered with the executor beside the list, like a texture);
     /// 0 marks an unused slot.
     pub program: u32,
-    /// Straight RGBA multiplied in after the program.
+    /// Optional independently registered lit variant of `program`, zero when absent. The
+    /// caller requests compilation, observes its id in the executor's program poll, and
+    /// redraws the affected items when it settles. Until ready, use `program`.
+    pub lit_program: u32,
+    /// Straight RGBA multiplied in after the unlit program. The lit variant uses its
+    /// item row's canvas tint instead.
     pub post_modulate: [f32; 4],
     /// Every uniform the program declares (an executor leaves an omitted one as GL last had it).
     pub uniforms: Vec<Uniform>,
     pub samplers: Vec<SamplerUniform>,
+}
+
+/// A point light, already expressed in the render target's coordinate system.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PointLight {
+    /// Texture id. Replacing pixels under this id changes every record that names it;
+    /// producers must redraw all items that include any such record. For a surface alias,
+    /// rendering, resizing, freeing or reassigning its source surface also requires redrawing
+    /// those items, even if the light record is unchanged. A surface samples itself as transparent.
+    pub texture: u32,
+    /// Affine transform from target position to normalized light texture UV, in Godot
+    /// Transform2D column order. Includes the light's texture scale, offset and rotation.
+    pub texture_matrix: [f32; 6],
+    /// Light origin in target pixels and height scaled into target pixels.
+    pub position: [f32; 3],
+    /// Straight light colour. Godot multiplies its alpha by `energy` for LIGHT_ENERGY;
+    /// LIGHT_COLOR's alpha is the sampled light texel's alpha.
+    pub color: [f32; 4],
+    pub energy: f32,
+    pub blend: LightBlend,
+}
+
+/// PointLight2D blend modes, applied in the item's light-list order.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u32)]
+pub enum LightBlend {
+    #[default]
+    Add = 0,
+    Sub = 1,
+    Mix = 2,
+}
+
+/// Per-item lighting state. `Item` keeps its ordinary unlit values for fallback and
+/// dump compatibility. Every draw of a lit item supplies its own normal-map rectangle
+/// orientation through `DrawLighting`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ItemLighting {
+    /// Ascending indices into `DrawList::lights`, at most 15. Empty means unlit.
+    pub lights: Vec<u32>,
+    /// Composed item (and self) modulate before canvas tint, even for builtin draws.
+    pub modulate: [f32; 4],
+    /// Canvas tint, applied only to the unlit contribution.
+    pub canvas_tint: [f32; 4],
+    /// Item and canvas linear Transform2D columns, in that order. The item transform
+    /// is before the canvas transform (including the command transform where applicable);
+    /// the canvas transform maps canvas coordinates to target coordinates. The executor
+    /// normalizes each column of each transform separately for NORMAL.
+    pub item_transform: [f32; 4],
+    pub canvas_transform: [f32; 4],
+}
+
+impl Default for ItemLighting {
+    fn default() -> Self {
+        Self {
+            lights: Vec::new(),
+            modulate: [1.0; 4],
+            canvas_tint: [1.0; 4],
+            item_transform: [1.0, 0.0, 0.0, 1.0],
+            canvas_transform: [1.0, 0.0, 0.0, 1.0],
+        }
+    }
+}
+
+/// Per-draw canvas texture facts for a lit draw. They are draw state, so adjacent draws
+/// with equal facts and sampler may merge even when their items have different light lists.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DrawLighting {
+    /// Normal and specular texture ids, zero for the absent map.
+    pub normal_map: u32,
+    pub specular_map: u32,
+    /// Original canvas texture specular colour and shininess (white with shininess 1 for
+    /// an ordinary texture). The executor checks the original alpha against 0.999 and
+    /// truncates the four components to 8 bits for the shader's SPECULAR_SHININESS.
+    pub specular_shininess: [f32; 4],
+    /// Sign of the source rectangle's width and height; [1, 1] for meshes.
+    pub normal_sign: [f32; 2],
+    /// Transpose of the source rectangle; false for meshes.
+    pub transpose: bool,
+}
+
+impl Default for DrawLighting {
+    fn default() -> Self {
+        Self {
+            normal_map: 0,
+            specular_map: 0,
+            specular_shininess: [1.0; 4],
+            normal_sign: [1.0; 2],
+            transpose: false,
+        }
+    }
 }
 
 /// Texel bytes shared with their producer, never copied into the list. A producer that
@@ -758,6 +853,9 @@ pub struct Dirty {
     pub bindings: Ranges,
     /// Changed [`DrawList::instances`] elements.
     pub instances: Ranges,
+    /// Changed point light records and per-item lighting rows, respectively.
+    pub lights: Ranges,
+    pub item_lighting: Ranges,
 }
 
 impl Dirty {
@@ -769,6 +867,8 @@ impl Dirty {
         self.draws = false;
         self.bindings.clear();
         self.instances.clear();
+        self.lights.clear();
+        self.item_lighting.clear();
     }
     pub fn is_clean(&self) -> bool {
         !self.all
@@ -778,6 +878,8 @@ impl Dirty {
             && !self.draws
             && self.bindings.is_empty()
             && self.instances.is_empty()
+            && self.lights.is_empty()
+            && self.item_lighting.is_empty()
     }
 }
 
@@ -828,6 +930,18 @@ pub struct DrawList {
     /// Dead back-buffer cells per canvas group. Optional facts an executor may use or ignore:
     /// rejecting these fragments produces exactly the same target pixels. Not in a PDL1 dump.
     pub group_cells: Vec<GroupCells>,
+    /// Point light records. Their order defines the indices in `ItemLighting::lights`.
+    /// Changes are marked in `Dirty::lights`. Lighting tables are absent from PDL1/PDL2.
+    pub lights: Vec<PointLight>,
+    /// Empty, or one row per item. Changes are marked in `Dirty::item_lighting`.
+    pub item_lighting: Vec<ItemLighting>,
+    /// Empty, or one optional entry per draw. A lit draw names Some; the producer rewrites
+    /// this with the draw table. Every item referenced by such a draw carries a nonempty
+    /// light list. Unlit draws have None, even in a list containing other lit draws.
+    pub draw_lighting: Vec<Option<DrawLighting>>,
+    /// Caller-registered builtin lit program id (zero until requested). The caller polls
+    /// its registration and redraws builtin lit draws when ready, just as for a binding.
+    pub builtin_lit_program: u32,
 }
 
 /// Non-overlapping dead rectangles of one gated clip group, inside its copy/scissor region.
@@ -1153,17 +1267,19 @@ impl DrawList {
     /// ([`mergeable`] against the run's state, [`merged`]) of one depth level ([`depth_level`]).
     pub fn merged_draw_count(&self) -> usize {
         let mut count = 0;
-        let mut run: Option<(Draw, Option<u32>)> = None;
+        let mut run: Option<(Draw, Option<u32>, Option<DrawLighting>)> = None;
         for (i, d) in self.draws.iter().enumerate() {
             if d.index_count == 0 {
                 continue;
             }
             let depth = depth_level(self, i as u32);
+            let lighting = self.draw_lighting.get(i).copied().flatten();
             run = Some(match run {
-                Some((r, rd)) if rd == depth && mergeable(&r, d) => (merged(&r, d), rd),
+                Some((r, rd, rl)) if rd == depth && rl == lighting
+                    && (lighting.is_none() || r.sampler == d.sampler) && mergeable(&r, d) => (merged(&r, d), rd, rl),
                 _ => {
                     count += 1;
-                    (*d, depth)
+                    (*d, depth, lighting)
                 }
             });
         }
@@ -1406,6 +1522,10 @@ pub mod pdl1 {
             depth_tiles: Vec::new(),
             depth_draws: Vec::new(),
             group_cells: Vec::new(),
+            lights: Vec::new(),
+            item_lighting: Vec::new(),
+            draw_lighting: Vec::new(),
+            builtin_lit_program: 0,
         })
     }
 }
@@ -1513,6 +1633,61 @@ mod tests {
             ..DrawList::default()
         };
         assert_eq!(list.merged_draw_count(), 2);
+    }
+
+    #[test]
+    fn light_lists_are_per_item_and_do_not_split_equal_draw_state() {
+        let a = Draw { index_count: 6, ..Draw::default() };
+        let b = Draw { first_index: 6, index_count: 6, ..Draw::default() };
+        let facts = DrawLighting::default();
+        let mut list = DrawList {
+            draws: vec![a, b],
+            indices: vec![0; 12],
+            item_lighting: vec![ItemLighting { lights: vec![0], ..Default::default() }, ItemLighting { lights: vec![1, 2], ..Default::default() }],
+            draw_lighting: vec![Some(facts), Some(facts)],
+            ..DrawList::default()
+        };
+        let mut calls = Vec::new();
+        plan::plan_calls(&list, |_| true, |_| true, &mut calls);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(list.merged_draw_count(), 1);
+        list.draw_lighting[1] = Some(DrawLighting { normal_map: 5, ..facts });
+        plan::plan_calls(&list, |_| true, |_| true, &mut calls);
+        assert_eq!(calls.len(), 2);
+        assert_eq!(list.merged_draw_count(), 2);
+    }
+
+    #[test]
+    fn lit_untextured_draws_require_equal_samplers() {
+        let a = Draw {
+            index_count: 6,
+            flags: DRAW_UNTEXTURED,
+            ..Draw::default()
+        };
+        for flags in [0, DRAW_UNTEXTURED] {
+            let b = Draw {
+                first_index: 6, index_count: 6, flags, sampler: Sampler::LINEAR,
+                ..Draw::default()
+            };
+            let mut list = DrawList {
+                draws: vec![a, b],
+                indices: vec![0; 12],
+                draw_lighting: vec![Some(DrawLighting::default()); 2],
+                ..DrawList::default()
+            };
+            let mut calls = Vec::new();
+            for slots in [1, 4] {
+                plan::plan_calls_with_options(
+                    &list, plan::PlanOptions { texture_slots: slots }, |_| true, |_| true, &mut calls,
+                );
+                assert_eq!(calls.len(), 2, "lit draws with different samplers, slots={slots}");
+            }
+            assert_eq!(list.merged_draw_count(), 2);
+            list.draws[1].sampler = a.sampler;
+            plan::plan_calls(&list, |_| true, |_| true, &mut calls);
+            assert_eq!(calls.len(), 1);
+            assert_eq!(list.merged_draw_count(), 1);
+        }
     }
 
     #[test]

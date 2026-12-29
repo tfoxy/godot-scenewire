@@ -381,6 +381,7 @@
         "packages/canvas-rs/rust-prototype/**",
         "packages/render-stream-client/src/godot/shaders/**",
         "render-stream/web/canvas-pixel/src/**",
+        "render-stream/web/canvas-pixel/light/**",
         "packages/browser-harness/src/sharp.ts",
         "packages/browser-harness/package.json",
         "render-stream/web/canvas-pixel/test/canvasItemsProgramPixel.test.ts",

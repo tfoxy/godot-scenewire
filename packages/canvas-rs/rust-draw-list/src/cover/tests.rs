@@ -483,6 +483,7 @@ fn a_custom_program_never_covers_and_a_scissor_cuts_the_claim() {
     });
     let mut l = L::new(true);
     l.list.bindings.push(Binding {
+        lit_program: 0,
         program: 1,
         post_modulate: [1.0; 4],
         uniforms: Vec::new(),
@@ -514,6 +515,7 @@ fn a_screen_copy_and_its_mips_go_only_with_every_reader() {
         alpha: None,
     });
     let binding = Binding {
+        lit_program: 0,
         program: 1,
         post_modulate: [1.0; 4],
         uniforms: Vec::new(),
@@ -1138,6 +1140,7 @@ fn geometry_placed_past_far_claims_no_cover_and_is_bounded_by_its_scissor() {
 /// A binding whose one uniform, `threshold`, is `v`.
 fn threshold_binding(v: f32) -> Binding {
     Binding {
+        lit_program: 0,
         program: 1,
         post_modulate: [1.0; 4],
         uniforms: vec![Uniform {
@@ -2082,6 +2085,7 @@ fn a_keeps_positions_program_under_a_cover_goes_with_its_geometry() {
     let build = || {
         let mut l = L::new(true);
         l.list.bindings.push(Binding {
+            lit_program: 0,
             program: 1,
             post_modulate: [1.0; 4],
             uniforms: vec![

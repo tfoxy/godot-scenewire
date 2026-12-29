@@ -52,6 +52,8 @@ mod samplers;
 mod item_shaders;
 #[cfg(any(target_arch = "wasm32", test))]
 mod item_upload;
+mod lighting;
+pub use lighting::BUILTIN_LIT_MODULE;
 #[cfg(target_arch = "wasm32")]
 pub use gl::{gpu_families, CanvasItemsExecutor, ContextState, ExecError, FenceState};
 #[cfg(all(target_arch = "wasm32", feature = "canvas-items-test"))]
@@ -585,6 +587,9 @@ void main() {{
 /// The output is premultiplied for every blend but `premul_alpha` (`gsw_premultiply_out`), as the
 /// builtin program's is, so the blend states are the builtin's.
 pub fn item_program_fragment(module: &str) -> String {
+    if lighting::is_lit(module) {
+        return lighting::fragment(module);
+    }
     format!(
         r#"#version 300 es
 precision highp float;
@@ -709,6 +714,14 @@ pub use gsw_canvas_draw_list::cover::{CANVAS_INVERSE_UNIFORM, CANVAS_MATRIX_UNIF
 /// [`MAX_PROGRAM_SAMPLERS`] (WebGL 2 guarantees 16 fragment units).
 pub const FIRST_SAMPLER_UNIT: u32 = 3;
 pub const MAX_PROGRAM_SAMPLERS: usize = 13;
+
+/// Assign one active program sampler after the three fixed units.
+fn program_sampler_unit(name: &str, size: i32, count: usize) -> Result<u32, String> {
+    if count >= MAX_PROGRAM_SAMPLERS || size != 1 {
+        return Err(format!("sampler {name}: more than {MAX_PROGRAM_SAMPLERS} samplers or a sampler array"));
+    }
+    Ok(FIRST_SAMPLER_UNIT + count as u32)
+}
 
 pub use gsw_canvas_draw_list::plan::{
     Call, PlanCounts, PlanOptions, call_bounds, drawable, plan_calls, plan_calls_with_options,

@@ -36,7 +36,7 @@
 // and `world-<case>.png`.
 
 import { execFileSync } from "node:child_process";
-import { mkdir, readFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { type Browser, chromium, type Page } from "@playwright/test";
@@ -48,7 +48,9 @@ import {
   materialsScene,
   scoreMaterials,
 } from "../../../scripts/lib/rigid3d-materials-model";
+import { LIGHT_CASES, SIZE as LIGHT_SIZE, NORMAL } from "../light/cases";
 import { quad } from "../src/canvas-items-cases";
+import type { LightResult } from "../src/canvas-items-light-entry";
 import {
   buildProgramCases,
   buildProgramDamageCases,
@@ -210,6 +212,11 @@ describe.skipIf(!ENABLED)(
         undefined,
         { timeout: 15000 },
       );
+      await page.addScriptTag({
+        content: await bundle("canvas-items-light-entry.ts"),
+        type: "module",
+      });
+      await page.waitForFunction(() => "__gswCanvasItemsLights" in window);
       if (WORLD3D)
         await page.addScriptTag({
           content: await bundle("canvas-items-world-entry.ts"),
@@ -288,6 +295,334 @@ describe.skipIf(!ENABLED)(
 
     // Every case also in Godot's orientation (`ExecOptions::godot_orientation`, as the GSW
     // receiver draws): the same expectations, read back in design rows.
+    const LIGHT_OUT =
+      process.env.GSW_CANVAS_LIGHT_OUT ?? join(ARTIFACTS, "light");
+    const REFERENCE =
+      process.env.GSW_CANVAS_LIGHT_REFERENCE ?? join(here, "..", "light");
+    /** The angle-step scene has one axis-aligned item and one point light. Allow a
+     * discrepancy only in a pixel whose footprint intersects an angle-band boundary. */
+    function angleStepEdge(x: number, y: number): boolean {
+      const spec = LIGHT_CASES.find((c) => c.name === "light-angle-steps");
+      if (!spec) throw new Error("missing angle-step scene");
+      const item = spec.items[0];
+      const light = spec.lights[0];
+      const [left, top, width, height] = item.rect;
+      const [, , , , tx, ty] = item.transform;
+      if (
+        x + 0.5 < left + tx ||
+        x + 0.5 >= left + tx + width ||
+        y + 0.5 < top + ty ||
+        y + 0.5 >= top + ty + height
+      )
+        return false;
+      const nx = (NORMAL[0] / 255) * 2 - 1;
+      const ny = 1 - (NORMAL[1] / 255) * 2;
+      const nz = Math.sqrt(1 - nx * nx - ny * ny);
+      const band = (px: number, py: number) => {
+        const dx = light.position[0] - px;
+        const dy = light.position[1] - py;
+        const dot =
+          (nx * dx + ny * dy + nz * light.height) /
+          Math.hypot(dx, dy, light.height);
+        return Math.floor(dot * 4);
+      };
+      const corners = [
+        band(x, y),
+        band(x + 1, y),
+        band(x, y + 1),
+        band(x + 1, y + 1),
+        band(x + 0.5, y + 0.5),
+      ];
+      return Math.min(...corners) !== Math.max(...corners);
+    }
+
+    function compareLightPicture(
+      name: string,
+      actual: number[],
+      reference: Buffer,
+      step: boolean,
+      shot: string,
+    ) {
+      let max = 0;
+      let outside = 0;
+      let offEdge = 0;
+      let first = "";
+      for (let i = 0; i < actual.length; i += 4) {
+        let delta = 0;
+        for (let c = 0; c < 4; c++)
+          delta = Math.max(delta, Math.abs(actual[i + c] - reference[i + c]));
+        max = Math.max(max, delta);
+        if (delta > 2) {
+          outside++;
+          const x = (i / 4) % LIGHT_SIZE;
+          const y = Math.floor(i / 4 / LIGHT_SIZE);
+          if (step && !angleStepEdge(x, y)) offEdge++;
+          if (!first)
+            first = `(${(i / 4) % LIGHT_SIZE},${Math.floor(i / 4 / LIGHT_SIZE)}) got ${actual.slice(i, i + 4)} expected ${[...reference.subarray(i, i + 4)]}`;
+        }
+      }
+      console.log(
+        `${name}: max channel delta ${max}/255; ${outside}/${LIGHT_SIZE ** 2} pixels >2; ${shot}`,
+      );
+      expect(offEdge, `${name}: errors away from angle-step edges`).toBe(0);
+      expect(outside, `${name}: ${first}`).toBeLessThanOrEqual(
+        step ? Math.floor(LIGHT_SIZE ** 2 * 0.005) : 0,
+      );
+    }
+
+    it("rejects angle-step errors away from the step boundaries", async () => {
+      const reference = await sharp(join(REFERENCE, "light-angle-steps.png"))
+        .ensureAlpha()
+        .raw()
+        .toBuffer();
+      const onEdge = Array.from({ length: LIGHT_SIZE ** 2 }, (_, i) => i).find(
+        (i) => angleStepEdge(i % LIGHT_SIZE, Math.floor(i / LIGHT_SIZE)),
+      );
+      expect(onEdge).toBeDefined();
+      const edge = [...reference];
+      edge[onEdge! * 4] ^= 255;
+      expect(() =>
+        compareLightPicture(
+          "light-angle-steps",
+          edge,
+          reference,
+          true,
+          "on-edge mutation",
+        ),
+      ).not.toThrow();
+      const corrupted = [...reference];
+      for (let i = 0; i < 81; i++) corrupted[i * 4] = 255;
+      expect(() =>
+        compareLightPicture(
+          "light-angle-steps",
+          corrupted,
+          reference,
+          true,
+          "off-edge mutation",
+        ),
+      ).toThrow();
+    });
+
+    async function lightPicture(name: string, actual: number[], step = false) {
+      await mkdir(LIGHT_OUT, { recursive: true });
+      const shot = join(LIGHT_OUT, `${name}.png`);
+      await sharp(Buffer.from(actual), {
+        raw: { width: LIGHT_SIZE, height: LIGHT_SIZE, channels: 4 },
+      })
+        .png()
+        .toFile(shot);
+      const reference = await sharp(join(REFERENCE, `${name}.png`))
+        .ensureAlpha()
+        .raw()
+        .toBuffer();
+      expect(reference.length).toBe(actual.length);
+      compareLightPicture(name, actual, reference, step, shot);
+      const unlit = await sharp(join(REFERENCE, `${name}-unlit.png`))
+        .ensureAlpha()
+        .raw()
+        .toBuffer();
+      expect(
+        Buffer.from(actual).equals(unlit),
+        `${name}: matches the unlit Godot picture`,
+      ).toBe(false);
+    }
+
+    it("retains the never-lit executor's draw-texture unit sequence", async () => {
+      const result = await page.evaluate(() =>
+        window.__gswCanvasItemsLights.reviewCase("never-lit", 0),
+      );
+      await mkdir(LIGHT_OUT, { recursive: true });
+      await writeFile(
+        join(LIGHT_OUT, "unlit-sequence.json"),
+        JSON.stringify(result.trace, null, 2),
+      );
+      expect(result.glError).toBe(0);
+      // The original never-lit path, including its redundant-call checks.
+      expect(result.trace?.map(({ units }) => units)).toEqual([
+        [0, 2, 1],
+        [],
+        [0, 1],
+      ]);
+      expect(
+        result.trace?.map(({ stats }) => [
+          stats.glCalls,
+          stats.usePrograms,
+          stats.textureUploads,
+          stats.textureUploadBytes,
+          stats.uploadCalls,
+          stats.itemBytes,
+          stats.vertexBytes,
+          stats.indexBytes,
+        ]),
+      ).toEqual([
+        [40, 1, 1, 4, 3, 48, 144, 24],
+        [5, 0, 0, 0, 0, 0, 0, 0],
+        [13, 0, 1, 4, 3, 48, 144, 24],
+      ]);
+      expect(result.trace?.map((frame) => frame.pixel)).toEqual([
+        [100, 80, 60, 255],
+        [100, 80, 60, 255],
+        [40, 170, 80, 255],
+      ]);
+    });
+
+    it("replaces a shared draw/light texture after a light-only upload with batching off", async () => {
+      const result = await page.evaluate(() =>
+        window.__gswCanvasItemsLights.reviewCase(
+          "replacement-after-light-patch",
+          0,
+        ),
+      );
+      expect(result.glError).toBe(0);
+      expect(result.before).toEqual([127, 98, 70, 255]);
+      expect(result.after).toEqual([44, 249, 98, 255]);
+    });
+
+    it("refreshes a viewport light and treats self-feedback as transparent", async () => {
+      const result = await page.evaluate(() =>
+        window.__gswCanvasItemsLights.reviewCase("viewport-light", 0),
+      );
+      expect(result.glError).toBe(0);
+      expect(result.omitted).toEqual([]);
+      expect(result.first).toEqual([102, 0, 0, 255]);
+      expect(result.second).toEqual([0, 102, 0, 255]);
+      expect(result.resized).toEqual([0, 0, 102, 255]);
+      expect(result.ownOmitted).toEqual([]);
+      expect(result.own).toEqual([0, 0, 0, 255]);
+    });
+
+    it("reports a parked surface's omitted lights under its id", async () => {
+      const result = await page.evaluate(() =>
+        window.__gswCanvasItemsLights.reviewCase("child-light-omissions", 0),
+      );
+      expect(result.glError).toBe(0);
+      expect(result.rootOmitted).toEqual([]);
+      expect(result.unknownOmitted).toEqual([]);
+      expect(result.childOmitted).toEqual([[0, 10]]);
+    });
+
+    it("clears light omissions when a list without lighting rows loses its lights", async () => {
+      const result = await page.evaluate(() =>
+        window.__gswCanvasItemsLights.reviewCase("empty-light-omissions", 0),
+      );
+      expect(result.glError).toBe(0);
+      expect(result.omittedBefore).toEqual([[0, 10]]);
+      expect(result.omittedAfter).toEqual([]);
+    });
+
+    it("removes the last light while retaining an unlit draw row", async () => {
+      const result = await page.evaluate(() =>
+        window.__gswCanvasItemsLights.reviewCase("remove-last-light", 0),
+      );
+      expect(result.glError).toBe(0);
+      expect(result.errors).toEqual({});
+      expect(result.removeError).toBeUndefined();
+      expect(result.unlit).toEqual([100, 80, 60, 255]);
+      expect(result.lit).not.toEqual(result.unlit);
+      expect(result.invalidError).toContain(
+        "draw lighting rows do not match draws or items",
+      );
+    });
+
+    it.each([
+      0, 1,
+    ])("draws a ready lit program before its fallback (batching %i)", async (batching) => {
+      const result = await page.evaluate(
+        (mask) =>
+          window.__gswCanvasItemsLights.reviewCase("lit-before-fallback", mask),
+        batching,
+      );
+      expect(result.glError).toBe(0);
+      expect(result.errors).toEqual({});
+      expect(result.pending).toBe(true);
+      expect(result.firstStats?.slotFallbacks).toBe(0);
+      expect(result.secondStats?.slotFallbacks).toBe(0);
+      expect(result.first).toEqual([
+        [255, 0, 0, 255],
+        [0, 0, 0, 255],
+      ]);
+      expect(result.second).toEqual([
+        [255, 0, 0, 255],
+        [0, 0, 255, 255],
+      ]);
+    });
+
+    it.each([
+      0, 1,
+    ])("admits only the selected program's samplers (batching %i)", async (batching) => {
+      const result = await page.evaluate(
+        (mask) =>
+          window.__gswCanvasItemsLights.reviewCase("fallback-samplers", mask),
+        batching,
+      );
+      expect(result.glError).toBe(0);
+      expect(result.pending).toBe(true);
+      expect(result.linkedErrors).toEqual({});
+      expect(result.refusedErrors?.[10]).toBeTruthy();
+      expect(result.pendingStats?.slotFallbacks).toBe(0);
+      expect(result.refusedStats?.slotFallbacks).toBe(0);
+      expect.soft(result.pendingFallback).toEqual([143, 59, 217, 255]);
+      expect.soft(result.refusedFallback).toEqual([143, 59, 217, 255]);
+      expect(result.readyMissing).toEqual([0, 0, 0, 255]);
+      expect(result.activeMissing).toEqual([0, 0, 0, 255]);
+      expect(result.readyStats?.drawsSkipped).toBe(1);
+      expect(result.missingStats?.drawsSkipped).toBe(1);
+    });
+
+    it("uses a linked unshaded variant whose fragment reads the normal", async () => {
+      const result = await page.evaluate(() =>
+        window.__gswCanvasItemsLights.reviewCase("unshaded-normal", 0),
+      );
+      expect(result.glError).toBe(0);
+      expect(result.errors).toEqual({});
+      expect(result.first?.[0]).toEqual([127, 127, 181, 255]);
+      expect(result.first?.[1]).toEqual([0, 0, 255, 255]);
+    });
+
+    it("lit program sampler unit limit", async () => {
+      const result = await page.evaluate(() =>
+        window.__gswCanvasItemsLights.unitLimit(),
+      );
+      expect(result.glError).toBe(0);
+      expect(result.unlit10).toBe(true);
+      expect(result.unlit11).toBe(true);
+      expect(result.lit10).toBe(true);
+      expect(result.lit11).toBe(false);
+      expect(result.fallbackMatches).toBe(true);
+      expect(result.lit10Draws).toBe(true);
+      expect(result.fallbackDraws).toBe(true);
+      expect(result.errors[111]).toMatch(/sampler \w+: more than 13/);
+    });
+
+    it.each(LIGHT_CASES)("point light $name", async (spec) => {
+      const result: LightResult = await page.evaluate(
+        ([name, loss]) => window.__gswCanvasItemsLights.run(name, true, loss),
+        [spec.name, spec.replacement === true] as const,
+      );
+      expect(result.errors).toEqual({});
+      expect(result.restoreErrors).toEqual({});
+      expect(result.glError).toBe(0);
+      expect(result.omitted).toEqual([]);
+      expect(result.target).not.toEqual(result.unlit);
+      expect(result.steady.itemBytes).toBe(0);
+      if (spec.name === "two-item-lists") {
+        expect(result.stats.drawCalls).toBe(1);
+        expect(result.merged).toBe(1);
+        expect(result.changedLight?.itemBytes).toBe(5 * 16);
+        expect(result.changedList?.itemBytes).toBe(7 * 16);
+      }
+      if (spec.replacement) {
+        expect(result.replaced).not.toEqual(result.target);
+        expect(result.replacementStats?.itemBytes).toBe(0);
+        expect(result.restored).toEqual(result.replaced);
+      }
+      await lightPicture(
+        spec.name,
+        result.replaced ?? result.target,
+        spec.step,
+      );
+    }, 60000);
+
     it.each(
       CASES.flatMap((c) => [
         [c.name, "y-down"],
