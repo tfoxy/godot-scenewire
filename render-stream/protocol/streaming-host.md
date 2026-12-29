@@ -97,9 +97,11 @@ all. Disarming clears all registrations. The result is 0 on acceptance, 2 off th
 
 ## Offering Canvas 2D
 
-A host whose capture has [`canvas2d`](render-stream.md#canvas-2d) on sets `canvas2d: 1` in its
-product's stream descriptor. It refuses a viewer that does not offer the grant, and the browser
-client then ends with the failed status reason `canvas2d-required`. The option is off by default.
+A host whose capture has [`canvas2d`](render-stream.md#canvas-2d) on sets `canvas2d` in its
+product's stream descriptor to the capture's own version, the value of `GRC_CANVAS2D` (1, 2 or 3).
+It refuses a viewer that does not offer exactly that version, and the browser client then ends
+with the failed status reason `canvas2d-required`. The specification says which versions each
+receiver takes. The option is off by default.
 
 ## Reporting input delivery
 
@@ -259,10 +261,10 @@ development builds, diagnostic evidence; files are mode 0600 where they hold a s
 | `GRC_EVIDENCE_DIR` | Optional. Directory for credential files, derived calibration, and diagnostic evidence such as `result.json` in development builds. Unset, nothing is written and credentials stay in memory. |
 | `GRC_STREAM_VERSION` | Leave unset or empty, or set `24`. File sinks write `render-stream/24`, and the live listener accepts only `render-stream.24`. Any other value refuses the load before hooks install, including in validate-only and sinkless modes. |
 | `GRC_VIEWPORTS` | `on` (default) or `off`, read at load. With `on`, the capture mirrors non-root viewports such as a `SubViewport`, a `SubViewportContainer`, or an embedded window. If calibration lacks a viewport hook, the session reports `"viewports":"unavailable"` and behaves as with `off`. With `off`, the host sends an empty viewport table and reports unsupported uses as `non-root-viewport`. The client can disable its viewport rendering with `viewports: false` without restarting the host. |
-| `GRC_CANVAS2D` | `1` or `2` makes the stream [Canvas 2D](#canvas-2d-capture). Unset or empty is off, and any other value refuses the load. Read at load. |
-| `GRC_HEADLESS_SKELETONS` | With Canvas 2D version 2, `synthesize` gives each skeleton created on a headless display a distinct RID. Unset, empty or `off` leaves engine IDs unchanged. |
-| `GRC_SKELETON_ROUND` | With Canvas 2D version 2, [rounding](#skeleton-capture) defaults to `16,4096`. Set `off` for exact poses or `P,T` for other grids, read at arm. |
-| `GRC_GLOBALS` | `project` states that no script has touched a global shader parameter yet, so the capture reads the project's declarations: see [`GRC_GLOBALS=project`](#grc_globalsproject). Unset or empty states nothing. It is read only with `GRC_CANVAS2D=1` or `2`: there, any other value refuses the load, and without the switch the variable is ignored. Read at load. |
+| `GRC_CANVAS2D` | `1`, `2` or `3` makes the stream [Canvas 2D](#canvas-2d-capture). Unset or empty is off, and any other value refuses the load. Read at load. |
+| `GRC_HEADLESS_SKELETONS` | With Canvas 2D version 2 or 3, `synthesize` gives each skeleton created on a headless display a distinct RID. Unset, empty or `off` leaves engine IDs unchanged. |
+| `GRC_SKELETON_ROUND` | With Canvas 2D version 2 or 3, [rounding](#skeleton-capture) defaults to `16,4096`. Set `off` for exact poses or `P,T` for other grids, read at arm. |
+| `GRC_GLOBALS` | `project` states that no script has touched a global shader parameter yet, so the capture reads the project's declarations: see [`GRC_GLOBALS=project`](#grc_globalsproject). Unset or empty states nothing. It is read only with `GRC_CANVAS2D=1`, `2` or `3`: there, any other value refuses the load, and without the switch the variable is ignored. Read at load. |
 | `GRC_RESOURCE_HINTS` | `on` (default) sends `create` and `warm` hints for eligible out-of-band textures, `off` disables hints, and `integrator` hints only pristine textures listed in `GRC_RESOURCE_HINT_PATHS`, with cause `integrator`. Integrator mode requires the texture registry (`GRC_ADOPT=arm`), even on hosts that arm immediately. Clients keep hints when the `resourceHints` option is enabled. |
 | `GRC_RESOURCE_HINT_PATHS` | Comma-separated `res://` texture paths, highest priority first. The host trims whitespace, logs and drops empty entries and entries without the `res://` prefix, and keeps the first occurrence of each path. List order applies to sources ready in the same frame. An unset or empty list after parsing disables integrator hints. The host logs and ignores this setting in `on` mode. |
 | `GRC_STREAM_OUT`, `GRC_STREAM_PATCH_OUT` | File sinks: a recording with full transactions, and one with patches. |
@@ -325,7 +327,7 @@ A live viewer must offer the grant. One that does not gets the error `canvas2d-r
 close with code 1008, before the session and any resource. Without the switch the offer is
 accepted and not granted.
 
-The load is refused with a value other than `1` or `2`, or with `GRC_RIGID3D`. The stream is refused as
+The load is refused with a value other than `1`, `2` or `3`, or with `GRC_RIGID3D`. The stream is refused as
 `canvas2d-hooks-unavailable`, `canvas2d-clear-color-unavailable` or `canvas2d-sampling-unreadable`
 when the engine does not give the capture what the grant states. `canvas2d-hooks-unavailable` means
 the calibration lacks one of the root view's three setters, one of the five canvas texture calls
@@ -421,6 +423,27 @@ The capture loads no resource. It looks a sampler's resource up in the engine's 
 A sampler whose resource is not cached then is unknown until a call sets it. A headless engine does
 not load the settings' textures, so there a project sampler is unknown unless something else has
 loaded its resource.
+
+#### Point light capture
+
+`GRC_CANVAS2D=3` includes version 2 and adds [point lights](render-stream.md#point-lights)
+and item light masks. A live viewer must offer version 3. The calibration must also name
+point light creation and setters, canvas attachment and the item light mask setter.
+A missing call refuses the stream with `canvas2d-hooks-unavailable` and its name.
+The pre-draw pump is required on a headless display, as in version 2. Point lights
+use the engine's own IDs on both headless and rendered displays.
+The published transform is the last one set by the game. Physics interpolation of
+light transforms is not captured, as for item transforms.
+
+Enabled point lights attached to a carried canvas are listed when their texture can
+be delivered. A light retains its ID through detachments and changes of mode or texture.
+The stream represents the engine's light order within each canvas and gives the root
+viewport's canvas order precedence. Inconsistent orders across viewports, enabled
+attached directional lights, point light shadows and undeliverable light textures
+produce session-level unsupported reports. Lights or non-default item light masks
+set before capture or during standby produce the session-level `canvas-light` report.
+In such a session, removing one of those early lights can also leave the published order
+of the later lights on its canvas different from the engine's.
 
 ### Textures
 

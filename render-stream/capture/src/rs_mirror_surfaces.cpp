@@ -590,6 +590,13 @@ void Mirror::queue_existing_consumers(std::uint32_t id) {
       }
     }
   }
+  for (const auto &light : lights_) {
+    const auto texture = texture_by_rid_.find(light.second.texture_rid);
+    if (texture != texture_by_rid_.end() && texture->second == id) {
+      queue_proxy_use(id, 0);
+      return;
+    }
+  }
   for (const auto &entry : textures_) {
     if (entry.second.kind == TextureKind::Canvas && entry.second.has_diffuse &&
         entry.second.diffuse_id == id) {

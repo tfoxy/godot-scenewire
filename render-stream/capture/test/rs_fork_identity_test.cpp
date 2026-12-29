@@ -411,7 +411,14 @@ int main() {
     return name.rfind("global_shader_parameter_", 0) == 0;
   };
   for (const grc::Calibration *source : {&calib, &record}) {
-    auto version_one = *source;
+    const auto is_light = [](const auto &slot) {
+      return (slot.first.rfind("canvas_light_", 0) == 0 && slot.first != "canvas_light_attach_to_canvas") ||
+             slot.first == "canvas_item_set_light_mask";
+    };
+    auto version_two = *source;
+    check(std::erase_if(version_two.slots, is_light) == 16, "sixteen light slots");
+    passes(live(version_two, server, server.fp), "a calibration made before canvas2d version 3");
+    auto version_one = version_two;
     const auto is_skeleton = [](const auto &slot) { return slot.first.rfind("skeleton_", 0) == 0; };
     check(std::erase_if(version_one.slots, is_skeleton) == 5, "five fork skeleton slots");
     passes(live(version_one, server, server.fp), "a calibration made before canvas2d version 2");
@@ -423,7 +430,7 @@ int main() {
         globals.push_back(slot.first);
       } else {
         older.slots.push_back(slot);
-        if (!is_skeleton(slot)) others.push_back(slot.first);
+        if (!is_skeleton(slot) && !is_light(slot)) others.push_back(slot.first);
       }
     }
     check(globals.size() == 4, "the fork names four global calls");

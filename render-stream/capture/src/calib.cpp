@@ -822,10 +822,12 @@ bool check_profile_slots(const EngineProfile &profile, const Calibration &calib,
   const auto misplaced = [](const std::string &name, int64_t found, int64_t expected) {
     return name + " is at " + std::to_string(found) + ", not " + std::to_string(expected);
   };
-  // canvas2d's global and skeleton calls may be absent from a calibration made before it: only the grant
+  // canvas2d's global, skeleton and light calls may be absent from a calibration made before it: only the grant
   // needs them (hooks_canvas2d_planned). One that is named is held to its slot like any other.
   const auto may_omit = [](std::string_view name) {
-    return name.rfind("global_shader_parameter_", 0) == 0 || name.rfind("skeleton_", 0) == 0;
+    return name.rfind("global_shader_parameter_", 0) == 0 || name.rfind("skeleton_", 0) == 0 ||
+           (name.rfind("canvas_light_", 0) == 0 && name != "canvas_light_attach_to_canvas") ||
+           name == "canvas_item_set_light_mask";
   };
   std::size_t omitted = 0;
   for (std::size_t i = 0; i < profile.slot_total; ++i) {

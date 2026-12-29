@@ -858,8 +858,26 @@ class Mirror {
                                      const DecodedParam &value, std::uint64_t frame);
   // canvas_set_modulate: the canvas field (D10). An unknown canvas RID is the unknown-RID rule.
   void canvas_set_modulate(std::uint64_t canvas, const rs2::Color4 &color, std::uint64_t frame);
-  // canvas_light_attach_to_canvas: a non-null canvas adds the sticky session-level entry
-  // {op: canvas_light_attach_to_canvas, item: null, reason: canvas-light} (D10).
+  // Version 3 point lights. All setters mirror engine fields without changing the forwarded call.
+  void canvas_light_create(std::uint64_t rid, std::uint64_t frame);
+  bool knows_created_light(std::uint64_t rid) const;
+  void canvas_light_set_mode(std::uint64_t rid, int mode, std::uint64_t frame);
+  void canvas_light_set_enabled(std::uint64_t rid, bool enabled, std::uint64_t frame);
+  void canvas_light_set_texture_scale(std::uint64_t rid, float scale, std::uint64_t frame);
+  void canvas_light_set_transform(std::uint64_t rid, const rs2::Xform &value, std::uint64_t frame);
+  void canvas_light_set_texture(std::uint64_t rid, std::uint64_t texture, std::uint64_t frame);
+  void canvas_light_set_texture_offset(std::uint64_t rid, float x, float y, std::uint64_t frame);
+  void canvas_light_set_color(std::uint64_t rid, const rs2::Color4 &value, std::uint64_t frame);
+  void canvas_light_set_height(std::uint64_t rid, float height, std::uint64_t frame);
+  void canvas_light_set_energy(std::uint64_t rid, float energy, std::uint64_t frame);
+  void canvas_light_set_z_range(std::uint64_t rid, int minimum, int maximum, std::uint64_t frame);
+  void canvas_light_set_layer_range(std::uint64_t rid, int minimum, int maximum, std::uint64_t frame);
+  void canvas_light_set_item_cull_mask(std::uint64_t rid, std::uint32_t mask, std::uint64_t frame);
+  void canvas_light_set_blend_mode(std::uint64_t rid, int blend, std::uint64_t frame);
+  void canvas_light_set_shadow_enabled(std::uint64_t rid, bool enabled, std::uint64_t frame);
+  void canvas_item_set_light_mask(std::uint64_t rid, std::uint32_t mask, std::uint64_t frame);
+  void adopted_light_mask(std::uint32_t mask);
+  // Attachment of an unknown light is a sticky session-level report.
   void canvas_light_attach_to_canvas(std::uint64_t light, std::uint64_t canvas,
                                      std::uint64_t frame);
 
@@ -1391,6 +1409,28 @@ class Mirror {
     rs2::CanvasState state;
     std::uint64_t rid = 0;
   };
+  struct LightRec {
+    rs2::PointLightEntry entry;
+    std::uint64_t texture_rid = 0;
+    bool enabled = true;
+    bool directional = false;
+    bool shadow = false;
+  };
+  struct CanvasLightSets {
+    std::vector<std::uint64_t> points;
+    std::vector<std::uint64_t> directional;
+  };
+  LightRec *light_for(std::uint64_t rid, const char *op, std::uint64_t frame);
+  void light_attach(LightRec &light, std::uint64_t rid, std::uint32_t canvas);
+  void light_reports(const LightRec &light);
+  void light_viewport_attach(std::uint64_t viewport, std::uint32_t canvas);
+  void light_viewport_remove(std::uint64_t viewport, std::uint32_t canvas);
+  void light_canvas_free(std::uint32_t canvas);
+  bool light_free(std::uint64_t rid);
+  void publish_lights(rs2::Snapshot &out);
+  void light_texture_ref(LightRec &light, std::uint32_t id);
+  bool light_texture_pending(std::uint64_t rid) const;
+
   // A texture's variant waiting for a job slot.
   struct Deferred {
     std::uint32_t id;
@@ -2089,6 +2129,13 @@ class Mirror {
   std::uint32_t next_item_id_ = 1;
   std::uint64_t root_viewport_rid_ = 0;
   std::map<std::uint32_t, Canvas> canvases_;  // ordered by id
+  std::map<std::uint64_t, LightRec> lights_;
+  std::map<std::uint32_t, CanvasLightSets> canvas_lights_;
+  std::map<std::uint64_t, std::vector<std::uint32_t>> light_viewport_canvases_;
+  std::map<std::uint32_t, std::uint64_t> light_canvas_first_attach_;
+  std::uint64_t next_light_canvas_attach_ = 0;
+  std::uint32_t next_light_id_ = 1;
+  bool light_nonfinite_logged_ = false;
   // the items, ordered by id. Every mutable access
   // marks the item dirty, so the next snapshot revisits exactly the items a hook touched: read
   // through find()/all(), write through mut()/emplace()/erase(), and mut_all() marks every item

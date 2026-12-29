@@ -2076,7 +2076,7 @@ grc::rs::MeshSurfaceInput mesh_input(float x0, uint32_t n);
 void test_flipbook_canvas_map_remap() {
   namespace books = grc::rs::flipbooks;
   Mirror m;
-  m.set_canvas2d(true);
+  m.set_canvas2d(3);
   bind_root(&m);
   m.canvas_item_create(100, 1);
   m.set_parent(100, kRootCanvas, 1);
@@ -2094,6 +2094,7 @@ void test_flipbook_canvas_map_remap() {
         out = {900, {0, 0, 4, 4}, 4, 4, 900};  // a page the mirror does not know
         return {};
       }, [](const books::Source &) { return true; });
+  bool page_alive = true;
   const auto publish = [&](std::uint64_t frame) {
     auto captured = m.snapshot(frame, frame);
     captured.flipbook_grant_epoch = host.grant_epoch();
@@ -2101,7 +2102,7 @@ void test_flipbook_canvas_map_remap() {
         [&](std::uint64_t rid) { return m.flipbook_texture_id(rid); },
         [&](const books::Source &) {
           return books::ImageRead{Mirror::flipbook_image(page, body, 4, 4, 1, false), {}};
-        }, [](const books::Source &) { return true; });
+        }, [&](const books::Source &) { return page_alive; });
     return host.project(captured);
   };
   // A sampler global: its texture ID moves with the table's, in the flip-book view alone.
@@ -2131,6 +2132,9 @@ void test_flipbook_canvas_map_remap() {
   m.set_parent(101, kRootCanvas, 2);
   m.add_texture_rect(101, kRect, 300, false, kRed, false, 2);
   bind_global(210);
+  m.canvas_light_create(400, 2);
+  m.canvas_light_set_texture(400, 210, 2);
+  m.canvas_light_attach_to_canvas(400, kRootCanvas, 2);
   const auto second = publish(2);
   const auto *canvas_texture = second ? second->state.textures.find(4) : nullptr;
   check(canvas_texture && canvas_texture->has_canvas && canvas_texture->canvas.normal == 3 &&
@@ -2140,9 +2144,22 @@ void test_flipbook_canvas_map_remap() {
         "flip-book maps: a global carries the moved wire id");
   check(second && global_tex(second->flipbook_unprojected_state->globals) == 2,
         "flip-book maps: the ordinary view's global keeps the mirror id");
+  const auto light_texture = [](const grc::rs2::Snapshot &state) {
+    return state.lights.size() == 1 ? state.lights.front().texture : 0;
+  };
+  check(second && light_texture(second->state) == 3 &&
+            light_texture(*second->flipbook_unprojected_state) == 2,
+        "flip-book maps: a point light carries the moved wire id, in the flip-book view alone");
   const auto third = publish(3);
   check(third && second && third->state.globals == second->state.globals,
         "flip-book maps: an unchanged global table is projected once, so a patch compares nothing");
+
+  // The extra page leaves the table, but the IDs after it stay moved.
+  page_alive = false;
+  const auto fourth = publish(4);
+  check(fourth && !fourth->state.textures.find(2) && light_texture(fourth->state) == 3 &&
+            fourth->state.textures.find(3),
+        "flip-book maps: a point light keeps the moved wire id after the extra page is gone");
 }
 
 void test_flipbook_supplemental_update() {

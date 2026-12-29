@@ -123,6 +123,13 @@ void Mirror::reset() {
   next_mesh_id_ = 1;
   skeletons_.clear();
   next_skeleton_id_ = 1;
+  lights_.clear();
+  canvas_lights_.clear();
+  light_viewport_canvases_.clear();
+  light_canvas_first_attach_.clear();
+  next_light_canvas_attach_ = 0;
+  next_light_id_ = 1;
+  light_nonfinite_logged_ = false;
   multimeshes_.clear();
   multimesh_by_rid_.clear();
   next_multimesh_id_ = 1;
@@ -201,6 +208,7 @@ void Mirror::set_root(std::uint64_t viewport_rid, std::uint64_t canvas_rid,
   root.state.xform = canvas_xform;
   if (canvas_rid != 0) {
     canvas_by_rid_[canvas_rid] = kRootCanvasId;
+    if (canvas2d_ >= 3) light_viewport_attach(viewport_rid, kRootCanvasId);
   }
 }
 
@@ -650,6 +658,13 @@ void Mirror::free_rid_locked(std::uint64_t rid, std::uint64_t frame) {
   if (!root_calls_.empty()) {
     root_calls_.erase(rid);  // canvas2d: a freed viewport's setter records
   }
+  if (canvas2d_ >= 3) {
+    light_viewport_canvases_.erase(rid);
+    if (light_free(rid)) {
+      ++epoch_;
+      return;
+    }
+  }
   if (canvas2d_ >= 2 && skeletons_.erase(rid)) {
     ++epoch_;
     update_skeleton_items(rid, true);
@@ -687,6 +702,7 @@ void Mirror::free_rid_locked(std::uint64_t rid, std::uint64_t frame) {
     }
     canvas.state.items.clear();
     const std::uint32_t id = canvas.state.id;
+    if (canvas2d_ >= 3) light_canvas_free(id);
     canvas_by_rid_.erase(canvas_it);
     // VS2: the engine removes a freed canvas from every viewport it was attached to.
     for (auto &entry : viewports_) {
@@ -847,6 +863,10 @@ void Mirror::viewport_attach_canvas(std::uint64_t viewport, std::uint64_t canvas
   ViewportRec *vp = nullptr;
   const int where = handler_viewport(viewport, kOp, frame, &vp);
   if (where != 0 && where != 1) {
+    if (canvas2d_ >= 3 && where == 2 && viewport != 0) {
+      const auto known = canvas_by_rid_.find(canvas);
+      if (known != canvas_by_rid_.end()) light_viewport_attach(viewport, known->second);
+    }
     return;
   }
   const auto it = canvas_by_rid_.find(canvas);
@@ -854,6 +874,7 @@ void Mirror::viewport_attach_canvas(std::uint64_t viewport, std::uint64_t canvas
     unknown(canvas, kOp, frame);
     return;
   }
+  if (canvas2d_ >= 3) light_viewport_attach(viewport, it->second);
   if (vp != nullptr) {
     // RendererViewport::viewport_attach_canvas: refused when already attached; otherwise a new
     // CanvasData, stacking (0,0) and the identity transform.
@@ -887,6 +908,10 @@ void Mirror::viewport_remove_canvas(std::uint64_t viewport, std::uint64_t canvas
   ViewportRec *vp = nullptr;
   const int where = handler_viewport(viewport, kOp, frame, &vp);
   if (where != 0 && where != 1) {
+    if (canvas2d_ >= 3 && where == 2 && viewport != 0) {
+      const auto known = canvas_by_rid_.find(canvas);
+      if (known != canvas_by_rid_.end()) light_viewport_remove(viewport, known->second);
+    }
     return;
   }
   const auto it = canvas_by_rid_.find(canvas);
@@ -894,6 +919,7 @@ void Mirror::viewport_remove_canvas(std::uint64_t viewport, std::uint64_t canvas
     unknown(canvas, kOp, frame);
     return;
   }
+  if (canvas2d_ >= 3) light_viewport_remove(viewport, it->second);
   if (vp != nullptr) {
     std::vector<ViewportCanvasRow> &rows = vp->entry.canvases;
     const std::uint32_t id = it->second;

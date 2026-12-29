@@ -204,6 +204,9 @@ std::string Mirror::reference_difference() const {
       if (param.second.has_tex) ++textures[param.second.tex];
     }
   }
+  for (const auto &entry : lights_) {
+    if (entry.second.entry.texture != 0) ++textures[entry.second.entry.texture];
+  }
   for (const auto &entry : materials_) {
     for (const auto &param : entry.second.params) {
       if (param.second.ok && param.second.param.has_tex) ++textures[param.second.param.tex];

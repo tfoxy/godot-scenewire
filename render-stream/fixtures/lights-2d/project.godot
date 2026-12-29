@@ -1,0 +1,13 @@
+config_version=5
+
+[application]
+config/name="Point light capture"
+run/main_scene="res://lights.tscn"
+
+[display]
+window/size/viewport_width=640
+window/size/viewport_height=360
+
+[rendering]
+renderer/rendering_method="mobile"
+textures/default_filters/use_nearest_mipmap_filter=false

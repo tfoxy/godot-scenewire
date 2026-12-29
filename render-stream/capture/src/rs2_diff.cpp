@@ -114,7 +114,7 @@ bool item_state_equal(const ItemState &a, const ItemState &b) {
   if (!backbuffer_state_equal(a, b)) {
     return false;
   }
-  if (a.skeleton != b.skeleton) return false;
+  if (a.skeleton != b.skeleton || a.light_mask != b.light_mask) return false;
   if (a.use_identity_transform != b.use_identity_transform) {
     return false;
   }
@@ -611,6 +611,7 @@ Transaction make_full(const Snapshot &cur, const TxMeta &meta) {
   append_emits(cur.emit_tail, cur.frame - 1, cur.frame, &t.particle_emits);
   t.perturb_seed = meta.perturb_seed;
   t.skeletons = cur.skeletons;
+  t.lights = cur.lights;
   t.viewports = cur.viewports;  // a full lists every entry, no removed
   t.items.reserve(cur.items.size());
   for (const ItemState &item : cur.items) {
@@ -880,6 +881,20 @@ static Transaction make_patch_impl(const Snapshot &base, const Snapshot &cur, co
     }
   }
 
+  if (!cur.lights.empty() || !base.lights.empty()) {
+    const IdIndex<PointLightEntry> before(base.lights);
+    before.removed_from(IdIndex<PointLightEntry>(cur.lights), &t.removed_lights);
+    for (const auto &light : cur.lights) {
+      const auto *prev = before.find(light.id);
+      if (!prev || prev->canvas != light.canvas || prev->order != light.order ||
+          prev->blend != light.blend || prev->item_mask != light.item_mask ||
+          prev->z != light.z || prev->layers != light.layers || prev->texture != light.texture ||
+          std::memcmp(prev->floats.data(), light.floats.data(), sizeof(light.floats)) != 0) {
+        t.lights.push_back(light);
+      }
+    }
+  }
+
   if (!cur.viewports.empty() || !base.viewports.empty()) {
     // the entries new or differing since the base, and the base ids
     // the target no longer names.
@@ -932,6 +947,7 @@ Snapshot resolve(const Snapshot &base, const Transaction &txn) {
     out.multimeshes = txn.multimeshes;
     out.particles = txn.particles;
     out.skeletons = txn.skeletons;
+    out.lights = txn.lights;
     out.viewports = txn.viewports;
     out.items.reserve(txn.items.size());
     for (const ItemEntry &entry : txn.items) {
@@ -1066,6 +1082,11 @@ Snapshot resolve(const Snapshot &base, const Transaction &txn) {
   for (auto id : txn.removed_skeletons) skeletons.erase(id);
   for (const auto &s : txn.skeletons) skeletons[s.id] = s;
   for (auto &[id, s] : skeletons) out.skeletons.push_back(std::move(s));
+  std::map<std::uint32_t, PointLightEntry> lights;
+  for (const auto &light : base.lights) lights[light.id] = light;
+  for (auto id : txn.removed_lights) lights.erase(id);
+  for (const auto &light : txn.lights) lights[light.id] = light;
+  for (auto &[id, light] : lights) out.lights.push_back(std::move(light));
   for (const ViewportEntry &v : base.viewports) {
     vps[v.id] = v;
   }
@@ -1299,6 +1320,7 @@ const char *item_state_difference(const ItemState &a, const ItemState &b) {
     return "copy_to_backbuffer";
   }
   if (a.skeleton != b.skeleton) return "skeleton";
+  if (a.light_mask != b.light_mask) return "light_mask";
   if (a.use_identity_transform != b.use_identity_transform) return "use_identity_transform";
   return nullptr;
 }

@@ -289,7 +289,13 @@ void scrub_tls_pem() {
 
 // canvas2d: what the stream needs before it opens. Returns the refusal reason, empty when ready.
 std::string open_canvas2d() {
-  if (!hooks_canvas2d_planned()) return "canvas2d-hooks-unavailable";
+  if (!hooks_canvas2d_planned()) {
+    if (g_rearm.canvas2d >= 3) {
+      const std::string why = hooks_canvas2d_refusal(false, true);
+      if (!why.empty()) return why;
+    }
+    return "canvas2d-hooks-unavailable";
+  }
   if (g_rearm.canvas2d >= 2 && g_state.display_server == "headless" && !g_state.pump_connected)
     return "canvas2d-predraw-pump-not-connected";
   const int64_t slot = g_state.calib.slot("get_default_clear_color");
@@ -1134,6 +1140,16 @@ void stream_start() {
   // each back-buffer setter leaves unobserved when its hook is
   // planned (a record without the slot omits the hook and keeps the method unobserved).
   rs2::observe_planned_backbuffer_setters(&session.features, session.capture.hooks_planned);
+  if (g_rearm.canvas2d >= 3) {
+    auto &features = session.features;
+    std::erase(features.unobserved, "canvas_item_set_light_mask");
+    features.item_state.insert(std::lower_bound(features.item_state.begin(), features.item_state.end(),
+                                                "light_mask"), "light_mask");
+    features.observed_unsupported_ops.insert(features.observed_unsupported_ops.end(),
+        {"canvas_light_set_mode", "canvas_light_set_shadow_enabled", "canvas_light_set_texture",
+         "viewport_attach_canvas"});
+    std::sort(features.observed_unsupported_ops.begin(), features.observed_unsupported_ops.end());
+  }
   if (hooks_multimesh_planned()) {
     // add_multimesh, the multimesh resource, and
     // canvas_item_add_multimesh no longer an observed unsupported op.
@@ -1295,6 +1311,7 @@ void stream_start() {
     adopt_config.canvas_group = planned("canvas_item_set_canvas_group_mode");
     adopt_config.copy_to_backbuffer = planned("canvas_item_set_copy_to_backbuffer");
     adopt_config.identity_transform = planned("canvas_item_set_use_identity_transform");
+    adopt_config.light_mask = planned("canvas_item_set_light_mask");
     switch (sabotage.config.kind) {
     case rs2::SabotageKind::AdoptSkipState: adopt_config.sabotage = rs::AdoptSabotage::SkipState; break;
     case rs2::SabotageKind::AdoptNoRedraw: adopt_config.sabotage = rs::AdoptSabotage::NoRedraw; break;

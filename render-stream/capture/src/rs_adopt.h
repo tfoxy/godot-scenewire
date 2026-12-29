@@ -151,6 +151,7 @@ struct AdoptConfig {
   bool copy_to_backbuffer = false;  // canvas_item_set_copy_to_backbuffer is hooked
   // UIT: canvas_item_set_use_identity_transform is hooked
   bool identity_transform = false;
+  bool light_mask = false;
 };
 
 // One adopted CanvasLayer (D5 "Per layer"), in tree order.
@@ -187,6 +188,7 @@ struct AdoptedItem {
   // Node-specific RS state the hooks type (D5's rule), declared as the node would have.
   bool light = false;               // a Light2D: canvas_light_attach_to_canvas(get_canvas())
   std::uint64_t light_canvas = 0;
+  std::uint32_t light_mask = 1;
   bool mirroring = false;           // a ParallaxLayer with non-zero mirroring
   float mirroring_xy[2] = {0.0f, 0.0f};
   bool repeat = false;              // a Parallax2D with a non-zero repeat size
@@ -545,8 +547,10 @@ enum class RefKind : std::uint8_t {
 // Only a Resource class or recorded 2D creation proves dimensionality; declarations do not.
 // `item` (a draw's canvas item, 0 for none) lets the GL guard read the drawing node's `texture`
 // property, the Resource Object itself, before refusing an otherwise unproven RID.
+// A point-light reference tracks an off-main readback until it settles, since its
+// unsupported-texture report is sticky.
 bool materialize(std::uint64_t rid, RefKind ref, TextureProof proof = TextureProof::Unknown,
-                 std::uint64_t item = 0);
+                 std::uint64_t item = 0, bool track_light_pending = false);
 
 // texture_replace consumes its source inside the engine call, without a free hook.
 // On the main thread, adopt it before forwarding even during staged adoption, and

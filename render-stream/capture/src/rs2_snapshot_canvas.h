@@ -228,6 +228,7 @@ struct ItemState {
   bool has_material = false;  // false -> "material": null
   std::uint32_t material = 0;
   bool use_parent_material = false;
+  std::uint32_t light_mask = 1; // canvas2d version 3, omitted at the engine default
   std::vector<Param> instance_params;  // sorted by name (byte order; As built)
   // --- new at /10 (render-stream.md "Canvases and items"): after instance_params, before content_version.
   // Item state, never content_version; kept by canvas_item_clear. Encoded at /10 only.

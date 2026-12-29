@@ -368,6 +368,22 @@ enum HookId : size_t {
   kSkeletonBone,
   kSkeletonBase,
   kSkeletonBatch,
+  kLightCreate,
+  kLightMode,
+  kLightEnabled,
+  kLightScale,
+  kLightTransform,
+  kLightTexture,
+  kLightOffset,
+  kLightColor,
+  kLightHeight,
+  kLightEnergy,
+  kLightZRange,
+  kLightLayerRange,
+  kLightItemMask,
+  kLightBlend,
+  kLightShadow,
+  kItemLightMask,
   kHookCount,
 };
 
@@ -1283,6 +1299,22 @@ template <> void *thunk_ptr<kSetModulate>();
 template <> void *thunk_ptr<kCanvasItemCreate>();
 template <> void *thunk_ptr<kCanvasItemClear>();
 template <> void *thunk_ptr<kSetMaterial>();
+template <> void *thunk_ptr<kLightCreate>();
+template <> void *thunk_ptr<kLightMode>();
+template <> void *thunk_ptr<kLightEnabled>();
+template <> void *thunk_ptr<kLightScale>();
+template <> void *thunk_ptr<kLightTransform>();
+template <> void *thunk_ptr<kLightTexture>();
+template <> void *thunk_ptr<kLightOffset>();
+template <> void *thunk_ptr<kLightColor>();
+template <> void *thunk_ptr<kLightHeight>();
+template <> void *thunk_ptr<kLightEnergy>();
+template <> void *thunk_ptr<kLightZRange>();
+template <> void *thunk_ptr<kLightLayerRange>();
+template <> void *thunk_ptr<kLightItemMask>();
+template <> void *thunk_ptr<kLightBlend>();
+template <> void *thunk_ptr<kLightShadow>();
+template <> void *thunk_ptr<kItemLightMask>();
 template <> void *thunk_ptr<kSkeletonCreate>();
 template <> void *thunk_ptr<kSkeletonAllocate>();
 template <> void *thunk_ptr<kSkeletonBone>();

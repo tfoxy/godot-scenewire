@@ -565,7 +565,7 @@ class ResourceLog {
   // canvas2d: kind "global"; `param` is the global's name, `param_type` the value's type.
   void global_shader_parameter(const TapContext &ctx, const GlobalShaderRecord &record);
   void canvas_light_attach_to_canvas(const TapContext &ctx, std::uint64_t light,
-                                     std::uint64_t canvas);
+                                     std::uint64_t canvas, bool legacy = true);
 
   // --- canvases (calibrator 9): decode and log only, no registry, no
   // classification (that is G6b's mirror). `transform`/`mirroring`/`repeat_size` point at 6/2/2
@@ -593,7 +593,7 @@ class ResourceLog {
                                                 const std::string &, const MaterialParamCopy &) {}
   void canvas_set_modulate(const TapContext &, std::uint64_t) {}
   void global_shader_parameter(const TapContext &, const GlobalShaderRecord &) {}
-  void canvas_light_attach_to_canvas(const TapContext &, std::uint64_t, std::uint64_t) {}
+  void canvas_light_attach_to_canvas(const TapContext &, std::uint64_t, std::uint64_t, bool = true) {}
   void viewport_remove_canvas(const TapContext &, std::uint64_t, std::uint64_t) {}
   void viewport_set_global_canvas_transform(const TapContext &, std::uint64_t, const float *) {}
   void viewport_set_canvas_stacking(const TapContext &, std::uint64_t, std::uint64_t,

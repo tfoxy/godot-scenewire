@@ -2319,31 +2319,7 @@ std::vector<Param> typed_globals(std::uint32_t tex) {
 // canvas2d (render-stream.md "Canvas 2D"): the session grant, root_view's place and the param_f64
 // order. GRC_CANVAS2D_RECORDING=<path> also writes its states as a canvas2d recording without canvas
 // textures, for `rs-core-check validate`.
-void test_skeletons(bool vp) {
-  const auto name = vp ? "canvas2d/skeletons-viewports.rs24" : "canvas2d/skeletons.rs24";
-  const std::string digit = vp ? "b" : "a";
-  Session session = scene_session(Encoding::Patch, std::string(31, '0') + digit,
-                                 std::string(29, '0') + "10" + digit, Delivery::OutOfBand);
-  session.resources.decode = TextureDecode::Off;
-  session.resources.texture_delivery = {};
-  session.adoption = {};
-  session.canvas2d = Canvas2dInfo{false, 4, -0.5f, 2};
-  if (vp) session.viewports = ViewportsMode::On;
-  auto bytes = magic(ProtocolVersion::V24);
-  End end;
-  end.transactions = 10;
-  end.reason = EndReason::Shutdown;
-  end.stats.encode_ns_total = 250000;
-  end.stats.snapshot_ns_total = 40000;
-  end.stats.diff_ns_total = 12345;
-  end.stats.full_transactions = 2;
-  end.stats.patch_transactions = 8;
-  const auto append = [&](const Bytes &r) {
-    bytes.insert(bytes.end(), r.begin(), r.end());
-    end.stats.max_record_bytes = std::max<std::uint64_t>(end.stats.max_record_bytes, r.size());
-  };
-  append(encode_session(session));
-
+Snapshot skeleton_state(bool vp) {
   Snapshot s = mini_state(false);
   s.root_view = RootView{0xffffffffu, false, false, {0.25f, 0.25f, 0.5f, 1}};
   s.canvases.mut(0).items = {1, 2};
@@ -2390,6 +2366,36 @@ void test_skeletons(bool vp) {
     v.default_texture_filter = Filter::Linear;
   }
 
+  return s;
+}
+
+void test_skeletons(bool vp) {
+  const auto name = vp ? "canvas2d/skeletons-viewports.rs24" : "canvas2d/skeletons.rs24";
+  const std::string digit = vp ? "b" : "a";
+  Session session = scene_session(Encoding::Patch, std::string(31, '0') + digit,
+                                 std::string(29, '0') + "10" + digit, Delivery::OutOfBand);
+  session.resources.decode = TextureDecode::Off;
+  session.resources.texture_delivery = {};
+  session.adoption = {};
+  session.canvas2d = Canvas2dInfo{false, 4, -0.5f, 2};
+  if (vp) session.viewports = ViewportsMode::On;
+  auto bytes = magic(ProtocolVersion::V24);
+  End end;
+  end.transactions = 10;
+  end.reason = EndReason::Shutdown;
+  end.stats.encode_ns_total = 250000;
+  end.stats.snapshot_ns_total = 40000;
+  end.stats.diff_ns_total = 12345;
+  end.stats.full_transactions = 2;
+  end.stats.patch_transactions = 8;
+  const auto append = [&](const Bytes &r) {
+    bytes.insert(bytes.end(), r.begin(), r.end());
+    end.stats.max_record_bytes = std::max<std::uint64_t>(end.stats.max_record_bytes, r.size());
+  };
+  append(encode_session(session));
+
+  Snapshot s = skeleton_state(vp);
+
   rs13::Predictor writer, reader;
   Snapshot previous, first;
   int seq = 0;
@@ -2434,6 +2440,190 @@ void test_skeletons(bool vp) {
                  mismatch.first - bytes.begin(), bytes.size(), golden.size());
   }
   check(golden == bytes, name);
+}
+
+void test_point_lights(bool vp) {
+  const char *name = vp ? "canvas2d/lights-viewports.rs24" : "canvas2d/lights.rs24";
+  const std::string digit = vp ? "5" : "4";
+  Session session = scene_session(Encoding::Patch, std::string(30, '0') + "1" + digit,
+                                 std::string(29, '0') + "11" + digit, Delivery::OutOfBand);
+  session.resources.decode = TextureDecode::Off;
+  session.resources.texture_delivery = {};
+  session.adoption = {};
+  session.canvas2d = Canvas2dInfo{false, 4, -0.5f, 3};
+  session.viewports = vp ? ViewportsMode::On : ViewportsMode::Off;
+  auto bytes = magic(ProtocolVersion::V24);
+  End end;
+  end.transactions = 12;
+  end.reason = EndReason::Shutdown;
+  end.stats.encode_ns_total = 250000;
+  end.stats.snapshot_ns_total = 40000;
+  end.stats.diff_ns_total = 12345;
+  end.stats.full_transactions = 2;
+  end.stats.patch_transactions = 10;
+  const auto append = [&](const Bytes &r) {
+    bytes.insert(bytes.end(), r.begin(), r.end());
+    end.stats.max_record_bytes = std::max<std::uint64_t>(end.stats.max_record_bytes, r.size());
+  };
+  append(encode_session(session));
+  Snapshot s = vp ? skeleton_state(true) : mini_state(false);
+  s.root_view = RootView{0xffffffffu, false, false, {0.25f, 0.25f, 0.5f, 1}};
+  const auto rect = golden::add_texture_rect(true, 6, false, false, {0, 0, 32, 32});
+  if (vp) {
+    s.skeletons = {{7, {1,0,0,1,0,0, 1,0,0,1,8,0, 1,0,0,1,0,0}}};
+    s.viewports[0].canvases = {{1, 0, 0}, {2, 1, 0}};
+    s.unsupported = {{"viewport_attach_canvas", false, 0, UnsupportedReason::CanvasLightOrder}};
+  } else {
+    s.items.mut(0).commands = {rect};
+    s.globals = std::make_shared<const std::vector<Param>>(std::vector<Param>{
+        golden::make_param("g_float", VariantType::Float, {1.5}),
+        golden::make_param("g_mat2", VariantType::PackedFloat32Array, {1, 0, 0, 1}, 4),
+        golden::make_param("g_tex", VariantType::Rid, {}, 1, true, 12)});
+    TextureEntry canvas;
+    canvas.id = 4;
+    canvas.kind = TextureKind::Canvas;
+    canvas.has_canvas = true;
+    canvas.canvas.has_maps = true;
+    s.textures.set(canvas);
+  }
+  s.canvases.mut(0).items = {1, 2};
+  CanvasState second;
+  second.id = 2;
+  second.attached = !vp;
+  second.layer = 1;
+  second.items = {3};
+  s.canvases.set(second);
+  s.items.mut(0).light_mask = 0;
+  ItemState item = s.items[0];
+  item.id = 2;
+  item.draw_index = 1;
+  item.skeleton = 0;
+  item.light_mask = 2;
+  s.items.set(item);
+  item.id = 3;
+  item.parent.id = 2;
+  item.draw_index = 0;
+  item.xform = kIdentityXform;
+  item.commands = {rect};
+  item.light_mask = 0xffffffffu;
+  s.items.set(item);
+  s.textures.set(image(1, golden::kHashA1, "RGBA8", 16, 16, false, 1135));
+  TextureEntry unsupported;
+  unsupported.id = 2;
+  unsupported.status = TextureStatus::Unsupported;
+  unsupported.has_reason = true;
+  s.textures.set(unsupported);
+  TextureEntry freed;
+  freed.id = 3;
+  freed.status = TextureStatus::Freed;
+  s.textures.set(freed);
+  constexpr const char *hash_p = "f6627c820b3e0bce58471b2441627478709cf7d6f4886776d91f01ced28d48f3";
+  auto image5 = image(5, hash_p, "RGBA8", 8, 8, true, 447);
+  if (vp) {
+    TextureEntry proxy;
+    proxy.id = 5;
+    proxy.kind = TextureKind::Proxy;
+    proxy.has_target = true;
+    proxy.target = 8;
+    s.textures.set(proxy);
+  } else {
+    s.textures.set(image5);
+  }
+  TextureEntry mapped;
+  mapped.id = 6;
+  mapped.kind = TextureKind::Canvas;
+  mapped.has_canvas = true;
+  mapped.canvas.has_diffuse = true;
+  mapped.canvas.diffuse = 9;
+  mapped.canvas.has_maps = true;
+  mapped.canvas.normal = 5;
+  mapped.canvas.specular = 1;
+  mapped.canvas.shading = {0.5f, 0.5f, 0.5f, 4};
+  s.textures.set(mapped);
+  image5.id = 8;
+  s.textures.set(image5);
+  s.textures.set(image(9, golden::kHashA1, "RGBA8", 16, 16, false, 1135));
+  s.textures.set(image(12, golden::kHashA2, "RGBA8", 16, 16, false, 1135));
+  const auto light = [](std::uint32_t id, std::uint32_t canvas, std::uint32_t order,
+                        std::uint32_t texture, int blend = 2) {
+    PointLightEntry entry;
+    entry.id = id;
+    entry.canvas = canvas;
+    entry.order = order;
+    entry.texture = texture;
+    entry.blend = blend;
+    entry.item_mask = 0xffffffffu;
+    entry.z = {-4096, 4096};
+    entry.layers = {-2, 2};
+    entry.floats = {1,0,0,1,16,16,1,0,0,1,1,2,1,0,0};
+    return entry;
+  };
+  s.lights = {light(4, 1, vp ? 0 : 1, 9), light(7, 2, vp ? 1 : 0, 5)};
+  s.lights[1].floats[6] = 0;
+  s.lights[1].floats[7] = 1;
+  rs13::Predictor writer, reader;
+  Snapshot previous, first;
+  for (int seq = 1; seq <= 12; ++seq) {
+    s.seq = s.frame = seq;
+    switch (seq) {
+    case 2: s.lights[0].floats[4] = 20; break;
+    case 3: s.lights[0].floats[4] = 25; break;
+    case 4: s.lights[0].floats[7] = 0.5f; break;
+    case 5:
+      if (vp) s.lights[1].floats[4] = 18;
+      else { s.lights[0].order = 0; s.lights[1].order = 1; }
+      break;
+    case 6: s.lights[0].texture = 12; break;
+    case 7: s.lights.erase(s.lights.begin()); break;
+    case 8: s.lights.insert(s.lights.begin(), light(4, 1, 0, 12, 1)); break;
+    case 9:
+      s.lights[0].blend = 0;
+      s.lights[0].z = {1, -1};
+      s.lights[0].layers = {2, -2};
+      break;
+    case 10: s.items.mut(0).light_mask = 1; break;
+    case 12:
+      s.lights[0].floats[4] = 32;
+      s.lights.push_back(light(9, 2, 2, 9, 0));
+      break;
+    }
+    if (seq == 1) first = s;
+    const auto tx = seq == 1 || seq == 11 ? make_full(s) : make_patch(previous, s);
+    const auto plain = encode_transaction(tx);
+    if (seq == 10) {
+      check(tx.lights.empty() && tx.removed_lights.empty() &&
+            metadata(plain).find("light_f32") == std::string::npos, "light at rest omitted");
+      check(make_patch(first, s).lights.size() == 2, "lights compare with viewer base");
+      auto changed = s;
+      changed.lights[0].floats[1] = -0.0f;
+      check(make_patch(s, changed).lights.size() == 1, "signed zero changes light bits");
+      check(tx.items.size() == 1 && tx.items[0].commands_null, "light mask is item state only");
+    }
+    const auto resolved = resolve(previous, tx);
+    const auto rest = make_patch(resolved, s);
+    check(rest.lights.empty() && rest.removed_lights.empty(), "light patch resolves snapshot");
+    Bytes wire, recovered;
+    check(writer.encode(tx, plain, &wire) == rs13::Status::Ok, "light predict");
+    check(reader.decode(wire.data(), wire.size(), &recovered) == rs13::Status::Ok &&
+          recovered == plain, "light prediction round trip");
+    check(rs13::same_history(writer, reader), "light predictor histories agree");
+    if (seq == 2) {
+      auto history = writer.h1();
+      history.lights.erase(4);
+      check(!rs13::same_state(history, writer.h1()), "different light history cannot share prediction");
+    }
+    append(wire);
+    previous = s;
+  }
+  end.stats.bytes_total = bytes.size();
+  append(encode_end(end));
+  const auto expected = read_file(fixture(name));
+  if (expected != bytes) {
+    const auto mismatch = std::mismatch(bytes.begin(), bytes.end(), expected.begin(), expected.end());
+    std::fprintf(stderr, "%s first difference at %td, got %zu expected %zu bytes\n", name,
+                 mismatch.first - bytes.begin(), bytes.size(), expected.size());
+  }
+  check(expected == bytes, name);
 }
 
 void test_canvas2d() {
@@ -2620,6 +2810,8 @@ void test_canvas2d() {
 int main() {
   test_skeletons(false);
   test_skeletons(true);
+  test_point_lights(false);
+  test_point_lights(true);
   test_canvas2d();
   test_draw_and_scene();
   test_hand_built_draw_patches();

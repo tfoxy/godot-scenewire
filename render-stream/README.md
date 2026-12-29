@@ -135,6 +135,17 @@ render-stream/scripts/run-skeletons-2d.sh \
 The fixture checks 4- and 8-weight meshes, a correction at pre-draw, detachment,
 reattachment and freeing a skeleton still named by both items. Use an empty output directory.
 
+Canvas 2D version 3 uses the engine's point light IDs on both headless and rendered hosts.
+The fixture verifies light state changes, engine light and canvas order, item masks, unsupported
+reports and matching full and patch recordings. The rendered leg runs the Vulkan mobile renderer
+on llvmpipe and saves the engine's PNG picture at every step in `rendered/pictures/`.
+
+```bash
+render-stream/scripts/run-lights-2d.sh \
+  --calibration render-stream/calibration/godot-4.7.2-stable-linux-release.json \
+  --binary "$T47" --out artifacts/lights-2d
+```
+
 ## Calibration records and hook versions
 
 ### Supported engines
@@ -157,7 +168,8 @@ The fork's build ID is read from the running image's own note. Its version strin
 custom build of 4.7.2 reports, so another build ID, or none, is refused. A record or ABI table for
 the fork must also name exactly the fork's slots (`slot-mask-mismatch`), except that it may omit the
 four `global_shader_parameter_*` calls required for Canvas 2D and the five `skeleton_*` calls
-required only for Canvas 2D version 2. A record or table for official 4.7.2 may omit a call,
+required only for Canvas 2D version 2 or later, and the 16 optional point-light and item light
+mask calls. A record or table for official 4.7.2 may omit a call,
 but may not move one or name a call the capture does not have. All of
 these checks run on the offline-record path and on the live-table path, before the capture calls any
 engine slot.

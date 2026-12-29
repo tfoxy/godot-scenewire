@@ -452,6 +452,10 @@ enum class UnsupportedReason : std::uint8_t {
   // canvas2d, session-level (render-stream.md "Canvas texture maps"): a live canvas texture has a
   // normal or specular map that cannot be delivered.
   CanvasTextureChannel,
+  CanvasLightDirectional,
+  CanvasLightShadow,
+  CanvasLightTexture,
+  CanvasLightOrder,
 };
 inline const char *to_wire(UnsupportedReason v) {
   switch (v) {
@@ -477,6 +481,10 @@ inline const char *to_wire(UnsupportedReason v) {
   case UnsupportedReason::GlobalCanvasTransform: return "global-canvas-transform";
   case UnsupportedReason::Snap2d: return "snap-2d";
   case UnsupportedReason::CanvasTextureChannel: return "canvas-texture-channel";
+  case UnsupportedReason::CanvasLightDirectional: return "canvas-light-directional";
+  case UnsupportedReason::CanvasLightShadow: return "canvas-light-shadow";
+  case UnsupportedReason::CanvasLightTexture: return "canvas-light-texture";
+  case UnsupportedReason::CanvasLightOrder: return "canvas-light-order";
   case UnsupportedReason::UnknownMultimesh: return "unknown-multimesh";
   case UnsupportedReason::UnsupportedMultimesh: return "unsupported-multimesh";
   case UnsupportedReason::UnknownParticles: return "unknown-particles";
@@ -518,6 +526,19 @@ struct SkeletonEntry {
   std::vector<float> floats;  // base followed by one transform per bone
 };
 
+struct PointLightEntry {
+  std::uint32_t id = 0;
+  std::uint32_t canvas = 0;
+  std::uint32_t order = 0;
+  std::int32_t blend = 0;
+  std::uint32_t item_mask = 1;
+  std::array<std::int32_t, 2> z = {-1024, 1024};
+  std::array<std::int32_t, 2> layers = {0, 0};
+  std::uint32_t texture = 0;
+  // Transform, RGBA, energy, height, texture scale and texture offset.
+  std::array<float, 15> floats = {1, 0, 0, 1, 0, 0, 1, 1, 1, 1, 1, 0, 1, 0, 0};
+};
+
 struct Snapshot {
   ProtocolVersion version = ProtocolVersion::V24;
   std::uint64_t seq = 0;
@@ -546,6 +567,7 @@ struct Snapshot {
   SharedTable<MaterialEntry> materials;  // sorted by id ascending; new at /5
   // the host's non-root viewports, sorted by id ascending. Encoded at /16 only.
   std::vector<SkeletonEntry> skeletons;
+  std::vector<PointLightEntry> lights;
   std::vector<ViewportEntry> viewports;
   // PM1: the multimeshes an add_multimesh command
   // of this state names, sorted by id ascending. Encoded at /11 only.
@@ -633,6 +655,8 @@ struct Transaction {
   std::vector<SkeletonEntry> skeletons;
   std::vector<ViewportEntry> viewports;
   std::vector<std::uint32_t> removed_skeletons;
+  std::vector<PointLightEntry> lights;
+  std::vector<std::uint32_t> removed_lights;
   std::vector<std::uint32_t> removed_viewports;
   // Sabotage perturb-seed: the encoder adds 1 to the seed of the first particles entry it writes.
   bool perturb_seed = false;

@@ -34,7 +34,7 @@ shininess, a specular map for one that cannot be delivered, and that map back.
 | `c2d`             | `GRC_CANVAS2D=1`               | the session's grant and every value, each change in one patch |
 | `c2d-noviewports` | and `GRC_VIEWPORTS=off`        | the same                                                      |
 | `c2d-off`         | none                           | no `canvas2d` key anywhere                                    |
-| `refuse-value`    | `GRC_CANVAS2D=3`               | refused, no recording (headless)                              |
+| `refuse-value`    | `GRC_CANVAS2D=4`               | refused, no recording (headless)                              |
 | `refuse-rigid3d`  | `GRC_CANVAS2D=1 GRC_RIGID3D=1` | refused, no recording (headless)                              |
 | `refuse-globals`  | and `GRC_GLOBALS=off`          | refused, no recording (headless)                              |
 | `globals-unread`  | `GRC_GLOBALS=off` alone        | armed: the variable is not read without the switch (headless) |

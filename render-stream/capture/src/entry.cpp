@@ -371,7 +371,7 @@ void initialize(void * /*userdata*/, GDExtensionInitializationLevel level) {
   const std::string rigid3d = env_string("GRC_RIGID3D");
   g_rearm.rigid3d = rigid3d_version(rigid3d);
   const std::string canvas2d = env_string("GRC_CANVAS2D");
-  g_rearm.canvas2d = canvas2d == "2" ? 2 : canvas2d == "1" ? 1 : 0;
+  g_rearm.canvas2d = canvas2d == "3" ? 3 : canvas2d == "2" ? 2 : canvas2d == "1" ? 1 : 0;
   bool project_globals = false;
   const bool globals_valid =
       rs::parse_globals_statement(env_string("GRC_GLOBALS"), &project_globals);
@@ -514,7 +514,7 @@ void initialize(void * /*userdata*/, GDExtensionInitializationLevel level) {
   }
 #endif
   if (!canvas2d.empty() && !g_rearm.canvas2d) {
-    g_rearm.canvas2d_config_error = "invalid GRC_CANVAS2D (expected 1 or 2)";
+    g_rearm.canvas2d_config_error = "invalid GRC_CANVAS2D (expected 1, 2 or 3)";
   } else if (g_rearm.canvas2d && g_rearm.rigid3d) {
     g_rearm.canvas2d_config_error = "GRC_CANVAS2D cannot be combined with GRC_RIGID3D";
   } else if (g_rearm.canvas2d && !globals_valid) {

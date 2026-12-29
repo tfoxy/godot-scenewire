@@ -1645,17 +1645,334 @@ void Mirror::canvas_set_modulate(std::uint64_t canvas, const Color4 &color, std:
   canvases_.at(it->second).state.modulate = color;
 }
 
+Mirror::LightRec *Mirror::light_for(std::uint64_t rid, const char *op, std::uint64_t frame) {
+  if (canvas2d_ < 3 || dropped(op, frame)) return nullptr;
+  const auto it = lights_.find(rid);
+  return it == lights_.end() || it->second.entry.id == 0 ? nullptr : &it->second;
+}
+
+bool Mirror::knows_created_light(std::uint64_t rid) const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  const auto it = lights_.find(rid);
+  return it != lights_.end() && it->second.entry.id != 0;
+}
+
+void Mirror::canvas_light_create(std::uint64_t rid, std::uint64_t frame) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (canvas2d_ < 3 || rid == 0 || dropped_identity("canvas_light_create", frame)) return;
+  LightRec light;
+  light.entry.id = next_light_id_++;
+  lights_.emplace(rid, light);
+}
+
+void Mirror::light_texture_ref(LightRec &light, std::uint32_t id) {
+  if (light.entry.texture == id) return;
+  if (light.entry.texture != 0) refs_.textures.count(light.entry.texture, false);
+  light.entry.texture = id;
+  if (id != 0) refs_.textures.count(id, true);
+}
+
+void Mirror::light_attach(LightRec &light, std::uint64_t rid, std::uint32_t canvas) {
+  if (light.entry.canvas != 0) {
+    auto &sets = canvas_lights_.at(light.entry.canvas);
+    auto &set = light.directional ? sets.directional : sets.points;
+    const auto at = std::find(set.begin(), set.end(), rid);
+    if (at != set.end()) {
+      // HashSet keeps its iteration order in a contiguous key array. Erase fills
+      // the hole with the last key before shrinking the array.
+      *at = set.back();
+      set.pop_back();
+    }
+    if (sets.points.empty() && sets.directional.empty()) canvas_lights_.erase(light.entry.canvas);
+  }
+  light.entry.canvas = canvas;
+  if (canvas != 0) {
+    auto &sets = canvas_lights_[canvas];
+    auto &set = light.directional ? sets.directional : sets.points;
+    set.push_back(rid);
+  } else {
+    light_texture_ref(light, 0);
+  }
+}
+
+void Mirror::light_reports(const LightRec &light) {
+  if (light.entry.id == 0 || !light.enabled || light.entry.canvas == 0) return;
+  if (light.directional) {
+    session_unsupported("canvas_light_set_mode", UnsupportedReason::CanvasLightDirectional);
+  } else if (light.shadow && light.texture_rid != 0 && map_texture_id(light.texture_rid) != 0 &&
+             !light_texture_pending(light.texture_rid) &&
+             std::all_of(light.entry.floats.begin(), light.entry.floats.end(),
+                         [](float value) { return std::isfinite(value); })) {
+    session_unsupported("canvas_light_set_shadow_enabled", UnsupportedReason::CanvasLightShadow);
+  }
+}
+
 void Mirror::canvas_light_attach_to_canvas(std::uint64_t light, std::uint64_t canvas,
                                            std::uint64_t frame) {
-  (void)light;
   std::lock_guard<std::mutex> lock(mutex_);
   static const char kOp[] = "canvas_light_attach_to_canvas";
-  if (dropped(kOp, frame)) {
+  if (dropped(kOp, frame)) return;
+  if (canvas2d_ < 3) {
+    if (canvas != 0) session_unsupported(kOp, UnsupportedReason::CanvasLight);
     return;
   }
-  if (canvas != 0) {
-    session_unsupported(kOp, UnsupportedReason::CanvasLight);  // D10: sticky
+  const auto target = canvas_by_rid_.find(canvas);
+  const std::uint32_t id = target == canvas_by_rid_.end() ? 0 : target->second;
+  // The zero RID is the adoption marker, never an engine set member.
+  if (light == 0) {
+    if (canvas != 0) session_unsupported(kOp, UnsupportedReason::CanvasLight);
+    return;
   }
+  // A pre-arm light has no wire ID, but occupies an engine set slot until
+  // erased, moved or freed. Its presence affects the order of other lights.
+  LightRec &record = lights_[light];
+  if (record.entry.id == 0 && id != 0) session_unsupported(kOp, UnsupportedReason::CanvasLight);
+  light_attach(record, light, id);
+  light_reports(record);
+}
+
+void Mirror::canvas_light_set_mode(std::uint64_t rid, int mode, std::uint64_t frame) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (canvas2d_ < 3 || rid == 0 || dropped("canvas_light_set_mode", frame)) return;
+  LightRec &light = lights_[rid];
+  if (light.directional == (mode != 0)) return;
+  const std::uint32_t canvas = light.entry.canvas;
+  light_attach(light, rid, 0);
+  light.directional = mode != 0;
+  light_attach(light, rid, canvas);
+  light_reports(light);
+}
+
+void Mirror::canvas_light_set_enabled(std::uint64_t rid, bool enabled, std::uint64_t frame) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (LightRec *light = light_for(rid, "canvas_light_set_enabled", frame)) {
+    light->enabled = enabled;
+    if (!enabled) light_texture_ref(*light, 0);
+    light_reports(*light);
+  }
+}
+
+void Mirror::canvas_light_set_texture(std::uint64_t rid, std::uint64_t texture, std::uint64_t frame) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (LightRec *light = light_for(rid, "canvas_light_set_texture", frame)) {
+    if (light->texture_rid != texture) {
+      light_texture_ref(*light, 0);
+      light->texture_rid = texture;
+      const auto found = texture_by_rid_.find(texture);
+      if (found != texture_by_rid_.end()) note_proxy_use(found->second, 0);
+    }
+    light_reports(*light);
+  }
+}
+
+void Mirror::canvas_light_set_shadow_enabled(std::uint64_t rid, bool enabled, std::uint64_t frame) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (LightRec *light = light_for(rid, "canvas_light_set_shadow_enabled", frame)) {
+    light->shadow = enabled;
+    light_reports(*light);
+  }
+}
+
+void Mirror::canvas_light_set_texture_scale(std::uint64_t rid, float scale, std::uint64_t frame) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (LightRec *light = light_for(rid, "canvas_light_set_texture_scale", frame)) {
+    light->entry.floats[12] = scale;
+  }
+}
+
+void Mirror::canvas_light_set_transform(std::uint64_t rid, const Xform &value, std::uint64_t frame) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (LightRec *light = light_for(rid, "canvas_light_set_transform", frame)) {
+    std::copy(value.begin(), value.end(), light->entry.floats.begin());
+  }
+}
+
+void Mirror::canvas_light_set_texture_offset(std::uint64_t rid, float x, float y, std::uint64_t frame) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (LightRec *light = light_for(rid, "canvas_light_set_texture_offset", frame)) {
+    light->entry.floats[13] = x;
+    light->entry.floats[14] = y;
+  }
+}
+
+void Mirror::canvas_light_set_color(std::uint64_t rid, const Color4 &value, std::uint64_t frame) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (LightRec *light = light_for(rid, "canvas_light_set_color", frame)) {
+    std::copy(value.begin(), value.end(), light->entry.floats.begin() + 6);
+  }
+}
+
+void Mirror::canvas_light_set_height(std::uint64_t rid, float height, std::uint64_t frame) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (LightRec *light = light_for(rid, "canvas_light_set_height", frame)) {
+    light->entry.floats[11] = height;
+  }
+}
+
+void Mirror::canvas_light_set_energy(std::uint64_t rid, float energy, std::uint64_t frame) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (LightRec *light = light_for(rid, "canvas_light_set_energy", frame)) {
+    light->entry.floats[10] = energy;
+  }
+}
+
+void Mirror::canvas_light_set_z_range(std::uint64_t rid, int minimum, int maximum, std::uint64_t frame) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (LightRec *light = light_for(rid, "canvas_light_set_z_range", frame)) {
+    light->entry.z = {minimum, maximum};
+  }
+}
+
+void Mirror::canvas_light_set_layer_range(std::uint64_t rid, int minimum, int maximum, std::uint64_t frame) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (LightRec *light = light_for(rid, "canvas_light_set_layer_range", frame)) {
+    light->entry.layers = {minimum, maximum};
+  }
+}
+
+void Mirror::canvas_light_set_item_cull_mask(std::uint64_t rid, std::uint32_t mask, std::uint64_t frame) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (LightRec *light = light_for(rid, "canvas_light_set_item_cull_mask", frame)) {
+    light->entry.item_mask = mask;
+  }
+}
+
+void Mirror::canvas_light_set_blend_mode(std::uint64_t rid, int blend, std::uint64_t frame) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (LightRec *light = light_for(rid, "canvas_light_set_blend_mode", frame)) {
+    light->entry.blend = blend;
+  }
+}
+
+void Mirror::canvas_item_set_light_mask(std::uint64_t rid, std::uint32_t mask,
+                                        std::uint64_t frame) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  static const char kOp[] = "canvas_item_set_light_mask";
+  if (canvas2d_ < 3 || dropped(kOp, frame)) return;
+  if (Item *item = item_for(rid, kOp, frame)) item->state.light_mask = mask;
+}
+
+void Mirror::adopted_light_mask(std::uint32_t mask) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (canvas2d_ >= 3 && mask != 1)
+    session_unsupported("canvas_light_attach_to_canvas", UnsupportedReason::CanvasLight);
+}
+
+bool Mirror::light_free(std::uint64_t rid) {
+  const auto it = lights_.find(rid);
+  if (it == lights_.end()) return false;
+  light_attach(it->second, rid, 0);
+  lights_.erase(it);
+  return true;
+}
+
+void Mirror::light_canvas_free(std::uint32_t canvas) {
+  const auto it = canvas_lights_.find(canvas);
+  if (it != canvas_lights_.end()) {
+    for (const auto *set : {&it->second.points, &it->second.directional}) {
+      for (std::uint64_t rid : *set) {
+        auto &light = lights_.at(rid);
+        light.entry.canvas = 0;
+        light_texture_ref(light, 0);
+      }
+    }
+    canvas_lights_.erase(it);
+  }
+  for (auto &viewport : light_viewport_canvases_) std::erase(viewport.second, canvas);
+  light_canvas_first_attach_.erase(canvas);
+}
+
+void Mirror::light_viewport_attach(std::uint64_t viewport, std::uint32_t canvas) {
+  auto &order = light_viewport_canvases_[viewport];
+  if (std::find(order.begin(), order.end(), canvas) != order.end()) return;
+  order.push_back(canvas);
+  if (!light_canvas_first_attach_.contains(canvas))
+    light_canvas_first_attach_.emplace(canvas, next_light_canvas_attach_++);
+}
+
+void Mirror::light_viewport_remove(std::uint64_t viewport, std::uint32_t canvas) {
+  const auto it = light_viewport_canvases_.find(viewport);
+  if (it != light_viewport_canvases_.end()) std::erase(it->second, canvas);
+}
+
+bool Mirror::light_texture_pending(std::uint64_t rid) const {
+  if (staged_recover_index_.count(rid) != 0 && !staged_refused_.contains(rid)) return true;
+  const auto mapping = texture_by_rid_.find(rid);
+  if (mapping == texture_by_rid_.end()) return false;
+  if (pending_ids_.contains(mapping->second)) return true;
+  const Texture *texture = textures_.find(mapping->second);
+  if (texture && texture->kind == TextureKind::Proxy && texture->has_target) {
+    if (pending_ids_.contains(texture->target_id)) return true;
+    texture = textures_.find(texture->target_id);
+  }
+  return publish_pending_ && texture && texture->job && !texture->published_ok;
+}
+
+void Mirror::publish_lights(Snapshot &out) {
+  // The root first, then other viewport canvases by first attachment, then
+  // canvases held by none, in creation order. The sets within each canvas keep
+  // the engine's point-light iteration order.
+  std::vector<std::uint32_t> order;
+  std::set<std::uint32_t> seen;
+  const auto root = light_viewport_canvases_.find(root_viewport_rid_);
+  if (root != light_viewport_canvases_.end()) {
+    order = root->second;
+    seen.insert(order.begin(), order.end());
+  }
+  std::vector<std::uint32_t> others;
+  for (const auto &viewport : light_viewport_canvases_) {
+    if (viewport.first == root_viewport_rid_) continue;
+    for (std::uint32_t canvas : viewport.second) {
+      if (seen.insert(canvas).second) others.push_back(canvas);
+    }
+  }
+  std::sort(others.begin(), others.end(), [&](std::uint32_t a, std::uint32_t b) {
+    return light_canvas_first_attach_.at(a) < light_canvas_first_attach_.at(b);
+  });
+  order.insert(order.end(), others.begin(), others.end());
+  for (const auto &canvas : canvases_) {
+    if (seen.insert(canvas.first).second) order.push_back(canvas.first);
+  }
+
+  std::map<std::uint32_t, std::uint32_t> listed;
+  for (std::uint32_t canvas : order) {
+    const auto it = canvas_lights_.find(canvas);
+    if (it == canvas_lights_.end()) continue;
+    for (std::uint64_t rid : it->second.points) {
+      auto &light = lights_.at(rid);
+      if (light.entry.id == 0) continue;
+      const std::uint32_t texture = light.enabled ? map_texture_id(light.texture_rid) : 0;
+      if (light.enabled && light.texture_rid != 0 && texture == 0 &&
+          !light_texture_pending(light.texture_rid))
+        session_unsupported("canvas_light_set_texture", UnsupportedReason::CanvasLightTexture);
+      bool finite = true;
+      for (float value : light.entry.floats) finite = finite && std::isfinite(value);
+      if (!finite && !light_nonfinite_logged_) {
+        log_line("canvas light: nonfinite float");
+        light_nonfinite_logged_ = true;
+      }
+      light_texture_ref(light, finite ? texture : 0);
+      if (light.entry.texture == 0) continue;
+      light_reports(light);
+      light.entry.order = static_cast<std::uint32_t>(out.lights.size());
+      if (!listed.contains(canvas)) listed.emplace(canvas, light.entry.order);
+      out.lights.push_back(light.entry);
+    }
+  }
+  for (const auto &viewport : light_viewport_canvases_) {
+    std::optional<std::uint32_t> last;
+    for (std::uint32_t canvas : viewport.second) {
+      const auto at = listed.find(canvas);
+      if (at == listed.end()) continue;
+      if (last && *last > at->second)
+        session_unsupported("viewport_attach_canvas", UnsupportedReason::CanvasLightOrder);
+      last = at->second;
+    }
+  }
+  // The ID table is canonical by id; order holds the engine's light walk.
+  std::sort(out.lights.begin(), out.lights.end(), [](const auto &a, const auto &b) {
+    return a.id < b.id;
+  });
 }
 
 }  // namespace rs

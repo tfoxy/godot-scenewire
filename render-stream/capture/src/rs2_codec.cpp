@@ -1676,6 +1676,10 @@ static std::vector<std::uint8_t> encode_transaction_impl(
       m += ",\"skeleton\":";
       append_json_int(m, item.skeleton);
     }
+    if (item.light_mask != 1) {
+      m += ",\"light_mask\":";
+      append_json_int(m, item.light_mask);
+    }
     m += ",\"content_version\":";
     append_json_int(m, item.content_version);
 
@@ -1798,6 +1802,42 @@ static std::vector<std::uint8_t> encode_transaction_impl(
     m += ",\"removed_skeletons\":";
     append_json_id_array(m, transaction.removed_skeletons);
   }
+  std::vector<float> light_f32;
+  if (!transaction.lights.empty()) {
+    m += ",\"lights\":[";
+    for (const PointLightEntry &light : transaction.lights) {
+      if (!light_f32.empty()) m += ",";
+      m += "{\"id\":";
+      append_json_int(m, light.id);
+      m += ",\"canvas\":";
+      append_json_int(m, light.canvas);
+      m += ",\"order\":";
+      append_json_int(m, light.order);
+      m += ",\"blend\":\"";
+      m += light.blend == 1 ? "sub" : light.blend == 2 ? "mix" : "add";
+      m += "\",\"item_mask\":";
+      append_json_int(m, light.item_mask);
+      m += ",\"z\":[";
+      append_json_int(m, light.z[0]);
+      m += ",";
+      append_json_int(m, light.z[1]);
+      m += "],\"layers\":[";
+      append_json_int(m, light.layers[0]);
+      m += ",";
+      append_json_int(m, light.layers[1]);
+      m += "],\"texture\":";
+      append_json_int(m, light.texture);
+      m += ",\"f\":";
+      append_json_int(m, light_f32.size());
+      m += "}";
+      light_f32.insert(light_f32.end(), light.floats.begin(), light.floats.end());
+    }
+    m += "]";
+  }
+  if (!transaction.removed_lights.empty()) {
+    m += ",\"removed_lights\":";
+    append_json_id_array(m, transaction.removed_lights);
+  }
   // P3-TM (render-stream.md "Transaction record"): the host's shader time, last in param_f64;
   // absent (no key) from a transaction whose state reads no TIME.
   if (transaction.shader_time.has_value()) {
@@ -1825,7 +1865,7 @@ static std::vector<std::uint8_t> encode_transaction_impl(
   }
 
   m += ",";
-  std::array<BlockDescriptor, 13> descriptor{{
+  std::array<BlockDescriptor, 14> descriptor{{
       {"item_f32", "f32", item_f32.size()},
       {"canvas_f32", "f32", canvas_f32.size()},
       {"cmd_f32", "f32", cmd_f32.size()},
@@ -1836,7 +1876,7 @@ static std::vector<std::uint8_t> encode_transaction_impl(
       {"mesh_u8", "u8", mesh_u8.size()},
       {"mm_f32", "f32", mm_f32.size()},
   }};
-  std::array<BlockPayload, 13> blocks{
+  std::array<BlockPayload, 14> blocks{
       f32_payload(item_f32), f32_payload(canvas_f32), f32_payload(cmd_f32),
       i32_payload(cmd_i32), f32_payload(mesh_f32), f64_payload(param_f64),
       f32_payload(backbuffer_f32), u8_payload(mesh_u8), f32_payload(mm_f32),
@@ -1854,6 +1894,10 @@ static std::vector<std::uint8_t> encode_transaction_impl(
   if (!skeleton_f32.empty()) {
     descriptor[count] = {"skeleton_f32", "f32", skeleton_f32.size()};
     blocks[count++] = f32_payload(skeleton_f32);
+  }
+  if (!light_f32.empty()) {
+    descriptor[count] = {"light_f32", "f32", light_f32.size()};
+    blocks[count++] = f32_payload(light_f32);
   }
   if (world != nullptr) {
     descriptor[count] = {"rigid3d", "u8", world->bytes().size()};

@@ -2244,7 +2244,7 @@ void ResourceLog::global_shader_parameter(const TapContext &ctx,
 }
 
 void ResourceLog::canvas_light_attach_to_canvas(const TapContext &ctx, std::uint64_t light,
-                                                std::uint64_t canvas) {
+                                                std::uint64_t canvas, bool legacy) {
   std::lock_guard<std::mutex> lock(mutex_);
   if (!active_) {
     return;
@@ -2252,13 +2252,15 @@ void ResourceLog::canvas_light_attach_to_canvas(const TapContext &ctx, std::uint
   Line line = base_line(ctx, "canvas_light_attach_to_canvas");
   line.rid = light;
   line.kind = "item-material";
-  // D10/D16: a non-null canvas is the typed, sticky session-level refusal; this hook log only
-  // notes it per call (the sticky, once-ever session entry is G55d's mirror work).
+  // Version 3 classifies lights from their state in the mirror. Older grants
+  // report every non-null attachment as unsupported.
   if (canvas != 0) {
     line.has_target = true;
     line.target = canvas;
-    line.status = "unsupported";
-    line.reason = "canvas-light";
+    if (legacy) {
+      line.status = "unsupported";
+      line.reason = "canvas-light";
+    }
   }
   emit(line);
 }

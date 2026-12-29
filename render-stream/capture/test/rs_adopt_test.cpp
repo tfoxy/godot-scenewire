@@ -4501,7 +4501,36 @@ void test_staged_texture_budget() {
   registry_configure(false, RegistryFault::None);
 }
 
+void test_light_adoption() {
+  using Reason = grc::rs2::UnsupportedReason;
+  for (int version : {2, 3}) {
+    for (int which : {0, 1, 2}) {
+      Mirror m;
+      m.set_canvas2d(version);
+      m.set_root(10, 20, grc::rs2::kIdentityXform);
+      AdoptPlan plan;
+      AdoptedItem item;
+      item.rid = 30;
+      item.parent = 20;
+      item.group_member = true;
+      item.light = which == 1;
+      item.light_canvas = which == 1 ? 20 : 0;
+      item.light_mask = which == 2 ? 2 : 1;
+      plan.items.push_back(item);
+      AdoptStats stats;
+      grc::rs::apply_adopt_plan(m, plan, AdoptSabotage::None, 1, &stats);
+      const auto state = m.snapshot(1, 1).state;
+      const auto reports = std::count_if(state.unsupported.begin(), state.unsupported.end(),
+        [](const auto &ref) { return ref.reason == Reason::CanvasLight && !ref.has_item; });
+      check(reports == (which == 1 || (version == 3 && which == 2) ? 1 : 0),
+            "adopted light and mask report only when applicable");
+      check(state.lights.empty() && state.items[0].light_mask == 1, "adoption leaves lights and masks out");
+    }
+  }
+}
+
 int main() {
+  test_light_adoption();
   test_born_equals_adopted();
   test_sabotages();
   test_residue_and_strict();

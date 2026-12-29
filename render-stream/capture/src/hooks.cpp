@@ -270,9 +270,17 @@ bool hooks_canvas2d_planned() {
   }
   if (g_canvas2d >= 2) {
     for (const auto &spec : kSpecs) {
-      if (spec.id >= kSkeletonCreate && g_omitted[spec.id]) return false;
+      if (spec.id >= kSkeletonCreate && spec.id <= kSkeletonBatch && g_omitted[spec.id]) return false;
     }
     if (g_omitted[kAttachSkeleton]) return false;
+  }
+  if (g_canvas2d >= 3) {
+    for (const auto &spec : kSpecs) {
+      if (spec.id >= kLightCreate && g_omitted[spec.id]) return false;
+    }
+    for (HookId id : {kCanvasLightAttachToCanvas, kViewportAttachCanvas, kViewportRemoveCanvas}) {
+      if (g_omitted[id] || g_skipped[id]) return false;
+    }
   }
   return true;
 }
@@ -281,7 +289,12 @@ std::string hooks_canvas2d_refusal(bool headless, bool pump) {
   if (g_canvas2d < 2) return {};
   if (!hooks_canvas2d_planned()) {
     for (const auto &spec : kSpecs) {
-      if ((spec.id >= kSkeletonCreate || spec.id == kAttachSkeleton) && g_omitted[spec.id])
+      const bool skeleton = (spec.id >= kSkeletonCreate && spec.id <= kSkeletonBatch) ||
+                            spec.id == kAttachSkeleton;
+      const bool light = g_canvas2d >= 3 &&
+                         (spec.id >= kLightCreate || spec.id == kCanvasLightAttachToCanvas ||
+                          spec.id == kViewportAttachCanvas || spec.id == kViewportRemoveCanvas);
+      if ((skeleton && g_omitted[spec.id]) || (light && (g_omitted[spec.id] || g_skipped[spec.id])))
         return std::string("canvas2d-hooks-unavailable: ") + spec.name;
     }
     return "canvas2d-hooks-unavailable";
@@ -800,8 +813,9 @@ bool hooks_plan(const Calibration &calib, HookPlan *plan) {
     const bool required = spec.id < kRequiredHookCount;
     g_omitted[spec.id] = false;
     g_skipped[spec.id] = false;
-    if (spec.id >= kSkeletonCreate &&
-        (g_canvas2d < 2 || (spec.id == kSkeletonBatch && engine_profile().slots != kForkSlots))) {
+    if ((spec.id >= kSkeletonCreate && spec.id <= kSkeletonBatch &&
+         (g_canvas2d < 2 || (spec.id == kSkeletonBatch && engine_profile().slots != kForkSlots))) ||
+        (spec.id >= kLightCreate && g_canvas2d < 3)) {
       g_skipped[spec.id] = true;
       --g_hooks_total;
       continue;

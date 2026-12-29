@@ -103,6 +103,7 @@ void apply_adopted_item(Mirror &mirror, const AdoptedItem &item, AdoptSabotage s
     mirror.canvas_light_attach_to_canvas(0, item.light_canvas, frame);
     ++stats->lights;
   }
+  if (item.light_mask != 1) mirror.adopted_light_mask(item.light_mask);
   if (item.mirroring) {
     mirror.canvas_set_item_mirroring(item.parent, item.rid, item.mirroring_xy[0],
                                      item.mirroring_xy[1], frame);
@@ -296,6 +297,7 @@ const BindSpec kBinds[kBindCount] = {
     {"CanvasItem", "get_material", 5934680LL},    // -> Material (a Ref)
     {"CanvasItem", "get_use_parent_material", 36873697LL},
     {"CanvasItem", "get_visibility_layer", 3905245786LL},
+    {"CanvasItem", "get_light_mask", 3905245786LL},
     {"CanvasItem", "get_texture_filter", 121960042LL},
     {"CanvasItem", "get_texture_repeat", 2667158319LL},
     {"CanvasItem", "queue_redraw", 3218959716LL},
@@ -471,6 +473,7 @@ bool resolve_binds(std::string *missing) {
     return false;
   }
   for (int i = 0; i < kBindCount; ++i) {
+    if (i == kItemGetLightMask) continue;  // resolved only for a version 3 adoption
     if (g_bind[i] == nullptr) {
       g_bind[i] = method_bind(kBinds[i].cls, kBinds[i].method, kBinds[i].hash);
     }
@@ -574,6 +577,7 @@ AdoptedItem read_item(void *node, void *item, void *parent_item, std::int32_t pa
   a.z_relative = get_bool(kItemIsZRelative, item);
   a.behind = get_bool(kItemIsBehind, item);
   a.visibility_layer = static_cast<std::uint32_t>(get_int(kItemGetVisibilityLayer, item));
+  if (opts.light_mask) a.light_mask = static_cast<std::uint32_t>(get_int(kItemGetLightMask, item));
   // _refresh_texture_filter_cache (canvas_item.cpp:1585-1599): PARENT_NODE (0) inherits the
   // parent item's cache, or DEFAULT (0) without a parent item; the scene enum's other values
   // equal the server's.
@@ -855,6 +859,15 @@ AdoptStats adopt_at_arm(const AdoptConfig &config) {
   walker.opts.canvas_group = config.canvas_group;
   walker.opts.copy_to_backbuffer = config.copy_to_backbuffer;
   walker.opts.identity_transform = config.identity_transform;
+  if (config.light_mask && g_bind[kItemGetLightMask] == nullptr) {
+    const auto &bind = kBinds[kItemGetLightMask];
+    g_bind[kItemGetLightMask] = method_bind(bind.cls, bind.method, bind.hash);
+    if (g_bind[kItemGetLightMask] == nullptr) {
+      stats.error = "adopt-unavailable: CanvasItem.get_light_mask";
+      return stats;
+    }
+  }
+  walker.opts.light_mask = config.light_mask;
   g_item_tags = walker.tags;  // LATE-RES: node_added reads a pooled item as the walk does
   g_item_read = walker.opts;
   walker.viewports_live = g_vp_live.load(std::memory_order_acquire);

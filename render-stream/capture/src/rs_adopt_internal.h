@@ -80,6 +80,7 @@ enum BindId : int {
   kItemGetMaterial,
   kItemGetUseParentMaterial,
   kItemGetVisibilityLayer,
+  kItemGetLightMask,
   kItemGetTextureFilter,
   kItemGetTextureRepeat,
   kItemQueueRedraw,
@@ -326,6 +327,7 @@ struct ItemReadOptions {
   bool canvas_group = false;        // CG1: AdoptConfig::canvas_group
   bool copy_to_backbuffer = false;  // CG1: AdoptConfig::copy_to_backbuffer
   bool identity_transform = false;  // UIT: AdoptConfig::identity_transform
+  bool light_mask = false;
 };
 
 AdoptedItem read_item(void *node, void *item, void *parent_item, std::int32_t parent_filter, std::int32_t parent_repeat, const Tags &tags, const ItemReadOptions &opts);
@@ -393,7 +395,7 @@ extern std::vector<std::pair<std::uint64_t, RefKind>> g_queue;
 extern RidMap<std::uint8_t> g_queued;
 extern std::atomic<bool> g_queue_nonempty;
 
-void queue_offmain(std::uint64_t rid, RefKind ref);
+void queue_offmain(std::uint64_t rid, RefKind ref, bool track_light_pending = false);
 
 extern std::mutex g_stage_mutex;
 extern std::deque<std::uint64_t> g_stage_queue;

@@ -695,6 +695,151 @@ void hook_global_shader_parameter_set_override(void *self, const void *name, con
   record_global_shader_call(rs::GlobalShaderCall::SetOverride, name, 0, value, !inflight.standby());
 }
 
+RID hook_canvas_light_create(void *self) {
+  OffmainGuard inflight;
+  bump(kLightCreate);
+  const RID result = original<FnCreate>(kLightCreate)(self);
+  if (!inflight.standby() && streaming()) mirror().canvas_light_create(result.id, current_frame());
+  return result;
+}
+
+void hook_canvas_light_set_mode(void *self, RID light, int mode) {
+  OffmainGuard inflight;
+  bump(kLightMode);
+  if (!inflight.standby() && streaming()) {
+    mirror().canvas_light_set_mode(light.id, mode, current_frame());
+  }
+  original<decltype(&hook_canvas_light_set_mode)>(kLightMode)(self, light, mode);
+}
+
+void hook_canvas_light_set_enabled(void *self, RID light, bool enabled) {
+  OffmainGuard inflight;
+  bump(kLightEnabled);
+  if (!inflight.standby() && streaming()) {
+    mirror().canvas_light_set_enabled(light.id, enabled, current_frame());
+  }
+  original<decltype(&hook_canvas_light_set_enabled)>(kLightEnabled)(self, light, enabled);
+}
+
+void hook_canvas_light_set_texture_scale(void *self, RID light, float scale) {
+  OffmainGuard inflight;
+  bump(kLightScale);
+  if (!inflight.standby() && streaming()) {
+    mirror().canvas_light_set_texture_scale(light.id, scale, current_frame());
+  }
+  original<decltype(&hook_canvas_light_set_texture_scale)>(kLightScale)(self, light, scale);
+}
+
+void hook_canvas_light_set_transform(void *self, RID light, const Transform2D *value) {
+  OffmainGuard inflight;
+  bump(kLightTransform);
+  if (!inflight.standby() && streaming() && value) {
+    mirror().canvas_light_set_transform(light.id, to_xform(*value), current_frame());
+  }
+  original<decltype(&hook_canvas_light_set_transform)>(kLightTransform)(self, light, value);
+}
+
+void hook_canvas_light_set_texture(void *self, RID light, RID texture) {
+  OffmainGuard inflight;
+  bump(kLightTexture);
+  if (!inflight.standby() && streaming()) {
+    if (mirror().knows_created_light(light.id))
+      rs::materialize(texture.id, rs::RefKind::Texture, rs::TextureProof::Unknown, 0, true);
+    mirror().canvas_light_set_texture(light.id, texture.id, current_frame());
+  }
+  original<decltype(&hook_canvas_light_set_texture)>(kLightTexture)(self, light, texture);
+}
+
+void hook_canvas_light_set_texture_offset(void *self, RID light, const Vector2 *value) {
+  OffmainGuard inflight;
+  bump(kLightOffset);
+  if (!inflight.standby() && streaming() && value) {
+    mirror().canvas_light_set_texture_offset(light.id, value->x, value->y, current_frame());
+  }
+  original<decltype(&hook_canvas_light_set_texture_offset)>(kLightOffset)(self, light, value);
+}
+
+void hook_canvas_light_set_color(void *self, RID light, const Color *value) {
+  OffmainGuard inflight;
+  bump(kLightColor);
+  if (!inflight.standby() && streaming() && value) {
+    mirror().canvas_light_set_color(light.id, to_color(*value), current_frame());
+  }
+  original<decltype(&hook_canvas_light_set_color)>(kLightColor)(self, light, value);
+}
+
+void hook_canvas_light_set_height(void *self, RID light, float height) {
+  OffmainGuard inflight;
+  bump(kLightHeight);
+  if (!inflight.standby() && streaming()) {
+    mirror().canvas_light_set_height(light.id, height, current_frame());
+  }
+  original<decltype(&hook_canvas_light_set_height)>(kLightHeight)(self, light, height);
+}
+
+void hook_canvas_light_set_energy(void *self, RID light, float energy) {
+  OffmainGuard inflight;
+  bump(kLightEnergy);
+  if (!inflight.standby() && streaming()) {
+    mirror().canvas_light_set_energy(light.id, energy, current_frame());
+  }
+  original<decltype(&hook_canvas_light_set_energy)>(kLightEnergy)(self, light, energy);
+}
+
+void hook_canvas_light_set_z_range(void *self, RID light, int minimum, int maximum) {
+  OffmainGuard inflight;
+  bump(kLightZRange);
+  if (!inflight.standby() && streaming()) {
+    mirror().canvas_light_set_z_range(light.id, minimum, maximum, current_frame());
+  }
+  original<decltype(&hook_canvas_light_set_z_range)>(kLightZRange)(self, light, minimum, maximum);
+}
+
+void hook_canvas_light_set_layer_range(void *self, RID light, int minimum, int maximum) {
+  OffmainGuard inflight;
+  bump(kLightLayerRange);
+  if (!inflight.standby() && streaming()) {
+    mirror().canvas_light_set_layer_range(light.id, minimum, maximum, current_frame());
+  }
+  original<decltype(&hook_canvas_light_set_layer_range)>(kLightLayerRange)(self, light, minimum, maximum);
+}
+
+void hook_canvas_light_set_item_cull_mask(void *self, RID light, int mask) {
+  OffmainGuard inflight;
+  bump(kLightItemMask);
+  if (!inflight.standby() && streaming()) {
+    mirror().canvas_light_set_item_cull_mask(light.id, static_cast<std::uint32_t>(mask), current_frame());
+  }
+  original<decltype(&hook_canvas_light_set_item_cull_mask)>(kLightItemMask)(self, light, mask);
+}
+
+void hook_canvas_light_set_blend_mode(void *self, RID light, int blend) {
+  OffmainGuard inflight;
+  bump(kLightBlend);
+  if (!inflight.standby() && streaming()) {
+    mirror().canvas_light_set_blend_mode(light.id, blend, current_frame());
+  }
+  original<decltype(&hook_canvas_light_set_blend_mode)>(kLightBlend)(self, light, blend);
+}
+
+void hook_canvas_light_set_shadow_enabled(void *self, RID light, bool enabled) {
+  OffmainGuard inflight;
+  bump(kLightShadow);
+  if (!inflight.standby() && streaming()) {
+    mirror().canvas_light_set_shadow_enabled(light.id, enabled, current_frame());
+  }
+  original<decltype(&hook_canvas_light_set_shadow_enabled)>(kLightShadow)(self, light, enabled);
+}
+
+void hook_canvas_item_set_light_mask(void *self, RID item, int mask) {
+  OffmainGuard inflight;
+  bump(kItemLightMask);
+  if (!inflight.standby() && streaming()) {
+    mirror().canvas_item_set_light_mask(item.id, static_cast<std::uint32_t>(mask), current_frame());
+  }
+  original<decltype(&hook_canvas_item_set_light_mask)>(kItemLightMask)(self, item, mask);
+}
+
 void hook_canvas_light_attach_to_canvas(void *self, RID light, RID canvas) {
   OffmainGuard inflight;
 
@@ -705,7 +850,7 @@ void hook_canvas_light_attach_to_canvas(void *self, RID light, RID canvas) {
   }
 #if SCENEWIRE_DEV_PATHS
   if (log_active()) {
-    resources().canvas_light_attach_to_canvas(tap_context(), light.id, canvas.id);
+    resources().canvas_light_attach_to_canvas(tap_context(), light.id, canvas.id, g_canvas2d < 3);
   }
 #endif
   original<FnSetMaterial>(kCanvasLightAttachToCanvas)(self, light, canvas);
@@ -725,6 +870,22 @@ template <> void *thunk_ptr<kMaterialSetShader>() { return as_ptr(&AttachmentThu
 template <> void *thunk_ptr<kSetCanvasModulate>() { return as_ptr(&AttachmentThunk<kSetCanvasModulate, &hook_set_canvas_modulate>::call); }
 template <> void *thunk_ptr<kSetUseParentMaterial>() { return as_ptr(&AttachmentThunk<kSetUseParentMaterial, &hook_set_use_parent_material>::call); }
 template <> void *thunk_ptr<kSetInstanceShaderParameter>() { return as_ptr(&AttachmentThunk<kSetInstanceShaderParameter, &hook_set_instance_shader_parameter>::call); }
+template <> void *thunk_ptr<kLightCreate>() { return as_ptr(&AttachmentThunk<kLightCreate, &hook_canvas_light_create>::call); }
+template <> void *thunk_ptr<kLightMode>() { return as_ptr(&AttachmentThunk<kLightMode, &hook_canvas_light_set_mode>::call); }
+template <> void *thunk_ptr<kLightEnabled>() { return as_ptr(&AttachmentThunk<kLightEnabled, &hook_canvas_light_set_enabled>::call); }
+template <> void *thunk_ptr<kLightScale>() { return as_ptr(&AttachmentThunk<kLightScale, &hook_canvas_light_set_texture_scale>::call); }
+template <> void *thunk_ptr<kLightTransform>() { return as_ptr(&AttachmentThunk<kLightTransform, &hook_canvas_light_set_transform>::call); }
+template <> void *thunk_ptr<kLightTexture>() { return as_ptr(&AttachmentThunk<kLightTexture, &hook_canvas_light_set_texture>::call); }
+template <> void *thunk_ptr<kLightOffset>() { return as_ptr(&AttachmentThunk<kLightOffset, &hook_canvas_light_set_texture_offset>::call); }
+template <> void *thunk_ptr<kLightColor>() { return as_ptr(&AttachmentThunk<kLightColor, &hook_canvas_light_set_color>::call); }
+template <> void *thunk_ptr<kLightHeight>() { return as_ptr(&AttachmentThunk<kLightHeight, &hook_canvas_light_set_height>::call); }
+template <> void *thunk_ptr<kLightEnergy>() { return as_ptr(&AttachmentThunk<kLightEnergy, &hook_canvas_light_set_energy>::call); }
+template <> void *thunk_ptr<kLightZRange>() { return as_ptr(&AttachmentThunk<kLightZRange, &hook_canvas_light_set_z_range>::call); }
+template <> void *thunk_ptr<kLightLayerRange>() { return as_ptr(&AttachmentThunk<kLightLayerRange, &hook_canvas_light_set_layer_range>::call); }
+template <> void *thunk_ptr<kLightItemMask>() { return as_ptr(&AttachmentThunk<kLightItemMask, &hook_canvas_light_set_item_cull_mask>::call); }
+template <> void *thunk_ptr<kLightBlend>() { return as_ptr(&AttachmentThunk<kLightBlend, &hook_canvas_light_set_blend_mode>::call); }
+template <> void *thunk_ptr<kLightShadow>() { return as_ptr(&AttachmentThunk<kLightShadow, &hook_canvas_light_set_shadow_enabled>::call); }
+template <> void *thunk_ptr<kItemLightMask>() { return as_ptr(&AttachmentThunk<kItemLightMask, &hook_canvas_item_set_light_mask>::call); }
 template <> void *thunk_ptr<kCanvasLightAttachToCanvas>() { return as_ptr(&AttachmentThunk<kCanvasLightAttachToCanvas, &hook_canvas_light_attach_to_canvas>::call); }
 template <> void *thunk_ptr<kGlobalShaderParameterAdd>() { return as_ptr(&AttachmentThunk<kGlobalShaderParameterAdd, &hook_global_shader_parameter_add>::call); }
 template <> void *thunk_ptr<kGlobalShaderParameterRemove>() { return as_ptr(&AttachmentThunk<kGlobalShaderParameterRemove, &hook_global_shader_parameter_remove>::call); }

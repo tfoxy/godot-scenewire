@@ -622,6 +622,7 @@ Captured Mirror::snapshot(std::uint64_t seq, std::uint64_t frame) {
     ref.reason = UnsupportedReason::CanvasTextureChannel;
     out.unsupported.push_back(std::move(ref));
   }
+  if (canvas2d_ >= 3) publish_lights(out);
   out.unsupported.insert(out.unsupported.end(), session_unsupported_.begin(),
                          session_unsupported_.end());
   // The two per-snapshot conditions follow the sticky entries: the global canvas transform
@@ -925,7 +926,8 @@ void Mirror::texture_stage_finished(std::uint64_t rid) {
   const auto found = staged_recover_index_.find(rid);
   if (found == staged_recover_index_.end()) return;  // successful adoption already resolved it
   const auto dependents = found->second;
-  staged_refused_.insert(rid);
+  const bool newly_refused = staged_refused_.insert(rid).second;
+  if (newly_refused && canvas2d_ >= 3) ++epoch_;  // a waiting light can now report the refusal
   // It was genuinely unavailable. Preserve the original diagnostic contract: one note per
   // material or drawing item, bounded independently of the complete staged command list.
   for (const auto &dep : dependents)

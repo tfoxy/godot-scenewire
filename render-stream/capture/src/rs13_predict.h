@@ -42,7 +42,7 @@ std::string check_hex(std::uint64_t hash);
 // One predicted (or raw) unit of a transaction, as make_golden.py's `predict_trace` lists them:
 // mesh_u8 units (one per carried mesh entry), then mesh_f32, then mm_f32, each in entry order.
 // order: 0 raw, 1 first order, 2 second order.
-enum class UnitBlock : std::uint8_t { MeshU8, MeshF32, MmF32, SkeletonF32 };
+enum class UnitBlock : std::uint8_t { MeshU8, MeshF32, MmF32, SkeletonF32, LightF32 };
 const char *to_wire(UnitBlock block);
 struct Unit {
   UnitBlock block = UnitBlock::MeshU8;
@@ -77,6 +77,7 @@ struct PredictState {
   std::map<std::int64_t, std::array<std::uint8_t, 24>> aabb;  // six float32 LE
   std::map<std::int64_t, MultimeshBuffer> mm;
   std::map<std::int64_t, SharedBytes> skeletons;
+  std::map<std::int64_t, SharedBytes> lights;
   PredictState() = default;
   PredictState(const PredictState &) = default;
   PredictState &operator=(const PredictState &) = default;
@@ -128,7 +129,7 @@ struct MetaNum {
   }
 };
 enum class MetaList : std::uint8_t { Missing, Array, Other };  // Missing: absent or null
-enum class BlockName : std::uint8_t { Other, MeshU8, MeshF32, MmF32, SkeletonF32 };
+enum class BlockName : std::uint8_t { Other, MeshU8, MeshF32, MmF32, SkeletonF32, LightF32 };
 struct MetaSurface {
   bool object = true;
   bool hash_null = true;
@@ -159,6 +160,10 @@ struct MetaSkeleton {
   MetaNum id, bones, offset;
   bool operator==(const MetaSkeleton &) const = default;
 };
+struct MetaLight {
+  MetaNum id, offset;
+  bool operator==(const MetaLight &) const = default;
+};
 struct MetaMultimesh {
   bool object = true;
   bool status_ok = false;
@@ -181,6 +186,8 @@ struct PredictMeta {
   std::vector<MetaNum> removed_meshes;  // an array's elements (empty when not an array)
   std::vector<MetaSkeleton> skeletons;
   std::vector<MetaNum> removed_skeletons;
+  std::vector<MetaLight> lights;
+  std::vector<MetaNum> removed_lights;
   std::vector<MetaMultimesh> multimeshes;
   std::vector<MetaNum> removed_multimeshes;
   std::vector<BlockName> blocks;  // the descriptors' names, in order

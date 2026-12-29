@@ -45,18 +45,22 @@ thread_local bool t_res_inside = false;
 }  // namespace
 
 namespace rs_adopt_impl {
-void queue_offmain(std::uint64_t rid, RefKind ref) {
+constexpr std::uint8_t kQueuedLightTexture = 2;
+
+void queue_offmain(std::uint64_t rid, RefKind ref, bool track_light_pending) {
   OffmainGuard inflight;
   if (inflight.standby()) return;
   if (!g_res_active.load(std::memory_order_seq_cst)) return;
+  if (track_light_pending) mirror_instance().texture_stage_pending(rid);
   {
     std::lock_guard<std::mutex> lock(g_queue_mutex);
     if (!g_res_active.load(std::memory_order_seq_cst)) return;
     const auto it = g_queued.find(rid);
     if (it != g_queued.end() && it->second != 0) {
+      if (track_light_pending) it->second = kQueuedLightTexture;
       return;  // already queued
     }
-    g_queued[rid] = 1;
+    g_queued[rid] = track_light_pending ? kQueuedLightTexture : 1;
     g_queue.emplace_back(rid, ref);
     g_queue_nonempty.store(true, std::memory_order_release);
   }
@@ -1099,7 +1103,8 @@ bool materialize_texture_replace_source(std::uint64_t rid) {
   return adopted;
 }
 
-bool materialize(std::uint64_t rid, RefKind ref, TextureProof proof, std::uint64_t item) {
+bool materialize(std::uint64_t rid, RefKind ref, TextureProof proof, std::uint64_t item,
+                 bool track_light_pending) {
   // Admission precedes all per-arm flags; a standby invocation keeps that view when nested.
   if (rid == 0) {
     return false;
@@ -1152,7 +1157,7 @@ bool materialize(std::uint64_t rid, RefKind ref, TextureProof proof, std::uint64
   if (gl) remember_texture_proof(rid, proof);
   if (gl && item != 0 && proof == TextureProof::Unknown) remember_draw_item(rid, item);
   if (std::this_thread::get_id() != g_res_main) {
-    queue_offmain(rid, ref);  // design R4: drained at the frame boundary, on the main thread
+    queue_offmain(rid, ref, track_light_pending);  // drained at the frame boundary, on the main thread
     return false;
   }
   switch (ref) {
@@ -1181,6 +1186,9 @@ void drain_offmain() {
     g_queue_nonempty.store(false, std::memory_order_release);
   }
   if (fault() == AdoptFault::RegistryQueueDrop) {
+    queued.for_each([](const auto &entry) {
+      if (entry.second == kQueuedLightTexture) mirror_instance().texture_stage_finished(entry.first);
+    });
     std::lock_guard<std::mutex> lock(g_res_mutex);  // the sabotage: every queued reference lost
     g_res_stats.offmain_dropped += static_cast<std::uint32_t>(queue.size());
     return;
@@ -1197,6 +1205,8 @@ void drain_offmain() {
     if (materialize(entry.first, entry.second) || knows(m, entry.second, entry.first)) {
       ++adopted;
     }
+    if (it->second == kQueuedLightTexture && !stage_pending(entry.first))
+      m.texture_stage_finished(entry.first);
   }
   std::lock_guard<std::mutex> lock(g_res_mutex);
   g_res_stats.offmain_drained += drained;

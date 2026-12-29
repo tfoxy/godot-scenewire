@@ -43,6 +43,7 @@
 #include "rs_shader_payload.h"
 #include "rs_texture_delivery.h"
 #include "rs_texture_payload.h"
+#include "rs_texture_worker.h"
 #include "vtable.h"
 
 // Counts allocations of a surface buffer's size or more while g_large_bytes is set.
@@ -1222,6 +1223,18 @@ int test_skeletons() {
   g_state.display_server.clear();
   g_rearm.canvas2d = 0;
   c = calibration(kGodot472Fork);
+  auto before_lights = c;
+  std::erase_if(before_lights.slots, [](const auto &p) {
+    return (p.first.starts_with("canvas_light_") && p.first != "canvas_light_attach_to_canvas") ||
+           p.first == "canvas_item_set_light_mask";
+  });
+  for (int version : {0, 1, 2}) {
+    hooks_set_canvas2d(version);
+    hooks_plan(before_lights, &plan);
+    check(plan.missing_required.empty(), "pre-light calibration needs no new hooks");
+    check(hooks_canvas2d_refusal(true, true).empty(), "pre-light calibration works through version 2");
+    if (version) check(hooks_canvas2d_planned(), "pre-light calibration can stream canvas2d");
+  }
   auto old = c;
   std::erase_if(old.slots, [](const auto &p) { return p.first.starts_with("skeleton_"); });
   for (int version : {0, 1, 2}) {
@@ -1448,6 +1461,501 @@ int test_skeletons() {
   return failed;
 }
 
+struct LightForwardProbe {
+  std::vector<std::uint8_t> args;
+  template <typename T> void append(T value) {
+    const auto *bytes = reinterpret_cast<const std::uint8_t *>(&value);
+    args.insert(args.end(), bytes, bytes + sizeof(value));
+  }
+  static RID create(void *p) {
+    static_cast<LightForwardProbe *>(p)->append(std::uint64_t{702});
+    return RID{702};
+  }
+  template <typename... Args> static void setter(void *p, RID rid, Args... values) {
+    auto &self = *static_cast<LightForwardProbe *>(p);
+    self.args.clear();
+    self.append(rid.id);
+    (self.append(values), ...);
+  }
+};
+
+int test_lights() {
+  int failed = 0;
+  const auto check = [&](bool ok, const char *what) {
+    if (!ok) {
+      std::fprintf(stderr, "FAIL lights %s\n", what);
+      ++failed;
+    }
+  };
+  select_engine_profile(kGodot472);
+  Calibration c;
+  for (std::size_t i = 0; i < kGodot472.slot_total; ++i)
+    c.slots.emplace_back(kGodot472.slots[i].name, kGodot472.slots[i].slot);
+  const auto light_hook = [](const auto &p) {
+    return (p.first.starts_with("canvas_light_") && p.first != "canvas_light_attach_to_canvas") ||
+           p.first == "canvas_item_set_light_mask";
+  };
+  auto old = c;
+  std::erase_if(old.slots, light_hook);
+  for (int version : {0, 1, 2, 3}) {
+    hooks_set_canvas2d(version);
+    HookPlan plan;
+    hooks_plan(c, &plan);
+    auto methods = hooks_method_counts();
+    std::erase_if(methods, [&](const auto &p) { return !light_hook(p); });
+    check(methods.size() == (version == 3 ? 16u : 0u), "only version 3 hooks lights");
+    hooks_plan(old, &plan);
+    const std::string why = hooks_canvas2d_refusal(true, true);
+    check(version == 3 ? why == "canvas2d-hooks-unavailable: canvas_light_create" : why.empty(),
+          "old calibration");
+    for (const std::string name : {"viewport_attach_canvas", "viewport_remove_canvas"}) {
+      auto missing = c;
+      std::erase_if(missing.slots, [&](const auto &slot) { return slot.first == name; });
+      hooks_plan(missing, &plan);
+      check(hooks_canvas2d_refusal(true, true) ==
+                (version == 3 ? "canvas2d-hooks-unavailable: " + name : ""),
+            name.c_str());
+    }
+    if (version == 3) {
+      for (const auto &missing_hook : c.slots) {
+        if (!light_hook(missing_hook)) continue;
+        auto missing = c;
+        std::erase_if(missing.slots, [&](const auto &slot) {
+          return slot.first == missing_hook.first;
+        });
+        hooks_plan(missing, &plan);
+        check(hooks_canvas2d_refusal(true, true) ==
+              "canvas2d-hooks-unavailable: " + missing_hook.first,
+              "each missing light slot names its call");
+      }
+      hooks_plan(c, &plan);
+      check(hooks_canvas2d_refusal(true, false).find("GRC_PREDRAW_PUMP") != std::string::npos,
+            "headless version 3 requires pump");
+      check(hooks_canvas2d_refusal(true, true).empty(), "headless with pump");
+      g_rearm.canvas2d = 3;
+      g_state.display_server = "headless";
+      g_state.pump_connected = false;
+      check(open_canvas2d() == "canvas2d-predraw-pump-not-connected", "open refuses disconnected pump");
+      g_rearm.canvas2d = 0;
+      g_state.display_server.clear();
+    }
+  }
+  hooks_set_canvas2d(3);
+  HookPlan forward_plan;
+  hooks_plan(c, &forward_plan);
+  const auto bind = [&](const char *name, auto fn) {
+    const auto index = static_cast<std::size_t>(c.slot(name));
+    for (const auto &slot : forward_plan.replacements) {
+      if (slot.index == index) {
+        *slot.original_out = reinterpret_cast<void *>(fn);
+        return reinterpret_cast<decltype(fn)>(slot.hook);
+      }
+    }
+    return static_cast<decltype(fn)>(nullptr);
+  };
+  LightForwardProbe probe;
+  start_stream();
+  hooks_set_canvas2d(3);
+  auto &hook_mirror = rs::mirror_instance();
+  hook_mirror.set_root(1, 2, rs2::kIdentityXform);
+  hooks_attachment_open();
+  const auto create = bind("canvas_light_create", &LightForwardProbe::create);
+  check(create && create(&probe).id == 702, "engine create RID forwarded intact");
+  const RID rid{702};
+  const auto forward = [&]<typename... Args>(const char *name, RID target, Args... args) {
+    const auto thunk = bind(name, &LightForwardProbe::setter<Args...>);
+    LightForwardProbe expected;
+    expected.append(target.id);
+    (expected.append(args), ...);
+    probe.args.clear();
+    if (thunk) thunk(&probe, target, args...);
+    check(thunk && probe.args == expected.args, name);
+  };
+  hook_mirror.canvas_item_create(703, 1);
+  hook_mirror.set_parent(703, 2, 1);
+  const Transform2D transform{{{0,2}, {-3,0}, {5,6}}};
+  const Vector2 offset{4,-8};
+  const Color color{.25f,.5f,.75f,1};
+  forward("canvas_light_attach_to_canvas", rid, RID{2});
+  forward("canvas_light_set_mode", rid, 0);
+  forward("canvas_light_set_enabled", rid, true);
+  forward("canvas_light_set_texture_scale", rid, 1.5f);
+  forward("canvas_light_set_transform", rid, &transform);
+  forward("canvas_light_set_texture", rid, RID{704});
+  forward("canvas_light_set_texture_offset", rid, &offset);
+  forward("canvas_light_set_color", rid, &color);
+  forward("canvas_light_set_height", rid, .5f);
+  forward("canvas_light_set_energy", rid, 2.f);
+  forward("canvas_light_set_z_range", rid, -1024, 512);
+  forward("canvas_light_set_layer_range", rid, -2, 4);
+  forward("canvas_light_set_item_cull_mask", rid, -1);
+  forward("canvas_light_set_blend_mode", rid, 2);
+  forward("canvas_light_set_shadow_enabled", rid, true);
+  forward("canvas_item_set_light_mask", RID{703}, -1);
+  hooks_attachment_close();
+  rs::mirror_enable(false);
+  rs::mirror_release();
+  rs::resource_log().release();
+  hooks_set_canvas2d(0);
+  select_engine_profile(kGodot451);
+
+  using Reason = rs2::UnsupportedReason;
+  const auto count = [](const rs2::Snapshot &s, Reason reason) {
+    return std::count_if(s.unsupported.begin(), s.unsupported.end(),
+                         [&](const auto &r) { return r.reason == reason && !r.has_item; });
+  };
+  rs::Mirror m;
+  m.set_canvas2d(3);
+  m.set_root(10, 20, rs2::kIdentityXform);
+  m.set_viewports(true);
+  const auto image = image_copy();
+  m.texture_2d_create(30, image, g_image, 1);
+  std::uint64_t seq = 1;
+  const auto snapshot = [&] { const auto current = seq++; return m.snapshot(current, current).state; };
+  const auto ids = [&](std::initializer_list<std::uint32_t> expected, const char *what) {
+    auto s = snapshot();
+    std::sort(s.lights.begin(), s.lights.end(), [](const auto &a, const auto &b) { return a.order < b.order; });
+    std::vector<std::uint32_t> actual;
+    for (const auto &l : s.lights) {
+      check(l.order == actual.size(), "dense order");
+      actual.push_back(l.id);
+    }
+    check(actual == std::vector<std::uint32_t>(expected), what);
+  };
+  for (std::uint64_t rid : {100, 101, 102}) {
+    m.canvas_light_create(rid, 1);
+    m.canvas_light_set_texture(rid, 30, 1);
+    m.canvas_light_attach_to_canvas(rid, 20, 1);
+  }
+  ids({1,2,3}, "creation order");
+  const auto initial = snapshot();
+  check(!initial.lights.empty(), "initial lights exist");
+  if (initial.lights.empty()) return failed;
+  const auto defaults = initial.lights.front();
+  check(std::any_of(initial.textures.begin(), initial.textures.end(), [&](const auto &texture) {
+    return texture.id == defaults.texture && texture.status == rs2::TextureStatus::Ok;
+  }), "a light alone retains its texture");
+  check(defaults.floats == std::array<float,15>{1,0,0,1,0,0,1,1,1,1,1,0,1,0,0} && defaults.item_mask == 1 &&
+        defaults.z == std::array<std::int32_t,2>{-1024,1024} &&
+        defaults.layers == std::array<std::int32_t,2>{0,0} && defaults.blend == 0,
+        "engine defaults");
+  m.canvas_light_attach_to_canvas(100, 0, 2);
+  ids({3,2}, "erase fills gap with last");
+  m.canvas_light_attach_to_canvas(100, 20, 2);
+  ids({3,2,1}, "reattach appends");
+  m.canvas_light_attach_to_canvas(103, 20, 2);
+  check(count(snapshot(), Reason::CanvasLight) == 1, "unknown attached light");
+  m.canvas_light_attach_to_canvas(104, 20, 2);
+  check(count(snapshot(), Reason::CanvasLight) == 1, "unknown light reported once");
+  m.canvas_light_attach_to_canvas(103, 0, 2);
+  m.canvas_light_attach_to_canvas(104, 0, 2);
+  m.canvas_light_attach_to_canvas(102, 20, 2);
+  ids({1,2,3}, "same canvas attach erases and appends");
+  m.canvas_light_set_mode(100, 0, 2);
+  ids({1,2,3}, "same mode leaves order");
+  m.canvas_light_set_mode(100, 1, 2);
+  ids({3,2}, "directional has its own set");
+  check(count(snapshot(), Reason::CanvasLightDirectional) == 1, "directional reported");
+  m.canvas_light_set_mode(100, 0, 2);
+  ids({3,2,1}, "changed mode appends to point set");
+  m.canvas_light_set_enabled(102, false, 2);
+  ids({2,1}, "disabled leaves table");
+  m.canvas_light_set_enabled(102, true, 2);
+  ids({3,2,1}, "enabled keeps set order");
+  m.canvas_light_set_texture(102, 0, 2);
+  ids({2,1}, "no texture leaves table");
+  check(count(snapshot(), Reason::CanvasLightTexture) == 0, "no texture is supported");
+  m.canvas_light_set_texture(102, 900, 2);
+  ids({2,1}, "unknown texture leaves table");
+  check(count(snapshot(), Reason::CanvasLightTexture) == 1, "unknown texture report");
+  m.canvas_light_set_texture(102, 30, 2);
+  m.canvas_light_set_height(102, 2.0f, 2);
+  m.canvas_light_set_energy(102, .5f, 2);
+  m.canvas_light_set_texture_scale(102, 2, 2);
+  m.canvas_light_set_texture_offset(102, 3, 4, 2);
+  m.canvas_light_set_color(102, {.2f,.3f,.4f,.5f}, 2);
+  m.canvas_light_set_transform(102, {0,1,-1,0,5,6}, 2);
+  m.canvas_light_set_blend_mode(102, 2, 2);
+  m.canvas_light_set_item_cull_mask(102, 0xffffffff, 2);
+  m.canvas_light_set_z_range(102, 7, -7, 2);
+  m.canvas_light_set_layer_range(102, -2, 3, 2);
+  m.canvas_light_set_shadow_enabled(102, true, 2);
+  const auto changed_state = snapshot();
+  const auto changed_it = std::find_if(changed_state.lights.begin(), changed_state.lights.end(),
+      [](const auto &l) { return l.id == 3; });
+  check(changed_it != changed_state.lights.end(), "changed light exists");
+  if (changed_it == changed_state.lights.end()) return failed;
+  const auto &changed = *changed_it;
+  check(changed.floats == std::array<float,15>{0,1,-1,0,5,6,.2f,.3f,.4f,.5f,.5f,2,2,3,4} &&
+        changed.blend == 2 && changed.item_mask == 0xffffffff &&
+        changed.z == std::array<std::int32_t,2>{7,-7} &&
+        changed.layers == std::array<std::int32_t,2>{-2,3}, "all setters");
+  check(count(changed_state, Reason::CanvasLightShadow) == 1, "shadow reported");
+  m.canvas_light_set_shadow_enabled(102, false, 2);
+  m.canvas_light_set_energy(102, std::numeric_limits<float>::infinity(), 2);
+  ids({2,1}, "nonfinite not listed");
+  m.canvas_light_set_energy(102, .5f, 2);
+  ids({3,2,1}, "finite restores id");
+  m.free_rid(102, 2);
+  ids({1,2}, "free fills gap");
+  m.canvas_create(21, 2);
+  m.canvas_create(22, 2);
+  m.canvas_light_attach_to_canvas(100, 21, 2);
+  m.canvas_light_attach_to_canvas(101, 22, 2);
+  m.viewport_attach_canvas(10, 22, 2);
+  m.viewport_attach_canvas(10, 21, 2);
+  ids({2,1}, "root attachment order overrides canvas id");
+  m.viewport_remove_canvas(10, 22, 2);
+  m.viewport_attach_canvas(10, 22, 2);
+  ids({1,2}, "root reattach appends");
+  m.viewport_create(40, 2);
+  m.viewport_attach_canvas(40, 22, 2);
+  m.viewport_attach_canvas(40, 21, 2);
+  check(count(snapshot(), Reason::CanvasLightOrder) == 1, "viewport order conflict");
+  m.viewport_remove_canvas(10, 21, 2);
+  m.viewport_remove_canvas(10, 22, 2);
+  ids({2,1}, "other viewport first attachment order");
+  m.free_rid(21, 2);
+  ids({2}, "freeing canvas detaches its lights");
+  m.canvas_light_attach_to_canvas(100, 999, 2);
+  ids({2}, "invalid canvas attaches to none");
+  m.canvas_light_attach_to_canvas(100, 20, 2);
+  ids({1,2}, "canvas-free light can attach again");
+  m.free_rid(40, 2);
+  ids({1,2}, "unattached canvases remain in creation order");
+  const auto sticky = snapshot();
+  for (const auto &[reason, op] : std::array<std::pair<Reason, const char *>, 5>{
+           {{Reason::CanvasLight, "canvas_light_attach_to_canvas"},
+            {Reason::CanvasLightDirectional, "canvas_light_set_mode"},
+            {Reason::CanvasLightShadow, "canvas_light_set_shadow_enabled"},
+            {Reason::CanvasLightTexture, "canvas_light_set_texture"},
+            {Reason::CanvasLightOrder, "viewport_attach_canvas"}}}) {
+    check(count(sticky, reason) == 1, "reports are sticky once");
+    check(std::any_of(sticky.unsupported.begin(), sticky.unsupported.end(),
+                      [&](const auto &ref) {
+                        return ref.reason == reason && ref.op == op && !ref.has_item;
+                      }), "session report op");
+  }
+  m.canvas_create(23, 2);
+  m.canvas_create(24, 2);
+  m.canvas_light_attach_to_canvas(100, 24, 2);
+  m.canvas_light_attach_to_canvas(101, 23, 2);
+  ids({2,1}, "unheld canvases use creation order even when lights attach in reverse");
+  m.set_viewports(false);
+  m.viewport_attach_canvas(41, 24, 2);
+  m.viewport_attach_canvas(41, 23, 2);
+  ids({1,2}, "other viewport walks still order lights with viewport streaming off");
+  m.free_rid(41, 2);
+  m.canvas_light_attach_to_canvas(100, 20, 2);
+
+  m.canvas_item_create(50, 2);
+  m.set_parent(50, 20, 2);
+  const auto item = snapshot().items[0];
+  for (std::uint32_t mask : {0u,2u,0xffffffffu,1u}) {
+    m.canvas_item_set_light_mask(50, mask, 2);
+    const auto current = snapshot().items[0];
+    check(current.light_mask == mask && current.content_version == item.content_version,
+          "light mask is item state, not content");
+  }
+
+  // A pre-arm light participates in the engine set even though it has no wire ID.
+  rs::Mirror prearm;
+  prearm.set_canvas2d(3);
+  prearm.set_root(10, 20, rs2::kIdentityXform);
+  prearm.texture_2d_create(30, image, g_image, 1);
+  prearm.texture_2d_create(31, image, g_image, 1);
+  prearm.canvas_light_set_mode(99, 0, 1);
+  prearm.canvas_light_set_texture(99, 31, 1);
+  prearm.canvas_light_attach_to_canvas(99, 20, 1);
+  prearm.canvas_light_set_shadow_enabled(99, true, 1);
+  prearm.free_rid(31, 1);
+  for (std::uint64_t rid : {100, 101}) {
+    prearm.canvas_light_create(rid, 1);
+    prearm.canvas_light_set_texture(rid, 30, 1);
+    prearm.canvas_light_attach_to_canvas(rid, 20, 1);
+    prearm.canvas_light_set_blend_mode(rid, 2, 1);
+  }
+  prearm.canvas_light_attach_to_canvas(99, 0, 2);
+  const auto erased = prearm.snapshot(2, 2).state;
+  check(erased.lights.size() == 2 && erased.lights[0].order == 1 &&
+        erased.lights[1].order == 0, "pre-arm light erase swaps last listed light into gap");
+  check(std::none_of(erased.textures.begin(), erased.textures.end(),
+                     [](const auto &texture) { return texture.id == 2; }),
+        "pre-arm light keeps no texture reference");
+  prearm.canvas_light_set_mode(99, 1, 3);
+  prearm.canvas_light_attach_to_canvas(99, 20, 3);
+  prearm.canvas_light_set_mode(99, 0, 3);
+  prearm.canvas_light_set_texture(99, 900, 3);
+  const auto observed = prearm.snapshot(3, 3).state;
+  check(observed.lights.size() == 2 && observed.unsupported.size() == 1 &&
+        count(observed, Reason::CanvasLight) == 1,
+        "pre-arm light is never listed and reports only canvas-light");
+  prearm.free_rid(99, 4);
+
+  // A staged image and an asynchronous delivery must appear without a second light setter.
+  for (int kind : {0, 1, 2}) {
+    const bool staged = kind == 1;
+    const bool proxy = kind == 2;
+    rs::Mirror pending;
+    pending.set_canvas2d(3);
+    pending.set_root(10, 20, rs2::kIdentityXform);
+    pending.set_publish_pending(true);
+    pending.set_viewports(true);
+    const auto job = std::make_shared<rs::TextureJob>(image);
+    if (staged) pending.texture_stage_pending(30);
+    else pending.texture_2d_create(30, image, nullptr, 1, job);
+    if (proxy) pending.texture_proxy_create(31, 30, 0, 1);
+    pending.canvas_light_create(100, 1);
+    pending.canvas_light_set_texture(100, proxy ? 31 : 30, 1);
+    pending.canvas_light_attach_to_canvas(100, 20, 1);
+    const auto waiting = pending.snapshot(1, 1).state;
+    check(waiting.lights.empty() && count(waiting, Reason::CanvasLightTexture) == 0,
+          staged ? "staged light texture does not report" : "delivery-pending light texture does not report");
+    if (staged) pending.texture_adopt(30, image, g_image, rs2::AdoptedContent::Current, 2);
+    else job->finish(image, g_image);
+    const auto arrived = pending.snapshot(2, 2).state;
+    check(arrived.lights.size() == 1 && count(arrived, Reason::CanvasLightTexture) == 0,
+          "pending light texture appears without another setter");
+  }
+
+  rs::Mirror refused;
+  refused.set_canvas2d(3);
+  refused.set_root(10, 20, rs2::kIdentityXform);
+  refused.texture_stage_pending(30);
+  refused.canvas_light_create(100, 1);
+  refused.canvas_light_set_texture(100, 30, 1);
+  refused.canvas_light_attach_to_canvas(100, 20, 1);
+  check(count(refused.snapshot(1, 1).state, Reason::CanvasLightTexture) == 0,
+        "no sticky report before staged readback attempts delivery");
+  const auto waiting_epoch = refused.epoch();
+  refused.texture_stage_finished(30);
+  check(refused.epoch() > waiting_epoch &&
+        count(refused.snapshot(2, 2).state, Reason::CanvasLightTexture) == 1,
+        "a refused staged light texture triggers publication of the report");
+
+  // Models the two resource kinds adopted by the arm walk before the light exists.
+  rs::Mirror adopted;
+  adopted.set_canvas2d(3);
+  adopted.set_root(10, 20, rs2::kIdentityXform);
+  adopted.set_viewports(true);
+  rs::Mirror::AdoptedViewport viewport;
+  viewport.rid = 40;
+  viewport.width = viewport.height = 96;
+  viewport.default_proxy = 30;
+  adopted.adopt_viewport(viewport, 1);
+  adopted.texture_adopt(32, image, g_image, rs2::AdoptedContent::Current, 1);
+  adopted.canvas_texture_adopt(31, 32, 0, 0, 0, 0, 1);
+  adopted.canvas_light_create(100, 2);
+  adopted.canvas_light_attach_to_canvas(100, 20, 2);
+  adopted.canvas_light_set_texture(100, 30, 2);
+  const auto viewport_light = adopted.snapshot(2, 2).state;
+  check(viewport_light.lights.size() == 1 &&
+        count(viewport_light, Reason::CanvasLightTexture) == 0 &&
+        std::any_of(viewport_light.textures.begin(), viewport_light.textures.end(),
+                    [&](const auto &t) {
+                      return t.kind == rs2::TextureKind::Proxy &&
+                             t.id == viewport_light.lights[0].texture;
+                    }), "pre-arm viewport texture is a live proxy, with no texture report");
+  adopted.canvas_light_set_texture(100, 31, 3);
+  const auto canvas_light = adopted.snapshot(3, 3).state;
+  check(canvas_light.lights.empty() &&
+        count(canvas_light, Reason::CanvasLightTexture) == 1,
+        "a pre-arm CanvasTexture cannot be sent as a light map");
+
+  // Compare the engine's per-canvas set iteration with random attach / mode /
+  // free / enable operations. The model stores the contiguous engine key arrays.
+  rs::Mirror random_mirror;
+  random_mirror.set_canvas2d(3);
+  random_mirror.set_root(10, 20, rs2::kIdentityXform);
+  random_mirror.texture_2d_create(30, image, g_image, 1);
+  struct ModelLight { std::uint32_t id = 0; bool enabled = true; bool point = true; bool attached = false; bool exists = false; };
+  std::array<ModelLight, 8> model{};
+  std::vector<unsigned> points, directional;
+  std::uint32_t next = 1;
+  std::mt19937 rng(401);
+  const auto remove = [&](unsigned n) {
+    auto &set = model[n].point ? points : directional;
+    const auto at = std::find(set.begin(), set.end(), n);
+    if (at != set.end()) { *at = set.back(); set.pop_back(); }
+  };
+  for (unsigned step = 0; step < 1000; ++step) {
+    const unsigned n = rng() % model.size();
+    auto &light = model[n];
+    const std::uint64_t rid = 100 + n;
+    if (!light.exists) {
+      const bool created = rng() % 2 == 0;
+      light = {created ? next++ : 0, true, true, false, true};
+      if (created) random_mirror.canvas_light_create(rid, step);
+      else random_mirror.canvas_light_set_mode(rid, 0, step);
+      random_mirror.canvas_light_set_texture(rid, 30, step);
+    } else {
+      switch (rng() % 4) {
+      case 0: {
+        remove(n);
+        light.attached = rng() % 2;
+        if (light.attached) (light.point ? points : directional).push_back(n);
+        random_mirror.canvas_light_attach_to_canvas(rid, light.attached ? 20 : 0, step);
+        break;
+      }
+      case 1: {
+        remove(n);
+        light.point = !light.point;
+        if (light.attached) (light.point ? points : directional).push_back(n);
+        random_mirror.canvas_light_set_mode(rid, light.point ? 0 : 1, step);
+        break;
+      }
+      case 2:
+        light.enabled = !light.enabled;
+        random_mirror.canvas_light_set_enabled(rid, light.enabled, step);
+        break;
+      case 3:
+        remove(n);
+        light.exists = false;
+        random_mirror.free_rid(rid, step);
+        break;
+      }
+    }
+    std::vector<std::uint32_t> expected, actual;
+    for (unsigned k : points) if (model[k].enabled && model[k].id != 0) expected.push_back(model[k].id);
+    auto state = random_mirror.snapshot(step + 1, step + 1).state;
+    std::sort(state.lights.begin(), state.lights.end(), [](const auto &a, const auto &b) { return a.order < b.order; });
+    for (const auto &l : state.lights) actual.push_back(l.id);
+    check(actual == expected, "random engine set order");
+  }
+
+  rs::Mirror timing;
+  timing.set_canvas2d(3);
+  timing.set_root(10, 20, rs2::kIdentityXform);
+  timing.canvas_light_attach_to_canvas(99, 999, 1);
+  timing.canvas_light_create(100, 1);
+  timing.canvas_light_set_enabled(100, false, 1);
+  timing.canvas_light_set_mode(100, 1, 1);
+  timing.canvas_light_set_shadow_enabled(100, true, 1);
+  timing.canvas_light_attach_to_canvas(100, 20, 1);
+  timing.canvas_light_set_texture(100, 900, 1);
+  check(timing.snapshot(1, 1).state.unsupported.empty(), "disabled and invalid attachments do not report");
+  timing.canvas_light_set_enabled(100, true, 2);
+  check(count(timing.snapshot(2, 2).state, Reason::CanvasLightDirectional) == 1,
+        "directional report appears when enabled and attached");
+  timing.canvas_light_set_mode(100, 0, 3);
+  const auto unavailable = timing.snapshot(3, 3).state;
+  check(count(unavailable, Reason::CanvasLightTexture) == 1 &&
+        count(unavailable, Reason::CanvasLightShadow) == 0, "unavailable point texture report");
+
+  rs::Mirror legacy;
+  legacy.set_canvas2d(2);
+  legacy.set_root(10,20,rs2::kIdentityXform);
+  legacy.canvas_light_create(100,1);
+  legacy.canvas_light_set_mode(100,1,1);
+  legacy.canvas_light_set_shadow_enabled(100,true,1);
+  legacy.canvas_light_set_texture(100,900,1);
+  legacy.canvas_light_attach_to_canvas(100,20,1);
+  const auto v2 = legacy.snapshot(1,1).state;
+  check(v2.lights.empty() && v2.unsupported.size() == 1 &&
+        count(v2,Reason::CanvasLight) == 1, "version 2 keeps old attach report");
+  return failed;
+}
+
 }  // namespace
 
 int main(int argc, char **argv) {
@@ -1455,7 +1963,7 @@ int main(int argc, char **argv) {
   const bool wide_digest = mode == "digest-wide";
   fake::install();
   hooks_set_main_thread();
-  if (mode.empty() && test_skeletons()) return 1;
+  if (mode.empty() && (test_skeletons() || test_lights())) return 1;
   Server server;
   if (!server.arm()) {
     std::fprintf(stderr, "FAIL the fake server's table arms\n");

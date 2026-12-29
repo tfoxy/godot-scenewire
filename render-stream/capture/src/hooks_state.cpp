@@ -448,6 +448,22 @@ const HookSpec kSpecs[] = {
     {kSkeletonBone, "skeleton_bone_set_transform_2d", thunk_ptr<kSkeletonBone>()},
     {kSkeletonBase, "skeleton_set_base_transform_2d", thunk_ptr<kSkeletonBase>()},
     {kSkeletonBatch, "skeleton_set_bone_transforms_2d", thunk_ptr<kSkeletonBatch>()},
+    {kLightCreate, "canvas_light_create", thunk_ptr<kLightCreate>()},
+    {kLightMode, "canvas_light_set_mode", thunk_ptr<kLightMode>()},
+    {kLightEnabled, "canvas_light_set_enabled", thunk_ptr<kLightEnabled>()},
+    {kLightScale, "canvas_light_set_texture_scale", thunk_ptr<kLightScale>()},
+    {kLightTransform, "canvas_light_set_transform", thunk_ptr<kLightTransform>()},
+    {kLightTexture, "canvas_light_set_texture", thunk_ptr<kLightTexture>()},
+    {kLightOffset, "canvas_light_set_texture_offset", thunk_ptr<kLightOffset>()},
+    {kLightColor, "canvas_light_set_color", thunk_ptr<kLightColor>()},
+    {kLightHeight, "canvas_light_set_height", thunk_ptr<kLightHeight>()},
+    {kLightEnergy, "canvas_light_set_energy", thunk_ptr<kLightEnergy>()},
+    {kLightZRange, "canvas_light_set_z_range", thunk_ptr<kLightZRange>()},
+    {kLightLayerRange, "canvas_light_set_layer_range", thunk_ptr<kLightLayerRange>()},
+    {kLightItemMask, "canvas_light_set_item_cull_mask", thunk_ptr<kLightItemMask>()},
+    {kLightBlend, "canvas_light_set_blend_mode", thunk_ptr<kLightBlend>()},
+    {kLightShadow, "canvas_light_set_shadow_enabled", thunk_ptr<kLightShadow>()},
+    {kItemLightMask, "canvas_item_set_light_mask", thunk_ptr<kItemLightMask>()},
 };
 }  // namespace hooks_impl
 

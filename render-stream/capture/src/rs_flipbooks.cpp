@@ -479,6 +479,7 @@ std::shared_ptr<const Captured> Host::project(const Captured &capture) {
   view->state.materials = projection_tables_.materials;
   view->state.shaders = projection_tables_.shaders;
   view->state.globals = projection_tables_.globals;
+  for (auto &light : view->state.lights) light.texture = id(light.texture);
   if (!frame) return view;
   auto wire_frame = std::make_shared<Frame>();
   wire_frame->serial = frame->serial;
