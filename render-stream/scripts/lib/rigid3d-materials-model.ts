@@ -2,26 +2,183 @@
 // by the objects A and B, one cutout texture of sixteen blocks, and the 2D HUD.
 // It is written from the scene's own tables of geometry, colors and states, not
 // from the Godot fixture that draws the same scene, so that the two can disagree.
-import {
-  type CameraArgument,
-  CENTER_ROUNDING,
-  cameraPose,
-  drawnShifted,
-  HEIGHT,
-  HUD_RECT,
-  type HudPlace,
-  hudContains,
-  matches,
-  PERMITTED_SHIFT,
-  type Picture,
-  type Point,
-  type Pose,
-  projectPolygon,
-  type Rgba,
-  type Vec3,
-  type Verdict,
-  WIDTH,
-} from "./rigid3d-checks";
+type Point = [number, number];
+type Vec3 = [number, number, number];
+type Pose = [Vec3, Vec3, Vec3, Vec3]; // Godot basis columns, then origin
+type CameraArgument = [number, number, number, number, number, number];
+type Rgba = [number, number, number, number];
+type Verdict = "pass" | "fail" | "unknown";
+interface Picture {
+  width: number;
+  height: number;
+  data: Uint8Array;
+  sha256: string;
+}
+
+const WIDTH = 640;
+const HEIGHT = 360;
+const HUD_RECT = [308, 148, 332, 160] as const;
+const COLOR_TOLERANCE = 8;
+const EDGE_TOLERANCE = 2;
+// A renderer may draw the whole 3D picture shifted, this far at most: a color change
+// may lie EDGE_TOLERANCE from its edge, and pixel centers alone place it up to half a
+// pixel diagonal off.
+const PERMITTED_SHIFT = EDGE_TOLERANCE - Math.SQRT1_2;
+// The search for such a shift splits no rectangle of shifts with both half sides
+// this or less. It accepts what is left of one if its middle explains the picture
+// with the content's rounding grown by the larger half side, so that rounding in
+// this search fails no right picture. What passes only that way is drawn by a
+// permitted shift with a rounding less than 0.00003 px over CENTER_ROUNDING.
+const SHIFT_LIMIT = 0.00001;
+// How far from a pixel center, in x and y, a renderer may sample that pixel.
+const CENTER_ROUNDING = 0.01;
+
+// Camera3D uses YXZ Euler order, with local -Z forward. Angles are in degrees.
+function cameraPose(argument: CameraArgument): Pose {
+  const [x, y, z, yaw, pitch, roll] = argument;
+  const [a, b, c] = [yaw, pitch, roll].map((v) => (v * Math.PI) / 180);
+  const rotate = ([vx, vy, vz]: Vec3): Vec3 => {
+    const rx = Math.cos(c) * vx - Math.sin(c) * vy;
+    const ry = Math.sin(c) * vx + Math.cos(c) * vy;
+    const py = Math.cos(b) * ry - Math.sin(b) * vz;
+    const pz = Math.sin(b) * ry + Math.cos(b) * vz;
+    return [
+      Math.cos(a) * rx + Math.sin(a) * pz,
+      py,
+      -Math.sin(a) * rx + Math.cos(a) * pz,
+    ];
+  };
+  return [rotate([1, 0, 0]), rotate([0, 1, 0]), rotate([0, 0, 1]), [x, y, z]];
+}
+
+function dot(a: Vec3, b: Vec3): number {
+  return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
+function subtract(a: Vec3, b: Vec3): Vec3 {
+  return [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+}
+function hudContains(x: number, y: number): boolean {
+  return (
+    x >= HUD_RECT[0] && x < HUD_RECT[2] && y >= HUD_RECT[1] && y < HUD_RECT[3]
+  );
+}
+
+function clipDepth(polygon: Vec3[], depth: number, near: boolean): Vec3[] {
+  const result: Vec3[] = [];
+  const inside = (p: Vec3) => (near ? p[2] >= depth : p[2] <= depth);
+  for (let i = 0; i < polygon.length; i++) {
+    const a = polygon[i];
+    const b = polygon[(i + 1) % polygon.length];
+    if (inside(a)) result.push(a);
+    if (inside(a) !== inside(b)) {
+      const t = (depth - a[2]) / (b[2] - a[2]);
+      result.push([a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1]), depth]);
+    }
+  }
+  return result;
+}
+/** A convex polygon of the world in the picture, cut at the near and far limits. */
+function projectPolygon(camera: Pose, corners: readonly Vec3[]): Point[] {
+  const polygon = corners.map((corner): Vec3 => {
+    const p = subtract(corner, camera[3]);
+    return [dot(p, camera[0]), dot(p, camera[1]), -dot(p, camera[2])];
+  });
+  return clipDepth(clipDepth(polygon, 0.1, true), 20, false).map(
+    ([x, y, z]) => [320 + (180 * x) / z, 180 - (180 * y) / z],
+  );
+}
+
+/**
+ * Whether one permitted shift, x and y in pixels, explains a picture. Only the
+ * shifts with x in `xs` and y in `ys` are searched, so no other may explain it.
+ * `explains` says whether a shift does, with each pixel of the 3D content sampled
+ * within `content` of where the shift takes it from. A rectangle of shifts is
+ * ruled out with `content` grown by its larger half side. It is accepted when its
+ * middle is a permitted shift that explains the picture with a renderer's
+ * rounding, or at SHIFT_LIMIT as said there. Every middle lies inside `xs` and
+ * `ys`, on neither end.
+ */
+function someShift(
+  xs: [number, number],
+  ys: [number, number],
+  explains: (dx: number, dy: number, content: number) => boolean,
+): boolean {
+  const search = (x: number, y: number, w: number, h: number): boolean => {
+    const nearest = [
+      Math.max(Math.abs(x) - w, 0),
+      Math.max(Math.abs(y) - h, 0),
+    ];
+    if (Math.hypot(...nearest) > PERMITTED_SHIFT) return false;
+    const size = Math.max(w, h);
+    if (!explains(x, y, size + CENTER_ROUNDING)) return false;
+    if (size <= SHIFT_LIMIT) return true;
+    if (Math.hypot(x, y) <= PERMITTED_SHIFT && explains(x, y, CENTER_ROUNDING))
+      return true;
+    const [p, q] = [w / 2, h / 2];
+    return [-q, q].some((dy) =>
+      [-p, p].some((dx) => search(x + dx, y + dy, p, q)),
+    );
+  };
+  const [[x0, x1], [y0, y1]] = [xs, ys];
+  return (
+    x0 < x1 &&
+    y0 < y1 &&
+    search((x0 + x1) / 2, (y0 + y1) / 2, (x1 - x0) / 2, (y1 - y0) / 2)
+  );
+}
+
+/** A pixel center, and what the 3D content has to draw there. */
+type ShiftPixel<T> = readonly [x: number, y: number, shows: T];
+/** A place where a picture can have the HUD. */
+interface HudPlace<T> {
+  /** Whole pixels from the HUD's own place. */
+  moved: Point;
+  /**
+   * The pixels beside the HUD at this place that a shift can change. The search
+   * reorders them.
+   */
+  pixels: ShiftPixel<T>[];
+}
+/**
+ * Whether one permitted shift of the 3D content draws every pixel of one of the
+ * places, `content` saying whether the content has what a pixel shows within
+ * `half` of a point. The content is rounded pixel by pixel, the moved HUD as a
+ * whole, by one offset of up to CENTER_ROUNDING in x and in y. A HUD (kx, ky)
+ * whole pixels from its place moved along, by a shift within half a pixel and
+ * that rounding of (kx, ky), and only those shifts are searched; one in its
+ * place may also have stayed there, under any shift.
+ */
+function drawnShifted<T>(
+  places: readonly HudPlace<T>[],
+  content: (shows: T, at: Point, half: number) => boolean,
+): boolean {
+  const r = CENTER_ROUNDING;
+  return places.some(({ moved, pixels }) => {
+    const stayed = moved[0] === 0 && moved[1] === 0;
+    // The shifts along one axis under which the HUD can be at this place.
+    const range = (k: number): [number, number] =>
+      stayed
+        ? [-PERMITTED_SHIFT, PERMITTED_SHIFT]
+        : [
+            Math.max(k - 0.5 - r, -PERMITTED_SHIFT),
+            Math.min(k + 0.5 + r, PERMITTED_SHIFT),
+          ];
+    return someShift(range(moved[0]), range(moved[1]), (dx, dy, half) => {
+      const failed = pixels.findIndex(
+        ([x, y, shows]) => !content(shows, [x - dx, y - dy], half),
+      );
+      // The pixel that ruled this shift out likely rules out the next one too.
+      if (failed > 0) pixels.unshift(...pixels.splice(failed, 1));
+      return failed < 0;
+    });
+  });
+}
+
+function matches(data: Uint8Array, index: number, color: Rgba): boolean {
+  return color.every(
+    (v, i) => Math.abs(v - data[index * 4 + i]) <= COLOR_TOLERANCE,
+  );
+}
 
 /** "R" is reached from "1" by the host's control. It is no step after "4". */
 export type MaterialsState = "0" | "1" | "2" | "3" | "4" | "R";
