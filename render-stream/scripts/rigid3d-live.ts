@@ -534,7 +534,6 @@ async function play() {
         "-B",
         "render-stream/scripts/lib/rigid3d-wait.py",
         journal(p.name),
-        "--end-after-ready",
         "--pid",
         String(p.engine.pid),
       ]);

@@ -197,9 +197,6 @@ over the `ws` and `wt` carriers; needs `build-rs-net.sh`), `run-g7x-*.sh` (the G
 correctness checks, page-level sabotages and native reference shots), and the benches `bench-capture-scale.sh`, `bench-instr.sh` and
 `bench-live-scale.sh`, each with its header usage.
 
-- `run-rigid3d.sh`: a relay ended by SIGKILL loses its queued rows, and the runner fails the leg.
-- `run-rigid3d.sh`: an unreadable process that left the runner's session is not found.
-
 ### Capture instruction-count bench
 
 `bench-capture-instr.sh` compares two built Linux x86-64 capture extensions using Valgrind Callgrind.

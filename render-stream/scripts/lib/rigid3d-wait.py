@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Bounded, event-driven waits for fixture records and owned child processes."""
+"""Stop a receiver between two pictures, within a time limit and without polling."""
 import argparse
 import ctypes
 import errno
@@ -21,7 +21,7 @@ def records(path):
             if line.strip() and line.endswith(b"\n")]
 
 
-def wait_for(directory, predicate, timeout, pid=None):
+def wait_for(directory, predicate, timeout, pid):
     fd = LIBC.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
     if fd < 0:
         raise OSError(ctypes.get_errno(), "inotify_init1")
@@ -29,25 +29,24 @@ def wait_for(directory, predicate, timeout, pid=None):
     try:
         if LIBC.inotify_add_watch(fd, os.fsencode(directory), WATCH) < 0:
             raise OSError(ctypes.get_errno(), "inotify_add_watch")
-        if pid is not None:
-            try:
-                proc = os.pidfd_open(pid)
-            except OSError as error:
-                # Same reaped-leader check as pidfd_wait.
-                if error.errno == errno.EINVAL:
-                    try:
-                        os.stat(f"/proc/{pid}")
-                    except FileNotFoundError:
-                        pass
-                    else:
-                        raise
-                elif not isinstance(error, ProcessLookupError):
+        try:
+            proc = os.pidfd_open(pid)
+        except OSError as error:
+            # A leader already reaped by its parent.
+            if error.errno == errno.EINVAL:
+                try:
+                    os.stat(f"/proc/{pid}")
+                except FileNotFoundError:
+                    pass
+                else:
                     raise
-                # A final record may already have been flushed.
-                result = predicate()
-                if result:
-                    return result
-                raise TimeoutError("process exited before observation") from None
+            elif not isinstance(error, ProcessLookupError):
+                raise
+            # A final record may already have been flushed.
+            result = predicate()
+            if result:
+                return result
+            raise TimeoutError("process exited before observation") from None
         deadline = time.monotonic() + timeout
 
         def remaining():
@@ -60,8 +59,7 @@ def wait_for(directory, predicate, timeout, pid=None):
         # deadline, which a descriptor that stays ready would otherwise never reach.
         result = predicate()
         while not result:
-            ready, _, _ = select.select([fd] + ([] if proc is None else [proc]),
-                                        [], [], remaining())
+            ready, _, _ = select.select([fd, proc], [], [], remaining())
             if not ready:
                 raise TimeoutError("observation deadline")
             if fd in ready:
@@ -114,46 +112,14 @@ def end_after_ready(path, pid, timeout):
     return wait_for(path.parent, complete, max(0, deadline - time.monotonic()), pid)
 
 
-def matches(row, filters):
-    return all(row.get(key) == value for key, value in filters.items())
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("path", type=Path)
-    parser.add_argument("--match", type=json.loads, default={})
-    parser.add_argument("--after", type=json.loads)
-    parser.add_argument("--count", type=int, default=1)
+    parser.add_argument("path", type=Path, help="the receiver's journal")
+    parser.add_argument("--pid", type=int, required=True)
     parser.add_argument("--timeout", type=float, default=60)
-    parser.add_argument("--pid", type=int)
-    parser.add_argument("--object", action="store_true")
-    parser.add_argument("--file", action="store_true")
-    parser.add_argument("--end-after-ready", action="store_true")
     args = parser.parse_args()
-
-    def predicate():
-        if args.file:
-            return args.path.is_file() and args.path.stat().st_size > 0
-        if args.object:
-            try:
-                row = json.loads(args.path.read_bytes())
-                return row if matches(row, args.match) else None
-            except (FileNotFoundError, json.JSONDecodeError):
-                return None
-        rows = records(args.path)
-        if args.after is not None:
-            boundary = next((i for i, row in enumerate(rows) if matches(row, args.after)), None)
-            if boundary is None:
-                return None
-            rows = rows[boundary + 1:]
-        selected = [row for row in rows if matches(row, args.match)]
-        return selected[args.count - 1] if len(selected) >= args.count else None
-
     try:
-        if args.end_after_ready:
-            result = end_after_ready(args.path, args.pid, args.timeout)
-        else:
-            result = wait_for(args.path.parent, predicate, args.timeout, args.pid)
+        result = end_after_ready(args.path, args.pid, args.timeout)
     except TimeoutError as error:
         parser.exit(2, f"inconclusive: {args.path.name}: {error}\n")
     print(json.dumps(result))

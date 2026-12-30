@@ -824,37 +824,3 @@ export function scoreMaterials(
     ? { verdict: "unknown", reason: model.unknown, differing, regions }
     : { verdict: "pass", differing, regions };
 }
-
-/** The four clicks of the scene, in order, from state "0" on. */
-export const MATERIALS_CLICK_POINTS: readonly Point[] = [
-  [290, 200],
-  [350, 145],
-  [405, 215],
-  [350, 145],
-];
-const HUD_POINT: Point = [320, 154];
-
-/**
- * The driver's gate before and after a click: the four click points and the HUD
- * show the state, at the default camera. It needs no host transcript.
- */
-export function materialsClickPictureMatches(
-  picture: Picture,
-  state: MaterialsState,
-): boolean {
-  if (
-    picture.width !== WIDTH ||
-    picture.height !== HEIGHT ||
-    picture.data.length !== WIDTH * HEIGHT * 4
-  )
-    return false;
-  const scene = materialsScene(state);
-  const camera = cameraPose([0, 0, 0, 0, 0, 0]);
-  return [...MATERIALS_CLICK_POINTS, HUD_POINT].every(([x, y]) =>
-    matches(
-      picture.data,
-      y * WIDTH + x,
-      sample(scene, camera, x + 0.5, y + 0.5).color,
-    ),
-  );
-}
