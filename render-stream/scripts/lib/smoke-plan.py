@@ -248,6 +248,10 @@ def runs(targets, m, sabotage, tier="smoke"):
         out.append({"id": "bench-instr", "kind": "bench-instr"})
     if "receiver-wt" in targets:  # after the setup phase: it runs build-capture.sh again, ahead of the gates
         out.append({"id": "receiver-wt", "kind": "receiver-wt", "phase": "native"})
+    if "rigid3d-replay" in targets:
+        out.append({"id": "rigid3d-replay", "kind": "rigid3d-replay", "phase": "native"})
+    if "input-godot" in targets:
+        out.append({"id": "input-godot", "kind": "input-godot"})
     for core in u["cores"]:
         gates = [g for g in order if f"native:{g}@{core}" in targets]
         for g in gates:
@@ -436,7 +440,7 @@ def self_test(m):
               and {"id": "macos", "kind": "macos", "phase": "setup"} in net["runs"])
     # the adapter's receiver legs: what a change to the Rust it links can reach
     receivers = expand("native:*@rust", uni) | expand("g7:*@*", uni) | expand("g7live:*@native", uni)
-    receivers |= expand("g7x:*", uni) | {"receiver-wt", "cargo:render-stream/rs-wt-client",
+    receivers |= expand("g7x:*", uni) | {"receiver-wt", "rigid3d-replay", "cargo:render-stream/rs-wt-client",
                                          "cargo:render-stream/rs-core-capi"}
     vendored = P("render-stream/rs-net/vendor/wtransport/src/lib.rs")
     check("vendored wtransport reaches the net, client and receiver checks",
@@ -461,6 +465,22 @@ def self_test(m):
                  "capture/src/rs_audio_hub.cpp"):
         check(f"{path} reaches the WebTransport receiver run",
               "receiver-wt" in P("render-stream/" + path)["targets"])
+    for path in ("receiver/receiver.gd", "receiver/tests/rigid3d/replay-materials-peer.py",
+                 "rs-core/src/rigid3d/mod.rs", "rs-core/test/rigid3d/replay.rs24", "rs-core-capi/src/lib.rs",
+                 "capture/src/rs_rigid3d.h", "fixtures/rigid3d/rigid3d.gd", "fixtures/rigid3d-adapter/adapter.gd",
+                 "scripts/lib/rigid3d-stall-probe.py", "scripts/lib/gamescope.sh"):
+        replayed = P("render-stream/" + path)
+        check(f"{path} reaches the rigid 3D replays",
+              {"id": "rigid3d-replay", "kind": "rigid3d-replay", "phase": "native"} in replayed["runs"])
+    for path in ("render-stream/rs-audio/src/lib.rs", "packages/canvas-rs/rust-draw-list/src/lib.rs"):
+        check(f"{path}, linked into the receiver's adapter, reaches the rigid 3D replays",
+              "rigid3d-replay" in P(path)["targets"])
+    check("the rigid 3D vectors reach the capture's headless Godot test",
+          "capture-build" in P("render-stream/rs-core/test/rigid3d/hello.txt")["targets"])
+    for path in ("packages/input/godot/addons/gsw_input/pointer_injector.gd",
+                 "packages/input/godot/tests/pointer_selftest.gd", "scripts/test-godot.sh"):
+        check(f"{path} reaches the input addon's Godot self-tests",
+              {"id": "input-godot", "kind": "input-godot", "phase": "setup"} in P(path)["runs"])
     for path in ("rs-net/src/rtc/mod.rs", "rs-net/src/bin/rs-net-rtc-probe.rs",
                  "rs-net/vendor/str0m-rust-crypto/src/lib.rs", "rtc/page/index.html",
                  "rtc/run-browsers.ts", "scripts/rtc-g0.sh", "scripts/rtc-sizes.py", "scripts/lib/rtc-run.py",

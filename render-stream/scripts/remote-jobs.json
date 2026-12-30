@@ -58,7 +58,9 @@
     ["native-", 11],
     ["native-rust-gate8", 38],
     ["g7-", 18],
-    ["pure", 11]
+    ["pure", 11],
+    ["rigid3d-replay", 8],
+    ["input-godot", 1]
   ],
   "setup_minutes": [
     ["libcxx-control", 10],

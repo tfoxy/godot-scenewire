@@ -38,6 +38,9 @@ if [ "${test}" = 1 ]; then
 fi
 
 mkdir -p "${OUT}"
+# Two runs of one checkout may build at the same time, and both write the files below.
+exec 9<"${EXT}"
+flock -x 9
 "${CXX}" -std=c++20 -O2 -fPIC -shared -fvisibility=hidden -fno-omit-frame-pointer \
   -Wall -Wextra -Werror \
   -I "${RS}/capture/vendor" -I "${EXT}" \

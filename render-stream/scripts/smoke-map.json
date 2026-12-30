@@ -1,6 +1,6 @@
 {
   "schema": "render-stream-smoke-map/1",
-  "doc": "GRT smoke tier (results/grt.md, scripts/validate-increment.sh): which validation targets a changed path can reach. Every rule whose paths match a changed file adds its reach (an 'exclusive' rule that matches first ends the search: a .md anywhere reaches nothing); a changed file that NO rule matches reaches every target ('*'): conservative by default. Targets: pure (the pure self-tests, always run), lock-tests, capture-build, pnpm-test, cargo:<crate dir>, receiver-wt, native:<gate>@<core>, g7:<group>@<receiver>, g7live:<group>@<receiver>, g7x:<group> (desktop g7-dev/g7-bench), none. '*' in a target pattern ranges over the universe below. Sabotage legs (native runs) run only when a changed path matches sabotage_paths or a changed file's content matches sabotage_content; otherwise they are skipped-by-tier (RS_SABOTAGE_TIER=skip). --milestone runs every target with sabotage.",
+  "doc": "GRT smoke tier (results/grt.md, scripts/validate-increment.sh): which validation targets a changed path can reach. Every rule whose paths match a changed file adds its reach (an 'exclusive' rule that matches first ends the search: a .md anywhere reaches nothing); a changed file that NO rule matches reaches every target ('*'): conservative by default. Targets: pure (the pure self-tests, always run), lock-tests, capture-build, pnpm-test, cargo:<crate dir>, receiver-wt, rigid3d-replay, input-godot, native:<gate>@<core>, g7:<group>@<receiver>, g7live:<group>@<receiver>, g7x:<group> (desktop g7-dev/g7-bench), none. '*' in a target pattern ranges over the universe below. Sabotage legs (native runs) run only when a changed path matches sabotage_paths or a changed file's content matches sabotage_content; otherwise they are skipped-by-tier (RS_SABOTAGE_TIER=skip). --milestone runs every target with sabotage.",
   "universe": {
     "native": [
       "gate-minus1",
@@ -52,7 +52,9 @@
       "windows",
       "macos",
       "rtc",
-      "receiver-wt"
+      "receiver-wt",
+      "rigid3d-replay",
+      "input-godot"
     ]
   },
   "sabotage_paths": [
@@ -98,7 +100,9 @@
       "g7-native",
       "windows",
       "macos",
-      "rtc"
+      "rtc",
+      "rigid3d-replay",
+      "input-godot"
     ],
     "capable_doc": "Gate 7 source groups run the shared core checks. Gate 8 runs the browser client correctness fixtures on the CI browser renderer. Timing runs and the desktop Gate 7 controls stay local.",
     "refuse": {
@@ -380,6 +384,36 @@
       ],
       "reach": ["none"],
       "exclusive": true
+    },
+    {
+      "why": "The recorded rigid 3D streams played to the native receiver: the receiver, the Rust it links, the vectors, and the display the replays draw on",
+      "paths": [
+        "render-stream/receiver/**",
+        "render-stream/rs-core/**",
+        "render-stream/rs-core-capi/**",
+        "render-stream/rs-wt-client/**",
+        "render-stream/rs-net/vendor/wtransport/**",
+        "render-stream/rs-audio/**",
+        "packages/canvas-rs/rust-draw-list/**",
+        "render-stream/scripts/build-rs-core*.sh",
+        "render-stream/scripts/lib/receiver-engine.sh",
+        "render-stream/scripts/lib/gamescope.sh"
+      ],
+      "reach": ["rigid3d-replay"]
+    },
+    {
+      "why": "The rigid 3D vectors are also what the capture's headless Godot test serves and expects",
+      "paths": ["render-stream/rs-core/test/rigid3d/**"],
+      "reach": ["capture-build"]
+    },
+    {
+      "why": "The input addon's own Godot self-tests",
+      "paths": [
+        "packages/input/godot/**",
+        "packages/input/conformance/**",
+        "scripts/test-godot.sh"
+      ],
+      "reach": ["input-godot"]
     },
     {
       "why": "Rust canvas-items program pixels: executor, client shader helper and Rust-only pixel fixtures; the opt-in suite runs whole in every tier",
@@ -1613,7 +1647,7 @@
       "exclusive": true
     },
     {
-      "why": "Manual diagnostics, reference refreshers and the separate input addon test",
+      "why": "Manual diagnostics, reference refreshers, and the input addon's test script, whose run the rule above adds",
       "paths": [
         "scripts/profile-canvas-rust.mjs",
         "scripts/test-godot.sh",

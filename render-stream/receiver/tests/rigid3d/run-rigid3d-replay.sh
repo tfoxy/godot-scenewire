@@ -1,12 +1,16 @@
 #!/usr/bin/env bash
 # Replay native rigid 3D wire fixtures and transport controls on a private 640x360 display.
-# Usage: run-rigid3d-replay.sh /absolute/repo/artifacts/<new-run> [leg ...]
+# Usage: run-rigid3d-replay.sh /absolute/<new-run> [leg ...]
+# Inside the repo the run must be below artifacts/, which is ignored.
 set -euo pipefail
 
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 root="$(cd -- "$script_dir/../../../.." && pwd -P)"
 out="${1:-}"
-if [[ $# -lt 1 || "$out" != "$root"/artifacts/* || -e "$out" ]]; then
+allowed_out() {
+	[[ "$1" == "$root"/artifacts/* || ( "$1" == /* && "$1" != "$root" && "$1" != "$root"/* ) ]]
+}
+if ! allowed_out "$out" || [[ -e "$out" ]]; then
 	echo "usage: $0 $root/artifacts/<new-run> [leg ...]" >&2
 	exit 2
 fi
@@ -41,10 +45,10 @@ if [[ $# -gt 0 ]]; then
 fi
 mkdir -p -- "$out"
 out="$(realpath -- "$out")"
-case "$out" in
-	"$root"/artifacts/*) ;;
-	*) echo "replay artifacts must resolve below $root/artifacts" >&2; exit 2 ;;
-esac
+if ! allowed_out "$out"; then
+	echo "a run inside the repo must resolve below $root/artifacts" >&2
+	exit 2
+fi
 
 source "$root/render-stream/scripts/lib/gamescope.sh"
 receiver_prepare "$root/render-stream/receiver"
@@ -76,10 +80,6 @@ trap 'exit 143' TERM
 ensure_display() {
 	if "$display_started"; then
 		return
-	fi
-	if [[ "$GS_DISPLAY_MODE" != gamescope ]]; then
-		echo "rigid3d replay requires private headless gamescope" >&2
-		exit 2
 	fi
 	display_started=true
 	gs_start 640 360 "$out/gamescope"

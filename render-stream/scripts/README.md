@@ -276,6 +276,10 @@ bash render-stream/scripts/validate-increment.sh [--base main] [--out DIR] \
   Linux only, needs `cc`). Over each carrier it also plays the host's MP3 sample through a relay that
   holds the later part of the file, to check that it is heard while it arrives and asked for once.
   It is local only: no hosted job sets up Godot, the capture build and the adapter for it.
+- `rigid3d-replay` builds the native receiver's adapter and plays recorded rigid 3D streams to the receiver:
+  `receiver/tests/rigid3d/run-rigid3d-replay.sh` and `run-materials-replay.sh`, side by side
+  with the self-tests of their checkers. It needs no capture build. Hosted runs draw on Xvfb with llvmpipe.
+- `input-godot` runs the input addon's Godot self-tests (`pnpm test:input-godot`).
 - `canvas-pixel` builds the canvas-items test wasm and runs
   `render-stream/web/canvas-pixel/test/canvasItemsProgramPixel.test.ts` with
   `GSW_CANVAS_ITEMS_PIXEL=1`. Both tiers run every case; any failure fails the run. The run

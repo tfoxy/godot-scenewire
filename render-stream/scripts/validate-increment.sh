@@ -326,6 +326,11 @@ run_one() {
 		;;
 	capture-build)
 		launch "$dir" -- bash "$SCRIPT_DIR/build-capture.sh" >"$dir/run.log" 2>&1 || rc=$?
+		# CTest passes when a test skips, as this one does without the engine's release template. The
+		# hosted job has the template and must run it.
+		if grep 'rs_rigid3d_godot .*\*\*\*Skipped' "$dir/run.log" 2>/dev/null && [ "${GITHUB_ACTIONS:-}" = true ]; then
+			rc=1
+		fi
 		;;
 	cargo)
 		local crate cmd
@@ -355,6 +360,24 @@ run_one() {
 		launch "$dir" -- bash -c 'bash "$1" && bash "$2" --no-test && bash "$3" --out "$4"' _ \
 			"$SCRIPT_DIR/build-capture.sh" "$SCRIPT_DIR/build-rs-core-ext.sh" \
 			"$SCRIPT_DIR/test/run-receiver-wt.sh" "$dir/run" >"$dir/run.log" 2>&1 || rc=$?
+		;;
+	rigid3d-replay)
+		# The replays play recorded streams, so they need the receiver's adapter but no capture build.
+		# The project is imported once, then the two sets and the self-tests of their checkers run side
+		# by side. Each leg takes the quiet lock, and a part that fails does not stop the others.
+		launch "$dir" -- bash -c 'bash "$1/build-rs-core-ext.sh" --no-test && source "$1/lib/receiver-engine.sh" &&
+			receiver_prepare "$2" && receiver_import && mkdir -p "$3" || exit
+			bash "$2/tests/rigid3d/run-rigid3d-replay.sh" "$3/v1" >"$3/v1.log" 2>&1 & v1=$!
+			bash "$2/tests/rigid3d/run-materials-replay.sh" "$3/v2" >"$3/v2.log" 2>&1 & v2=$!
+			(cd "$2/tests/rigid3d" && python3 replay-rigid3d-peer.py --self-test &&
+				python3 replay-materials-peer.py self-test) >"$3/self-test.log" 2>&1 & checks=$!
+			rc=0; wait $v1 || rc=1; wait $v2 || rc=1; wait $checks || rc=1
+			tail -n 5 "$3/v1.log" "$3/v2.log" "$3/self-test.log"; exit $rc' _ \
+			"$SCRIPT_DIR" "$EXPERIMENT_DIR/receiver" "$dir/run" >"$dir/run.log" 2>&1 || rc=$?
+		;;
+	input-godot)
+		launch "$dir" -- bash "$Q" shared --label validate:input-godot -- \
+			bash -c "cd '$REPO_ROOT' && mise exec -- pnpm test:input-godot" >"$dir/run.log" 2>&1 || rc=$?
 		;;
 	bench-instr)
 		# R4: instruction counts, so load cannot disturb them: no timing lock, a shared one for the build
