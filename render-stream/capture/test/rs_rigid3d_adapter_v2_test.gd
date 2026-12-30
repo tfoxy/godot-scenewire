@@ -227,7 +227,11 @@ func _make_scene() -> void:
 	a.mesh = plate
 	a.position = Vector3(0, 0, -3)
 	a.material_override = red
-	root.add_child(a)
+	var mount := Node3D.new()
+	mount.position = Vector3(0.25, 0.25, -0.25)
+	mount.rotation.z = 0.25
+	root.add_child(mount)
+	mount.add_child(a)
 	b = MeshInstance3D.new()
 	b.mesh = plate
 	b.position = Vector3(2, 0, -5)
@@ -269,9 +273,10 @@ func _materials() -> bool:
 			and view.meshes[0].indices == arrays[Mesh.ARRAY_INDEX], "mesh arrays"):
 		return false
 	if not _expect(view.camera == camera.global_transform and view.fov == camera.fov
-			and view.near == camera.near and view.far == camera.far
-			and view.objects[0].transform == a.global_transform
-			and view.objects[1].transform == b.global_transform, "camera and poses"):
+			and view.near == camera.near and view.far == camera.far, "camera and pose"):
+		return false
+	if not _expect(view.objects[0].transform == a.global_transform
+			and view.objects[1].transform == b.global_transform, "wrong object world transform"):
 		return false
 	a.material_override = _cutout(texture)
 	if (not _expect(adapter.notify_changed(), "textured override")

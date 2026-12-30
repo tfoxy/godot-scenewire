@@ -285,6 +285,8 @@ func _make_scene() -> void:
 	root.add_child(camera)
 	camera.make_current()
 	mount = Node3D.new()
+	mount.position = Vector3(0.25, 0.25, -0.25)
+	mount.rotation.z = 0.25
 	root.add_child(mount)
 	for i in 2:
 		var instance := MeshInstance3D.new()
