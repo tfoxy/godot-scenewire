@@ -55,6 +55,7 @@ import {
   synthesizeGate2,
 } from "../lib/gate2-expected";
 import { type HookLine, textureLogDivergence } from "../lib/gate2b-checks";
+import { CACHE_CONTROL, getsVsFetches } from "../lib/gate2c-checks";
 import { checkCorruptCodedBody } from "../lib/gate2e-checks";
 import type { ResolvedRecording } from "../lib/render-stream-2";
 import {
@@ -466,6 +467,41 @@ async function textureLog16Cases(): Promise<void> {
 
 function pureCases(): void {
   const e = EXPECTED;
+  const gets = ["a".repeat(64), "b".repeat(64)].map(
+    (hash, index) =>
+      line({
+        frame: 1,
+        op: "http-get",
+        hash,
+        http_status: 200,
+        payload_bytes: 11 + index,
+      }) as HookLine,
+  );
+  const reorderedFetches = [...gets].reverse().map((get) => ({
+    hash: get.hash ?? "",
+    source: "http",
+    status: 200,
+    bytes: get.payload_bytes ?? 0,
+    verified: true,
+    headers: {
+      "Content-Type": "application/octet-stream",
+      "Cache-Control": CACHE_CONTROL,
+      ETag: `"${get.hash}"`,
+      "Content-Length": String(get.payload_bytes),
+    },
+  }));
+  const matching = getsVsFetches(gets, reorderedFetches);
+  const changed = getsVsFetches(gets, [
+    { ...reorderedFetches[0], bytes: 13 },
+    reorderedFetches[1],
+  ]);
+  assert(
+    "GETs match reordered fetches by hash and detect a changed byte count",
+    matching.length === 0 &&
+      changed.length === 1 &&
+      changed[0].includes("host sent 12 B, receiver read 13 B"),
+    JSON.stringify({ matching, changed }),
+  );
   const draw = (
     sample: Partial<NonNullable<Gate2Draw["sample"]>>,
     rect = [0, 0, 32, 32],

@@ -741,7 +741,7 @@ export function coldFetchedHashes(
   );
 }
 
-/** http-gets-match-fetches (pure): the host's GETs and the receiver's http fetches, in order. */
+/** http-gets-match-fetches (pure): the host's GETs and the receiver's http fetches, matched by hash. */
 export function getsVsFetches(
   gets: readonly HookLine[],
   fetches: readonly G2cFetch[],
@@ -769,9 +769,19 @@ export function getsVsFetches(
     out.push(
       `${gets.length} GETs on the host, ${http.length} http fetches${httpCache ? " (first per hash; the rest are the browser's HTTP cache)" : ""}`,
     );
-  for (let i = 0; i < Math.min(gets.length, http.length); i++) {
-    const g = gets[i];
-    const f = http[i];
+  const orderedGets = [...gets].sort((a, b) =>
+    (a.hash ?? "").localeCompare(b.hash ?? ""),
+  );
+  const orderedFetches = [...http].sort((a, b) =>
+    (a.hash ?? "").localeCompare(b.hash ?? ""),
+  );
+  for (
+    let i = 0;
+    i < Math.min(orderedGets.length, orderedFetches.length);
+    i++
+  ) {
+    const g = orderedGets[i];
+    const f = orderedFetches[i];
     if (g.hash !== f.hash || g.http_status !== f.status)
       out.push(
         `#${i}: host GET ${g.hash?.slice(0, 12)} ${g.http_status}, receiver ${f.hash?.slice(0, 12)} ${f.status}`,
@@ -1602,7 +1612,7 @@ export function checkHttpGetsMatchFetches(evals: Evals): G2bCheck {
   }
   return check(
     "http-gets-match-fetches",
-    'on every g2c live leg that must succeed, the host\'s GET log (http-get lines) equals the receiver\'s http fetch list hash for hash and byte for byte, in order; every hash is fetched at most once per receiver process; every fetch is a verified 200 with Content-Type application/octet-stream, Cache-Control private, max-age=31536000, immutable, ETag "<hash>" ("<hash>-zstd" or "-gzip" for a coded body, G8kz) and the right Content-Length (the host\'s coded_bytes for a coded body); the summary counts the same GETs',
+    'on every g2c live leg that must succeed, the host\'s GET log (http-get lines) equals the receiver\'s http fetch list hash for hash and byte for byte, matched by hash, in any order; every hash is fetched at most once per receiver process; every fetch is a verified 200 with Content-Type application/octet-stream, Cache-Control private, max-age=31536000, immutable, ETag "<hash>" ("<hash>-zstd" or "-gzip" for a coded body, G8kz) and the right Content-Length (the host\'s coded_bytes for a coded body); the summary counts the same GETs',
     problems,
     `GETs per leg: ${notes.join(", ")}`,
     G2C_GOOD.map((l) =>

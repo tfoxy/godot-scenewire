@@ -90,4 +90,7 @@ echo "run-rs-ws-interop: Godot interop (http_selftest.gd)"
 RS_WS_ECHO_PORT="${PORT}" RS_WS_ECHO_AUTH_PORT="${AUTH_PORT}" RS_WS_ECHO_AUTH_TOKEN="${AUTH_TOKEN}" \
 	"$RECEIVER_EDITOR" --headless --path "$RECEIVER_DIR" --script res://tests/http_selftest.gd
 
+echo "run-rs-ws-interop: parallel HTTP fetcher (fetcher_parallel_selftest.gd)"
+"$RECEIVER_EDITOR" --headless --path "$RECEIVER_DIR" --script res://tests/fetcher_parallel_selftest.gd
+
 echo "run-rs-ws-interop: all interop tests passed"

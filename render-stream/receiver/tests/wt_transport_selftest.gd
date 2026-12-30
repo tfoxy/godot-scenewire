@@ -239,7 +239,8 @@ func _fetcher_checks() -> void:
 	var session := Session.new()
 	var fetcher: RsResourceFetcher = _fetcher(session)
 	fetcher.start(["aa", "bb", "cc"])
-	_check(session.requests == [["/resources/sha256/aa", "token", "zstd, gzip"]], "one GET at a time: %s" % str(session.requests))
+	_check(session.requests == [["/resources/sha256/aa", "token", "zstd, gzip"],
+		["/resources/sha256/bb", "token", "zstd, gzip"], ["/resources/sha256/cc", "token", "zstd, gzip"]], "three GETs at once: %s" % str(session.requests))
 	_check(not fetcher.poll(), "waits for the reply")
 	session.reply(1, 200, plain)
 	session.reply(2, 200, zstd, 2)
@@ -252,6 +253,41 @@ func _fetcher_checks() -> void:
 	_check(fetcher.results[0]["headers"] == {"Content-Length": str(plain.size())}
 			and fetcher.results[1]["headers"] == {"Content-Length": str(zstd.size()), "Content-Encoding": "zstd"}, "headers")
 	_check(fetcher.connects() == 0 and not fetcher.session_lost(), "no HTTP connection")
+
+	session = Session.new()
+	fetcher = _fetcher(session)
+	var hashes: Array[String] = ["aa", "bb", "cc", "dd", "ee", "ff"]
+	fetcher.start(hashes)
+	_check(session.requests.size() == 4, "four GETs outstanding, two queued")
+	session.reply(4, 200, "dd".to_utf8_buffer())
+	session.reply(2, 200, "bb".to_utf8_buffer())
+	_check(not fetcher.poll() and fetcher.results.is_empty() and session.requests.size() == 6,
+		"two out-of-order replies free two slots and wait for the earlier results")
+	session.reply(6, 200, "ff".to_utf8_buffer())
+	session.reply(3, 200, "cc".to_utf8_buffer())
+	session.reply(1, 200, "aa".to_utf8_buffer())
+	session.reply(5, 200, "ee".to_utf8_buffer())
+	_check(fetcher.poll() and fetcher.error == "" and fetcher.results.map(func(row: Dictionary) -> String: return row["hash"]) == hashes,
+		"six replies in requested order")
+	_check(fetcher.results.all(func(row: Dictionary) -> bool:
+		var data: PackedByteArray = row["data"]
+		return data.get_string_from_ascii() == row["hash"]), "each reply is routed to its request")
+	fetcher.cancel()
+
+	session = Session.new()
+	fetcher = _fetcher(session)
+	fetcher.max_body_bytes = 2
+	fetcher.start(hashes)
+	_check(session.requests.size() == 4, "four limited GETs outstanding")
+	session.reply(1, 200, "aa".to_utf8_buffer())
+	_check(not fetcher.poll() and fetcher.results.size() == 1 and fetcher.results[0]["data"] == "aa".to_utf8_buffer()
+			and fetcher.error == "" and session.requests.size() == 5, "body exactly at the limit succeeds")
+	session.reply(2, 200, "bbb".to_utf8_buffer())
+	var limited_done: bool = fetcher.poll()
+	_check(limited_done and fetcher.error.begins_with("resource-invalid") and fetcher.results.size() == 2
+			and fetcher.results[1]["data"] == PackedByteArray(), "one byte over the limit fails without retaining the body")
+	_check(session.cancelled == [5, 3, 4] and session.requests.size() == 5, "oversized reply cancels the other streams")
+	fetcher.cancel()
 
 	session = Session.new()
 	fetcher = _fetcher(session)
@@ -277,7 +313,8 @@ func _fetcher_checks() -> void:
 		fetcher.start(["aa", "bb"])
 		session.reply(1, status)
 		_check(fetcher.poll() and fetcher.error.begins_with("resource-unavailable") and fetcher.error.contains("answered HTTP %d" % status)
-				and fetcher.results.size() == 1 and session.requests.size() == 1 and not fetcher.session_lost(), "HTTP %d: %s" % [status, fetcher.error])
+				and fetcher.results.size() == 1 and session.requests.size() == 2 and session.cancelled == [2]
+				and not fetcher.session_lost(), "HTTP %d: %s" % [status, fetcher.error])
 
 	session = Session.new()
 	fetcher = _fetcher(session)
@@ -288,6 +325,27 @@ func _fetcher_checks() -> void:
 	_check(not fetcher.poll() and session.requests.size() == 2, "and asks again")
 	session.reply(2, 200, plain)
 	_check(fetcher.poll() and fetcher.error == "" and fetcher.results.size() == 1, "after the back-off")
+
+	session = Session.new()
+	fetcher = _fetcher(session)
+	fetcher.start(["aa", "bb", "cc", "dd", "ee"])
+	var first_start_us: int = RsWire.as_int(fetcher._slots[0]._current["start_us"])
+	session.reply(2, 503)
+	_check(not fetcher.poll() and fetcher.retry_hash() == "bb" and session.cancelled == [1, 3, 4], "503 stops the other streams")
+	_check(not fetcher.poll() and session.requests.size() == 4, "no new streams during back-off")
+	OS.delay_msec(300)
+	_check(not fetcher.poll() and session.requests.size() == 5 and session.requests.back()[0] == "/resources/sha256/bb",
+		"the blocked GET retries alone")
+	for id: int in range(5, 9):
+		session.reply(id, 200, plain)
+		_check(not fetcher.poll() and session.requests.size() == id + 1, "one next GET after reply %d" % id)
+	session.reply(9, 200, plain)
+	_check(fetcher.poll() and fetcher.error == "" and fetcher.results.map(func(row: Dictionary) -> String: return row["hash"]) == ["aa", "bb", "cc", "dd", "ee"],
+		"throttled replies retain their requested order")
+	_check(not fetcher.results.is_empty() and RsWire.as_int(fetcher.results[0]["start_us"]) == first_start_us, "interrupted GET retains its first start time")
+	fetcher.start(hashes)
+	_check(session.requests.size() == 13, "a new queue uses four slots again")
+	fetcher.cancel()
 
 	session = Session.new()
 	fetcher = _fetcher(session, 20)
@@ -309,6 +367,20 @@ func _fetcher_checks() -> void:
 
 	session = Session.new()
 	fetcher = _fetcher(session)
+	fetcher.start(hashes)
+	fetcher.retain_needed(["bb", "cc", "ee"])
+	_check(session.cancelled == [1, 4], "superseded running GETs cancelled")
+	session.reply(1, 200, "stale".to_utf8_buffer())
+	session.reply(2, 200, plain)
+	_check(not fetcher.poll() and session.requests.size() == 5 and session.requests.back()[0] == "/resources/sha256/ee",
+		"only the wanted queued GET starts")
+	session.reply(5, 200, plain)
+	session.reply(3, 200, plain)
+	_check(fetcher.poll() and fetcher.error == "" and fetcher.results.map(func(row: Dictionary) -> String: return row["hash"]) == ["bb", "cc", "ee"],
+		"only wanted replies survive")
+
+	session = Session.new()
+	fetcher = _fetcher(session)
 	fetcher.start(["aa"])
 	session.reply(1, 503)
 	_check(not fetcher.poll(), "backing off")
@@ -317,14 +389,19 @@ func _fetcher_checks() -> void:
 
 	session = Session.new()
 	fetcher = _fetcher(session)
-	fetcher.start(["aa", "bb"])
-	session.replies.append({"id": 1, "error": "session closed"})
+	fetcher.start(hashes)
+	session.reply(1, 200, plain)
+	_check(not fetcher.poll() and fetcher.results.size() == 1 and session.requests.size() == 5,
+		"one result, four streams running before the session ends")
+	session.replies.append({"id": 3, "error": "session closed"})
+	session.replies.append({"id": 4, "error": "session closed"})
 	_check(fetcher.poll() and fetcher.error.begins_with("resource-unavailable") and fetcher.error.contains("session closed")
-			and fetcher.session_lost(), "the session ended: " + fetcher.error)
+			and fetcher.session_lost() and session.cancelled == [5, 2, 4] and fetcher.results.size() == 2, "the session ended: " + fetcher.error)
+	_check(fetcher.poll() and fetcher.results.size() == 2 and session.requests.size() == 5, "one reported failure for the lost session")
 	fetcher.cancel()
 	_check(not fetcher.session_lost(), "cancel forgets it")
 	fetcher.start(["aa"])
-	session.replies.append({"id": 2, "error": "the stream was reset"})
+	session.replies.append({"id": 6, "error": "the stream was reset"})
 	_check(fetcher.poll() and not fetcher.session_lost() and fetcher.error.contains("reset"), "a failed stream is not a lost session")
 
 
@@ -362,17 +439,19 @@ func _receiver_checks() -> void:
 		_check(view.finished_by == want and took >= 90 and took < 1000, "%s: %s after %d ms" % [phase, view.finished_by, took])
 		view.free()
 
-	# The session ends under a pending GET: the close is what gets reported, not the fetch.
+	# The session ends under four pending GETs: the close is what gets reported, not the fetches.
 	var session := Session.new()
 	var view: View = _streaming_view(session)
 	var fetcher: RsResourceFetcher = view.get("_fetcher")
 	view.set("_pending_apply", {"entry": {"seq": 1}, "meta": {}, "resources": view._empty_resources()})
-	fetcher.start(["aa"])
+	fetcher.start(["aa", "bb", "cc", "dd"])
 	session.replies.append({"id": 1, "error": "session closed"})
+	session.replies.append({"id": 2, "error": "session closed"})
 	view._process_live()
 	var held: Dictionary = view.get("_pending_apply")
 	_check(view.failures.is_empty() and not held.is_empty(), "held for the close: %s" % str(view.failures))
 	session.current = CLOSED
+	view._process_live()
 	view._process_live()
 	_check(view.failures == ["live-disconnected"], "the close: %s" % str(view.failures))
 	view.free()
@@ -649,12 +728,13 @@ func _adapter_checks() -> void:
 	old.start(["bb"])
 	_check(client.open(_silent_url(), 1 << 20) == OK, "a reconnect")
 	var next: RsResourceFetcher = _fetcher(client.web_transport())
-	next.start(["cc"])
+	next.start(["cc", "dd", "ee", "ff"])
 	_check(not next.poll() and next.results.is_empty(), "the replaced session's answer is not the new request's: " + next.error)
 	var took: int = _until_closed(client)
 	_check(client.close_code() == 1006 and client.close_reason() == "connect timed out" and took < 3000,
 			"the connect timeout: %d %s after %d ms" % [client.close_code(), client.close_reason(), took])
-	_check(next.poll() and next.session_lost() and next.results.size() == 1 and next.results[0]["hash"] == "cc", "a waiting GET fails: " + next.error)
+	_check(next.poll() and next.session_lost() and next.results.size() == 1
+			and next.results[0]["hash"] in ["cc", "dd", "ee", "ff"], "a waiting GET fails once: " + next.error)
 
 	client = _adapter_client(30000)
 	client.queue_descriptor_hello({"protocol": 24, "creditWindow": 2, "token": null, "backing": [1, 1], "css": [1, 1], "dprMilli": 1000})

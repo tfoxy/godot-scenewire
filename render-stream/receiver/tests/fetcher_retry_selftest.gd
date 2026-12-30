@@ -124,19 +124,19 @@ func _start(codes: Array[int], hashes: Array[String]) -> RsResourceFetcher:
 	_peer = null
 	_requests.clear()
 	_responses = codes
-	var fetcher := RsResourceFetcher.new("127.0.0.1", _server.get_local_port(), "/", 3000, 0)
+	var fetcher := RsResourceFetcher.new("127.0.0.1", _server.get_local_port(), "/", 3000, 1)
 	fetcher.start(hashes)
 	return fetcher
 
 
 func _advance(fetcher: RsResourceFetcher) -> void:
 	var limit := Time.get_ticks_msec() + 5000
-	var previous_retry := fetcher._delay_until_msec if fetcher._phase == "retry" else -1
+	var previous_retry := fetcher._slots[0]._delay_until_msec if fetcher._slots[0]._phase == "retry" else -1
 	while not fetcher.done() and Time.get_ticks_msec() < limit:
 		await process_frame
 		_before_poll = Time.get_ticks_msec()
 		fetcher.poll()
-		if fetcher._phase == "retry" and fetcher._delay_until_msec != previous_retry:
+		if fetcher._slots[0]._phase == "retry" and fetcher._slots[0]._delay_until_msec != previous_retry:
 			return
 	_check("queue finished before deadline", fetcher.done())
 
@@ -144,7 +144,7 @@ func _advance(fetcher: RsResourceFetcher) -> void:
 func _live_retry(disconnect: bool) -> void:
 	var fetcher := _start([503], ["old"])
 	await _advance(fetcher)
-	_check("live GET waiting", fetcher._phase == "retry")
+	_check("live GET waiting", fetcher._slots[0]._phase == "retry")
 	var view := View.new()
 	view._fetcher = fetcher
 	var first := {"seq": 1}
@@ -156,9 +156,9 @@ func _live_retry(disconnect: bool) -> void:
 	else:
 		view.needed.append("old")
 		view._waiting.append({"entry": {"seq": 2}, "meta": {}})
-		var due := fetcher._delay_until_msec
+		var due := fetcher._slots[0]._delay_until_msec
 		view._process_live()
-		_check("still needed keeps deadline", view.applied == 0 and fetcher._phase == "retry" and fetcher._delay_until_msec == due)
+		_check("still needed keeps deadline", view.applied == 0 and fetcher._slots[0]._phase == "retry" and fetcher._slots[0]._delay_until_msec == due)
 		view.needed.clear()
 		view._waiting.append({"entry": {"seq": 3}, "meta": {}})
 		view._process_live()
@@ -183,7 +183,7 @@ func _supersede(keep_first: bool) -> void:
 	view._fetcher = _start(codes, ["a", "b"])
 	view._pending_apply = {"entry": {"seq": 1}, "meta": {}, "resources": view._empty_resources()}
 	await _drive(view, true)
-	var due := view._fetcher._delay_until_msec
+	var due := view._fetcher._slots[0]._delay_until_msec
 	if keep_first:
 		view.needed.append("a")
 	else:
@@ -193,8 +193,8 @@ func _supersede(keep_first: bool) -> void:
 	view._process_live()
 	var cache := view._cache as Cache
 	if keep_first:
-		_check("A retains retry deadline", view._fetcher.retry_hash() == "a" and view._fetcher._delay_until_msec == due)
-		view._fetcher._delay_until_msec = 0
+		_check("A retains retry deadline", view._fetcher.retry_hash() == "a" and view._fetcher._slots[0]._delay_until_msec == due)
+		view._fetcher._slots[0]._delay_until_msec = 0
 		await _drive(view)
 		_check("B never issued", _requests == ["GET /a HTTP/1.1", "GET /a HTTP/1.1"])
 		_check("needed A cached and staged", cache.has_in_memory("a") and cache.staged == ["a"])
@@ -213,7 +213,7 @@ func _final_retry() -> void:
 	view.final_packet = true
 	await _drive(view, true)
 	_check("end waits through backoff", view._live_phase == "streaming" and view._fetcher.retry_hash() == "final")
-	view._fetcher._delay_until_msec = 0
+	view._fetcher._slots[0]._delay_until_msec = 0
 	await _drive(view)
 	_check("final transaction applied before draining", view.applied == 1 and view._live_phase == "draining" and _requests.size() == 2)
 	view._process_live()
@@ -240,16 +240,16 @@ func _run() -> void:
 	fetcher = _start([503, 429, 408, 503, 503, 503, 200], ["busy"])
 	for delay: int in [250, 500, 1000, 2000, 4000, 4000]:
 		await _advance(fetcher)
-		_check("retry scheduled for %d ms" % delay, fetcher._phase == "retry" and fetcher.results.is_empty())
+		_check("retry scheduled for %d ms" % delay, fetcher._slots[0]._phase == "retry" and fetcher.results.is_empty())
 		if fetcher.done():
 			break
-		_check("backoff %d ms" % delay, fetcher._delay_until_msec >= _before_poll + delay and fetcher._delay_until_msec <= Time.get_ticks_msec() + delay)
-		fetcher._deadline_msec = -1
-		_check("waiting does not stall or issue", not fetcher.poll() and fetcher._phase == "retry")
+		_check("backoff %d ms" % delay, fetcher._slots[0]._delay_until_msec >= _before_poll + delay and fetcher._slots[0]._delay_until_msec <= Time.get_ticks_msec() + delay)
+		fetcher._slots[0]._deadline_msec = -1
+		_check("waiting does not stall or issue", not fetcher.poll() and fetcher._slots[0]._phase == "retry")
 		# Let _advance poll through the first real deadline. A SceneTree timer
 		# can fire before the fetcher's monotonic clock reaches that deadline.
 		if delay != 250:
-			fetcher._delay_until_msec = 0
+			fetcher._slots[0]._delay_until_msec = 0
 	await _advance(fetcher)
 	_check("retry resolves to one success", _requests.size() == 7 and fetcher.results.size() == 1 and fetcher.error == "")
 	fetcher.cancel()

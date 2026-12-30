@@ -5,7 +5,8 @@ extends RefCounted
 ## (RsRustApplier.accept: the core's decode and patch resolution, combined; `resolve_us` is not
 ## split out), `apply_us` (RsRustApplier.apply_state: apply and upload, combined; `upload_us` is likewise not split, though upload
 ## bytes are already in applied.json's resources_summary and are not duplicated here),
-## `fetch_us` (reusing the fetch stage's own existing start_us/end_us, never re-timed) and
+## `fetch_us` (sum of fetch durations per transaction, including overlapping requests, using
+## each fetch's start_us/end_us) and
 ## `frame_interval_us`; counts of received/applied/submitted transactions (from the caller's own
 ## _acks_sent, not re-tracked here); `gpu_render_ms`/`cpu_render_ms` with a status (`measured` on
 ## a rendered desktop-GL viewport with RenderingServer.viewport_set_measure_render_time enabled,

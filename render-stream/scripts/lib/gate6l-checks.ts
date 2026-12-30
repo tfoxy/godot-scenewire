@@ -2151,7 +2151,7 @@ export function checkLiveResources(evals: Evals): Gate6Check[] {
     ),
     check(
       "http-gets-match-fetches",
-      "on every honest g6l leg the host's GET log equals the receiver's http fetch list hash for hash and byte for byte, in order; every hash fetched at most once per process (across the reconnect too); every fetch a verified HTTP 200 with Content-Type application/octet-stream, the immutable Cache-Control, ETag and Content-Length (no 304 or 404 arises on these legs, and no bearer token is set)",
+      "on every honest g6l leg the host's GET log equals the receiver's http fetch list hash for hash and byte for byte, matched by hash, in any order; every hash fetched at most once per process (across the reconnect too); every fetch a verified HTTP 200 with Content-Type application/octet-stream, the immutable Cache-Control, ETag and Content-Length (no 304 or 404 arises on these legs, and no bearer token is set)",
       gf,
       `GETs per leg: ${gfNotes.join(", ")}`,
       hookEvidence,

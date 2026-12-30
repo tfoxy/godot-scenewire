@@ -87,12 +87,13 @@ func _check_disconnected_body() -> void:
 		# Delay issuing so the test supplies the completed response without opening a socket.
 		var fetcher := RsResourceFetcher.new("127.0.0.1", 0, "/resources/sha256/", 5000, 10000)
 		fetcher.start(["a".repeat(64)])
-		fetcher._phase = "body"
-		fetcher._current["status"] = 200
-		fetcher._current["data"] = _body
-		fetcher._current["chunked"] = framing == "chunked"
-		fetcher._current["body_length"] = -1 if framing == "chunked" else _body.size() + (1 if framing == "truncated-length" else 0)
-		fetcher._read_body(HTTPClient.STATUS_DISCONNECTED)
+		fetcher._slots[0]._phase = "body"
+		fetcher._slots[0]._current["status"] = 200
+		fetcher._slots[0]._current["data"] = _body
+		fetcher._slots[0]._current["chunked"] = framing == "chunked"
+		fetcher._slots[0]._current["body_length"] = -1 if framing == "chunked" else _body.size() + (1 if framing == "truncated-length" else 0)
+		fetcher._slots[0]._read_body(HTTPClient.STATUS_DISCONNECTED)
+		fetcher.poll()
 		var truncated: bool = framing == "truncated-length" or framing == "chunked"
 		_check(label + " completes queue", fetcher.done() and fetcher.results.size() == 1)
 		if truncated:
@@ -110,7 +111,7 @@ func _run() -> void:
 	for mode: String in ["length", "chunked", "gzip", "empty", "eof", "truncated", "truncated-chunked", "keep-alive"]:
 		_mode = mode
 		_served = 0
-		var fetcher := RsResourceFetcher.new("127.0.0.1", _server.get_local_port(), "/resources/sha256/", 5000, 0)
+		var fetcher := RsResourceFetcher.new("127.0.0.1", _server.get_local_port(), "/resources/sha256/", 5000, 1)
 		var hashes: Array[String] = ["a".repeat(64), "b".repeat(64)]
 		fetcher.start(hashes)
 		while not fetcher.done():

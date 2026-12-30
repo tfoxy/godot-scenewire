@@ -838,7 +838,7 @@ export function checkHttpGetsMatchFetchesShader(evals: Evals): G2bCheck {
   }
   return check(
     "http-gets-match-fetches",
-    "on every g55f good leg, the host's GET log equals the receiver's http fetch list hash for hash and byte for byte, in order; every hash fetched at most once per process; every fetch a verified 200 with Content-Type application/octet-stream, the right Cache-Control, ETag and Content-Length",
+    "on every g55f good leg, the host's GET log equals the receiver's http fetch list hash for hash and byte for byte, matched by hash, in any order; every hash fetched at most once per process; every fetch a verified 200 with Content-Type application/octet-stream, the right Cache-Control, ETag and Content-Length",
     problems,
     `GETs per leg: ${notes.join(", ")}`,
     G55F_GOOD.map((l) =>

@@ -210,6 +210,12 @@ The receiver can drop prefixes older than the base used for its last decoded pat
 Resource addresses are the lowercase SHA-256 of the complete identity payload. Verify
 the identity length and hash after undoing any HTTP or carrier content coding.
 
+The native receiver runs up to four resource GETs concurrently, each on its own HTTP
+connection or WebTransport resource stream. A retryable 429 or 503 response backs off
+the whole fetch queue and reduces it to one concurrent request until the next queue
+starts. The receiver uses a single slot when fetch delays are injected or second tries
+are disabled.
+
 - File stores are supplied separately. Paths are `sha256/<hash>` plus the suffix
   `.grt` for decoded and block textures, `.grm` for mesh surfaces, `.grp` for shader
   code, `.ktx2` for Basis variants and `.gom1` for opacity maps.

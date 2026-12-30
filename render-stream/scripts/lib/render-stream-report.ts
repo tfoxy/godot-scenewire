@@ -165,6 +165,7 @@ export interface ReportRepeat {
     recv_decode_us: ReportDist;
     recv_apply_us: ReportDist;
     recv_upload_us: ReportDist;
+    /** Sum of fetch durations per transaction, including overlapping requests. */
     recv_fetch_us: ReportDist;
     recv_frame_interval_us: ReportDist;
     recv_gpu_render_ms: ReportDist;

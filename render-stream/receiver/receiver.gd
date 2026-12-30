@@ -95,7 +95,8 @@ extends Node
 ## Perf (G6r, both modes; rs_perf.gd):
 ##   RS_RECEIVER_PERF_OUT   absolute path; writes render-stream-receiver-perf/1 alongside
 ##                          applied.json on every exit path: histograms for decode_us (accept_
-##                          record), apply_us (apply_state), fetch_us and frame_interval_us;
+##                          record), apply_us (apply_state), fetch_us (sum of fetch durations,
+##                          including overlapping requests) and frame_interval_us;
 ##                          cpu_render_ms/gpu_render_ms with a status (skipped-headless under
 ##                          --headless); received/applied/submitted counts; a one-line-per-second
 ##                          timeline (RSS, RenderingServer.get_rendering_info's texture/buffer/
@@ -114,8 +115,8 @@ extends Node
 ## written to the cache. Each is verified against its SHA-256 name and decoded first
 ## (resource-hash-mismatch, resource-unavailable, resource-invalid otherwise). In live mode with
 ## `fetch: "http"` (G2c2) a miss is fetched with RsResourceFetcher, `GET <http_path><hash>` on the
-## RS_RECEIVER_URL host and port, one keep-alive HTTPClient; requests are sequential, polled
-## from _process:
+## RS_RECEIVER_URL host and port, or on the WebTransport session. Up to four requests run
+## concurrently (each on its own HTTPClient or resource stream), polled from _process:
 ## the transaction waits (unapplied, unacknowledged beyond `received`) until every payload it
 ## needs is in, and the rendered loop keeps presenting the previous state meanwhile. After a
 ## reconnect the payloads held in memory are dropped (RS_RECEIVER_RECONNECT_MEMORY=drop, the
@@ -1064,9 +1065,8 @@ func _fetch_and_apply(stream_index: int, seq: int, prefetched: Dictionary = {}, 
 			_fail_with_error(seq, unprepared)
 			return {"ok": false, "stats": {}}
 	if _perf != null:
-		# The whole fetch stage for this transaction, including HTTP fetches live mode may have
-		# run across several earlier _process calls (resources["fetch_us"] already carries those
-		# through `prefetched`, not re-timed here).
+		# Sum of fetch durations for this transaction, including overlapping live requests and
+		# fetches from earlier _process calls (carried through `prefetched`).
 		_perf.fetch_us.add(RsWire.as_int(resources["fetch_us"]))
 	# G7o3: payload verification on arrival since the last transaction (the cache's stage, or its
 	# SHA-256 check under verify-in-frame), outside decode_us and apply_us.

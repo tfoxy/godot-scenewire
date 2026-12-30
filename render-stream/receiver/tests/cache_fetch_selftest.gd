@@ -145,30 +145,31 @@ class ApplyView extends "res://receiver.gd":
 
 class Origin extends RefCounted:
 	var server := TCPServer.new()
-	var peer: StreamPeerTCP
-	var request := ""
+	var peers: Dictionary = {}
 	var bodies: Dictionary = {}
 	var gets: Dictionary = {}
 
 	func poll() -> void:
-		if server.is_connection_available():
-			peer = server.take_connection()
-			request = ""
-		if peer == null:
-			return
-		peer.poll()
-		var count := peer.get_available_bytes()
-		if count <= 0:
-			return
-		request += peer.get_string(count)
-		if not request.contains("\r\n\r\n"):
-			return
-		var h := request.get_slice(" ", 1).trim_prefix("/")
-		gets[h] = gets.get(h, 0) + 1
-		var body: PackedByteArray = bodies[h]
-		var response := "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: %d\r\n\r\n" % body.size()
-		peer.put_data(response.to_ascii_buffer() + body)
-		request = ""
+		while server.is_connection_available():
+			peers[server.take_connection()] = ""
+		for peer: StreamPeerTCP in peers.keys():
+			peer.poll()
+			if peer.get_status() != StreamPeerTCP.STATUS_CONNECTED:
+				peers.erase(peer)
+				continue
+			var count := peer.get_available_bytes()
+			if count <= 0:
+				continue
+			peers[peer] += peer.get_string(count)
+			var request: String = peers[peer]
+			if not request.contains("\r\n\r\n"):
+				continue
+			var h := request.get_slice(" ", 1).trim_prefix("/")
+			gets[h] = gets.get(h, 0) + 1
+			var body: PackedByteArray = bodies[h]
+			var response := "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: %d\r\n\r\n" % body.size()
+			peer.put_data(response.to_ascii_buffer() + body)
+			peers[peer] = ""
 
 
 var _checks := 0

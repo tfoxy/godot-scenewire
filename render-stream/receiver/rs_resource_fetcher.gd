@@ -1,29 +1,36 @@
 class_name RsResourceFetcher
 extends RefCounted
-## The live receiver's HTTP fetcher for out-of-band texture payloads ("Apply
+## The live receiver's fetcher for out-of-band resource payloads ("Apply
 ## order per transaction" step 2, G2c2; render-stream.md "Out-of-band resources"): `GET <http_path><hash>`
-## on the WebSocket's own loopback host and port, sequentially, on ONE keep-alive HTTPClient
-## (core/io/http_client_tcp.h:73, read chunk 65536), polled from the receiver's _process so the
-## rendered loop keeps presenting the previous state while a fetch runs.
+## on the WebSocket's own host and port, or a GET on the WebTransport session. Up to four slots
+## run concurrently, each with its own deadline and retry state. Each HTTP slot has its own
+## keep-alive HTTPClient (read chunk 65536) and each WebTransport GET uses its own stream.
+## The receiver polls from _process so the rendered loop keeps presenting the previous state
+## while fetches run. `delay_ms` greater than zero or `no_second_try` selects one slot.
 ##
 ## start(hashes) queues one transaction's misses; poll() advances them; done() is true once every
-## queued hash has a result or one failed. Each result is {hash, status, bytes, data, start_us,
+## needed hash has a result or one failed. Results are delivered in the order requested, even
+## when requests complete out of order. Each result is {hash, status, bytes, data, start_us,
 ## end_us, delay_us, headers, error}: `start_us` is when the request was issued (after the injected
 ## delay), `end_us` when the body was complete, `headers` the response's Content-Type,
 ## Content-Length, Cache-Control and ETag. A stale keep-alive gets one fresh connection before
-## response headers complete. HTTP 408, 429 and 503 back off until cancelled. Other HTTP failures,
-## connection errors and attempts exceeding `timeout_ms` stop the queue. Verification, decoding and the
-## cache are RsResourceCache's (add_fetched), never this class's.
+## response headers complete. HTTP 408 backs off the affected slot. HTTP 429 and 503 (also 503
+## over WebTransport) back off the whole queue, requeue the other unfinished requests and limit
+## concurrency to one until the next start(). Other HTTP failures, connection errors and attempts
+## exceeding `timeout_ms` stop the queue and cancel the remaining requests. `retain_needed()`
+## discards superseded requests and bodies. Verification, payload decoding and the cache are
+## RsResourceCache's (add_fetched), never this class's.
 ##
 ## `no_second_try` (off by default; a rigid3d version 2 receiver sets it): a stale keep-alive gets
 ## no fresh connection, so the first timeout or lost connection stops the queue, HTTP 408 and 429
 ## are failures, and the backoff after a 503 keeps the deadline of the hash's first request.
 ##
 ## `max_body_bytes` (0: off; a rigid3d version 2 receiver sets the session's max_payload_bytes):
-## no body may be longer, whether as declared by Content-Length, as received (a coded body too)
+## no body in any slot may be longer, whether as declared by Content-Length, as received (a coded body too)
 ## or as decoded. The first two stop the read before the bytes are kept. A 200 over the limit is
 ## `resource-invalid`. A chunked response is checked per HTTP chunk, which HTTPClient holds whole
 ## (at most 16 MiB) before handing it over.
+## Over WebTransport the size check happens when the session hands over the body it has already read.
 ##
 ## G8kz (render-stream.md "Out-of-band resources"): a native fetcher sends
 ## `Accept-Encoding: <accept_encoding>` ("zstd, gzip" by default; "" sends none) and decodes a
@@ -49,14 +56,15 @@ extends RefCounted
 ## resource-unavailable -- no separate handling needed.
 ##
 ## use_web_transport() sends every GET over a WebTransport session instead, each on its own stream
-## (render-stream.md "Out-of-band resources"); only the byte source changes. A reply names a status
+## (render-stream.md "Out-of-band resources"). A reply names a status
 ## and a coding, so `headers` holds Content-Length and, for a coded body, Content-Encoding. The
 ## session refuses a coding this receiver did not ask for before the body, so that result has no
 ## bytes and no Content-Length.
 ##
 
+const MAX_SLOTS: int = 4
 const READ_CHUNK: int = 65536
-## A bound on the polls one poll() call makes (each one non-blocking).
+## A bound on the polls per slot in one poll() call (each one non-blocking).
 const MAX_POLLS_PER_CALL: int = 64
 ## The largest decoded body a coded response may declare (a bound on a hostile frame header).
 const MAX_DECODED_BYTES: int = 1 << 30
@@ -83,21 +91,17 @@ var accept_encoding: String = "zstd, gzip"
 var results: Array[Dictionary] = []
 var error: String = ""
 
-var _client: HTTPClient = null
-var _issue_frame: int = 0
-var _queue: Array[String] = []
-var _phase: String = "idle"  # idle | delay | connecting | requesting | body | retry
-var _reused: bool = false
-var _retry_ms: int = 250
-var _current: Dictionary = {}
-var _delay_until_msec: int = 0
-var _deadline_msec: int = 0
-var _connects: int = 0
-var _http_poll_error: Error = OK
-## The RsWebTransport every GET goes over, or null for HTTP.
+var _slots: Array[FetchSlot] = []
+var _slot_limit: int = 1
+var _queue_delay_until_msec: int = 0
+var _hashes: Array[String] = []
+var _queue: Array[int] = []
+## Retry state of requests returned to the queue by throttling.
+var _queued_retries: Dictionary = {}
+## Completed rows waiting for earlier requests, or null for a discarded request.
+var _completed: Dictionary = {}
+var _next_result: int = 0
 var _wt: RefCounted = null
-## The running GET's request id on it, or 0.
-var _wt_id: int = 0
 var _session_lost: bool = false
 
 
@@ -122,427 +126,228 @@ func session_lost() -> bool:
 	return _session_lost
 
 
-## Queues `hashes` (fetched in this order). Clears the previous results.
+## Queues `hashes` (results are delivered in this order). Clears the previous results.
 func start(hashes: Array[String]) -> void:
-	_cancel_wt_get()
+	_slot_limit = 1 if delay_ms > 0 or no_second_try else MAX_SLOTS
+	for i: int in _slots.size():
+		_slots[i].reset(i >= _slot_limit)
+	while _slots.size() < _slot_limit:
+		_slots.append(FetchSlot.new())
+	for slot: FetchSlot in _slots:
+		slot.configure(self)
 	_session_lost = false
+	_queue_delay_until_msec = 0
 	results.clear()
 	error = ""
-	_queue = hashes.duplicate()
-	_next()
+	_hashes = hashes.duplicate()
+	_queue.assign(range(hashes.size()))
+	_queued_retries.clear()
+	_completed.clear()
+	_next_result = 0
+	_fill_slots()
 
 
 ## True when nothing is queued or running (every result is in, or an error stopped the queue).
 func done() -> bool:
-	return _phase == "idle"
+	return _next_result == _hashes.size()
 
 
 ## While backing off, the receiver can drop a GET superseded by a newer state.
 func retry_hash() -> String:
-	return _current["hash"] if _phase == "retry" else ""
+	for slot: FetchSlot in _slots:
+		if slot._phase == "retry":
+			return slot._current["hash"]
+	if not _queue.is_empty() and Time.get_ticks_msec() < _queue_delay_until_msec:
+		return _hashes[_queue.front()]
+	return ""
 
 
-## A newer state will requeue its own misses. Preserve a wanted retry's
-## deadline and completed bodies it can use, but never suppress a failure.
+## A newer state will requeue its own misses. Preserve wanted requests and their retry
+## deadlines, and completed bodies it can use, but never suppress a failure.
 func retain_needed(misses: Array[String]) -> void:
 	var needed := {}
 	for hash_name: String in misses:
 		needed[hash_name] = true
 	results = results.filter(func(result: Dictionary) -> bool:
 		return result["error"] != "" or needed.has(result["hash"]))
-	if _phase == "retry":
-		_queue.clear()
-		if not needed.has(retry_hash()):
-			cancel()
+	for request_index: int in _completed:
+		var row: Variant = _completed[request_index]
+		if row != null and row["error"] == "" and not needed.has(row["hash"]):
+			_completed[request_index] = null
+	for slot: FetchSlot in _slots:
+		if slot.index >= 0 and not needed.has(_hashes[slot.index]):
+			_completed[slot.index] = null
+			slot.reset(true)
+	var wanted: Array[int] = []
+	for request_index: int in _queue:
+		if needed.has(_hashes[request_index]):
+			wanted.append(request_index)
+		else:
+			_completed[request_index] = null
+			_queued_retries.erase(request_index)
+	_queue = wanted
+	_publish_ready()
 
 
 ## Forgets the completed bodies; each result keeps everything else.
 func drop_bodies() -> void:
 	for result: Dictionary in results:
 		result["data"] = PackedByteArray()
+	for row: Variant in _completed.values():
+		if row != null:
+			row["data"] = PackedByteArray()
 
 
-## TCP connections made so far (1 while keep-alive holds).
+## TCP connections made so far (each slot may reuse its own keep-alive connection).
 func connects() -> int:
-	return _connects
+	var count: int = 0
+	for slot: FetchSlot in _slots:
+		count += slot._connects
+	return count
 
 
 ## Drops whatever is running or queued (a reconnect starts a fresh session).
 func cancel() -> void:
-	_queue.clear()
-	_current = {}
-	_phase = "idle"
+	_stop_queue()
 	_session_lost = false
-	_disconnect()
 
 
-## Ends whatever carries the current GET.
-func _disconnect() -> void:
-	_cancel_wt_get()
-	if _client != null:
-		_client.close()
-		_client = null
-
-
-func _cancel_wt_get() -> void:
-	if _wt_id != 0:
-		_wt.call("cancel_resource", _wt_id)
-		_wt_id = 0
-
-
-func _next() -> void:
-	if error != "" or _queue.is_empty():
-		_phase = "idle"
-		return
-	var hash: String = _queue.pop_front()
-	_retry_ms = 250
-	_current = {
-		"hash": hash, "status": null, "bytes": 0, "data": PackedByteArray(), "start_us": 0,
-		"end_us": 0, "delay_us": 0, "headers": {}, "error": "",
-		"wire_bytes": 0, "content_encoding": "identity", "decode_us": 0,
-	}
-	if delay_ms > 0:
-		_delay_until_msec = Time.get_ticks_msec() + delay_ms
-		_current["delay_us"] = delay_ms * 1000
-		_phase = "delay"
-	else:
-		_issue()
-
-
-func _fail(detail: String) -> void:
-	_trace("failure")
-	_current["end_us"] = Time.get_ticks_usec()
-	_current["error"] = RsWire.err("resource-unavailable", detail)
-	error = _current["error"]
-	results.append(_current)
-	_current = {}
+## Preserve completed rows in their requested order even if a failure or cancel leaves gaps.
+func _stop_queue() -> void:
 	_queue.clear()
-	_phase = "idle"
-	_disconnect()
+	_queued_retries.clear()
+	for slot: FetchSlot in _slots:
+		slot.reset(true)
+	var indices: Array = _completed.keys()
+	indices.sort()
+	for request_index: int in indices:
+		var row: Variant = _completed[request_index]
+		if row != null:
+			results.append(row)
+	_completed.clear()
+	_next_result = _hashes.size()
 
 
-## Starts the current fetch: on the open connection if it is still connected, else a new one.
-func _issue() -> void:
-	var first: bool = _current["start_us"] == 0
-	if first:
-		_current["start_us"] = Time.get_ticks_usec()
-	_reused = false
-	_http_poll_error = OK
-	if first or not no_second_try:
-		_deadline_msec = Time.get_ticks_msec() + timeout_ms
-	if _wt != null:
-		_wt_id = _wt.call("request_resource", path_prefix + str(_current["hash"]), auth_token, accept_encoding)
-		_phase = "requesting"
+func _publish_ready() -> void:
+	while _completed.has(_next_result):
+		var row: Variant = _completed[_next_result]
+		if row != null:
+			results.append(row)
+		_completed.erase(_next_result)
+		_next_result += 1
+
+
+func _collect(slot: FetchSlot) -> void:
+	_completed[slot.index] = slot._current
+	if slot.error != "":
+		error = slot.error
+		_session_lost = slot._session_lost
+		_stop_queue()
 		return
-	if _client != null:
-		_client.poll()
-		if _client.get_status() == HTTPClient.STATUS_CONNECTED:
-			_reused = true
-			_request()
+	if _slot_limit == 1:
+		_queue_delay_until_msec = 0
+	slot.reset(false)
+	_publish_ready()
+
+
+func _fill_slots() -> void:
+	if Time.get_ticks_msec() < _queue_delay_until_msec:
+		return
+	for i: int in _slot_limit:
+		if _queue.is_empty():
 			return
-		_client.close()
-	_client = HTTPClient.new()
-	_client.read_chunk_size = READ_CHUNK
-	var tls: TLSOptions = TLSOptions.client() if scheme == "https" else null
-	var err: Error = _client.connect_to_host(host, port, tls)
-	_connects += 1
-	if err != OK:
-		_fail("connect_to_host(%s:%d): %s" % [host, port, error_string(err)])
-		return
-	_phase = "connecting"
+		var slot: FetchSlot = _slots[i]
+		if slot.index >= 0:
+			continue
+		var request_index: int = _queue.pop_front()
+		var retry: Dictionary = _queued_retries.get(request_index, {})
+		_queued_retries.erase(request_index)
+		slot.start(_hashes[request_index], request_index, retry)
+		if slot.done():
+			_collect(slot)
+			if error != "":
+				return
 
 
-## HTTPClient hides partial headers. A GET on a reused socket is safe to repeat
-## until the header block is complete. The new socket cannot take this path again.
-func _request_failed(detail: String) -> void:
-	if not _reused or no_second_try:
-		_fail(detail)
-		return
-	_client.close()
-	_client = null
-	_issue()
+## A 429 or 503 backs off the entire queue. Keep the blocked request and its deadline;
+## return the other unfinished requests to the queue and close their connections.
+func _throttle(blocked: FetchSlot) -> void:
+	for slot: FetchSlot in _slots:
+		if slot == blocked:
+			continue
+		if slot.index >= 0:
+			_queue.append(slot.index)
+			var retry: Dictionary = {"retry_ms": slot._retry_ms, "start_us": slot._current["start_us"]}
+			if slot._phase == "retry":
+				retry["delay_until_msec"] = slot._delay_until_msec
+			_queued_retries[slot.index] = retry
+		slot.reset(true)
+	_queue.sort()
+	_slots.erase(blocked)
+	_slots.push_front(blocked)
+	_slot_limit = 1
 
 
-func _backoff(code: int) -> void:
-	# Discard any error body with its connection. The next attempt gets a fresh deadline.
-	_disconnect()
-	_phase = "retry"
-	_delay_until_msec = Time.get_ticks_msec() + _retry_ms
-	print("[receiver-fetch] HTTP %d for %s, retry in %d ms" % [code, _current["hash"], _retry_ms])
-	_retry_ms = mini(_retry_ms * 2, 4000)
+func _queue_backoff(slot: FetchSlot) -> bool:
+	if slot._phase != "retry" or slot._backoff_code not in [429, 503]:
+		return false
+	_queue_delay_until_msec = slot._delay_until_msec
+	if _slot_limit > 1:
+		_throttle(slot)
+	return true
 
 
-func _request() -> void:
-	var hash: String = _current["hash"]
-	# The headers argument is not optional in 4.5.1 (a parse error without it).
-	var headers := PackedStringArray()
-	if auth_token != "":
-		headers.append("Authorization: Bearer " + auth_token)
-	# A browser owns Accept-Encoding (a forbidden request header) and decodes the body itself.
-	if accept_encoding != "":
-		headers.append("Accept-Encoding: " + accept_encoding)
-	var err: Error = _client.request(HTTPClient.METHOD_GET, path_prefix + hash, headers)
-	if err != OK:
-		_request_failed("GET %s%s: request() %s" % [path_prefix, hash, error_string(err)])
-		return
-	_phase = "requesting"
+## A session has one response queue for all GET streams. Dispatch by request id, dropping
+## replies to cancelled or replaced requests, and stop after delivering one live reply.
+func _take_wt_reply() -> FetchSlot:
+	var reply: Variant = _wt.call("take_response")
+	while reply != null:
+		var id: int = RsWire.as_int(reply["id"])
+		for slot: FetchSlot in _slots:
+			if slot._wt_id != 0 and slot._wt_id == id:
+				var answer: Dictionary = reply
+				slot._accept_wt_reply(answer)
+				return slot
+		reply = _wt.call("take_response")
+	return null
 
 
-## Advances the running fetch; call once per _process. Within one call it keeps polling while that
-## makes progress without waiting (a body chunk read, a response completed, the next GET issued on
-## the open connection), and stops at the first poll that has to wait for the network or the
-## delay, so a fetch costs about one frame, not one frame per HTTPClient state. Returns done().
+## Advance each running request without blocking, stopping once no slot makes progress.
 func poll() -> bool:
 	for _i: int in MAX_POLLS_PER_CALL:
-		var before: String = "%s/%d/%d/%d" % [_phase, results.size(), _current_size(), _queue.size()]
-		_poll_once()
-		var after: String = "%s/%d/%d/%d" % [_phase, results.size(), _current_size(), _queue.size()]
-		if done() or before == after:
-			break
-	return done()
-
-
-func _current_size() -> int:
-	if _current.is_empty():
-		return -1
-	var data: PackedByteArray = _current["data"]
-	return data.size()
-
-
-func _poll_once() -> bool:
-	if _phase == "idle":
-		return true
-	if _phase == "delay" or _phase == "retry":
-		if no_second_try and _phase == "retry" and Time.get_ticks_msec() > _deadline_msec:
-			_fail("GET %s%s: no complete response within %d ms (RS_RECEIVER_FETCH_TIMEOUT_MS)" % [path_prefix, _current["hash"], timeout_ms])
-		elif Time.get_ticks_msec() >= _delay_until_msec:
-			_issue()
-		return done()
-	if Time.get_ticks_msec() > _deadline_msec:
-		var detail := "GET %s%s: no complete response within %d ms (RS_RECEIVER_FETCH_TIMEOUT_MS)" % [path_prefix, _current["hash"], timeout_ms]
-		if _phase == "requesting" and _wt == null:
-			_request_failed(detail)
-		else:
-			_fail(detail)
-		return done()
-	if _wt != null:
-		_poll_web_transport()
-		return done()
-	# Read buffered data before checking the connection again. A TLS peer
-	# can close after sending the final record while HTTPClient still has
-	# more than one read chunk to drain. poll() may discard that tail.
-	if _phase == "body" and _client.get_status() == HTTPClient.STATUS_BODY:
-		var before := _current_size()
-		_read_body(HTTPClient.STATUS_BODY)
-		if _phase != "body" or _current_size() != before:
-			return done()
-	_http_poll_error = _client.poll()
-	var status: HTTPClient.Status = _client.get_status()
-	match _phase:
-		"connecting":
-			if status == HTTPClient.STATUS_CONNECTED:
-				_request()
-			elif status != HTTPClient.STATUS_CONNECTING and status != HTTPClient.STATUS_RESOLVING:
-				_fail("cannot connect to %s:%d (HTTPClient status %d)" % [host, port, status])
-		"requesting":
-			if status == HTTPClient.STATUS_BODY or status == HTTPClient.STATUS_CONNECTED:
-				var code: int = _client.get_response_code()
-				if code == 503 or (code in [408, 429] and not no_second_try):
-					_backoff(code)
+		var progress: bool = false
+		_fill_slots()
+		for i: int in _slot_limit:
+			var slot: FetchSlot = _slots[i]
+			if slot.index < 0:
+				continue
+			var before_phase: String = slot._phase
+			var before_size: int = slot._current_size()
+			slot._poll_once()
+			if slot.done():
+				_collect(slot)
+				if error != "":
+					return true
+				progress = true
+			elif _queue_backoff(slot):
+				return false
+			elif slot._phase != before_phase or slot._current_size() != before_size:
+				if before_phase == "retry" and _slot_limit == 1:
+					_queue_delay_until_msec = 0
+				progress = true
+		if _wt != null and not done():
+			var slot: FetchSlot = _take_wt_reply()
+			if slot != null:
+				progress = true
+				if slot.done():
+					_collect(slot)
+					if error != "":
+						return true
+				elif _queue_backoff(slot):
 					return false
-				_headers_ready()
-				if reject_redirects and code >= 300 and code < 400:
-					_fail("resource redirect rejected (HTTP %d)" % code)
-					return true
-				var declared: int = _current["body_length"]
-				if max_body_bytes > 0 and declared > max_body_bytes:
-					_fail_oversize("Content-Length %d" % declared)
-					return true
-				_phase = "body"
-				_read_body(status)
-			elif status != HTTPClient.STATUS_REQUESTING:
-				_request_failed("GET %s%s: connection lost while requesting (HTTPClient status %d)" % [path_prefix, _current["hash"], status])
-		"body":
-			_read_body(status)
-	return done()
-
-
-## Takes the running GET's reply, skipping those of replaced or cancelled requests.
-func _poll_web_transport() -> void:
-	var reply: Variant = _wt.call("take_response")
-	while reply != null and RsWire.as_int(reply["id"]) != _wt_id:
-		reply = _wt.call("take_response")
-	if reply == null:
-		return
-	var answer: Dictionary = reply
-	# Answered: nothing to cancel.
-	_wt_id = 0
-	if answer.has("error"):
-		var reason: String = answer["error"]
-		if reason.begins_with(CODING_REFUSED):
-			var refused: String = reason.trim_prefix(CODING_REFUSED)
-			_current["status"] = 200
-			_current["headers"] = {"Content-Encoding": refused}
-			_current["content_encoding"] = refused
-			_fail_unasked(refused)
-			return
-		_session_lost = reason == SESSION_CLOSED
-		_fail("GET %s%s: %s" % [path_prefix, _current["hash"], reason])
-		return
-	var code: int = answer["status"]
-	if code == 503:
-		_backoff(code)
-		return
-	var data: PackedByteArray = answer["data"]
-	var coding: int = answer["coding"]
-	var headers: Dictionary = {"Content-Length": str(data.size())}
-	if coding != 0:
-		headers["Content-Encoding"] = {1: "gzip", 2: "zstd"}.get(coding, "coding %d" % coding)
-	_current["status"] = code
-	_current["headers"] = headers
-	_current["data"] = data
-	_trace("reply")
-	_complete()
-
-
-func _headers_ready() -> void:
-	_current["status"] = _client.get_response_code()
-	_current["body_length"] = _client.get_response_body_length()
-	_current["chunked"] = _client.is_response_chunked()
-	var all: Dictionary = _client.get_response_headers_as_dictionary()
-	# Header names are case-insensitive. Record kept headers under the spelling rs_ws uses.
-	var by_lower: Dictionary = {}
-	for key: Variant in all:
-		var text: String = str(key)
-		by_lower[text.to_lower()] = all[key]
-	var kept: Dictionary = {}
-	for name: String in KEPT_HEADERS:
-		if all.has(name):
-			kept[name] = all[name]
-		elif by_lower.has(name.to_lower()):
-			kept[name] = by_lower[name.to_lower()]
-	_current["headers"] = kept
-	_trace("headers")
-
-
-## Opt-in framing diagnostics; never include request headers or credentials.
-func _trace(stage: String) -> void:
-	if RsConfig.get_env("RS_RECEIVER_FETCH_TRACE") != "1" or _current.is_empty():
-		return
-	var headers: Dictionary = _current.get("headers", {})
-	print("[receiver-fetch] %s code=%s length=%s transfer=%s encoding=%s connection=%s bytes=%d status=%d poll_error=%s elapsed_ms=%.3f" % [
-		stage, str(_current.get("status")), str(headers.get("Content-Length", "absent")),
-		str(headers.get("Transfer-Encoding", "absent")), str(headers.get("Content-Encoding", "identity")),
-		str(headers.get("Connection", "absent")), _current_size(), _client.get_status() if _client != null else -1,
-		error_string(_http_poll_error),
-		(Time.get_ticks_usec() - RsWire.as_int(_current.get("start_us", 0))) / 1000.0])
-
-
-func _read_body(status: HTTPClient.Status) -> void:
-	if status == HTTPClient.STATUS_BODY:
-		var chunk: PackedByteArray = _client.read_response_body_chunk()
-		if chunk.size() > 0:
-			var data: PackedByteArray = _current["data"]
-			if max_body_bytes > 0 and data.size() + chunk.size() > max_body_bytes:
-				_fail_oversize("a body of over %d bytes" % max_body_bytes)
-				return
-			data.append_array(chunk)
-			_current["data"] = data
-		if _client.get_status() != HTTPClient.STATUS_BODY:
-			_trace("body-read-ended")
-		# Consume the framing result before poll() can replace CONNECTED with a socket error
-		# when a Connection: close peer has already sent FIN after the complete response.
-		status = _client.get_status()
-		if status == HTTPClient.STATUS_BODY:
-			return
-	if status != HTTPClient.STATUS_CONNECTED and status != HTTPClient.STATUS_DISCONNECTED:
-		_fail("GET %s%s: connection lost while reading the body (HTTPClient status %d)" % [path_prefix, _current["hash"], status])
-		return
-	var data: PackedByteArray = _current["data"]
-	var body_length: int = _current["body_length"]
-	var chunked: bool = _current["chunked"]
-	if (body_length >= 0 and data.size() != body_length) or (chunked and status == HTTPClient.STATUS_DISCONNECTED):
-		_fail("GET %s%s: truncated response body (%d bytes, Content-Length %d, chunked %s)" % [path_prefix, _current["hash"], data.size(), body_length, chunked])
-		return
-	_complete()
-
-
-## The whole body is in `_current`: check the status, decode, and start the next GET.
-func _complete() -> void:
-	var data: PackedByteArray = _current["data"]
-	_current["bytes"] = data.size()
-	_current["wire_bytes"] = data.size()
-	_current["end_us"] = Time.get_ticks_usec()
-	var code: int = _current["status"]
-	if code != 200:
-		_fail("GET %s%s answered HTTP %d" % [path_prefix, _current["hash"], code])
-		return
-	if not _decode_content_encoding():
-		return
-	var headers: Dictionary = _current["headers"]
-	for directive: String in str(headers.get("Connection", "")).split(","):
-		if directive.strip_edges().to_lower() == "close":
-			_client.close()
+		if done() or not progress:
 			break
-	results.append(_current)
-	_current = {}
-	_next()
-
-
-## A body longer than max_body_bytes. Another status than 200 is reported as itself.
-func _fail_oversize(what: String) -> void:
-	var hash: String = _current["hash"]
-	var code: int = _current["status"]
-	_current["data"] = PackedByteArray()
-	if code != 200:
-		_fail("GET %s%s answered HTTP %d" % [path_prefix, hash, code])
-		return
-	_fail_invalid("GET %s%s: %s, over the session's max_payload_bytes %d" % [path_prefix, hash, what, max_body_bytes])
-
-
-## G8kz: decodes the current 200's body per its Content-Encoding (the native HTTPClient path).
-## Returns false after _fail() when the coding is not one this fetcher asked for or the body does
-## not decode.
-func _decode_content_encoding() -> bool:
-	var headers: Dictionary = _current["headers"]
-	var coding: String = str(headers.get("Content-Encoding", "")).strip_edges().to_lower()
-	if coding == "" or coding == "identity":
-		return true
-	var mode: int = -1
-	if coding == "zstd" and accept_encoding.contains("zstd"):
-		mode = FileAccess.COMPRESSION_ZSTD
-	elif coding == "gzip" and accept_encoding.contains("gzip"):
-		mode = FileAccess.COMPRESSION_GZIP
-	var hash: String = _current["hash"]
-	_current["content_encoding"] = coding
-	if mode < 0:
-		_fail_unasked(coding)
-		return false
-	var start_us: int = Time.get_ticks_usec()
-	var coded: PackedByteArray = _current["data"]
-	var plain: PackedByteArray = PackedByteArray()
-	var ceiling: int = mini(max_body_bytes, MAX_DECODED_BYTES) if max_body_bytes > 0 else MAX_DECODED_BYTES
-	if mode == FileAccess.COMPRESSION_ZSTD:
-		var size: int = zstd_content_size(coded)
-		if max_body_bytes > 0 and size > ceiling:
-			_fail_oversize("a Content-Encoding %s body that decodes to %d bytes" % [coding, size])
-			return false
-		if size > 0 and size <= ceiling:
-			plain = coded.decompress(size, mode)
-			if plain.size() != size:
-				plain = PackedByteArray()
-	else:
-		plain = coded.decompress_dynamic(ceiling, mode)
-	_current["decode_us"] = Time.get_ticks_usec() - start_us
-	if plain.is_empty():
-		if max_body_bytes > 0:
-			_current["data"] = PackedByteArray()
-		var over: String = " within max_payload_bytes %d" % max_body_bytes if max_body_bytes > 0 else ""
-		_fail_invalid("GET %s%s: the Content-Encoding %s body (%d B) does not decode%s" % [path_prefix, hash, coding, coded.size(), over])
-		return false
-	_current["data"] = plain
-	_current["bytes"] = plain.size()
-	return true
+	return done()
 
 
 ## The Frame_Content_Size of a zstd frame (RFC 8878 3.1.1.1), or -1 when the bytes are not a zstd
@@ -570,19 +375,6 @@ static func zstd_content_size(frame: PackedByteArray) -> int:
 	return wide if wide > 0 else -1
 
 
-func _fail_unasked(coding: String) -> void:
-	_fail_invalid("GET %s%s: Content-Encoding %s, which this receiver did not ask for (Accept-Encoding: %s)" % [path_prefix, _current["hash"], coding, accept_encoding])
-
-
-## G8kz: _fail() with the resource-invalid code (a body that arrived but cannot be used).
-func _fail_invalid(detail: String) -> void:
-	_fail(detail)
-	var failed: Dictionary = results[results.size() - 1]
-	failed["error"] = RsWire.err("resource-invalid", detail)
-	error = failed["error"]
-
-
-
 ## Adapt an absolute resourceBase to HTTPClient's host/port/path/TLS interface.
 ## This is called before start(); Rust has already resolved the descriptor's relative URLs.
 func configure_base(base: String) -> Error:
@@ -601,3 +393,427 @@ func configure_base(base: String) -> Error:
 	port = next_port
 	path_prefix = matched.get_string(4) + path_prefix
 	return OK
+
+
+## One request at a time, with its own connection, body, deadline and backoff.
+class FetchSlot extends RefCounted:
+	var host: String = ""
+	var port: int = 0
+	var scheme: String = "http"
+	var path_prefix: String = "/resources/sha256/"
+	var timeout_ms: int = 10000
+	var delay_ms: int = 0
+	## HTTPClient never follows Location. Strict callers reject at headers, before reading a body.
+	var reject_redirects: bool = false
+	var no_second_try: bool = false
+	var max_body_bytes: int = 0
+	var auth_token: String = ""
+	## G8kz: the Accept-Encoding value sent by the native HTTPClient path ("" = none).
+	var accept_encoding: String = "zstd, gzip"
+
+	var index: int = -1
+	var error: String = ""
+	var _backoff_code: int = 0
+	var _client: HTTPClient = null
+	var _phase: String = "idle"  # idle | delay | connecting | requesting | body | retry
+	var _reused: bool = false
+	var _retry_ms: int = 250
+	var _current: Dictionary = {}
+	var _delay_until_msec: int = 0
+	var _deadline_msec: int = 0
+	var _connects: int = 0
+	var _http_poll_error: Error = OK
+	## The RsWebTransport every GET goes over, or null for HTTP.
+	var _wt: RefCounted = null
+	## The running GET's request id on it, or 0.
+	var _wt_id: int = 0
+	var _session_lost: bool = false
+
+
+	func configure(fetcher: RsResourceFetcher) -> void:
+		host = fetcher.host
+		port = fetcher.port
+		scheme = fetcher.scheme
+		path_prefix = fetcher.path_prefix
+		timeout_ms = fetcher.timeout_ms
+		delay_ms = fetcher.delay_ms
+		reject_redirects = fetcher.reject_redirects
+		no_second_try = fetcher.no_second_try
+		max_body_bytes = fetcher.max_body_bytes
+		auth_token = fetcher.auth_token
+		accept_encoding = fetcher.accept_encoding
+		_wt = fetcher._wt
+
+
+	func reset(close_connection: bool) -> void:
+		if close_connection or not done():
+			_disconnect()
+		index = -1
+		_current = {}
+		_phase = "idle"
+		error = ""
+		_session_lost = false
+		_backoff_code = 0
+
+
+	func done() -> bool:
+		return _phase == "idle"
+
+
+	## Ends whatever carries the current GET.
+	func _disconnect() -> void:
+		_cancel_wt_get()
+		if _client != null:
+			_client.close()
+			_client = null
+
+
+	func _cancel_wt_get() -> void:
+		if _wt_id != 0:
+			_wt.call("cancel_resource", _wt_id)
+			_wt_id = 0
+
+
+	func start(hash: String, request_index: int, retry: Dictionary) -> void:
+		index = request_index
+		_retry_ms = RsWire.as_int(retry.get("retry_ms", 250))
+		_current = {
+			"hash": hash, "status": null, "bytes": 0, "data": PackedByteArray(), "start_us": retry.get("start_us", 0),
+			"end_us": 0, "delay_us": 0, "headers": {}, "error": "",
+			"wire_bytes": 0, "content_encoding": "identity", "decode_us": 0,
+		}
+		if retry.has("delay_until_msec"):
+			_delay_until_msec = RsWire.as_int(retry["delay_until_msec"])
+			_phase = "retry"
+		elif delay_ms > 0:
+			_delay_until_msec = Time.get_ticks_msec() + delay_ms
+			_current["delay_us"] = delay_ms * 1000
+			_phase = "delay"
+		else:
+			_issue()
+
+
+	func _fail(detail: String) -> void:
+		_trace("failure")
+		_current["end_us"] = Time.get_ticks_usec()
+		_current["error"] = RsWire.err("resource-unavailable", detail)
+		error = _current["error"]
+		_phase = "idle"
+		_disconnect()
+
+
+	## Starts the current fetch: on the open connection if it is still connected, else a new one.
+	func _issue() -> void:
+		var first: bool = _current["start_us"] == 0
+		if first:
+			_current["start_us"] = Time.get_ticks_usec()
+		_backoff_code = 0
+		_reused = false
+		_http_poll_error = OK
+		if first or not no_second_try:
+			_deadline_msec = Time.get_ticks_msec() + timeout_ms
+		if _wt != null:
+			_wt_id = _wt.call("request_resource", path_prefix + str(_current["hash"]), auth_token, accept_encoding)
+			_phase = "requesting"
+			return
+		if _client != null:
+			_client.poll()
+			if _client.get_status() == HTTPClient.STATUS_CONNECTED:
+				_reused = true
+				_request()
+				return
+			_client.close()
+		_client = HTTPClient.new()
+		_client.read_chunk_size = READ_CHUNK
+		var tls: TLSOptions = TLSOptions.client() if scheme == "https" else null
+		var err: Error = _client.connect_to_host(host, port, tls)
+		_connects += 1
+		if err != OK:
+			_fail("connect_to_host(%s:%d): %s" % [host, port, error_string(err)])
+			return
+		_phase = "connecting"
+
+
+	## HTTPClient hides partial headers. A GET on a reused socket is safe to repeat
+	## until the header block is complete. The new socket cannot take this path again.
+	func _request_failed(detail: String) -> void:
+		if not _reused or no_second_try:
+			_fail(detail)
+			return
+		_client.close()
+		_client = null
+		_issue()
+
+
+	func _backoff(code: int) -> void:
+		_backoff_code = code
+		# Discard any error body with its connection. The next attempt gets a fresh deadline.
+		_disconnect()
+		_phase = "retry"
+		_delay_until_msec = Time.get_ticks_msec() + _retry_ms
+		print("[receiver-fetch] HTTP %d for %s, retry in %d ms" % [code, _current["hash"], _retry_ms])
+		_retry_ms = mini(_retry_ms * 2, 4000)
+
+
+	func _request() -> void:
+		var hash: String = _current["hash"]
+		# The headers argument is not optional in 4.5.1 (a parse error without it).
+		var headers := PackedStringArray()
+		if auth_token != "":
+			headers.append("Authorization: Bearer " + auth_token)
+		# A browser owns Accept-Encoding (a forbidden request header) and decodes the body itself.
+		if accept_encoding != "":
+			headers.append("Accept-Encoding: " + accept_encoding)
+		var err: Error = _client.request(HTTPClient.METHOD_GET, path_prefix + hash, headers)
+		if err != OK:
+			_request_failed("GET %s%s: request() %s" % [path_prefix, hash, error_string(err)])
+			return
+		_phase = "requesting"
+
+
+	func _current_size() -> int:
+		if _current.is_empty():
+			return -1
+		var data: PackedByteArray = _current["data"]
+		return data.size()
+
+
+	func _poll_once() -> bool:
+		if _phase == "idle":
+			return true
+		if _phase == "delay" or _phase == "retry":
+			if no_second_try and _phase == "retry" and Time.get_ticks_msec() > _deadline_msec:
+				_fail("GET %s%s: no complete response within %d ms (RS_RECEIVER_FETCH_TIMEOUT_MS)" % [path_prefix, _current["hash"], timeout_ms])
+			elif Time.get_ticks_msec() >= _delay_until_msec:
+				_issue()
+			return done()
+		if Time.get_ticks_msec() > _deadline_msec:
+			var detail := "GET %s%s: no complete response within %d ms (RS_RECEIVER_FETCH_TIMEOUT_MS)" % [path_prefix, _current["hash"], timeout_ms]
+			if _phase == "requesting" and _wt == null:
+				_request_failed(detail)
+			else:
+				_fail(detail)
+			return done()
+		if _wt != null:
+			return false  # The fetcher dispatches the session's replies to their slots.
+		# Read buffered data before checking the connection again. A TLS peer
+		# can close after sending the final record while HTTPClient still has
+		# more than one read chunk to drain. poll() may discard that tail.
+		if _phase == "body" and _client.get_status() == HTTPClient.STATUS_BODY:
+			var before := _current_size()
+			_read_body(HTTPClient.STATUS_BODY)
+			if _phase != "body" or _current_size() != before:
+				return done()
+		_http_poll_error = _client.poll()
+		var status: HTTPClient.Status = _client.get_status()
+		match _phase:
+			"connecting":
+				if status == HTTPClient.STATUS_CONNECTED:
+					_request()
+				elif status != HTTPClient.STATUS_CONNECTING and status != HTTPClient.STATUS_RESOLVING:
+					_fail("cannot connect to %s:%d (HTTPClient status %d)" % [host, port, status])
+			"requesting":
+				if status == HTTPClient.STATUS_BODY or status == HTTPClient.STATUS_CONNECTED:
+					var code: int = _client.get_response_code()
+					if code == 503 or (code in [408, 429] and not no_second_try):
+						_backoff(code)
+						return false
+					_headers_ready()
+					if reject_redirects and code >= 300 and code < 400:
+						_fail("resource redirect rejected (HTTP %d)" % code)
+						return true
+					var declared: int = _current["body_length"]
+					if max_body_bytes > 0 and declared > max_body_bytes:
+						_fail_oversize("Content-Length %d" % declared)
+						return true
+					_phase = "body"
+					_read_body(status)
+				elif status != HTTPClient.STATUS_REQUESTING:
+					_request_failed("GET %s%s: connection lost while requesting (HTTPClient status %d)" % [path_prefix, _current["hash"], status])
+			"body":
+				_read_body(status)
+		return done()
+
+
+	## Handles the reply dispatched to this running GET by the fetcher.
+	func _accept_wt_reply(answer: Dictionary) -> void:
+		# Answered: nothing to cancel.
+		_wt_id = 0
+		if answer.has("error"):
+			var reason: String = answer["error"]
+			if reason.begins_with(CODING_REFUSED):
+				var refused: String = reason.trim_prefix(CODING_REFUSED)
+				_current["status"] = 200
+				_current["headers"] = {"Content-Encoding": refused}
+				_current["content_encoding"] = refused
+				_fail_unasked(refused)
+				return
+			_session_lost = reason == SESSION_CLOSED
+			_fail("GET %s%s: %s" % [path_prefix, _current["hash"], reason])
+			return
+		var code: int = answer["status"]
+		if code == 503:
+			_backoff(code)
+			return
+		var data: PackedByteArray = answer["data"]
+		var coding: int = answer["coding"]
+		var headers: Dictionary = {"Content-Length": str(data.size())}
+		if coding != 0:
+			headers["Content-Encoding"] = {1: "gzip", 2: "zstd"}.get(coding, "coding %d" % coding)
+		_current["status"] = code
+		_current["headers"] = headers
+		if max_body_bytes > 0 and data.size() > max_body_bytes:
+			_fail_oversize("Content-Length %d" % data.size())
+			return
+		_current["data"] = data
+		_trace("reply")
+		_complete()
+
+
+	func _headers_ready() -> void:
+		_current["status"] = _client.get_response_code()
+		_current["body_length"] = _client.get_response_body_length()
+		_current["chunked"] = _client.is_response_chunked()
+		var all: Dictionary = _client.get_response_headers_as_dictionary()
+		# Header names are case-insensitive. Record kept headers under the spelling rs_ws uses.
+		var by_lower: Dictionary = {}
+		for key: Variant in all:
+			var text: String = str(key)
+			by_lower[text.to_lower()] = all[key]
+		var kept: Dictionary = {}
+		for name: String in KEPT_HEADERS:
+			if all.has(name):
+				kept[name] = all[name]
+			elif by_lower.has(name.to_lower()):
+				kept[name] = by_lower[name.to_lower()]
+		_current["headers"] = kept
+		_trace("headers")
+
+
+	## Opt-in framing diagnostics; never include request headers or credentials.
+	func _trace(stage: String) -> void:
+		if RsConfig.get_env("RS_RECEIVER_FETCH_TRACE") != "1" or _current.is_empty():
+			return
+		var headers: Dictionary = _current.get("headers", {})
+		print("[receiver-fetch] %s code=%s length=%s transfer=%s encoding=%s connection=%s bytes=%d status=%d poll_error=%s elapsed_ms=%.3f" % [
+			stage, str(_current.get("status")), str(headers.get("Content-Length", "absent")),
+			str(headers.get("Transfer-Encoding", "absent")), str(headers.get("Content-Encoding", "identity")),
+			str(headers.get("Connection", "absent")), _current_size(), _client.get_status() if _client != null else -1,
+			error_string(_http_poll_error),
+			(Time.get_ticks_usec() - RsWire.as_int(_current.get("start_us", 0))) / 1000.0])
+
+
+	func _read_body(status: HTTPClient.Status) -> void:
+		if status == HTTPClient.STATUS_BODY:
+			var chunk: PackedByteArray = _client.read_response_body_chunk()
+			if chunk.size() > 0:
+				var data: PackedByteArray = _current["data"]
+				if max_body_bytes > 0 and data.size() + chunk.size() > max_body_bytes:
+					_fail_oversize("a body of over %d bytes" % max_body_bytes)
+					return
+				data.append_array(chunk)
+				_current["data"] = data
+			if _client.get_status() != HTTPClient.STATUS_BODY:
+				_trace("body-read-ended")
+			# Consume the framing result before poll() can replace CONNECTED with a socket error
+			# when a Connection: close peer has already sent FIN after the complete response.
+			status = _client.get_status()
+			if status == HTTPClient.STATUS_BODY:
+				return
+		if status != HTTPClient.STATUS_CONNECTED and status != HTTPClient.STATUS_DISCONNECTED:
+			_fail("GET %s%s: connection lost while reading the body (HTTPClient status %d)" % [path_prefix, _current["hash"], status])
+			return
+		var data: PackedByteArray = _current["data"]
+		var body_length: int = _current["body_length"]
+		var chunked: bool = _current["chunked"]
+		if (body_length >= 0 and data.size() != body_length) or (chunked and status == HTTPClient.STATUS_DISCONNECTED):
+			_fail("GET %s%s: truncated response body (%d bytes, Content-Length %d, chunked %s)" % [path_prefix, _current["hash"], data.size(), body_length, chunked])
+			return
+		_complete()
+
+
+	## The whole body is in `_current`: check the status and decode it.
+	func _complete() -> void:
+		var data: PackedByteArray = _current["data"]
+		_current["bytes"] = data.size()
+		_current["wire_bytes"] = data.size()
+		_current["end_us"] = Time.get_ticks_usec()
+		var code: int = _current["status"]
+		if code != 200:
+			_fail("GET %s%s answered HTTP %d" % [path_prefix, _current["hash"], code])
+			return
+		if not _decode_content_encoding():
+			return
+		var headers: Dictionary = _current["headers"]
+		for directive: String in str(headers.get("Connection", "")).split(","):
+			if directive.strip_edges().to_lower() == "close":
+				_client.close()
+				break
+		_phase = "idle"
+
+
+	## A body longer than max_body_bytes. Another status than 200 is reported as itself.
+	func _fail_oversize(what: String) -> void:
+		var hash: String = _current["hash"]
+		var code: int = _current["status"]
+		_current["data"] = PackedByteArray()
+		if code != 200:
+			_fail("GET %s%s answered HTTP %d" % [path_prefix, hash, code])
+			return
+		_fail_invalid("GET %s%s: %s, over the session's max_payload_bytes %d" % [path_prefix, hash, what, max_body_bytes])
+
+
+	## G8kz: decodes the current 200's body per its Content-Encoding (the native HTTPClient path).
+	## Returns false after _fail() when the coding is not one this fetcher asked for or the body does
+	## not decode.
+	func _decode_content_encoding() -> bool:
+		var headers: Dictionary = _current["headers"]
+		var coding: String = str(headers.get("Content-Encoding", "")).strip_edges().to_lower()
+		if coding == "" or coding == "identity":
+			return true
+		var mode: int = -1
+		if coding == "zstd" and accept_encoding.contains("zstd"):
+			mode = FileAccess.COMPRESSION_ZSTD
+		elif coding == "gzip" and accept_encoding.contains("gzip"):
+			mode = FileAccess.COMPRESSION_GZIP
+		var hash: String = _current["hash"]
+		_current["content_encoding"] = coding
+		if mode < 0:
+			_fail_unasked(coding)
+			return false
+		var start_us: int = Time.get_ticks_usec()
+		var coded: PackedByteArray = _current["data"]
+		var plain: PackedByteArray = PackedByteArray()
+		var ceiling: int = mini(max_body_bytes, MAX_DECODED_BYTES) if max_body_bytes > 0 else MAX_DECODED_BYTES
+		if mode == FileAccess.COMPRESSION_ZSTD:
+			var size: int = RsResourceFetcher.zstd_content_size(coded)
+			if max_body_bytes > 0 and size > ceiling:
+				_fail_oversize("a Content-Encoding %s body that decodes to %d bytes" % [coding, size])
+				return false
+			if size > 0 and size <= ceiling:
+				plain = coded.decompress(size, mode)
+				if plain.size() != size:
+					plain = PackedByteArray()
+		else:
+			plain = coded.decompress_dynamic(ceiling, mode)
+		_current["decode_us"] = Time.get_ticks_usec() - start_us
+		if plain.is_empty():
+			if max_body_bytes > 0:
+				_current["data"] = PackedByteArray()
+			var over: String = " within max_payload_bytes %d" % max_body_bytes if max_body_bytes > 0 else ""
+			_fail_invalid("GET %s%s: the Content-Encoding %s body (%d B) does not decode%s" % [path_prefix, hash, coding, coded.size(), over])
+			return false
+		_current["data"] = plain
+		_current["bytes"] = plain.size()
+		return true
+
+
+	func _fail_unasked(coding: String) -> void:
+		_fail_invalid("GET %s%s: Content-Encoding %s, which this receiver did not ask for (Accept-Encoding: %s)" % [path_prefix, _current["hash"], coding, accept_encoding])
+
+
+	## G8kz: _fail() with the resource-invalid code (a body that arrived but cannot be used).
+	func _fail_invalid(detail: String) -> void:
+		_fail(detail)
+		_current["error"] = RsWire.err("resource-invalid", detail)
+		error = _current["error"]

@@ -155,26 +155,30 @@ func _check_fetcher_coding() -> void:
 		fetcher.accept_encoding = str(item[3])
 		var case_body: PackedByteArray = item[2]
 		var expect_ok: bool = item[4]
-		fetcher._current = _coded_current(str(item[1]), case_body)
-		var ok: bool = fetcher._decode_content_encoding()
+		var slot := RsResourceFetcher.FetchSlot.new()
+		slot.configure(fetcher)
+		slot._current = _coded_current(str(item[1]), case_body)
+		var ok: bool = slot._decode_content_encoding()
 		if ok != expect_ok:
 			_fail("fetcher decode '%s': ok %s, expected %s" % [item[0], ok, expect_ok])
 			continue
 		if ok:
-			var data: PackedByteArray = fetcher._current["data"]
-			if data != plain or fetcher._current["bytes"] != plain.size():
+			var data: PackedByteArray = slot._current["data"]
+			if data != plain or slot._current["bytes"] != plain.size():
 				_fail("fetcher decode '%s': the decoded bytes are not the identity bytes" % item[0])
-		elif not fetcher.error.begins_with("resource-invalid"):
-			_fail("fetcher decode '%s': error '%s' is not resource-invalid" % [item[0], fetcher.error])
+		elif not slot.error.begins_with("resource-invalid"):
+			_fail("fetcher decode '%s': error '%s' is not resource-invalid" % [item[0], slot.error])
 	# A flipped byte in the middle of a coded body: refused, or decoded to bytes that are not the identity.
 	for corrupt_case: Array in [["zstd", zstd_body, "zstd"], ["gzip", gzip_body, "gzip"]]:
 		_checked += 1
 		var body: PackedByteArray = corrupt_case[1]
 		body[body.size() / 2] ^= 0x5A
 		var fetcher := RsResourceFetcher.new("127.0.0.1", 1, "/resources/sha256/", 10000, 0)
-		fetcher._current = _coded_current(str(corrupt_case[0]), body)
-		if fetcher._decode_content_encoding():
-			var data: PackedByteArray = fetcher._current["data"]
+		var slot := RsResourceFetcher.FetchSlot.new()
+		slot.configure(fetcher)
+		slot._current = _coded_current(str(corrupt_case[0]), body)
+		if slot._decode_content_encoding():
+			var data: PackedByteArray = slot._current["data"]
 			if data == plain:
 				_fail("a corrupted %s body decoded to the identity bytes" % corrupt_case[0])
 
