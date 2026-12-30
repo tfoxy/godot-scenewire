@@ -60,6 +60,9 @@ var _d_nudge_frames: Array[int] = []
 ## registry with its real code (no re-key).
 var _late_shader: bool = false
 var _orphan_pm: ParticleProcessMaterial
+# PPM values: both emitters are created after arm; only the first material predates the hooks.
+var _early_values_pm: ParticleProcessMaterial
+var _compare_ppm_values := false
 
 
 func _ready() -> void:
@@ -70,6 +73,8 @@ func _ready() -> void:
 	_root = Node2D.new()
 	add_child(_root)
 	_dot = ImageTexture.create_from_image(_dot_image())
+	if _compare_ppm_values:
+		_early_values_pm = _values_material()
 
 	# A_BOX: a box emitter, local coordinates.
 	var a_pm := _process_material()
@@ -216,6 +221,13 @@ func _process(_delta: float) -> void:
 		j.position = Vector2(106, 420)
 		_root.add_child(j)
 		print("[fixture] gate8-pt late-shader cell added at frame %d" % _frame)
+	if _compare_ppm_values and _frame == 16:
+		var early := _particles(15, 1012, true, _early_values_pm)
+		var born := _particles(16, 1013, true, _values_material())
+		early.position = Vector2(260, 420)
+		born.position = Vector2(420, 420)
+		_root.add_child(early)
+		_root.add_child(born)
 	# FRZ-P: the end-of-burst nudge. A frozen one-shot's internal timer (ProcessMode.Disabled)
 	# never clears `emitting`, so the suspender clears it at lifetime*(2-explosiveness)+margin; do
 	# the same here so the one-shot still ends on the wire.
@@ -290,6 +302,100 @@ func _process_material() -> ParticleProcessMaterial:
 	return pm
 
 
+func _values_curve(index: int) -> CurveTexture:
+	var curve := Curve.new()
+	curve.add_point(Vector2(0.0, 0.2 + index * 0.01))
+	curve.add_point(Vector2(1.0, 0.8 - index * 0.01))
+	var texture := CurveTexture.new()
+	texture.curve = curve
+	return texture
+
+
+## Force a real image at first allocation, including on the dummy renderer, which
+## does not preserve the image of a texture created as a placeholder and then replaced.
+func _values_ramp(index: int) -> GradientTexture1D:
+	var gradient := Gradient.new()
+	gradient.colors = PackedColorArray([Color(0.2, 0.4, 0.6, 0.8), Color(0.9, 0.1 * index, 0.3, 0.7)])
+	var texture := GradientTexture1D.new()
+	texture.gradient = gradient
+	texture.get_image()
+	return texture
+
+
+func _values_material() -> ParticleProcessMaterial:
+	var pm := ParticleProcessMaterial.new()
+	pm.direction = Vector3(0.7, 0.3, 0.1)
+	pm.spread = 27.25
+	pm.flatness = 0.125
+	pm.velocity_pivot = Vector3(0.5, 0.25, 0.125)
+	# The Parameter enum is shared by the two engine versions. Each range
+	# differs from the constructor's value; each sampled curve has its own contents.
+	var default_range := OS.get_environment("RS_FIXTURE_PPM_DEFAULT_RANGE") == "1"
+	for parameter: int in range(ParticleProcessMaterial.PARAM_MAX):
+		if parameter != ParticleProcessMaterial.PARAM_TURB_INFLUENCE_OVER_LIFE and not (
+				default_range and parameter == ParticleProcessMaterial.PARAM_SCALE_OVER_VELOCITY):
+			pm.set_param_min(parameter, 0.25 + parameter * 0.125)
+			pm.set_param_max(parameter, 0.75 + parameter * 0.125)
+		if parameter not in [ParticleProcessMaterial.PARAM_INITIAL_LINEAR_VELOCITY,
+				ParticleProcessMaterial.PARAM_TURB_VEL_INFLUENCE, ParticleProcessMaterial.PARAM_TURB_INIT_DISPLACEMENT]:
+			pm.set_param_texture(parameter, _values_curve(parameter))
+	pm.color = Color(0.3, 0.5, 0.7, 0.9)
+	pm.color_ramp = _values_ramp(1)
+	pm.color_initial_ramp = _values_ramp(2)
+	pm.alpha_curve = _values_curve(18)
+	pm.emission_curve = _values_curve(19)
+	pm.velocity_limit_curve = _values_curve(20)
+	pm.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_DIRECTED_POINTS
+	pm.emission_sphere_radius = 2.5
+	pm.emission_box_extents = Vector3(2.0, 3.0, 4.0)
+	pm.emission_ring_axis = Vector3(0.3, 0.4, 0.5)
+	pm.emission_ring_height = 2.25
+	pm.emission_ring_radius = 3.5
+	pm.emission_ring_inner_radius = 1.5
+	pm.emission_ring_cone_angle = 75.0
+	pm.emission_shape_offset = Vector3(0.5, 0.75, 0.25)
+	pm.emission_shape_scale = Vector3(1.5, 1.75, 2.0)
+	pm.emission_point_count = 2
+	var emission_textures: Array[String] = ["emission_point_texture", "emission_normal_texture", "emission_color_texture"]
+	for i: int in range(emission_textures.size()):
+		var image := Image.create_empty(2, 1, false, Image.FORMAT_RGBAF)
+		image.set_pixel(0, 0, Color(0.125 + i * 0.125, 0.25, 0.5, 0.75))
+		image.set_pixel(1, 0, Color(0.5, 0.125, 0.25, 0.75))
+		pm.set(emission_textures[i], ImageTexture.create_from_image(image))
+	pm.inherit_velocity_ratio = 0.123456789
+	pm.turbulence_enabled = true
+	pm.turbulence_noise_strength = 0.75
+	pm.turbulence_noise_scale = 2.25
+	pm.turbulence_noise_speed_random = 0.375
+	pm.turbulence_noise_speed = Vector3(0.7, 0.5, 0.3)
+	pm.gravity = Vector3.ZERO
+	pm.lifetime_randomness = 0.234567891
+	pm.sub_emitter_mode = ParticleProcessMaterial.SUB_EMITTER_AT_END
+	pm.sub_emitter_frequency = 3.25
+	pm.sub_emitter_amount_at_end = 2
+	pm.sub_emitter_amount_at_collision = 3
+	pm.sub_emitter_amount_at_start = 4
+	pm.sub_emitter_keep_velocity = true
+	pm.attractor_interaction_enabled = false
+	pm.collision_mode = ParticleProcessMaterial.COLLISION_RIGID
+	pm.collision_bounce = 0.25
+	pm.collision_friction = 0.375
+	pm.collision_use_scale = true
+	pm.particle_flag_disable_z = true
+	pm.particle_flag_align_y = true
+	pm.particle_flag_rotate_y = true
+	pm.particle_flag_damping_as_friction = true
+	if pm.has_method("set_scale_3d_min"):
+		pm.set("scale_3d_min", Vector3(1.25, 1.5, 1.75))
+		pm.set("scale_3d_max", Vector3(2.0, 2.25, 2.5))
+		pm.set("rotation_3d_min", Vector3(0.25, 0.5, 0.75))
+		pm.set("rotation_3d_max", Vector3(1.0, 1.25, 1.5))
+		pm.set("rotation_velocity_3d_min", Vector3(0.5, 0.75, 1.0))
+		pm.set("rotation_velocity_3d_max", Vector3(1.25, 1.5, 1.75))
+		pm.set("rotation_velocity_3d_curve", _values_curve(21))
+	return pm
+
+
 func _particles(amount: int, particle_seed: int, local: bool, pm: ParticleProcessMaterial) -> GPUParticles2D:
 	var p := GPUParticles2D.new()
 	p.amount = amount
@@ -350,6 +456,7 @@ func _read_environment() -> bool:
 		var late_shader: String = OS.get_environment("RS_FIXTURE_LATE_SHADER").strip_edges()
 		if late_shader != "0" and late_shader != "" and late_shader != "off":
 			_late_shader = true
+	_compare_ppm_values = OS.get_environment("RS_FIXTURE_PPM_VALUES") == "1"
 	return true
 
 

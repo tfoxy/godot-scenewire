@@ -149,6 +149,7 @@ export interface PtLateTx {
       }[];
     }
   >;
+  textures?: Map<number, { status: string; hash: string | null }>;
   /** resolved shaders; the checker's trace wrapper adds `synthetic` (the stored code contains the
    *  `// Synthetic` marker of LATE-PPM's placeholder; undefined when the code is unreadable) */
   shaders: Map<number, unknown>;
@@ -514,6 +515,66 @@ export function ptLateCmbtProblems(
         );
     }
   }
+  return problems;
+}
+
+/** The two post-arm emitters use distinct materials, one made before capture and one after.
+ * All setter uniforms (including the seven added by 4.7) must agree, including texture content. */
+export function ptLatePpmValuesProblems(txs: readonly PtLateTx[]): string[] {
+  const last = txs.at(-1);
+  if (!last) return ["no transaction"];
+  const problems: string[] = [];
+  const entries = [1012, 1013].map((seed) =>
+    [...last.table.values()].find((e) => e.seed === seed),
+  );
+  const [early, born] = entries;
+  if (!early || !born) return ["missing early- or born-material emitter"];
+  for (const e of [early, born]) {
+    if (e.origin !== "created" || e.status !== "ok")
+      problems.push(`seed ${e.seed}: emitter ${e.origin}/${e.status}`);
+  }
+  if (early.process_material === born.process_material)
+    problems.push("both emitters use the same process material");
+  const params = (pm: number | null) => {
+    const material = pm === null ? undefined : last.materials.get(pm);
+    if (material?.status !== "ok" || !material.params) return null;
+    return new Map(material.params.map((p) => [p.name, p]));
+  };
+  const a = params(early.process_material);
+  const b = params(born.process_material);
+  if (!a || !b) return [...problems, "missing or unsupported process material"];
+  if (b.size !== 87 && b.size !== 94)
+    problems.push(`born material has ${b.size} parameters, expected 87 or 94`);
+  for (const [name, p] of b) {
+    const q = a.get(name);
+    if (!q) {
+      problems.push(`${name}: missing from early material`);
+      continue;
+    }
+    if (p.type !== q.type) {
+      problems.push(`${name}: type ${q.type}, born ${p.type}`);
+      continue;
+    }
+    const isTex = (v: unknown): v is { tex: number } =>
+      typeof v === "object" && v !== null && "tex" in v;
+    if (isTex(p.value) && isTex(q.value)) {
+      const x = last.textures?.get(p.value.tex);
+      const y = last.textures?.get(q.value.tex);
+      if (
+        x?.status !== "ok" ||
+        y?.status !== "ok" ||
+        !x.hash ||
+        x.hash !== y.hash
+      )
+        problems.push(`${name}: texture content differs or is unavailable`);
+    } else if (JSON.stringify(p.value) !== JSON.stringify(q.value)) {
+      problems.push(
+        `${name}: ${JSON.stringify(q.value)}, born ${JSON.stringify(p.value)}`,
+      );
+    }
+  }
+  for (const name of a.keys())
+    if (!b.has(name)) problems.push(`${name}: only in early material`);
   return problems;
 }
 
@@ -1064,16 +1125,20 @@ export async function runG8ptLate(
       for (const sink of SINKS) {
         const t = await deps.trace(leg, sink);
         if (!t) problems.push(`${sink}: missing`);
-        else
-          for (const p of ptLateCmbtProblems(stats, t, lateShader))
+        else {
+          for (const p of [
+            ...ptLateCmbtProblems(stats, t, lateShader),
+            ...ptLatePpmValuesProblems(t),
+          ])
             problems.push(`${sink}: ${p}`);
+        }
       }
       problems = [...new Set(problems)];
     }
     checks.push(
       check(
         "pt-late-cmbt",
-        "LATE-CMBT: rendered readback recovers the pre-arm process shader with its real code and builtin key; the created emitter keeps its authored seed and emitting state",
+        "LATE-CMBT: rendered readback recovers the pre-arm process shader with its real code and builtin key; the created emitter keeps its authored seed and emitting state; early and born process materials carry equal parameters and texture contents",
         problems,
         stats
           ? `${stats.unknown_shader_keyed ?? 0} unknown-shader process materials re-keyed`

@@ -52,6 +52,9 @@ int g_checks = 0;
 int g_shader_adopt_calls = 0;
 bool g_material_adopt_to_mirror = false;
 std::map<uint64_t, double> g_material_adopt_values;
+using FakeVariant = std::array<unsigned char, 24>;
+std::map<std::string, FakeVariant> *g_ppm_adopt_values = nullptr;
+std::map<std::string, grc::rs::TextureProof> *g_ppm_adopt_proofs = nullptr;
 std::map<uint64_t, uint64_t> g_material_adopt_shaders;
 std::map<uint64_t, std::string> g_shader_adopt_codes;
 bool g_texture_readback_adopt = false;
@@ -513,6 +516,13 @@ void hooks_adopt_default_texture(uint64_t shader, const std::string &name, uint6
 }
 bool hooks_adopt_material(uint64_t rid, uint64_t shader, const std::vector<rs::AdoptParam> &params) {
   g_material_adopt_shaders[rid] = shader;
+  if (g_ppm_adopt_values != nullptr) {
+    for (const auto &p : params) {
+      auto &value = (*g_ppm_adopt_values)[p.name];
+      std::memcpy(value.data(), p.variant, value.size());
+      if (g_ppm_adopt_proofs) (*g_ppm_adopt_proofs)[p.name] = p.texture_proof;
+    }
+  }
   for (const auto &p : params) {
     if (g_iface.variant_get_type(const_cast<void *>(p.variant)) != GDEXTENSION_VARIANT_TYPE_RID)
       continue;
@@ -1144,11 +1154,11 @@ using FakeArgs = const GDExtensionConstTypePtr *;
 
 // A stream as entry.cpp arms one: a fresh mirror session with the root bound, then lazy adoption
 // on this (the main) thread.
-void stream_begin() {
+void stream_begin(bool dummy = false) {
   grc::rs::mirror_enable(false);
   grc::rs::mirror_enable(true);
   grc::rs::mirror_instance().set_root(kRootViewport, kRootCanvas, kIdentity);
-  grc::rs::adopt_resources_begin(grc::rs::AdoptFault::None);
+  grc::rs::adopt_resources_begin(grc::rs::AdoptFault::None, dummy);
 }
 
 void stream_end() {
@@ -2116,6 +2126,295 @@ void test_canvas_texture_registry_gating() {
 // for the stream: the emitter's next draw queues it again, and the resolve reaches its node but
 // does not read the material again. A freed material RID is forgotten. LAR4: the resolve is
 // driven by the mirror's queue, so a frame that queued nothing reaches no node.
+enum class PpmGetterCase { All, Untouched, Explicit, Dummy, DummyRange, RecordedZero, GlMatch, GlMismatch };
+void test_ppm_getters(bool registered, bool missing, bool older,
+                      PpmGetterCase scenario = PpmGetterCase::All) {
+  using namespace grc::rs;
+  constexpr uint64_t kItem = 0x40, kEmitter = 0x900, kMaterial = 0x777;
+  fake::World &w = fake::world();
+  w.reset_calls();
+  registry_configure(registered, RegistryFault::None);
+  std::vector<uint64_t> unused;
+  fake_rendering_server(&unused);
+  // The scene: SceneTree > root Viewport > a GPUParticles2D (item kItem) whose process material
+  // is a ParticleProcessMaterial the mirror never saw.
+  fake::Object &engine = w.make({"Object", "Engine"});
+  fake::Object &tree = w.make({"Object", "MainLoop", "SceneTree"});
+  fake::Object &root = w.make({"Object", "Node", "Viewport", "Window"});
+  fake::Object &node = w.make({"Object", "Node", "CanvasItem", "Node2D", "GPUParticles2D"}, kItem);
+  fake::Object &material =
+      w.make({"Object", "RefCounted", "Resource", "Material", "ParticleProcessMaterial"}, kMaterial);
+  node.canvas = kRootCanvas;
+  w.adopt_child(root, node);
+  w.singletons["Engine"] = &engine;
+  w.overrides["Engine.get_main_loop"] = [&tree](fake::Object *, FakeArgs, void *ret) {
+    fake::put_object(ret, &tree);
+  };
+  w.overrides["SceneTree.get_root"] = [&root](fake::Object *, FakeArgs, void *ret) {
+    fake::put_object(ret, &root);
+  };
+  w.overrides["GPUParticles2D.get_process_material"] = [&material](fake::Object *, FakeArgs,
+                                                                   void *ret) {
+    fake::put_object(ret, &material);  // a Ref<Material> slot
+  };
+  std::map<std::string, FakeVariant> expected, published;
+  const bool initial = scenario == PpmGetterCase::Untouched || scenario == PpmGetterCase::Explicit ||
+                       scenario == PpmGetterCase::Dummy || scenario == PpmGetterCase::DummyRange ||
+                       scenario == PpmGetterCase::RecordedZero;
+  const bool dummy = scenario == PpmGetterCase::Dummy || scenario == PpmGetterCase::DummyRange;
+  const bool gl = scenario == PpmGetterCase::GlMatch || scenario == PpmGetterCase::GlMismatch;
+  std::size_t omitted = 0, recorded_count = 0;
+  std::map<std::string, TextureProof> proofs;
+  g_ppm_adopt_values = &published;
+  g_ppm_adopt_proofs = &proofs;
+  g_material_adopt_to_mirror = true;
+  auto expect = [&](const char *name, GDExtensionVariantType type, void *data) {
+    grc::g_iface.get_variant_from_type_constructor(type)(expected[name].data(), data);
+  };
+  auto bind = [&](const char *getter, fake::Call call) {
+    w.overrides[std::string("ParticleProcessMaterial.") + getter] = std::move(call);
+  };
+  auto number = [&](const char *name, const char *getter, double input, double output) {
+    bind(getter, [input](fake::Object *, FakeArgs, void *ret) { std::memcpy(ret, &input, sizeof(input)); });
+    expect(name, GDEXTENSION_VARIANT_TYPE_FLOAT, &output);
+  };
+  auto vector = [&](const char *name, const char *getter, std::array<float, 3> input,
+                    std::array<float, 3> output) {
+    bind(getter, [input](fake::Object *, FakeArgs, void *ret) { std::memcpy(ret, input.data(), sizeof(input)); });
+    expect(name, GDEXTENSION_VARIANT_TYPE_VECTOR3, output.data());
+  };
+  auto integer = [&](const char *name, const char *getter, std::int64_t value) {
+    bind(getter, [value](fake::Object *, FakeArgs, void *ret) { fake::put_int(ret, value); });
+    expect(name, GDEXTENSION_VARIANT_TYPE_INT, &value);
+  };
+  auto boolean = [&](const char *name, const char *getter) {
+    GDExtensionBool value = 1;
+    bind(getter, [value](fake::Object *, FakeArgs, void *ret) { std::memcpy(ret, &value, sizeof(value)); });
+    expect(name, GDEXTENSION_VARIANT_TYPE_BOOL, &value);
+  };
+  const std::array<float, 3> xyz = {1.25f, 2.5f, 3.75f};
+  vector("direction", "get_direction", xyz, xyz);
+  vector("velocity_pivot", "get_velocity_pivot", xyz, xyz);
+  vector("gravity", "get_gravity", {}, {0, -0.000001f, 0});
+  for (const char *name : {"emission_box_extents", "emission_ring_axis", "emission_shape_offset",
+                           "emission_shape_scale", "turbulence_noise_speed"}) {
+    vector(name, (std::string("get_") + name).c_str(), xyz, xyz);
+  }
+  const char *later_vectors[] = {"scale_3d_min", "scale_3d_max", "rotation_3d_min", "rotation_3d_max",
+                                 "rotation_velocity_3d_min", "rotation_velocity_3d_max"};
+  for (const char *name : later_vectors) {
+    const auto getter = std::string("get_") + name;
+    if (older) w.missing_binds.insert("ParticleProcessMaterial." + getter);
+    else vector(name, getter.c_str(), xyz, xyz);
+  }
+  for (const char *name : {"spread", "flatness", "emission_sphere_radius", "emission_ring_height",
+                           "emission_ring_radius", "emission_ring_inner_radius", "emission_ring_cone_angle",
+                           "turbulence_noise_strength", "turbulence_noise_speed_random",
+                           "collision_friction", "collision_bounce"}) {
+    const double input = 1.234567890123;
+    number(name, (std::string("get_") + name).c_str(), input, static_cast<float>(input));
+  }
+  number("inherit_emitter_velocity_ratio", "get_inherit_velocity_ratio", 0.123456789123, 0.123456789123);
+  number("lifetime_randomness", "get_lifetime_randomness", 0.23456789123, 0.23456789123);
+  number("sub_emitter_frequency", "get_sub_emitter_frequency", 2.5, 0.4);
+  // At slider zero, the engine's noise formula sends -4; at 10 it sends 0.
+  number("turbulence_noise_scale", "get_turbulence_noise_scale", 0, -4);
+  integer("emission_texture_point_count", "get_emission_point_count", initial ? 1 : 37);
+  for (const char *name : {"sub_emitter_amount_at_end", "sub_emitter_amount_at_collision",
+                           "sub_emitter_amount_at_start"}) {
+    integer(name, (std::string("get_") + name).c_str(), 23);
+  }
+  boolean("turbulence_enabled", "get_turbulence_enabled");
+  boolean("sub_emitter_keep_velocity", "get_sub_emitter_keep_velocity");
+  float color[] = {0.25f, 0.5f, 0.75f, 1};
+  bind("get_color", [&color](fake::Object *, FakeArgs, void *ret) { std::memcpy(ret, color, sizeof(color)); });
+  expect("color_value", GDEXTENSION_VARIANT_TYPE_COLOR, color);
+
+  const char *ranges[] = {"initial_linear_velocity", "angular_velocity", "orbit_velocity",
+      "linear_accel", "radial_accel", "tangent_accel", "damping", "initial_angle", "scale",
+      "hue_variation", "anim_speed", "anim_offset", nullptr, "turbulence_influence",
+      "turbulence_initial_displacement", "radial_velocity", "directional_velocity", "scale_over_velocity"};
+  for (std::size_t i = 0; i < std::size(ranges); ++i) {
+    if (!ranges[i]) continue;
+    for (const char *bound : {"min", "max"}) {
+      double value = i + (std::strcmp(bound, "min") == 0 ? 0.25 : 0.75);
+      expect((std::string(ranges[i]) + "_" + bound).c_str(), GDEXTENSION_VARIANT_TYPE_FLOAT, &value);
+    }
+  }
+  bind("get_param_min", [initial](fake::Object *, FakeArgs args, void *ret) {
+    const auto i = fake::arg_u64(args, 0);
+    const double value = initial && i == 17 ? 0 : i + 0.25;
+    std::memcpy(ret, &value, sizeof(value));
+  });
+  bind("get_param_max", [initial, scenario](fake::Object *, FakeArgs args, void *ret) {
+    const auto i = fake::arg_u64(args, 0);
+    const double value = initial && i == 17 && scenario != PpmGetterCase::DummyRange ? 0 : i + 0.75;
+    std::memcpy(ret, &value, sizeof(value));
+  });
+
+  if (initial) {
+    double zero = 0;
+    expect("scale_over_velocity_min", GDEXTENSION_VARIANT_TYPE_FLOAT, &zero);
+    if (scenario != PpmGetterCase::DummyRange) {
+      expect("scale_over_velocity_max", GDEXTENSION_VARIANT_TYPE_FLOAT, &zero);
+    }
+    if (scenario == PpmGetterCase::Explicit) {
+      w.overrides["RenderingServer.material_get_param"] = [](fake::Object *, FakeArgs args, void *ret) {
+        const auto &name = fake::name_of(args[1]);
+        if (name == "scale_over_velocity_min" || name == "scale_over_velocity_max") {
+          double value = 0;
+          fake::detail::from_type<double, GDEXTENSION_VARIANT_TYPE_FLOAT>(ret, &value);
+        } else if (name == "emission_texture_point_count") {
+          std::int64_t value = 1;
+          fake::detail::from_type<std::int64_t, GDEXTENSION_VARIANT_TYPE_INT>(ret, &value);
+        }
+      };
+    } else {
+      if (scenario != PpmGetterCase::DummyRange) {
+        omitted += expected.erase("scale_over_velocity_min");
+        if (scenario != PpmGetterCase::RecordedZero) omitted += expected.erase("scale_over_velocity_max");
+      }
+      if (!dummy) omitted += expected.erase("emission_texture_point_count");
+    }
+  }
+
+  // Distinct RIDs make every texture argument observable. Leave one curve unset.
+  const char *curves[] = {nullptr, "angular_velocity_texture", "orbit_velocity_curve",
+      "linear_accel_texture", "radial_accel_texture", "tangent_accel_texture", "damping_texture",
+      "angle_texture", "scale_curve", "hue_rot_curve", "animation_speed_curve",
+      "animation_offset_curve", "turbulence_influence_over_life", nullptr, nullptr,
+      "radial_velocity_curve", "directional_velocity_curve", "scale_over_velocity_curve"};
+  std::array<fake::Object *, 18> textures{};
+  for (std::size_t i = 0; i < std::size(curves); ++i) {
+    if (!curves[i] || i == 6) continue;
+    textures[i] = &w.make({"Object", "Resource", "Texture2D"}, 0x9000 + i);
+    expect(curves[i], GDEXTENSION_VARIANT_TYPE_RID, &textures[i]->rid);
+  }
+  bind("get_param_texture", [&](fake::Object *, FakeArgs args, void *ret) {
+    fake::put_object(ret, textures[fake::arg_u64(args, 0)]);
+  });
+  const std::pair<const char *, const char *> texture_getters[] = {
+      {"color_ramp", "get_color_ramp"}, {"color_initial_ramp", "get_color_initial_ramp"},
+      {"alpha_curve", "get_alpha_curve"}, {"emission_curve", "get_emission_curve"},
+      {"velocity_limit_curve", "get_velocity_limit_curve"}, {"emission_texture_points", "get_emission_point_texture"},
+      {"emission_texture_normal", "get_emission_normal_texture"}, {"emission_texture_color", "get_emission_color_texture"},
+      {"rotation_velocity_3d_curve", "get_rotation_velocity_3d_curve"}};
+  for (const auto &[name, getter] : texture_getters) {
+    if (older && std::strcmp(name, "rotation_velocity_3d_curve") == 0) {
+      w.missing_binds.insert(std::string("ParticleProcessMaterial.") + getter);
+      continue;
+    }
+    auto *texture = &w.make({"Object", "Resource", "Texture2D"}, 0xa000 + expected.size());
+    bind(getter, [texture](fake::Object *, FakeArgs, void *ret) { fake::put_object(ret, texture); });
+    expect(name, GDEXTENSION_VARIANT_TYPE_RID, &texture->rid);
+  }
+  if (registered) {
+    registry_note_create(kMaterial, RegistryKind::Material);
+    double recorded = 99;
+    auto value = std::make_shared<FakeVariant>();
+    grc::g_iface.get_variant_from_type_constructor(GDEXTENSION_VARIANT_TYPE_FLOAT)(value->data(), &recorded);
+    registry_note_material_param(kMaterial, std::string("spread"), value);
+    expected["spread"] = *value;
+    ++recorded_count;
+    if (scenario == PpmGetterCase::RecordedZero) {
+      double zero = 0;
+      auto max = std::make_shared<FakeVariant>();
+      grc::g_iface.get_variant_from_type_constructor(GDEXTENSION_VARIANT_TYPE_FLOAT)(max->data(), &zero);
+      registry_note_material_param(kMaterial, std::string("scale_over_velocity_max"), max);
+      ++recorded_count;
+    }
+  }
+  uint64_t recorded_texture = gl && scenario == PpmGetterCase::GlMismatch
+                                      ? 0xface : textures[17]->rid;
+  if (gl) {
+    auto value = std::make_shared<FakeVariant>();
+    grc::g_iface.get_variant_from_type_constructor(GDEXTENSION_VARIANT_TYPE_RID)(value->data(), &recorded_texture);
+    registry_note_material_param(kMaterial, std::string("scale_over_velocity_curve"), value);
+    expected["scale_over_velocity_curve"] = *value;
+    ++recorded_count;
+    auto &image = w.make({"Object", "Image"});
+    w.overrides["RenderingServer.texture_2d_get"] = [&](fake::Object *, FakeArgs args, void *ret) {
+      const auto rid = fake::arg_u64(args, 0);
+      unused.push_back(rid);
+      if (rid == recorded_texture) fake::put_object(ret, &image);
+    };
+    w.overrides["Image.get_width"] = [](fake::Object *, FakeArgs, void *ret) { fake::put_int(ret, 16); };
+    w.overrides["Image.get_height"] = w.overrides["Image.get_width"];
+    g_gl_readback = true;
+    g_stage_test_adopt = true;
+  }
+  if (missing) w.missing_binds.insert("ParticleProcessMaterial.get_flatness");
+  stream_begin(dummy);
+  grc::rs::AdoptConfig config;
+  const AdoptStats arm = grc::rs::adopt_at_arm(config);  // the walk maps kItem to the node
+  check(arm.error.empty() && arm.items == 1 && grc::rs::adopted_item_nodes().count(kItem) == 1,
+        "ppm: the walk adopts the emitter's item and maps its node (" + arm.error + ")");
+  Mirror &m = grc::rs::mirror_instance();
+  Mirror::ParticlesOptions options;
+  options.enabled = true;
+  m.set_particles(options);
+  grc::rs::adopt_materials_configure(grc::rs::AdoptMaterialSabotage::None);  // LAR4: the queues
+  grc::rs::adopt_materials_at_arm();  // the arm's material pass (resolves the node map's tags)
+  // Post-arm: the emitter is created under the hooks and given the pre-arm material.
+  Mirror::ParticlesArgs mode;
+  m.particles_create(kEmitter, 2);
+  m.particles_call(kEmitter, Mirror::ParticlesOp::SetMode, mode, 2);
+  Mirror::ParticlesArgs pm;
+  pm.rid = kMaterial;
+  m.particles_call(kEmitter, Mirror::ParticlesOp::SetProcessMaterial, pm, 2);
+  m.add_particles(kItem, kEmitter, 0, 2);
+  check(m.ppm_resolve_candidates().unknown_material.size() == 1,
+        "ppm: the emitter is an unknown-material candidate");
+  // No adopt_particles_ref primes the PM7 binds: the LATE-RES resolve resolves them itself (it
+  // once read through null binds when no pre-arm emitter had been adopted yet).
+  check(m.has_pending_ppm(), "ppm: the set and the draw queued the emitter");
+  grc::rs::adopt_particles_resolve();
+  check(m.knows_material(kMaterial), "ppm getters: synthetic material published");
+  const auto stats = adopt_emitter_stats();
+  if (missing) {
+    check(stats.ppm_getter_missing == 1 && stats.ppm_getter_values == 0,
+          "ppm getters: missing common getter retains stand-in");
+    check(published.count("direction") == 0, "ppm getters: no partial getter recovery");
+  } else {
+    check(published == expected, "ppm getters: every uniform has the expected Variant type and value");
+    check(stats.ppm_getter_missing == 0 &&
+              stats.ppm_getter_values == expected.size() + 1 + omitted - recorded_count,
+          "ppm getters: counter includes unset texture and skips recorded value");
+    check(w.count("ParticleProcessMaterial.get_spread") == (registered ? 0 : 1),
+          "ppm getters: registry value takes precedence");
+    check(w.count("ParticleProcessMaterial.get_gravity") == 1 && published.count("damping_texture") == 0,
+          "ppm getters: one read, unset texture omitted");
+    check(!unused.empty(), "ppm getters: set textures reach adoption");
+    if (initial) {
+      check(published.count("scale_over_velocity_min") == expected.count("scale_over_velocity_min") &&
+                published.count("scale_over_velocity_max") == expected.count("scale_over_velocity_max"),
+            "ppm getters: untouched range preserves shader defaults, explicit range is published");
+      check(published.count("emission_texture_point_count") == expected.count("emission_texture_point_count"),
+            "ppm getters: untouched point count follows renderer override");
+    }
+    if (gl) {
+      const bool match = scenario == PpmGetterCase::GlMatch;
+      check(proofs["scale_over_velocity_curve"] == (match ? TextureProof::Proven : TextureProof::Unknown),
+            "ppm getters: recorded texture proof requires matching getter RID");
+      check(m.knows_texture(recorded_texture) == match &&
+                (std::find(unused.begin(), unused.end(), recorded_texture) != unused.end()) == match,
+            "ppm getters: matching recorded texture adopts; mismatched RID is not read");
+    }
+    m.clear(kItem, 3);
+    m.add_particles(kItem, kEmitter, 0, 3);
+    adopt_particles_resolve();
+    check(w.count("ParticleProcessMaterial.get_gravity") == 1, "ppm getters: redraw does not reread");
+  }
+  check(w.null_bind_calls == 0, "ppm getters: no null binds called");
+  g_ppm_adopt_values = nullptr;
+  g_ppm_adopt_proofs = nullptr;
+  g_gl_readback = false;
+  g_stage_test_adopt = false;
+  g_material_adopt_to_mirror = false;
+  stream_end();
+  registry_configure(false, RegistryFault::None);
+}
+
 void test_refused_ppm_not_retried() {
   constexpr uint64_t kItem = 0x40, kEmitter = 0x900, kMaterial = 0x777;
   fake::World &w = fake::world();
@@ -4556,6 +4855,16 @@ int main() {
   test_offmain_lean_material();
   test_canvas_texture_channels_not_reread();
   test_canvas_texture_registry_gating();
+  test_ppm_getters(false, false, false);
+  test_ppm_getters(true, false, true);
+  test_ppm_getters(false, true, true);
+  test_ppm_getters(false, false, true, PpmGetterCase::Untouched);
+  test_ppm_getters(false, false, true, PpmGetterCase::Explicit);
+  test_ppm_getters(false, false, true, PpmGetterCase::Dummy);
+  test_ppm_getters(false, false, true, PpmGetterCase::DummyRange);
+  test_ppm_getters(true, false, true, PpmGetterCase::RecordedZero);
+  test_ppm_getters(true, false, true, PpmGetterCase::GlMatch);
+  test_ppm_getters(true, false, true, PpmGetterCase::GlMismatch);
   test_refused_ppm_not_retried();
   test_particles_from_registry();
   test_reload_materialize_guards();

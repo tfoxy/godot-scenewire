@@ -650,6 +650,12 @@ std::unique_ptr<VariantSlot> server_value(std::unique_ptr<VariantSlot> v) {
   g_iface.get_variant_to_type_constructor(GDEXTENSION_VARIANT_TYPE_OBJECT)(&object, v->data);
   void *resource = as(object, g_mat_tags.resource);
   std::uint64_t rid = resource != nullptr ? get_rid(kResourceGetRid, resource) : 0;
+  return server_texture_value(resource, rid);
+}
+}  // namespace
+
+namespace rs_adopt_impl {
+std::unique_ptr<VariantSlot> server_texture_value(void *resource, std::uint64_t rid) {
   if (rid == 0) {
     return nullptr;
   }
@@ -658,9 +664,6 @@ std::unique_ptr<VariantSlot> server_value(std::unique_ptr<VariantSlot> v) {
   g_iface.get_variant_from_type_constructor(GDEXTENSION_VARIANT_TYPE_RID)(out->data, &rid);
   return out;
 }
-}  // namespace
-
-namespace rs_adopt_impl {
 // D11/D12: adopts the Material resource `material` (RID `rid`) with its shader and parameters.
 bool adopt_material_object(void *material, std::uint64_t rid, bool at_arm) {
   ArmPhase phase(&AdoptMaterialStats::arm_material_params_ns);

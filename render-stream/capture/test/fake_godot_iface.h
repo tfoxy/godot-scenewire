@@ -47,6 +47,7 @@ struct World {
   std::map<std::string, Object *> singletons;
   std::map<std::string, Call> overrides;  // "Class.method" -> behaviour
   std::map<std::string, int> calls;       // "Class.method" -> ptrcall count
+  std::set<std::string> missing_binds;
   int null_bind_calls = 0;
   std::deque<std::vector<std::uint64_t>> cow_storage;  // packed-array allocations
   std::uint64_t next_id = 1000;
@@ -72,6 +73,7 @@ struct World {
   // stale), the behaviour and the counts go.
   void reset_calls() {
     overrides.clear();
+    missing_binds.clear();
     calls.clear();
     null_bind_calls = 0;
     singletons.clear();
@@ -123,6 +125,7 @@ inline GDExtensionMethodBindPtr method_bind(GDExtensionConstStringNamePtr cls,
   const std::string key = name_of(cls) + "." + name_of(method);
   // Legacy fixtures model only ResourceLoader.list_directory. Opt in to iterator binds
   // by supplying its fake get_next; otherwise exercise the missing-bind fallback.
+  if (world().missing_binds.count(key)) return nullptr;
   if (key == "DirAccess.get_next" && !world().overrides.count(key)) return nullptr;
   return const_cast<std::string *>(&intern(key.c_str()));
 }
@@ -218,6 +221,8 @@ inline GDExtensionTypeFromVariantConstructorFunc to_type_ctor(GDExtensionVariant
     case GDEXTENSION_VARIANT_TYPE_BOOL: return &to_type<std::uint8_t>;
     case GDEXTENSION_VARIANT_TYPE_FLOAT: return &to_type<double>;
     case GDEXTENSION_VARIANT_TYPE_RID: return &to_type<std::uint64_t>;
+    case GDEXTENSION_VARIANT_TYPE_VECTOR3: return &to_type<float[3]>;
+    case GDEXTENSION_VARIANT_TYPE_COLOR: return &to_type<float[4]>;
     default: return nullptr;
   }
 }
@@ -227,6 +232,9 @@ inline GDExtensionVariantFromTypeConstructorFunc from_type_ctor(GDExtensionVaria
     case GDEXTENSION_VARIANT_TYPE_INT: return &from_type<std::int64_t, GDEXTENSION_VARIANT_TYPE_INT>;
     case GDEXTENSION_VARIANT_TYPE_BOOL: return &from_type<std::uint8_t, GDEXTENSION_VARIANT_TYPE_BOOL>;
     case GDEXTENSION_VARIANT_TYPE_FLOAT: return &from_type<double, GDEXTENSION_VARIANT_TYPE_FLOAT>;
+    case GDEXTENSION_VARIANT_TYPE_RID: return &from_type<std::uint64_t, GDEXTENSION_VARIANT_TYPE_RID>;
+    case GDEXTENSION_VARIANT_TYPE_VECTOR3: return &from_type<float[3], GDEXTENSION_VARIANT_TYPE_VECTOR3>;
+    case GDEXTENSION_VARIANT_TYPE_COLOR: return &from_type<float[4], GDEXTENSION_VARIANT_TYPE_COLOR>;
     default: return nullptr;
   }
 }

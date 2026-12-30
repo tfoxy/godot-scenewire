@@ -72,6 +72,7 @@ import {
   ptLateAdoptProblems,
   ptLateCmbtProblems,
   ptLateFaultProblems,
+  ptLatePpmValuesProblems,
   ptLatePreloadProblems,
   ptRegistryParamsProblems,
   ptRegistryRealShaderProblems,
@@ -1644,6 +1645,53 @@ async function main(): Promise<void> {
       ptLateCmbtProblems({ unknown_shader_keyed: 0 }, [cmbt()], lateShader)
         .length === 0,
       "ptLateCmbtProblems: a read-back real shader passes without synthetic re-keying",
+    );
+    const values = (): PtLateTx => {
+      const tx = cmbt();
+      tx.table.set(10, { ...ent(10, 15, null, "created"), seed: 1012 });
+      tx.table.set(11, { ...ent(11, 16, null, "created"), seed: 1013 });
+      for (const [id, tex] of [
+        [10, 20],
+        [11, 21],
+      ]) {
+        tx.materials.set(id, {
+          status: "ok",
+          shader: 5,
+          params: [
+            ...Array.from({ length: 86 }, (_, i) => ({
+              name: `number_${i}`,
+              type: "float",
+              value: i,
+            })),
+            { name: "ramp", type: "rid", value: { tex } },
+          ],
+        });
+      }
+      tx.textures = new Map([
+        [20, { status: "ok", hash: "same" }],
+        [21, { status: "ok", hash: "same" }],
+      ]);
+      return tx;
+    };
+    expect(
+      ptLatePpmValuesProblems([values()]).length === 0,
+      "ptLatePpmValuesProblems: equal values and distinct texture IDs with equal content pass",
+    );
+    const missingValues = values();
+    missingValues.materials.get(10)!.params!.pop();
+    expect(
+      ptLatePpmValuesProblems([missingValues]).some((p) =>
+        p.includes("ramp: missing"),
+      ),
+      "ptLatePpmValuesProblems: missing material parameter fails",
+    );
+    const different = values();
+    different.materials.get(10)!.params![0].value = 0.125;
+    different.materials.get(10)!.params![1].type = "int";
+    different.textures!.get(20)!.hash = "changed";
+    expect(
+      ptLatePpmValuesProblems([different]).length === 3,
+      "ptLatePpmValuesProblems: different scalar, type and texture content fail",
     );
     const cmbtSynthetic = cmbt();
     cmbtSynthetic.shaders.set(5, {

@@ -1850,7 +1850,7 @@ run_g8pt_late() {
 		GRC_ADOPT_FAULT=no-particles
 	echo "run-gate8: g8pt late-cmbt/capture (late, RS_FIXTURE_LATE_SHADER=1: the post-arm unknown-shader process material)"
 	run_capture_rendered_g8pt "$OUT/g8pt/late-cmbt/capture" "${G8PT_LATE_ENV[@]}" \
-		RS_FIXTURE_LATE_SHADER=1
+		RS_FIXTURE_LATE_SHADER=1 RS_FIXTURE_PPM_VALUES=1
 	echo "run-gate8: g8pt deferred/capture (/24, loaded at birth, armed at frame 12: adopted from the registry; LAR4)"
 	run_capture_rendered_g8pt "$OUT/g8pt/deferred/capture" "${G8PT_DEFERRED_ENV[@]}"
 	echo "run-gate8: g8pt deferred-cmbt/capture (deferred, RS_FIXTURE_LATE_SHADER=1)"

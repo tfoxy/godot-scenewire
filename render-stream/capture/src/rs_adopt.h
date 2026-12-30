@@ -858,6 +858,8 @@ struct EmitterAdoptStats {
   std::uint32_t ppm_registry = 0;      // LAR4: ... from the registry, with the recorded shader
   std::uint32_t ppm_shaders = 0;       // ... placeholder shaders adopted (one per builtin key)
   std::uint32_t ppm_params = 0;        // ... parameters published
+  std::uint32_t ppm_getter_values = 0;  // parameter getters read, including unset textures
+  std::uint32_t ppm_getter_missing = 0;  // required parameter getters that could not be bound
   std::uint32_t ppm_refused = 0;       // process materials nothing could adopt (unknown-material)
   std::uint32_t ppm_refused_no_shader = 0;  // ... no shader the mirror can name (the residual:
                                             // older than the hooks, or no recorded binding)

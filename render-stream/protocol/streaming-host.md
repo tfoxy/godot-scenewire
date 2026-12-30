@@ -229,6 +229,9 @@ remain typed `preload-multimesh` / `preload-particles` refusals, and runtime Can
 material bindings without a recoverable owner can also be refused. Attaching late to an already
 loaded lean capture is the supported path for these resources. Calling only `particles_restart()`
 or re-sending a few setters cannot supply the missing creation descriptor.
+For a `ParticleProcessMaterial` created before the extension loads and used by a tracked emitter,
+capture can recover its parameter values through the material's getters and publish its built-in
+shader key when the original shader binding is unavailable.
 
 Headless hosts retain the existing dummy-renderer adoption limits: the readbacks above require a
 real renderer holding the current resource data. Use attached standby when a headless host must

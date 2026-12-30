@@ -382,6 +382,8 @@ std::string result_json() {
           json.field("ppm_registry", static_cast<int64_t>(e.ppm_registry));
           json.field("ppm_shaders", static_cast<int64_t>(e.ppm_shaders));
           json.field("ppm_params", static_cast<int64_t>(e.ppm_params));
+          json.field("ppm_getter_values", static_cast<int64_t>(e.ppm_getter_values));
+          json.field("ppm_getter_missing", static_cast<int64_t>(e.ppm_getter_missing));
           json.field("ppm_refused", static_cast<int64_t>(e.ppm_refused));
           json.field("ppm_refused_no_shader", static_cast<int64_t>(e.ppm_refused_no_shader));
           json.field("ppm_builtin", static_cast<int64_t>(e.ppm_builtin));

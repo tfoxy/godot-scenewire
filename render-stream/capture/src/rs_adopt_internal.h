@@ -536,6 +536,8 @@ struct VariantSlot {
   }
 };
 
+std::unique_ptr<VariantSlot> server_texture_value(void *resource, std::uint64_t rid);
+
 std::string utf8_of(const void *string);
 
 RefusalRecord refusal_record(std::uint64_t rid, const char *reason);

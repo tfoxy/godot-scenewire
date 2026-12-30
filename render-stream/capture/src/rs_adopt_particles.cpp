@@ -8,6 +8,7 @@
 #include <memory>
 #include <set>
 #include <chrono>
+#include <cmath>
 #include <cstring>
 #include <deque>
 #include <mutex>
@@ -159,6 +160,182 @@ bool ppm_bool(GDExtensionMethodBindPtr bind, void *object, const std::int64_t *a
   const GDExtensionConstTypePtr args[1] = {arg};
   g_iface.object_method_bind_ptrcall(bind, object, arg != nullptr ? args : nullptr, &out);
   return out != 0;
+}
+
+// The uniforms sent by ParticleProcessMaterial's setters in Godot 4.5.1 and
+// 4.7.2. Names are the shader_names strings, and argument indices are Parameter.
+enum class PpmValueKind { Float, Double, Vector3, Color, Bool, Int, Texture };
+enum class PpmConversion { Identity, Gravity, NoiseScale, Inverse };
+// The constructor does not send these three initial values.
+enum class PpmInitial { Sent, ScaleMin, ScaleMax, PointCount };
+struct PpmValueRow {
+  const char *uniform;
+  const char *getter;
+  std::int64_t hash;
+  std::int64_t argument;
+  PpmValueKind kind;
+  PpmConversion conversion;
+  bool optional = false;  // added after 4.5.1
+  PpmInitial initial = PpmInitial::Sent;
+};
+using Kind = PpmValueKind;
+using Conversion = PpmConversion;
+constexpr PpmValueRow kPpmValues[] = {
+    {"direction", "get_direction", 3360562783LL, -1, Kind::Vector3, Conversion::Identity},
+    {"spread", "get_spread", 1740695150LL, -1, Kind::Float, Conversion::Identity},
+    {"flatness", "get_flatness", 1740695150LL, -1, Kind::Float, Conversion::Identity},
+    {"velocity_pivot", "get_velocity_pivot", 3783033775LL, -1, Kind::Vector3, Conversion::Identity},
+    {"initial_linear_velocity_min", "get_param_min", 3903786503LL, 0, Kind::Float, Conversion::Identity},
+    {"initial_linear_velocity_max", "get_param_max", 3903786503LL, 0, Kind::Float, Conversion::Identity},
+    {"angular_velocity_min", "get_param_min", 3903786503LL, 1, Kind::Float, Conversion::Identity},
+    {"angular_velocity_max", "get_param_max", 3903786503LL, 1, Kind::Float, Conversion::Identity},
+    {"orbit_velocity_min", "get_param_min", 3903786503LL, 2, Kind::Float, Conversion::Identity},
+    {"orbit_velocity_max", "get_param_max", 3903786503LL, 2, Kind::Float, Conversion::Identity},
+    {"linear_accel_min", "get_param_min", 3903786503LL, 3, Kind::Float, Conversion::Identity},
+    {"linear_accel_max", "get_param_max", 3903786503LL, 3, Kind::Float, Conversion::Identity},
+    {"radial_accel_min", "get_param_min", 3903786503LL, 4, Kind::Float, Conversion::Identity},
+    {"radial_accel_max", "get_param_max", 3903786503LL, 4, Kind::Float, Conversion::Identity},
+    {"tangent_accel_min", "get_param_min", 3903786503LL, 5, Kind::Float, Conversion::Identity},
+    {"tangent_accel_max", "get_param_max", 3903786503LL, 5, Kind::Float, Conversion::Identity},
+    {"damping_min", "get_param_min", 3903786503LL, 6, Kind::Float, Conversion::Identity},
+    {"damping_max", "get_param_max", 3903786503LL, 6, Kind::Float, Conversion::Identity},
+    {"initial_angle_min", "get_param_min", 3903786503LL, 7, Kind::Float, Conversion::Identity},
+    {"initial_angle_max", "get_param_max", 3903786503LL, 7, Kind::Float, Conversion::Identity},
+    {"scale_min", "get_param_min", 3903786503LL, 8, Kind::Float, Conversion::Identity},
+    {"scale_max", "get_param_max", 3903786503LL, 8, Kind::Float, Conversion::Identity},
+    {"hue_variation_min", "get_param_min", 3903786503LL, 9, Kind::Float, Conversion::Identity},
+    {"hue_variation_max", "get_param_max", 3903786503LL, 9, Kind::Float, Conversion::Identity},
+    {"anim_speed_min", "get_param_min", 3903786503LL, 10, Kind::Float, Conversion::Identity},
+    {"anim_speed_max", "get_param_max", 3903786503LL, 10, Kind::Float, Conversion::Identity},
+    {"anim_offset_min", "get_param_min", 3903786503LL, 11, Kind::Float, Conversion::Identity},
+    {"anim_offset_max", "get_param_max", 3903786503LL, 11, Kind::Float, Conversion::Identity},
+    {"turbulence_influence_min", "get_param_min", 3903786503LL, 13, Kind::Float, Conversion::Identity},
+    {"turbulence_influence_max", "get_param_max", 3903786503LL, 13, Kind::Float, Conversion::Identity},
+    {"turbulence_initial_displacement_min", "get_param_min", 3903786503LL, 14, Kind::Float, Conversion::Identity},
+    {"turbulence_initial_displacement_max", "get_param_max", 3903786503LL, 14, Kind::Float, Conversion::Identity},
+    {"radial_velocity_min", "get_param_min", 3903786503LL, 15, Kind::Float, Conversion::Identity},
+    {"radial_velocity_max", "get_param_max", 3903786503LL, 15, Kind::Float, Conversion::Identity},
+    {"directional_velocity_min", "get_param_min", 3903786503LL, 16, Kind::Float, Conversion::Identity},
+    {"directional_velocity_max", "get_param_max", 3903786503LL, 16, Kind::Float, Conversion::Identity},
+    {"scale_over_velocity_max", "get_param_max", 3903786503LL, 17, Kind::Float, Conversion::Identity, false, PpmInitial::ScaleMax},
+    {"scale_over_velocity_min", "get_param_min", 3903786503LL, 17, Kind::Float, Conversion::Identity, false, PpmInitial::ScaleMin},
+    {"angular_velocity_texture", "get_param_texture", 3489372978LL, 1, Kind::Texture, Conversion::Identity},
+    {"orbit_velocity_curve", "get_param_texture", 3489372978LL, 2, Kind::Texture, Conversion::Identity},
+    {"linear_accel_texture", "get_param_texture", 3489372978LL, 3, Kind::Texture, Conversion::Identity},
+    {"radial_accel_texture", "get_param_texture", 3489372978LL, 4, Kind::Texture, Conversion::Identity},
+    {"tangent_accel_texture", "get_param_texture", 3489372978LL, 5, Kind::Texture, Conversion::Identity},
+    {"damping_texture", "get_param_texture", 3489372978LL, 6, Kind::Texture, Conversion::Identity},
+    {"angle_texture", "get_param_texture", 3489372978LL, 7, Kind::Texture, Conversion::Identity},
+    {"scale_curve", "get_param_texture", 3489372978LL, 8, Kind::Texture, Conversion::Identity},
+    {"hue_rot_curve", "get_param_texture", 3489372978LL, 9, Kind::Texture, Conversion::Identity},
+    {"animation_speed_curve", "get_param_texture", 3489372978LL, 10, Kind::Texture, Conversion::Identity},
+    {"animation_offset_curve", "get_param_texture", 3489372978LL, 11, Kind::Texture, Conversion::Identity},
+    {"turbulence_influence_over_life", "get_param_texture", 3489372978LL, 12, Kind::Texture, Conversion::Identity},
+    {"radial_velocity_curve", "get_param_texture", 3489372978LL, 15, Kind::Texture, Conversion::Identity},
+    {"directional_velocity_curve", "get_param_texture", 3489372978LL, 16, Kind::Texture, Conversion::Identity},
+    {"scale_over_velocity_curve", "get_param_texture", 3489372978LL, 17, Kind::Texture, Conversion::Identity},
+    {"color_value", "get_color", 3444240500LL, -1, Kind::Color, Conversion::Identity},
+    {"color_ramp", "get_color_ramp", 3635182373LL, -1, Kind::Texture, Conversion::Identity},
+    {"color_initial_ramp", "get_color_initial_ramp", 3635182373LL, -1, Kind::Texture, Conversion::Identity},
+    {"alpha_curve", "get_alpha_curve", 3635182373LL, -1, Kind::Texture, Conversion::Identity},
+    {"emission_curve", "get_emission_curve", 3635182373LL, -1, Kind::Texture, Conversion::Identity},
+    {"velocity_limit_curve", "get_velocity_limit_curve", 3635182373LL, -1, Kind::Texture, Conversion::Identity},
+    {"emission_sphere_radius", "get_emission_sphere_radius", 1740695150LL, -1, Kind::Float, Conversion::Identity},
+    {"emission_box_extents", "get_emission_box_extents", 3360562783LL, -1, Kind::Vector3, Conversion::Identity},
+    {"emission_texture_points", "get_emission_point_texture", 3635182373LL, -1, Kind::Texture, Conversion::Identity},
+    {"emission_texture_normal", "get_emission_normal_texture", 3635182373LL, -1, Kind::Texture, Conversion::Identity},
+    {"emission_texture_color", "get_emission_color_texture", 3635182373LL, -1, Kind::Texture, Conversion::Identity},
+    {"emission_texture_point_count", "get_emission_point_count", 3905245786LL, -1, Kind::Int, Conversion::Identity, false, PpmInitial::PointCount},
+    {"emission_ring_axis", "get_emission_ring_axis", 3360562783LL, -1, Kind::Vector3, Conversion::Identity},
+    {"emission_ring_height", "get_emission_ring_height", 1740695150LL, -1, Kind::Float, Conversion::Identity},
+    {"emission_ring_radius", "get_emission_ring_radius", 1740695150LL, -1, Kind::Float, Conversion::Identity},
+    {"emission_ring_inner_radius", "get_emission_ring_inner_radius", 1740695150LL, -1, Kind::Float, Conversion::Identity},
+    {"emission_ring_cone_angle", "get_emission_ring_cone_angle", 1740695150LL, -1, Kind::Float, Conversion::Identity},
+    {"emission_shape_offset", "get_emission_shape_offset", 3360562783LL, -1, Kind::Vector3, Conversion::Identity},
+    {"emission_shape_scale", "get_emission_shape_scale", 3360562783LL, -1, Kind::Vector3, Conversion::Identity},
+    {"turbulence_enabled", "get_turbulence_enabled", 36873697LL, -1, Kind::Bool, Conversion::Identity},
+    {"turbulence_noise_strength", "get_turbulence_noise_strength", 1740695150LL, -1, Kind::Float, Conversion::Identity},
+    {"turbulence_noise_speed_random", "get_turbulence_noise_speed_random", 1740695150LL, -1, Kind::Float, Conversion::Identity},
+    {"turbulence_noise_speed", "get_turbulence_noise_speed", 3360562783LL, -1, Kind::Vector3, Conversion::Identity},
+    {"lifetime_randomness", "get_lifetime_randomness", 1740695150LL, -1, Kind::Double, Conversion::Identity},
+    {"sub_emitter_amount_at_end", "get_sub_emitter_amount_at_end", 3905245786LL, -1, Kind::Int, Conversion::Identity},
+    {"sub_emitter_amount_at_collision", "get_sub_emitter_amount_at_collision", 3905245786LL, -1, Kind::Int, Conversion::Identity},
+    {"sub_emitter_amount_at_start", "get_sub_emitter_amount_at_start", 3905245786LL, -1, Kind::Int, Conversion::Identity},
+    {"sub_emitter_keep_velocity", "get_sub_emitter_keep_velocity", 36873697LL, -1, Kind::Bool, Conversion::Identity},
+    {"collision_friction", "get_collision_friction", 1740695150LL, -1, Kind::Float, Conversion::Identity},
+    {"collision_bounce", "get_collision_bounce", 1740695150LL, -1, Kind::Float, Conversion::Identity},
+    {"inherit_emitter_velocity_ratio", "get_inherit_velocity_ratio", 191475506LL, -1, Kind::Double, Conversion::Identity},
+    {"gravity", "get_gravity", 3360562783LL, -1, Kind::Vector3, Conversion::Gravity},
+    {"turbulence_noise_scale", "get_turbulence_noise_scale", 1740695150LL, -1, Kind::Float, Conversion::NoiseScale},
+    {"sub_emitter_frequency", "get_sub_emitter_frequency", 1740695150LL, -1, Kind::Double, Conversion::Inverse},
+    {"scale_3d_min", "get_scale_3d_min", 3360562783LL, -1, Kind::Vector3, Conversion::Identity, true},
+    {"scale_3d_max", "get_scale_3d_max", 3360562783LL, -1, Kind::Vector3, Conversion::Identity, true},
+    {"rotation_3d_min", "get_rotation_3d_min", 3360562783LL, -1, Kind::Vector3, Conversion::Identity, true},
+    {"rotation_3d_max", "get_rotation_3d_max", 3360562783LL, -1, Kind::Vector3, Conversion::Identity, true},
+    {"rotation_velocity_3d_min", "get_rotation_velocity_3d_min", 3360562783LL, -1, Kind::Vector3, Conversion::Identity, true},
+    {"rotation_velocity_3d_max", "get_rotation_velocity_3d_max", 3360562783LL, -1, Kind::Vector3, Conversion::Identity, true},
+    {"rotation_velocity_3d_curve", "get_rotation_velocity_3d_curve", 3635182373LL, -1, Kind::Texture, Conversion::Identity, true},
+};
+
+std::unique_ptr<VariantSlot> ppm_value(const PpmValueRow &row, GDExtensionMethodBindPtr bind,
+                                       void *material) {
+  const GDExtensionConstTypePtr arg[] = {&row.argument};
+  const auto args = row.argument >= 0 ? arg : nullptr;
+  if (row.kind == Kind::Texture) {
+    RefSlot texture;
+    g_iface.object_method_bind_ptrcall(bind, material, args, &texture.slot);
+    if (!texture.object()) return nullptr;  // NIL erases the parameter in the registry
+    std::uint64_t rid = 0;
+    g_iface.object_method_bind_ptrcall(g_ppm.resource_get_rid, texture.object(), nullptr, &rid);
+    return server_texture_value(texture.object(), rid);
+  }
+  auto value = std::make_unique<VariantSlot>();
+  switch (row.kind) {
+    case Kind::Float:
+    case Kind::Double: {
+      double number = 0;
+      g_iface.object_method_bind_ptrcall(bind, material, args, &number);
+      if (row.conversion == Conversion::NoiseScale) {
+        constexpr float frequency = 4.0f, maximum = 10.0f, exponent = 0.25f;
+        const float rescale = frequency / std::pow(maximum, exponent);
+        number = std::pow(static_cast<float>(number), exponent) * rescale - frequency;
+      } else if (row.conversion == Conversion::Inverse) {
+        number = 1.0 / number;
+      } else if (row.kind == Kind::Float) {
+        number = static_cast<float>(number);
+      }
+      g_iface.get_variant_from_type_constructor(GDEXTENSION_VARIANT_TYPE_FLOAT)(value->data, &number);
+      break;
+    }
+    case Kind::Vector3:
+    case Kind::Color: {
+      float components[4] = {};
+      g_iface.object_method_bind_ptrcall(bind, material, args, components);
+      if (row.conversion == Conversion::Gravity && components[0] == 0 &&
+          components[1] == 0 && components[2] == 0) {
+        components[1] = -0.000001f;
+      }
+      const auto type = row.kind == Kind::Vector3 ? GDEXTENSION_VARIANT_TYPE_VECTOR3
+                                                 : GDEXTENSION_VARIANT_TYPE_COLOR;
+      g_iface.get_variant_from_type_constructor(type)(value->data, components);
+      break;
+    }
+    case Kind::Bool: {
+      GDExtensionBool enabled = 0;
+      g_iface.object_method_bind_ptrcall(bind, material, args, &enabled);
+      g_iface.get_variant_from_type_constructor(GDEXTENSION_VARIANT_TYPE_BOOL)(value->data, &enabled);
+      break;
+    }
+    case Kind::Int: {
+      std::int64_t number = 0;
+      g_iface.object_method_bind_ptrcall(bind, material, args, &number);
+      g_iface.get_variant_from_type_constructor(GDEXTENSION_VARIANT_TYPE_INT)(value->data, &number);
+      break;
+    }
+    case Kind::Texture:
+      break;
+  }
+  return value;
 }
 
 // A Ref<Texture2D> getter: whether it returns a valid texture (and, with `tag`, of that class).
@@ -560,9 +737,7 @@ namespace rs_adopt_impl {
 //   - Older than the hooks (the residual, Q3), or registered with no recorded binding (a shader
 //     older than the hooks, or registry-drop-binding): LATE-PPM's placeholder, a synthetic
 //     `particles` shader carrying the material's particle_process_material builtin key (M17),
-//     with the recorded parameters when registered and, when not, the placeholder's declared
-//     uniforms (FOG-U: read back, or their declared default). Nothing else names the residual's
-//     parameters without the duplicate; F1 retired load-late as a fidelity target.
+//     with any recorded values first, then the material's own getters and declared defaults.
 // False: unknown-material stays.
 // The registered branch of adopt_ppm, by RID alone (LAR5: an emitter adopted from the registry, and
 // particles_set_process_material's reference site, have no material object): a registered process
@@ -610,15 +785,110 @@ bool adopt_ppm(void *material, std::uint64_t rid) {
   std::vector<std::unique_ptr<VariantSlot>> values;
   std::vector<AdoptParam> params;
   std::set<std::string> seen;
+  bool scale_max_zero = false;
   if (registered) {
     for (const rs::RegistryParam &p : reg.params) {
-      if (seen.insert(p.name.str()).second) params.push_back({p.name.str(), p.value.get()});
+      if (!seen.insert(p.name.str()).second) continue;
+      params.push_back({p.name.str(), p.value.get()});
+      if (p.name.str() == "scale_over_velocity_max" &&
+          g_iface.variant_get_type(p.value.get()) == GDEXTENSION_VARIANT_TYPE_FLOAT) {
+        double number = 0;
+        g_iface.get_variant_to_type_constructor(GDEXTENSION_VARIANT_TYPE_FLOAT)(&number, const_cast<void *>(p.value.get()));
+        scale_max_zero = number == 0;
+      }
     }
   }
-  // FOG-U: the placeholder's declared uniforms no setter ever set, read back from the server when
-  // it keeps a value (GLES3), else their declared default (the dummy).
-  std::string code;
+  std::array<GDExtensionMethodBindPtr, std::size(kPpmValues)> binds{};
+  GDExtensionGodotVersion2 version{};
+  if (g_iface.get_godot_version2) g_iface.get_godot_version2(&version);
+  const bool before_3d = version.major == 4 && version.minor <= 5;
+  std::map<std::string, GDExtensionMethodBindPtr> getters;
+  std::set<std::string> missing;
+  for (std::size_t i = 0; i < binds.size(); ++i) {
+    const auto &row = kPpmValues[i];
+    if (row.optional && before_3d) continue;
+    AdoptParam *recorded = nullptr;
+    std::uint64_t recorded_rid = 0;
+    if (seen.count(row.uniform)) {
+      if (row.kind != Kind::Texture || !gl_texture_readback()) continue;
+      auto p = std::find_if(params.begin(), params.end(),
+                            [&](const AdoptParam &param) { return param.name == row.uniform; });
+      if (p == params.end() || p->texture_proof != TextureProof::Unknown ||
+          g_iface.variant_get_type(const_cast<void *>(p->variant)) != GDEXTENSION_VARIANT_TYPE_RID) continue;
+      g_iface.get_variant_to_type_constructor(GDEXTENSION_VARIANT_TYPE_RID)(
+          &recorded_rid, const_cast<void *>(p->variant));
+      if (!recorded_rid) continue;
+      recorded = &*p;
+    }
+    auto [it, inserted] = getters.try_emplace(row.getter, nullptr);
+    if (inserted) it->second = method_bind("ParticleProcessMaterial", row.getter, row.hash);
+    if (recorded) {
+      // Keep the hook's RID. The getter can prove its resource class only when the RIDs agree.
+      if (it->second) {
+        RefSlot texture;
+        const GDExtensionConstTypePtr arg[] = {&row.argument};
+        g_iface.object_method_bind_ptrcall(it->second, material, row.argument >= 0 ? arg : nullptr, &texture.slot);
+        if (texture.object()) {
+          std::uint64_t texture_rid = 0;
+          g_iface.object_method_bind_ptrcall(g_ppm.resource_get_rid, texture.object(), nullptr, &texture_rid);
+          if (texture_rid == recorded_rid) recorded->texture_proof = texture_resource_proof(texture.object(), recorded_rid);
+        }
+      }
+      continue;
+    }
+    binds[i] = it->second;
+    if (!binds[i] && !row.optional) missing.insert(row.getter);
+  }
   void *rs_singleton = singleton_object("RenderingServer");
+  const bool dummy = g_res_dummy_host.load(std::memory_order_relaxed);
+  if (missing.empty()) {
+    std::uint32_t read = 0;
+    for (std::size_t i = 0; i < binds.size(); ++i) {
+      if (!binds[i]) continue;
+      const auto &row = kPpmValues[i];
+      auto value = ppm_value(row, binds[i], material);
+      ++read;
+      if (!value) continue;
+      if (row.initial != PpmInitial::Sent) {
+        bool initial = false;
+        if (row.initial == PpmInitial::PointCount) {
+          std::int64_t number = 0;
+          g_iface.get_variant_to_type_constructor(GDEXTENSION_VARIANT_TYPE_INT)(&number, value->data);
+          initial = number == 1;
+        } else {
+          double number = 0;
+          g_iface.get_variant_to_type_constructor(GDEXTENSION_VARIANT_TYPE_FLOAT)(&number, value->data);
+          initial = number == 0;
+          if (row.initial == PpmInitial::ScaleMax) scale_max_zero = initial;
+        }
+        if (initial) {
+          if (!dummy && rs_singleton != nullptr) {
+            auto override = std::make_unique<VariantSlot>();
+            StringName name(row.uniform);
+            const GDExtensionConstTypePtr args[] = {&rid, name.ptr()};
+            g_iface.object_method_bind_ptrcall(g_pta.material_get_param, rs_singleton, args, override->data);
+            if (override->type() == GDEXTENSION_VARIANT_TYPE_NIL) continue;
+            value = std::move(override);
+          } else if (dummy) {
+            // The dummy cannot distinguish explicit zero from untouched zero. Preserve the
+            // shader's scale range default (max 5), and keep the getter's point count.
+            // ScaleMax is read before ScaleMin so a nonzero max retains a zero min.
+            if (row.initial == PpmInitial::ScaleMax ||
+                (row.initial == PpmInitial::ScaleMin && scale_max_zero)) continue;
+          }
+        }
+      }
+      seen.insert(row.uniform);
+      params.push_back({row.uniform, value->data, value->texture_proof});
+      values.push_back(std::move(value));
+    }
+    pta_stat([read](EmitterAdoptStats &s) { s.ppm_getter_values += read; });
+  } else {
+    pta_stat([count = missing.size()](EmitterAdoptStats &s) { s.ppm_getter_missing += count; });
+  }
+  // Retain the placeholder's declared-uniform fallback when a getter was unavailable:
+  // read back from the server when it keeps a value, else use the declared default.
+  std::string code;
   if (m.shader_code_of(shader, &code)) {
     for (const UniformDecl &u : scan_uniforms(code)) {
       if (!seen.insert(u.name).second) continue;
