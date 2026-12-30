@@ -2,6 +2,7 @@ cmake_minimum_required(VERSION 3.22)
 project(render_stream_capture LANGUAGES C CXX)
 
 option(SCENEWIRE_DEV_PATHS "Include development diagnostics and evidence writers" ON)
+option(SCENEWIRE_FULL_DEBUG_INFO "Full debug info for the capture library; OFF keeps functions and lines only" ON)
 
 # A RenderingServer capture
 # seam for an unmodified official Godot template, using the vendored
@@ -1540,14 +1541,16 @@ endif()
 # Disk: each test executable compiles its own copy of the capture sources it needs, and under
 # RelWithDebInfo's full -g about 70% of those objects is DWARF (a Linux build tree reached 3-4 GB).
 # Executables keep line tables only (-g1: backtraces, perf and gdb still resolve function and
-# file:line). The capture library and the static libraries it links keep full debug info. The -g
-# level never changes generated code (GCC and Clang check this with -fcompare-debug), so test and
-# host binaries behave and time exactly as before.
+# file:line). The capture library and the static libraries it links keep full debug info unless
+# SCENEWIRE_FULL_DEBUG_INFO is OFF, as in local builds by build-capture.sh. The -g level never
+# changes generated code (GCC and Clang check this with -fcompare-debug), so test and host binaries
+# behave and time exactly as before.
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
   get_property(grc_all_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
   foreach(grc_target IN LISTS grc_all_targets)
     get_target_property(grc_target_type ${grc_target} TYPE)
-    if(grc_target_type STREQUAL "EXECUTABLE")
+    if(grc_target_type STREQUAL "EXECUTABLE" OR (NOT SCENEWIRE_FULL_DEBUG_INFO
+        AND grc_target_type MATCHES "^(STATIC|SHARED|MODULE|OBJECT)_LIBRARY$"))
       target_compile_options(${grc_target} PRIVATE $<$<CONFIG:RelWithDebInfo>:-g1>)
     endif()
   endforeach()

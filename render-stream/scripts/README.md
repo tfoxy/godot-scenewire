@@ -107,15 +107,15 @@ an exclusive release, kept only while shared work waits on the lock itself), `GS
 
 ## Build scripts
 
-| Script                                                              | Builds                                                                                                             |
-| ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| `build-capture.sh [build type]`                                     | The capture GDExtension (CMake) and its ctest suite; prints the `.gdextension` path under `capture/build/`.        |
-| `build-rs-net.sh [--no-test]`                                       | The optional net module `capture/build/librender_stream_net.so` (WebTransport, TLS). Run after `build-capture.sh`. |
-| `build-rs-core.sh [--native-only\|--wasm-only]`                     | `rs-core-check` and `rs-gsw-wasm` into `artifacts/render-stream/rs-core/<sha>/` (`latest` points at the newest).   |
-| `build-rs-core-ext.sh [--no-test]`                                  | The native receiver's adapter `receiver/ext/build/librs_core_ext.so`. Needed before any native receiver launch.    |
-| `build-basis-transcoder.sh`                                         | GSW's KTX2/Basis transcoder wasm.                                                                                  |
-| `prepare-textures.sh --cache DIR (--project\|--images\|--list) ...` | Warms the capture's persisted texture cache, headless, before any session.                                         |
-| `calibrate.sh [--check]`                                            | Re-derives pinned Linux and Windows records (`--check` diffs); fetches a missing Windows template.                 |
+| Script                                                              | Builds                                                                                                                                                                                                                            |
+| ------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `build-capture.sh [build type]`                                     | The capture GDExtension (CMake) and its ctest suite; prints the `.gdextension` path under `capture/build/`. Local builds keep only functions and lines in the debug info; `SCENEWIRE_FULL_DEBUG_INFO=1` adds variables and types. |
+| `build-rs-net.sh [--no-test]`                                       | The optional net module `capture/build/librender_stream_net.so` (WebTransport, TLS). Run after `build-capture.sh`.                                                                                                                |
+| `build-rs-core.sh [--native-only\|--wasm-only]`                     | `rs-core-check` and `rs-gsw-wasm` into `artifacts/render-stream/rs-core/<sha>/` (`latest` points at the newest).                                                                                                                  |
+| `build-rs-core-ext.sh [--no-test]`                                  | The native receiver's adapter `receiver/ext/build/librs_core_ext.so`. Needed before any native receiver launch.                                                                                                                   |
+| `build-basis-transcoder.sh`                                         | GSW's KTX2/Basis transcoder wasm.                                                                                                                                                                                                 |
+| `prepare-textures.sh --cache DIR (--project\|--images\|--list) ...` | Warms the capture's persisted texture cache, headless, before any session.                                                                                                                                                        |
+| `calibrate.sh [--check]`                                            | Re-derives pinned Linux and Windows records (`--check` diffs); fetches a missing Windows template.                                                                                                                                |
 
 Every build holds the quiet lock shared and is incremental; cargo builds are offline (`--offline`,
 pinned lockfiles).

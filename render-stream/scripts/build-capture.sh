@@ -293,8 +293,14 @@ if [ -z "${CI:-}" ] && [ -z "${CMAKE_C_COMPILER_LAUNCHER+set}${CMAKE_CXX_COMPILE
 	launchers=("-DCMAKE_C_COMPILER_LAUNCHER=$launcher" "-DCMAKE_CXX_COMPILER_LAUNCHER=$launcher")
 	echo "build-capture: compiler cache ${launcher:-off}"
 fi
+# Local builds keep functions and lines in the library's debug info, which is enough for backtraces,
+# perf and callgrind, and leave out variables and types, which are most of its size. For a debugger
+# session build with SCENEWIRE_FULL_DEBUG_INFO=1. CI builds keep the full information. The code is the
+# same either way; the library's hash is not.
+full_debug=ON
+[ -n "${CI:-}" ] || [ "${SCENEWIRE_FULL_DEBUG_INFO:-0}" = 1 ] || full_debug=OFF
 "${CMAKE}" -S "$CAPTURE" -B "$B" -DCMAKE_BUILD_TYPE="$BUILD_TYPE" -DSCENEWIRE_DEV_PATHS="$DEV_PATHS" \
-	${launchers[@]+"${launchers[@]}"}
+	-DSCENEWIRE_FULL_DEBUG_INFO="$full_debug" ${launchers[@]+"${launchers[@]}"}
 "${CMAKE}" --build "$B" -j"${CMAKE_BUILD_PARALLEL_LEVEL:-$(nproc)}"
 scan_dev_paths "$B/librender_stream_capture.so"
 (cd "$B" && ctest --output-on-failure)
