@@ -15,10 +15,11 @@ if ! allowed_out "$out" || [[ -e "$out" ]]; then
 	exit 2
 fi
 shift
-legs=(normal reverse no-depth yaw reset quit-after item-meta overrun malformed apply-failure draw-failure png-short-write-failure
+legs=(submit-partial-timeout
+	normal reverse no-depth yaw reset quit-after item-meta overrun malformed apply-failure draw-failure png-short-write-failure
 	send-failure observer-failure disconnect prediction-recovery recovery-malformed
 	disconnect-before-draw lost-end-empty ready-short-write-failure invalidate-short-write-failure hello-failure early-grant
-	submit-drain submit-disconnect submit-timeout submit-quit submit-overrun submit-partial-timeout submit-cross-deadline
+	submit-drain submit-disconnect submit-timeout submit-quit submit-overrun submit-cross-deadline
 	submit-peer-close submit-partial-peer-close submit-peer-close-policy
 	submit-end-same-poll submit-end-before-drain end-before-draw end-with-picture submit-end-disconnect submit-end-timeout submit-end-quit
 	end-peer-close submit-end-peer-close end-fetch-close

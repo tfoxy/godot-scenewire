@@ -876,6 +876,12 @@ def inspect_paused_submit(peer, leg, directory, waiting):
             f"observed {len(ack_prefix)} prefix bytes at stall offset {len(before)}")
 
 
+def check_submit_probe(row):
+    buffered = row["buffered"]
+    require(buffered == 0,
+            f"the receiver counted the submitted ACK as sent while {buffered} bytes were still queued")
+
+
 def play_backpressure(peer, leg, session, pictures, clean, directory, receiver_pid):
     peer.send(pictures[1], label="seq-2")
     peer.expect_acks(2, STAGES[:2])
@@ -883,6 +889,7 @@ def play_backpressure(peer, leg, session, pictures, clean, directory, receiver_p
     # poll left the submitted ACK queued behind the replay filler.
     waiting = wait_for_observation(directory, ("submit_waiting", "submit_probe"), 2)
     if waiting["event"] == "submit_probe":
+        check_submit_probe(waiting)
         # This attempt was entirely below the stall offset, which moves with
         # the kernel's TCP buffer sizing. Step by as many frames as fit in the
         # default WebSocket send buffer, so that passing the offset measures it.
@@ -1869,6 +1876,10 @@ def check_required_sessions(leg, rows):
 
 def check(leg, directory):
     rows = [json.loads(line) for line in (directory / "observations.jsonl").read_text().splitlines()]
+    for row in rows:
+        if row["event"] == "submit_probe":
+            check_submit_probe(row)
+            raise RuntimeError("inconclusive: partial submit drained before the pause")
     require([row["ordinal"] for row in rows] == list(range(1, len(rows) + 1)), "invalid observer order")
     require(rows[0]["event"] == "policies" and rows[0]["parameters_only"] is True
             and rows[0]["reject_resource_redirects"] is True, "receiver policies missing")
@@ -2060,6 +2071,7 @@ def check(leg, directory):
 
 def self_test():
     from io import StringIO
+    from tempfile import TemporaryDirectory
     from unittest.mock import Mock, patch
 
     def replay_yaw(stream_id):
@@ -2298,6 +2310,29 @@ def self_test():
             require(message in str(error), f"wrong rejection: {error}")
         else:
             raise RuntimeError(f"checker accepted corrupt end history: {message}")
+
+    for buffered, message in (
+        (39232, "the receiver counted the submitted ACK as sent while 39232 bytes were still queued"),
+        (0, "inconclusive: partial submit drained before the pause"),
+    ):
+        with TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            probe = dict(event="submit_probe", buffered=buffered, filler_wire_bytes=1000)
+            with patch(f"{__name__}.wait_for_observation", return_value=probe):
+                rejected(lambda: play_backpressure(Mock(), "submit-partial-timeout", None,
+                                                   [None, b"picture"], [], directory, None), message)
+            retry = directory / "retry-fill-wire-bytes.txt"
+            if buffered:
+                require(not retry.exists(), "early submitted ACK must not request a filler retry")
+            else:
+                require(retry.read_text() == f"{1000 + PARTIAL_STEP_FRAMES * (len(FILLER) + 8)}\n",
+                        "drained submit must request the larger filler")
+            (directory / "observations.jsonl").write_text(
+                json.dumps(dict(event="policies", ordinal=1, parameters_only=True,
+                                reject_resource_redirects=True)) + "\n"
+                + json.dumps(dict(probe, ordinal=2)) + "\n")
+            rejected(lambda: check("submit-partial-timeout", directory), message)
+    print("PASS: submit probes distinguish premature ACK accounting from a drained filler retry")
 
     item_refusal = event("invalidated", key, reason="item-meta-unexpected")
     check_required_sessions("item-meta", ordered([prefix[0], item_refusal]))
