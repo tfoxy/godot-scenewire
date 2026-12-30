@@ -220,16 +220,16 @@ jobs:
           ccache-target: ${{ matrix.id == 'libcxx-control' && 'linux-libcxx' || 'linux' }}
           # native-* runs: rendered legs on Xvfb + llvmpipe, the rs-core GDExtension, the
           # release template, the editor (imports, receiver self-test) and strace
-          swrast: ${{ matrix.id == 'rigid3d-replay' || startsWith(matrix.id, 'native-') || startsWith(matrix.id, 'g7') || matrix.id == 'libcxx-control' }}
-          rs-core-ext: ${{ matrix.id == 'rigid3d-replay' || startsWith(matrix.id, 'native-') || startsWith(matrix.id, 'g7') || matrix.id == 'libcxx-control' }}
+          swrast: ${{ startsWith(matrix.id, 'rigid3d-') || startsWith(matrix.id, 'native-') || startsWith(matrix.id, 'g7') || matrix.id == 'libcxx-control' }}
+          rs-core-ext: ${{ startsWith(matrix.id, 'rigid3d-') || startsWith(matrix.id, 'native-') || startsWith(matrix.id, 'g7') || matrix.id == 'libcxx-control' }}
           valgrind: ${{ matrix.id == 'bench-instr' }}
-          apt: ${{ matrix.id == 'rigid3d-replay' || startsWith(matrix.id, 'native-') || startsWith(matrix.id, 'g7') || matrix.id == 'libcxx-control' }}
+          apt: ${{ startsWith(matrix.id, 'rigid3d-') || startsWith(matrix.id, 'native-') || startsWith(matrix.id, 'g7') || matrix.id == 'libcxx-control' }}
           # gate 4's i18n fixtures read the engine's thirdparty/fonts (fonts.lock.json); g7-4's
           # source is a gate 4 run
           fonts: ${{ matrix.id == 'native-rust-gate4' || startsWith(matrix.id, 'g7-') }}
           # capture-build's ctest loads the capture in a real engine; without one those tests skip
-          godot: ${{ matrix.id == 'toolchain-smoke' || matrix.id == 'capture-build' || matrix.id == 'rigid3d-replay' || matrix.id == 'input-godot' || startsWith(matrix.id, 'native-') || startsWith(matrix.id, 'g7') || matrix.id == 'libcxx-control' }}
-          templates: ${{ matrix.id == 'toolchain-smoke' || matrix.id == 'capture-build' || matrix.id == 'rigid3d-replay' || startsWith(matrix.id, 'native-') || startsWith(matrix.id, 'g7') || matrix.id == 'libcxx-control' }}
+          godot: ${{ matrix.id == 'toolchain-smoke' || matrix.id == 'capture-build' || startsWith(matrix.id, 'rigid3d-') || matrix.id == 'input-godot' || startsWith(matrix.id, 'native-') || startsWith(matrix.id, 'g7') || matrix.id == 'libcxx-control' }}
+          templates: ${{ matrix.id == 'toolchain-smoke' || matrix.id == 'capture-build' || startsWith(matrix.id, 'rigid3d-') || startsWith(matrix.id, 'native-') || startsWith(matrix.id, 'g7') || matrix.id == 'libcxx-control' }}
           # The client bundle builds the KTX2 transcoder with emsdk.
           emsdk: ${{ matrix.id == 'native-rust-gate55' || matrix.id == 'native-rust-gate8' || (matrix.id == 'g7-native' && matrix.group == 'g7-8') }}
           # cargo-gsw-rs checks the crate for wasm32 and runs its tests in Node (test-tweens.sh, wasm-bindgen)

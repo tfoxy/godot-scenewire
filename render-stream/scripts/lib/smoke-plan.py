@@ -227,7 +227,7 @@ def runs(targets, m, sabotage, tier="smoke"):
     if "lock-tests" in targets:
         out.append({"id": "lock-tests", "kind": "lock-tests"})
     out.append({"id": "pure", "kind": "pure"})
-    if "capture-build" in targets:
+    if "capture-build" in targets or "rigid3d-live" in targets:  # the live test loads the built capture
         out.append({"id": "capture-build", "kind": "capture-build"})
     if "windows" in targets:
         out.append({"id": "windows", "kind": "windows"})
@@ -248,8 +248,9 @@ def runs(targets, m, sabotage, tier="smoke"):
         out.append({"id": "bench-instr", "kind": "bench-instr"})
     if "receiver-wt" in targets:  # after the setup phase: it runs build-capture.sh again, ahead of the gates
         out.append({"id": "receiver-wt", "kind": "receiver-wt", "phase": "native"})
-    if "rigid3d-replay" in targets:
-        out.append({"id": "rigid3d-replay", "kind": "rigid3d-replay", "phase": "native"})
+    for rigid in ("rigid3d-replay", "rigid3d-live"):
+        if rigid in targets:
+            out.append({"id": rigid, "kind": rigid, "phase": "native"})
     if "input-godot" in targets:
         out.append({"id": "input-godot", "kind": "input-godot"})
     for core in u["cores"]:
@@ -440,8 +441,8 @@ def self_test(m):
               and {"id": "macos", "kind": "macos", "phase": "setup"} in net["runs"])
     # the adapter's receiver legs: what a change to the Rust it links can reach
     receivers = expand("native:*@rust", uni) | expand("g7:*@*", uni) | expand("g7live:*@native", uni)
-    receivers |= expand("g7x:*", uni) | {"receiver-wt", "rigid3d-replay", "cargo:render-stream/rs-wt-client",
-                                         "cargo:render-stream/rs-core-capi"}
+    receivers |= expand("g7x:*", uni) | {"receiver-wt", "rigid3d-replay", "rigid3d-live",
+                                         "cargo:render-stream/rs-wt-client", "cargo:render-stream/rs-core-capi"}
     vendored = P("render-stream/rs-net/vendor/wtransport/src/lib.rs")
     check("vendored wtransport reaches the net, client and receiver checks",
           not vendored["unmatched"] and set(vendored["targets"]) == net_targets | receivers)
@@ -466,18 +467,28 @@ def self_test(m):
         check(f"{path} reaches the WebTransport receiver run",
               "receiver-wt" in P("render-stream/" + path)["targets"])
     for path in ("receiver/receiver.gd", "receiver/tests/rigid3d/replay-materials-peer.py",
-                 "rs-core/src/rigid3d/mod.rs", "rs-core/test/rigid3d/replay.rs24", "rs-core-capi/src/lib.rs",
+                 "rs-core/src/rigid3d.rs", "rs-core/test/rigid3d/replay.rs24", "rs-core-capi/src/lib.rs",
                  "capture/src/rs_rigid3d.h", "fixtures/rigid3d/rigid3d.gd", "fixtures/rigid3d-adapter/adapter.gd",
                  "scripts/lib/rigid3d-stall-probe.py", "scripts/lib/gamescope.sh"):
         replayed = P("render-stream/" + path)
         check(f"{path} reaches the rigid 3D replays",
               {"id": "rigid3d-replay", "kind": "rigid3d-replay", "phase": "native"} in replayed["runs"])
+        check(f"{path} also reaches the live rigid 3D test", "rigid3d-live" in replayed["targets"])
     for path in ("render-stream/rs-audio/src/lib.rs", "packages/canvas-rs/rust-draw-list/src/lib.rs"):
-        check(f"{path}, linked into the receiver's adapter, reaches the rigid 3D replays",
-              "rigid3d-replay" in P(path)["targets"])
+        check(f"{path}, linked into the receiver's adapter, reaches both rigid 3D runs",
+              {"rigid3d-replay", "rigid3d-live"} <= set(P(path)["targets"]))
+    for path in ("render-stream/capture/src/rs_tracks_gd.cpp", "render-stream/fixtures/rigid3d-materials/materials.gd",
+                 "packages/input/godot/addons/gsw_input/gsw_input_injector.gd",
+                 "render-stream/scripts/lib/raw-track-client.ts", "render-stream/scripts/lib/gate-minus1-checks.ts",
+                 "render-stream/scripts/rigid3d-live.ts", "render-stream/scripts/run-rigid3d-live.sh"):
+        live = P(path)
+        check(f"{path} reaches the live rigid 3D test",
+              not live["unmatched"] and {"id": "rigid3d-live", "kind": "rigid3d-live", "phase": "native"} in live["runs"])
+        check(f"{path} builds the capture before the live rigid 3D test",
+              {"id": "capture-build", "kind": "capture-build", "phase": "setup"} in live["runs"])
     check("the rigid 3D vectors reach the capture's headless Godot test",
           "capture-build" in P("render-stream/rs-core/test/rigid3d/hello.txt")["targets"])
-    for path in ("packages/input/godot/addons/gsw_input/pointer_injector.gd",
+    for path in ("packages/input/godot/addons/gsw_input/gsw_input_injector.gd",
                  "packages/input/godot/tests/pointer_selftest.gd", "scripts/test-godot.sh"):
         check(f"{path} reaches the input addon's Godot self-tests",
               {"id": "input-godot", "kind": "input-godot", "phase": "setup"} in P(path)["runs"])
@@ -545,25 +556,26 @@ def self_test(m):
               not dimensionality["unmatched"] and set(dimensionality["targets"])
               == {"capture-build", "pure", "native:gate8@rust"})
     seam = P("render-stream/capture/src/rs_adopt.cpp", "render-stream/capture/src/rs_texture_decode.h")
-    check("the gate 8 seams reach the build, the pure tests, gate 0 and gate 8 only (G8w, G8a)",
-          set(seam["targets"]) == {"capture-build", "pure", "macos", "native:gate0@rust", "native:gate8@rust"})
+    texture_targets = {"capture-build", "pure", "macos", "native:gate0@rust", "native:gate8@rust", "rigid3d-live"}
+    check("the gate 8 seams reach the texture checks and live rigid 3D (G8w, G8a)",
+          set(seam["targets"]) == texture_targets)
     delivery = P("render-stream/capture/src/rs_texture_delivery.cpp")
-    check("the texture delivery seam reaches the build, the pure tests, gate 0 and gate 8 only (G8k9)",
-          set(delivery["targets"]) == {"capture-build", "pure", "macos", "native:gate0@rust", "native:gate8@rust"})
+    check("the delivery seam reaches the texture checks and live rigid 3D (G8k9)",
+          set(delivery["targets"]) == texture_targets)
     for name in ("rs24_codec_test.cpp", "rs24_equivalence_test.cpp", "rs2_golden_states.h"):
         check(f"{name} reaches the Linux and macOS capture tests and pure tests",
               set(P("render-stream/capture/test/" + name)["targets"]) == {"capture-build", "pure", "macos"})
     cache = P("render-stream/capture/src/rs_texture_cache.cpp",
               "render-stream/scripts/prepare-textures.sh", "render-stream/scripts/prepare_textures.gd")
-    check("the texture cache and the prepare step reach the build, the pure tests, gate 0 and gate 8 only (G8kc)",
-          set(cache["targets"]) == {"capture-build", "pure", "macos", "native:gate0@rust", "native:gate8@rust"})
+    check("the cache and prepare step reach the texture checks and live rigid 3D (G8kc)",
+          set(cache["targets"]) == texture_targets)
     for name in ("test_paths.h", "rs_texture_cache_test.cpp", "rs_publish_test.cpp", "rs_net_module_test.cpp"):
         check(f"the file-test helper or consumer {name} reaches the Linux, Windows and macOS tests only",
               set(P("render-stream/capture/test/" + name)["targets"]) == {"capture-build", "pure", "windows", "macos"})
     check("a cache source and its unit test keep both production and Windows coverage",
           set(P("render-stream/capture/src/rs_texture_cache.cpp",
                 "render-stream/capture/test/rs_texture_cache_test.cpp")["targets"])
-          == {"capture-build", "pure", "windows", "macos", "native:gate0@rust", "native:gate8@rust"})
+          == texture_targets | {"windows"})
     check("the cache's call sites (hooks.cpp, entry.cpp) next to it still reach everything",
           set(P("render-stream/capture/src/rs_texture_cache.cpp", "render-stream/capture/src/entry.cpp")["targets"]) == uni)
     check("the mirror texture source next to the delivery seam still reaches everything",

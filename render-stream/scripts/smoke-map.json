@@ -1,6 +1,6 @@
 {
   "schema": "render-stream-smoke-map/1",
-  "doc": "GRT smoke tier (results/grt.md, scripts/validate-increment.sh): which validation targets a changed path can reach. Every rule whose paths match a changed file adds its reach (an 'exclusive' rule that matches first ends the search: a .md anywhere reaches nothing); a changed file that NO rule matches reaches every target ('*'): conservative by default. Targets: pure (the pure self-tests, always run), lock-tests, capture-build, pnpm-test, cargo:<crate dir>, receiver-wt, rigid3d-replay, input-godot, native:<gate>@<core>, g7:<group>@<receiver>, g7live:<group>@<receiver>, g7x:<group> (desktop g7-dev/g7-bench), none. '*' in a target pattern ranges over the universe below. Sabotage legs (native runs) run only when a changed path matches sabotage_paths or a changed file's content matches sabotage_content; otherwise they are skipped-by-tier (RS_SABOTAGE_TIER=skip). --milestone runs every target with sabotage.",
+  "doc": "GRT smoke tier (results/grt.md, scripts/validate-increment.sh): which validation targets a changed path can reach. Every rule whose paths match a changed file adds its reach (an 'exclusive' rule that matches first ends the search: a .md anywhere reaches nothing); a changed file that NO rule matches reaches every target ('*'): conservative by default. Targets: pure (the pure self-tests, always run), lock-tests, capture-build, pnpm-test, cargo:<crate dir>, receiver-wt, rigid3d-replay, rigid3d-live, input-godot, native:<gate>@<core>, g7:<group>@<receiver>, g7live:<group>@<receiver>, g7x:<group> (desktop g7-dev/g7-bench), none. '*' in a target pattern ranges over the universe below. Sabotage legs (native runs) run only when a changed path matches sabotage_paths or a changed file's content matches sabotage_content; otherwise they are skipped-by-tier (RS_SABOTAGE_TIER=skip). --milestone runs every target with sabotage.",
   "universe": {
     "native": [
       "gate-minus1",
@@ -54,6 +54,7 @@
       "rtc",
       "receiver-wt",
       "rigid3d-replay",
+      "rigid3d-live",
       "input-godot"
     ]
   },
@@ -102,6 +103,7 @@
       "macos",
       "rtc",
       "rigid3d-replay",
+      "rigid3d-live",
       "input-godot"
     ],
     "capable_doc": "Gate 7 source groups run the shared core checks. Gate 8 runs the browser client correctness fixtures on the CI browser renderer. Timing runs and the desktop Gate 7 controls stay local.",
@@ -312,6 +314,17 @@
       "exclusive": true
     },
     {
+      "why": "The live rigid 3D host uses capture and the input addon. The runner sends raw track events and decodes both engines' pictures.",
+      "paths": [
+        "render-stream/capture/src/**",
+        "packages/input/godot/addons/gsw_input/**",
+        "render-stream/scripts/lib/raw-track-client.ts",
+        "render-stream/scripts/lib/gate-minus1-checks.ts",
+        "packages/browser-harness/src/sharp.ts"
+      ],
+      "reach": ["rigid3d-live"]
+    },
+    {
       "why": "Native macOS toolchain, platform, Mach-O gates and engine-free regression tests",
       "paths": [
         "render-stream/capture/cmake/macos.cmake",
@@ -386,7 +399,7 @@
       "exclusive": true
     },
     {
-      "why": "The recorded rigid 3D streams played to the native receiver: the receiver, the Rust it links, the vectors, and the display the replays draw on",
+      "why": "Both recorded and live rigid 3D streams exercise the native receiver: the receiver, the Rust it links, the vectors, and the display they draw on",
       "paths": [
         "render-stream/receiver/**",
         "render-stream/rs-core/**",
@@ -399,7 +412,7 @@
         "render-stream/scripts/lib/receiver-engine.sh",
         "render-stream/scripts/lib/gamescope.sh"
       ],
-      "reach": ["rigid3d-replay"]
+      "reach": ["rigid3d-replay", "rigid3d-live"]
     },
     {
       "why": "The rigid 3D vectors are also what the capture's headless Godot test serves and expects",

@@ -375,6 +375,18 @@ run_one() {
 			tail -n 5 "$3/v1.log" "$3/v2.log" "$3/self-test.log"; exit $rc' _ \
 			"$SCRIPT_DIR" "$EXPERIMENT_DIR/receiver" "$dir/run" >"$dir/run.log" 2>&1 || rc=$?
 		;;
+	rigid3d-live)
+		# Capture comes from the setup phase or the hosted build artifact.
+		# Hosted setup also supplies a source-keyed receiver adapter.
+		launch "$dir" -- bash -ec '
+			bash "$1/run-rigid3d-live.sh" --self-test
+			for file in "$2" "${2%/*}/librender_stream_capture.so"; do
+				[ -s "$file" ] || { echo "rigid3d-live: missing $file (run build-capture.sh)" >&2; exit 2; }
+			done
+			if [ "${GITHUB_ACTIONS:-}" != true ]; then bash "$1/build-rs-core-ext.sh" --no-test; fi
+			exec bash "$1/run-rigid3d-live.sh" "$3"' _ \
+			"$SCRIPT_DIR" "$EXT" "$dir/run" >"$dir/run.log" 2>&1 || rc=$?
+		;;
 	input-godot)
 		launch "$dir" -- bash "$Q" shared --label validate:input-godot -- \
 			bash -c "cd '$REPO_ROOT' && mise exec -- pnpm test:input-godot" >"$dir/run.log" 2>&1 || rc=$?

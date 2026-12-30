@@ -180,7 +180,7 @@ def sim(jobs, slots):
 
 
 def uses_capture_tree(run_id):
-    return run_id in ("pure", "libcxx-control", "windows") or run_id.startswith(("native-", "g7"))
+    return run_id in ("pure", "libcxx-control", "windows", "rigid3d-live") or run_id.startswith(("native-", "g7"))
 
 
 def expand(runs, run_groups=None, determinism=(), pure_shards=6, max_parallel=16, leg_shards="auto",
@@ -471,6 +471,9 @@ def self_test():
             full_groups[label] = groups
         full_runs.append(label)
     complete = expand(full_runs, full_groups, tier="full", leg_shards="auto")
+    rigid = {e["id"]: e["capture_build"] for e in complete["include"] if e["id"].startswith("rigid3d-")}
+    check("both rigid 3D runs are hosted and only the live one needs the capture build",
+          rigid == {"rigid3d-replay": False, "rigid3d-live": True})
     gate8 = [e for e in complete["include"] if e["id"] == "native-rust-gate8"]
     check("full-tier auto shards native-rust-gate8", len(gate8) > 1 and all(e["legs"] for e in gate8))
     check(f"full-tier gate 8 takes 5 shards, none estimated over 24 min (got {[e['est_min'] for e in gate8]})",

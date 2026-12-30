@@ -279,6 +279,9 @@ bash render-stream/scripts/validate-increment.sh [--base main] [--out DIR] \
 - `rigid3d-replay` builds the native receiver's adapter and plays recorded rigid 3D streams to the receiver:
   `receiver/tests/rigid3d/run-rigid3d-replay.sh` and `run-materials-replay.sh`, side by side
   with the self-tests of their checkers. It needs no capture build. Hosted runs draw on Xvfb with llvmpipe.
+- `rigid3d-live` runs the checker self-tests and all five live cases in `run-rigid3d-live.sh`.
+  It compares the native receiver's pictures with the host's through clicks, late joins,
+  refusal and recovery, and camera rotation. Build capture first for a local `--only rigid3d-live` run.
 - `input-godot` runs the input addon's Godot self-tests (`pnpm test:input-godot`).
 - `canvas-pixel` builds the canvas-items test wasm and runs
   `render-stream/web/canvas-pixel/test/canvasItemsProgramPixel.test.ts` with

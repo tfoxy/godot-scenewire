@@ -60,6 +60,7 @@
     ["g7-", 18],
     ["pure", 11],
     ["rigid3d-replay", 8],
+    ["rigid3d-live", 6],
     ["input-godot", 1]
   ],
   "setup_minutes": [
