@@ -65,7 +65,10 @@ HELLO_FAILURES = {
     "hello-failure": "native encoder rejected the rigid3d offer",
     "early-grant": "binary record queued before the rigid3d offer",
 }
+# The host refuses the hello, before any session.
+HOST_REFUSAL = "hello-refused"
 FAILURES = {
+    HOST_REFUSAL: "host-error",
     "item-meta": "item-meta-unexpected",
     "overrun": "rigid3d-credit-overrun",
     "lost-end-empty": "live-disconnected",
@@ -342,10 +345,10 @@ class Peer:
                 f"expected coding resync for seq {seq}, received opcode {opcode}: {data!r}")
         self.note("resync", message=expected)
 
-    def close_first(self):
-        """Send CLOSE 1000 and record the reply: an echo, unless the receiver had closed already."""
-        self.sock.sendall(packet(8, struct.pack(">H", 1000)))
-        self.note("sent_close", code=1000)
+    def close_first(self, code=1000, reason=b""):
+        """Send CLOSE and record the reply: an echo, unless the receiver had closed already."""
+        self.sock.sendall(packet(8, struct.pack(">H", code) + reason))
+        self.note("sent_close", code=code)
         try:
             opcode, data = read_packet(self.sock)
         except (EOFError, ConnectionResetError):
@@ -1106,6 +1109,8 @@ def serve(leg, directory):
                 sock.settimeout(10 if leg in HELLO_FAILURES else 60)
                 if leg in HELLO_FAILURES:
                     play_unsolicited_grant(sock, log, leg)
+                elif leg == HOST_REFUSAL:
+                    Peer(sock, generation, log).close_first(1002, b"protocol")
                 else:
                     play(Peer(sock, generation, log), leg, directory, receiver_pid, listener)
 
@@ -1922,6 +1927,23 @@ def check(leg, directory):
                 and peer_rows[1]["event"] in ("close", "eof"), "receiver talked before sending a valid offer")
         require(not list(directory.glob("draw-*.png")), "pre-hello control drew a picture")
         print(f"{leg}: no hello, session, ACK or readiness")
+        return
+
+    if leg == HOST_REFUSAL:
+        stream, = report["streams"]
+        detail = "protocol: the host closed with 1002"
+        fields = ("event", "reason", "detail", "generation", "session_id", "stream_id")
+        require([tuple(row[field] for field in fields) for row in rows[1:]]
+                == [("invalidated", "host-error", detail, 1, None, "")]
+                and report["session_id"] is None
+                and report["failure"] == dict(seq=None, reason="host-error", detail=detail)
+                and (stream["closed_by"], stream["close_code"]) == ("host", 1002)
+                and report["live"]["loss_reconnects"] == [],
+                f"refused hello was reported wrongly: {rows[1:]}, {report['failure']}, {stream}")
+        require([row["event"] for row in peer_rows][:2] == ["hello", "sent_close"] and len(peer_rows) == 3
+                and peer_rows[2]["event"] in ("close", "eof"), "receiver went on after its hello was refused")
+        require(not list(directory.glob("draw-*.png")), "refused hello drew a picture")
+        print(f"{leg}: ended without a session, a picture or another attempt")
         return
 
     expected_streams = {

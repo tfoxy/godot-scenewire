@@ -281,7 +281,8 @@ bash render-stream/scripts/validate-increment.sh [--base main] [--out DIR] \
   with the self-tests of their checkers. It needs no capture build. Hosted runs draw on Xvfb with llvmpipe.
 - `rigid3d-live` runs the checker self-tests and all five live cases in `run-rigid3d-live.sh`.
   It compares the native receiver's pictures with the host's through clicks, late joins,
-  refusal and recovery, and camera rotation. Build capture first for a local `--only rigid3d-live` run.
+  a return to a host that all players had left, refusal and recovery, and camera rotation. The logs must not
+  hold a connection token. Build capture first for a local `--only rigid3d-live` run.
 - `input-godot` runs the input addon's Godot self-tests (`pnpm test:input-godot`).
 - `canvas-pixel` builds the canvas-items test wasm and runs
   `render-stream/web/canvas-pixel/test/canvasItemsProgramPixel.test.ts` with

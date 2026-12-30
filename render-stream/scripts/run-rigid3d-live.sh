@@ -67,6 +67,8 @@ if [[ ${1:-} == --run ]]; then
 		src=render-stream/receiver
 		if [[ $project == host ]]; then src="render-stream/fixtures/$fixture"; fi
 		git ls-files -z "$src" | tar -c --null -T - | tar -x -C "$stage/$project" --strip-components="$(awk -F/ '{print NF}' <<<"$src")"
+		# A player ends by a signal, which would lose the lines a release engine still buffers.
+		printf '[application]\nrun/flush_stdout_on_print=true\n' >"$stage/$project/override.cfg"
 	done
 	cp render-stream/fixtures/rigid3d/{rigid3d,loader}.gd render-stream/fixtures/rigid3d-adapter/{adapter,adapter_v2}.gd "$stage/host/"
 	mkdir -p "$stage/receiver/ext/build"
@@ -88,8 +90,23 @@ if [[ ${1:-} == --run ]]; then
 	player_display=$GS_DISPLAY
 	starting=0
 	trap - ERR
-	"${play[@]}" "$dir" "$run"
-	exit
+	rc=0
+	"${play[@]}" "$dir" "$run" || rc=$?
+	# The engines are gone. What they leave behind must not hold a credential.
+	for token in live-token live-track-input-token; do
+		if [[ ! -s "$stage/evidence/$token" ]]; then
+			(( rc )) || { echo "run $run: no $token to search for" >&2; rc=2; }
+			continue
+		fi
+		found=0
+		files=$(grep -rlaF --exclude-dir='.stage.*' -f "$stage/evidence/$token" -- "$dir") || found=$?
+		case $found in
+			0) echo "run $run: $token found in: $files" >&2; if (( rc == 0 )); then rc=1; fi ;;
+			1) ;;
+			*) echo "run $run: search for $token failed" >&2; rc=2 ;;
+		esac
+	done
+	exit "$rc"
 fi
 
 if [[ ${1:-} == --self-test ]]; then exec mise exec -- "${play[@]}" --self-test; fi

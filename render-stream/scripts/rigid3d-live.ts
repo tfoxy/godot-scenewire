@@ -67,11 +67,13 @@ const plans = {
   "1": { states: "P0123", expected: "P0123", clicks: boxes, late: "3" },
   "2": { states: "01234", expected: "01234", clicks: plates, late: "234" },
   "3": refusal,
-  "3g": refusal,
+  // The last change happens while no player is connected.
+  "3g": { ...refusal, late: "3" },
   "4": { states: "01234", expected: "01234", clicks: [], late: "" },
 };
 const plan = plans[run as keyof typeof plans] ?? plans["1"];
 const { states, expected, clicks } = plan;
+const emptyHost = run === "3g";
 const turned = run === "4";
 const materials = run === "2" || turned;
 
@@ -483,7 +485,10 @@ async function play() {
       players.push(p);
       return p;
     }
-    const first = join("receiver", expected);
+    const first = join(
+      "receiver",
+      emptyHost ? expected.slice(0, -1) : expected,
+    );
     await until("first ready picture of state 0", () => first.ready("0"));
     async function connectInput() {
       step = "input";
@@ -523,6 +528,52 @@ async function play() {
       send({ type: "hello", format: "gsw-input/1", source: "rigid3d-fixture" });
       return send;
     }
+    async function leave(p: Player) {
+      step = `stop ${p.name}`;
+      execFileSync("/usr/bin/python3", [
+        "-B",
+        "render-stream/scripts/lib/rigid3d-wait.py",
+        journal(p.name),
+        "--end-after-ready",
+        "--pid",
+        String(p.engine.pid),
+      ]);
+      await exited(p.engine);
+      assert(
+        p.engine.signalCode === "SIGTERM" || p.engine.exitCode === 143,
+        "player did not exit 143",
+      );
+      checkLog(p.name);
+      const events = rows(journal(p.name));
+      if (run.startsWith("3")) {
+        // A later valid picture may replace a ready one even during refusal.
+        // Every revocation must lead to that replacement on the same stream.
+        const ready = of(events, "ready");
+        for (const r of of(events, "invalidated")) {
+          const next = ready[r.seq];
+          assert(
+            r.reason === "replacement" &&
+              r.stream_id === p.stream &&
+              r.next_seq === r.seq + 1 &&
+              next?.seq === r.next_seq &&
+              next.stream_id === p.stream,
+            "ready picture revoked",
+          );
+        }
+      }
+      if (materials)
+        assert.equal(
+          of(events, "live").length,
+          of(events, "draw").length,
+          "live resource count",
+        );
+      children.delete(p.name);
+      await until(
+        "last selected frame and PNG",
+        () => p.count === of(events, "draw").length,
+      );
+      assert.equal(p.shown, p.expected);
+    }
     const send = clicks.length ? await connectInput() : undefined;
     function control(command: string) {
       step = command;
@@ -547,6 +598,10 @@ async function play() {
     for (const state of expected.slice(expected.indexOf("0") + 1)) {
       step = `before state ${state}`;
       await until(`ready state ${previous}`, () => first.ready(previous));
+      if (emptyHost && state === plan.late) {
+        await leave(first);
+        step = `state ${state} without a player`;
+      }
       if (state === "R") {
         await refuse(
           run === "3g" ? "invalidate-geometry" : "invalidate-camera",
@@ -594,7 +649,7 @@ async function play() {
       }
       previous = state;
       await until(`draw state ${state}`, () =>
-        players.every((p) => p.shown.endsWith(state)),
+        players.every((p) => !children.has(p.name) || p.shown.endsWith(state)),
       );
       if (state === plan.late[0]) {
         step = "late join";
@@ -608,52 +663,7 @@ async function play() {
       step = "resource retirement";
       await probe(port);
     }
-    for (const p of players) {
-      step = `stop ${p.name}`;
-      execFileSync("/usr/bin/python3", [
-        "-B",
-        "render-stream/scripts/lib/rigid3d-wait.py",
-        journal(p.name),
-        "--end-after-ready",
-        "--pid",
-        String(p.engine.pid),
-      ]);
-      await exited(p.engine);
-      assert(
-        p.engine.signalCode === "SIGTERM" || p.engine.exitCode === 143,
-        "player did not exit 143",
-      );
-      checkLog(p.name);
-      const events = rows(journal(p.name));
-      if (plan === refusal) {
-        // A later valid picture may replace a ready one even during refusal.
-        // Every revocation must lead to that replacement on the same stream.
-        const ready = of(events, "ready");
-        for (const r of of(events, "invalidated")) {
-          const next = ready[r.seq];
-          assert(
-            r.reason === "replacement" &&
-              r.stream_id === p.stream &&
-              r.next_seq === r.seq + 1 &&
-              next?.seq === r.next_seq &&
-              next.stream_id === p.stream,
-            "ready picture revoked",
-          );
-        }
-      }
-      if (materials)
-        assert.equal(
-          of(events, "live").length,
-          of(events, "draw").length,
-          "live resource count",
-        );
-      children.delete(p.name);
-      await until(
-        "last selected frame and PNG",
-        () => p.count === of(events, "draw").length,
-      );
-      assert.equal(p.shown, p.expected);
-    }
+    for (const p of players) if (children.has(p.name)) await leave(p);
     step = "finish";
     writeFileSync(`${stage}/control/finish`, "");
     await exited(host);

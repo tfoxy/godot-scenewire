@@ -18,7 +18,7 @@ shift
 legs=(submit-partial-timeout
 	normal reverse no-depth yaw reset quit-after item-meta overrun malformed apply-failure draw-failure png-short-write-failure
 	send-failure observer-failure disconnect prediction-recovery recovery-malformed
-	disconnect-before-draw lost-end-empty ready-short-write-failure invalidate-short-write-failure hello-failure early-grant
+	disconnect-before-draw lost-end-empty ready-short-write-failure invalidate-short-write-failure hello-failure early-grant hello-refused
 	submit-drain submit-disconnect submit-timeout submit-quit submit-overrun submit-cross-deadline
 	submit-peer-close submit-partial-peer-close submit-peer-close-policy
 	submit-end-same-poll submit-end-before-drain end-before-draw end-with-picture submit-end-disconnect submit-end-timeout submit-end-quit
@@ -136,7 +136,7 @@ run_leg() {
 	fi
 	case "$leg" in
 		# The end-* losses run with loss reconnect on: it must not start past an end record.
-		reset|disconnect-before-draw|lost-end-empty|submit-peer-close-policy|end-peer-close|submit-end-disconnect|submit-end-peer-close|end-fetch-close|timer-lost-*)
+		hello-refused|reset|disconnect-before-draw|lost-end-empty|submit-peer-close-policy|end-peer-close|submit-end-disconnect|submit-end-peer-close|end-fetch-close|timer-lost-*)
 			GS_GODOT_ENV+=("RS_RECEIVER_RECONNECT_ON_LOSS=1") ;;
 	esac
 	if [[ "$leg" == end-fetch-close || "$leg" == timer-fetch-* || "$leg" == timer-stream-fetch
