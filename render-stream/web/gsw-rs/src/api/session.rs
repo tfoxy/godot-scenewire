@@ -64,6 +64,7 @@ impl GswRs {
         self.evidence.clear();
         self.unsupported_out.clear();
         self.prev_unsupported.clear();
+        self.reported_lights.clear();
         self.typed_seen.clear();
         self.pending.clear();
         self.held.clear();
@@ -135,7 +136,7 @@ impl GswRs {
             },
         };
         let mut v = Validator::new(span.bytes(&self.data), span.offset, opts).map_err(fail)?;
-        if v.session().canvas2d.is_some_and(|grant| grant.version > 2) {
+        if v.session().canvas2d.is_some_and(|grant| grant.version > 3) {
             return Err("canvas2d-grant: this consumer does not take the canvas2d grant".into());
         }
         if self.opts.parameters_only {
@@ -147,15 +148,18 @@ impl GswRs {
 
     /// A program's translation depends on the `canvas2d` grant (canvas texture maps): a link
     /// begun for a session with the other one is dropped, and the new session asks again.
-    pub(crate) fn translate_for(&mut self, canvas2d: bool) {
+    pub(crate) fn translate_for(&mut self, version: u8) {
+        // Both earlier grants translate the same canvas maps.
+        let canvas2d = if version == 1 { 2 } else { version };
         if std::mem::replace(&mut self.linking_canvas2d, canvas2d) != canvas2d {
             self.linking.clear();
+            self.lit_links.clear();
         }
     }
 
     fn start_inner(&mut self) -> Result<(), String> {
         let v = self.session_validator()?;
-        self.translate_for(v.session().canvas2d.is_some());
+        self.translate_for(v.session().canvas2d.as_ref().map_or(0, |g| g.version));
         let s = v.session();
         if self.opts.client_tweens && !s.client_tweens {
             return Err("meta-schema: missing client_tweens grant".into());
@@ -892,6 +896,7 @@ impl GswRs {
         if let Some(mut old) = self.applier.take() {
             // The override table, removed-id log and frozen display survive supersession.
             applier.inherit_overrides(&mut old);
+            applier.inherit_lit_programs(&mut old);
             applier.inherit_loading_previews(&mut old, v);
             // Supersession folds accepted records in call order and preserves the timeline.
             // transport_skip already reset playback and frozen poses for a coding resync.
@@ -1012,6 +1017,7 @@ impl GswRs {
         self.digested = 0;
         self.first_tx = true;
         self.prev_unsupported.clear();
+        self.reported_lights.clear();
         self.pending.clear();
         self.held.clear();
         self.spans.clear();

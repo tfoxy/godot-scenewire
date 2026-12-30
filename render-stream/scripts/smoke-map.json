@@ -151,8 +151,12 @@
       "reach": ["pure"]
     },
     {
-      "why": "run-skeleton-pixel.sh, its generators, comparison and Godot pictures: a runner that no validation target runs",
+      "why": "Standalone pixel replays, generators, comparisons and Godot pictures",
       "paths": [
+        "render-stream/scripts/lib/pixel-replay/**",
+        "render-stream/scripts/run-lights-pixel.sh",
+        "render-stream/scripts/lights-pixel/**",
+        "render-stream/web/canvas-pixel/lights/**",
         "render-stream/scripts/run-skeleton-pixel.sh",
         "render-stream/scripts/skeleton-pixel/**",
         "render-stream/web/canvas-pixel/skeleton/**"

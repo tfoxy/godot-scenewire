@@ -27,18 +27,20 @@ use gsw_canvas_draw_list::{Draw, DrawList, InstancedDraw, ScreenOp};
 #[derive(Default)]
 pub(super) struct Table {
     draws: Vec<Draw>,
+    lighting: Vec<Option<gsw_canvas_draw_list::DrawLighting>>,
     ops: Vec<ScreenOp>,
     instanced: Vec<InstancedDraw>,
 }
 
 fn swap_table(list: &mut DrawList, t: &mut Table) {
     std::mem::swap(&mut list.draws, &mut t.draws);
+    std::mem::swap(&mut list.draw_lighting, &mut t.lighting);
     std::mem::swap(&mut list.screen_ops, &mut t.ops);
     std::mem::swap(&mut list.instanced, &mut t.instanced);
 }
 
 fn same_table(list: &DrawList, t: &Table) -> bool {
-    list.draws == t.draws && list.screen_ops == t.ops && list.instanced == t.instanced
+    list.draws == t.draws && list.draw_lighting == t.lighting && list.screen_ops == t.ops && list.instanced == t.instanced
 }
 
 // Match the whole-list diagnostic contract without allocating its potentially large Debug string.
@@ -54,6 +56,16 @@ fn group_check_digest(list: &DrawList) -> [u8; 32] {
     let mut writer = Writer(Sha256::new());
     std::fmt::Write::write_fmt(&mut writer, format_args!("{list:?}")).unwrap();
     writer.0.finalize().into()
+}
+
+#[test]
+fn group_check_detects_misplaced_draw_lighting() {
+    let mut list = DrawList::default();
+    list.draws.resize(2, Draw::default());
+    list.draw_lighting = vec![Some(gsw_canvas_draw_list::DrawLighting::default()), None];
+    let original = group_check_digest(&list);
+    list.draw_lighting.swap(0, 1);
+    assert_ne!(original, group_check_digest(&list));
 }
 
 /// The cover walk's state between applies.
@@ -324,10 +336,14 @@ impl Applier {
         self.stats.noop_draws = 0;
         self.stats.covers = walk.covers;
         if dropped && walk.reused && c.shown_valid {
-            // The walk kept its last answer over the same table, so the table the executor last
-            // saw is the one a compaction would make: the list takes it back.
+            // The kept draws are unchanged, but light selection can change independently.
             swap_table(&mut self.list, &mut c.full);
             swap_table(&mut self.list, &mut c.shown);
+            if self.list.dirty.draws {
+                self.list.draw_lighting.clear();
+                self.list.draw_lighting.extend(c.full.lighting.iter().zip(&walk.keep_draw)
+                    .filter_map(|(&facts, &keep)| keep.then_some(facts)));
+            }
             c.culled = true;
             c.shown_valid = false;
             self.stats.covered_draws = walk.dropped_draws;
@@ -339,6 +355,9 @@ impl Applier {
         }
         if dropped {
             swap_table(&mut self.list, &mut c.full);
+            self.list.draw_lighting.clear();
+            self.list.draw_lighting.extend(c.full.lighting.iter().zip(&walk.keep_draw)
+                .filter_map(|(&facts, &keep)| keep.then_some(facts)));
             walk.compact(
                 &c.full.draws,
                 &c.full.ops,
@@ -383,6 +402,7 @@ impl Applier {
         if c.group_merge_check {
             c.group_restore_check = Some(Table {
                 draws: self.list.draws.clone(),
+                lighting: self.list.draw_lighting.clone(),
                 ops: self.list.screen_ops.clone(),
                 instanced: self.list.instanced.clone(),
             });

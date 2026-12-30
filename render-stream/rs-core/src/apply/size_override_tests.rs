@@ -63,6 +63,7 @@ fn region_uvs(size_override: Option<[u32; 2]>, src: [f32; 4]) -> (lower::TexDraw
     let delivery = crate::delivery::DeliveryPrefs::default();
     let kept = HashMap::default();
     let tables = TableView {
+            lighting_enabled: false,
         state: &state,
         payloads: &store,
         meshes: &meshes,

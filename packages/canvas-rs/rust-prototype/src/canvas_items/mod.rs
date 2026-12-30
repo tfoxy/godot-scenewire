@@ -40,6 +40,52 @@ use gsw_canvas_draw_list::{
 #[cfg(test)]
 use gsw_canvas_draw_list::{DRAW_UNTEXTURED, Draw, WHITE_TEXTURE};
 
+#[cfg(any(target_arch = "wasm32", test))]
+/// The program that would actually draw this item. Linkers can optimize away any lighting
+/// uniform, so only the variant's recorded kind and link state determine readiness.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SelectedProgram {
+    Builtin,
+    Item { id: u32, lit: bool },
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+fn choose_program(
+    list: &DrawList,
+    index: usize,
+    ready: impl Fn(u32, bool) -> bool,
+) -> Option<SelectedProgram> {
+    let draw = &list.draws[index];
+    let binding = if draw.program == BUILTIN_PROGRAM {
+        None
+    } else {
+        Some(list.bindings.get((draw.program - 1) as usize)?)
+    };
+    let only = draw.flags & gsw_canvas_draw_list::DRAW_LIGHT_ONLY != 0;
+    if list.draw_lighting.get(index).is_some_and(Option::is_some) {
+        let builtin = if only {
+            list.builtin_light_only_program
+        } else {
+            list.builtin_lit_program
+        };
+        let id = binding.map_or(builtin, |b| b.lit_program);
+        if ready(id, true) {
+            return Some(SelectedProgram::Item { id, lit: true });
+        }
+    }
+    if only {
+        return None;
+    }
+    match binding {
+        None => Some(SelectedProgram::Builtin),
+        Some(b) if ready(b.program, false) => Some(SelectedProgram::Item {
+            id: b.program,
+            lit: false,
+        }),
+        _ => None,
+    }
+}
+
 #[cfg(target_arch = "wasm32")]
 mod gl;
 #[cfg(any(target_arch = "wasm32", test))]
@@ -1006,6 +1052,47 @@ mod tests {
             draws,
             indices: vec![0; indices],
             ..DrawList::default()
+        }
+    }
+
+    #[test]
+    fn light_only_requires_a_selected_light_and_a_ready_variant() {
+        for custom in [false, true] {
+            let mut l = list(vec![draw(0, 6)], 6);
+            l.builtin_lit_program = 7;
+            l.builtin_light_only_program = 8;
+            if custom {
+                l.bindings.push(gsw_canvas_draw_list::Binding {
+                    program: 10,
+                    lit_program: 11,
+                    ..Default::default()
+                });
+                l.draws[0].program = 1;
+            }
+            let id = if custom { 11 } else { 8 };
+            l.draws[0].flags |= gsw_canvas_draw_list::DRAW_LIGHT_ONLY;
+            assert_eq!(choose_program(&l, 0, |_, _| true), None);
+            l.draw_lighting.push(Some(Default::default()));
+            // Linking, including a link lost with the context.
+            assert_eq!(choose_program(&l, 0, |_, lit| !lit), None);
+            assert_eq!(
+                choose_program(&l, 0, |n, lit| n == id && lit),
+                Some(SelectedProgram::Item { id, lit: true })
+            );
+            // Refusal leaves the ordinary program ready but no lit id.
+            if custom {
+                l.bindings[0].lit_program = 0;
+            } else {
+                l.builtin_light_only_program = 0;
+            }
+            assert_eq!(choose_program(&l, 0, |n, _| n != 0), None);
+            l.draws[0].flags &= !gsw_canvas_draw_list::DRAW_LIGHT_ONLY;
+            let fallback = if custom {
+                SelectedProgram::Item { id: 10, lit: false }
+            } else {
+                SelectedProgram::Builtin
+            };
+            assert_eq!(choose_program(&l, 0, |_, lit| !lit), Some(fallback));
         }
     }
 

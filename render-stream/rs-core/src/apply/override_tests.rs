@@ -1021,7 +1021,7 @@ fn sabotage_inverse_skip_is_caught() {
 // ------------------------------------------------------------- Frozen subtree
 
 /// A packed table of one frozen override (identity, white, visible).
-fn frozen_table(id: Id) -> (Vec<u32>, Vec<f32>) {
+pub(super) fn frozen_table(id: Id) -> (Vec<u32>, Vec<f32>) {
     let mut v = Vec::with_capacity(OVERRIDE_FLOATS);
     v.extend_from_slice(&geom::IDENTITY);
     v.extend_from_slice(&[1.0; 4]);

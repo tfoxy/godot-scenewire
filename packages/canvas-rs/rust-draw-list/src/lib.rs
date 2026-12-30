@@ -149,6 +149,9 @@ pub const DRAW_TEXT_GLYPH: u32 = 256;
 /// four-slot batcher ([`plan`]) leaves it out: that batcher samples inside branches, where the
 /// level of a texture is undefined. It covers nothing: an opacity proof holds for level 0 alone.
 pub const DRAW_LOWER_LEVELS: u32 = 512;
+/// A light-only material has no unlit contribution. Skip the draw unless its lit
+/// program is ready and its item has lights.
+pub const DRAW_LIGHT_ONLY: u32 = 1024;
 
 /// One instance of a [`DRAW_INSTANCED`] draw: 64 bytes, Godot's `MULTIMESH_TRANSFORM_2D` instance
 /// as its GLES3 storage hands it to `canvas.glsl` (`instance_xform0`, `instance_xform1`, then the
@@ -942,6 +945,8 @@ pub struct DrawList {
     /// Caller-registered builtin lit program id (zero until requested). The caller polls
     /// its registration and redraws builtin lit draws when ready, just as for a binding.
     pub builtin_lit_program: u32,
+    /// The separate builtin variant for draws with [`DRAW_LIGHT_ONLY`].
+    pub builtin_light_only_program: u32,
 }
 
 /// Non-overlapping dead rectangles of one gated clip group, inside its copy/scissor region.
@@ -1526,6 +1531,7 @@ pub mod pdl1 {
             item_lighting: Vec::new(),
             draw_lighting: Vec::new(),
             builtin_lit_program: 0,
+            builtin_light_only_program: 0,
         })
     }
 }

@@ -21,7 +21,9 @@ pub(super) struct StaticRender {
 }
 
 pub(super) struct BakedRoot {
-    members: IntegerIdSet,
+    pub(super) members: IntegerIdSet,
+    pub(super) variants: Vec<super::lit_programs::Variant>,
+    pub(super) lighting: IdMap<Vec<(Id, gsw_canvas_draw_list::PointLight)>>,
     environment: InheritedEnvironment,
     pub attached: bool,
     target: Target,
@@ -153,18 +155,27 @@ impl Applier {
                 Some(InvalidationReason::Target)
             } else if ((!delta.skeletons_upserted.is_empty()
                 || !delta.skeletons_removed.is_empty()
-                || !delta.items_upserted.is_empty()) && bake.members.iter().any(|id| {
-                    self.items.get(id).zip(state.items.get(id)).is_some_and(|(rec, it)| {
-                        super::skin::changed(state, delta, it, &rec.lowered)
-                    })
-                })) || bake.global_programs.iter().any(|h| {
-                self.global_programs
-                    .get(h)
-                    .is_some_and(|p| p.reads_global(&self.changed_globals))
-            }) || bake
-                .resources
-                .iter()
-                .any(|watch| watch.changed(self, state, store))
+                || !delta.items_upserted.is_empty())
+                && bake.members.iter().any(|id| {
+                    self.items
+                        .get(id)
+                        .zip(state.items.get(id))
+                        .is_some_and(|(rec, it)| {
+                            super::skin::changed(state, delta, it, &rec.lowered)
+                        })
+                }))
+                || bake.global_programs.iter().any(|h| {
+                    self.global_programs
+                        .get(h)
+                        .is_some_and(|p| p.reads_global(&self.changed_globals))
+                        || (bake.variants.contains(&super::lit_programs::Variant::Custom(*h))
+                            && self.lit_registry.globals.get(h)
+                                .is_some_and(|p| p.reads_global(&self.changed_globals)))
+                })
+                || bake
+                    .resources
+                    .iter()
+                    .any(|watch| watch.changed(self, state, store))
             {
                 Some(InvalidationReason::Payload)
             } else {
@@ -321,6 +332,30 @@ impl Applier {
         for id in members {
             if let Some(rec) = self.items.get(id) {
                 textures.extend(rec.lowered.texture_deps.iter().copied());
+                if let Some(row) = self
+                    .list
+                    .item_lighting
+                    .get(rec.row as usize)
+                    .filter(|r| !r.lights.is_empty())
+                {
+                    textures.extend(
+                        row.lights
+                            .iter()
+                            .map(|&i| self.list.lights[i as usize].texture),
+                    );
+                    for draw in &rec.lowered.draws {
+                        if let Some(m) =
+                            maps::canvas_of(state, draw.tex).and_then(|(_, ct)| ct.maps)
+                        {
+                            textures.extend(
+                                [m.normal, m.specular]
+                                    .into_iter()
+                                    .flatten()
+                                    .map(|id| table_view::proxy_hop(state, id)),
+                            );
+                        }
+                    }
+                }
                 meshes.extend(rec.lowered.mesh_deps.iter().copied());
             }
         }
@@ -350,7 +385,7 @@ impl Applier {
         state: &ResolvedState,
     ) -> Vec<Hash> {
         let mut out = Vec::new();
-        if self.global_programs.is_empty() {
+        if self.global_programs.is_empty() && self.lit_registry.globals.is_empty() {
             return out;
         }
         for &id in members {
@@ -361,7 +396,9 @@ impl Applier {
                 .and_then(|it| state.materials.get(&it.material?))
                 .and_then(|m| state.shaders.get(&m.shader?))
                 .and_then(|s| s.hash);
-            if let Some(hash) = hash.filter(|h| self.global_programs.contains_key(h)) {
+            if let Some(hash) = hash.filter(|h| {
+                self.global_programs.contains_key(h) || self.lit_registry.globals.contains_key(h)
+            }) {
                 if !out.contains(&hash) {
                     out.push(hash);
                 }
@@ -389,6 +426,15 @@ impl Applier {
 
     pub(super) fn release_static(&mut self, root: Id) {
         if let Some(bake) = self.static_render.bakes.remove(&root) {
+            if self.lighting_enabled {
+                for id in &bake.members {
+                    if let Some(rec) = self.items.get_mut(id) {
+                        if rec.baked_region.is_some_and(|(_, _, owner)| owner == root) {
+                            rec.baked_region = None;
+                        }
+                    }
+                }
+            }
             self.static_render.released = true;
             for watch in &bake.resources {
                 if let ResourceWatch::Texture { id, .. } = watch {
@@ -597,6 +643,41 @@ impl Applier {
             }
             let mut side = self.list.clone();
             side.draws.truncate(draws);
+            // The bake and the root have the same target dimensions and origin.
+            side.draw_lighting.truncate(draws);
+            let mut variants = Vec::new();
+            for (draw, lit) in side.draws.iter().zip(&side.draw_lighting) {
+                if let Some(variant) = self
+                    .variant(draw)
+                    .filter(|v| lit.is_some() && !variants.contains(v))
+                {
+                    variants.push(variant);
+                }
+            }
+            let mut lighting = IdMap::default();
+            if self.lighting_enabled {
+                for a in &self.attach[..n] {
+                    let rec = self.items.get_mut(&a.item).unwrap();
+                    if !a.emit || rec.unshaded || self.static_render.bakes.contains_key(&a.item) {
+                        continue;
+                    }
+                    rec.baked_region = Some((a.global_rect, a.z.1, root));
+                    if let Some(row) = side
+                        .item_lighting
+                        .get(rec.row as usize)
+                        .filter(|r| !r.lights.is_empty())
+                    {
+                        let (base, set) = &self.light_index.sets[&rec.canvas];
+                        lighting.insert(
+                            a.item,
+                            row.lights
+                                .iter()
+                                .map(|&i| (set[(i - base) as usize].id, side.lights[i as usize]))
+                                .collect(),
+                        );
+                    }
+                }
+            }
             let end = side
                 .draws
                 .last()
@@ -696,6 +777,8 @@ impl Applier {
                     target: self.list.target,
                     resources,
                     global_programs,
+                    lighting,
+                    variants,
                     members,
                     first,
                     last: last_key,

@@ -32,7 +32,40 @@ impl GswRs {
             ),
             _ => Vec::new(),
         };
+        self.pending_lit_start = self.pending.len();
+        if let (Some(v), Some(a)) = (&self.validator, &mut self.applier) {
+            if a.wants_lit_shaders() {
+                for entry in a.pending_lit_shaders(v.state()) {
+                    if self
+                        .lit_links
+                        .iter()
+                        .any(|(_, link)| matches!(link, LitLink::Custom(_, h, _) if *h == entry.1))
+                    {
+                        a.take_lit_request(entry.1);
+                    } else {
+                        self.pending.push(entry);
+                    }
+                }
+            }
+        }
         self.pending.len() as u32
+    }
+
+    /// Outstanding driver links. Offline replay can wait for a settled picture
+    /// without changing the live client's asynchronous linking policy.
+    pub fn linking_programs(&self) -> usize {
+        self.linking.len() + self.lit_links.len()
+    }
+
+    /// The first lit draw may arrive via a local move, with no pending transaction.
+    pub fn pending_lighting(&self) -> bool {
+        self.applier
+            .as_ref()
+            .is_some_and(Applier::wants_lit_shaders)
+    }
+
+    pub fn pending_lit(&self, i: u32) -> bool {
+        (self.pending_lit_start..self.pending.len()).contains(&(i as usize))
     }
 
     /// A shader this call's budget did not reach: its materials are omitted, as for a link in
@@ -46,6 +79,10 @@ impl GswRs {
             self.error = "hold_program before start".into();
             return -1;
         };
+        // A budgeted lit variant remains requested. Never hold its unlit fallback.
+        if i as usize >= self.pending_lit_start {
+            return 0;
+        }
         self.held.hold(entry);
         a.mark_linking(entry.1);
         0
@@ -115,7 +152,8 @@ impl GswRs {
     /// it (registered as the typed refusal `gsw-shader-transpile` with the compile log), -1 on a
     /// usage error.
     pub fn define_program(&mut self, i: u32, glsl: &str, meta: &str, vertex_glsl: &str) -> i32 {
-        let Some((_, hash, _)) = self.pending.get(i as usize).copied() else {
+        let lit = self.pending_lit(i);
+        let Some((sid, hash, _)) = self.pending.get(i as usize).copied() else {
             self.error = format!("define_program: no pending shader {i}");
             return -1;
         };
@@ -139,13 +177,13 @@ impl GswRs {
         };
         self.held.remove(hash);
         let vertex = (!vertex_glsl.is_empty()).then_some(vertex_glsl);
-        let primary = if self.async_programs {
+        let primary = if self.async_programs || lit {
             x.begin_program(id, glsl, vertex)
         } else {
             x.define_program_with_vertex(id, glsl, vertex)
         };
         let shadow = self.oracle.as_mut().map(|o| {
-            if self.async_programs {
+            if self.async_programs || lit {
                 o.executor.begin_program(id, glsl, vertex)
             } else {
                 o.executor.define_program_with_vertex(id, glsl, vertex)
@@ -167,14 +205,28 @@ impl GswRs {
                 return -1;
             }
         }
-        if self.async_programs {
+        if self.async_programs || lit {
             // J1: the link runs in the driver's background; `poll_programs` registers it.
             return match primary {
                 Ok(()) => {
                     self.next_program += 1;
-                    a.mark_linking(hash);
-                    self.linking.push((id, hash, info));
+                    if lit {
+                        a.take_lit_request(hash);
+                        self.lit_links.push((id, LitLink::Custom(sid, hash, info)));
+                    } else {
+                        a.mark_linking(hash);
+                        self.linking.push((id, hash, info));
+                    }
                     0
+                }
+                Err(log) if lit => {
+                    self.refuse_lit(
+                        Some((sid, hash)),
+                        false,
+                        "gsw-shader-transpile",
+                        format!("compile: {log}").into(),
+                    );
+                    1
                 }
                 Err(log) => {
                     a.set_program(
@@ -213,8 +265,15 @@ impl GswRs {
     /// the next apply, or with none waiting a `revisit`, draws its materials. Returns
     /// `ready | (failed << 16)`: 0 when nothing settled.
     pub fn poll_programs(&mut self) -> i32 {
-        if self.linking.is_empty() {
-            return 0;
+        let builtin_settled = match self.begin_builtins() {
+            Ok(changed) => changed,
+            Err(log) => {
+                self.error = log;
+                return -1;
+            }
+        };
+        if self.linking.is_empty() && self.lit_links.is_empty() {
+            return i32::from(builtin_settled);
         }
         let Some(x) = self.executor.as_mut() else {
             return 0;
@@ -238,8 +297,19 @@ impl GswRs {
                 }
             }
         }
-        let (mut ready, mut failed) = (0i32, 0i32);
+        let (mut ready, mut failed) = (i32::from(builtin_settled), 0i32);
         for (id, result) in done {
+            if let Some(k) = self.lit_links.iter().position(|l| l.0 == id) {
+                let (_, link) = self.lit_links.swap_remove(k);
+                // Only custom programs were counted as defined by the translator.
+                if matches!(link, LitLink::Custom(..)) && result.is_err() {
+                    failed += 1;
+                } else {
+                    ready += 1;
+                }
+                self.settle_lit(id, link, result);
+                continue;
+            }
             let Some(k) = self.linking.iter().position(|l| l.0 == id) else {
                 continue;
             };
@@ -267,7 +337,7 @@ impl GswRs {
     /// Pending shader `i` is not drawn with its code: `reason` `gsw-shader-transpile` (the
     /// transpiler refused it; `detail` is its message) or `shader-withheld` (no library code).
     pub fn refuse_program(&mut self, i: u32, reason: &str, detail: &str) -> i32 {
-        let Some((_, hash, _)) = self.pending.get(i as usize).copied() else {
+        let Some((sid, hash, _)) = self.pending.get(i as usize).copied() else {
             self.error = format!("refuse_program: no pending shader {i}");
             return -1;
         };
@@ -279,6 +349,10 @@ impl GswRs {
                 return -1;
             }
         };
+        if self.pending_lit(i) {
+            self.refuse_lit(Some((sid, hash)), false, reason, detail.into());
+            return 0;
+        }
         let Some(a) = self.applier.as_mut() else {
             self.error = "refuse_program before start".into();
             return -1;
@@ -293,4 +367,180 @@ impl GswRs {
         self.held.remove(hash);
         0
     }
+}
+
+impl GswRs {
+    fn begin_builtins(&mut self) -> Result<bool, String> {
+        let mut settled = false;
+        for only in [false, true] {
+            if !self.applier.as_ref().is_some_and(|a| a.wants_builtin(only))
+                || self
+                    .lit_links
+                    .iter()
+                    .any(|(_, link)| matches!(link, LitLink::Builtin(mode) if *mode == only))
+            {
+                continue;
+            }
+            let Some(x) = self.executor.as_mut() else {
+                break;
+            };
+            let id = self.next_program;
+            let begin = |executor: &mut CanvasItemsExecutor| {
+                if only {
+                    executor.begin_builtin_light_only_program(id)
+                } else {
+                    executor.begin_builtin_lit_program(id)
+                }
+            };
+            match begin(x) {
+                Ok(()) => {
+                    if let Some(o) = self.oracle.as_mut() {
+                        begin(&mut o.executor)
+                            .map_err(|log| format!("oracle program {id}: {log}"))?;
+                    }
+                    self.next_program += 1;
+                    self.lit_links.push((id, LitLink::Builtin(only)));
+                }
+                Err(log) => {
+                    self.settle_lit(id, LitLink::Builtin(only), Err(log));
+                    settled = true;
+                }
+            }
+        }
+        Ok(settled)
+    }
+
+    fn settle_lit(&mut self, id: u32, link: LitLink, result: Result<(), String>) {
+        let Some(a) = self.applier.as_mut() else {
+            return;
+        };
+        match (link, result) {
+            (LitLink::Builtin(only), Ok(())) => a.set_builtin_lit_program(only, id),
+            (LitLink::Custom(_, hash, info), Ok(())) => {
+                a.set_lit_program(hash, ProgramEntry::Ready(info))
+            }
+            (link, Err(log)) => {
+                let (custom, only) = match link {
+                    LitLink::Builtin(only) => (None, only),
+                    LitLink::Custom(sid, hash, _) => (Some((sid, hash)), false),
+                };
+                self.refuse_lit(
+                    custom,
+                    only,
+                    "gsw-shader-transpile",
+                    format!("compile: {log}").into(),
+                );
+            }
+        }
+    }
+
+    fn refuse_lit(
+        &mut self,
+        custom: Option<(Id, Hash)>,
+        only: bool,
+        reason: &'static str,
+        detail: Box<str>,
+    ) {
+        let (Some(v), Some(a)) = (&self.validator, &mut self.applier) else {
+            return;
+        };
+        let name = if let Some((sid, hash)) = custom {
+            a.set_lit_program(
+                hash,
+                ProgramEntry::Refused {
+                    reason,
+                    detail: detail.clone(),
+                },
+            );
+            if v.state().shaders.get(&sid).and_then(|s| s.hash) != Some(hash) {
+                return;
+            }
+            "shader_set_code_lit"
+        } else {
+            a.set_builtin_lit_program(only, 0);
+            if only {
+                "canvas-light-only"
+            } else {
+                "canvas-light"
+            }
+        };
+        self.unsupported_out.push(UnsupportedOut {
+            seq: v.state().seq,
+            item: None,
+            name: name.into(),
+            reason,
+            shader: custom.map(|c| c.0),
+            detail: Some(detail),
+        });
+    }
+}
+
+#[cfg(test)]
+#[test]
+#[wasm_bindgen]
+pub fn lit_refusals_name_the_variant_and_keep_the_ordinary_program() {
+    let mut g = GswRs::new_without_canvas(r#"{"live_protocol":24}"#).unwrap();
+    g.data = include_bytes!("../../../../protocol/golden-24/params.rs24").to_vec();
+    let count = g.load(g.data.len());
+    g.validator = Some(g.session_validator().unwrap());
+    let vp = Viewport {
+        width: 640,
+        height: 360,
+        clear: [0.; 4],
+        global_xform: geom::IDENTITY,
+        cull_mask: u32::MAX,
+        format: Format::Rgba8,
+    };
+    g.viewport = Some(vp);
+    g.applier = Some(Applier::new(vp));
+    for i in 1..count as usize {
+        let result = g.accept(i);
+        assert!(result >= 0, "{}", g.error());
+        if result == ACCEPT_TRANSACTION || result == ACCEPT_NEEDS_PAYLOADS {
+            break;
+        }
+    }
+    let shader = g
+        .validator
+        .as_ref()
+        .unwrap()
+        .state()
+        .shaders
+        .values()
+        .find(|s| s.hash.is_some() && s.source.is_some())
+        .unwrap();
+    let (sid, hash, source) = (shader.id, shader.hash.unwrap(), shader.source.unwrap());
+    let info = ProgramInfo::from_meta_json(
+        1,
+        r#"{"blend":"mix","lightMode":"normal","uniforms":[],"samplers":[]}"#,
+    )
+    .unwrap();
+    let ordinary = ProgramEntry::Ready(info.clone());
+    g.applier
+        .as_mut()
+        .unwrap()
+        .set_program(hash, ordinary.clone());
+    g.pending = vec![(sid, hash, source)];
+    g.pending_lit_start = 0;
+    assert!(g.pending_lit(0));
+    assert_eq!(g.hold_program(0), 0);
+    assert!(!g.applier.as_ref().unwrap().is_linking(&hash));
+    assert_eq!(g.refuse_program(0, "gsw-shader-transpile", "unit limit"), 0);
+    assert_eq!(
+        g.applier.as_ref().unwrap().program_entry(&hash),
+        Some(&ordinary)
+    );
+    assert_eq!(g.unsupported_out.len(), 1);
+    assert_eq!(g.unsupported_out[0].shader, Some(sid));
+    assert_eq!(g.unsupported_out[0].detail.as_deref(), Some("unit limit"));
+    assert_eq!(g.pending_shaders(), 0);
+    g.settle_lit(3, LitLink::Builtin(true), Err("driver".into()));
+    assert_eq!(&*g.unsupported_out[1].name, "canvas-light-only");
+    // A completion after the shader was removed is benign.
+    g.settle_lit(
+        4,
+        LitLink::Custom(sid, Hash([4; 32]), info),
+        Err("unused".into()),
+    );
+    assert_eq!(g.unsupported_out.len(), 2);
 }

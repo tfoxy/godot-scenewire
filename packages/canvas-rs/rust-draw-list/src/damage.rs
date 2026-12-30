@@ -10,6 +10,7 @@ use crate::DrawList;
 mod back;
 mod content;
 mod diff;
+mod lighting;
 mod mask;
 mod signature;
 use content::ContentCache;
@@ -25,8 +26,16 @@ pub trait DamageFacts {
     fn program_revision(&self, _slot: u32) -> u32 {
         0
     }
+    /// Independent lit program identity, including completion and readiness.
+    fn lit_program_revision(&self, _id: u32) -> u64 {
+        0
+    }
     /// The same admission predicates the executor uses, including program readiness.
     fn admitted(&self, list: &DrawList, d: usize) -> bool;
+    /// Whether the light texture has a region in this frame's atlas.
+    fn light_in_atlas(&self, _texture: u32) -> bool {
+        true
+    }
 }
 
 struct BoundsFacts<'a, F>(&'a F);
@@ -263,6 +272,15 @@ impl Planner {
             } else {
                 self.diff.unmatched(&old.draws, &next.draws)
             };
+            if !old.lights.is_empty() || !next.lights.is_empty() {
+                let (removed, added) = diff::unmatched(&old.lights, &next.lights);
+                for i in removed {
+                    damage.add(old.lights[i].bounds);
+                }
+                for i in added {
+                    damage.add(next.lights[i].bounds);
+                }
+            }
             stats.changed_old_ops = a.iter().filter(|&&i| old.draws[i].is_op).count();
             stats.changed_new_ops = b.iter().filter(|&&i| next.draws[i].is_op).count();
             stats.changed_old = a.len() - stats.changed_old_ops;

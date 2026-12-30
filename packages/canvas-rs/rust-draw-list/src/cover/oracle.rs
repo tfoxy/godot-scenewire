@@ -252,7 +252,9 @@ fn overwrite_state(list: &DrawList, d: usize, facts: &impl CoverFacts) -> Option
                 | DRAW_MSDF
                 | DRAW_INSTANCED
                 | DRAW_GROUP_CLIP
-                | DRAW_GROUP_COMPOSITE)
+                | DRAW_GROUP_COMPOSITE
+                | crate::DRAW_LIGHT_ONLY
+                | crate::DRAW_LOWER_LEVELS)
             != 0
     {
         return None;

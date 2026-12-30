@@ -1881,43 +1881,22 @@ fn specify_items(gl: &glow::Context, rows: u32, bytes: Option<&[u8]>) {
 // traversal also issue GL calls, so their tables keep their existing hasher.
 type IdMap<V> = HashMap<u32, V, BuildHasherDefault<gsw_canvas_draw_list::integer_hash::IntegerHasher>>;
 
-/// The program that would actually draw this item. Linkers can optimize away any lighting
-/// uniform, so only the variant's recorded kind and link state determine readiness.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum SelectedProgram {
-    Builtin,
-    Item { id: u32, lit: bool },
-}
+use super::SelectedProgram;
 
 fn selected_program(
     list: &DrawList,
     index: usize,
     programs: &HashMap<u32, ItemProgram>,
 ) -> Option<SelectedProgram> {
-    let draw = &list.draws[index];
-    let binding = if draw.program == BUILTIN_PROGRAM {
-        None
-    } else {
-        Some(list.bindings.get((draw.program - 1) as usize)?)
-    };
     let ready = |id, lit| {
         programs.get(&id).and_then(|p| p.compiled.as_ref()).is_some_and(|p| p.lit == lit)
     };
-    if list.draw_lighting.get(index).is_some_and(Option::is_some) {
-        let id = binding.map_or(list.builtin_lit_program, |b| b.lit_program);
-        if ready(id, true) {
-            return Some(SelectedProgram::Item { id, lit: true });
-        }
-    }
-    match binding {
-        None => Some(SelectedProgram::Builtin),
-        Some(b) if ready(b.program, false) => Some(SelectedProgram::Item { id: b.program, lit: false }),
-        _ => None,
-    }
+    super::choose_program(list, index, ready)
 }
 
 /// Admission and shader facts shared by full call planning and damage snapshots.
 struct FrameFacts<'a> {
+    atlas: Option<&'a lighting::AtlasPlan>,
     list: &'a DrawList,
     textures: &'a HashMap<u32, glow::Texture>,
     aliases: &'a IdMap<u32>,
@@ -1963,6 +1942,9 @@ impl gsw_canvas_draw_list::cover::CoverFacts for FrameFacts<'_> {
     fn program(&self, slot: u32) -> ProgramFacts { DamageFacts::program(self, slot) }
 }
 impl DamageFacts for FrameFacts<'_> {
+    fn light_in_atlas(&self, texture: u32) -> bool {
+        self.atlas.is_some_and(|atlas| atlas.regions.contains_key(&texture))
+    }
     fn texture_revision(&self, id: u32) -> u32 {
         self.texture_revisions.get(&id).copied().unwrap_or(0)
     }
@@ -1976,7 +1958,21 @@ impl DamageFacts for FrameFacts<'_> {
         }
     }
     fn reads_time(&self, slot: u32) -> bool {
-        self.item_program(slot).and_then(|p| p.compiled.as_ref()).is_none_or(|p| p.u_time.is_some())
+        self.item_program(slot)
+            .and_then(|p| p.compiled.as_ref())
+            .is_none_or(|p| p.u_time.is_some())
+            || self
+                .list
+                .bindings
+                .get(slot as usize)
+                .filter(|b| b.lit_program != 0)
+                .and_then(|b| self.programs.get(&b.lit_program))
+                .and_then(|p| p.compiled.as_ref())
+                .is_some_and(|p| p.u_time.is_some())
+    }
+    fn lit_program_revision(&self, id: u32) -> u64 {
+        let ready = self.programs.get(&id).and_then(|p| p.compiled.as_ref()).is_some_and(|p| p.lit);
+        (u64::from(self.program_revisions.get(&id).copied().unwrap_or(0)) << 1) | u64::from(ready)
     }
     fn program_revision(&self, slot: u32) -> u32 {
         self.list.bindings.get(slot as usize).and_then(|b| self.program_revisions.get(&b.program)).copied().unwrap_or(0)
@@ -2199,6 +2195,12 @@ impl CanvasItemsExecutor {
     /// admission and polling contract as a material's lit variant applies to this id.
     pub fn begin_builtin_lit_program(&mut self, id: u32) -> Result<(), String> {
         self.begin_program(id, super::BUILTIN_LIT_MODULE, None)
+    }
+
+    /// Register the builtin variant with no ambient contribution.
+    pub fn begin_builtin_light_only_program(&mut self, id: u32) -> Result<(), String> {
+        let module = format!("#define GSW_LIGHT_ONLY\n{}", super::BUILTIN_LIT_MODULE);
+        self.begin_program(id, &module, None)
     }
 
     /// Register item-space program `id` (> 0): the module `@godot-scene-web/effects`'s
@@ -2688,7 +2690,8 @@ impl CanvasItemsExecutor {
             stats.draws += pass.list.draws.len() as u32;
             let result = self.activate(pass.list.target.surface).and_then(|()| {
                 self.ensure_target(&pass.list.target, false)?;
-                self.run_list::<LAT>(pass.list, pass.clear, None, &mut stats)
+                let repacked = self.prepare_atlas(pass.list)?;
+                self.run_list::<LAT>(pass.list, pass.clear, None, repacked, &mut stats)
             });
             if let Err(e) = result {
                 // The root is active outside a frame, whatever failed.
@@ -2702,6 +2705,9 @@ impl CanvasItemsExecutor {
         self.ensure_target(&root.target, true)?;
         #[cfg(feature = "world3d")]
         self.world.prepare(&self.gl, &mut self.cache, &root.target)?;
+        // An unrelated source leaving can make room for a previously omitted light.
+        // Decide atlas membership (and refresh diagnostics) even on a skipped frame.
+        let repacked = self.prepare_atlas(root)?;
         let mut partial = None;
         if self.options.damage {
             let reason = if !surfaces.is_empty() { 100 }
@@ -2711,6 +2717,7 @@ impl CanvasItemsExecutor {
             if reason != 0 { self.planner.invalidate(); }
             let started = performance_now();
             let facts = FrameFacts {
+                atlas: self.objects.as_ref().map(|o| &o.list.lighting.atlas),
                 list: root, textures: &self.textures, aliases: &self.surface_aliases,
                 programs: &self.programs, texture_revisions: &self.texture_revisions,
                 program_revisions: &self.program_revisions,
@@ -2745,7 +2752,7 @@ impl CanvasItemsExecutor {
                 partial = Some((regions.clone(), back_regions.clone()));
             }
             if matches!(plan, Plan::Skip) {
-                self.upload(root, false, &mut stats);
+                self.upload(root, repacked, &mut stats);
                 self.version_bindings(root);
                 if let Some(o) = self.objects.as_mut() { o.list.needs_full = false; }
                 stats.gl_calls = self.gl.calls.get();
@@ -2753,7 +2760,7 @@ impl CanvasItemsExecutor {
                 return Ok(stats);
             }
         }
-        self.run_list::<LAT>(root, true, partial.as_ref().map(|(r, b)| (r.as_slice(), b.as_slice())), &mut stats)?;
+        self.run_list::<LAT>(root, true, partial.as_ref().map(|(r, b)| (r.as_slice(), b.as_slice())), repacked, &mut stats)?;
         let blit_start = if LAT { performance_now() } else { 0.0 };
         self.blit(root.target.format);
         if LAT {
@@ -2771,9 +2778,8 @@ impl CanvasItemsExecutor {
         Ok(stats)
     }
 
-    /// Upload the active list's dirty ranges, plan its calls and draw them into its target.
-    fn run_list<const LAT: bool>(&mut self, list: &DrawList, clear: bool, partial: Option<(&[[i32; 4]], &[[i32; 4]])>, stats: &mut ExecStats) -> Result<(), ExecError> {
-        let atlas_changed = if let Some(objects) = self.objects.as_mut() {
+    fn prepare_atlas(&mut self, list: &DrawList) -> Result<bool, ExecError> {
+        Ok(if let Some(objects) = self.objects.as_mut() {
             if !list.lights.is_empty() || objects.list.lighting.layout.total() > 0 {
                 let sources = lighting_gl::atlas_sources(list, &self.light_sources, &self.textures, &self.surface_aliases, objects);
                 objects.list.lighting.update_atlas(
@@ -2786,7 +2792,11 @@ impl CanvasItemsExecutor {
             }
         } else {
             false
-        };
+        })
+    }
+
+    /// Upload the active list's dirty ranges, plan its calls and draw them into its target.
+    fn run_list<const LAT: bool>(&mut self, list: &DrawList, clear: bool, partial: Option<(&[[i32; 4]], &[[i32; 4]])>, atlas_changed: bool, stats: &mut ExecStats) -> Result<(), ExecError> {
         self.upload(list, atlas_changed, stats);
         self.version_bindings(list);
         let requested_slots = self.options.batching & super::batching::SLOTS != 0;
@@ -2804,6 +2814,7 @@ impl CanvasItemsExecutor {
         let mut calls = std::mem::take(&mut self.calls);
         let counts = {
             let facts = FrameFacts {
+                atlas: None, // Call batching only needs program admission.
                 list, textures: &self.textures, aliases: &self.surface_aliases,
                 programs: &self.programs, texture_revisions: &self.texture_revisions,
                 program_revisions: &self.program_revisions,

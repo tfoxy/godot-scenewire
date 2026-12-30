@@ -362,7 +362,7 @@ impl Applier {
         // An item-space program takes the canvas modulate after its code (the binding's
         // `post_modulate`), so its row carries none.
         let program = match eff.program {
-            Some((material, hash)) if (draws_something || synth_rect.is_some()) && !light_only => {
+            Some((material, hash)) if (draws_something || synth_rect.is_some()) && (!light_only || self.lighting_enabled) => {
                 let instanced = matches!(
                     self.programs.get(&hash),
                     Some(ProgramEntry::Ready(info)) if info.has_instance_uniforms()
@@ -384,7 +384,8 @@ impl Applier {
             rec.draw_xform = draw_xf;
             rec.child_modulate = modulate;
             rec.canvas = canvas;
-            rec.unshaded = unshaded;
+            rec.unshaded = unshaded || (self.lighting_enabled && group_unshaded);
+            rec.light_only = light_only;
             rec.program_bound = eff.program.is_some();
             rec.screen = eff.screen;
             rec.canvas_modulate = if unshaded || rec.program_bound || group_unshaded {
@@ -426,15 +427,10 @@ impl Applier {
                 flags: row_flags(&rec.lowered),
                 reserved: 0,
             };
-            let r = rec.row;
-            if self.list.items[r as usize] != row {
-                self.list.items[r as usize] = row;
-                self.list.dirty.items.add(r, r + 1);
-                self.stats.rows_written += 1;
-            }
+            rec.store_row(&mut self.list, row, &mut self.stats);
             let row_index = rec.row;
             let would_emit =
-                (!rec.lowered.draws.is_empty() || synth_rect.is_some()) && !light_only && !skip;
+                (!rec.lowered.draws.is_empty() || synth_rect.is_some()) && (!light_only || self.lighting_enabled) && !skip;
             let emit = would_emit && rec.on_screen;
             // CG3: a `copy_to_backbuffer` item is attached for its copy whatever it draws
             // (renderer_canvas_cull.cpp:247), and a group owner whenever its range is on screen

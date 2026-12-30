@@ -626,6 +626,21 @@ fn compaction_moves_kept_operations_and_renumbers() {
 }
 
 #[test]
+fn the_oracle_keeps_draws_below_light_only_and_lower_level_mix() {
+    let facts = Facts::default();
+    for flag in [crate::DRAW_LIGHT_ONLY, crate::DRAW_LOWER_LEVELS] {
+        let mut l = L::new(false);
+        l.rect([10.0, 10.0, 30.0, 30.0], Blend::Mix, 0.5);
+        l.rect([0.0, 0.0, 100.0, 50.0], Blend::Mix, 1.0);
+        l.list.draws[1].flags |= flag;
+        assert_eq!(walk(&l, &facts).0, [true, true]);
+        let mut wrong = l.list.clone();
+        wrong.draws.remove(0);
+        assert!(provenance(&l.list, &facts).mismatches(&provenance(&wrong, &facts)) > 0);
+    }
+}
+
+#[test]
 fn the_oracle_sees_a_wrong_drop() {
     // Dropping a draw a pixel still depends on changes that pixel's provenance.
     let mut l = L::new(true);
@@ -2123,4 +2138,19 @@ fn a_keeps_positions_program_under_a_cover_goes_with_its_geometry() {
     let mut l = build();
     l.list.bindings[0].uniforms.clear();
     assert_eq!(walk(&l, &facts(false)).0, [true, true]);
+}
+
+#[test]
+fn premultiplied_noop_tracks_lighting_without_a_draw_change() {
+    let mut l = L::new(false);
+    let z = l.rect([0., 0., 100., 50.], Blend::PremulAlpha, 0.);
+    l.list.items[z].modulate = [0.; 4];
+    let mut walk = CoverWalk::default();
+    for lit in [false, true, false] {
+        l.list.draw_lighting = vec![lit.then(crate::DrawLighting::default)];
+        l.list.dirty.draws = true;
+        walk.run(&l.list, &Facts::default());
+        assert_eq!(walk.keep_draw, [lit]);
+        l.list.consumed();
+    }
 }

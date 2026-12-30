@@ -120,6 +120,7 @@ impl Applier {
     /// `mipmap_bias` is counted and not applied: Godot's canvas renderers apply none.
     pub fn set_canvas2d(&mut self, grant: Option<&Canvas2dGrant>) {
         self.mips = grant.map(MipSampling::of);
+        self.lighting_enabled = grant.is_some_and(|g| g.version == 3);
         if grant.is_some_and(|g| g.mipmap_bias != 0.0) {
             self.note(ApplyShortcut::MipmapBiasIgnored.as_str(), 1);
         }

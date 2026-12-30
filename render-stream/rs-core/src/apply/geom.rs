@@ -72,7 +72,7 @@ pub fn xform_rect(t: &Xform, r: &Rect) -> Rect {
 }
 
 /// `Rect2::intersects` without borders.
-fn intersects(a: &Rect, b: &Rect) -> bool {
+pub(super) fn intersects(a: &Rect, b: &Rect) -> bool {
     !(a[0] >= b[0] + b[2] || a[0] + a[2] <= b[0] || a[1] >= b[1] + b[3] || a[1] + a[3] <= b[1])
 }
 

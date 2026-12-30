@@ -138,6 +138,8 @@ describe("canvas2d in the descriptor", () => {
     const off = validateEndpoint(d);
     const on = validateEndpoint({ ...d, canvas2d: 1 });
     expect(on.canvas2d).toBe(1);
+    expect(validateEndpoint({ ...d, canvas2d: 3 }).canvas2d).toBe(3);
+    expect(() => validateEndpoint({ ...d, canvas2d: 4 })).toThrow(/canvas2d/);
     expect(off.canvas2d).toBeUndefined();
     expect(sameEndpoint(off, on)).toBe(false);
     expect(sameEndpoint(on, on)).toBe(true);

@@ -216,7 +216,11 @@ impl lower::Tables for TableView<'_> {
                 _ => TexDraw::White,
             };
             // Its shading applies to a white diffuse too.
-            return if drawn == TexDraw::White && t.canvas.as_ref().is_some_and(maps::shades) {
+            return if drawn == TexDraw::White
+                && t.canvas
+                    .as_ref()
+                    .is_some_and(|c| maps::shades(c, self.lighting_enabled))
+            {
                 TexDraw::CanvasWhite
             } else {
                 drawn

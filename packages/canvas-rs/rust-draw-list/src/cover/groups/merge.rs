@@ -10,6 +10,7 @@ use crate::{
 pub(super) struct MergeWalk {
     order: Vec<usize>,
     draws: Vec<Patch<Draw>>,
+    lighting: Vec<Patch<Option<crate::DrawLighting>>>,
     ops: Vec<Patch<ScreenOp>>,
     instances: Vec<Patch<InstancedDraw>>,
     cells: Vec<Patch<std::ops::Range<usize>>>,
@@ -30,11 +31,15 @@ impl MergeWalk {
     pub fn check_permutation(&self, before: &DrawList, after: &DrawList) -> bool {
         if !self.applied {
             return before.draws == after.draws
+                && before.draw_lighting == after.draw_lighting
                 && before.screen_ops == after.screen_ops
                 && before.instanced == after.instanced
                 && before.group_cells == after.group_cells;
         }
-        if self.order.len() != before.draws.len() || after.draws.len() != before.draws.len() {
+        if self.order.len() != before.draws.len()
+            || after.draws.len() != before.draws.len()
+            || before.draw_lighting.len() != after.draw_lighting.len()
+        {
             return false;
         }
         let mut inverse = vec![usize::MAX; self.order.len() + 1];
@@ -62,7 +67,9 @@ impl MergeWalk {
             if after.screen_ops.iter().any(|op| op.before as usize == new) {
                 expected.flags |= DRAW_SCREEN_OPS;
             }
-            if after.draws[new] != expected {
+            if after.draws[new] != expected
+                || after.draw_lighting.get(new) != before.draw_lighting.get(old)
+            {
                 return false;
             }
         }
@@ -116,6 +123,9 @@ impl MergeWalk {
             for p in &self.draws {
                 list.draws[p.at] = p.before;
             }
+            for p in &self.lighting {
+                list.draw_lighting[p.at] = p.before;
+            }
             for p in &self.ops {
                 list.screen_ops[p.at] = p.before;
             }
@@ -145,6 +155,7 @@ impl MergeWalk {
         self.proofs.clear();
         self.sinks.clear();
         self.draws.clear();
+        self.lighting.clear();
         self.ops.clear();
         self.instances.clear();
         self.cells.clear();
@@ -222,6 +233,12 @@ impl MergeWalk {
         ops.sort_by_key(|op| op.before);
         let mut op_at = 0;
         for (at, &old) in self.order.iter().enumerate() {
+            if let Some(&before) = list.draw_lighting.get(at) {
+                let after = list.draw_lighting[old];
+                if before != after {
+                    self.lighting.push(Patch { at, before, after });
+                }
+            }
             let before = list.draws[at];
             let mut after = list.draws[old];
             after.flags &= !DRAW_SCREEN_OPS;
@@ -275,6 +292,9 @@ impl MergeWalk {
         }
         for p in &self.draws {
             list.draws[p.at] = p.after;
+        }
+        for p in &self.lighting {
+            list.draw_lighting[p.at] = p.after;
         }
         for p in &self.ops {
             list.screen_ops[p.at] = p.after;
@@ -503,6 +523,37 @@ mod tests {
         }
         (list, groups)
     }
+    #[test]
+    fn lighting_follows_hoist_and_sink_and_restores() {
+        for sink in [false, true] {
+            let (mut list, mut groups) = fixture(2, 40);
+            if !sink {
+                list.draws[3].scissor[0] = 200;
+            }
+            list.draw_lighting = (0..6)
+                .map(|i| {
+                    Some(crate::DrawLighting {
+                        normal_map: i + 1,
+                        ..Default::default()
+                    })
+                })
+                .collect();
+            let before = list.clone();
+            let mut walk = MergeWalk::default();
+            assert!(walk.run(&mut list, &mut groups, &Facts, true, sink));
+            assert_eq!(!walk.sinks.is_empty(), sink);
+            for (at, &old) in walk.order.iter().enumerate() {
+                assert_eq!(list.draw_lighting[at], before.draw_lighting[old]);
+            }
+            assert!(walk.check_permutation(&before, &list));
+            list.draw_lighting.swap(0, 1);
+            assert!(!walk.check_permutation(&before, &list));
+            list.draw_lighting.swap(0, 1);
+            walk.restore(&mut list);
+            assert_eq!(list.draw_lighting, before.draw_lighting);
+        }
+    }
+
     #[test]
     fn lobby_blocks_sink_to_one_back_pass_and_restore() {
         let (mut list, mut groups) = fixture(6, 40);

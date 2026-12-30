@@ -454,6 +454,12 @@ describe("WasmStreamCore executor preparation", () => {
 });
 
 describe("WasmStreamCore canvas2d", () => {
+  it("refuses a lighting offer by name with an older module", () => {
+    const { core } = harness();
+    expect(() => core.beginConnection(24, 3)).toThrow(/canvas2d-grant/);
+    core.beginConnection(24, 2);
+    core.dispose();
+  });
   it("states each connection's offer to the instance", () => {
     const { core, instances } = harness();
     core.beginConnection(24, 1);
@@ -466,6 +472,33 @@ describe("WasmStreamCore canvas2d", () => {
 });
 
 describe("WasmStreamCore program links (J1)", () => {
+  it("links a newly lit draw on an idle connection and revisits on settlement", () => {
+    const { core, instances } = harness();
+    const host = programHost(1);
+    const pending = vi.fn(() => host.states[0] === "pending");
+    const g = instances[0];
+    Object.assign(g, host, {
+      poll_programs: g.poll_programs,
+      pending_lighting: pending,
+      pending_lit: () => true,
+    });
+    core.beginConnection(24, 2);
+    expect(core.pollPrograms()).toBe(false);
+    expect(pending).not.toHaveBeenCalled();
+    core.beginConnection(24, 3);
+    core.pollPrograms();
+    expect(host.states).toEqual(["linking"]);
+    g.settled = 1;
+    expect(core.pollPrograms()).toBe(true);
+    core.beginConnection(24, 2);
+    g.settled = 0;
+    pending.mockClear();
+    expect(core.pollPrograms()).toBe(false);
+    expect(pending).not.toHaveBeenCalled();
+    expect(instances).toHaveLength(1);
+    core.dispose();
+  });
+
   it("turns the background link on for every instance it builds", () => {
     const { core, instances } = harness();
     expect(instances[0].set_async_programs).toHaveBeenCalledWith(true);

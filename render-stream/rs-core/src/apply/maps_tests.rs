@@ -102,7 +102,7 @@ pub(super) fn entry(id: Id, kind: TextureKind) -> Texture {
 }
 
 /// A 4x2 image.
-fn image(s: &mut ResolvedState, store: &mut PayloadStore, id: Id) {
+pub(super) fn image(s: &mut ResolvedState, store: &mut PayloadStore, id: Id) {
     let hash = Hash([id as u8; 32]);
     s.textures.insert(
         id,

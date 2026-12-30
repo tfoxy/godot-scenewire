@@ -326,7 +326,7 @@ pub fn canvas2d_grant_needs_the_offer_on_a_live_session() {
         for offered in [0, 1, 2, 3] {
             g.set_canvas2d_offer(offered);
             let result = g.session_validator();
-            if offered == version && version <= 2 {
+            if offered == version {
                 assert_eq!(result.unwrap().session().canvas2d.unwrap().version, version);
             } else {
                 assert!(result.is_err_and(|e| e.starts_with("canvas2d-grant:")));
@@ -334,11 +334,7 @@ pub fn canvas2d_grant_needs_the_offer_on_a_live_session() {
         }
         g.live = false;
         let result = g.session_validator();
-        if version <= 2 {
-            assert_eq!(result.unwrap().session().canvas2d.unwrap().version, version);
-        } else {
-            assert!(result.is_err_and(|e| e.starts_with("canvas2d-grant:")));
-        }
+        assert_eq!(result.unwrap().session().canvas2d.unwrap().version, version);
     }
 }
 
@@ -398,12 +394,15 @@ pub fn a_grant_change_drops_links_in_progress() {
         r#"{"blend":"mix","lightMode":"normal","uniforms":[],"samplers":[]}"#,
     )
     .unwrap();
-    for (before, after) in [(false, true), (true, false)] {
+    for (before, after) in [(0, 2), (2, 0), (2, 3), (3, 2)] {
         g.translate_for(before);
         g.linking = vec![(1, Hash([1; 32]), info.clone())];
+        g.lit_links = vec![(2, LitLink::Builtin(false))];
         g.translate_for(before);
         assert_eq!(g.linking.len(), 1, "the same grant keeps them");
+        assert_eq!(g.lit_links.len(), 1);
         g.translate_for(after);
+        assert!(g.lit_links.is_empty());
         assert!(g.linking.is_empty(), "{before} to {after}");
     }
 }

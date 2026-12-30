@@ -28,10 +28,10 @@ export interface RenderStreamEndpoint {
   webTransport?: { url: string; certificateHashes?: string[] };
   /** Whether the host advertises the optional input echo hello grant. */
   inputEcho?: boolean;
-  /** Offer the `canvas2d` grant (version 2 adds skeletons): global shader values, canvas textures' specular maps
+  /** Offer the `canvas2d` grant (version 2 adds skeletons, 3 adds point lights): global shader values, canvas textures' specular maps
    * and a root view (cull mask and clear colour) that can change. Set it when the host's capture
    * has `canvas2d` on: such a host refuses a viewer that does not offer it. */
-  canvas2d?: 1 | 2;
+  canvas2d?: 1 | 2 | 3;
 }
 
 const KEYS = new Set([
@@ -136,8 +136,13 @@ export function validateEndpoint(value: unknown): RenderStreamEndpoint {
   if (inputEcho !== undefined && typeof inputEcho !== "boolean")
     return fail("inputEcho must be a boolean");
   const canvas2d = e.canvas2d;
-  if (canvas2d !== undefined && canvas2d !== 1 && canvas2d !== 2)
-    return fail("canvas2d must be 1 or 2");
+  if (
+    canvas2d !== undefined &&
+    canvas2d !== 1 &&
+    canvas2d !== 2 &&
+    canvas2d !== 3
+  )
+    return fail("canvas2d must be 1, 2 or 3");
   return Object.freeze({
     url,
     resourceBase,

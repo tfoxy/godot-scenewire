@@ -174,12 +174,7 @@ impl Applier {
             flags: row_flags(&rec.lowered),
             reserved: 0,
         };
-        let r = rec.row;
-        if self.list.items[r as usize] != row {
-            self.list.items[r as usize] = row;
-            self.list.dirty.items.add(r, r + 1);
-            self.stats.rows_written += 1;
-        }
+        rec.store_row(&mut self.list, row, &mut self.stats);
     }
 
     // ------------------------------------------------------------------------------- assembly
@@ -509,7 +504,9 @@ impl Applier {
                 skips += rec.lowered.draws.len() as u32;
                 continue;
             }
-            let extra = e.flags;
+            let extra = e.flags | if e.group == 0 && rec.light_only && self.lighting_enabled {
+                gsw_canvas_draw_list::DRAW_LIGHT_ONLY
+            } else { 0 };
             let (item_filter, item_repeat) = (a.filter, a.repeat);
             // G7o4: an untextured item's draws through the builtin program ignore the texture.
             let untextured = if program == BUILTIN_PROGRAM && row_flags(&rec.lowered) != 0 {
@@ -598,6 +595,7 @@ impl Applier {
                     clip_ignored,
                     msdf,
                     instanced,
+                    ..
                 } = *ld;
                 let program = map_base
                     .and_then(|base| {
@@ -793,6 +791,9 @@ impl Applier {
                     });
                 }
             }
+        }
+        if self.lighting_enabled {
+            self.write_lighting(state, true, false, payloads);
         }
         self.spare_emits = emits;
         self.spare_ops = ops;

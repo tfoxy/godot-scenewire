@@ -160,6 +160,14 @@ fn noop_state(list: &DrawList, d: usize, facts: &impl CoverFacts) -> NoopState {
         noop: false,
     };
     let draw = &list.draws[d];
+    // A light-only pass ignores canvas tint. A light can also supply RGB
+    // that the premultiplied base colour alone cannot prove is zero.
+    if draw.flags & crate::DRAW_LIGHT_ONLY != 0
+        || (draw.blend == Blend::PremulAlpha as u32
+            && list.draw_lighting.get(d).is_some_and(Option::is_some))
+    {
+        return NONE;
+    }
     let range = index_range(list, draw);
     if range.is_empty() {
         return NONE;
@@ -724,6 +732,7 @@ fn cover_state_of<'a>(
                 | DRAW_INSTANCED
                 | DRAW_GROUP_CLIP
                 | DRAW_GROUP_COMPOSITE
+                | crate::DRAW_LIGHT_ONLY
                 | DRAW_LOWER_LEVELS)
             != 0
     {
@@ -1668,6 +1677,7 @@ pub struct CoverWalk {
     /// zero alpha (see [`CoverWalk::update_noops`]); a program draw's is read again every run.
     noop: Vec<NoopState>,
     noop_valid: bool,
+    had_lighting: bool,
     /// The draws of `noop` with a binding, and how many draws are no-ops or have a zero alpha.
     noop_programs: Vec<u32>,
     /// Per draw of `noop`: its first vertex (`u32::MAX` for a program draw or one without a
@@ -1915,6 +1925,7 @@ impl Default for CoverWalk {
             sets: Vec::new(),
             noop: Vec::new(),
             noop_valid: false,
+            had_lighting: false,
             noop_programs: Vec::new(),
             noop_first: Vec::new(),
             noop_first_bits: Vec::new(),
@@ -2254,6 +2265,12 @@ impl CoverWalk {
             self.class_valid = false;
             self.replayable = false;
         }
+        // Premultiplied draws can gain or lose light even when the Draw itself is unchanged.
+        let lighting = !list.draw_lighting.is_empty();
+        if list.dirty.draws && (lighting || self.had_lighting) {
+            self.noop_valid = false;
+        }
+        self.had_lighting = lighting;
         if self.update_noops(list, facts) {
             self.replayable = false;
         }

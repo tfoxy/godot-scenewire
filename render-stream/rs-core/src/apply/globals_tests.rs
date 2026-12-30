@@ -775,3 +775,130 @@ fn a_global_re_bakes_a_cache_whose_material_owner_is_a_canvas_child() {
         );
     }
 }
+
+#[test]
+fn lit_program_only_globals_follow_the_light_and_the_global_table() {
+    let (mut s, mut store) = lighting_tests::scene();
+    let mut a = lighting_tests::receiver(3);
+    let globals = |level, id| {
+        vec![
+            float("g_level", level),
+            param("g_map", VariantType::Rid, ParamValue::Tex(id)),
+        ]
+    };
+    s.globals = globals(0.25, 30);
+    image(&mut s, &mut store, 30);
+    image(&mut s, &mut store, 31);
+    material(
+        &mut s,
+        READER,
+        READER_CODE,
+        vec![ShaderUse::GlobalUniform],
+        Vec::new(),
+    );
+    s.items.get_mut(&override_tests::Q).unwrap().material = Some(READER);
+    a.set_program(READER_CODE, ProgramEntry::Ready(other()));
+    step(&mut a, &s, &scene_delta(&s), &store);
+    let mut lit = reader();
+    lit.samplers.push(sampler("g_map", BLACK_TEXTURE));
+    a.set_lit_program(READER_CODE, ProgramEntry::Ready(lit));
+    assert!(a.revisit(&s, &store));
+    let check = |a: &Applier, level, tex| {
+        let b = &a.list.bindings[slot(a, READER)];
+        assert_eq!(b.lit_program, 7);
+        assert_eq!(b.program, 8);
+        assert_eq!(b.uniforms.len(), 2);
+        assert_eq!(b.uniforms[1].value, UniformValue::Float(vec![level]));
+        assert_eq!(b.samplers[0].texture, tex);
+    };
+    check(&a, 0.25, 30);
+    let d = set_globals(&mut s, globals(0.75, 31));
+    step(&mut a, &s, &d, &store);
+    check(&a, 0.75, 31);
+    let id = *s.lights.keys().next().unwrap();
+    let light = s.lights.get_mut(&id).unwrap();
+    light.floats[4] += 800.;
+    let d = TxDelta {
+        lights_upserted: vec![id],
+        ..TxDelta::default()
+    };
+    step(&mut a, &s, &d, &store);
+    let b = &a.list.bindings[slot(&a, READER)];
+    assert_eq!(b.lit_program, 0);
+    assert_eq!(b.uniforms.len(), 1);
+    assert!(b.samplers.is_empty());
+    s.lights.get_mut(&id).unwrap().floats[4] -= 800.;
+    step(&mut a, &s, &d, &store);
+    check(&a, 0.75, 31);
+}
+
+#[test]
+fn a_light_only_global_changes_only_a_cache_using_the_lit_variant() {
+    for lit in [true, false] {
+        let (mut s, store) = lighting_tests::scene();
+        s.globals = vec![float("g_level", 0.25)];
+        material(
+            &mut s,
+            READER,
+            READER_CODE,
+            vec![ShaderUse::GlobalUniform],
+            Vec::new(),
+        );
+        let it = s.items.get_mut(&Q).unwrap();
+        it.material = Some(READER);
+        it.light_mask = u32::from(lit);
+        let mut a = lighting_tests::receiver(3);
+        static_cache_tests::cache(&mut a, &[Q]);
+        a.set_program(READER_CODE, ProgramEntry::Ready(other()));
+        a.set_lit_program(READER_CODE, ProgramEntry::Ready(reader()));
+        step(&mut a, &s, &scene_delta(&s), &store);
+        let before = a.static_cache.stats(Q).unwrap().bakes;
+        assert_eq!(before, 1);
+        let d = set_globals(&mut s, vec![float("g_level", 0.75)]);
+        step(&mut a, &s, &d, &store);
+        let after = a.static_cache.stats(Q).unwrap().bakes;
+        assert_eq!(after - before, if lit { 1 } else { 0 });
+    }
+}
+
+#[test]
+fn once_surface_uses_held_globals_when_light_links() {
+    let (mut s, mut store) = lighting_tests::surface_light_scene(2);
+    let viewport = s.viewports.get_mut(&5).unwrap();
+    viewport.update = ViewportUpdate::Once;
+    viewport.once_seq = 1;
+    let mut a = lighting_tests::receiver(3);
+    let globals = |level, id| {
+        vec![
+            float("g_level", level),
+            param("g_map", VariantType::Rid, ParamValue::Tex(id)),
+        ]
+    };
+    s.globals = globals(0.25, 30);
+    image(&mut s, &mut store, 30);
+    image(&mut s, &mut store, 31);
+    material(
+        &mut s,
+        READER,
+        READER_CODE,
+        vec![ShaderUse::GlobalUniform],
+        vec![float("level", 0.5)],
+    );
+    s.items.get_mut(&20).unwrap().material = Some(READER);
+    a.set_program(READER_CODE, ProgramEntry::Ready(other()));
+    step(&mut a, &s, &maps_tests::scene_delta(&s), &store);
+    let mut delta = set_globals(&mut s, globals(0.75, 31));
+    s.materials.get_mut(&READER).unwrap().params = vec![float("level", 1.)];
+    delta.materials_upserted.push(READER);
+    step(&mut a, &s, &delta, &store);
+    let mut lit = reader();
+    lit.samplers.push(sampler("g_map", BLACK_TEXTURE));
+    a.set_lit_program(READER_CODE, ProgramEntry::Ready(lit));
+    assert!(a.revisit(&s, &store));
+    let (l, _) = a.surfaces.as_ref().unwrap().passes().next().unwrap();
+    let b = &l.bindings[(l.draws[0].program - 1) as usize];
+    assert_eq!(b.lit_program, 7);
+    assert_eq!(b.uniforms[0].value, UniformValue::Float(vec![0.5]));
+    assert_eq!(b.uniforms[1].value, UniformValue::Float(vec![0.25]));
+    assert_eq!(b.samplers[0].texture, 30);
+}

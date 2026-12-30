@@ -179,11 +179,13 @@ impl Applier {
                             })
                             || texs.iter().any(|t| has(&textures, *t))
                             || (!self.changed_globals.is_empty()
-                                && matches!(
+                                && (matches!(
                                     self.programs.get(&key.hash),
                                     Some(ProgramEntry::Ready(info))
                                         if info.reads_global(&self.changed_globals)
-                                ))
+                                ) || self
+                                    .lit_info(slot, &key.hash)
+                                    .is_some_and(|info| info.reads_global(&self.changed_globals))))
                     }
                 };
             if stale {
@@ -224,7 +226,19 @@ impl Applier {
             }
             return false;
         };
-        let (mut binding, texs, pending) = self.binding_of::<MODE>(state, &key, info, payloads);
+        // The translator can drop globals referenced only by light(). Resolve the union
+        // once per active binding. Each executor program ignores locations it lacks.
+        let lit = self.lit_info(slot, &key.hash);
+        let combined;
+        let effective = if let Some(extra) = lit {
+            combined = info.with_lit_inputs(extra);
+            &combined
+        } else {
+            info
+        };
+        let (mut binding, texs, pending) =
+            self.binding_of::<MODE>(state, &key, effective, payloads);
+        binding.lit_program = lit.map_or(0, |info| info.program);
         if self.mips.is_some() {
             for s in &mut binding.samplers {
                 s.sampler = mips::sampled_levels(
@@ -277,6 +291,44 @@ impl Applier {
             self.bindings_changed.push(slot);
         }
         pending_changed
+    }
+
+    /// Keep every value from the held pass. The translator elides only unread
+    /// globals, which can become live when the light function is linked.
+    pub(super) fn complete_held_binding(
+        &mut self,
+        slot: u32,
+        key: BindingKey,
+        mut info: ProgramInfo,
+        inputs: &ResolvedState,
+        payloads: &PayloadStore,
+    ) {
+        let mut binding = self.list.bindings[slot as usize].clone();
+        info.uniforms.retain(|u| {
+            u.global.is_some() && !binding.uniforms.iter().any(|b| &*b.name == u.bound_name())
+        });
+        info.samplers
+            .retain(|s| s.global && !binding.samplers.iter().any(|b| &*b.name == s.bound_name()));
+        info.maps = false;
+        info.vertex = false;
+        info.screen = None;
+        let (mut extra, _, _) = self.binding_of::<0>(inputs, &key, &info, payloads);
+        if self.mips.is_some() {
+            for s in &mut extra.samplers {
+                s.sampler = mips::sampled_levels(
+                    &self.resident,
+                    &mut self.levels.wanted,
+                    payloads,
+                    self.max_texture_side,
+                    s.texture,
+                    s.sampler,
+                );
+            }
+        }
+        binding.lit_program = info.program;
+        binding.uniforms.extend(extra.uniforms);
+        binding.samplers.extend(extra.samplers);
+        self.list.set_binding(slot, binding);
     }
 
     /// One binding's values, and the texture ids they read (see [`Applier::refresh_bindings`]).

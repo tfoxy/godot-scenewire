@@ -903,11 +903,14 @@ pub struct GswRs {
     /// path (`applied_json_parts`).
     evidence: Vec<TxEvidence>,
     unsupported_out: Vec<UnsupportedOut>,
+    reported_lights: HashSet<Id>,
     prev_unsupported: HashSet<(Box<str>, Option<Id>, &'static str)>,
     /// Receiver-typed reasons already reported (each once, at its first transaction).
     typed_seen: HashSet<&'static str>,
     /// G7s: the custom shaders the accepted transaction names that have no program yet.
     pending: Vec<(Id, Hash, ShaderSource)>,
+    pending_lit_start: usize,
+    lit_links: Vec<(u32, LitLink)>,
     /// Shaders a budgeted client has not defined yet (omitted via `mark_linking`).
     held: HeldPrograms<Hash, ShaderSource>,
     /// The next executor program id (one per transpiled shader code hash).
@@ -917,8 +920,8 @@ pub struct GswRs {
     async_programs: bool,
     /// The programs begun and not settled: executor id, code hash, metadata.
     linking: Vec<(u32, Hash, ProgramInfo)>,
-    /// Whether `linking` was translated for a session with the `canvas2d` grant.
-    linking_canvas2d: bool,
+    /// Translation features of the grant, including canvas maps and lighting.
+    linking_canvas2d: u8,
     /// The canvas2d version in the live hello, zero when absent.
     canvas2d_offered: u8,
     /// `shader-param-parity` evidence: every binding's values whenever they changed.
@@ -1121,6 +1124,11 @@ fn tx_dispose_counts(e: &TxEvidence) -> (u64, u64) {
     )
 }
 
+enum LitLink {
+    Builtin(bool),
+    Custom(Id, Hash, ProgramInfo),
+}
+
 /// An `unsupported[]` entry: emitted when its (op, item, reason) was not in the previous applied
 /// transaction's set (`receiver.gd` `_note_applied`).
 struct UnsupportedOut {
@@ -1265,14 +1273,17 @@ impl GswRs {
             last_tx_record: 0,
             evidence: Vec::new(),
             unsupported_out: Vec::new(),
+            reported_lights: HashSet::new(),
             prev_unsupported: HashSet::new(),
             typed_seen: HashSet::new(),
             pending: Vec::new(),
+            pending_lit_start: 0,
+            lit_links: Vec::new(),
             held: HeldPrograms::default(),
             next_program: 1,
             async_programs: false,
             linking: Vec::new(),
-            linking_canvas2d: false,
+            linking_canvas2d: 0,
             canvas2d_offered: 0,
             param_log: Vec::new(),
             rx: Vec::new(),

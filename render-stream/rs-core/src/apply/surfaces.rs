@@ -119,6 +119,7 @@ struct Pass {
     stale: bool,
     /// Its renders add to the earlier ones (a clear mode other than `Always`).
     accumulates: bool,
+    once_lighting: super::lit_programs::OnceLighting,
 }
 
 /// Surface identity is independent of the wire viewport id namespace.
@@ -152,6 +153,15 @@ fn too_large([w, h]: [u32; 2], limit: u32) -> bool {
 }
 
 impl SurfaceSet {
+    #[cfg(test)]
+    pub(super) fn once_state(&self, id: Id) -> (i64, Option<&[Id]>) {
+        let pass = &self.passes[&id];
+        (
+            pass.once_seq,
+            pass.pending.as_ref().map(|d| d.items_upserted.as_slice()),
+        )
+    }
+
     /// Cached targets clone the root's clear/blend contract. A receiver may temporarily
     /// override those fields for execution, restoring them before the next apply.
     pub fn static_targets_mut(&mut self) -> impl Iterator<Item = &mut Target> + '_ {
@@ -462,6 +472,27 @@ impl SurfaceSet {
     }
 }
 
+/// Only actual lighting reads make a surface reachable. A candidate which
+/// misses every draw must not make its source viewport execute.
+fn light_textures(list: &DrawList) -> impl Iterator<Item = Id> + '_ {
+    list.draw_lighting
+        .iter()
+        .enumerate()
+        .filter_map(|(i, facts)| {
+            let facts = (*facts)?;
+            let draw = &list.draws[i];
+            let vertex = *list.indices.get(draw.first_index as usize)?;
+            let row = &list.item_lighting[list.vertices[vertex as usize].item as usize];
+            Some(
+                [facts.normal_map, facts.specular_map]
+                    .into_iter()
+                    .filter(|&id| id != 0)
+                    .chain(row.lights.iter().map(|&k| list.lights[k as usize].texture)),
+            )
+        })
+        .flatten()
+}
+
 /// The viewport ids `list`'s draws and bindings sample, through `aliases` (texture id to viewport
 /// id), ascending and unique.
 pub(crate) fn sampled(list: &DrawList, aliases: &IdMap<Id>, out: &mut Vec<Id>) {
@@ -486,6 +517,7 @@ pub(crate) fn sampled(list: &DrawList, aliases: &IdMap<Id>, out: &mut Vec<Id>) {
             }
         }
     }
+    out.extend(light_textures(list).filter_map(|id| aliases.get(&id).copied()));
     out.sort_unstable();
     out.dedup();
 }
@@ -683,6 +715,7 @@ impl Applier {
             .clone_from(&root.tweens.materials.display);
         self.sabotage = root.sabotage;
         self.mips = root.mips;
+        self.lighting_enabled = root.lighting_enabled;
         self.pinned_shader_time = root.pinned_shader_time;
         self.policy = root.policy;
         self.delivery = root.delivery.clone();
@@ -707,6 +740,9 @@ impl Applier {
         self.max_texture_side = root.max_texture_side;
         if self.programs_epoch != root.programs_epoch {
             self.programs = root.programs.clone();
+            if root.lighting_enabled {
+                self.lit_registry = root.lit_registry.clone();
+            }
             self.programs_epoch = root.programs_epoch;
             self.programs_dirty = true;
         }
@@ -871,7 +907,9 @@ impl Applier {
                     matches!(
                         self.programs.get(&k.hash),
                         Some(super::programs::ProgramEntry::Ready(info)) if info.time
-                    )
+                    ) || self
+                        .lit_info(slot as u32, &k.hash)
+                        .is_some_and(|info| info.time)
                 })
         })
     }
@@ -896,6 +934,16 @@ impl Applier {
         {
             self.surfaces = Some(set);
         }
+        self.reconcile_surface_lights(state, payloads);
+    }
+
+    fn reconcile_surface_lights(&mut self, state: &ResolvedState, payloads: &PayloadStore) {
+        if self.lighting_enabled && std::mem::take(&mut self.static_render.environment_invalidated)
+        {
+            let old = std::mem::replace(&mut self.static_render.reentry, true);
+            self.apply(state, &TxDelta::default(), payloads);
+            self.static_render.reentry = old;
+        }
     }
 }
 
@@ -906,6 +954,7 @@ impl Applier {
         let Some(mut set) = self.surfaces.take() else { return; };
         set.run(self, state, &TxDelta::default(), payloads, true);
         self.surfaces = Some(set);
+        self.reconcile_surface_lights(state, payloads);
     }
 }
 
@@ -958,6 +1007,15 @@ impl SurfaceSet {
         let mut scratch: Vec<Id> = Vec::new();
         sampled(&root.list, &root.surface_aliases, &mut scratch);
         queue.extend(scratch.iter().copied());
+        // A cached draw freezes the item's geometry, but its light can still
+        // sample a live viewport between bakes.
+        if root.lighting_enabled && !root.surface_aliases.is_empty() {
+            for (list, _) in self.static_passes.values() {
+                queue.extend(
+                    light_textures(list).filter_map(|id| root.surface_aliases.get(&id).copied()),
+                );
+            }
+        }
         for (key, _) in &static_order {
             if let PassKey::Static(id) = key {
                 if let Some((list, _)) = self.static_passes.get(id) {
@@ -1016,6 +1074,18 @@ impl SurfaceSet {
                 },
             };
             if !is_due {
+                // Replay only the held list, without consuming pending host changes or
+                // advancing either sequence. Accumulation cannot be replayed in place.
+                if let Some(pass) = self.passes.get_mut(&v) {
+                    if pass.rendered
+                        && !pass.accumulates
+                        && e.clear == ViewportClear::Always
+                        && pass.allocated == Some([w, h])
+                        && pass.once_lighting.settle(&mut pass.applier, root, payloads)
+                    {
+                        carried.insert(v, true);
+                    }
+                }
                 continue;
             }
             // A tick refreshes only surfaces already built by a host picture.
@@ -1030,6 +1100,7 @@ impl SurfaceSet {
                 time: 0,
                 stale: false,
                 accumulates: false,
+                once_lighting: Default::default(),
             });
             pass.applier.inherit_options(root);
             pass.applier.configure_surface(e, root.viewport.clear);
@@ -1057,6 +1128,9 @@ impl SurfaceSet {
                 pass.applier.inherit_flipbook_display(root);
                 let d = pass.pending.take().unwrap_or_else(|| delta.clone());
                 pass.applier.apply(state, &d, payloads);
+            }
+            if root.lighting_enabled {
+                root.lit_usage.merge(&mut pass.applier.lit_usage);
             }
             // Its uploads and frees duplicate the root's (the root names every texture any item
             // draws): only the root's reach the executor.
@@ -1131,6 +1205,7 @@ impl SurfaceSet {
             }
             let time = a.list.shader_time.to_bits();
             let inputs_changed = scratch.iter().any(|s| executed.contains(s) || self.freed.contains(&(*s as u32)))
+                || light_textures(&a.list).any(|id| changed_textures.contains(&id))
                 || a.list.draws.iter().any(|d| {
                     d.flags & DRAW_UNTEXTURED == 0 && changed_textures.contains(&(d.texture as Id))
                 })
@@ -1157,6 +1232,14 @@ impl SurfaceSet {
             if pass.allocated != Some(size) {
                 pass.rendered = false;
             }
+            pass.once_lighting = if root.lighting_enabled
+                && !pass.accumulates
+                && matches!(e.update, ViewportUpdate::Once | ViewportUpdate::Disabled)
+            {
+                super::lit_programs::OnceLighting::capture(a, state)
+            } else {
+                Default::default()
+            };
             pass.allocated = Some(size);
             pass.rendered = true;
             pass.time = time;
@@ -1212,15 +1295,39 @@ impl SurfaceSet {
                 _ => freed_now.contains(s),
             });
             let texture_changed = mine.is_none()
-                && (a.list.draws.iter().any(|d| {
-                    d.flags & DRAW_UNTEXTURED == 0 && changed_textures.contains(&(d.texture as Id))
-                }) || a.list.bindings.iter().any(|b| {
-                    b.samplers
-                        .iter()
-                        .any(|s| changed_textures.contains(&(s.texture as Id)))
-                }));
+                && (light_textures(&a.list).any(|id| changed_textures.contains(&id))
+                    || a.list.draws.iter().any(|d| {
+                        d.flags & DRAW_UNTEXTURED == 0
+                            && changed_textures.contains(&(d.texture as Id))
+                    })
+                    || a.list.bindings.iter().any(|b| {
+                        b.samplers
+                            .iter()
+                            .any(|s| changed_textures.contains(&(s.texture as Id)))
+                    }));
             if surface_changed || texture_changed {
                 p.stale = true;
+            }
+        }
+        // A pass already queued will sample this frame's updated source.
+        // Otherwise release it through the normal rebake and thrash guards.
+        if root.lighting_enabled && (!executed.is_empty() || !freed_now.is_empty()) {
+            for (&id, (list, _)) in &self.static_passes {
+                if static_order
+                    .iter()
+                    .any(|(key, _)| *key == PassKey::Static(id))
+                {
+                    continue;
+                }
+                if light_textures(list).any(|texture| {
+                    root.surface_aliases
+                        .get(&texture)
+                        .is_some_and(|v| executed.contains(v) || freed_now.contains(v))
+                }) {
+                    root.static_cache
+                        .invalidate(id, super::static_cache::InvalidationReason::Payload);
+                    root.static_render.environment_invalidated = true;
+                }
             }
         }
         self.order.extend(static_order);

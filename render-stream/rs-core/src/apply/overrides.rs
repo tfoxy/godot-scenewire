@@ -610,6 +610,9 @@ impl Applier {
             self.static_render.reentry = reentry;
             return Refresh::Walked;
         }
+        if !assembled && !self.light_index.moved.is_empty() {
+            self.write_lighting(state, false, false, payloads);
+        }
         // The cover walk reads the rows this refresh moved: what it left out may show now.
         if self.request_cover(assembled) {
             self.expected_calls = Some(self.list.merged_draw_count() as u32);

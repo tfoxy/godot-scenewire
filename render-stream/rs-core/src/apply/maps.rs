@@ -27,15 +27,17 @@ pub(super) fn packed_shading(value: [f32; 4]) -> [f32; 4] {
 }
 
 /// Whether a draw of `texture` with a white diffuse still differs from an untextured draw in what
-/// SPECULAR_SHININESS reads.
-pub(super) fn shades(texture: &CanvasTexture) -> bool {
+/// SPECULAR_SHININESS or the lighting pass reads.
+pub(super) fn shades(texture: &CanvasTexture, lighting: bool) -> bool {
     texture.maps.is_some_and(|m: CanvasMaps| {
-        m.specular.is_some() || packed_shading(m.specular_shininess) != [1.0; 4]
+        (lighting && m.normal.is_some())
+            || m.specular.is_some()
+            || packed_shading(m.specular_shininess) != [1.0; 4]
     })
 }
 
 /// The canvas texture behind `tex`, when it has one that draws with it.
-fn canvas_of(state: &ResolvedState, tex: TexRef) -> Option<(Id, &CanvasTexture)> {
+pub(super) fn canvas_of(state: &ResolvedState, tex: TexRef) -> Option<(Id, &CanvasTexture)> {
     let id = match tex {
         TexRef::Wire(id) | TexRef::CanvasWhite(id) | TexRef::Preview { wire: id, .. } => id,
         TexRef::White => return None,

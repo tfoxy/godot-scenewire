@@ -33,6 +33,7 @@ pub(super) struct DrawSig {
 pub(super) struct Snapshot {
     pub target: [u32; 9],
     pub draws: Vec<DrawSig>,
+    pub lights: Vec<DrawSig>,
     pub draw_count: usize,
     pub replay: Vec<(PxRect, bool)>,
     pub back: back::Analysis,
@@ -59,7 +60,9 @@ fn naive_draw_hash(list: &DrawList, d: usize, facts: &impl DamageFacts) -> Hash 
             h.word(v as u64);
         }
     }
-    h.word(u64::from(facts.admitted(list, d)));
+    if !super::lighting::local_admission(draw) {
+        h.word(u64::from(facts.admitted(list, d)));
+    }
     // Absolute vertex/item addresses are storage, not content. Preserve the relative index
     // pattern while replacing every item address with the complete referenced row.
     let from = (draw.first_index as usize).min(list.indices.len());
@@ -140,7 +143,9 @@ fn naive_draw_hash(list: &DrawList, d: usize, facts: &impl DamageFacts) -> Hash 
 fn draw_hash(list: &DrawList, d: usize, facts: &impl DamageFacts, mut h: Hash) -> Hash {
     let draw = &list.draws[d];
     h.word(u64::from(facts.texture_revision(draw.texture)));
-    h.word(u64::from(facts.admitted(list, d)));
+    if !super::lighting::local_admission(draw) {
+        h.word(u64::from(facts.admitted(list, d)));
+    }
     if draw.program != BUILTIN_PROGRAM {
         let slot = draw.program - 1;
         let p = facts.program(slot);
@@ -202,6 +207,9 @@ pub(super) fn snapshot(
         })
         .collect();
     let mut draws = Vec::new();
+    let mut lights = Vec::new();
+    let mut occurrences =
+        (!list.draw_lighting.is_empty()).then(std::collections::HashMap::<u64, u64>::new);
     let mut bb = Hash::new();
     // Clearing level zero does not clear already-built mip levels. Keep their input identity
     // separately so a later mip reader still observes changes to those inputs.
@@ -261,7 +269,20 @@ pub(super) fn snapshot(
             || naive_draw_hash(list, d, facts),
             |c| draw_hash(list, d, facts, c.draws[d].hash),
         );
+        let start = lights.len();
+        if let Some(occurrences) = &mut occurrences {
+            // Equal draws may exchange a light without changing either ambient signature.
+            // Count unlit occurrences too, so the light stays tied to its draw in blend order.
+            let ordinal = occurrences.entry(h.0).or_default();
+            let mut owner = h;
+            owner.word(*ordinal);
+            *ordinal += 1;
+            super::lighting::append(&mut lights, list, d, bounds[d], facts, owner);
+        }
         if draw.flags & crate::DRAW_TO_BACK_BUFFER != 0 {
+            for contribution in &lights[start..] {
+                bb.word(contribution.hash);
+            }
             bb.word(0xbb);
             bb.word(h.0);
         }
@@ -297,5 +318,6 @@ pub(super) fn snapshot(
             .collect(),
         back: back::Analysis::new(list, facts, &bounds),
         draws,
+        lights,
     }
 }

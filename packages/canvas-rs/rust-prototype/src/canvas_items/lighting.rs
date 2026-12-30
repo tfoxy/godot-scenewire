@@ -479,6 +479,9 @@ mod tests {
         assert_eq!(atlas.update(sources, 16), (true, vec![1, 2, 3, 4]));
         assert_eq!(atlas.side, 16);
         assert_eq!(atlas.rect(5), [0.0; 4]);
+        let remaining = (2..=5).map(|id| (id, source)).collect();
+        assert_eq!(atlas.update(remaining, 16), (true, vec![2, 3, 4, 5]));
+        assert_ne!(atlas.rect(5), [0.0; 4]);
         for a in atlas.regions.values() {
             for b in atlas.regions.values().filter(|b| *b != a) {
                 // Outer rectangles, including both transparent borders, never overlap.

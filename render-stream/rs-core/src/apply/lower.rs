@@ -48,7 +48,7 @@ pub fn census_item_rows(applier: &super::Applier) -> std::collections::HashMap<u
     applier
         .items
         .iter()
-        .map(|(&id, rec)| (rec.row, id))
+        .flat_map(|(&id, rec)| rec.rows().map(move |r| (r, id)))
         .collect()
 }
 
@@ -122,6 +122,9 @@ pub fn classify_census_text<'a>(
 /// One lowered draw: an index range of the item's own arrays and the state the op fixes.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct LDraw {
+    pub basis: [f32; 4],
+    pub normal_sign: [i8; 2],
+    pub transpose: bool,
     /// Diagnostic text identity; bitmap glyphs are classified only for census.
     pub text: TextKind,
     pub first_index: u32,
@@ -279,6 +282,7 @@ pub struct LowerSabotage {
 /// One item's lowered content: valid until its `content_version` or a dependency changes.
 #[derive(Clone, Debug, Default)]
 pub struct Lowered {
+    pub(super) lighting: bool,
     pub verts: Vec<Vertex>,
     pub idx: Vec<u32>,
     pub draws: Vec<LDraw>,
@@ -378,6 +382,8 @@ pub trait Tables {
     }
 }
 
+use super::lights;
+
 struct Builder<'a> {
     out: Lowered,
     xf: Option<Xform>,
@@ -413,6 +419,9 @@ impl<'a> Builder<'a> {
     fn begin(&mut self, tex: TexRef, force_repeat: bool) -> usize {
         let first = self.out.idx.len() as u32;
         self.out.draws.push(LDraw {
+            basis: if self.out.lighting { lights::basis(self.xf) } else { lights::IDENTITY },
+            normal_sign: [1; 2],
+            transpose: false,
             text: TextKind::None,
             first_index: first,
             index_count: 0,
@@ -842,6 +851,10 @@ fn region(b: &mut Builder<'_>, r: Region) {
     // An MSDF rect keeps the flag with Godot's default white texture too: the GLES3 renderer
     // sets INSTANCE_FLAGS_USE_MSDF whatever the texture (rasterizer_canvas_gles3.cpp:999).
     b.out.draws[d].msdf = r.msdf;
+    if b.out.lighting {
+        b.out.draws[d].normal_sign = [flip_h, flip_v].map(|flip| if flip { -1 } else { 1 });
+        b.out.draws[d].transpose = r.transpose;
+    }
     b.out.draws[d].text = if r.msdf.is_some() {
         TextKind::Msdf
     } else {
@@ -1210,6 +1223,10 @@ pub(super) fn lower_commands<'a>(
                 }
                 b.add_rect_bounds(r);
                 let d = b.begin(texref, *tile);
+                if b.out.lighting {
+                    b.out.draws[d].normal_sign = [flip_h, flip_v].map(|flip| if flip { -1 } else { 1 });
+                    b.out.draws[d].transpose = *transpose;
+                }
                 if texref == TexRef::White {
                     b.quad(r, [0.0, 0.0, 1.0, 1.0], false, *modulate);
                 } else {

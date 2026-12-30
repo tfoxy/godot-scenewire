@@ -90,7 +90,7 @@ impl Applier {
         self.names.update(state, delta, self.first);
         let (programs, gated) = (&self.programs, &self.global_programs);
         self.names
-            .update_maps(state, |hash| maps::may_read(programs, gated, hash));
+            .update_maps(state, self.lighting_enabled, |hash| maps::may_read(programs, gated, hash));
         let candidates = residency::candidates(
             &mut self.names,
             state,
@@ -869,6 +869,7 @@ impl Applier {
                         .resident
                         .get(&id)
                         .is_some_and(|r| r.kind == TextureKind::Viewport)
+                        && self.surface_aliases.get(&id) == Some(&vp)
                     {
                         continue;
                     }

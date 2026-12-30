@@ -210,7 +210,7 @@ impl ProgramInfo {
 }
 
 /// The entry a program with globals draws by, given the table.
-fn entry_for(info: &ProgramInfo, globals: &[Param]) -> ProgramEntry {
+pub(super) fn entry_for(info: &ProgramInfo, globals: &[Param]) -> ProgramEntry {
     // Names are matched as the program declares them. The translator refuses a global it would
     // rename (`input`), so a declared name is always the shader's own.
     let find = |name: &str| globals.iter().find(|p| &*p.name == name);
@@ -289,6 +289,16 @@ impl Applier {
                 self.programs.insert(*hash, next);
                 self.programs_dirty = true;
                 self.programs_epoch += 1;
+            }
+        }
+        for (hash, info) in &self.lit_registry.globals {
+            if info.reads_global(&changed) {
+                let next = entry_for(info, &self.globals);
+                if self.lit_registry.entries.get(hash) != Some(&next) {
+                    self.lit_registry.entries.insert(*hash, next);
+                    self.programs_dirty = true;
+                    self.programs_epoch += 1;
+                }
             }
         }
         self.changed_globals = changed;

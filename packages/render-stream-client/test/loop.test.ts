@@ -1034,7 +1034,7 @@ describe("render-stream client loop", () => {
   });
 
   it("offers canvas2d in the hello and to the core only when the descriptor does", () => {
-    for (const offered of [undefined, 1, 2] as const) {
+    for (const offered of [undefined, 1, 2, 3] as const) {
       const h = harness(
         2,
         {},

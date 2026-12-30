@@ -172,6 +172,9 @@ impl Applier {
                 canvas_modulate(state, rec.canvas, ignore_canvas_modulate)
             };
         }
+        if !self.list.item_lighting.is_empty() {
+            self.light_index.moved.insert(id);
+        }
         self.write_row(state, id);
         for &c in &it.children {
             if !self.move_rec::<OV, STATIC>(state, c, &final_xf, modulate) {

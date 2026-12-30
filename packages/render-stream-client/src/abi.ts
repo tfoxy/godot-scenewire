@@ -125,6 +125,7 @@ export interface GswRs {
   evidence_json(): string;
   shader_params_jsonl(): string;
   pending_shaders(): number;
+  pending_lit?(i: number): boolean;
   pending_hash(i: number): string;
   pending_shader_id(i: number): bigint;
   pending_withheld(i: number): boolean;
@@ -147,7 +148,7 @@ export interface GswRs {
   /** The version of the `canvas2d` grant offered in hello, zero if absent. A
    * recording (no live session) accepts it by its session record. Optional: an older core
    * refuses every granted session. */
-  set_canvas2d_offer?(offered: 0 | 1 | 2): void;
+  set_canvas2d_offer?(offered: 0 | 1 | 2 | 3): void;
   /** Pin material TIME; optional so older glue ignores the client option. */
   set_static_shaders?(on: boolean): void;
   set_draw_batching?(mask: number): void;
@@ -157,6 +158,7 @@ export interface GswRs {
   /** J1: settle the begun links (once per frame callback, before its applier run): `ready |
    * (failed << 16)`, 0 when nothing settled. */
   poll_programs?(): number;
+  pending_lighting?(): boolean;
   // Live mode.
   rx(len: number): number;
   /** The receive buffer's current pointer (after `decode_rx`; `rx()` may have grown it). */

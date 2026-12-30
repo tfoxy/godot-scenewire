@@ -16,6 +16,26 @@ const counts = (): ProgramCounts => ({
 afterEach(() => vi.restoreAllMocks());
 
 describe("budgeted shader definitions", () => {
+  it("translates a requested lit variant with its own globals and sampler", () => {
+    for (const lit of [false, true]) {
+      const g: ProgramHost = programHost(1);
+      g.canvas_maps = () => true;
+      g.pending_lit = () => lit;
+      g.pending_code = () => `shader_type canvas_item;
+global uniform float light_value;
+global uniform sampler2D light_map;
+void fragment() { COLOR.a *= 0.5; }
+void light() { LIGHT = texture(light_map, UV) * light_value; }`;
+      const define = vi.spyOn(g, "define_program");
+      definePrograms(g, counts());
+      expect(define).toHaveBeenCalledOnce();
+      const [, glsl, metadata] = define.mock.calls[0];
+      expect(glsl.includes("#define GSW_LIT")).toBe(lit);
+      expect(metadata.includes("light_value")).toBe(lit);
+      expect(metadata.includes("light_map")).toBe(lit);
+    }
+  });
+
   it("opts streamed custom shaders into logical texture pixel size", () => {
     const g = programHost(1);
     g.pending_code = () =>

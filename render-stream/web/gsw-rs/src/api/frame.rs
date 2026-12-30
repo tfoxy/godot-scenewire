@@ -413,6 +413,26 @@ impl GswRs {
                         return -1;
                     }
                 }
+                if let Some(state) = self.validator.as_ref().map(Validator::state)
+                    .filter(|s| !s.lights.is_empty())
+                {
+                    let mut report = |surface| {
+                        for &(record, texture) in x.omitted_lights(surface) {
+                            if let Some(id) = a.light_id(surface, record) {
+                                report_omission(
+                                    &mut self.reported_lights, &mut self.unsupported_out,
+                                    state.seq, id, texture, surface,
+                                );
+                            }
+                        }
+                    };
+                    report(a.list.target.surface);
+                    if let Some(surfaces) = &a.surfaces {
+                        for (list, _) in surfaces.passes() {
+                            report(list.target.surface);
+                        }
+                    }
+                }
                 finish_successful_draw(
                     a,
                     self.opts.group_pass_inventory.then_some(&mut self.last_group_passes),
@@ -554,4 +574,39 @@ impl GswRs {
         let n = floats.min(self.particles_scratch.len());
         self.payloads.particles.set(id, &self.particles_scratch[..n]);
     }
+}
+
+// One light can have several records per viewport and appear in multiple passes.
+fn report_omission(
+    seen: &mut HashSet<Id>,
+    out: &mut Vec<UnsupportedOut>,
+    seq: i64,
+    id: Id,
+    texture: Id,
+    surface: u32,
+) {
+    if seen.insert(id) {
+        out.push(UnsupportedOut {
+            seq,
+            item: None,
+            name: "canvas_light_set_texture".into(),
+            reason: "canvas-light-omitted",
+            shader: None,
+            detail: Some(format!("light {id}, texture {texture}, surface {surface}").into()),
+        });
+    }
+}
+
+#[cfg(test)]
+#[test]
+#[wasm_bindgen]
+pub fn omissions_once_per_light_across_passes() {
+    let mut seen = HashSet::new();
+    let mut reports = Vec::new();
+    report_omission(&mut seen, &mut reports, 1, 7, 3, 0);
+    report_omission(&mut seen, &mut reports, 2, 7, 3, 8);
+    report_omission(&mut seen, &mut reports, 2, 9, 3, 8);
+    assert_eq!(reports.len(), 2);
+    assert_eq!(reports[0].detail.as_deref(), Some("light 7, texture 3, surface 0"));
+    assert_eq!(reports[1].detail.as_deref(), Some("light 9, texture 3, surface 8"));
 }

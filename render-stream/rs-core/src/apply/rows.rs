@@ -1,6 +1,29 @@
 //! Lowering installation and row and vertex storage.
 use super::*;
 
+impl ItemRec {
+    pub(super) fn rows(&self) -> impl Iterator<Item = u32> + '_ {
+        std::iter::once(self.row).chain(self.extra_rows.iter().map(|&(_, r)| r))
+    }
+
+    pub(super) fn store_row(&self, list: &mut DrawList, row: Row, stats: &mut ApplyStats) {
+        for r in self.rows() {
+            if list.items[r as usize] != row {
+                list.items[r as usize] = row;
+                list.dirty.items.add(r, r + 1);
+                stats.rows_written += 1;
+            }
+        }
+    }
+}
+
+fn allocate(list: &mut DrawList, free: &mut Vec<u32>) -> u32 {
+    free.pop().unwrap_or_else(|| {
+        list.items.push(Row::default());
+        list.items.len() as u32 - 1
+    })
+}
+
 impl Applier {
     pub(super) fn count_commands(&mut self, it: &Item) {
         self.stats.commands_replayed += it.commands.list.len() as u32;
@@ -20,17 +43,17 @@ impl Applier {
     }
 
     pub(super) fn alloc_row(&mut self) -> u32 {
-        if let Some(r) = self.free_rows.pop() {
-            r
-        } else {
-            self.list.items.push(Row::default());
-            self.list.items.len() as u32 - 1
-        }
+        allocate(&mut self.list, &mut self.free_rows)
     }
 
     /// Writes `lowered`'s vertices for `id` into its slab range (in place when it fits), returning
     /// whether the range moved.
-    pub(super) fn place_vertices(list: &mut DrawList, rec: &mut ItemRec, holes: &mut u32) -> bool {
+    pub(super) fn place_vertices(
+        list: &mut DrawList,
+        free: &mut Vec<u32>,
+        rec: &mut ItemRec,
+        holes: &mut u32,
+    ) -> bool {
         let n = rec.lowered.verts.len() as u32;
         let moved = n > rec.vcap;
         if moved {
@@ -46,6 +69,34 @@ impl Applier {
         for v in &mut list.vertices[rec.vstart as usize..(rec.vstart + n) as usize] {
             v.item = row;
         }
+        if rec.lowered.lighting {
+            // A change in light coverage must never repack the vertex slab. Pick the
+            // rows here, including for items that currently have no lights.
+            free.extend(rec.extra_rows.drain(..).rev().map(|(_, r)| r));
+            let first = rec.lowered.draws.first().map(|d| d.basis);
+            for draw in &rec.lowered.draws {
+                if Some(draw.basis) == first {
+                    continue;
+                }
+                let slot = match rec.extra_rows.iter().find(|(b, _)| *b == draw.basis) {
+                    Some(&(_, r)) => r,
+                    None => {
+                        let r = allocate(list, free);
+                        rec.extra_rows.push((draw.basis, r));
+                        if list.items[r as usize] != list.items[row as usize] {
+                            list.items[r as usize] = list.items[row as usize];
+                            list.dirty.items.add(r, r + 1);
+                        }
+                        r
+                    }
+                };
+                for &i in &rec.lowered.idx
+                    [draw.first_index as usize..(draw.first_index + draw.index_count) as usize]
+                {
+                    list.vertices[(rec.vstart + i) as usize].item = slot;
+                }
+            }
+        }
         if n > 0 {
             list.dirty.vertices.add(rec.vstart, rec.vstart + n);
         }
@@ -55,16 +106,20 @@ impl Applier {
     /// G7o4: a re-lowering that changes whether the item is untextured ([`row_flags`]) rewrites
     /// the flags of its row when the last walk wrote that row (a walk later in this apply writes
     /// the whole row again; an unwalked row is written by the walk that first visits it).
-    pub(super) fn sync_row_flags(list: &mut DrawList, rec: &ItemRec, walk_serial: u64, stats: &mut ApplyStats) {
+    pub(super) fn sync_row_flags(
+        list: &mut DrawList,
+        rec: &ItemRec,
+        walk_serial: u64,
+        stats: &mut ApplyStats,
+    ) {
         if rec.walked != walk_serial {
             return;
         }
         let flags = row_flags(&rec.lowered);
-        let r = rec.row as usize;
-        if list.items[r].flags != flags {
-            list.items[r].flags = flags;
-            list.dirty.items.add(rec.row, rec.row + 1);
-            stats.rows_written += 1;
+        let mut row = list.items[rec.row as usize];
+        if row.flags != flags {
+            row.flags = flags;
+            rec.store_row(list, row, stats);
         }
     }
 
@@ -109,7 +164,8 @@ impl Applier {
         tables: &TableView<'_>,
     ) -> (Lowered, TexDraws, Vec<(Id, i64)>) {
         let t = prof::start();
-        let spare = std::mem::take(&mut self.spare);
+        let mut spare = std::mem::take(&mut self.spare);
+        spare.lowered.lighting = self.lighting_enabled;
         let selected = self.flipbooks.as_ref().and_then(|books| books.selected(it));
         // Where the item's program may read it, the frame's specular map is as much its payload as
         // its image.

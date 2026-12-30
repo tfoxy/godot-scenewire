@@ -29,6 +29,8 @@ mod flipbook;
 pub mod geom;
 pub mod lower;
 mod skin;
+mod lights;
+mod lit_programs;
 mod maps;
 mod mips;
 mod loading_previews;
@@ -554,6 +556,10 @@ impl DepIndex {
 
 struct ItemRec {
     row: u32,
+    /// Extra normal bases share this item's transform, colour and light selection.
+    extra_rows: Vec<([f32; 4], u32)>,
+    /// Held selection bounds, including a group's grown rectangle, while baked.
+    baked_region: Option<(Rect, i32, Id)>,
     content_version: i64,
     // A plain freeze kept the old points after the host changed their pose.
     skin_stale: bool,
@@ -586,6 +592,7 @@ struct ItemRec {
     /// The canvas the item was walked under, and whether its material is unshaded.
     canvas: Id,
     unshaded: bool,
+    light_only: bool,
     /// Drawn with an item-space program: the canvas modulate is the binding's, not the row's.
     program_bound: bool,
     /// P3-ST: the last walk's [`MaterialEff::screen`].
@@ -877,6 +884,10 @@ pub struct Applier {
     levels: mips::LevelState,
     /// `canvas2d`: the grant's mipmap sampling; `None` draws level 0 alone.
     mips: Option<mips::MipSampling>,
+    lighting_enabled: bool,
+    lit_registry: lit_programs::Registry,
+    lit_usage: lit_programs::Usage,
+    light_index: lights::Index,
     /// `canvas2d`: a program's samplers started or stopped sampling lower levels: its draws are
     /// assembled again.
     lower_changed: bool,
@@ -1140,6 +1151,7 @@ struct MmSlot {
 
 /// The texture and mesh tables as the lowering sees them.
 struct TableView<'a> {
+    lighting_enabled: bool,
     state: &'a ResolvedState,
     payloads: &'a PayloadStore,
     meshes: &'a meshes::MeshResidency,
@@ -1194,6 +1206,10 @@ impl Applier {
             uploaded_hashes: HashSet::default(),
             levels: mips::LevelState::default(),
             mips: None,
+            lighting_enabled: false,
+            lit_registry: Default::default(),
+            lit_usage: Default::default(),
+            light_index: lights::Index::default(),
             lower_changed: false,
             names: residency::Names::default(),
             pending: Default::default(),
@@ -1804,6 +1820,8 @@ mod accept_names_tests;
 mod globals_tests;
 #[cfg(test)]
 mod maps_tests;
+#[cfg(test)]
+mod lighting_tests;
 #[cfg(test)]
 mod mips_tests;
 #[cfg(test)]

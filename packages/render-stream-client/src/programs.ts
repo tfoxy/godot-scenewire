@@ -46,6 +46,7 @@ export function scheduleTranspilerWarmup(): void {
 /** The part of `rs-gsw-wasm`'s `GswRs` this module drives (web/gsw-rs/src/lib.rs). */
 export interface ProgramHost {
   pending_shaders(): number;
+  pending_lit?(i: number): boolean;
   pending_hash(i: number): string;
   pending_shader_id(i: number): bigint;
   pending_withheld(i: number): boolean;
@@ -260,6 +261,7 @@ export function definePrograms(
       transpiled = transpileGodotItemShader(code, {
         texturePixelSizeUniform: true,
         canvasMaps: g.canvas_maps?.() === true,
+        lit: g.pending_lit?.(i) === true,
       });
     } catch (e) {
       if (!(e instanceof UnsupportedShaderError)) throw e;

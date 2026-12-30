@@ -89,6 +89,8 @@ const names = [
   "canvas2d_grant_needs_the_offer_on_a_live_session",
   "canvas2d_goldens_pass_the_browser_core",
   "a_grant_change_drops_links_in_progress",
+  "omissions_once_per_light_across_passes",
+  "lit_refusals_name_the_variant_and_keep_the_ordinary_program",
 ];
 assert.deepEqual(
   Object.keys(tests)

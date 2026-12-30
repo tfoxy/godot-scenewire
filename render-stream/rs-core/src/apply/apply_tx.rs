@@ -288,6 +288,7 @@ impl Applier {
         let delivery = self.delivery.clone();
         let previews = std::mem::take(&mut self.preview_gpu);
         let tables = TableView {
+            lighting_enabled: self.lighting_enabled,
             state,
             payloads,
             meshes: &mesh_res,
@@ -296,7 +297,10 @@ impl Applier {
             loading_placeholder: self.loading_placeholder,
             previews: &previews,
         };
-        if !resized.is_empty() {
+        if resized
+            .iter()
+            .any(|&id| !self.lighting_enabled || !self.names.only_for_shading(id))
+        {
             why |= Why::TEXTURE_SIZE;
         }
         // G7s: a program registered or replaced decides blends, light modes and bindings.
@@ -365,7 +369,7 @@ impl Applier {
         for id in removed {
             if let Some(rec) = self.items.remove(id) {
                 self.items_epoch += 1;
-                self.free_rows.push(rec.row);
+                self.free_rows.extend(rec.rows());
                 self.vertex_holes += rec.vcap;
                 self.stats.freed += 1;
                 why |= Why::ITEM_REMOVED;
@@ -398,7 +402,7 @@ impl Applier {
                 // Released frozen records may still be attached: rebuild the draw list.
                 why |= Why::ITEM_REMOVED;
                 self.items_epoch += 1;
-                self.free_rows.push(rec.row);
+                self.free_rows.extend(rec.rows());
                 self.back_buffer_items.remove(&id);
                 self.group_owners.remove(&id);
                 if self.group_quads.remove(&id).is_some() {
@@ -439,6 +443,8 @@ impl Applier {
                 let row = self.alloc_row();
                 let mut rec = ItemRec {
                     row,
+                    extra_rows: Vec::new(),
+                    baked_region: None,
                     content_version: it.content_version,
                     skin_stale: false,
                     has_commands: !it.commands.list.is_empty(),
@@ -458,6 +464,7 @@ impl Applier {
                     canvas_modulate: WHITE,
                     canvas: 0,
                     unshaded: false,
+                    light_only: false,
                     program_bound: false,
                     screen: None,
                     clip_shadow: it.clip,
@@ -467,7 +474,7 @@ impl Applier {
                     lowered_at: self.serial,
                     attach_at: (0, 0),
                 };
-                Self::place_vertices(&mut self.list, &mut rec, &mut self.vertex_holes);
+                Self::place_vertices(&mut self.list, &mut self.free_rows, &mut rec, &mut self.vertex_holes);
                 self.deps
                     .note(id, None, (&rec.lowered, &rec.tex_draws, &rec.mesh_versions));
                 self.items.insert(id, rec);
@@ -542,10 +549,13 @@ impl Applier {
                     self.items_epoch += 1;
                     rec.content_version = it.content_version;
                     let moved_range =
-                        Self::place_vertices(&mut self.list, rec, &mut self.vertex_holes);
+                        Self::place_vertices(&mut self.list, &mut self.free_rows, rec, &mut self.vertex_holes);
                     Self::sync_row_flags(&mut self.list, rec, self.walk_serial, &mut self.stats);
                     if same && !moved_range {
                         self.stats.relowered_in_place += 1;
+                        if !self.list.item_lighting.is_empty() {
+                            self.light_index.moved.insert(id);
+                        }
                     } else {
                         why |= Why::CONTENT_SHAPE;
                     }
@@ -732,10 +742,13 @@ impl Applier {
                     .note(id, Some(rec), (&lowered, &tex_draws, &mesh_versions));
                 Self::install_lowering(&mut self.spare, rec, lowered, tex_draws, mesh_versions);
                 self.items_epoch += 1;
-                let moved_range = Self::place_vertices(&mut self.list, rec, &mut self.vertex_holes);
+                let moved_range = Self::place_vertices(&mut self.list, &mut self.free_rows, rec, &mut self.vertex_holes);
                 Self::sync_row_flags(&mut self.list, rec, self.walk_serial, &mut self.stats);
                 if same && !moved_range {
                     self.stats.relowered_in_place += 1;
+                    if !self.list.item_lighting.is_empty() {
+                        self.light_index.moved.insert(id);
+                    }
                 } else {
                     why |= Why::CONTENT_SHAPE;
                 }
@@ -929,6 +942,18 @@ impl Applier {
             self.assemble(state, payloads);
             assembled = true;
             self.stats.reassembled = true;
+        }
+        if !assembled && self.lighting_enabled && (!state.lights.is_empty() || !self.list.lights.is_empty()) {
+            let maps = sampler_resources_changed;
+            if maps
+                || self.light_resized(state)
+                || !self.light_index.moved.is_empty()
+                || !delta.lights_upserted.is_empty()
+                || !delta.lights_removed.is_empty()
+                || !delta.canvases_upserted.is_empty()
+            {
+                self.write_lighting(state, false, maps, payloads);
+            }
         }
         prof::add(prof::BINDINGS, t);
         self.write_instances(state, payloads);

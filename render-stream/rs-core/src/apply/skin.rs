@@ -367,6 +367,30 @@ mod replay {
     }
 
     #[test]
+    fn a_bent_mesh_first_requests_lighting_when_its_drawn_bounds_reach_the_light() {
+        let (mut st, mut delta, mut store) = scene(1);
+        let (lights, _) = super::super::lighting_tests::scene();
+        let mut light = lights.lights.values().next().unwrap().clone();
+        light.canvas = 1;
+        light.floats[4] = 50.;
+        light.floats[5] = 8.;
+        super::super::maps_tests::image(&mut st, &mut store, light.texture);
+        delta.textures_upserted.push(light.texture);
+        delta.lights_upserted.push(light.id);
+        st.lights.insert(light.id, light);
+        let mut a = super::super::lighting_tests::receiver(3);
+        a.apply(&st, &delta, &store);
+        assert_eq!(a.items[&1].lowered.rect[2], 40.);
+        assert!(!a.wants_builtin(false));
+        assert!(a.list.draw_lighting[0].is_none());
+        a.list.consumed();
+        change_pose(&mut a, &mut st, &store);
+        assert!(a.items[&1].lowered.rect[2] > 50.);
+        assert!(a.wants_builtin(false));
+        assert!(a.list.draw_lighting[0].is_some());
+    }
+
+    #[test]
     fn frozen_pose_patch_holds_pose() {
         let (mut a, mut st, _, store) = frozen_scene(1);
         let held = a.paint_digest();

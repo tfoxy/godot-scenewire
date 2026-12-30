@@ -6,7 +6,7 @@ use super::*;
 use crate::state::*;
 use gsw_canvas_draw_list::TextureOp;
 
-fn cache(a: &mut Applier, roots: &[Id]) {
+pub(super) fn cache(a: &mut Applier, roots: &[Id]) {
     let mut vals = Vec::new();
     for _ in roots {
         vals.extend_from_slice(&[

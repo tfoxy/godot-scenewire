@@ -9,6 +9,7 @@ struct Facts {
     programs: Vec<ProgramFacts>,
     program_revision: u32,
     denied: Vec<usize>,
+    omitted: Option<u32>,
 }
 impl DamageFacts for Facts {
     fn texture_revision(&self, id: u32) -> u32 {
@@ -27,6 +28,12 @@ impl DamageFacts for Facts {
     }
     fn reads_time(&self, slot: u32) -> bool {
         self.time.get(slot as usize).copied().unwrap_or(false)
+    }
+    fn light_in_atlas(&self, texture: u32) -> bool {
+        self.omitted != Some(texture)
+    }
+    fn lit_program_revision(&self, _: u32) -> u64 {
+        u64::from(self.program_revision)
     }
     fn program_revision(&self, _: u32) -> u32 {
         self.program_revision
@@ -1943,4 +1950,131 @@ fn keeps_positions_bounds_are_the_builtin_bounds_unless_instanced() {
         cover::draw_bounds(&l, 0, &BoundsFacts(&f)),
         PxRect::xywh([0, 0, 128, 128])
     );
+}
+
+fn small_light() -> DrawList {
+    let mut l = list();
+    quad(&mut l, [0., 0., 128., 128.]);
+    l.lights.push(PointLight {
+        texture: 8,
+        texture_matrix: [0.125, 0., 0., 0.125, -2., -1.],
+        position: [20., 12., 1.],
+        color: [1.; 4],
+        energy: 1.,
+        blend: LightBlend::Mix,
+    });
+    l.item_lighting.push(ItemLighting {
+        lights: vec![0],
+        ..Default::default()
+    });
+    l.draw_lighting.push(Some(DrawLighting {
+        normal_map: 9,
+        ..Default::default()
+    }));
+    l
+}
+
+#[test]
+fn small_light_switching_between_equal_draws_damages_its_footprint() {
+    let mut l = small_light();
+    quad(&mut l, [0., 0., 128., 128.]);
+    for item in &mut l.items {
+        item.modulate[3] = 0.5;
+    }
+    l.item_lighting.push(ItemLighting::default());
+    l.draw_lighting.push(None);
+    let facts = Facts::default();
+    let mut p = seed(&l, &facts);
+    l.item_lighting.swap(0, 1);
+    l.draw_lighting.swap(0, 1);
+    assert_eq!(partial(p.plan(&l, &facts, &opts()).0), [[16, 8, 8, 8]]);
+    p.commit();
+    assert_eq!(p.plan(&l, &facts, &opts()).0, Plan::Skip);
+}
+
+#[test]
+fn small_light_only_admission_depends_on_blend() {
+    for blend in [
+        Blend::Mix,
+        Blend::Add,
+        Blend::Sub,
+        Blend::Disabled,
+        Blend::PremulAlpha,
+    ] {
+        let mut l = small_light();
+        l.draws[0].flags |= DRAW_LIGHT_ONLY;
+        l.draws[0].blend = blend as u32;
+        let mut facts = Facts::default();
+        let mut p = seed(&l, &facts);
+        let expected = match blend {
+            Blend::Mix | Blend::Add | Blend::Sub => [16, 8, 8, 8],
+            _ => [0, 0, 128, 128],
+        };
+        for change in 0..4 {
+            match change {
+                0 => {
+                    l.draw_lighting.clear();
+                    facts.denied.push(0);
+                }
+                1 => {
+                    l.draw_lighting.push(Some(DrawLighting::default()));
+                    facts.denied.clear();
+                }
+                2 => {
+                    facts.denied.push(0);
+                }
+                _ => {
+                    facts.program_revision += 1;
+                    facts.denied.clear();
+                }
+            }
+            assert_eq!(partial(p.plan(&l, &facts, &opts()).0), [expected]);
+            p.commit();
+        }
+    }
+}
+
+#[test]
+fn small_light_gains_an_atlas_region() {
+    let l = small_light();
+    let mut f = Facts {
+        omitted: Some(8),
+        ..Default::default()
+    };
+    let mut p = seed(&l, &f);
+    f.omitted = None;
+    assert_eq!(partial(p.plan(&l, &f, &opts()).0), [[16, 8, 8, 8]]);
+    p.commit();
+    assert_eq!(p.plan(&l, &f, &opts()).0, Plan::Skip);
+}
+
+#[test]
+fn small_light_damages_only_its_old_and_new_footprints() {
+    let mut l = small_light();
+    let mut facts = Facts::default();
+    let mut p = seed(&l, &facts);
+    l.lights[0].texture_matrix[4] = -10.;
+    let mut damage = partial(p.plan(&l, &facts, &opts()).0);
+    damage.sort_unstable();
+    assert_eq!(damage, [[16, 8, 8, 8], [80, 8, 8, 8]]);
+    p.commit();
+    for edit in 0..8 {
+        match edit {
+            0 => l.lights[0].energy = 2.,
+            1 => {
+                facts.revisions.insert(8, 1);
+            }
+            2 => {
+                facts.revisions.insert(9, 1);
+            }
+            3 => l.item_lighting[0].modulate[0] = 0.5,
+            4 => l.draw_lighting[0].as_mut().unwrap().transpose = true,
+            5 => l.builtin_lit_program = 10,
+            6 => facts.program_revision = 1,
+            _ => l.draw_lighting.clear(),
+        }
+        assert_eq!(partial(p.plan(&l, &facts, &opts()).0), [[80, 8, 8, 8]]);
+        p.commit();
+        assert_eq!(p.plan(&l, &facts, &opts()).0, Plan::Skip);
+    }
 }

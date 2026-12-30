@@ -97,7 +97,7 @@ pub struct Names {
     from_materials: BTreeSet<Id>,
     /// `canvas2d`: textures the globals table names (see the module note).
     from_globals: BTreeSet<Id>,
-    /// `canvas2d`: the specular maps [`Names::update_maps`] named.
+    /// Textures referenced by lights and canvas maps, including proxy targets.
     from_maps: BTreeSet<Id>,
     /// PH2: each material `from_materials` was last built from, with what it named then
     /// ([`material_textures`]), so a transaction that only upserts materials re-builds it only
@@ -180,6 +180,13 @@ impl Names {
         self.is_named_directly(id)
             || self.from_canvas.contains(&id)
             || self.from_maps.contains(&id)
+    }
+
+    /// Lighting and map uploads can change shading without changing command geometry.
+    pub fn only_for_shading(&self, id: Id) -> bool {
+        self.from_maps.contains(&id)
+            && !self.is_named_directly(id)
+            && !self.from_canvas.contains(&id)
     }
 
     fn is_named_directly(&self, id: Id) -> bool {
@@ -446,16 +453,21 @@ impl Names {
             .any(|&sid| maps::shader_reads(state, sid, &may_read))
     }
 
-    /// Name the specular maps (and a proxy map's target) of the named canvas textures while
+    /// Name light textures and both maps during lighting. Otherwise name specular maps while
     /// `may_read` holds of the code of a named material's canvas_item shader. Without the grant
     /// no canvas texture has maps. Call after [`Names::update`], before [`candidates`].
-    pub fn update_maps(&mut self, state: &ResolvedState, may_read: impl Fn(&Hash) -> bool) {
+    pub fn update_maps(&mut self, state: &ResolvedState, lighting: bool, may_read: impl Fn(&Hash) -> bool) {
         let mut set: BTreeSet<Id> = self
             .canvas_named
             .iter()
             .filter_map(|id| state.textures.get(id)?.canvas.as_ref()?.maps?.specular)
             .collect();
-        if !set.is_empty() && !self.reads_maps(state, may_read) {
+        if lighting && !state.lights.is_empty() {
+            set.extend(state.lights.values().map(|light| light.texture));
+            set.extend(self.canvas_named.iter().filter_map(|id| {
+                state.textures.get(id)?.canvas.as_ref()?.maps?.normal
+            }));
+        } else if !set.is_empty() && !self.reads_maps(state, may_read) {
             set.clear();
         }
         let targets: Vec<Id> = set
