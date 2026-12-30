@@ -111,6 +111,9 @@ export interface GswRs extends ProgramHost {
   stats_ptr(): number;
   digest(): number;
   poll_fence(): number;
+  /** Links begun and not settled, and the call that settles them (absent from older builds). */
+  linking_programs?(): number;
+  poll_programs?(): number;
   shot(): number;
   target_width(): number;
   target_height(): number;
@@ -929,6 +932,17 @@ export async function runBench(
       }
       const total = nowUs() - a - verifyUs;
       const phases = profile ? takePhases() : undefined;
+      // Lit programs link in the driver's background, and items stay unlit until the page settles
+      // them. Outside the timed phases, so the next transaction draws the lit picture.
+      while (gs.poll_programs && gs.linking_programs?.()) {
+        const settled = gs.poll_programs();
+        if (settled < 0 || settled >>> 16) {
+          error = `record ${i}: program link: ${gs.error()}`;
+          break;
+        }
+        if (gs.linking_programs()) await nextFrame();
+      }
+      if (error) break;
       // D31: the deferred record digest, after the frame's timed window, once per frame.
       let evidenceUs = 0;
       if (!digestNone && arm !== "gsw-rs-inline") {

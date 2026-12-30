@@ -310,6 +310,7 @@ it.each(
     },
     { repeats: 1, windowed: true },
     { repeats: 2, windowed: true },
+    { repeats: 2, windowed: true, litLink: true },
     { repeats: 1, windowed: false },
     { repeats: 1, windowed: true, resource: true },
     { repeats: 1, windowed: true, toOnly: true },
@@ -341,6 +342,7 @@ it.each(
     abba: false,
     policyOnly: false,
     policy: null,
+    litLink: false,
     missing: "none",
     staging: false,
     resource: false,
@@ -377,6 +379,7 @@ it.each(
   policyOnly,
   ablate,
   incomplete,
+  litLink,
 }) => {
   const from = toOnly ? 1 : 1500;
   const to = toOnly ? 3 : 1800;
@@ -401,6 +404,8 @@ it.each(
   const staticSets: number[] = [];
   let restored = false;
   let drainPolls = 0;
+  let linking = 0;
+  let linkPolls = 0;
   let toggles = 0;
   let deferred = 0;
   let provided = 0;
@@ -592,12 +597,23 @@ it.each(
     static_cache_json() {
       return '{"roots":[{"root":5066,"state":"baked","bakes":1}]}';
     }
+    linking_programs() {
+      return linking;
+    }
+    poll_programs() {
+      linkPolls++;
+      linking--;
+      return Number(linking === 0);
+    }
     apply() {
+      // A program that the draw before asked for is settled, so this one is lit.
+      expect(linking).toBe(0);
       appliedSeq = stats[1];
       return 0;
     }
     draw() {
       draws++;
+      if (litLink && stats[1] === 2) linking = 2;
       if (!noExecute) {
         executedSeqs.push(stats[1]);
         if (!restored) passDraws.at(-1)!.push(stats[1]);
@@ -834,6 +850,7 @@ it.each(
       expect(measure.mock.calls).toEqual(baselineMeasures);
       return;
     }
+    expect(linkPolls).toBe(litLink ? 2 * repeats : 0);
     if (gaps) {
       expect(uploaded?.results.map((row) => row.watchdog.longGaps)).toEqual(
         Array.from({ length: repeats }, (_, repeat) => {
@@ -1146,12 +1163,14 @@ it.each(
     expect(resets).toBe(repeats);
     expect(draws).toBe((windowed ? to : 1809) * repeats); // prefix really applied/drew again after each reset
     expect(frames).toBe(
-      (windowed
-        ? measured +
-          Number(resource) +
-          1 +
-          (1 + Number(pendingFence)) * Number(ff && from > 1)
-        : 1810) * repeats,
+      (litLink ? repeats : 0) + // one wait for the link in each repeat
+        (windowed
+          ? measured +
+            Number(resource) +
+            1 +
+            (1 + Number(pendingFence)) * Number(ff && from > 1)
+          : 1810) *
+          repeats,
     ); // one setup rAF plus the measured window
     expect(measure).toHaveBeenCalledTimes(
       windowed ? 5 * (measured + Number(resource)) * repeats : 0,
