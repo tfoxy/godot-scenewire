@@ -572,7 +572,8 @@ impl Planner {
     /// of them once after the create), `particles_set_seed`, the process material, draw passes
     /// and subemitter (by the RIDs resident now), then `particles_restart` once if `restarts`
     /// moved since the last apply, `particles_request_process_time` if `process_requests` moved,
-    /// and the accepted `particle_emits` naming it, in order. Returns the emitters made.
+    /// and the accepted `particle_emits` naming it, in order. Static playback substitutes
+    /// timing and consumes requests and emits. Return every emitter whose draw changed.
     pub(super) fn apply_particles(
         &mut self,
         st: &ResolvedState,
@@ -581,7 +582,18 @@ impl Planner {
         c: &mut Counters,
         now: &BTreeSet<Id>,
     ) -> BTreeSet<Id> {
-        let mut made = BTreeSet::new();
+        let mut draw_changed = BTreeSet::new();
+        // A burst can start before the emitter is drawn, even as the child of
+        // an unsupported parent. Only native resources depend on residency.
+        let live = |e: &Particles| e.status == EntryStatus::Ok && e.mode == ParticlesMode::D2;
+        self.particle_clocks
+            .retain(|id, _| st.particles.get(id).is_some_and(live));
+        for (&id, e) in st.particles.iter().filter(|(_, e)| live(e)) {
+            self.particle_clocks
+                .entry(id)
+                .or_default()
+                .observe(e, self.particle_time);
+        }
         for &id in now {
             // FOG-T: not drawn (see `synthetic_emitter`). A previously made one is freed.
             if self.synthetic_emitter(st, id) {
@@ -602,13 +614,15 @@ impl Planner {
             ops.u(h);
             self.created_rids += 1;
             c.pt_created += 1;
-            made.insert(id);
-            let e = &st.particles[&id];
+            draw_changed.insert(id);
             self.particles.insert(
                 id,
                 ParticlesM {
                     handle: h,
                     last: None,
+                    playback: Default::default(),
+                    emitted_manually: false,
+                    may_have_pending_request: false,
                     material: None,
                     passes: Vec::new(),
                     sub: None,
@@ -616,7 +630,7 @@ impl Planner {
                     // constructor does), but never replays an old process request: a joiner's
                     // emitter starts fresh.
                     restarts: 0,
-                    process_requests: e.process_requests,
+                    process_requests: st.particles[&id].process_requests,
                 },
             );
         }
@@ -654,10 +668,30 @@ impl Planner {
                 .and_then(|p| self.particles.get(&p))
                 .map(|p| p.handle);
             let sab = self.sab;
+            let key = self.particle_material_key(st, e);
             let m = self.particles.get_mut(&id).unwrap();
             let rid = RidRef::Particles(m.handle);
             let last = m.last.take();
             let lf = last.as_ref().and_then(|l| l.floats.as_ref());
+            let was_frozen = m.playback.frozen;
+            let was_expired = m.playback.expired;
+            let fresh = m.playback.update(
+                last.as_ref(),
+                e,
+                f,
+                key,
+                self.static_particles,
+                self.particle_clocks[&id].elapsed(self.particle_time),
+            );
+            if was_expired != m.playback.expired {
+                // A retained canvas item needs its command list replayed on both edges.
+                draw_changed.insert(id);
+            }
+            let timing = static_particles::timing(e, f, self.static_particles);
+            let old_timing = last
+                .as_ref()
+                .zip(lf)
+                .map(|(l, f)| static_particles::timing(l, f, was_frozen));
             let mut n = 0i64;
             let mut set_b = |ops: &mut OpBuf, which: u32, v: bool, old: Option<bool>| {
                 if old != Some(v) {
@@ -668,7 +702,23 @@ impl Planner {
                     n += 1;
                 }
             };
-            set_b(ops, ops::PT_BOOL_EMITTING, e.emitting, last.as_ref().map(|l| l.emitting));
+            // A one-shot wrap or an RD manual emit can clear emitting internally.
+            // Restart only resets phase, so restore automatic emission first.
+            let mut old_emitting = last.as_ref().map(|l| l.emitting);
+            if fresh && e.emitting {
+                // Godot advances in whole steps. An explicit warm just short
+                // of a lifetime can still wrap on its last step.
+                let explicit_warm = lf.is_some_and(|f| f.pre_process_time > 0.0);
+                let could_wrap =
+                    last.as_ref().is_some_and(|l| l.one_shot) && (!was_frozen || explicit_warm);
+                if m.emitted_manually || could_wrap {
+                    old_emitting = None;
+                }
+            }
+            set_b(ops, ops::PT_BOOL_EMITTING, e.emitting, old_emitting);
+            if old_emitting != Some(e.emitting) {
+                m.emitted_manually = false;
+            }
             set_b(ops, ops::PT_BOOL_ONE_SHOT, e.one_shot, last.as_ref().map(|l| l.one_shot));
             set_b(ops, ops::PT_BOOL_INTERPOLATE, e.interpolate, last.as_ref().map(|l| l.interpolate));
             set_b(
@@ -689,7 +739,12 @@ impl Planner {
             };
             set_i(ops, ops::PT_INT_MODE, pt_mode(e), last.as_ref().map(pt_mode));
             set_i(ops, ops::PT_INT_AMOUNT, e.amount, last.as_ref().map(|l| l.amount));
-            set_i(ops, ops::PT_INT_FIXED_FPS, e.fixed_fps, last.as_ref().map(|l| l.fixed_fps));
+            set_i(
+                ops,
+                ops::PT_INT_FIXED_FPS,
+                timing.fixed_fps,
+                old_timing.as_ref().map(|t| t.fixed_fps),
+            );
             set_i(ops, ops::PT_INT_DRAW_ORDER, pt_order(e), last.as_ref().map(pt_order));
             set_i(ops, ops::PT_INT_TRANSFORM_ALIGN, pt_align(e), last.as_ref().map(pt_align));
             // Floats by bit pattern (the wire's `version` rule): an identical re-set is not sent.
@@ -707,12 +762,12 @@ impl Planner {
             set_f(
                 ops,
                 ops::PT_FLOAT_PRE_PROCESS_TIME,
-                f.pre_process_time,
-                lf.map(|l| l.pre_process_time),
+                timing.preprocess,
+                old_timing.as_ref().map(|t| t.preprocess),
             );
             set_f(ops, ops::PT_FLOAT_EXPLOSIVENESS, f.explosiveness, lf.map(|l| l.explosiveness));
             set_f(ops, ops::PT_FLOAT_RANDOMNESS, f.randomness, lf.map(|l| l.randomness));
-            set_f(ops, ops::PT_FLOAT_SPEED_SCALE, f.speed_scale, lf.map(|l| l.speed_scale));
+            set_f(ops, ops::PT_FLOAT_SPEED_SCALE, timing.speed, old_timing.map(|t| t.speed));
             set_f(
                 ops,
                 ops::PT_FLOAT_COLLISION_BASE_SIZE,
@@ -720,6 +775,11 @@ impl Planner {
                 lf.map(|l| l.collision_base_size),
             );
             set_f(ops, ops::PT_FLOAT_INTERP_TO_END, f.interp_to_end, lf.map(|l| l.interp_to_end));
+            // Restart does not cancel a live request queued since the last draw.
+            if self.static_particles && !was_frozen && m.may_have_pending_request {
+                set_f(ops, ops::PT_FLOAT_REQUEST_PROCESS_TIME, 0.0, None);
+                m.may_have_pending_request = false;
+            }
             let bits = |a: &[f32], b: &[f32]| {
                 a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.to_bits() == y.to_bits())
             };
@@ -808,7 +868,7 @@ impl Planner {
                 m.sub = sub;
                 c.pt_subemitter_sets += 1;
             }
-            if e.restarts > m.restarts {
+            if fresh || e.restarts > m.restarts {
                 if !sab.drop_particles_restart {
                     ops.op(Op::ParticlesRestart, 1);
                     ops.rid(rid);
@@ -817,15 +877,20 @@ impl Planner {
                 m.restarts = e.restarts;
             }
             if e.process_requests > m.process_requests {
-                ops.op(Op::ParticlesSetFloat, 1);
-                ops.rid(rid);
-                ops.u(ops::PT_FLOAT_REQUEST_PROCESS_TIME);
-                ops.f(f.request_process_time);
                 m.process_requests = e.process_requests;
-                c.pt_process_requests += 1;
+                // Explicit process time advances even at speed zero. Never replay it later.
+                if !self.static_particles {
+                    ops.op(Op::ParticlesSetFloat, 1);
+                    ops.rid(rid);
+                    ops.u(ops::PT_FLOAT_REQUEST_PROCESS_TIME);
+                    ops.f(f.request_process_time);
+                    m.may_have_pending_request = f.request_process_time > 0.0;
+                    c.pt_process_requests += 1;
+                }
             }
             for em in payloads.particle_emits.iter().filter(|x| x.particles == id) {
-                if sab.ignore_particle_emits {
+                // Like the web simulator, a held emitter ignores individual emit calls.
+                if self.static_particles || sab.ignore_particle_emits {
                     c.pt_emits_dropped += 1;
                     continue;
                 }
@@ -836,6 +901,7 @@ impl Planner {
                 ops.fs(&em.color);
                 ops.fs(&em.custom);
                 ops.i64(em.flags as i64);
+                m.emitted_manually = e.emitting;
                 c.pt_emits += 1;
             }
             m.last = Some(e.clone());
@@ -846,6 +912,6 @@ impl Planner {
             .iter()
             .filter(|x| !now.contains(&x.particles))
             .count() as i64;
-        made
+        draw_changed
     }
 }

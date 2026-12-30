@@ -142,7 +142,13 @@ runs the checker, which classifies every leg, evaluates every check, writes
 | `run-gate7.sh`       | Core checks on native recordings, native pacing checks and replay benchmarks.                                                                            |
 | `run-gate8.sh`       | Late-join adoption, compressed and float textures, delivery variants, host cache, presentation size, canvas groups, particles, multimesh, item metadata. |
 
-Native runners share one shape:
+For the native particle playback check, run
+`render-stream/scripts/test/run-static-particles.sh [--out DIR]` after building rs-net, capture
+and rs-core-ext. It captures `gate8-pt` and compares screenshots half a second apart on Mobile
+and Compatibility. Both renderers must hold a visible repeating emitter, resume motion when
+switched to live playback, and show a one-shot disappear and return on restart.
+
+The numbered native runners share one shape:
 
 ```bash
 bash render-stream/scripts/run-gate<N>.sh \

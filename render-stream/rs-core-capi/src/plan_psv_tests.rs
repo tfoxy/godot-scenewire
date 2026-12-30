@@ -726,8 +726,7 @@ fn borrowed_param_comparison_matches_owned_keys_bit_for_bit() {
     }
 }
 
-#[test]
-fn undrawn_particle_items_keeps_emitters_variants_and_other_canvas_ops() {
+pub(super) fn particle_scene() -> ResolvedState {
     let mut st = state();
     let mut emitter = super::tests::emitter();
     emitter.process_material = Some(101);
@@ -799,6 +798,12 @@ fn undrawn_particle_items_keeps_emitters_variants_and_other_canvas_ops() {
             },
         },
     );
+    st
+}
+
+#[test]
+fn undrawn_particle_items_keeps_emitters_variants_and_other_canvas_ops() {
+    let mut st = particle_scene();
     let provided = HashMap::new();
     let library = HashMap::from([(
         st.shaders[&10].hash.unwrap().to_hex(),

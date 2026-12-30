@@ -2139,6 +2139,7 @@ enum Method : int {
   M_SET_DIGEST_DEFERRED,
   M_ENABLE_PARAMETERS_ONLY,
   M_SET_STATIC_SHADERS,
+  M_SET_STATIC_PARTICLES,
   M_SET_DIGEST_POLICY,
   M_SET_SUMMARY_UPLOADS,
   M_RECORD_DIGEST,
@@ -2208,6 +2209,7 @@ constexpr MethodSpec METHODS[M_COUNT] = {
     {"set_digest_deferred", 1}, // (on: bool) -> void (G7o2: the next session defers record digests)
     {"enable_parameters_only", 0},
     {"set_static_shaders", 1}, // (on: bool) -> bool (pin material TIME)
+    {"set_static_particles", 1}, // (on: bool) -> bool
     {"set_digest_policy", 1}, // (policy: int) -> bool (0 inline, 1 deferred, 2 never)
     {"set_summary_uploads", 1}, // (on: bool) -> void (counts instead of evidence rows)
     {"record_digest", 2},    // (data: PackedByteArray, offset: int) -> String (sha256 hex, "" on error)
@@ -2508,6 +2510,9 @@ void method_call(void *userdata, GDExtensionClassInstancePtr instance, const GDE
       ret_bool(ret, rsc_set_policy(inst->core, &policy, sizeof policy) == 1);
       return;
     }
+    case M_SET_STATIC_PARTICLES:
+      ret_bool(ret, rsc_set_static_particles(inst->core, arg_bool(args[0]) ? 1 : 0) == 1);
+      return;
     case M_ENABLE_RIGID3D:
       ret_bool(ret, rsc_enable_rigid3d(inst->core) == 1);
       return;

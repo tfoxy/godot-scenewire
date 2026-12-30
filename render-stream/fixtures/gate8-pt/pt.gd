@@ -92,6 +92,25 @@ func _ready() -> void:
 	_b_parent.position = Vector2(260, 60)
 	_root.add_child(_b_parent)
 	var b := _particles(5, 1002, false, b_pm)
+	if OS.get_environment("RS_FIXTURE_VARIABLE_FPS") == "1":
+		# Move on every invocation, even when the renderer supplies a zero delta.
+		var shader := Shader.new()
+		shader.code = """
+shader_type particles;
+void start() {
+	TRANSFORM = mat4(1.0);
+	COLOR = vec4(1.0);
+}
+void process() {
+	TRANSFORM[3].x += 1.0;
+}
+"""
+		# Capture resolves particle shaders through a ParticleProcessMaterial.
+		# Keep that material and retain the test shader for the life of the cell.
+		b.set_meta("variable_shader", shader)
+		RenderingServer.material_set_shader(b_pm.get_rid(), shader.get_rid())
+		b.local_coords = true
+		b.fixed_fps = 0
 	_b_parent.add_child(b)
 
 	# C_RING: a ring emitter.

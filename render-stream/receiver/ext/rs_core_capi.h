@@ -20,6 +20,7 @@ uint32_t rsc_op_count();
 int32_t rsc_set_hsr(RsCore *h, const uint8_t *name, size_t len);
 void rsc_set_sabotage(RsCore *h, const uint8_t *name, size_t len);
 void rsc_set_full_scan(RsCore *h, int32_t on);
+int32_t rsc_set_static_particles(RsCore *h, int32_t on);
 // Size-versioned policy: incomplete/missing fields read as zero; trailing bytes ignored.
 // shader_time: 0 Live, 1 Pinned, 2 Quantised (hz=0 means Live).
 // damage: 0 Off, 1 Static, 2 Stepped. Unsupported executor features emit no annotations.

@@ -850,7 +850,7 @@ impl Planner {
         // PM2: multimeshes, once their meshes are resident.
         let mm_rid_changed = self.apply_multimeshes(st, payloads, ops, &mut c, &mm_cands);
         // PM6a: emitters that stop being resident are freed before their materials may be.
-        let mut pt_rid_changed = self.free_particles(ops, &mut c, &pt_cands, &pt_now);
+        let mut pt_draw_changed = self.free_particles(ops, &mut c, &pt_cands, &pt_now);
 
         // Shaders, then materials.
         let mut mat_rid_changed: BTreeSet<Id> = BTreeSet::new();
@@ -890,7 +890,7 @@ impl Planner {
             tex_rid_changed,
         );
         // PM6a: emitters, once their process materials and draw-pass meshes are resident.
-        pt_rid_changed.extend(self.apply_particles(st, payloads, ops, &mut c, &pt_now));
+        pt_draw_changed.extend(self.apply_particles(st, payloads, ops, &mut c, &pt_now));
 
         // The root viewport's defaults.
         if self.default_filter != Some(st.default_texture_filter) {
@@ -1189,7 +1189,7 @@ impl Planner {
         for mm in &mm_rid_changed {
             rid_items.extend(self.mm_items.get(mm).into_iter().flatten().copied());
         }
-        for p in &pt_rid_changed {
+        for p in &pt_draw_changed {
             rid_items.extend(self.pt_items.get(p).into_iter().flatten().copied());
         }
         for item in &rid_items {

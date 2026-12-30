@@ -82,6 +82,7 @@ pub struct Core {
     pick_snapshot: PickSnapshotCache,
     movement: Option<render_stream_core::apply::movement::Movement>,
     pub planner: Planner,
+    particle_epoch: Option<std::time::Instant>,
     provided: HashMap<Hash, Vec<u8>>,
     /// G7o3 (D31): payloads verified and checked when they arrived (`stage`, the receiver's fetch
     /// completion, inline record or cache read), waiting for the apply that first uses them.
@@ -1390,6 +1391,10 @@ impl Core {
             particle_emits: &self.particle_emits,
         };
         let r = world_ready.and_then(|()| {
+            if !v.state().particles.is_empty() {
+                let epoch = self.particle_epoch.get_or_insert_with(std::time::Instant::now);
+                self.planner.particle_time = epoch.elapsed().as_secs_f64();
+            }
             self.planner
                 .apply(v.state(), &payloads, &mut self.ops, &mut self.vt)
         });

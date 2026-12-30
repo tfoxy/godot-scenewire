@@ -168,6 +168,21 @@ settings, without host code. Web playback can also use particle process keys.
 On a receiver that runs shader code, `static_shaders` (native) and `staticShaders` (web) hold
 every material shader's `TIME` at its first value. Both can change during play.
 
+`static_particles` (native) and `staticParticles` (web) are off by default and independent of
+shader time. Enabling the option warms each GPU emitter once and holds that frame. A restart
+or configuration change warms it again. Emission transforms and velocities alone leave the
+frame in place. CPU particles keep moving.
+
+The receiver advances the emitter by its authored preprocess time, capped at twice the
+lifetime. Without a positive preprocess time it advances a repeating emitter by one lifetime
+and a one-shot by 0.4 lifetimes. A one-shot lasts `lifetime * (2 - explosiveness)` seconds
+from when the receiver first sees it emitting or from its latest restart.
+
+The native receiver checks expiry and applies changes to `static_particles` when it next
+applies a transaction. A burst can therefore remain visible while the stream is idle.
+Switching off restarts live simulation with the host's settings. The receiver discards
+individual emits and process-time requests received while frozen.
+
 `state()["attachment_state"]` is `attached`, `detaching`, `detached`, `attaching` or `refused`.
 It is independent of `state()["state"]`, the stream phase; after a successful detach the stream
 phase can still read `standby`, while `can_arm` is false. A failed teardown or rebuild sets the

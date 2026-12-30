@@ -2,6 +2,26 @@ use super::*;
 use render_stream_core::apply::{DamagePreset, RenderPolicy, ShaderTime};
 
 #[test]
+fn static_particles_and_shader_time_toggle_independently() {
+    unsafe {
+        let h = rsc_new();
+        assert!(!(*h).core.planner.static_particles);
+        assert_eq!(rsc_set_static_particles(h, 1), 1);
+        let pinned = RscPolicy {
+            shader_time: 1,
+            shader_time_hz: 0,
+            damage: 0,
+        };
+        assert_eq!(rsc_set_policy(h, &pinned, 12), 1);
+        assert!((*h).core.planner.static_particles);
+        assert_eq!(rsc_set_static_particles(h, 0), 1);
+        assert!(!(*h).core.planner.static_particles);
+        assert_eq!((*h).core.planner.policy.shader_time, ShaderTime::Pinned);
+        rsc_free(h);
+    }
+}
+
+#[test]
 fn policy_size_versioning_and_atomic_errors() {
     unsafe {
         let h = rsc_new();

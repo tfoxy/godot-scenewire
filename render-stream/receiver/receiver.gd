@@ -391,12 +391,20 @@ var _fetch_kind: String = ""
 ## Local /24 playback options. Set before adding the receiver to the tree.
 var parameters_only: bool = false
 ## Holds every material shader's TIME at the first value applied while on. Unlike the options
-## above it can change during play, from the next transaction. Particles keep moving.
+## above it can change during play, from the next transaction. Independent of static_particles.
 var static_shaders: bool = false:
 	set(value):
 		static_shaders = value
 		if _applier != null:
 			_applier.set_static_shaders(value)
+## Warm GPU emitters once and hold them until a restart or configuration change.
+## One-shots disappear on the first apply after their burst ends. CPU particles stay live.
+## Changes take effect on the next apply. Switching off restarts live simulation.
+var static_particles: bool = false:
+	set(value):
+		static_particles = value
+		if _applier != null:
+			_applier.set_static_particles(value)
 ## Offer `canvas2d` to the host (also RS_RECEIVER_CANVAS2D=1): global shader parameters, canvas
 ## texture maps and the root view. Set before adding the receiver to the tree. A file replay takes
 ## the grant from its session record whatever this says.
@@ -4026,6 +4034,8 @@ func _new_applier() -> void:
 		_applier.enable_canvas2d(get_viewport())
 	if static_shaders:
 		_applier.set_static_shaders(true)
+	if static_particles:
+		_applier.set_static_particles(true)
 	_applier.set_digest_policy(2 if _digest_none else 0)
 	_applier.set_summary_uploads(_log_mode == "summary")
 	_apply_delivery()

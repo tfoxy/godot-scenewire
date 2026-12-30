@@ -37,6 +37,7 @@ mod image;
 mod materials;
 mod items;
 mod root_view;
+mod static_particles;
 mod stats;
 pub use root_view::FoundRootView;
 use stats::*;
@@ -656,6 +657,11 @@ struct ParticlesM {
     handle: u32,
     /// The entry as last configured (None: just created, so every setter is sent once).
     last: Option<Particles>,
+    playback: static_particles::Playback,
+    /// A live emit can disable automatic emission until the next emitting setter.
+    emitted_manually: bool,
+    /// Process time stays pending in the renderer until a draw consumes it.
+    may_have_pending_request: bool,
     /// The process material handle last set (None: `RID()`).
     material: Option<u32>,
     /// One slot per draw pass: the mesh handle last set (None: `RID()`).
@@ -948,6 +954,9 @@ pub struct Planner {
     pub ablation_error: Option<String>,
     pub policy: render_stream_core::apply::RenderPolicy,
     pub pinned_shader_time: Option<f64>,
+    pub static_particles: bool,
+    /// Monotonic seconds at apply, supplied by the receiver.
+    pub particle_time: f64,
     /// Turns every delta shortcut off (rs_applier.gd's O(state) walk), for the equivalence tests.
     pub full_scan: bool,
     /// Counts replace upload evidence arrays in apply results; drawing is unchanged.
@@ -985,6 +994,7 @@ pub struct Planner {
     multimeshes: BTreeMap<Id, MultimeshM>,
     /// PM6a: the resident emitters (named `ok` /12 entries and their `ok` subemitters).
     particles: BTreeMap<Id, ParticlesM>,
+    particle_clocks: BTreeMap<Id, static_particles::BurstClock>,
     /// FOG-T: the shaders whose code is the synthetic process-shader placeholder (an engine whose
     /// ParticleProcessMaterial assigns its shader outside `get_rid()`); the GL receivers cannot
     /// reconstruct the RD-only process shader from it, so the emitters that name it are not drawn.
@@ -1736,6 +1746,9 @@ impl Planner {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod static_particles_tests;
 
 #[cfg(test)]
 #[path = "plan/root_view_tests.rs"]

@@ -130,6 +130,11 @@ func set_static_shaders(on: bool) -> bool:
 	return _core.has_method("set_static_shaders") and _core.call("set_static_shaders", on) == true
 
 
+## Apply the new GPU particle mode on the next apply_state(). Older adapters return false.
+func set_static_particles(on: bool) -> bool:
+	return _core.has_method("set_static_particles") and _core.call("set_static_particles", on) == true
+
+
 ## The core's opt-in lasts for this applier. Each accept_session() starts a fresh
 ## validator, clears pending credit, and requires a new grant and initial full.
 func enable_rigid3d() -> bool:

@@ -562,7 +562,7 @@ impl Planner {
                         skip_textured(id, "canvas_item_add_particles".into(), reason, c, unsupported);
                         continue;
                     }
-                    if sab.undrawn_particle_items {
+                    if sab.undrawn_particle_items || self.particles[particles].playback.expired {
                         continue;
                     }
                     ops.op(Op::AddParticles, 1);
@@ -693,6 +693,7 @@ impl Planner {
             n += 1;
         }
         // PM6a: emitters before the materials and meshes they name.
+        self.particle_clocks.clear();
         let particles = std::mem::take(&mut self.particles);
         for m in particles.values() {
             ops.op(Op::FreeRid, 1);

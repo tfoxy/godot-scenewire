@@ -114,6 +114,15 @@ pub extern "C" fn rsc_set_full_scan(h: *mut RsCore, on: i32) {
     guard(h, (), |c| c.planner.full_scan = on != 0);
 }
 
+/// Change GPU particle playback on the next apply, independently of shader time.
+#[no_mangle]
+pub extern "C" fn rsc_set_static_particles(h: *mut RsCore, on: i32) -> i32 {
+    guard(h, 0, |c| {
+        c.planner.static_particles = on != 0;
+        1
+    })
+}
+
 /// Size-versioned C policy. Missing complete fields are off; unknown trailing bytes are ignored.
 /// shader_time: 0 Live, 1 Pinned, 2 Quantised. damage: 0 Off, 1 Static, 2 Stepped.
 #[repr(C)]
