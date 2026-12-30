@@ -1859,6 +1859,14 @@ def check_row_pictures(rows, version=1):
             read.add(picture[0])
 
 
+def check_required_sessions(leg, rows):
+    # The item-meta refusal follows a session. The idle replacement may still be
+    # waiting for its session when the timer ends, but a stream ID proves receipt.
+    expected = [1, 2] if leg == "timer-lost-idle" and rows[-1]["stream_id"] else [1]
+    sessions = [row["generation"] for row in rows if row["event"] == "session"]
+    require(sessions == expected, f"{leg}: expected session rows for generations {expected}, got {sessions}")
+
+
 def check(leg, directory):
     rows = [json.loads(line) for line in (directory / "observations.jsonl").read_text().splitlines()]
     require([row["ordinal"] for row in rows] == list(range(1, len(rows) + 1)), "invalid observer order")
@@ -1866,6 +1874,8 @@ def check(leg, directory):
             and rows[0]["reject_resource_redirects"] is True, "receiver policies missing")
     report = json.loads((directory / "applied.json").read_text())
     check_row_pictures(rows)
+    if leg in ("item-meta", "timer-lost-idle"):
+        check_required_sessions(leg, rows)
     if leg in LOST_END:
         peer_rows = [json.loads(line) for line in (directory / "peer.jsonl").read_text().splitlines()]
         check_lost_end(leg, rows, peer_rows, report)
@@ -2288,6 +2298,19 @@ def self_test():
             require(message in str(error), f"wrong rejection: {error}")
         else:
             raise RuntimeError(f"checker accepted corrupt end history: {message}")
+
+    item_refusal = event("invalidated", key, reason="item-meta-unexpected")
+    check_required_sessions("item-meta", ordered([prefix[0], item_refusal]))
+    rejected(lambda: check_required_sessions("item-meta", ordered([item_refusal])),
+             "item-meta: expected session rows for generations [1], got []")
+
+    replacement = dict(key, generation=2, stream_id=replay_records("timer-lost-idle", 2)[2])
+    replacement_end = event("invalidated", replacement, reason="disconnect")
+    check_required_sessions("timer-lost-idle", ordered([prefix[0], event("session", replacement), replacement_end]))
+    rejected(lambda: check_required_sessions("timer-lost-idle", ordered([prefix[0], replacement_end])),
+             "timer-lost-idle: expected session rows for generations [1, 2], got [1]")
+    check_required_sessions("timer-lost-idle", ordered([prefix[0], dict(replacement_end, stream_id="")]))
+    print("PASS: item-meta and idle replacement require the session rows proved by their terminal invalidations")
 
     for corrupted, message in (
         ([*valid[:-1], event("ready", second), valid[-1]], "ready after end_read"),
