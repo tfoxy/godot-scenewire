@@ -4,10 +4,12 @@
 from __future__ import annotations
 
 import argparse
+import fcntl
 import os
 import re
 import subprocess
 import sys
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -120,6 +122,29 @@ def state(root: Path, wt: Worktree) -> list[str]:
     return reasons
 
 
+@contextmanager
+def cleanup_lock(path: Path):
+    """Allow one move or removal of a checkout at a time.
+
+    The lock is a flock on the directory itself, so it leaves no file and ends with its process.
+    Other worktree tools can take the same lock. Callers recheck the checkout inside the block.
+    """
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    except (FileNotFoundError, NotADirectoryError) as error:
+        raise AdminError(f"state changed: {path}") from error
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise AdminError(f"another clean-up of {path} is running; wait for it to end") from error
+        if not os.path.exists(path) or not os.path.samestat(os.fstat(fd), os.stat(path)):
+            raise AdminError(f"state changed: {path}")
+        yield
+    finally:
+        os.close(fd)
+
+
 def registered(root: Path, path: str) -> Worktree:
     candidate = Path(os.path.abspath(path))
     for wt in worktrees(root):
@@ -167,13 +192,14 @@ def command_migrate(root: Path, args: argparse.Namespace) -> None:
     print(f"MOVE {wt.path} -> {dest}: {', '.join(reasons) or 'eligible'}")
     if not args.apply or reasons:
         return
-    # Recheck immediately before changing registration; dirty files move with the worktree.
-    fresh = registered(root, str(wt.path))
-    if [reason for reason in state(root, fresh) if reason != "dirty"]:
-        raise AdminError(f"state changed: {fresh.path}")
-    ensure_links(root)
-    git(root, "worktree", "move", str(wt.path), str(dest))
-    print(f"moved {dest}")
+    with cleanup_lock(wt.path):
+        # Recheck immediately before changing registration; dirty files move with the worktree.
+        fresh = registered(root, str(wt.path))
+        if [reason for reason in state(root, fresh) if reason != "dirty"]:
+            raise AdminError(f"state changed: {fresh.path}")
+        ensure_links(root)
+        git(root, "worktree", "move", str(wt.path), str(dest))
+        print(f"moved {dest}")
 
 
 def artifact_fingerprint(directory: Path) -> list[tuple[str, int, int]]:
@@ -198,13 +224,14 @@ def command_prune(root: Path, args: argparse.Namespace) -> None:
         print(f"REMOVE {wt.path}: {', '.join(reasons) or 'eligible'}")
         if not args.apply or reasons:
             continue
-        fresh = registered(root, path)
-        if state(root, fresh):
-            raise AdminError(f"state changed: {fresh.path}")
-        if artifact_fingerprint(artifact_dir) != original_artifacts:
-            raise AdminError(f"artifacts changed since review: {fresh.path}")
-        git(root, "worktree", "remove", "--force", str(fresh.path))
-        print(f"removed {fresh.path}; branch retained: {fresh.branch or '(detached)'}")
+        with cleanup_lock(wt.path):
+            fresh = registered(root, path)
+            if state(root, fresh):
+                raise AdminError(f"state changed: {fresh.path}")
+            if artifact_fingerprint(artifact_dir) != original_artifacts:
+                raise AdminError(f"artifacts changed since review: {fresh.path}")
+            git(root, "worktree", "remove", "--force", str(fresh.path))
+            print(f"removed {fresh.path}; branch retained: {fresh.branch or '(detached)'}")
 
 
 def main() -> int:

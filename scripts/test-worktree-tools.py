@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import fcntl
 import os
 import subprocess
 import tempfile
@@ -110,6 +111,24 @@ class WorktreeToolsTest(unittest.TestCase):
         self.admin("prune", str(moved), "--apply", "--evidence-reviewed")
         self.assertFalse(moved.exists())
         self.assertIn("old", self.git("branch", "--list").stdout)
+
+    def test_only_one_clean_up_at_a_time(self) -> None:
+        self.create("busy")
+        wt = self.root / ".worktrees" / "busy"
+        fd = os.open(wt, os.O_RDONLY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            for command in (("prune", str(wt)), ("migrate", str(wt), "--name", "moved")):
+                with self.subTest(command=command[0]):
+                    result = self.admin(*command, "--apply", check=False)
+                    self.assertEqual(result.returncode, 1)
+                    self.assertIn("another clean-up", result.stderr)
+                    self.assertTrue((wt / "tracked.txt").exists())
+        finally:
+            os.close(fd)
+        self.admin("migrate", str(wt), "--name", "moved", "--apply")
+        self.admin("prune", str(wt.with_name("moved")), "--apply")
+        self.assertFalse(wt.with_name("moved").exists())
 
     def test_nested_snapshot_is_excluded(self) -> None:
         snapshot = self.root.parent / "consumer" / ".worktrees" / "baseline" / "godot-scene-web"
