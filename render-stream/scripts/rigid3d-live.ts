@@ -70,12 +70,13 @@ const plans = {
   // The last change happens while no player is connected.
   "3g": { ...refusal, late: "3" },
   "4": { states: "01234", expected: "01234", clicks: [], late: "" },
+  "5": { states: "0", expected: "0", clicks: [], late: "" },
 };
 const plan = plans[run as keyof typeof plans] ?? plans["1"];
 const { states, expected, clicks } = plan;
 const emptyHost = run === "3g";
-const turned = run === "4";
-const materials = run === "2" || turned;
+const turned = run === "4" || run === "5";
+const materials = run === "2" || run === "4";
 
 function read(path: string) {
   return existsSync(path) ? readFileSync(path, "utf8") : "";
@@ -173,7 +174,7 @@ async function checkPixels(a: Image, b: Image, host?: string, path?: string) {
 }
 const colors: Record<string, string[]> = turned
   ? {
-      // Background, A and B (both clear of the mirrored view), HUD.
+      // Background, A and B (or front and rear in state 0 of run 5), HUD.
       0: ["000000", "ff0000", "0000ff", "00ff00"],
       1: ["000000", "4040ff", "0000ff", "ffff00"],
       2: ["000000", "4040ff", "00ff80", "00ffff"],
@@ -213,8 +214,8 @@ async function compare(host: string, path: string, state: string) {
   const points = turned
     ? [
         [10, 10],
-        [380, 265],
-        [440, 225],
+        materials ? [380, 265] : [337, 178],
+        materials ? [440, 225] : [414, 199],
         [320, 153],
       ]
     : materials

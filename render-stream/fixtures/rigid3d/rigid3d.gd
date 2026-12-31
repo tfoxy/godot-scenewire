@@ -137,7 +137,7 @@ func _start() -> void:
 
 func _parse_arguments() -> bool:
 	var pose_seen: bool = false
-	for arg: String in OS.get_cmdline_user_args():
+	for arg in OS.get_cmdline_user_args():
 		if arg == "--prelude" and not _prelude:
 			_prelude = true
 		elif arg == "--local-input" and not _local_input:
@@ -148,7 +148,7 @@ func _parse_arguments() -> bool:
 			if parts.size() != 6:
 				return false
 			var limits: Array[float] = [8.0, 8.0, 8.0, 180.0, 89.0, 180.0]
-			for i: int in range(parts.size()):
+			for i in range(parts.size()):
 				if not parts[i].is_valid_float():
 					return false
 				var value: float = parts[i].to_float()
@@ -466,7 +466,7 @@ func _on_track_message(source: int, message: String) -> void:
 	var parsed: Variant = JSON.parse_string(message)
 	if parsed is Dictionary:
 		var payload: Dictionary = parsed
-		for field: String in ["epoch", "seq"]:
+		for field in ["epoch", "seq"]:
 			var value: Variant = payload.get(field)
 			if (value is int or value is float) and is_finite(float(value)) and float(value) == floorf(float(value)):
 				row[field] = int(value)
@@ -570,7 +570,8 @@ func _drive_local(point: Vector2) -> void:
 	motion.position = point
 	motion.global_position = point
 	motion.velocity = Input.get_last_mouse_velocity()
-	motion.screen_velocity = Input.get_last_mouse_screen_velocity()
+	if "screen_velocity" in motion and Input.has_method("get_last_mouse_screen_velocity"):
+		motion.set("screen_velocity", Input.call("get_last_mouse_screen_velocity"))
 	Input.parse_input_event(motion)
 	await get_tree().process_frame
 	_local_button(point, true)

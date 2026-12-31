@@ -112,7 +112,8 @@ func notify_changed() -> bool:
 	if root.size != Vector2i(640, 360) or root.get_visible_rect().size != Vector2(640, 360):
 		return _refuse("expected 640x360 root")
 	var world := root.find_world_3d()
-	if (_camera.environment != null or _camera.attributes != null or _camera.compositor != null
+	if (_camera.environment != null or _camera.attributes != null
+			or ("compositor" in _camera and _camera.get("compositor") != null)
 			or world.environment != null or world.fallback_environment != null
 			or world.camera_attributes != null):
 		return _refuse("unsupported view environment")
@@ -157,7 +158,8 @@ func notify_changed() -> bool:
 		var stored: Array = mesh.get("_surfaces")
 		if stored.size() != 1 or stored[0].has("lods"):
 			return _refuse("expected one surface without LODs")
-		if (instance.skin != null or instance.get_skin_reference() != null
+		if (instance.skin != null
+				or (instance.has_method("get_skin_reference") and instance.call("get_skin_reference") != null)
 				or (not instance.skeleton.is_empty()
 					and instance.get_node_or_null(instance.skeleton) is Skeleton3D)):
 			return _refuse("skinned mesh")
@@ -274,7 +276,8 @@ func _unsupported_pose(node: Node3D) -> String:
 		if ancestor is Node3D:
 			if inherits_visibility and not ancestor.visibility_parent.is_empty():
 				return "visibility parent"
-			if inherits_pose and ancestor.is_physics_interpolated_and_enabled():
+			if (inherits_pose and ancestor.has_method("is_physics_interpolated_and_enabled")
+					and ancestor.call("is_physics_interpolated_and_enabled")):
 				return "interpolated pose"
 			if ancestor.top_level:
 				inherits_pose = false

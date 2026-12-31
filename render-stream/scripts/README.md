@@ -287,10 +287,15 @@ bash render-stream/scripts/validate-increment.sh [--base main] [--out DIR] \
 - `rigid3d-replay` builds the native receiver's adapter and plays recorded rigid 3D streams to the receiver:
   `receiver/tests/rigid3d/run-rigid3d-replay.sh` and `run-materials-replay.sh`, side by side
   with the self-tests of their checkers. It needs no capture build. Hosted runs draw on Xvfb with llvmpipe.
-- `rigid3d-live` runs the checker self-tests and all five live cases in `run-rigid3d-live.sh`.
+- `rigid3d-live` runs the checker self-tests and all six live cases in `run-rigid3d-live.sh`.
   It compares the native receiver's pictures with the host's through clicks, late joins,
   a return to a host that all players had left, refusal and recovery, and camera rotation. The logs must not
   hold a connection token. Build capture first for a local `--only rigid3d-live` run.
+  The default host is Godot 4.5.1. With capture and the receiver extension built, run
+  `bash render-stream/scripts/run-rigid3d-live.sh --host 4.1.1 <out> [run ...]` to use the cached
+  Godot 4.1.1 editor and release template with the same 4.8 receiver. It defaults to cases
+  `1`, `3`, `3g` and `5`. Case `5` checks the initial boxes and HUD with a turned camera and no
+  clicks. Cases `2` and `4` require rigid3d version 2 and the 4.5.1 host.
 - `input-godot` runs the input addon's Godot self-tests (`pnpm test:input-godot`).
 - `canvas-pixel` builds the canvas-items test wasm and runs
   `render-stream/web/canvas-pixel/test/canvasItemsProgramPixel.test.ts` with
