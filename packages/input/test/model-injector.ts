@@ -1132,22 +1132,15 @@ export class ModelInjector {
   }
 
   onFocusLost() {
+    this.axisHolders.clear();
     for (const source of this.sources.values()) {
       for (const [id, record] of source.keys) source.lostKeys.set(id, record);
       for (const key of source.buttons) source.lostButtons.add(key);
       for (const [key, value] of source.axes) source.lostAxes.set(key, value);
       for (const [name, value] of source.actions)
         source.lostActions.set(name, value);
-      source.keys.clear();
-      source.buttons.clear();
-      source.axes.clear();
-      source.actions.clear();
+      this.releaseHeld(source);
     }
-    this.keyRefs.clear();
-    this.actionRefs.clear();
-    this.buttonRefs.clear();
-    this.axisHolders.clear();
-    this.axisEmitted.clear();
   }
 
   reassert() {
@@ -1484,13 +1477,18 @@ export class ModelInjector {
     source.lostButtons.clear();
     source.lostAxes.clear();
     source.lostActions.clear();
+    this.releaseHeld(source);
+    this.pointer.release(source.id);
+  }
+
+  /** Release the keys, actions, buttons and axes of `source`. */
+  private releaseHeld(source: Source) {
     for (const press of [...source.keys.values()]) this.releaseKey(press);
     source.keys.clear();
     for (const action of [...source.actions.keys()])
       this.releaseAction(source, action);
     for (const key of [...source.buttons]) this.releaseButton(source, key);
     for (const key of [...source.axes.keys()]) this.setAxis(source, key, 0);
-    this.pointer.release(source.id);
   }
 }
 

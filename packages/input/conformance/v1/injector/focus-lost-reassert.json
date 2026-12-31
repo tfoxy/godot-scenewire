@@ -1,6 +1,6 @@
 {
   "name": "focus-lost-reassert",
-  "description": "reassert() presses again what focus loss dropped and the sources still hold (keys in press order, then buttons, then axes, source by source), through the shared refcount; a control released meanwhile stays released.",
+  "description": "Focus loss releases what the sources hold, through the shared refcount and source by source. reassert() presses again what they still hold (keys in press order, then buttons, then axes); a control released meanwhile stays released.",
   "config": {},
   "steps": [
     {
@@ -144,6 +144,13 @@
     },
     {
       "after": 4,
+      "dispatched": [
+        "key 68/68/68 up",
+        "joy_button 64 0 up",
+        "joy_motion 64 0 0.0000",
+        "key 87/87/87 up",
+        "joy_button 68 1 up"
+      ],
       "joypads": [64, 68]
     },
     {

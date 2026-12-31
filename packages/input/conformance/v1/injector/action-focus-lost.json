@@ -1,6 +1,6 @@
 {
   "name": "action-focus-lost",
-  "description": "Focus loss releases actions in Godot (release_pressed_events releases every action) without an event: the injector moves held actions aside, a later release of one sends nothing, a fresh press presses again, and reassert() presses it again at its strength.",
+  "description": "Focus loss releases a held action with an event and moves it aside: a later release of it sends nothing, a fresh press presses again, and reassert() presses it again at its strength.",
   "config": {
     "accept_kinds": ["key", "action"],
     "allowed_actions": ["gsw_test_jump"]
@@ -80,7 +80,7 @@
     {
       "after": 2,
       "mouse_mask": 0,
-      "dispatched": []
+      "dispatched": ["action gsw_test_jump up 0.00"]
     },
     {
       "after": 3,
@@ -96,7 +96,7 @@
     {
       "after": 5,
       "mouse_mask": 0,
-      "dispatched": []
+      "dispatched": ["action gsw_test_jump up 0.00"]
     },
     {
       "after": 6,

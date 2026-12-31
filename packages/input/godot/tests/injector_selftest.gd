@@ -232,6 +232,7 @@ func _process(_delta: float) -> bool:
 			failed_vectors += 1
 	if files.is_empty():
 		_fail(dir, "no vectors")
+	_focus_loss_releases()
 	_reassert_closed_source()
 	if _failures == 0:
 		print("%s ok %d/%d vectors" % [TAG, files.size(), files.size()])
@@ -277,6 +278,45 @@ func _run(file: String, vector: Dictionary) -> void:
 		if is_instance_valid(node):
 			node.free()
 	_scene.clear()
+
+
+## Godot may keep these inputs on focus loss, so `on_focus_lost()` releases them by itself.
+func _focus_loss_releases() -> void:
+	var where: String = "focus loss without Godot's release"
+	var injector := GswInputInjector.new()
+	var records: Array = [
+		{"event": "key", "physical_keycode": 87, "pressed": true},
+		{"event": "joypad_button", "device": 0, "button_index": 3, "pressed": true},
+		{"event": "joypad_motion", "device": 0, "axis": 3, "axis_value": 0.75},
+	]
+	injector.receive("a", '{"type":"hello","format":"gsw-input/1","source":"a","epoch":1}', 0)
+	injector.receive("a", JSON.stringify({"type": "events", "epoch": 1, "seq": 1, "events": records}), 0)
+	Input.flush_buffered_events()
+	var device: int = injector.device_for("a", 0)
+	var held: Array = [
+		Input.is_physical_key_pressed(KEY_W), Input.is_joy_button_pressed(device, JOY_BUTTON_Y),
+		Input.get_joy_axis(device, JOY_AXIS_RIGHT_Y) != 0.0,
+	]
+	if held != [true, true, true]:
+		_fail(where, "holds %s" % str(held))
+	injector.on_focus_lost()
+	Input.flush_buffered_events()
+	held = [
+		Input.is_physical_key_pressed(KEY_W), Input.is_joy_button_pressed(device, JOY_BUTTON_Y),
+		Input.get_joy_axis(device, JOY_AXIS_RIGHT_Y) != 0.0,
+	]
+	if held != [false, false, false]:
+		_fail(where, "still holds %s" % str(held))
+	var got: Array[String] = []
+	injector.event_sink = func(event: InputEvent) -> void: got.append(Probe.describe(event))
+	injector.on_focus_lost()
+	for item_index in records.size():
+		var record: Dictionary = records[item_index]
+		record["pressed" if record.has("pressed") else "axis_value"] = false if record.has("pressed") else 0.0
+	injector.receive("a", JSON.stringify({"type": "events", "epoch": 1, "seq": 2, "events": records}), 0)
+	injector.event_sink = Callable()
+	if not got.is_empty():
+		_fail(where, "sent %s after the release" % str(got))
 
 
 ## A synchronous `event_sink` that closes a source on its first event of `reassert()`: the source's

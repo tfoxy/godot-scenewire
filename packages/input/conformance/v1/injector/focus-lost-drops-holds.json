@@ -1,6 +1,6 @@
 {
   "name": "focus-lost-drops-holds",
-  "description": "Focus loss (Godot's release_pressed_events, then on_focus_lost) drops held keys, buttons and axes without events; a later release of a dropped control sends nothing, a fresh press presses, an echo of a dropped key is unheld, and a keyboard sync presses the dropped keys it lists.",
+  "description": "Focus loss releases held keys, buttons and axes with events, also after Godot's own release_pressed_events; a later release of one sends nothing, a fresh press presses, an echo of a dropped key is unheld, and a keyboard sync presses the dropped keys it lists.",
   "config": {},
   "steps": [
     {
@@ -172,6 +172,12 @@
     },
     {
       "after": 2,
+      "dispatched": [
+        "key 87/87/87 up",
+        "key 83/83/83 up",
+        "joy_button 64 0 up",
+        "joy_motion 64 0 0.0000"
+      ],
       "joypads": [64]
     },
     {

@@ -1,0 +1,102 @@
+{
+  "name": "focus-lost-shared-axis",
+  "description": "Focus loss centers an axis that two sources share in one step: it never falls back to the other source's value on the way. reassert() presses both again, source by source.",
+  "config": {
+    "share_devices": true
+  },
+  "steps": [
+    {
+      "recv": {
+        "type": "hello",
+        "format": "gsw-input/1",
+        "source": "a",
+        "epoch": 1
+      }
+    },
+    {
+      "recv": {
+        "type": "hello",
+        "format": "gsw-input/1",
+        "source": "b",
+        "epoch": 2
+      },
+      "channel": "b"
+    },
+    {
+      "recv": {
+        "type": "events",
+        "epoch": 2,
+        "seq": 1,
+        "events": [
+          {
+            "event": "joypad_motion",
+            "device": 0,
+            "axis": 0,
+            "axis_value": -1
+          }
+        ]
+      },
+      "channel": "b"
+    },
+    {
+      "recv": {
+        "type": "events",
+        "epoch": 1,
+        "seq": 1,
+        "events": [
+          {
+            "event": "joypad_motion",
+            "device": 0,
+            "axis": 0,
+            "axis_value": 0.5
+          }
+        ]
+      }
+    },
+    {
+      "focus_lost": true
+    },
+    {
+      "reassert": true
+    },
+    {
+      "close": "b"
+    },
+    {
+      "close": "a"
+    }
+  ],
+  "expect": [
+    {
+      "after": 3,
+      "joy_axes": [[64, 0, 0.5]],
+      "actions": ["gsw_test_right"],
+      "dispatched": ["joy_motion 64 0 -1.0000", "joy_motion 64 0 0.5000"],
+      "joypads": [64],
+      "joypad_signals": ["attached 64 b 0"]
+    },
+    {
+      "after": 4,
+      "dispatched": ["joy_motion 64 0 0.0000"],
+      "joypads": [64]
+    },
+    {
+      "after": 5,
+      "joy_axes": [[64, 0, -1]],
+      "dispatched": ["joy_motion 64 0 0.5000", "joy_motion 64 0 -1.0000"],
+      "joypads": [64]
+    },
+    {
+      "after": 6,
+      "joy_axes": [[64, 0, 0.5]],
+      "actions": ["gsw_test_right"],
+      "dispatched": ["joy_motion 64 0 0.5000"],
+      "joypads": [64]
+    },
+    {
+      "after": 7,
+      "dispatched": ["joy_motion 64 0 0.0000"],
+      "joypads": [64]
+    }
+  ]
+}

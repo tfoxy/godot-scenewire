@@ -419,7 +419,7 @@ Host rules (the injector):
 | A mouse record from a source not owning the mouse     | Drop that record, count `mouse-not-owner` (`mouse_owner`, below).                             |
 | Over `max_events_per_second`                          | Drop the message, count `rate`; releases (`pressed: false`) still apply.                      |
 | `lease_ms` after the source closed                    | Its devices detach and the source is forgotten; a later `hello` starts it afresh.             |
-| Host window lost focus (`on_focus_lost`)              | Forget what was emitted, emitting nothing (Godot already released it); see "Injector API".    |
+| Host window lost focus (`on_focus_lost`)              | Release held keys, actions, pad buttons and axes and set them aside; see "Injector API".      |
 
 "Release all" means: every held key up (replaying the press record with `pressed: false`), every
 held action up, every held joypad button up and every nonzero axis to 0, every held mouse button up
@@ -1054,8 +1054,9 @@ browser windows on one machine both break naive input. Rules:
   everything on blur. On the host, a **windowed** Godot instance that loses OS focus calls
   `Input.release_pressed_events()` (`input.cpp:1281-1295`; called from every desktop display
   server's focus-out), which clears keys, joypad buttons and axes but not the mouse mask, and
-  silently drops injected holds. `GswInputInjectorNode` clears its emitted set on focus loss and can
-  `reassert` held state on focus-in. Windows (`WM_ENTERSIZEMOVE`) and macOS (`windowDidMove`) also
+  silently drops injected holds. From 4.7 on it can keep joypad state, skip the release or do it later.
+  `GswInputInjectorNode` therefore sends its own releases on focus loss and can `reassert` held state on
+  focus-in. Windows (`WM_ENTERSIZEMOVE`) and macOS (`windowDidMove`) also
   release on a window drag, with no focus notification; holds then return with the next `sync`.
   Headless instances report focus always and are unaffected.
   Products whose game gates keys on its own window focus
@@ -1165,12 +1166,15 @@ behaviour the session table leaves open:
   `hello`) its devices detach (`joypad_detached`, slot order; with `share_devices` only when no
   other holder is left), its block is free and the source is forgotten. Set the device config
   before the first `hello`.
-- **Focus loss.** `on_focus_lost()` is for after Godot's `Input.release_pressed_events()`
-  (keys, joypad buttons, axes and actions gone, no release events): it clears the emitted
-  refcounts and moves each source's held keys, actions, buttons and axes aside, emitting nothing. Then a release of a
-  set-aside control is applied silently, a press presses again, an echo of a set-aside key is
-  `unheld`, a `sync` of the scope replaces them, and `reassert()` presses what is still set aside
-  (keys in press order, then actions at their strength, then buttons, then axes, source by
+- **Focus loss.** `on_focus_lost()` releases what each source holds (keys, actions, buttons, nonzero
+  axes, source by source, through the refcounts) and sets it aside. It always sends these release
+  events: whether Godot releases these inputs itself, when, and which ones depends on its version, the
+  display server and the project settings, and a script cannot ask. A game therefore gets a release
+  event for each injected hold, also where Godot has just cleared it. A release can complete a press: a
+  focused `Button` held with Enter then fires `pressed`. A second call sends nothing more.
+  Then a release of a set-aside control is applied silently, a press presses again, an echo of a
+  set-aside key is `unheld`, a `sync` of the scope replaces them, and `reassert()` presses what is still
+  set aside (keys in press order, then actions at their strength, then buttons, then axes, source by
   source, through the refcounts).
   Release all discards them. Pointer state is left alone: Godot keeps the mouse button mask.
 - **One mouse (`mouse_owner`).** One source owns Godot's mouse at a time:

@@ -172,8 +172,8 @@ class _Source:
 	var rate_count: int = 0
 	## While closed: when its device lease ends (-1 while open).
 	var lease_until: int = -1
-	## Held state Godot dropped on focus loss (`on_focus_lost`), same shapes as keys/buttons/axes:
-	## not in Input or the emitted refcounts, given back by `reassert()`.
+	## Held state released on focus loss (`on_focus_lost`), same shapes as keys/buttons/axes: not
+	## in Input or the emitted refcounts, given back by `reassert()`.
 	var lost_keys: Dictionary = {}
 	var lost_buttons: Dictionary = {}
 	var lost_axes: Dictionary = {}
@@ -726,7 +726,7 @@ func _emit_key(record: Dictionary, physical: int, keycode: int, label: int, pres
 func _action(source: _Source, record: Dictionary) -> void:
 	var action: String = record["action"]
 	var pressed: bool = record["pressed"]
-	# Focus loss already released it in Godot (release_pressed_events releases every action).
+	# Focus loss already released it.
 	if source.lost_actions.erase(action) and not pressed:
 		return
 	if pressed == source.actions.has(action):
@@ -869,13 +869,17 @@ func _set_axis(source: _Source, key: int, value: float) -> void:
 
 # --- focus loss --------------------------------------------------------------------------------
 
-## The window lost OS focus and Godot already ran `Input.release_pressed_events()` (every desktop
-## display server does on focus-out, core/input/input.cpp:1281): keys, joypad buttons, axes and
-## actions are gone from Input without any release event. Forget that they were emitted, without emitting
-## anything; each source's holds move aside, so its later release of one sends nothing, a fresh
-## press presses again, a `sync` replaces them and `reassert()` presses them again. Pointer state
-## is untouched (release_pressed_events keeps the mouse button mask).
+## The window lost OS focus. Release the keys, actions, joypad buttons and axes every source holds and
+## set them aside: a source's later release of one sends nothing, a fresh press presses again, a
+## `sync` replaces them and `reassert()` presses them again. Pointer state is untouched, as in Godot's own
+## `Input.release_pressed_events()`.
+##
+## The releases are always sent. Whether Godot has released these inputs, will do so later or
+## keeps them depends on its version, the display server and the project settings, and a script
+## cannot tell. After Godot's own release they repeat it.
 func on_focus_lost() -> void:
+	# Every source lets go, so an axis goes to 0 at once and not to another holder's value first.
+	_axis_holders.clear()
 	var states: Array = _sources.values()
 	for state_index in states.size():
 		var state: Variant = states[state_index]
@@ -884,15 +888,7 @@ func on_focus_lost() -> void:
 		source.lost_buttons.merge(source.buttons)
 		source.lost_axes.merge(source.axes, true)
 		source.lost_actions.merge(source.actions)
-		source.keys.clear()
-		source.buttons.clear()
-		source.axes.clear()
-		source.actions.clear()
-	_key_refs.clear()
-	_action_refs.clear()
-	_button_refs.clear()
-	_axis_holders.clear()
-	_axis_emitted.clear()
+		_release_held(source)
 
 
 ## Press again what focus loss dropped and the sources still hold: keys (press order), actions
@@ -941,7 +937,7 @@ func reassert() -> void:
 
 
 ## A record for a control focus loss dropped: it leaves the lost set. True when the record is
-## done (a release: Godot already released it); a press goes on as a fresh press.
+## done (a release: it went out at the focus loss); a press goes on as a fresh press.
 static func _take_lost(lost: Dictionary, id: int, pressed: bool) -> bool:
 	if not lost.erase(id):
 		return false
@@ -1060,6 +1056,12 @@ func _release_source(source: _Source) -> void:
 	source.lost_buttons.clear()
 	source.lost_axes.clear()
 	source.lost_actions.clear()
+	_release_held(source)
+	_pointer.release(source.id)
+
+
+## Release the keys, actions, joypad buttons and axes of `source`.
+func _release_held(source: _Source) -> void:
 	var key_ids: Array = source.keys.keys()
 	for id_index in key_ids.size():
 		var id: Variant = key_ids[id_index]
@@ -1081,7 +1083,6 @@ func _release_source(source: _Source) -> void:
 		var key: Variant = axis_keys[key_index]
 		var axis_key: int = key
 		_set_axis(source, axis_key, 0.0)
-	_pointer.release(source.id)
 
 
 func _emit(event: InputEvent) -> void:

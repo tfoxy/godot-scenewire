@@ -2,19 +2,18 @@ class_name GswInputInjectorNode
 extends Node
 ## Hosts a GswInputInjector in the scene tree (docs/input.md "Injector API"):
 ##   - ticks it every frame (`lease_ms` and `stale_timeout_ms`), paused tree included;
-##   - on focus loss calls `on_focus_lost()`: a windowed instance that loses OS focus has had
-##     `Input.release_pressed_events()` run by its display server, which drops injected keys,
-##     buttons and axes without release events. With `reassert_on_focus_in` it calls
-##     `reassert()` when focus comes back; otherwise held controls return with the sender's next
-##     `sync` or press;
+##   - on focus loss calls `on_focus_lost()`, which releases the held keys, actions, joypad
+##     buttons and axes: the display server may or may not have released them itself. With
+##     `reassert_on_focus_in` it calls `reassert()` when focus comes back; otherwise held controls
+##     return with the sender's next `sync` or press;
 ##   - releases everything when it leaves the tree, so no injected hold outlives it.
 ##
 ## Focus is the root window's `focus_exited`/`focus_entered` plus the application focus
-## notifications. Both may fire for one loss, in either order relative to the release (Wayland
-## notifies first, X11 releases first); `on_focus_lost` emits nothing and is idempotent, so the
-## order does not matter. Not covered: Godot also releases on a Windows window drag
-## (WM_ENTERSIZEMOVE) and a macOS window move with no focus notification; holds then come back
-## with the next `sync`, or the product calls `injector.on_focus_lost()` itself.
+## notifications. Both may fire for one loss, in either order relative to Godot's own release and
+## some time apart; a second `on_focus_lost` releases only what was pressed since the first. Not
+## covered: Godot also releases on a Windows window drag (WM_ENTERSIZEMOVE) and a macOS window
+## move with no focus notification; holds then come back with the next `sync`, or the product
+## calls `injector.on_focus_lost()` itself.
 ## Headless instances never lose focus.
 ##
 ##   var host := GswInputInjectorNode.new()
