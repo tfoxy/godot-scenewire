@@ -70,7 +70,9 @@ class Api {
   // completes through identity_complete after standby publication; it skips rebuild.
   // False from a transition leaves admission refused.
   using Transition = std::function<bool()>;
-  int detach(const Value::Object &options = {}, const Transition &teardown = {});
+  // in_draw: the call comes from inside a hooked draw, which teardown would wait for.
+  int detach(const Value::Object &options = {}, const Transition &teardown = {},
+             bool in_draw = false);
   int attach(const Value::Object &options = {}, const Transition &rebuild = {});
   // Engine shutdown is terminal. A synchronous detach already on the stack owns cleanup.
   bool shutdown(const Transition &cleanup);

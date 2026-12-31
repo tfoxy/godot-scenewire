@@ -31,6 +31,7 @@ cp "$here/rs_rigid3d_godot_test.gd" "$work/"
 cp "$here/rs_rigid3d_adapter_v2_test.gd" "$work/"
 cp "$here/rs_rigid3d_fixture_order_test.gd" "$work/"
 cp "$here/rs_rigid3d_adapter_lifetime_test.gd" "$work/"
+cp "$here/rs_detach_in_draw_godot_test.gd" "$work/"
 
 clean_env=(env -u DISPLAY -u WAYLAND_DISPLAY)
 while IFS= read -r name; do
@@ -54,6 +55,9 @@ run() {
 	cat "$dir/godot.log"
 	if grep -qE 'SCRIPT ERROR|Parse Error|Message queue out of memory' "$dir/godot.log"; then exit 1; fi
 }
+
+SCRIPT=rs_detach_in_draw_godot_test.gd run detach-in-draw
+grep -Fxq 'verified detach in draw' "$work/detach-in-draw/godot.log"
 
 run invalid-mode GRC_RIGID3D=3
 grep -Fxq 'verified invalid mode stays refused' "$work/invalid-mode/godot.log"

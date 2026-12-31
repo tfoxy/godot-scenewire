@@ -581,6 +581,12 @@ void scenario_note(uint64_t instance, uint64_t scenario) {
 }  // namespace hooks_impl
 
 namespace {
+int g_draw_depth = 0;  // main thread; a frame_pre_draw handler can call force_draw
+}
+
+bool hooks_in_draw() { return g_draw_depth != 0; }
+
+namespace {
 
 void hook_instance_set_scenario(void *self, RID instance, RID scenario) {
   OffmainGuard inflight;
@@ -599,10 +605,13 @@ void hook_draw(void *self, bool swap_buffers, double frame_step) {
   OffmainGuard inflight;
 
   bump(kDraw);
-  if (std::this_thread::get_id() == g_main_thread) {
+  const bool main = std::this_thread::get_id() == g_main_thread;
+  if (main) {
+    ++g_draw_depth;
     rs::shader_clock_draw(frame_step);
   }
   original<FnDraw>(kDraw)(self, swap_buffers, frame_step);
+  if (main) --g_draw_depth;
 }
 
 void hook_viewport_set_default_texture_filter(void *self, RID viewport, int32_t filter) {

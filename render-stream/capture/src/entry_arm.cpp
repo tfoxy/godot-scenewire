@@ -1676,8 +1676,10 @@ cap::Value api_invoke(const std::string &method, const cap::Value::Object &optio
 #endif
   cap::Value result;
   if (method == "state") result = api_state();
-  else if (method == "detach") result = g_api->detach(options, attachment_detach);
-  else if ((method == "attach" || method == "arm") && std::this_thread::get_id() == g_api_main &&
+  else if (method == "detach") {
+    const bool main = std::this_thread::get_id() == g_api_main;
+    result = g_api->detach(options, attachment_detach, main && hooks_in_draw());
+  } else if ((method == "attach" || method == "arm") && std::this_thread::get_id() == g_api_main &&
            (g_rearm.rigid3d_config_error || g_rearm.canvas2d_config_error)) {
     // Guard even an otherwise idempotent attach before it can rebuild standby.
     result = g_api->refuse(2, g_rearm.rigid3d_config_error ? g_rearm.rigid3d_config_error

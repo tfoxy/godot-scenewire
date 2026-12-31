@@ -136,7 +136,9 @@ receivers connect using its new `armed` information.
 `detach()` is synchronous: success means the lean table is installed, attachment hook admission is
 closed, capture workers have joined, the live hub and listeners are closed, and the capture frame
 callback is unregistered. The dormant singleton still accepts explicit control calls. The net module,
-if loaded, stays mapped; detach does not unload it.
+if loaded, stays mapped; detach does not unload it. During a draw that began while
+attached, for example in a `frame_pre_draw` or `frame_post_draw` handler, it returns `44` (`busy`)
+and changes nothing; call it deferred.
 
 Lean detached mode retains descriptors that the renderer cannot return later: CanvasTexture
 channels and settings, texture logical size (size override), texture-proxy base and viewport bindings,

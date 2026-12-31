@@ -30,7 +30,7 @@ const char *attachment_name(Attachment state) {
   }
   return "refused";
 }
-int Api::detach(const Value::Object &options, const Transition &teardown) {
+int Api::detach(const Value::Object &options, const Transition &teardown, bool in_draw) {
   if (std::this_thread::get_id() != main_) return refuse(2, "not-main-thread");
   if (shutting_down_) return refuse(2, "capture-shutdown");
   called_.store(true, std::memory_order_relaxed);
@@ -44,6 +44,7 @@ int Api::detach(const Value::Object &options, const Transition &teardown) {
     return refuse(44, "detach-while-armed");
   if (state_ == State::Arming || state_ == State::Disarming || state_ == State::Loading)
     return refuse(44, "busy");
+  if (in_draw) return refuse(44, "busy");
   attachment_ = Attachment::Detaching;
   if (teardown && !teardown()) {
     attachment_ = Attachment::Refused;

@@ -279,6 +279,9 @@ void test_attachment() {
     return true;
   };
   check(api.attach({}, start) == 0 && starts == 0, "attached idempotence");
+  check(api.detach({}, stop, true) == 44 && api.last_refusal() == "busy" && stops == 0 &&
+            api.attachment() == Attachment::Attached && api.can_arm(),
+        "detach inside a draw refuses without teardown");
   check(api.detach({}, stop) == 0 && stops == 1 && api.attachment() == Attachment::Detached,
       "detach completes synchronously");
   check(!api.can_arm() && api.arm() == 3 && api.last_refusal() == "capture-detached",

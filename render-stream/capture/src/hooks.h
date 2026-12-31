@@ -284,6 +284,9 @@ namespace grc {
 void hooks_attachment_release();
 void hooks_attachment_close();
 bool hooks_attachment_drained();
+// Main thread: a hooked draw is on the stack. It holds an attachment reader, so waiting for
+// hooks_attachment_drained() here would never end.
+bool hooks_in_draw();
 void hooks_attachment_open();
 void hooks_attachment_reset();
 uint64_t hooks_entries();
