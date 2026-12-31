@@ -138,7 +138,8 @@ closed, capture workers have joined, the live hub and listeners are closed, and 
 callback is unregistered. The dormant singleton still accepts explicit control calls. The net module,
 if loaded, stays mapped; detach does not unload it. During a draw that began while
 attached, for example in a `frame_pre_draw` or `frame_post_draw` handler, it returns `44` (`busy`)
-and changes nothing; call it deferred.
+and changes nothing; call it deferred. Do not unload the extension during a draw, and do not call
+`detach()` from a script `Logger`: both can hang the game.
 
 Lean detached mode retains descriptors that the renderer cannot return later: CanvasTexture
 channels and settings, texture logical size (size override), texture-proxy base and viewport bindings,
