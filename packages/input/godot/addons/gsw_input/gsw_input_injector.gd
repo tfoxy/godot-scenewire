@@ -70,6 +70,14 @@ const _INJECTED_KINDS: Array[String] = [
 	"action",
 ]
 const _RATE_WINDOW_MS: int = 1000
+## Returned by a `receive` made from inside another call: the message is applied after that call.
+const QUEUED: String = "queued"
+## Returned instead, and counted, for the messages past `MAX_QUEUED` within one call. `reassert()` has
+## the same limit of its own, only counted. Only these two can add a held control and the others let
+## go, so a handler that answers every event with a call cannot keep the call from ending. The other
+## calls are never refused.
+const REENTRANT_LIMIT: String = "reentrant-limit"
+const MAX_QUEUED: int = 1000
 # Key identity namespaces (a key record is identified by its first nonzero keycode).
 const _ID_KEYCODE: int = 1 << 24
 const _ID_LABEL: int = 2 << 24
@@ -202,6 +210,11 @@ var _targets: GswInputTargets = GswInputTargets.new(
 	_emit_pointer_target, _emit_target_missing, _emit_target_mismatch, _count
 )
 var _stats: Dictionary = {}
+## Calls made by handlers of the call that is running, in order.
+var _calls: Array[Callable] = []
+var _running: bool = false
+var _queued_messages: int = 0
+var _queued_reasserts: int = 0
 
 
 func _init() -> void:
@@ -234,7 +247,8 @@ func _emit_joypad_detached(device: int, source: String, slot: int) -> void:
 
 
 ## Apply settings from a Dictionary (JSON numbers welcome). Returns false on an unknown key or a
-## wrong type, applying nothing for that key.
+## wrong type, applying nothing for that key. Settings change no held state and send nothing, so
+## they apply at once, also from a handler: to the rest of the running call too.
 func configure(config: Dictionary) -> bool:
 	var ok: bool = true
 	var config_keys: Array = config.keys()
@@ -357,11 +371,40 @@ static func install_event_filter(root: Node) -> GswInputPointerFilter:
 	return GswInputPointerFilter.install(root)
 
 
+## Events and signals go out while a call is changing the held state, and their handlers may call back in.
+## So the public calls run one after another: one made from a handler waits until the running call
+## and those queued before it are done, still within the outermost call. Null for a queued call.
+func _run(call: Callable) -> Variant:
+	if _running:
+		_calls.append(call)
+		return null
+	_running = true
+	var result: Variant = call.call()
+	while not _calls.is_empty():
+		var next: Callable = _calls.pop_front()
+		next.call()
+	_running = false
+	_queued_messages = 0
+	_queued_reasserts = 0
+	return result
+
+
 ## Handle one carrier text from `channel` (any Variant that names the connection). Returns "" when
-## the message was applied, else the codec or session code it was dropped (or ignored) for.
+## the message was applied, else the codec or session code it was dropped (or ignored) for. From a
+## handler of another call: `QUEUED` or `REENTRANT_LIMIT`.
 func receive(channel: Variant, text: String, now_msec: int = -1) -> String:
 	if now_msec < 0:
 		now_msec = Time.get_ticks_msec()
+	if _running:
+		if _queued_messages == MAX_QUEUED:
+			_count(REENTRANT_LIMIT)
+			return REENTRANT_LIMIT
+		_queued_messages += 1
+	var code: Variant = _run(_receive.bind(channel, text, now_msec))
+	return QUEUED if code == null else str(code)
+
+
+func _receive(channel: Variant, text: String, now_msec: int) -> String:
 	var result: Dictionary = GswInputCodec.parse(text)
 	if not result["ok"]:
 		var code: String = result["code"]
@@ -408,15 +451,23 @@ func receive(channel: Variant, text: String, now_msec: int = -1) -> String:
 ## The carrier connection closed: release what its source held and end the session. The
 ## source's devices stay leased for `lease_ms`.
 func close_channel(channel: Variant, now_msec: int = -1) -> void:
+	if now_msec < 0:
+		now_msec = Time.get_ticks_msec()
+	_run(_close_channel.bind(channel, now_msec))
+
+
+func _close_channel(channel: Variant, now_msec: int) -> void:
 	var source: _Source = _by_channel.get(channel)
 	if source != null:
-		if now_msec < 0:
-			now_msec = Time.get_ticks_msec()
 		_close_source(source, now_msec)
 
 
 ## Release everything every source holds; sessions stay open (their next `sync` restores state).
 func release_all() -> void:
+	_run(_release_all)
+
+
+func _release_all() -> void:
 	var states: Array = _sources.values()
 	for state_index in states.size():
 		var state: Variant = states[state_index]
@@ -428,17 +479,23 @@ func release_all() -> void:
 func tick(now_msec: int = -1) -> void:
 	if now_msec < 0:
 		now_msec = Time.get_ticks_msec()
+	_run(_tick.bind(now_msec))
+
+
+func _tick(now_msec: int) -> void:
 	_expire_leases(now_msec)
 	if _targets.verify_targets:
 		var tree: SceneTree = Engine.get_main_loop() as SceneTree
 		_targets.verify(tree.root if tree != null else null)
-	if stale_timeout_ms <= 0:
+	# A handler can change the setting.
+	var timeout: int = stale_timeout_ms
+	if timeout <= 0:
 		return
 	var states: Array = _sources.values()
 	for state_index in states.size():
 		var state: Variant = states[state_index]
 		var source: _Source = state
-		if source.open and not source.stale and now_msec - source.last_msec >= stale_timeout_ms:
+		if source.open and not source.stale and now_msec - source.last_msec >= timeout:
 			source.stale = true
 			_count("stale-timeout")
 			_release_source(source)
@@ -878,6 +935,10 @@ func _set_axis(source: _Source, key: int, value: float) -> void:
 ## keeps them depends on its version, the display server and the project settings, and a script
 ## cannot tell. After Godot's own release they repeat it.
 func on_focus_lost() -> void:
+	_run(_on_focus_lost)
+
+
+func _on_focus_lost() -> void:
 	# Every source lets go, so an axis goes to 0 at once and not to another holder's value first.
 	_axis_holders.clear()
 	var states: Array = _sources.values()
@@ -894,8 +955,18 @@ func on_focus_lost() -> void:
 ## Press again what focus loss dropped and the sources still hold: keys (press order), actions
 ## (press order, at their strength), buttons, axes, source by source in hello order. GswInputInjectorNode calls it on focus-in when
 ## `reassert_on_focus_in` is set.
+##
+## Past the limit (`MAX_QUEUED`) a call from a handler is dropped: what is set aside waits for the next one.
 func reassert() -> void:
-	# A handler of an emitted event can close the source, which empties its lost sets.
+	if _running:
+		if _queued_reasserts == MAX_QUEUED:
+			_count(REENTRANT_LIMIT)
+			return
+		_queued_reasserts += 1
+	_run(_reassert)
+
+
+func _reassert() -> void:
 	var states: Array = _sources.values()
 	for state_index in states.size():
 		var state: Variant = states[state_index]
@@ -903,15 +974,13 @@ func reassert() -> void:
 		var lost_key_ids: Array = source.lost_keys.keys()
 		for id_index in lost_key_ids.size():
 			var id: Variant = lost_key_ids[id_index]
-			if source.lost_keys.has(id) and not source.keys.has(id):
+			if not source.keys.has(id):
 				var record: Dictionary = source.lost_keys[id]
 				source.keys[id] = record
 				_press_key(record)
 		var lost_action_names: Array = source.lost_actions.keys()
 		for action_index in lost_action_names.size():
 			var action: Variant = lost_action_names[action_index]
-			if not source.lost_actions.has(action):
-				continue
 			var name: String = action
 			var strength: float = source.lost_actions[action]
 			if not source.actions.has(name):
@@ -920,13 +989,11 @@ func reassert() -> void:
 		for key_index in lost_button_keys.size():
 			var key: Variant = lost_button_keys[key_index]
 			var button_key: int = key
-			if source.lost_buttons.has(button_key) and not source.buttons.has(button_key):
+			if not source.buttons.has(button_key):
 				_press_button(source, button_key)
 		var lost_axis_keys: Array = source.lost_axes.keys()
 		for key_index in lost_axis_keys.size():
 			var key: Variant = lost_axis_keys[key_index]
-			if not source.lost_axes.has(key):
-				continue
 			var axis_key: int = key
 			var value: float = source.lost_axes[key]
 			_set_axis(source, axis_key, value)

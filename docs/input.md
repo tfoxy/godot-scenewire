@@ -1099,7 +1099,7 @@ hostile.
 Summary:
 
 - `GswInputInjector` (RefCounted):
-  - `receive(channel, text, now_msec) -> String` (`""` or a code);
+  - `receive(channel, text, now_msec) -> String` (`""`, a code, or `"queued"` from a handler);
   - `close_channel(channel, now_msec)`, `release_all()`, `tick(now_msec)`, `on_focus_lost()`,
     `reassert()` (every `now_msec` defaults to `Time.get_ticks_msec()`);
   - `remote_joypads() -> Array[int]`, `device_for(source, slot) -> int`,
@@ -1166,6 +1166,25 @@ behaviour the session table leaves open:
   `hello`) its devices detach (`joypad_detached`, slot order; with `share_devices` only when no
   other holder is left), its block is free and the source is forgotten. Set the device config
   before the first `hello`.
+- **Calls from handlers.** An `event_sink`, a signal listener or, with input accumulation off, the game's
+  own `_input` runs while a call is still sending. `receive`, `close_channel`, `release_all`, `tick`,
+  `on_focus_lost` and `reassert` made there wait until the running call has finished, then run in the
+  order made, still within the outermost call. Nothing they do cuts into a half-applied message: a
+  `close_channel` made during `reassert()` acts after every control is back.
+  - Such a `receive` returns `"queued"`, not the message's own code, which only `stats()` and `rejected`
+    show. After 1000 queued messages within one outermost call it returns `"reentrant-limit"` (counted)
+    and drops the message, so a handler that answers every event with a message ends. If the dropped
+    message held a release, that control stays down until the next `sync`, `reset` or close.
+  - `reassert()` has the same limit: after 1000 queued ones, further ones are dropped and counted. The
+    controls stay set aside for the next `reassert()`, press or `sync`. The other calls are never refused.
+  - With input accumulation on, Godot's default, `_input` runs from Godot's own flush, outside any call, so
+    no limit applies there: do not answer every injected event from `_input` with another call.
+  - Settings and `configure()` apply at once, also to the rest of the running call. A change can strand a
+    held control: a kind taken out of `accept_kinds`, or an action out of `allowed_actions`, no longer
+    accepts its releases, and an action bound to a held key stays pressed when `key_device` changes. Release
+    all first, outside any handler. In a handler `release_all()` and `close_channel()` wait while the setting
+    changes at once, so the releases would go out under the new `key_device` or `event_sink`, and a close
+    would use the new `lease_ms`. There, put the calls and the change together in one `call_deferred`.
 - **Focus loss.** `on_focus_lost()` releases what each source holds (keys, actions, buttons, nonzero
   axes, source by source, through the refcounts) and sets it aside. It always sends these release
   events: whether Godot releases these inputs itself, when, and which ones depends on its version, the
@@ -1240,7 +1259,7 @@ behaviour the session table leaves open:
 - **Stats.** `stats()` holds only nonzero counters: the codec codes, `skipped`, the session codes
   (`no-hello`, `stale-epoch`, `duplicate`, `gap`, `rate`, `stale-timeout`), and per record
   `kind-refused`, `action-refused`, `kind-unsupported`, `undeclared-target`, `device-refused`,
-  `mouse-not-owner`, `repeat`, `unheld`. A dropped or ignored message also returns its code from
+  `mouse-not-owner`, `repeat`, `unheld`, and `reentrant-limit`. A dropped or ignored message also returns its code from
   `receive`.
 
 Porting notes (C++ module, C# / .NET hosts):

@@ -99,6 +99,10 @@ func release(source: String) -> void:
 	var slots: Dictionary = _slots.get(source, {})
 	var order: Array = slots.keys()
 	order.sort()
+	# A listener of `detached` finds the pads gone. The block is free only after the last signal, so
+	# that a listener's `block_device` does not lease it again.
+	_slots.erase(source)
+	var gone: Array[int] = []
 	for item_index in order.size():
 		var item: Variant = order[item_index]
 		var slot: int = item
@@ -107,8 +111,10 @@ func release(source: String) -> void:
 		users.erase(source)
 		if users.is_empty():
 			_users.erase(device)
-			detached.emit(device, source, slot)
-	_slots.erase(source)
+			gone.append(slot)
+	for slot in gone:
+		var device: int = slots[slot]
+		detached.emit(device, source, slot)
 	var block: int = _block_of.get(source, -1)
 	if block >= 0:
 		_blocks.erase(block)

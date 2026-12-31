@@ -319,27 +319,30 @@ func _focus_loss_releases() -> void:
 		_fail(where, "sent %s after the release" % str(got))
 
 
-## A synchronous `event_sink` that closes a source on its first event of `reassert()`: the source's
-## other controls stay released and the next source is still restored.
+## A synchronous `event_sink` that closes a source on its first event of `reassert()`: the close waits
+## until every source is restored, then releases all the controls of its own.
 func _reassert_closed_source() -> void:
 	var down: Dictionary = {"pressed": true, "keycode": 0, "key_label": 0}
 	var cases: Dictionary = {
 		"key": [
 			{"physical_keycode": 87}, {"physical_keycode": 68}, {"physical_keycode": 69},
-			"key 87/0/0 down", "key 87/0/0 up", "key 69/0/0 down", "key 69/0/0 up",
+			"key 87/0/0 down", "key 68/0/0 down", "key 69/0/0 down",
+			"key 87/0/0 up", "key 68/0/0 up", "key 69/0/0 up",
 		],
 		"action": [
 			{"action": ACTIONS[0]}, {"action": ACTIONS[1]}, {"action": ACTIONS[1]},
-			"action gsw_test_jump down 1.00", "action gsw_test_jump up 0.00",
-			"action gsw_test_right down 1.00", "action gsw_test_right up 0.00",
+			"action gsw_test_jump down 1.00", "action gsw_test_right down 1.00",
+			"action gsw_test_jump up 0.00", "action gsw_test_right up 0.00",
 		],
 		"joypad_button": [
 			{"button_index": 0}, {"button_index": 1}, {"button_index": 2},
-			"joy_button 64 0 down", "joy_button 64 0 up", "joy_button 68 2 down", "joy_button 68 2 up",
+			"joy_button 64 0 down", "joy_button 64 1 down", "joy_button 68 2 down",
+			"joy_button 64 0 up", "joy_button 64 1 up", "joy_button 68 2 up",
 		],
 		"joypad_motion": [
 			{"axis": 0, "axis_value": 0.75}, {"axis": 1, "axis_value": 0.75}, {"axis": 2, "axis_value": 0.75},
-			"joy_motion 64 0 0.7500", "joy_motion 64 0 0.0000", "joy_motion 68 2 0.7500", "joy_motion 68 2 0.0000",
+			"joy_motion 64 0 0.7500", "joy_motion 64 1 0.7500", "joy_motion 68 2 0.7500",
+			"joy_motion 64 0 0.0000", "joy_motion 64 1 0.0000", "joy_motion 68 2 0.0000",
 		],
 	}
 	var kinds: Array = cases.keys()
