@@ -1641,9 +1641,10 @@ bool frame_limit_reached() {
 }
 
 // SceneTree's process_frame opens an iteration. Each outermost draw closes one, also a force_draw
-// made before process_frame or beside the engine's own draw, so no drawn state is left out. An
-// iteration without a draw is closed by the next process_frame.
-void finish_iteration(bool drew) {
+// made before process_frame or beside the engine's own draw, so no drawn state is left out. While
+// the host does not draw, the engine's sync closes one for the viewers (on_after_sync). Any other
+// iteration without a draw is closed by the next process_frame, and publishes nothing.
+void finish_iteration(bool publish) {
   g_state.draw_pending = false;
   ++g_state.frames_total;
   frame_registry();
@@ -1651,7 +1652,7 @@ void finish_iteration(bool drew) {
   if (!g_state.armed) return;
   // The disarm waits for the next request point, so a further draw before it is over the limit.
   const bool full = frame_limit_reached();
-  if (!drew || full) {
+  if (!publish || full) {
     live_drain(g_state.frames_total);
     if (full) return;
   } else {
@@ -1668,6 +1669,8 @@ void on_process_frame() {
   if (!g_frame_registered || std::this_thread::get_id() != g_api_main) return;
   if (g_state.draw_pending) finish_iteration(false);
   g_state.draw_pending = true;
+  g_state.drew_before = g_state.drew;
+  g_state.drew = false;
   const auto frame_start_ns = frame_begin(true);
   if (g_state.standby && !g_state.api_pending_arm) {
     standby_frame(frame_start_ns);
@@ -1689,7 +1692,36 @@ void on_before_draw() {
 #endif
 
 void on_after_draw() {
+  // The pump runs only because the host does not draw, so a draw that its handler forces does not
+  // make it a drawing host: the finished iteration still goes out after sync.
+  if (!rs::predraw_pump_emitting()) g_state.drew = true;
   if (!g_root_finalized) finish_iteration(true);
+}
+
+namespace {
+bool in_physics_step() {
+  static EngineLookup<GDExtensionMethodBindPtr> lookup;
+  const auto bind =
+      lookup.get([] { return method_bind("Engine", "is_in_physics_frame", 36873697LL); });
+  bool inside = false;
+  return bind && call_value_getter(bind, singleton_object("Engine"), &inside, sizeof(inside)) &&
+         inside;
+}
+}  // namespace
+
+// The state is complete here: the frame's processing and deferred calls are done, and the next
+// physics step has not moved anything. Whether a draw follows is not known yet, so the iteration
+// before decides. When drawing resumes, that iteration therefore publishes here and at its draw.
+void on_after_sync() {
+  if (g_state.drew || g_state.drew_before) return;  // a drawing host stops here
+  if (g_root_finalized || !g_state.armed || !g_live.hub || g_live.stopped ||
+      !g_live.hub->has_viewer()) {
+    return;
+  }
+  // A script can call force_sync() anywhere. In a physics step it would show moved bodies with
+  // the values the last frame computed for the old ones.
+  if (in_physics_step()) return;
+  finish_iteration(true);
 }
 
 void on_shutdown() {

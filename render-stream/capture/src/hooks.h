@@ -56,6 +56,9 @@ bool hooks_image_payload_available();
 void hooks_set_main_thread();
 // Main thread only. Called after the original draw returns, while the hook is still active.
 void hooks_set_after_draw(void (*callback)());
+// The same after RenderingServer::sync, on an engine without a frame callback. Not called for a
+// sync inside a draw or inside this callback.
+void hooks_set_after_sync(void (*callback)());
 #if SCENEWIRE_DEV_PATHS
 void hooks_set_before_draw(void (*callback)());
 #endif
@@ -289,7 +292,7 @@ namespace grc {
 void hooks_attachment_release();
 void hooks_attachment_close();
 bool hooks_attachment_drained();
-// Main thread: a hooked draw is on the stack. It holds an attachment reader, so waiting for
+// Main thread: a hooked draw, or the callback of a hooked sync, is on the stack. It holds an attachment reader, so waiting for
 // hooks_attachment_drained() here would never end.
 bool hooks_in_draw();
 void hooks_attachment_open();

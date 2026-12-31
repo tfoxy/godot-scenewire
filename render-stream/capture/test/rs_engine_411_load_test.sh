@@ -73,9 +73,10 @@ run() {
 run standby ""
 run validate "" GRC_MODE=validate
 grep -q 'decision: validated' "$work/validate.log"
-run adopt "" GRC_MODE=arm GRC_ADOPT=arm GRC_PREDRAW_PUMP=0 GRC_STREAM_OUT="$work/adopt.bin" \
+run adopt "" GRC_MODE=arm GRC_ADOPT=arm GRC_STREAM_OUT="$work/adopt.bin" \
 	GRC_RESOURCE_STORE_DIR="$work/store"
 grep -q 'stream: open full=' "$work/adopt.log"
+grep -q 'predraw pump: connected' "$work/adopt.log"
 # Only a build with developer paths writes the evidence files.
 if [[ ${2:-1} == 1 ]]; then
 	grep -Eq '"nodes_added": *1,' "$work/adopt/result.json"

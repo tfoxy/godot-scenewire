@@ -3598,7 +3598,8 @@
     "global_shader_parameter_add": 446,
     "global_shader_parameter_remove": 447,
     "global_shader_parameter_set": 449,
-    "global_shader_parameter_set_override": 450
+    "global_shader_parameter_set_override": 450,
+    "sync": 458
   },
   "absent_slots": [
     "shader_create_from_code",
@@ -3824,7 +3825,8 @@
     "global_shader_parameter_set": ["global_shader_parameter_set"],
     "global_shader_parameter_set_override": [
       "global_shader_parameter_set_override"
-    ]
+    ],
+    "sync": ["sync"]
   },
   "anchor_selection": "all-non-pure-new-virtuals"
 }

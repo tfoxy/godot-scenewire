@@ -370,6 +370,8 @@ enum HookId : size_t {
   kGlobalShaderParameterRemove,
   kGlobalShaderParameterSet,
   kGlobalShaderParameterSetOverride,
+  // Only on an engine without a frame callback, see hooks_plan
+  kSync,
   kSkeletonCreate,
   kSkeletonAllocate,
   kSkeletonBone,
@@ -1391,6 +1393,7 @@ template <> void *thunk_ptr<kTextureSetPath>();
 template <> void *thunk_ptr<kSetCopyToBackbuffer>();
 template <> void *thunk_ptr<kSetCanvasGroupMode>();
 template <> void *thunk_ptr<kDraw>();
+template <> void *thunk_ptr<kSync>();
 template <> void *thunk_ptr<kMultimeshCreate>();
 template <> void *thunk_ptr<kMultimeshAllocateData>();
 template <> void *thunk_ptr<kMultimeshSetMesh>();

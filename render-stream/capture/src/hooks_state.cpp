@@ -443,6 +443,7 @@ const HookSpec kSpecs[] = {
     {kGlobalShaderParameterRemove, "global_shader_parameter_remove", thunk_ptr<kGlobalShaderParameterRemove>()},
     {kGlobalShaderParameterSet, "global_shader_parameter_set", thunk_ptr<kGlobalShaderParameterSet>()},
     {kGlobalShaderParameterSetOverride, "global_shader_parameter_set_override", thunk_ptr<kGlobalShaderParameterSetOverride>()},
+    {kSync, "sync", thunk_ptr<kSync>()},
     {kSkeletonCreate, "skeleton_create", thunk_ptr<kSkeletonCreate>()},
     {kSkeletonAllocate, "skeleton_allocate_data", thunk_ptr<kSkeletonAllocate>()},
     {kSkeletonBone, "skeleton_bone_set_transform_2d", thunk_ptr<kSkeletonBone>()},

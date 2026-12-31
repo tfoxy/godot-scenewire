@@ -585,12 +585,16 @@ void (*g_after_draw)() = nullptr;
 #if SCENEWIRE_DEV_PATHS
 void (*g_before_draw)() = nullptr;
 #endif
-int g_draw_depth = 0;  // main thread; a frame_pre_draw handler can call force_draw
+void (*g_after_sync)() = nullptr;
+// Main thread. A frame_pre_draw handler can call force_draw, and the callback after a sync counts
+// too: a handler it runs can call force_sync, force_draw or detach.
+int g_draw_depth = 0;
 }
 
 bool hooks_in_draw() { return g_draw_depth != 0; }
 
 void hooks_set_after_draw(void (*callback)()) { g_after_draw = callback; }
+void hooks_set_after_sync(void (*callback)()) { g_after_sync = callback; }
 #if SCENEWIRE_DEV_PATHS
 void hooks_set_before_draw(void (*callback)()) { g_before_draw = callback; }
 #endif
@@ -628,6 +632,19 @@ void hook_draw(void *self, bool swap_buffers, double frame_step) {
     if (g_draw_depth == 1 && g_after_draw) g_after_draw();
     --g_draw_depth;
   }
+}
+
+// The main loop calls sync in every iteration, after the frame's processing and before it decides
+// whether to draw. RenderingServer.force_sync() arrives here too.
+void hook_sync(void *self) {
+  OffmainGuard inflight;
+
+  bump(kSync);
+  original<void (*)(void *)>(kSync)(self);
+  if (!g_after_sync || std::this_thread::get_id() != g_main_thread || g_draw_depth != 0) return;
+  ++g_draw_depth;
+  g_after_sync();
+  --g_draw_depth;
 }
 
 void hook_viewport_set_default_texture_filter(void *self, RID viewport, int32_t filter) {
@@ -672,6 +689,7 @@ template <> void *thunk_ptr<kViewportSetCanvasStacking>() { return as_ptr(&Attac
 template <> void *thunk_ptr<kCanvasSetItemMirroring>() { return as_ptr(&AttachmentThunk<kCanvasSetItemMirroring, &hook_canvas_set_item_mirroring>::call); }
 template <> void *thunk_ptr<kCanvasSetItemRepeat>() { return as_ptr(&AttachmentThunk<kCanvasSetItemRepeat, &hook_canvas_set_item_repeat>::call); }
 template <> void *thunk_ptr<kCanvasSetParent>() { return as_ptr(&AttachmentThunk<kCanvasSetParent, &hook_canvas_set_parent>::call); }
+template <> void *thunk_ptr<kSync>() { return as_ptr(&AttachmentThunk<kSync, &hook_sync>::call); }
 template <> void *thunk_ptr<kDraw>() { return as_ptr(&AttachmentThunk<kDraw, &hook_draw>::call); }
 template <> void *thunk_ptr<kTextureProxyCreate>() { return as_ptr(&AttachmentThunk<kTextureProxyCreate, &hook_texture_proxy_create>::call); }
 template <> void *thunk_ptr<kTextureProxyUpdate>() { return as_ptr(&AttachmentThunk<kTextureProxyUpdate, &hook_texture_proxy_update>::call); }

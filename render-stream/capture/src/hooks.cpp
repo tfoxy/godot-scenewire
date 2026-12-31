@@ -833,6 +833,12 @@ bool hooks_plan(const Calibration &calib, HookPlan *plan) {
       --g_hooks_total;
       continue;
     }
+    if (spec.id == kSync && !engine_profile().sync_hook) {
+      // Neither planned nor omitted where the frame callback follows every iteration.
+      g_skipped[spec.id] = true;
+      --g_hooks_total;
+      continue;
+    }
     if (is_global_shader_hook(spec.id) && !g_canvas2d) {
       // Without GRC_CANVAS2D these are neither planned nor omitted.
       g_skipped[spec.id] = true;
@@ -1018,7 +1024,7 @@ std::map<std::string, uint64_t> hooks_method_counts() {
   std::map<std::string, uint64_t> out;
   for (const auto &spec : kSpecs) {
     if (is_global_shader_hook(spec.id) && !g_canvas2d) continue;  // no such hook in this run
-    if (spec.id >= kSkeletonCreate && g_skipped[spec.id]) continue;
+    if (spec.id >= kSync && g_skipped[spec.id]) continue;
     out[spec.name] = g_count[spec.id].load(std::memory_order_relaxed);
   }
   return out;

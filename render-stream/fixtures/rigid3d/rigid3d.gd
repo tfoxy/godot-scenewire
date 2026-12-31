@@ -49,6 +49,8 @@ var _invalid: String = ""
 var _restored: bool = false
 var _saved_mesh: Mesh
 var _saved_hud: Color
+var _undrawn: String = ""
+var _drawing: bool = true
 
 
 func _ready() -> void:
@@ -142,6 +144,8 @@ func _parse_arguments() -> bool:
 			_prelude = true
 		elif arg == "--local-input" and not _local_input:
 			_local_input = true
+		elif arg in ["--undrawn=loop", "--undrawn=low-processor"] and _undrawn.is_empty():
+			_undrawn = arg.trim_prefix("--undrawn=")
 		elif arg.begins_with("--camera-pose=") and not pose_seen:
 			pose_seen = true
 			var parts: PackedStringArray = arg.trim_prefix("--camera-pose=").split(",")
@@ -443,6 +447,28 @@ func _on_post_draw() -> void:
 		return
 	_last_png_version = _draw_version
 	_write("png", {"version": _draw_version, "frame": Engine.get_process_frames(), "path": filename})
+	if not _undrawn.is_empty() and _drawing:
+		_drawing = false
+		_stop_drawing.call_deferred()
+
+
+# The host keeps running and its window keeps the first picture. Players join after this row.
+func _stop_drawing() -> void:
+	if _undrawn == "loop":
+		RenderingServer.render_loop_enabled = false
+	else:
+		OS.low_processor_usage_mode = true
+	for i in range(10):
+		await get_tree().process_frame
+	_write("undrawn", {"drawn": Engine.get_frames_drawn()})
+
+
+func _advance() -> void:
+	_front.position.x += 0.75
+	_hud.color = Color.YELLOW
+	_step = 1
+	if not _record_state("advance", _adapter.notify_changed()):
+		_fail("advance registration refused")
 
 
 func _on_root_child(node: Node) -> void:
@@ -603,6 +629,12 @@ func _process(_delta: float) -> void:
 		return
 	if _version == 0:
 		return
+	if _take_control("advance"):
+		_write("undrawn", {"drawn": Engine.get_frames_drawn()})
+		_advance()
+	if _take_control("draw"):
+		_write("undrawn", {"drawn": Engine.get_frames_drawn()})
+		RenderingServer.render_loop_enabled = true
 	if _take_control("invalidate-camera"):
 		_invalidate("camera")
 	if _take_control("invalidate-geometry"):

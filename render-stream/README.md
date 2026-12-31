@@ -206,11 +206,24 @@ Every outermost draw publishes one state, so two draws in one process frame give
 As on the other engines, a change made in a `frame_post_draw` handler goes out with the draw that has
 just ended, although that draw did not show it.
 
-Viewers are served only while the host draws. When it stops drawing, for example with its window
-minimized, in low-processor mode or with the render loop off, a viewer that joins gets no picture and no
-error until the next draw, and a viewer that was not ready for the last drawn state keeps the one before
-it. A `--headless` host never draws by itself on 4.1.1, so it must call
-`RenderingServer.force_draw()` to send anything.
+While the host does not draw, for example with its window minimized, in low-processor mode with
+nothing changed, with the render loop off or under `--headless`, connected viewers still get every
+finished iteration, and a viewer that joins gets the current state. The capture then publishes from the
+engine's own `RenderingServer.sync` call, after `_process` and the deferred calls and before the next
+physics step. Four details follow from that:
+
+- The first iteration without a draw is not sent, and the first one that draws again is sent twice, once
+  before its draw.
+- A draw that a script forces is sent as well, at that moment. If a `frame_pre_draw` handler does so under
+  `--headless`, a viewer can get that state as its first one, before the finished iterations.
+- Without a connected viewer an iteration that does not draw publishes nothing, so a recording to a file
+  holds only drawn states.
+- `RenderingServer.force_sync()` is the same call. A script that uses it in the middle of `_process`
+  while the host does not draw can have that unfinished moment sent, and a viewer that was not ready again
+  in time then misses the finished one. In a physics step it sends nothing.
+
+`scripts/check-undrawn-411.ts <empty dir>` checks this on a headless host, and the live 3D runs `6` and
+`6l` compare the pictures.
 
 Not supported on 4.1.1:
 
@@ -220,6 +233,7 @@ Not supported on 4.1.1:
 | `GRC_RIGID3D` version 2, `GRC_CANVAS2D`              | refused by name                                                                                       |
 | MultiMeshes and particles in the 2D canvas           | the item is reported as `unsupported-op`, and the rest of the stream continues                        |
 | Meshes with 3D positions or normals in the 2D canvas | refused as `mesh-format`                                                                              |
+| Shaders and materials under `--headless`             | the engine creates none there: items are sent without them, and no error is given                     |
 | SubViewport contents                                 | the session says `"viewports": "unavailable"`                                                         |
 | Resources loaded before capture, found by path       | the search is off (`census-unavailable`): a late stream can lack textures and fonts it saw only by ID |
 | A shader that already existed and has a `#` line     | refused as `shader-adopt-include`                                                                     |

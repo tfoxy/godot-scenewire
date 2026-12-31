@@ -403,9 +403,7 @@ void pump_call(void * /*userdata*/, const GDExtensionConstVariantPtr * /*args*/,
   if (error != nullptr) {
     error->error = GDEXTENSION_CALL_OK;
   }
-  if (!g_pump_emitting.load(std::memory_order_acquire)) {
-    g_pump_fired.store(true, std::memory_order_release);  // the engine's own emission
-  }
+  predraw_pump_seen();
 }
 
 // LATE-PPM: a synthetic process shader's capture-reserved RID and code. An engine whose
@@ -595,18 +593,27 @@ PpmStats adopt_particles_stats() {
   return out;
 }
 
+void predraw_pump_seen() {
+  if (!g_pump_emitting.load(std::memory_order_acquire)) {
+    g_pump_fired.store(true, std::memory_order_release);  // the engine's own emission
+  }
+}
+
 bool predraw_pump_connect(std::string *why) {
   void *rs_singleton = singleton_object("RenderingServer");
-  g_pump_connect = method_bind("Object", "connect", 1518946055LL);
+  const bool plain_callable = g_iface.object_callbacks;
+  ObjectCallable plain(plain_callable ? g_callback_target : nullptr, "_rs_pre_draw");
+  g_pump_connect = method_bind("Object", "connect", plain_callable ? 1469446357LL : 1518946055LL);
   g_pump_disconnect = method_bind("Object", "disconnect", 1874754934LL);
   g_pump_emit = method_bind("Object", "emit_signal", 4047867050LL);
   if (rs_singleton == nullptr || g_pump_connect == nullptr || g_pump_emit == nullptr ||
-      g_iface.callable_custom_create2 == nullptr || g_iface.object_method_bind_call == nullptr ||
+      (plain_callable ? plain.ptr() == nullptr : g_iface.callable_custom_create2 == nullptr) ||
+      g_iface.object_method_bind_call == nullptr ||
       g_iface.get_variant_from_type_constructor == nullptr) {
     *why = "predraw-pump-unavailable";
     return false;
   }
-  if (!g_pump_made) {
+  if (!plain_callable && !g_pump_made) {
     GDExtensionCallableCustomInfo2 info;
     std::memset(&info, 0, sizeof(info));
     info.callable_userdata = &g_pump_userdata;
@@ -617,7 +624,8 @@ bool predraw_pump_connect(std::string *why) {
   }
   StringName signal("frame_pre_draw");
   const std::int64_t flags = 0;
-  const GDExtensionConstTypePtr args[3] = {signal.ptr(), g_pump_callable, &flags};
+  const GDExtensionConstTypePtr args[3] = {
+      signal.ptr(), plain_callable ? plain.ptr() : g_pump_callable, &flags};
   std::int64_t result = -1;
   g_iface.object_method_bind_ptrcall(g_pump_connect, rs_singleton, args, &result);
   g_pump_connected = result == 0;
@@ -638,14 +646,21 @@ void predraw_pump_disconnect() {
     return;
   }
   StringName signal("frame_pre_draw");
-  const GDExtensionConstTypePtr args[2] = {signal.ptr(), g_pump_callable};
+  ObjectCallable plain(g_iface.object_callbacks ? g_callback_target : nullptr, "_rs_pre_draw");
+  const GDExtensionConstTypePtr args[2] = {
+      signal.ptr(), g_iface.object_callbacks ? plain.ptr() : g_pump_callable};
   g_iface.object_method_bind_ptrcall(g_pump_disconnect, rs_singleton, args, nullptr);
   g_pump_connected = false;
 }
 
+bool predraw_pump_emitting() { return g_pump_emitting.load(std::memory_order_acquire); }
+
 bool predraw_pump_frame() {
   if (!g_pump_connected) {
     return false;
+  }
+  if (predraw_pump_emitting()) {
+    return false;  // a handler of this pump's own signal forced a draw, which closed an iteration
   }
   if (g_pump_fired.exchange(false, std::memory_order_acq_rel)) {
     return false;  // the engine drew this iteration (RenderingServer::draw emitted it)

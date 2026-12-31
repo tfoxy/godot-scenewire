@@ -31,7 +31,7 @@ bool gd_capture_register(Invoke invoke, bool singleton, std::string *why,
 // Register signal targets on the singleton for engines without custom Callables.
 std::uint64_t gd_capture_suppressed_signals();
 void *gd_capture_object_callbacks(void (*node_added)(void *), void (*tree_exiting)(),
-                                  void (*process_frame)());
+                                  void (*process_frame)(), void (*pre_draw)());
 void gd_capture_unregister();
 void gd_capture_emit(const Signal &signal);
 }

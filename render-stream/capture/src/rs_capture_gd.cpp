@@ -58,6 +58,7 @@ bool g_singleton = false;
 void (*g_node_added)(void *) = nullptr;
 void (*g_tree_exiting)() = nullptr;
 void (*g_process_frame)() = nullptr;
+void (*g_pre_draw)() = nullptr;
 std::uint64_t g_suppressed_signals = 0;
 struct Var {
   Variant v;
@@ -765,11 +766,12 @@ bool gd_capture_register(Invoke invoke, bool singleton, std::string *why,
 std::uint64_t gd_capture_suppressed_signals() { return g_suppressed_signals; }
 
 void *gd_capture_object_callbacks(void (*node_added)(void *), void (*tree_exiting)(),
-                                  void (*process_frame)()) {
+                                  void (*process_frame)(), void (*pre_draw)()) {
   if (!g_object || !g_iface.object_callbacks) return nullptr;
   g_node_added = node_added;
   g_tree_exiting = tree_exiting;
   g_process_frame = process_frame;
+  g_pre_draw = pre_draw;
   g_suppressed_signals = 0;
   StringName cls(kClass), added("_rs_node_added"), exiting("_rs_tree_exiting");
   Prop node(kObject, "node");
@@ -809,6 +811,10 @@ void *gd_capture_object_callbacks(void (*node_added)(void *), void (*tree_exitin
   StringName process("_rs_process_frame");
   mi.name = const_cast<void *>(process.ptr());
   mi.method_userdata = &g_process_frame;
+  f.register_method(g_iface.library, cls.ptr(), &mi);
+  StringName pre_draw_name("_rs_pre_draw");
+  mi.name = const_cast<void *>(pre_draw_name.ptr());
+  mi.method_userdata = &g_pre_draw;
   f.register_method(g_iface.library, cls.ptr(), &mi);
   return g_object;
 }

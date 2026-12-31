@@ -41,6 +41,8 @@ type Row = {
   recipient: string;
   transition: number;
   ok: boolean;
+  drawn: number;
+  process_frame: number;
   neutral: boolean;
 };
 type Click = [string, number, number];
@@ -71,10 +73,15 @@ const plans = {
   "3g": { ...refusal, late: "3" },
   "4": { states: "01234", expected: "01234", clicks: [], late: "" },
   "5": { states: "0", expected: "0", clicks: [], late: "" },
+  // The host stops drawing after state 0, by the render loop switch (6) or
+  // in low-processor mode (6l). The player joins then.
+  "6": { states: "01", expected: "01", clicks: [], late: "" },
+  "6l": { states: "01", expected: "01", clicks: [], late: "" },
 };
 const plan = plans[run as keyof typeof plans] ?? plans["1"];
 const { states, expected, clicks } = plan;
 const emptyHost = run === "3g";
+const undrawn = run?.startsWith("6");
 const turned = run === "4" || run === "5";
 const materials = run === "2" || run === "4";
 
@@ -486,6 +493,11 @@ async function play() {
       players.push(p);
       return p;
     }
+    if (undrawn)
+      await until(
+        "host without draws",
+        (host) => of(host, "undrawn").length > 0,
+      );
     const first = join(
       "receiver",
       emptyHost ? expected.slice(0, -1) : expected,
@@ -619,6 +631,15 @@ async function play() {
         );
       } else if (!send) {
         control("advance");
+        if (run === "6") {
+          // The changed picture arrives first. The host draws its own later.
+          await until("changed state without a draw", (host) =>
+            of(rows(journal(first.name)), "draw").some(
+              (r) => version(host, r) === 2,
+            ),
+          );
+          control("draw");
+        }
       } else {
         step = `click ${i + 1}`;
         const [, x, y] = clicks[i];
@@ -680,6 +701,14 @@ async function play() {
       "host versions",
     );
     checkClicks(final, clicks);
+    if (undrawn) {
+      const drawn = new Set(of(final, "undrawn").map((r) => r.drawn));
+      assert.equal(drawn.size, 1, "the host drew");
+      // One frame publishes twice: the first drawn one, once before its draw.
+      const frames = of(final, "sample").map((r) => r.process_frame);
+      const again = frames.filter((f, i) => f === frames[i - 1]);
+      assert.equal(again.length, 1, "frames published twice");
+    }
     console.log(`run ${run} passed`);
   } finally {
     input?.stopKeepalive();

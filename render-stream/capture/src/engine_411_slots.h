@@ -80,7 +80,8 @@ inline constexpr EngineSlot kGodot411Slots[] = {
   {"canvas_light_set_blend_mode", 451}, {"canvas_light_set_shadow_enabled", 452},
   {"global_shader_parameter_add", 467}, {"global_shader_parameter_remove", 468},
   {"global_shader_parameter_set", 470}, {"global_shader_parameter_set_override", 471},
-  {"free", 476}, {"draw", 478}, {"get_default_clear_color", 501},
+  {"free", 476}, {"draw", 478}, {"sync", 479},
+  {"get_default_clear_color", 501},
 };
 
 inline constexpr std::string_view kGodot411AbsentSlots[] = {

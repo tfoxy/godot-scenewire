@@ -152,6 +152,10 @@ struct State {
 
   uint64_t frames_total = 0;
   bool draw_pending = false;  // process_frame ran and no draw has returned yet
+  // Without a frame callback: whether a draw returned since the last process_frame, and between
+  // the two before it. A publish without a draw clears draw_pending too, so these stand apart.
+  bool drew = true;
+  bool drew_before = true;
   uint64_t frames_armed = 0;
 
   std::string display_server;
@@ -740,6 +744,7 @@ void on_process_frame();
 void on_before_draw();
 #endif
 void on_after_draw();
+void on_after_sync();
 bool scene_frame_callback(bool connect);
 extern bool root_exit_connected;  // made at load only; without it nothing stops a late signal
 
@@ -942,6 +947,7 @@ inline bool attachment_callbacks(bool frame) {
     if (frame == g_frame_registered) return true;
     if (!g_root_finalized && !scene_frame_callback(frame)) return false;
     hooks_set_after_draw(frame ? on_after_draw : nullptr);
+    hooks_set_after_sync(frame ? on_after_sync : nullptr);
 #if SCENEWIRE_DEV_PATHS
     hooks_set_before_draw(frame ? on_before_draw : nullptr);
 #endif

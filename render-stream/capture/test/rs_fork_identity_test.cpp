@@ -227,8 +227,8 @@ void official_411() {
   }
   check(record.placeholder_kind == "code" && record.pure_placeholder == 0x385bc50,
         "4.1.1 has a code placeholder");
-  check(table.wanted_slots.size() == 162 && profile && profile->slot_total == 162,
-        "4.1.1 table and profile have 162 slots");
+  check(table.wanted_slots.size() == 163 && profile && profile->slot_total == 163,
+        "4.1.1 table and profile have 163 slots");
   for (const auto &[key, index] : table.wanted_slots) {
     check(record.slot(key) == index + 21, "4.1.1 record matches table for " + key);
   }
@@ -246,7 +246,7 @@ void official_411() {
     std::erase_if(calib.slots, [](const auto &entry) { return entry.first == "skeleton_create"; });
   };
   omit_skeleton(record);
-  refused(live(record, server, server.fp), "slot-mask-mismatch", "161 slots, not 162",
+  refused(live(record, server, server.fp), "slot-mask-mismatch", "162 slots, not 163",
           "4.1.1 missing skeleton_create");
 
   const auto old_table = load("godot-4.5.1-rendering-server.json");

@@ -494,7 +494,7 @@ void initialize(void * /*userdata*/, GDExtensionInitializationLevel level) {
     }
     if (g_iface.object_callbacks) {
       void *target = cap::gd_capture_object_callbacks(rs::adopt_node_added, on_shutdown,
-                                                     on_process_frame);
+                                                     on_process_frame, rs::predraw_pump_seen);
       scene_callback_target = target;
       rs::adopt_set_callback_target(target);
       void *loop = nullptr, *root = nullptr;

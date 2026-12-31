@@ -3,6 +3,7 @@
 // carry are counted in counters.json.
 #include <cstdio>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "abi.h"
@@ -217,6 +218,41 @@ void in_draw(const Calibration &calib, const HookPlan &plan) {
   check(g_drawing.originals == 2 && g_drawing.after == 1, "one callback for the outermost draw");
 }
 
+// The callback after sync counts as a draw for detach(), and no sync inside a draw or inside the
+// callback itself starts another.
+struct Syncing {
+  void (*hook)(void *) = nullptr;
+  int originals = 0, after = 0;
+} g_syncing;
+
+void after_sync(const Calibration &calib, const HookPlan &plan) {
+  for (const auto &r : plan.replacements) {
+    if (r.index != static_cast<std::size_t>(calib.slot("sync"))) continue;
+    *r.original_out = reinterpret_cast<void *>(+[](void *) { ++g_syncing.originals; });
+    g_syncing.hook = reinterpret_cast<decltype(g_syncing.hook)>(r.hook);
+    check(!r.standby, "sync is hooked only while armed");
+  }
+  check(g_syncing.hook != nullptr, "4.1.1 plans the sync hook");
+  if (!g_syncing.hook) return;
+  g_syncing.hook(nullptr);
+  hooks_set_after_sync([] {
+    ++g_syncing.after;
+    check(hooks_in_draw() && g_syncing.originals == 2 * g_syncing.after, "called after the engine's sync");
+    g_syncing.hook(nullptr);
+    g_drawing.hook(nullptr, false, 0);
+  });
+  hooks_set_after_draw([] { check(false, "a draw inside the callback closes nothing"); });
+  g_syncing.hook(nullptr);
+  check(!hooks_in_draw(), "no draw after the sync returned");
+  std::thread([] { g_syncing.hook(nullptr); }).join();
+  check(g_syncing.after == 1 && g_syncing.originals == 4, "one callback, on the main thread only");
+  hooks_set_after_draw([] { g_syncing.hook(nullptr); });
+  g_drawing.hook(nullptr, false, 0);
+  check(g_syncing.after == 1, "no callback for a sync inside a draw");
+  hooks_set_after_draw(nullptr);
+  hooks_set_after_sync(nullptr);
+}
+
 void run_411() {
   Calibration calib;
   std::string error;
@@ -236,6 +272,7 @@ void run_411() {
   signatures_411(calib, plan);
 #endif
   in_draw(calib, plan);
+  after_sync(calib, plan);
   unavailable_viewports();
   unavailable_draw(calib, plan, "canvas_item_add_multimesh", hooks_multimesh_planned());
   unavailable_draw(calib, plan, "canvas_item_add_particles", hooks_particles_planned());
@@ -248,6 +285,7 @@ void run_451() {
     check(false, "4.5.1 table arms");
     return;
   }
+  check(!hooks_method_counts().contains("sync"), "no sync hook where the engine has a frame callback");
   s.slot<decltype(&size_451)>(0)(&s, RID{7}, 640, 480);
   check(g_call.rid == 7 && g_call.width == 640 && g_call.height == 480, "4.5.1 viewport size");
   s.slot<decltype(&time_451)>(1)(&s, RID{8}, 1.5f);

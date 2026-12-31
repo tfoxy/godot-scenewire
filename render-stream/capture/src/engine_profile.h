@@ -122,6 +122,8 @@ struct EngineProfile {
   // the canvas's child entry (renderer_canvas_cull.h:128-134), so a reparent ends it. The copies
   // cannot be said by lists per item: the mirrored items are published once.
   bool canvas_entry_mirroring = false;
+  // No frame callback after each iteration: process_frame, the draw and `sync` stand in for it.
+  bool sync_hook = false;
 
   constexpr bool accepts_version(std::string_view version) const {
     return version == exact_version ||
@@ -304,6 +306,7 @@ inline constexpr EngineProfile kGodot411{
     .legacy_scene_api = true,
     .gdscript_warning_ignore_start = false,
     .canvas_entry_mirroring = true,
+    .sync_hook = true,
 };
 
 // --- Godot 4.7.2, official build only ----------------------------------------------------

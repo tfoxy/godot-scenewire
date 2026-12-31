@@ -386,6 +386,7 @@ FAMILIES = {
     "canvas_item_set_copy_to_backbuffer": "canvas_item_state",
     "canvas_item_set_canvas_group_mode": "canvas_item_state",
     "draw": "frame",
+    "sync": "frame",
     "multimesh_create": "multimesh",
     "multimesh_allocate_data": "multimesh",
     "multimesh_set_mesh": "multimesh",
@@ -1437,6 +1438,18 @@ ABSENT_SLOTS = {
 }
 
 
+# Calls wanted from one engine only, named by its absence set. Every other engine's table and
+# record stay as they are.
+EXTRA_SLOTS = {
+    # The capture publishes from it when the engine does not draw: 4.1.1 has no frame callback.
+    "4.1.1": (("sync", ("sync",)),),
+}
+
+
+def wanted_slots(absent_set: str | None) -> list:
+    return [*WANTED_SLOTS, *EXTRA_SLOTS.get(absent_set, ())]
+
+
 def absence_set(document: dict, requested: str | None = None) -> str | None:
     """Accept only an entire named set, never arbitrary omissions from a file."""
     if "absent_slots" not in document:
@@ -1468,7 +1481,7 @@ def wanted_indices(new_slots: list[dict], prefix: int, abstract_class: str,
             )
         index_by_name[name] = prefix + i
     wanted = {}
-    for key, accepted in WANTED_SLOTS:
+    for key, accepted in wanted_slots(absent_set):
         match = next((name for name in accepted if name in index_by_name), None)
         if key in ABSENT_SLOTS.get(absent_set, ()):
             if match is not None:
@@ -1487,8 +1500,8 @@ def wanted_indices(new_slots: list[dict], prefix: int, abstract_class: str,
     return wanted
 
 
-def wanted_aliases(wanted: dict[str, int]) -> dict[str, list[str]]:
-    aliases = {key: list(accepted) for key, accepted in WANTED_SLOTS if key in wanted}
+def wanted_aliases(wanted: dict[str, int], absent_set: str | None = None) -> dict[str, list[str]]:
+    aliases = {key: list(accepted) for key, accepted in wanted_slots(absent_set) if key in wanted}
     batch = "skeleton_set_bone_transforms_2d"
     if batch in wanted:
         aliases[batch] = [batch]
@@ -1510,7 +1523,7 @@ def build_abi_table(header_path: str, abstract_class: str, defines: set[str],
         "virtuals": virtuals,
         "wanted_slots": wanted,
         **({"absent_slots": list(ABSENT_SLOTS[absent_set])} if absent_set else {}),
-        "wanted_slot_aliases": wanted_aliases(wanted),
+        "wanted_slot_aliases": wanted_aliases(wanted, absent_set),
         "anchor_selection": ANCHOR_SELECTION,
     }
 
@@ -1552,7 +1565,7 @@ def load_abi_table(path: str, abstract_class: str, defines: set[str]) -> dict:
                 raise ValueError("invalid virtual declaration")
         new_slots = [v for v in virtuals if not v["override"] and not v["destructor"]]
         wanted = table["wanted_slots"]
-        if table["wanted_slot_aliases"] != wanted_aliases(wanted):
+        if table["wanted_slot_aliases"] != wanted_aliases(wanted, absence_set(table)):
             raise ValueError("wanted slot aliases differ from accepted header names")
         if (not isinstance(wanted, dict) or any(type(v) is not int for v in wanted.values())
                 or wanted != wanted_indices(new_slots, 0, abstract_class, absence_set(table))):

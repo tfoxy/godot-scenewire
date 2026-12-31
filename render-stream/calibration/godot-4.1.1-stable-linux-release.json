@@ -181,7 +181,8 @@
     "global_shader_parameter_add": 467,
     "global_shader_parameter_remove": 468,
     "global_shader_parameter_set": 470,
-    "global_shader_parameter_set_override": 471
+    "global_shader_parameter_set_override": 471,
+    "sync": 479
   },
   "absent_slots": [
     "shader_create_from_code",

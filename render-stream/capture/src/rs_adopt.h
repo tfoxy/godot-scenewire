@@ -879,6 +879,10 @@ void predraw_pump_disconnect();
 // The frame callback, before the snapshot: emits frame_pre_draw when the engine did not this
 // iteration (true: the pump fired), then clears the flag.
 bool predraw_pump_frame();
+// The pump's own signal is being delivered.
+bool predraw_pump_emitting();
+// The signal's listener on an engine without custom Callables (gd_capture_object_callbacks).
+void predraw_pump_seen();
 
 }  // namespace rs
 }  // namespace grc

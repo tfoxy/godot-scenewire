@@ -68,6 +68,8 @@ def main():
             for name in calibrate.ABSENT_SLOTS["4.1.1"]:
                 if name != keep:
                     text = text.replace(f" {name}(", f" replacement_{name}(")
+            # The one call wanted only here takes an unused place, so the slots stay the binary's.
+            text = text.replace(" replacement_viewport_set_use_hdr_2d(", " sync(")
             if omit:
                 text = text.replace(f" {omit}(", f" replacement_{omit}(")
             path = root / "older.h"
@@ -78,6 +80,11 @@ def main():
             result = invoke("--emit-abi-table", "--absent-set", "4.1.1",
                             "--header", older_header(omit="skeleton_create"), tool=args.tool)
             require(result.returncode == 2 and "skeleton_create not declared" in result.stderr, result.stderr)
+
+        def sync_absent():
+            result = invoke("--emit-abi-table", "--absent-set", "4.1.1",
+                            "--header", older_header(omit="sync"), tool=args.tool)
+            require(result.returncode == 2 and "sync not declared" in result.stderr, result.stderr)
 
         def listed_but_declared():
             result = invoke("--emit-abi-table", "--absent-set", "4.1.1",
@@ -93,6 +100,7 @@ def main():
                     result.stderr)
 
         test("unlisted absence", unlisted_absence)
+        test("sync required on 4.1.1", sync_absent)
         test("listed but declared", listed_but_declared)
         test("absence set on another engine", wrong_engine)
 

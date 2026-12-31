@@ -295,7 +295,8 @@ bash render-stream/scripts/validate-increment.sh [--base main] [--out DIR] \
   The default host is Godot 4.5.1. With capture and the receiver extension built, run
   `bash render-stream/scripts/run-rigid3d-live.sh --host 4.1.1 <out> [run ...]` to use the cached
   Godot 4.1.1 editor and release template with the same 4.8 receiver. It defaults to cases
-  `1`, `3`, `3g` and `5`. Case `5` checks the initial boxes and HUD with a turned camera and no
+  `1`, `3`, `3g`, `5`, `6` and `6l`. In `6` and `6l`, for 4.1.1 only, the host stops drawing before the
+  player joins, by the render loop switch and in low-processor mode. Case `5` checks the initial boxes and HUD with a turned camera and no
   clicks. Cases `2` and `4` require rigid3d version 2 and the 4.5.1 host.
 - `input-godot` runs the input addon's Godot self-tests (`pnpm test:input-godot`).
 - `canvas-pixel` builds the canvas-items test wasm and runs
