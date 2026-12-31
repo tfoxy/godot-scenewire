@@ -40,9 +40,14 @@ import {
   staticOneShotExpired,
   staticWarmSeconds,
 } from "./godot/particles";
+import {
+  ParticlePrograms,
+  type ProgramHost,
+  type ProgramMaterial,
+} from "./particle-programs";
 
 /** The wasm module's particles surface (`GswRs`). */
-export interface ParticlesHost {
+export interface ParticlesHost extends ProgramHost {
   particles_sync(): string;
   /** Output curve arena from the last sync; offsets and lengths are in floats. */
   particles_curves_ptr?(): number;
@@ -68,7 +73,7 @@ interface WireFloats {
   emitter_velocity: number[];
 }
 
-interface WireEmitter {
+export interface WireEmitter {
   id: number;
   version: number;
   emitting: boolean;
@@ -79,6 +84,7 @@ interface WireEmitter {
   fractional_delta: boolean;
   local: boolean;
   draw_order: GodotGpuEmitterConfig["drawOrder"];
+  align?: number;
   trails: boolean;
   seed: number;
   restarts: number;
@@ -88,7 +94,8 @@ interface WireEmitter {
   f?: WireFloats;
 }
 
-interface WireMaterial {
+export interface WireMaterial {
+  program?: ProgramMaterial;
   id: number;
   version: number;
   /** Its key comes from process shader code not held yet (still loading, or unavailable): its
@@ -142,6 +149,7 @@ export interface ParticlesEvidence {
   settling_steps: number;
   /** Emitters with no keyed process material (nothing GSW can simulate): not drawn. */
   unsimulated: number;
+  refused_programs?: { hash: string; reason: string }[];
   approximate_features: string[];
 }
 
@@ -190,6 +198,19 @@ export const CLIENT_PARTICLE_PACING: ParticleBurstPacing = {
 };
 
 export class GswParticles {
+  private gpu?: ParticlePrograms;
+
+  /** A successful draw can still have skipped execution during fast-forward. */
+  consumed(): void {
+    this.gpu?.consumed();
+  }
+
+  restored(): boolean {
+    if (!this.gpu) return false;
+    this.gpu.reset(this.staticParticles);
+    return true;
+  }
+
   private readonly held = new Map<number, Held>();
   private readonly materials = new Map<
     number,
@@ -234,6 +255,7 @@ export class GswParticles {
   setStaticParticles(on: boolean): void {
     if (on === this.staticParticles || this.disposed) return;
     this.staticParticles = on;
+    this.gpu?.setStatic(on);
     this.stopIdle();
     this.lastTime = Number.NaN;
     for (const h of this.held.values()) {
@@ -276,7 +298,7 @@ export class GswParticles {
   expire(g: ParticlesHost, memory?: WebAssembly.Memory): boolean {
     if (!this.staticParticles || this.sabotage === "static-never-expires")
       return false;
-    let uploaded = false;
+    let uploaded = this.gpu?.expire() ?? false;
     for (const [id, h] of this.held) {
       if (!h.sim || h.expired || h.firstEmitting === null) continue;
       if (!staticOneShotExpired(h.sim.config, this.seconds() - h.firstEmitting))
@@ -296,7 +318,7 @@ export class GswParticles {
         uploaded = true;
       }
     }
-    if (!this.settling) this.stopIdle();
+    if (!this.cpuSettling) this.stopIdle();
     return uploaded;
   }
 
@@ -308,6 +330,7 @@ export class GswParticles {
 
   dispose(): void {
     this.disposed = true;
+    this.gpu?.dispose();
     this.stopIdle();
   }
 
@@ -320,14 +343,14 @@ export class GswParticles {
 
   private scheduleIdle(g: ParticlesHost, memory?: WebAssembly.Memory): void {
     const idle = this.pacing.idle;
-    if (!this.settling || this.page?.hidden) this.stopIdle();
+    if (!this.cpuSettling || this.page?.hidden) this.stopIdle();
     if (
       !idle ||
       this.cancelIdle ||
       this.disposed ||
       this.idlePaused ||
       this.page?.hidden ||
-      !this.settling
+      !this.cpuSettling
     )
       return;
     const generation = this.idleGeneration;
@@ -378,9 +401,19 @@ export class GswParticles {
           };
         }
       }
+      if (!this.gpu && parsed.materials.some((m) => m.program)) {
+        this.gpu = new ParticlePrograms(
+          g,
+          this.evidence,
+          this.seconds,
+          this.staticParticles,
+          (id) => this.held.get(id)?.firstEmitting ?? null,
+          sameStaticShape,
+        );
+      }
       this.sync(parsed);
     }
-    if (!this.settling) this.stopIdle();
+    if (!this.cpuSettling) this.stopIdle();
   }
 
   /** Sync with the accepted state, step every emitter by the host's time and upload. With the
@@ -402,6 +435,7 @@ export class GswParticles {
     const n = Math.max(1, Math.ceil(span / PARTICLE_MAX_SLICE_S));
     const sliceDelta = span / n;
     const startTime = t - span;
+    this.gpu?.run(t, dt, n, sliceDelta);
     const yieldNow = this.slice();
     for (const [id, h] of this.held) {
       const freshStart = h.freshStart;
@@ -479,6 +513,10 @@ export class GswParticles {
 
   /** Whether an emitter is mid-burst (drawn as nothing until `step` or `settle` finishes it). */
   get settling(): boolean {
+    return this.cpuSettling || this.gpu?.settling === true;
+  }
+
+  private get cpuSettling(): boolean {
     for (const h of this.held.values())
       if (!h.expired && (h.warmPending || h.sim?.settling)) return true;
     return false;
@@ -488,7 +526,10 @@ export class GswParticles {
    * progress continue in the same slice, with no time passing, and an emitter whose burst ends
    * uploads its instances. True when one did: the core's `reapply` then draws it. */
   settle(g: ParticlesHost, memory?: WebAssembly.Memory): boolean {
-    const uploaded = this.settleChunk(g, memory, this.pacing.sliceMs);
+    const expired = this.gpu?.expire() ?? false;
+    const gpu = this.gpu?.run(g.shader_time()) ?? false;
+    const uploaded =
+      this.settleChunk(g, memory, this.pacing.sliceMs) || gpu || expired;
     this.scheduleIdle(g, memory);
     return uploaded;
   }
@@ -663,7 +704,14 @@ export class GswParticles {
         touched.has(h.wire.material)
       )
         changed.set(id, h.wire);
-    for (const e of changed.values()) this.apply(e);
+    for (const e of changed.values()) {
+      this.gpu?.apply(
+        e,
+        e.material === null ? undefined : this.materials.get(e.material)?.wire,
+      );
+      this.apply(e);
+    }
+    this.gpu?.sync(live);
     this.evidence.approximate_features = [...this.features].sort();
   }
 
@@ -689,7 +737,11 @@ export class GswParticles {
       };
       this.held.set(e.id, h);
       if (!cfg) {
-        this.evidence.unsimulated++;
+        if (
+          e.material === null ||
+          !this.materials.get(e.material)?.wire.program
+        )
+          this.evidence.unsimulated++;
         return;
       }
       this.make(h, cfg, e);
@@ -706,7 +758,10 @@ export class GswParticles {
       h.freshStart = true;
     } else if (!e.emitting) h.firstEmitting = null;
     h.wire = e;
-    if (this.suspended(e.material)) {
+    if (
+      this.suspended(e.material) ||
+      (e.material !== null && this.materials.get(e.material)?.wire.program)
+    ) {
       // Its old simulated output goes (the wasm dropped the buffer); the code's arrival makes a
       // fresh simulation.
       if (h.sim) this.evidence.particles_freed++;

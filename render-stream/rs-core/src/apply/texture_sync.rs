@@ -116,6 +116,28 @@ impl Applier {
         prof::add(prof::PREPARE, t);
     }
 
+    /// Keep the unquantized payloads for the same samplers that `needed` will fetch.
+    pub fn sync_particle_requests(&mut self, store: &mut PayloadStore) {
+        if self.names.particle_payloads.is_empty() && store.particles.requested.is_empty() {
+            return;
+        }
+        let requested = self
+            .names
+            .particle_payloads
+            .iter()
+            .filter_map(|&(h, precise)| precise.then_some(h))
+            .collect();
+        store.set_particle_requests(requested, |hash| {
+            self.uploaded_hashes.insert(hash);
+        });
+    }
+
+    /// The canvas upload may already have consumed the release notification.
+    pub fn particle_texture_uploaded(&mut self, store: &mut PayloadStore, hash: Hash) {
+        store.particles.precise.insert(hash);
+        self.uploaded_hashes.insert(hash);
+    }
+
     /// Whether texture `id` is named: drawn by a command of the accepted state, or named by a
     /// material or canvas texture (an entry only listed in the texture table is not).
     pub fn texture_named(&self, id: Id) -> bool {
@@ -127,6 +149,24 @@ impl Applier {
     /// Call after [`Applier::prepare`]; empty once `apply` ran.
     pub fn prepared_textures(&self) -> impl Iterator<Item = Id> + '_ {
         self.pending.iter().copied()
+    }
+
+    pub fn particle_texture_ready(
+        &self,
+        state: &ResolvedState,
+        id: Id,
+        store: &PayloadStore,
+    ) -> bool {
+        let Some(t) = state.textures.get(&id) else {
+            return false;
+        };
+        let Some(sel) = self.delivery.select(t) else {
+            return false;
+        };
+        self.resident
+            .get(&id)
+            .is_some_and(|r| r.hash == Some(sel.hash) || kept_hash(&self.delivery, r, t).is_some())
+            || store.has_pixels(&sel.hash)
     }
 
     fn texture_upload_hash(&self, state: &ResolvedState, id: &Id) -> Option<Hash> {
@@ -187,6 +227,18 @@ impl Applier {
         // PSE: a process material that sets a switch uniform
         // keys from its shader's declarations, so that shader's code is fetched too.
         if !state.particles.is_empty() {
+            for &(h, precise) in &self.names.particle_payloads {
+                if precise {
+                    if !store.particles.precise.contains(&h)
+                        && !store.textures.get(&h).is_some_and(|px| px.floats.is_some())
+                        && !out.contains(&h)
+                    {
+                        out.push(h);
+                    }
+                } else {
+                    push(h, out);
+                }
+            }
             for h in particles::switch_candidate_shader_hashes(state) {
                 push(h, out);
             }

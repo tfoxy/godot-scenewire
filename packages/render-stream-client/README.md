@@ -365,6 +365,18 @@ Check `client.stats().staticCache`. An empty `background.markedRoots` means the 
 no matching group or supplied no marked root. The `roots` entries report `pending`, `baked`
 or `live`, with a fallback `reason` when available.
 
+## Particle process shaders
+
+The client runs custom particle process shaders on WebGL2. Emitters sharing a code hash
+share a program. Simulation starts once the program links and its textures are ready.
+A withheld or refused shader leaves the emitter undrawn. Particle evidence records the
+reason once per code hash, or by shader ID when playback omits the hash.
+
+During preprocessing and process requests, emitters take turns using a shared budget of
+200,000 particle updates per frame. An emitter larger than the budget can run one pass
+when it goes first. Ordinary simulation steps run in full. Godot's built-in process
+materials continue to use the CPU simulation.
+
 ## Static GPU particles
 
 `staticParticles: true` warms each GPU emitter to a representative frame, uploads it once, and

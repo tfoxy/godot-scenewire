@@ -3,6 +3,7 @@ use crate::cover::{self, CoverFacts, ProgramFacts, PxRect};
 use crate::{Draw, DrawList, InstancedDraw, Ranges, DRAW_INSTANCED, DRAW_SCISSOR, DRAW_SCREEN_OPS};
 
 pub(super) struct Content {
+    particle: Option<crate::ParticleRange>,
     draw: Draw,
     instanced: Option<InstancedDraw>,
     vertices: (u32, u32),
@@ -60,6 +61,8 @@ impl ContentCache {
             let stale = self.draws.get(d).is_none_or(|c| {
                 c.draw != draw
                     || c.instanced != instanced
+                    || c.particle
+                        != instanced.and_then(|r| list.particle_ranges.get(&r.first).copied())
                     || hits(
                         &list.dirty.indices,
                         (
@@ -194,9 +197,13 @@ impl Content {
         }
         if draw.flags & DRAW_INSTANCED != 0 {
             if let Some(r) = instanced {
-                let from = (r.first as usize).min(list.instances.len());
-                let to = (from + r.count as usize).min(list.instances.len());
-                h.bytes(bytemuck::cast_slice(&list.instances[from..to]));
+                if let Some(gpu) = list.particle_ranges.get(&r.first) {
+                    h.bytes(bytemuck::bytes_of(&gpu.stamp()));
+                } else {
+                    let from = (r.first as usize).min(list.instances.len());
+                    let to = (from + r.count as usize).min(list.instances.len());
+                    h.bytes(bytemuck::cast_slice(&list.instances[from..to]));
+                }
             } else {
                 h.word(0);
             }
@@ -204,6 +211,7 @@ impl Content {
         Self {
             draw,
             instanced,
+            particle: instanced.and_then(|r| list.particle_ranges.get(&r.first).copied()),
             vertices: (base, end),
             items,
             hash: h,

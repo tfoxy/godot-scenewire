@@ -528,3 +528,69 @@ impl CanvasItemsTestHarness {
         self.executor.gl_error()
     }
 }
+
+#[wasm_bindgen]
+impl CanvasItemsTestHarness {
+    pub fn begin_particle_program(&mut self, id:u32, json:&str)->Result<(),JsValue>{
+        self.executor.begin_particle_program(id,json).map_err(js)
+    }
+    pub fn particle_status(&self,id:u32)->String{self.executor.particle_status(id)}
+    pub fn queue_particles(&mut self,json:&str)->Result<(),JsValue>{
+        self.executor.queue_particles(json).map_err(js)
+    }
+    pub fn retain_particle_texture(&mut self, emitter: u32, binding: u32, tex: u32) {
+        self.executor
+            .retain_particle_texture(emitter, binding, tex, &self.list);
+    }
+    pub fn release_particle_texture(&mut self, emitter: u32, binding: u32) {
+        self.executor.release_particle_texture(emitter, binding);
+    }
+    pub fn free_particle_state(&mut self, emitter: u32) {
+        self.executor.free_particle_state(emitter);
+    }
+    pub fn particle_pins(&self) -> usize {
+        self.executor.particle_pins()
+    }
+    pub fn particle_fixtures(&mut self)->Result<(),JsValue>{
+        self.list=DrawList::new(Default::default());
+        self.list.upload_half_texture(17,1,6,bytemuck::cast_slice(&[[0x4100u16,0,0,0];6]));
+        let mut rf=[[0f32;4];6];
+        rf[5][0]=1.000_01;
+        self.executor.particle_texture("rf",1,6,bytemuck::cast_slice(&rf),false).map_err(js)
+    }
+    pub fn particle_range(&mut self,first:u32,count:u32,size:u32,serial:u32){
+        self.list.instances.resize(size as usize,Default::default());
+        self.list.particle_ranges.clear();
+        self.list.particle_ranges.insert(first,gsw_canvas_draw_list::ParticleRange{
+            emitter:1,count,serial:u64::from(serial),transform:None,half:false
+        });
+    }
+    /// Give a loaded draw its own range, including when another draw uses the same emitter.
+    pub fn particle_draw(&mut self, draw: u32, emitter: u32, count: u32, serial: u32, x: f32) {
+        use gsw_canvas_draw_list::{DRAW_INSTANCED, InstancedDraw, ParticleRange};
+        let first = draw * count;
+        let end = (first + count) as usize;
+        if self.list.instances.len() < end {
+            self.list.instances.resize(end, Default::default());
+        }
+        self.list.draws[draw as usize].flags |= DRAW_INSTANCED;
+        if self.list.instanced.len() == draw as usize {
+            self.list
+                .instanced
+                .push(InstancedDraw { draw, first, count });
+        }
+        self.list.particle_ranges.insert(
+            first,
+            ParticleRange {
+                emitter,
+                count,
+                serial: u64::from(serial),
+                transform: Some([1., 0., 0., 1., x, 0.]),
+                half: false,
+            },
+        );
+    }
+    pub fn particle_read(&mut self,first:u32,count:u32)->Vec<f32>{
+        self.executor.read_particle_instances(first,count)
+    }
+}

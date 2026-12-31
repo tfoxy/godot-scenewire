@@ -40,6 +40,23 @@ impl Applier {
                 let Some(buf) = payloads.particles.get(slot.multimesh) else {
                     continue;
                 };
+                if buf.gpu {
+                    let range = gsw_canvas_draw_list::ParticleRange {
+                        emitter: slot.multimesh,
+                        count: slot.count,
+                        serial: buf.serial,
+                        transform: slot.draw_xform,
+                        half,
+                    };
+                    // Surface reuse follows instance damage even for ranges excluded from uploads.
+                    if self.list.particle_ranges.insert(slot.first, range) != Some(range) {
+                        self.list
+                            .dirty
+                            .instances
+                            .add(slot.first, slot.first + slot.count);
+                    }
+                    continue;
+                }
                 let n = particles::PT_INSTANCE_FLOATS;
                 (&buf.floats[..], buf.serial, n, true, true)
             } else {
@@ -225,6 +242,10 @@ impl Applier {
         self.list.indices.clear();
         self.list.draws.clear();
         self.list.instanced.clear();
+        for (&first, range) in &self.list.particle_ranges {
+            self.list.dirty.instances.add(first, first + range.count);
+        }
+        self.list.particle_ranges.clear();
         self.mm_slots.clear();
         let mut instances = 0u32;
         let mut lowered_draws = 0u32;
@@ -819,6 +840,8 @@ impl Applier {
         }
         self.spare_emits = emits;
         self.spare_ops = ops;
+        // A previous GPU-written range has no matching CPU bytes. Even
+        // equal CPU instances replacing it need to be uploaded.
         // PM3: stale contents past a moved slot are rewritten (and marked) by `write_instances`.
         self.list
             .instances

@@ -90,9 +90,13 @@ fn naive_draw_hash(list: &DrawList, d: usize, facts: &impl DamageFacts) -> Hash 
     if draw.flags & DRAW_INSTANCED != 0 {
         if let Ok(i) = list.instanced.binary_search_by_key(&(d as u32), |r| r.draw) {
             let r = list.instanced[i];
-            let from = (r.first as usize).min(list.instances.len());
-            let to = (from + r.count as usize).min(list.instances.len());
-            h.bytes(bytemuck::cast_slice(&list.instances[from..to]));
+            if let Some(gpu) = list.particle_ranges.get(&r.first) {
+                h.bytes(bytemuck::bytes_of(&gpu.stamp()));
+            } else {
+                let from = (r.first as usize).min(list.instances.len());
+                let to = (from + r.count as usize).min(list.instances.len());
+                h.bytes(bytemuck::cast_slice(&list.instances[from..to]));
+            }
         } else {
             h.word(0);
         }

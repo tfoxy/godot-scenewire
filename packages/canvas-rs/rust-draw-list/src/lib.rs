@@ -189,6 +189,41 @@ pub struct InstancedDraw {
     pub count: u32,
 }
 
+/// An instance range produced by transform feedback. The serial covers both
+/// simulation and copy parameters. The draw transform belongs to this range.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ParticleRange {
+    pub emitter: u32,
+    pub count: u32,
+    pub serial: u64,
+    pub transform: Option<[f32; 6]>,
+    pub half: bool,
+}
+
+impl ParticleRange {
+    /// The GPU owns the bytes. Hash all inputs to their copy instead.
+    pub(crate) fn stamp(self) -> [u32; 12] {
+        let mut words = [
+            self.emitter,
+            self.count,
+            self.serial as u32,
+            (self.serial >> 32) as u32,
+            self.half as u32,
+            self.transform.is_some() as u32,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+        ];
+        if let Some(t) = self.transform {
+            words[6..].copy_from_slice(&t.map(f32::to_bits));
+        }
+        words
+    }
+}
+
 /// What a [`ScreenOp`] does to the executor's back buffer (Godot's render-target back buffer).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ScreenOpKind {
@@ -920,6 +955,8 @@ pub struct DrawList {
     /// The instances [`DRAW_INSTANCED`] draws read (dirty ranges in [`Dirty::instances`]).
     /// Not in a `PDL1` dump.
     pub instances: Vec<Instance>,
+    /// GPU-written ranges keyed by first instance. Their CPU bytes are unused.
+    pub particle_ranges: std::collections::BTreeMap<u32, ParticleRange>,
     /// Each [`DRAW_INSTANCED`] draw's instance range, ascending by draw. Part of the draw
     /// table (a producer rewrites it with the draws). Not in a `PDL1` dump.
     pub instanced: Vec<InstancedDraw>,
@@ -1524,6 +1561,7 @@ pub mod pdl1 {
             screen_ops: Vec::new(),
             instances: Vec::new(),
             instanced: Vec::new(),
+            particle_ranges: Default::default(),
             depth_tiles: Vec::new(),
             depth_draws: Vec::new(),
             group_cells: Vec::new(),

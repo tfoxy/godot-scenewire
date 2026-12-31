@@ -3345,3 +3345,81 @@ fn static_cache_loading_preview_waits_for_full_pixels_past_defer_cap() {
     assert_eq!(a.static_cache.stats(P).unwrap().bakes, 1);
     assert!(a.preview_gpu.is_empty());
 }
+
+fn emitter_scene() -> (ResolvedState, PayloadStore) {
+    let (mut s, store) = instanced_prefix(false);
+    let mut e = super::particles::pse_tests::emitter(9, 0);
+    e.process_material = None;
+    e.draw_passes = vec![Some(5)];
+    s.particles.insert(9, e);
+    s.items.get_mut(&C1).unwrap().commands.list.push(Command::Particles {
+        particles: 9,
+        tex: None,
+    });
+    (s, store)
+}
+
+/// One picture without the emitter would be kept for good, so its first buffer is waited for,
+/// and one that comes after the deadline replaces the picture.
+#[test]
+fn static_picture_waits_for_the_first_particles_and_takes_late_ones() {
+    use super::static_cache::STATIC_DEFER_FRAMES;
+    for late in [false, true] {
+        let (s, mut store) = emitter_scene();
+        let mut a = applier();
+        cache(&mut a, &[P]);
+        a.apply(&s, &full_delta(&s), &store);
+        assert_eq!(a.static_cache.stats(P).unwrap().bakes, 0, "baked too early");
+        a.list.consumed();
+        let quiet = if late { STATIC_DEFER_FRAMES + 2 } else { 3 };
+        for _ in 0..quiet {
+            a.apply(&s, &TxDelta::default(), &store);
+            a.list.consumed();
+        }
+        let before = a.static_cache.stats(P).unwrap().bakes;
+        assert_eq!(before, u64::from(late), "deadline");
+        store.particles.gpu(9, true, 1);
+        for _ in 0..3 {
+            a.apply(&s, &TxDelta::default(), &store);
+            let set = a.surfaces.as_ref().unwrap();
+            for (list, _) in set.passes() {
+                assert!(list.particle_ranges.values().any(|r| r.emitter == 9));
+            }
+            a.list.consumed();
+        }
+        assert_eq!(a.static_cache.stats(P).unwrap().bakes, before + 1);
+        // Later steps do not touch the held picture.
+        store.particles.gpu(9, true, 1);
+        a.apply(&s, &TxDelta::default(), &store);
+        assert_eq!(a.static_cache.stats(P).unwrap().bakes, before + 1);
+    }
+}
+
+/// A program that is refused gives no buffer. A complete picture that is on screen must
+/// still be replaced after the deadline.
+#[test]
+fn static_background_refresh_does_not_wait_for_refused_particles() {
+    use super::static_cache::STATIC_DEFER_FRAMES;
+    let (s, mut store) = emitter_scene();
+    store.particles.gpu(9, true, 1);
+    let mut a = applier();
+    let row = [
+        1., 0., 0., 1., 0., 0., 1., 1., 1., 1., 1., 2., 0., 0., 0., 0.,
+    ];
+    a.set_background_overrides(&[P], &row, &[P]).unwrap();
+    a.apply(&s, &full_delta(&s), &store);
+    a.list.consumed();
+    assert_eq!(a.static_cache.stats(P).unwrap().bakes, 1);
+    store.particles.gpu(9, false, 0);
+    assert!(store.particles.get(9).is_none());
+    assert!(a.invalidate_static(P));
+    a.apply(&s, &TxDelta::default(), &store);
+    a.list.consumed();
+    assert_eq!(a.static_cache.stats(P).unwrap().bakes, 1);
+    assert!(a.static_render.bakes.contains_key(&P), "the old picture stays");
+    for _ in 0..STATIC_DEFER_FRAMES + 2 {
+        a.apply(&s, &TxDelta::default(), &store);
+        a.list.consumed();
+    }
+    assert_eq!(a.static_cache.stats(P).unwrap().bakes, 2);
+}

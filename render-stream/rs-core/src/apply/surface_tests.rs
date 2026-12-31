@@ -424,6 +424,57 @@ fn a_surface_the_root_does_not_reach_is_never_built() {
 }
 
 #[test]
+fn particle_viewport_redraws_only_for_new_or_changed_ranges() {
+    use crate::validate::{Accepted, Options, Validator};
+    let data = include_bytes!("../../../protocol/golden-24/scene-inline.rs24");
+    let spans = crate::wire::split_records(data, 24).unwrap();
+    let mut v = Validator::new(spans[0].bytes(data), spans[0].offset, Options::new(24)).unwrap();
+    let mut store = PayloadStore::default();
+    for span in &spans[1..] {
+        let record = span.bytes(data);
+        if matches!(
+            v.accept(record, span.offset).unwrap(),
+            Accepted::Transaction
+        ) {
+            store.accept_transaction(&v, record).unwrap();
+            if v.state().particles.contains_key(&1) {
+                break;
+            }
+        }
+    }
+    let mut s = scene();
+    s.meshes.insert(1, v.state().meshes[&1].clone());
+    s.particles.insert(1, v.state().particles[&1].clone());
+    s.materials.insert(2, v.state().materials[&2].clone());
+    let mut shader = v.state().shaders[&2].clone();
+    shader.process = None;
+    s.shaders.insert(2, shader);
+    s.items.get_mut(&20).unwrap().commands.list = vec![Command::Particles {
+        particles: 1,
+        tex: None,
+    }];
+    let mut a = applier();
+    let mut passes = Vec::new();
+    for (i, step) in [true, false, true, true, true, false]
+        .into_iter()
+        .enumerate()
+    {
+        if step {
+            store.particles.gpu(1, true, 1);
+        }
+        let delta = if i == 0 { full_delta(&s) } else { empty(&s) };
+        a.prepare(&s, &delta);
+        a.apply(&s, &delta, &store);
+        let set = a.surfaces.as_mut().unwrap();
+        passes.push(set.passes().count());
+        set.consumed();
+        a.list.consumed();
+        s.seq += 1;
+    }
+    assert_eq!(passes, [1, 0, 1, 1, 1, 0]);
+}
+
+#[test]
 fn an_unchanged_idempotent_surface_is_not_re_rendered_until_something_it_draws_changes() {
     let mut s = scene();
     let mut a = applier();

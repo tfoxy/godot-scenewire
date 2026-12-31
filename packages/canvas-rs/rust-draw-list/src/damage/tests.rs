@@ -2078,3 +2078,67 @@ fn small_light_damages_only_its_old_and_new_footprints() {
         assert_eq!(p.plan(&l, &facts, &opts()).0, Plan::Skip);
     }
 }
+
+#[test]
+fn particle_copy_inputs_invalidate_both_damage_paths() {
+    let mut l = list();
+    for i in 0..2 {
+        quad(&mut l, [8., 8., 8., 8.]);
+        l.draws[i].flags |= DRAW_INSTANCED | DRAW_SCISSOR;
+        l.draws[i].scissor = [1, 2, 32, 32];
+        l.instanced.push(InstancedDraw {
+            draw: i as u32,
+            first: i as u32,
+            count: 1,
+        });
+        l.instances.push(Instance::default());
+        l.particle_ranges.insert(
+            i as u32,
+            crate::ParticleRange {
+                emitter: 5,
+                count: 1,
+                serial: 1,
+                half: false,
+                transform: Some([1., 0., 0., 1., i as f32, 0.]),
+            },
+        );
+    }
+    let f = Facts::default();
+    let mut cached = Planner::new();
+    let mut naive = Planner::new();
+    for frame in 0..5 {
+        match frame {
+            1 => {
+                l.instances[0].custom[0] = 55.;
+                l.dirty.instances.add(0, 1);
+            }
+            2 => {
+                for r in l.particle_ranges.values_mut() {
+                    r.serial += 1;
+                }
+            }
+            3 => {
+                l.particle_ranges
+                    .get_mut(&1)
+                    .unwrap()
+                    .transform
+                    .as_mut()
+                    .unwrap()[4] += 3.
+            }
+            _ => {}
+        }
+        let got = cached.plan(&l, &f, &opts());
+        assert_eq!(got, naive.plan_naive(&l, &f, &opts()));
+        if matches!(frame, 1 | 4) {
+            assert_eq!(got.0, Plan::Skip);
+        }
+        if matches!(frame, 2 | 3) {
+            assert_eq!(cached.draw_bounds(1), PxRect::xywh([1, 2, 32, 32]));
+            // The planner rounds the scissor out to the 8-pixel cell grid.
+            assert_eq!(partial(got.0), vec![[0, 0, 40, 40]]);
+        }
+        cached.commit();
+        naive.commit();
+        l.consumed();
+    }
+}

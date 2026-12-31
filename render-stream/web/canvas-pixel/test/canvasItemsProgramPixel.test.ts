@@ -228,6 +228,30 @@ describe.skipIf(!ENABLED)(
       await browser?.close();
     });
 
+    it("particle feedback writes the instance buffer and survives growth and restore", async () => {
+      const r = await page.evaluate(() =>
+        window.__gswCanvasItemsPrograms.feedback(),
+      );
+      expect([r.error, r.restoreError]).toEqual([0, 0]);
+      expect([r.afterUpload, r.afterStep]).toEqual([
+        [2.5, Math.fround(1.00001)],
+        [1, Math.fround(1.00001)],
+      ]);
+      expect(r.index).toEqual(r.one);
+      expect(r.lifetime).toEqual(r.two);
+      expect(r.grown).toEqual(r.two);
+      const shifted = (x: number) =>
+        r.two.map((v, i) => (i % 16 === 3 ? v + x : v));
+      expect(r.pair).toEqual([...shifted(4), ...shifted(12)]);
+      expect(r.moved).toEqual([...shifted(4), ...shifted(20)]);
+      expect(r.reset).toEqual(r.one);
+      expect(r.retained).toEqual([
+        { first: 2.5, last: 2.5, held: 1, released: 0, current: 0 },
+        { first: 2.5, last: 2.5, held: 1, released: 0, current: 0 },
+      ]);
+      expect([r.removed, r.duringLoss, r.lostPins]).toEqual([0, 0, 0]);
+    }, 30000);
+
     async function check(
       name: string,
       orientation: string,

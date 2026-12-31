@@ -605,6 +605,9 @@ pub fn draw_bounds(list: &DrawList, d: usize, facts: &impl CoverFacts) -> PxRect
         match list.instanced.binary_search_by_key(&(d as u32), |r| r.draw) {
             Ok(i) => {
                 let r = list.instanced[i];
+                if list.particle_ranges.contains_key(&r.first) {
+                    return clip;
+                }
                 let from = (r.first as usize).min(list.instances.len());
                 let to = (from + r.count as usize).min(list.instances.len());
                 &list.instances[from..to]

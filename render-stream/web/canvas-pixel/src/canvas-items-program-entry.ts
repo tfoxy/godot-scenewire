@@ -23,8 +23,9 @@ import {
   surfaceLevelsCase,
 } from "./canvas-items-program-cases";
 
-interface RustHarness {
-  load(pdl: Uint8Array): void;
+import { type FeedbackHarness, feedback } from "./particle-feedback";
+
+interface RustHarness extends FeedbackHarness {
   update(pdl: Uint8Array): void;
   set_damage(on: boolean): void;
   set_vertex_keeps_positions(id: number, keeps: boolean): boolean;
@@ -481,6 +482,7 @@ async function surfaceLevels(
 declare global {
   interface Window {
     __gswCanvasItemsPrograms: {
+      feedback(): ReturnType<typeof feedback>;
       run(
         name: string,
         godot?: boolean,
@@ -500,6 +502,19 @@ declare global {
 }
 
 window.__gswCanvasItemsPrograms = {
+  async feedback() {
+    const canvas = document.createElement("canvas");
+    const h = (await rustModule()).CanvasItemsTestHarness.with_options(
+      canvas,
+      "",
+      false,
+    );
+    try {
+      return await feedback(h, canvas);
+    } finally {
+      h.free();
+    }
+  },
   run,
   runDamage,
   anisotropy,

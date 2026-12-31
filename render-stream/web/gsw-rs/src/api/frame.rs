@@ -529,7 +529,7 @@ impl GswRs {
         };
         let st = v.state();
         self.payloads.particles.retain(st);
-        if st.particles.is_empty() && self.payloads.particles.is_empty() {
+        if st.particles.is_empty() && !self.payloads.particles.has_described_program() {
             return String::new();
         }
         // PFB: a RendererRD host's process shader read its colour uniforms linearized.
@@ -616,4 +616,165 @@ pub fn omissions_once_per_light_across_passes() {
     assert_eq!(reports.len(), 2);
     assert_eq!(reports[0].detail.as_deref(), Some("light 7, texture 3, surface 0"));
     assert_eq!(reports[1].detail.as_deref(), Some("light 9, texture 3, surface 8"));
+}
+
+#[wasm_bindgen]
+impl GswRs {
+    pub fn particles_begin(&mut self, id: u32, definition: &str) -> String {
+        let Some(x) = self.executor.as_mut() else {
+            return "particle executor unavailable".into();
+        };
+        if let Err(log) = x.begin_particle_program(id, definition) {
+            return log;
+        }
+        if let Some(o) = self.oracle.as_mut() {
+            if let Err(log) = o.executor.begin_particle_program(id, definition) {
+                return log;
+            }
+        }
+        String::new()
+    }
+
+    pub fn particles_status(&self, id: u32) -> String {
+        let Some(x) = self.executor.as_ref() else {
+            return String::new();
+        };
+        let status = x.particle_status(id);
+        if status == "ready" {
+            if let Some(o) = self.oracle.as_ref() {
+                return o.executor.particle_status(id);
+            }
+        }
+        status
+    }
+
+    pub fn particles_free_program(&mut self, id: u32) {
+        if let Some(x) = self.executor.as_mut() {
+            x.free_particle_program(id);
+        }
+        if let Some(o) = self.oracle.as_mut() {
+            o.executor.free_particle_program(id);
+        }
+    }
+
+    pub fn particles_free_state(&mut self, id: u32) {
+        self.payloads.particles.gpu(id, false, 0);
+        if let Some(x) = self.executor.as_mut() {
+            x.free_particle_state(id);
+        }
+        if let Some(o) = self.oracle.as_mut() {
+            o.executor.free_particle_state(id);
+        }
+    }
+
+    pub fn particles_pending(&self) -> bool {
+        self.executor
+            .as_ref()
+            .is_some_and(|x| x.particle_queue_pending())
+    }
+
+    pub fn particles_retain_texture(&mut self, id: u32, binding: u32, texture: u32) {
+        let Some(a) = self.applier.as_ref() else {
+            return;
+        };
+        if let Some(x) = self.executor.as_mut() {
+            x.retain_particle_texture(id, binding, texture, &a.list);
+        }
+        if let Some(o) = self.oracle.as_mut() {
+            o.executor
+                .retain_particle_texture(id, binding, texture, &a.list);
+        }
+    }
+
+    pub fn particles_release_texture(&mut self, id: u32, binding: u32) {
+        if let Some(x) = self.executor.as_mut() {
+            x.release_particle_texture(id, binding);
+        }
+        if let Some(o) = self.oracle.as_mut() {
+            o.executor.release_particle_texture(id, binding);
+        }
+    }
+
+    pub fn particles_queue(
+        &mut self,
+        id: u32,
+        steps: u32,
+        visible: bool,
+        batch: &str,
+    ) -> Result<(), JsValue> {
+        let Some(x) = self.executor.as_mut() else {
+            return Ok(());
+        };
+        x.queue_particles(batch)
+            .map_err(|log| JsValue::from_str(&log))?;
+        if let Some(o) = self.oracle.as_mut() {
+            o.executor
+                .queue_particles(batch)
+                .map_err(|log| JsValue::from_str(&log))?;
+        }
+        self.payloads.particles.gpu(id, visible, steps);
+        Ok(())
+    }
+
+    /// A nearest upload is RGBA32F. Reuse it where both executors can
+    /// filter it. Otherwise request the pixels again without retiring the
+    /// nearest texture until its filterable replacement has been uploaded.
+    pub fn particles_request_linear(&mut self, hash: &str) -> bool {
+        let Some(key) = Hash::from_hex(hash) else {
+            return false;
+        };
+        if self.executor.as_ref().is_some_and(|x| x.particle_float_linear())
+            && self.oracle.as_ref().is_none_or(|o| o.executor.particle_float_linear())
+        {
+            return self.payloads.particles.precise.contains(&key);
+        }
+        self.payloads.particles.precise.remove(&key);
+        false
+    }
+
+    pub fn particles_texture(&mut self, id: u32, hash: &str, linear: bool) -> bool {
+        let (Some(v), Some(a), Some(x)) = (&self.validator, &mut self.applier, &mut self.executor)
+        else {
+            return false;
+        };
+        if hash.is_empty() {
+            return a.particle_texture_ready(v.state(), id, &self.payloads);
+        }
+        let Some(key) = Hash::from_hex(hash) else {
+            return false;
+        };
+        let Some(px) = self.payloads.textures.get(&key) else {
+            return false;
+        };
+        let Some(floats) = px.floats.as_ref() else {
+            return false;
+        };
+        if x.particle_texture(hash, px.width, px.height, floats, linear)
+            .is_err()
+        {
+            return false;
+        }
+        if let Some(o) = self.oracle.as_mut() {
+            if o.executor
+                .particle_texture(hash, px.width, px.height, floats, linear)
+                .is_err()
+            {
+                return false;
+            }
+        }
+        a.particle_texture_uploaded(&mut self.payloads, key);
+        true
+    }
+
+    pub fn particles_free_texture(&mut self, hash: &str) {
+        if let Some(key) = Hash::from_hex(hash) {
+            self.payloads.particles.precise.remove(&key);
+        }
+        if let Some(x) = self.executor.as_mut() {
+            x.free_particle_texture(hash);
+        }
+        if let Some(o) = self.oracle.as_mut() {
+            o.executor.free_particle_texture(hash);
+        }
+    }
 }

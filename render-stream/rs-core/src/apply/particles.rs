@@ -27,6 +27,7 @@ pub const PT_INSTANCE_FLOATS: usize = 16;
 #[derive(Clone, Debug, Default)]
 pub struct PtBuffer {
     pub floats: Vec<f32>,
+    pub gpu: bool,
     pub serial: u64,
 }
 
@@ -35,9 +36,10 @@ pub struct PtBuffer {
 /// code was held (PSE: a uniform-switched key reads the code's declarations).
 #[derive(Default)]
 pub struct Described {
-    emitters: super::IdMap<(i64, Option<Id>)>,
+    emitters: super::IdMap<(i64, Option<Id>, Option<u8>)>,
     materials: super::IdMap<MaterialKey>,
     ids: Vec<Id>,
+    has_program: bool,
     /// PSE: each process shader code's switch declarations ([`declared_switches`]), by code hash,
     /// read once when the code is first held (so a store eviction never loses them).
     switches: std::collections::HashMap<crate::state::Hash, Vec<(Switch, Option<f64>)>>,
@@ -48,6 +50,9 @@ pub struct ParticleBuffers {
     map: super::IdMap<PtBuffer>,
     serial: u64,
     pub described: Described,
+    /// Full-precision textures have their own residency, independent of canvas uploads.
+    pub precise: std::collections::HashSet<crate::state::Hash>,
+    pub requested: std::collections::HashSet<crate::state::Hash>,
     /// Evidence since the session began: buffers set, emitters first held and dropped, the wire's
     /// emits consumed (gl_compatibility's `particles_emit` is a no-op) and, under the receiver sabotage `ignore-particle-emits`, dropped.
     pub sets_total: u64,
@@ -71,6 +76,11 @@ impl ParticleBuffers {
 
     pub fn is_empty(&self) -> bool {
         self.map.is_empty()
+    }
+
+    /// A program can be linking or warming before it publishes its first buffer.
+    pub fn has_described_program(&self) -> bool {
+        self.described.has_program
     }
 
     pub fn get(&self, id: Id) -> Option<&PtBuffer> {
@@ -111,9 +121,39 @@ impl ParticleBuffers {
             self.membership += 1;
         }
         let e = self.map.entry(id).or_default();
+        if e.gpu {
+            self.membership += 1;
+        }
+        e.gpu = false;
         e.floats.clear();
         e.floats.extend_from_slice(floats);
         e.serial = self.serial;
+    }
+
+    /// Only drawable simulations publish a range. A burst hides its range until settled.
+    pub fn gpu(&mut self, id: Id, visible: bool, steps: u32) {
+        if !visible {
+            if self.map.remove(&id).is_some() {
+                self.membership += 1;
+                self.freed_total += 1;
+            }
+            return;
+        }
+        let fresh = self.map.get(&id).is_none_or(|b| !b.gpu);
+        if fresh {
+            self.membership += 1;
+            self.created_total += 1;
+        }
+        self.serial = self.serial.wrapping_add(u64::from(steps.max(1)));
+        self.sets_total += 1;
+        self.map.insert(
+            id,
+            PtBuffer {
+                gpu: true,
+                serial: self.serial,
+                floats: Vec::new(),
+            },
+        );
     }
 
     /// Drops every buffer whose emitter the state no longer holds as `ok`.
@@ -214,7 +254,128 @@ fn append_curve(px: &super::payloads::TexturePixels, out: &mut Vec<f32>) {
 
 /// A material's [`Described`] key: its version, its curve textures resolved, its shader's version
 /// and whether its shader code's switch declarations were known.
-type MaterialKey = (i64, usize, i64, bool);
+// Only programs track sampler versions. Their client definitions are dropped
+// with the last emitter, while builtin definitions remain cached.
+type MaterialKey = (i64, usize, i64, bool, Option<Vec<(Id, i64)>>);
+
+pub(super) fn program(s: &crate::state::Shader) -> bool {
+    s.status == EntryStatus::Ok
+        && s.process.is_none()
+        && s.builtin.is_none()
+        && s.mode == Some(crate::state::ShaderMode::Particles)
+}
+
+fn samplers<'a>(
+    m: &'a crate::state::Material,
+    s: &'a crate::state::Shader,
+) -> std::collections::BTreeMap<&'a str, Id> {
+    let mut ids = std::collections::BTreeMap::new();
+    for d in &s.default_textures {
+        if d.index == 0 {
+            ids.insert(d.name.as_ref(), d.tex);
+        }
+    }
+    for p in &m.params {
+        if let ParamValue::Tex(tex) = p.value {
+            ids.insert(p.name.as_ref(), tex);
+        }
+    }
+    ids
+}
+
+fn precise(t: &crate::state::Texture) -> Option<crate::state::Hash> {
+    matches!(t.format.as_deref(), Some("RF" | "RGF" | "RGBF" | "RGBAF"))
+        .then_some(t.hash)
+        .flatten()
+}
+
+#[cfg(test)]
+thread_local! {
+    static PROGRAM_COLLECTIONS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// Code and unquantized pixels needed in addition to ordinary canvas residency.
+pub(super) fn program_payloads(
+    state: &ResolvedState,
+    materials: &std::collections::BTreeSet<Id>,
+    mut need: impl FnMut(crate::state::Hash, bool),
+) {
+    #[cfg(test)]
+    PROGRAM_COLLECTIONS.with(|c| c.set(c.get() + 1));
+    for mid in materials {
+        let m = &state.materials[mid];
+        let s = &state.shaders[&m.shader.expect("live particle program")];
+        need(s.hash.expect("program payload"), false);
+        for id in samplers(m, s).values() {
+            if let Some(h) = state.textures.get(id).and_then(precise) {
+                need(h, true);
+            }
+        }
+    }
+}
+
+fn describe_program(
+    out: &mut String,
+    state: &ResolvedState,
+    store: &super::payloads::PayloadStore,
+    m: &crate::state::Material,
+    s: &crate::state::Shader,
+    linear: bool,
+) {
+    let withheld = s.source != Some(crate::state::ShaderSource::Payload) || s.hash.is_none();
+    let _ = write!(
+        out,
+        r#","program":{{"shader":"{}","linear":{},"withheld":{},"hash":"#,
+        s.id, linear, withheld
+    );
+    if let Some(hash) = s.hash {
+        string(out, &hash.to_hex());
+    } else {
+        out.push_str("null");
+    }
+    out.push_str(",\"code\":");
+    if let Some(code) = s
+        .hash
+        .filter(|_| !withheld)
+        .and_then(|h| store.shaders.get(&h))
+    {
+        string(out, code);
+    } else {
+        out.push_str("null");
+    }
+    // The shader declaration alone cannot distinguish a packed colour
+    // from a packed vector or a Transform2D from other matrix values.
+    out.push_str(",\"forms\":{");
+    let mut first = true;
+    for p in &m.params {
+        if matches!(
+            p.ty,
+            VariantType::Transform2d | VariantType::PackedColorArray
+        ) {
+            if !first {
+                out.push(',');
+            }
+            first = false;
+            string(out, &p.name);
+            out.push(':');
+            string(out, p.ty.as_str());
+        }
+    }
+    out.push_str("},\"textures\":{");
+    for (i, (name, id)) in samplers(m, s).into_iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        string(out, name);
+        let _ = write!(out, ":{{\"id\":{id}");
+        if let Some(h) = state.textures.get(&id).and_then(precise) {
+            out.push_str(",\"hash\":");
+            string(out, &h.to_hex());
+        }
+        out.push('}');
+    }
+    out.push_str("}}");
+}
 
 /// PSE: the `particle_process_material` key fields a
 /// uniform-switched process shader reads from a uniform, by the uniform's name. Stock 4.5.1
@@ -560,6 +721,7 @@ fn describe_impl(
     // shader's code is held (PSE: it may arrive after the material too).
     let mut mat_keys: Vec<(Id, MaterialKey)> = Vec::new();
     let mut suspended_mats: Vec<Id> = Vec::new();
+    let mut has_program = false;
     for id in &ids {
         let Some(mid) = state.particles.get(id).and_then(|p| p.process_material) else {
             continue;
@@ -570,6 +732,17 @@ fn describe_impl(
         let Some(m) = state.materials.get(&mid) else {
             continue;
         };
+        let shader = m.shader.and_then(|s| state.shaders.get(&s));
+        if let Some(s) = shader.filter(|s| program(s)) {
+            has_program = true;
+            let versions = samplers(m, s)
+                .values()
+                .map(|id| (*id, state.textures.get(id).map_or(-1, |t| t.version)))
+                .collect();
+            let known = s.hash.is_some_and(|h| store.shaders.contains_key(&h));
+            mat_keys.push((mid, (m.version, 0, s.version, known, Some(versions))));
+            continue;
+        }
         let curves = m
             .params
             .iter()
@@ -578,7 +751,6 @@ fn describe_impl(
                 _ => false,
             })
             .count();
-        let shader = m.shader.and_then(|s| state.shaders.get(&s));
         // PSE: a candidate's shader code, read for its switch declarations once it is held.
         let mut known = false;
         if switch_candidate(&m.params) {
@@ -593,7 +765,7 @@ fn describe_impl(
             }
         }
         let shader_version = shader.map(|s| s.version).unwrap_or(-1);
-        mat_keys.push((mid, (m.version, curves, shader_version, known)));
+        mat_keys.push((mid, (m.version, curves, shader_version, known, None)));
         if !shared_key && !known && keys_from_code(&m.params, shader) {
             suspended_mats.push(mid);
         }
@@ -617,13 +789,20 @@ fn describe_impl(
         store.particles.suspend(suspended);
     }
     let d = &store.particles.described;
+    let emitter_key = |id: &Id| {
+        let p = &state.particles[id];
+        let align = p
+            .process_material
+            .filter(|mid| {
+                has_program && mat_keys.iter().any(|(m, key)| m == mid && key.4.is_some())
+            })
+            .map(|_| p.transform_align as u8);
+        (p.version, p.process_material, align)
+    };
     let changed_emitters: Vec<Id> = ids
         .iter()
         .copied()
-        .filter(|id| {
-            let p = &state.particles[id];
-            d.emitters.get(id) != Some(&(p.version, p.process_material))
-        })
+        .filter(|id| d.emitters.get(id) != Some(&emitter_key(id)))
         .collect();
     let changed_materials: Vec<Id> = mat_keys
         .iter()
@@ -668,6 +847,9 @@ fn describe_impl(
                 .map(|m| m.to_string())
                 .unwrap_or_else(|| "null".into()),
         );
+        if let Some(align) = emitter_key(id).2 {
+            let _ = write!(out, r#","align":{align}"#);
+        }
         if let Some(f) = &p.floats {
             out.push_str(",\"f\":{\"amount_ratio\":");
             num(&mut out, f64::from(f.amount_ratio));
@@ -746,12 +928,48 @@ fn describe_impl(
                 );
             }
         }
+        let custom = shader.filter(|s| program(s));
+        if let Some(s) = custom {
+            describe_program(&mut out, state, store, m, s, linear_colors);
+        }
         out.push_str(",\"uniforms\":{");
         let mut first = true;
         for p in &m.params {
             let v: Option<Vec<f64>> = match &p.value {
                 ParamValue::Scalar(x) => Some(vec![*x]),
+                ParamValue::Flat(_)
+                    if custom.is_some()
+                        && matches!(
+                            p.ty,
+                            VariantType::Basis
+                                | VariantType::Transform2d
+                                | VariantType::Transform3d
+                        ) =>
+                {
+                    use super::globals::GlobalType;
+                    let ty = if p.ty == VariantType::Transform3d {
+                        GlobalType::Mat4
+                    } else {
+                        GlobalType::Mat3
+                    };
+                    let gsw_canvas_draw_list::UniformValue::Float(columns) = ty.value(Some(p))
+                    else {
+                        unreachable!()
+                    };
+                    Some(columns.into_iter().map(f64::from).collect())
+                }
                 ParamValue::Flat(v) => Some(host_uniform_value(p.ty, v, linear_colors)),
+                ParamValue::Nested { values, .. } if custom.is_some() => {
+                    let mut result = values.clone();
+                    if linear_colors && p.ty == VariantType::PackedColorArray {
+                        for rgba in result.chunks_exact_mut(4) {
+                            for c in &mut rgba[..3] {
+                                *c = f64::from(srgb_to_linear(*c as f32));
+                            }
+                        }
+                    }
+                    Some(result)
+                }
                 _ => None,
             };
             let Some(v) = v else { continue };
@@ -775,6 +993,10 @@ fn describe_impl(
             }
         }
         out.push_str("},\"curves\":{");
+        if custom.is_some() {
+            out.push_str("}}");
+            continue;
+        }
         let mut first = true;
         for p in &m.params {
             let ParamValue::Tex(t) = p.value else {
@@ -808,14 +1030,16 @@ fn describe_impl(
     out.push_str("]}");
     let d = &mut store.particles.described;
     for id in &changed_emitters {
-        let p = &state.particles[id];
-        d.emitters.insert(*id, (p.version, p.process_material));
+        d.emitters.insert(*id, emitter_key(id));
     }
     d.emitters.retain(|id, _| ids.binary_search(id).is_ok());
+    d.materials
+        .retain(|id, key| key.4.is_none() || mat_keys.iter().any(|(m, _)| m == id));
     for (m, k) in mat_keys {
         d.materials.insert(m, k);
     }
     d.ids = ids;
+    d.has_program = has_program;
     out
 }
 
@@ -855,7 +1079,7 @@ mod pfb_tests {
 }
 
 #[cfg(test)]
-mod pse_tests {
+pub(super) mod pse_tests {
     use super::*;
 
     fn base() -> ProcessBuiltin {
@@ -886,7 +1110,7 @@ mod pse_tests {
         }
     }
 
-    fn emitter(id: Id, material: Id) -> crate::state::Particles {
+    pub(crate) fn emitter(id: Id, material: Id) -> crate::state::Particles {
         crate::state::Particles {
             id,
             origin: crate::state::Origin::Created,
@@ -944,6 +1168,398 @@ mod pse_tests {
             shader: Some(shader),
             params,
         }
+    }
+
+    #[test]
+    fn particle_matrices_use_engine_columns_only_for_programs() {
+        let mut s = ResolvedState::empty(12);
+        let mut store = super::super::payloads::PayloadStore::default();
+        let mut sh = process_shader(30, crate::state::Hash([42; 32]));
+        sh.process = None;
+        s.shaders.insert(30, sh);
+        let basis = vec![0., -1., 0., 1., 0., 0., 0., 0., 1.];
+        let transform = [basis.as_slice(), &[7., 8., 9.]].concat();
+        let plane = vec![1., 2., 3., 4., 5., 6.];
+        let params = vec![
+            param("rot", VariantType::Basis, ParamValue::Flat(basis.clone())),
+            param(
+                "world",
+                VariantType::Transform3d,
+                ParamValue::Flat(transform.clone()),
+            ),
+            param(
+                "plane",
+                VariantType::Transform2d,
+                ParamValue::Flat(plane.clone()),
+            ),
+        ];
+        s.materials.insert(20, process_material(20, 30, params));
+        s.particles.insert(1, emitter(1, 20));
+        let read = |s: &ResolvedState, store: &mut super::super::payloads::PayloadStore| {
+            let msg = describe(s, store, false, false);
+            let v: serde_json::Value = serde_json::from_str(&msg).unwrap();
+            if s.shaders[&30].process.is_none() {
+                assert_eq!(
+                    v["materials"][0]["program"]["forms"]["plane"],
+                    "transform2d"
+                );
+            }
+            ["rot", "world", "plane"].map(|k| {
+                serde_json::from_value::<Vec<f64>>(v["materials"][0]["uniforms"][k].clone())
+                    .unwrap()
+            })
+        };
+        assert_eq!(
+            read(&s, &mut store),
+            [
+                vec![0., 1., 0., -1., 0., 0., 0., 0., 1.],
+                vec![
+                    0., 1., 0., 0., -1., 0., 0., 0., 0., 0., 1., 0., 7., 8., 9., 1.
+                ],
+                vec![1., 2., 0., 3., 4., 0., 5., 6., 1.],
+            ]
+        );
+        let sh = s.shaders.get_mut(&30).unwrap();
+        sh.process = Some(base());
+        sh.version += 1;
+        assert_eq!(read(&s, &mut store), [basis, transform, plane]);
+    }
+
+    #[test]
+    fn particle_source_survives_budget_until_last_user_leaves() {
+        use crate::apply::{
+            override_tests::applier,
+            payloads::{Decoded, PayloadStore},
+        };
+        let mut a = applier();
+        let mut store = PayloadStore::default();
+        let mut s = ResolvedState::empty(12);
+        let h = crate::state::Hash([42; 32]);
+        let mut sh = process_shader(30, h);
+        sh.process = None;
+        s.shaders.insert(30, sh);
+        s.materials.insert(20, process_material(20, 30, vec![]));
+        s.particles.insert(1, emitter(1, 20));
+        s.particles.insert(2, emitter(2, 20));
+        store.insert(h, Decoded::Shader("shader_type particles;".into()));
+        for removed in [None, Some(1), Some(2)] {
+            if let Some(id) = removed {
+                s.particles.remove(&id);
+            }
+            let d = crate::state::TxDelta {
+                full: removed.is_none(),
+                particles_removed: removed.into_iter().collect(),
+                ..Default::default()
+            };
+            a.prepare(&s, &d);
+            describe(&s, &mut store, false, false);
+            a.apply(&s, &d, &store);
+            store.evict_unreferenced(&a.referenced_payload_hashes(), 0);
+            assert_eq!(
+                store.shaders.contains_key(&h),
+                !s.particles.is_empty(),
+                "live shader residency"
+            );
+            let mut needed = Vec::new();
+            a.needed(&s, &d, &store, &mut needed);
+            assert!(needed.is_empty());
+            assert_eq!(describe(&s, &mut store, false, false), "");
+            a.list.consumed();
+        }
+    }
+
+    #[test]
+    fn particle_program_collection_skips_builtin_and_tracks_material_switches() {
+        use crate::apply::{override_tests::applier, payloads::PayloadStore};
+        use crate::state::TxDelta;
+        let mut a = applier();
+        let store = PayloadStore::default();
+        let mut s = ResolvedState::empty(12);
+        let h = crate::state::Hash([42; 32]);
+        s.shaders
+            .insert(30, process_shader(30, crate::state::Hash([5; 32])));
+        let mut custom = process_shader(31, h);
+        custom.process = None;
+        s.shaders.insert(31, custom);
+        s.materials.insert(20, process_material(20, 30, vec![]));
+        s.particles.insert(1, emitter(1, 20));
+        for (i, active) in [false, false, true, false, true, false, true, false]
+            .into_iter()
+            .enumerate()
+        {
+            let d = TxDelta {
+                full: i == 0,
+                materials_upserted: if i < 5 { vec![20] } else { vec![] },
+                shaders_upserted: if matches!(i, 5 | 6) { vec![31] } else { vec![] },
+                particles_removed: if i == 7 { vec![1] } else { vec![] },
+                ..Default::default()
+            };
+            match i {
+                0..=4 => {
+                    // The material keeps its texture IDs while switching shaders.
+                    let m = s.materials.get_mut(&20).unwrap();
+                    m.shader = Some(if active { 31 } else { 30 });
+                    m.version += 1;
+                }
+                5 | 6 => {
+                    // A shader can change in place without a material edit.
+                    let sh = s.shaders.get_mut(&31).unwrap();
+                    sh.process = (!active).then(base);
+                    sh.version += 1;
+                }
+                _ => s.particles.clear(),
+            }
+            PROGRAM_COLLECTIONS.with(|c| c.set(0));
+            a.prepare(&s, &d);
+            let mut needed = Vec::new();
+            for _ in 0..2 {
+                a.needed(&s, &d, &store, &mut needed);
+            }
+            assert_eq!(needed.contains(&h), active);
+            assert_eq!(
+                PROGRAM_COLLECTIONS.with(|c| c.get()),
+                u32::from(active),
+                "program collections at {i}"
+            );
+            a.apply(&s, &d, &store);
+            a.list.consumed();
+        }
+    }
+
+    #[test]
+    fn reused_builtin_material_is_not_sent_again() {
+        let mut s = ResolvedState::empty(12);
+        let mut store = super::super::payloads::PayloadStore::default();
+        s.shaders
+            .insert(30, process_shader(30, crate::state::Hash([1; 32])));
+        for (id, mid) in [(1, 20), (2, 21)] {
+            s.materials.insert(mid, process_material(mid, 30, vec![]));
+            s.particles.insert(id, emitter(id, mid));
+        }
+        describe(&s, &mut store, false, false);
+        s.particles.remove(&1);
+        describe(&s, &mut store, false, false);
+        s.particles.insert(3, emitter(3, 20));
+        let msg = describe(&s, &mut store, false, false);
+        assert!(msg.ends_with(r#""materials":[]}"#), "{msg}");
+    }
+
+    #[test]
+    fn program_reports_alignment_even_when_only_the_material_changed() {
+        use crate::state::ParticlesTransformAlign::*;
+        let mut s = ResolvedState::empty(12);
+        let mut store = super::super::payloads::PayloadStore::default();
+        s.shaders
+            .insert(30, process_shader(30, crate::state::Hash([1; 32])));
+        s.materials.insert(20, process_material(20, 30, vec![]));
+        let mut e = emitter(1, 20);
+        e.transform_align = YToVelocity;
+        s.particles.insert(1, e);
+        assert!(!describe(&s, &mut store, false, false).contains("align"));
+        let sh = s.shaders.get_mut(&30).unwrap();
+        sh.process = None;
+        sh.version += 1;
+        for (align, expected) in [
+            (YToVelocity, 2),
+            (Disabled, 0),
+            (ZBillboard, 1),
+            (ZBillboardYToVelocity, 3),
+        ] {
+            let e = s.particles.get_mut(&1).unwrap();
+            if e.transform_align != align {
+                e.transform_align = align;
+                e.version += 1;
+            }
+            let msg = describe(&s, &mut store, false, false);
+            let v: serde_json::Value = serde_json::from_str(&msg).unwrap();
+            assert_eq!(v["emitters"][0]["align"], expected);
+        }
+    }
+
+    #[test]
+    fn program_packed_colors_retain_stride_and_convert_each_rgb() {
+        let mut s = ResolvedState::empty(12);
+        let mut sh = process_shader(30, crate::state::Hash([1; 32]));
+        sh.process = None;
+        s.shaders.insert(30, sh);
+        let params = vec![
+            param(
+                "palette",
+                VariantType::PackedColorArray,
+                ParamValue::Nested {
+                    components: 4,
+                    values: vec![0.5, 0., 0., 1., 0., 0.5, 0., 0.5],
+                },
+            ),
+            param(
+                "vectors",
+                VariantType::PackedVector3Array,
+                ParamValue::Nested {
+                    components: 3,
+                    values: vec![0.5, 0., 0., 0., 0.5, 0.],
+                },
+            ),
+        ];
+        s.materials.insert(20, process_material(20, 30, params));
+        s.particles.insert(1, emitter(1, 20));
+        for linear in [true, false] {
+            let mut store = super::super::payloads::PayloadStore::default();
+            let msg = describe(&s, &mut store, linear, false);
+            let v: serde_json::Value = serde_json::from_str(&msg).unwrap();
+            let m = &v["materials"][0];
+            let c = if linear { srgb_to_linear(0.5) } else { 0.5 };
+            let palette: Vec<f32> =
+                serde_json::from_value(m["uniforms"]["palette"].clone()).unwrap();
+            assert_eq!(palette, [c, 0., 0., 1., 0., c, 0., 0.5]);
+            assert_eq!(
+                m["uniforms"]["vectors"],
+                serde_json::json!([0.5, 0, 0, 0, 0.5, 0])
+            );
+            assert_eq!(m["program"]["forms"]["palette"], "packed_color_array");
+            assert!(m["program"]["forms"]["vectors"].is_null());
+        }
+    }
+
+    #[test]
+    fn builtin_material_message_is_byte_stable() {
+        let mut s = ResolvedState::empty(12);
+        s.shaders
+            .insert(30, process_shader(30, crate::state::Hash([1; 32])));
+        s.materials.insert(20, process_material(20, 30, vec![]));
+        s.particles.insert(1, emitter(1, 20));
+        let mut store = super::super::payloads::PayloadStore::default();
+        let msg = describe(&s, &mut store, false, false);
+        assert_eq!(
+            msg,
+            concat!(
+                r#"{"ids":[1],"emitters":[{"id":1,"version":1,"emitting":true,"amount":4,"one_shot":false,"fixed_fps":0,"#,
+                r#""interpolate":false,"fractional_delta":false,"local":false,"draw_order":"index","trails":false,"seed":7,"#,
+                r#""restarts":0,"emits":0,"process_requests":0,"material":20}],"materials":[{"id":20,"version":1,"#,
+                r#""builtin":{"emission_shape":"box","particle_flags":["disable_z"],"sub_emitter":"disabled","attractor":true,"#,
+                r#""collision":"disabled","turbulence":false},"uniforms":{},"curves":{}}]}"#
+            )
+        );
+    }
+
+    #[test]
+    fn two_draws_share_particle_state_and_keep_separate_transforms() {
+        use crate::apply::{MmSlot, override_tests::applier, payloads::PayloadStore};
+        let mut a = applier();
+        let mut store = PayloadStore::default();
+        let s = ResolvedState::empty(12);
+        a.list.instances.resize(8, Default::default());
+        for first in [0, 4] {
+            a.mm_slots.push(MmSlot {
+                multimesh: 1,
+                particles: true,
+                draw_xform: Some([1., 0., 0., 1., first as f32, 0.]),
+                first,
+                count: 4,
+                written: 0,
+            });
+        }
+        store.particles.gpu(1, true, 3);
+        for steps in [None, Some(1), Some(0)] {
+            let before = store.particles.get(1).unwrap().serial;
+            if let Some(n) = steps {
+                store.particles.gpu(1, true, n);
+            }
+            a.write_instances(&s, &store);
+            let ranges = &a.list.particle_ranges;
+            assert_eq!(ranges.len(), 2);
+            assert_eq!(ranges[&0].emitter, ranges[&4].emitter);
+            assert_eq!(ranges[&0].serial, ranges[&4].serial);
+            assert_eq!(ranges[&0].serial > before, steps.is_some());
+            assert_eq!(ranges[&0].transform.unwrap()[4], 0.);
+            assert_eq!(ranges[&4].transform.unwrap()[4], 4.);
+            assert!(store.particles.get(1).unwrap().floats.is_empty());
+        }
+    }
+
+    #[test]
+    fn program_code_and_released_float_pixels_have_independent_residency() {
+        use crate::apply::{
+            override_tests::{applier, full_delta_tex, tex_scene},
+            payloads,
+        };
+        use crate::state::{DefaultTexture, Hash};
+        let (mut s, mut store, h) = tex_scene();
+        let mut a = applier();
+        s.textures.get_mut(&5).unwrap().format = Some("RF".into());
+        let mut px = payloads::texture_rgba8("RF", 8, 8, &[0; 256]).unwrap();
+        px.refetchable = true;
+        store.insert(h, payloads::Decoded::Texture(px));
+        a.apply(&s, &full_delta_tex(&s), &store);
+        a.list.consumed();
+        assert!(store.release_pixels(&h));
+        let code = Hash([42; 32]);
+        let mut shader = process_shader(30, code);
+        shader.process = None;
+        shader.default_textures.push(DefaultTexture {
+            name: "ramp".into(),
+            index: 0,
+            tex: 5,
+        });
+        s.shaders.insert(30, shader);
+        s.materials.insert(20, process_material(20, 30, vec![]));
+        s.particles.insert(1, emitter(1, 20));
+        let mut needed = Vec::new();
+        let delta = full_delta_tex(&s);
+        a.prepare(&s, &delta);
+        a.needed(&s, &delta, &store, &mut needed);
+        assert!(needed.contains(&code) && needed.contains(&h));
+        let read = |s: &ResolvedState, store: &mut payloads::PayloadStore| {
+            let msg = describe(s, store, false, false);
+            let v: serde_json::Value = serde_json::from_str(&msg).unwrap();
+            v["materials"][0]["program"].clone()
+        };
+        assert!(read(&s, &mut store)["code"].is_null());
+        store.shaders.insert(code, "shader_type particles;".into());
+        assert_eq!(read(&s, &mut store)["code"], "shader_type particles;");
+        let meta = r#"{"type":"texture-2d","format":"RF","width":8,"height":8,"mipmaps":false,"data_bytes":256}"#;
+        let mut bytes = crate::payload::GRT1_MAGIC.to_vec();
+        bytes.extend_from_slice(&(meta.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(meta.as_bytes());
+        bytes.extend_from_slice(&256u32.to_le_bytes());
+        bytes.extend_from_slice(&2.125f32.to_le_bytes().repeat(64));
+        a.sync_particle_requests(&mut store);
+        store
+            .provide(&bytes, &h, crate::wire::LATEST, false)
+            .unwrap();
+        let px = store.textures.get_mut(&h).unwrap();
+        assert_eq!(px.rgba[63 * 4], 255);
+        assert_eq!(px.floats.as_ref().unwrap()[63 * 4], 2.125);
+        px.refetchable = true;
+        assert!(!store.release_pixels(&h));
+        store.particles.precise.insert(h);
+        assert!(store.release_pixels(&h));
+        a.needed(&s, &delta, &store, &mut needed);
+        assert!(needed.is_empty(), "{needed:?}");
+        let m = s.materials.get_mut(&20).unwrap();
+        m.version += 1;
+        m.params
+            .push(param("ramp", VariantType::Rid, ParamValue::Tex(6)));
+        assert_eq!(read(&s, &mut store)["textures"]["ramp"]["id"], 6);
+        let m = s.materials.get_mut(&20).unwrap();
+        m.version += 1;
+        m.params.clear();
+        assert_eq!(read(&s, &mut store)["textures"]["ramp"]["id"], 5);
+        let sh = s.shaders.get_mut(&30).unwrap();
+        sh.source = None;
+        sh.hash = None;
+        sh.version += 1;
+        let meta = read(&s, &mut store);
+        assert_eq!(meta["shader"], "30");
+        assert_eq!(meta["withheld"], true);
+        store.particles.precise.clear();
+        // A parameters-only session with no earlier canvas residency must not
+        // fetch even the shader's default sampler.
+        s.items.clear();
+        let mut a = applier();
+        let delta = full_delta_tex(&s);
+        a.prepare(&s, &delta);
+        a.needed(&s, &delta, &store, &mut needed);
+        assert!(needed.is_empty());
     }
 
     #[test]

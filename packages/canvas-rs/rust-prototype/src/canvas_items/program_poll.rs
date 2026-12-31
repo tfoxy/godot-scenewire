@@ -2,7 +2,7 @@ use std::ops::ControlFlow;
 
 /// A status read can block on driver compilation. Check elapsed time between settles, while
 /// always allowing the first ready link to make progress even if it overruns the budget.
-const SETTLE_BUDGET_MS: f64 = 8.0;
+pub(super) const SETTLE_BUDGET_MS: f64 = 8.0;
 
 /// Shared by item and depth links. The extension supersedes the fence; the epoch fallback
 /// applies only if fence creation failed. Keep the fence read lazy on the extension path.

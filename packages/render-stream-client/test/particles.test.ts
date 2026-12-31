@@ -1465,3 +1465,641 @@ describe("GswParticles static mode", () => {
     p.dispose();
   });
 });
+
+describe("particle program clocks", () => {
+  const code =
+    "shader_type particles; uniform float size=5.0; uniform sampler2D ramp; void process(){ CUSTOM.x=size; }";
+  const meta = {
+    hash: "abc",
+    shader: "10",
+    code,
+    withheld: false,
+    linear: false,
+    textures: { ramp: { id: 5, hash: "rf" } },
+  };
+  const custom = { ...material(20, 1, false), builtin: null, program: meta };
+  const message = (emitters: unknown[], materials: unknown[], ids = [1]) =>
+    JSON.stringify({ emitters, materials, ids });
+  function setup(
+    messages: string[],
+    staticMode = false,
+    seconds?: () => number,
+  ) {
+    const { g, sets } = host(messages);
+    const events: {
+      id: number;
+      steps: number;
+      visible: boolean;
+      batch: {
+        steps: Record<string, number[]>[];
+        uniforms: Record<string, number[]>;
+        samplers: Record<string, { id: number; bits: number }>;
+        copy: { align: number; remainder: number; inverse: number[] };
+      };
+    }[] = [];
+    const begin = vi.fn(() => "");
+    const release = vi.fn();
+    const drop = vi.fn();
+    const texture = vi.fn<NonNullable<ParticlesHost["particles_texture"]>>(
+      () => true,
+    );
+    const freeState = vi.fn();
+    const retain = vi.fn();
+    const unpin = vi.fn();
+    const status = vi.fn(() => "ready");
+    Object.assign(g, {
+      particles_begin: begin,
+      particles_status: status,
+      particles_free_program: release,
+      particles_free_texture: drop,
+      particles_texture: texture,
+      particles_free_state: freeState,
+      particles_retain_texture: retain,
+      particles_release_texture: unpin,
+      particles_queue: (
+        id: number,
+        steps: number,
+        visible: boolean,
+        json: string,
+      ) => events.push({ id, steps, visible, batch: JSON.parse(json) }),
+    });
+    return {
+      p: new GswParticles(UNPACED_PARTICLES, () => {}, staticMode, seconds),
+      retain,
+      unpin,
+      freeState,
+      g,
+      events,
+      begin,
+      release,
+      drop,
+      texture,
+      status,
+      sets,
+    };
+  }
+  it("waits for code, link and texture, then applies changed uniforms, restart and program changes", () => {
+    const e = emitter(1, 20);
+    const { p, g, events, begin, status, texture, release, drop, sets } = setup(
+      [
+        message([e], [{ ...custom, program: { ...meta, code: null } }]),
+        message([], [custom]),
+        message([], [{ ...custom, uniforms: { size: 8 } }]),
+        message([{ ...e, restarts: 1 }], []),
+        message([], [{ ...custom, program: { ...meta, hash: "new" } }]),
+        message([], [], []),
+      ],
+    );
+    p.step(g);
+    expect(begin).not.toHaveBeenCalled();
+    status.mockReturnValueOnce("");
+    p.step(g);
+    texture.mockReturnValueOnce(false);
+    p.settle(g);
+    expect(events).toHaveLength(0);
+    p.settle(g);
+    expect(events[0].batch.uniforms.size).toEqual([5]);
+    expect(events[0].batch.samplers.ramp).toMatchObject({ id: 5, bits: 3 });
+    p.step(g);
+    expect(events[1].batch.uniforms.size).toEqual([8]);
+    expect(events[1].batch.steps[0].clear).toEqual([0]);
+    p.step(g);
+    expect(events[2].batch.steps[0].clear).toEqual([1]);
+    p.step(g);
+    expect(events[3].batch.steps[0].clear).toEqual([1]);
+    expect(begin).toHaveBeenCalledTimes(2);
+    expect(release).toHaveBeenCalledTimes(1);
+    p.step(g);
+    expect(drop).toHaveBeenCalledWith("rf");
+    expect(sets).toEqual([]);
+  });
+  it("binds renamed values and sampler hints and linearizes only source color defaults", () => {
+    const program = {
+      ...meta,
+      code: `shader_type particles;
+        uniform float length;
+        uniform vec4 tint : source_color = vec4(0.5,0.5,0.5,0.5);
+        uniform sampler2D precise : filter_nearest, repeat_disable;
+        uniform vec2 weights[2];
+        void process(){ COLOR = tint * length * texture(precise, weights[0]); }`,
+      textures: { precise: meta.textures.ramp },
+      linear: true,
+    };
+    const { p, g, events } = setup([
+      message(
+        [emitter(1, 20)],
+        [{ ...custom, program, uniforms: { length: 4 } }],
+      ),
+      message(
+        [],
+        [{ ...custom, program, uniforms: { tint: [0.25, 0.25, 0.25, 1] } }],
+      ),
+    ]);
+    p.step(g);
+    p.step(g);
+    const { uniforms, samplers } = events[0].batch;
+    expect(uniforms.particle_user0length).toEqual([4]);
+    expect(uniforms.weights).toEqual([0, 0, 0, 0]);
+    expect(uniforms.tint[0]).toBeCloseTo(0.214041, 5);
+    expect(uniforms.tint[3]).toBe(0.5);
+    expect(samplers.particle_user0precise).toEqual({
+      id: 5,
+      hash: "rf",
+      bits: 0,
+    });
+    expect(events[1].batch.uniforms.tint).toEqual([0.25, 0.25, 0.25, 1]);
+    expect(events[1].batch.uniforms.particle_user0length).toEqual([0]);
+  });
+  it.each([
+    true,
+    false,
+  ])("shares a released RF texture with a late linear program (float linear %s)", (filterable) => {
+    const nearest = {
+      ...custom,
+      program: {
+        ...meta,
+        hash: "nearest",
+        code: code.replace("ramp;", "ramp : filter_nearest;"),
+      },
+    };
+    const second = { ...custom, id: 21 };
+    const { p, g, status, texture, events, drop } = setup([
+      message([emitter(1, 20), emitter(2, 21)], [nearest, second], [1, 2]),
+    ]);
+    let pixels = true;
+    const uploads: string[] = [];
+    const needed = new Set<string>();
+    const request = vi.fn((hash: string) => {
+      if (!filterable) needed.add(hash);
+      return filterable;
+    });
+    Object.assign(g, { particles_request_linear: request });
+    texture.mockImplementation(
+      (_id: number, _hash: string, linear: boolean) => {
+        if (!pixels) return false;
+        uploads.push(linear && !filterable ? "RGBA16F" : "RGBA32F");
+        pixels = false;
+        return true;
+      },
+    );
+    status.mockReturnValueOnce("ready").mockReturnValueOnce("");
+    p.step(g);
+    expect(events.map((e) => e.id)).toEqual([1]);
+    expect(uploads).toEqual(["RGBA32F"]);
+    p.consumed();
+    p.settle(g);
+    p.settle(g);
+    expect([...needed]).toEqual(filterable ? [] : ["rf"]);
+    if (needed.delete("rf")) {
+      pixels = true;
+      p.step(g);
+    }
+    expect(p.settling).toBe(false);
+    expect(events.some((e) => e.id === 2 && e.visible)).toBe(true);
+    expect(uploads).toEqual(filterable ? ["RGBA32F"] : ["RGBA32F", "RGBA16F"]);
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(drop).not.toHaveBeenCalled();
+  });
+  it.each([
+    { initial: 4, pre: 0, request: true, steps: 15 },
+    { initial: 4, pre: 0.05, request: true, steps: 19 },
+    { initial: 120000, pre: 0.05, request: true, steps: 17 },
+    { initial: 4, pre: 0, request: false, steps: 2 },
+  ])("handles an amount change and concurrent request $request (initial $initial, preprocess $pre)", ({
+    initial,
+    pre,
+    request,
+    steps,
+  }) => {
+    const e = emitter(1, 20);
+    e.amount = initial;
+    e.f.pre_process_time = pre;
+    e.process_requests = 7;
+    e.f.request_process_time = 0.4;
+    const first = message([e], [custom]);
+    e.amount = 5;
+    if (request) e.process_requests++;
+    const { p, g, events } = setup([first, message([e], [])]);
+    p.step(g);
+    p.consumed();
+    p.step(g);
+    expect([p.evidence.sim_steps, p.evidence.process_requests]).toEqual([
+      steps,
+      Number(request),
+    ]);
+    expect(events.at(-1)?.visible).toBe(true);
+    p.consumed();
+    p.step(g);
+    expect(p.evidence.sim_steps).toBe(steps + 1);
+  });
+  it("relinks and waits for pixels after restore, then starts clear", () => {
+    const { p, g, events, begin, texture, drop } = setup([
+      message([emitter(1, 20)], [custom]),
+    ]);
+    p.step(g);
+    expect(p.restored()).toBe(true);
+    expect(begin).toHaveBeenCalledTimes(2);
+    expect(drop).toHaveBeenCalledWith("rf");
+    texture.mockReturnValueOnce(false);
+    p.settle(g);
+    expect(events).toHaveLength(1);
+    p.settle(g);
+    expect(events[1].batch.steps[0].clear).toEqual([1]);
+  });
+  function burst(amount = 120000) {
+    const e = emitter(1, 20);
+    e.amount = amount;
+    e.f.pre_process_time = 0.1;
+    return e;
+  }
+  it.each([
+    120000, 210000,
+  ])("shares one burst budget over applies before draw (%i)", (amount) => {
+    const { p, g, events } = setup([message([burst(amount)], [custom])]);
+    p.step(g);
+    p.step(g);
+    expect(events.reduce((n, e) => n + e.steps, 0)).toBe(1);
+  });
+  it("shares the budget with settle and finishes after a skipped draw without transactions", () => {
+    const { p, g, events } = setup([message([burst()], [custom])]);
+    p.step(g);
+    const pending = p.settle(g);
+    expect(events).toHaveLength(1);
+    expect(pending).toBe(true);
+    g.particles_pending = vi
+      .fn()
+      .mockReturnValueOnce(true)
+      .mockReturnValue(false);
+    p.consumed();
+    expect(p.settle(g)).toBe(true);
+    expect(events).toHaveLength(1);
+    for (let i = 0; i < 12 && p.settling; i++) {
+      p.consumed();
+      p.settle(g);
+    }
+    expect(p.settling).toBe(false);
+    expect(events.at(-1)?.visible).toBe(true);
+  });
+  it("still queues ordinary steps when a burst has spent the frame budget", () => {
+    const { p, g, events } = setup([
+      message([burst(210000), emitter(2, 20)], [custom], [1, 2]),
+    ]);
+    p.step(g);
+    p.step(g);
+    expect(events.map((e) => e.id)).toEqual([1, 2, 2]);
+  });
+  it("unpacks integer material flags into boolean vector components", () => {
+    const flags = {
+      ...custom,
+      program: {
+        ...meta,
+        code: "shader_type particles; uniform bvec2 pair; uniform bvec3 triple; uniform bvec4 quad; void process(){}",
+      },
+      uniforms: { pair: 2, triple: 5, quad: 10 },
+    };
+    const { p, g, events } = setup([message([emitter(1, 20)], [flags])]);
+    p.step(g);
+    expect(events[0].batch.uniforms).toMatchObject({
+      pair: [0, 1],
+      triple: [1, 0, 1],
+      quad: [0, 1, 0, 1],
+    });
+  });
+  it.each([
+    "seed",
+    "lifetime",
+  ])("rewarms once after a static %s change but ignores motion", (setting) => {
+    const e = emitter(1, 20);
+    const initial = message([e], [custom]);
+    if (setting === "seed") e.seed = 27;
+    else e.f.lifetime = 2;
+    const changed = message([e], []);
+    e.f.emission_transform[9] = 19;
+    e.process_requests++;
+    const { p, g, events } = setup([initial, changed, message([e], [])], true);
+    p.step(g);
+    p.step(g);
+    expect(events).toHaveLength(2);
+    p.step(g);
+    expect(events).toHaveLength(2);
+  });
+  it.each([
+    "material",
+    "link",
+    "code",
+    "texture",
+  ])("keeps the wire one-shot window through a late %s until restart", (late) => {
+    let now = 0;
+    const e = emitter(1, 20);
+    e.one_shot = true;
+    const first =
+      late === "code"
+        ? { ...custom, program: { ...meta, code: null } }
+        : custom;
+    const { p, g, events, status, texture } = setup(
+      [
+        message([e], [first]),
+        message(
+          [],
+          late === "material" || late === "code"
+            ? [{ ...custom, version: 2 }]
+            : [],
+        ),
+        message([{ ...e, restarts: 1 }], []),
+      ],
+      true,
+      () => now,
+    );
+    if (late === "link") status.mockReturnValueOnce("");
+    if (late === "texture") texture.mockReturnValueOnce(false);
+    p.step(g);
+    now = 2.1;
+    p.expire(g);
+    now = 3;
+    p.step(g);
+    const before = late === "material" ? 1 : 0;
+    expect(events.filter((x) => x.visible)).toHaveLength(before);
+    p.step(g);
+    expect(events.filter((x) => x.visible)).toHaveLength(before + 1);
+  });
+  const ordinary = (version: number) => ({
+    ...custom,
+    version,
+    program: { ...meta, textures: { ramp: { id: 5 } } },
+  });
+  it.each([
+    "remove",
+    "reset",
+    "restore",
+  ])("discards pending bindings on %s", (action) => {
+    const { p, g, events, freeState, retain } = setup([
+      message([burst()], [ordinary(1)]),
+      message([], [ordinary(2)]),
+      message([], [], []),
+    ]);
+    p.step(g);
+    p.step(g);
+    expect(retain).toHaveBeenCalledTimes(1);
+    freeState.mockClear();
+    if (action === "remove") p.step(g);
+    if (action === "reset") p.dispose();
+    if (action === "restore") p.restored();
+    expect(freeState).toHaveBeenCalledWith(1);
+    expect(events).toHaveLength(1);
+  });
+  it("retires an ordinary sampler only after the draw consuming its final burst batch", () => {
+    const { p, g, events, retain, unpin } = setup([
+      message([burst()], [ordinary(1)]),
+      message([], [ordinary(2)]),
+    ]);
+    p.step(g);
+    p.step(g);
+    expect(retain).toHaveBeenCalledTimes(1);
+    for (let i = 0; i < 12 && p.settling; i++) {
+      p.consumed();
+      p.settle(g);
+    }
+    expect(events.at(-1)?.visible).toBe(true);
+    expect(unpin).not.toHaveBeenCalled();
+    p.consumed();
+    expect(unpin).toHaveBeenCalledTimes(1);
+  });
+  it("expires a static one-shot during a multi-frame burst with a replacement and two applies before draw", () => {
+    let now = 0;
+    const e = burst();
+    e.one_shot = true;
+    const { p, g, events, retain, freeState } = setup(
+      [message([e], [ordinary(1)]), message([], [ordinary(2)])],
+      true,
+      () => now,
+    );
+    p.step(g);
+    p.step(g);
+    expect(events).toHaveLength(1);
+    expect(retain).toHaveBeenCalledTimes(1);
+    p.consumed();
+    p.settle(g);
+    expect(events).toHaveLength(2);
+    freeState.mockClear();
+    now = 3;
+    p.settle(g);
+    expect(freeState).toHaveBeenCalledWith(1);
+    expect(p.settling).toBe(false);
+    expect(events).toHaveLength(2);
+    expect(events.some((x) => x.visible)).toBe(false);
+  });
+  it("keeps a precise sampler alive through a queued burst setter", () => {
+    const e = emitter(1, 20);
+    e.amount = 150000;
+    e.f.pre_process_time = 0.1;
+    const { p, g, drop, events } = setup([
+      message([e], [custom]),
+      message([], [{ ...custom, program: { ...meta, textures: {} } }]),
+    ]);
+    p.step(g);
+    p.consumed();
+    p.step(g);
+    expect(events[1].batch.samplers.ramp.id).toBe(5);
+    expect(drop).not.toHaveBeenCalled();
+    for (let i = 0; i < 8 && p.settling; i++) {
+      p.consumed();
+      p.settle(g);
+    }
+    expect(p.settling).toBe(false);
+    p.consumed();
+    p.step(g);
+    expect(drop).toHaveBeenCalledWith("rf");
+  });
+  it("rotates burst turns across frames and shares a single link", () => {
+    const ids = [1, 2, 3];
+    const { p, g, events, begin } = setup([
+      message(
+        ids.map((id) => {
+          const e = emitter(id, 20);
+          e.amount = id === 2 ? 210000 : 120000;
+          e.f.pre_process_time = 0.05;
+          return e;
+        }),
+        [custom],
+        ids,
+      ),
+    ]);
+    p.step(g);
+    expect(events.map((e) => e.id)).toEqual([1]);
+    expect(events[0].visible).toBe(false);
+    p.settle(g);
+    expect(events.map((e) => e.id)).toEqual([1]);
+    p.consumed();
+    p.settle(g);
+    p.consumed();
+    p.settle(g);
+    expect(events.map((e) => e.id)).toEqual(ids);
+    for (let i = 0; i < 4 && p.settling; i++) {
+      p.consumed();
+      p.settle(g);
+    }
+    expect(p.settling).toBe(false);
+    expect(begin).toHaveBeenCalledTimes(1);
+    expect(events.filter((e) => e.visible).map((e) => e.id)).toEqual(ids);
+    expect(events.filter((e) => e.visible).every((e) => e.steps === 2)).toBe(
+      true,
+    );
+  });
+  it("warms static emitters once and preserves ordinary one-shot expiry", () => {
+    const e = emitter(1, 20);
+    e.one_shot = true;
+    e.f.lifetime = 0.02;
+    const m = message([e], [custom]);
+    const fixed = setup([m], true);
+    fixed.p.step(fixed.g);
+    fixed.p.step(fixed.g);
+    expect(fixed.events).toHaveLength(1);
+    const live = setup([m]);
+    for (let i = 0; i < 8; i++) live.p.step(live.g);
+    expect(live.events.at(-1)?.visible).toBe(false);
+  });
+  it("extracts both Transform2D basis columns for mat2 and keeps the mat3 origin", () => {
+    const plane = [1, 2, 0, 3, 4, 0, 5, 6, 1];
+    const program = {
+      ...meta,
+      code: `shader_type particles; uniform mat2 axes; uniform mat3 full;
+        uniform mat2 pairs[2]; void process(){}`,
+      forms: { axes: "transform2d", full: "transform2d" },
+    };
+    const pairs = [1, 2, 3, 4, 5, 6, 7, 8];
+    const { p, g, events } = setup([
+      message(
+        [emitter(1, 20)],
+        [{ ...custom, program, uniforms: { axes: plane, full: plane, pairs } }],
+      ),
+    ]);
+    p.step(g);
+    expect(events[0].batch.uniforms).toMatchObject({
+      axes: [1, 2, 3, 4],
+      full: plane,
+      pairs,
+    });
+  });
+  it.each([
+    true,
+    false,
+  ])("respects packed colour stride and host conversion (linear %s)", (linear) => {
+    const program = {
+      ...meta,
+      linear,
+      code: `shader_type particles; uniform vec3 palette[2] : source_color;
+        uniform vec4 tints[2] : source_color; uniform vec3 dirs[2];
+        void process(){}`,
+      forms: { palette: "packed_color_array", tints: "packed_color_array" },
+    };
+    const c = linear ? 0.21404114 : 0.5;
+    const palette = [c, 0, 0, 1, 0, c, 0, 0.5];
+    const dirs = [0.5, 0, 0, 0, 0.5, 0];
+    const { p, g, events } = setup([
+      message(
+        [emitter(1, 20)],
+        [{ ...custom, program, uniforms: { palette, tints: palette, dirs } }],
+      ),
+    ]);
+    p.step(g);
+    expect(events[0].batch.uniforms).toMatchObject({
+      palette: [c, 0, 0, 0, c, 0],
+      tints: palette,
+      dirs,
+    });
+  });
+  it("recopies a changed alignment without a simulation step", () => {
+    const e = emitter(1, 20);
+    e.fixed_fps = 10;
+    e.f.pre_process_time = 0.01;
+    const { p, g, events } = setup([
+      message([{ ...e, align: 2 }], [custom]),
+      message([{ ...e, version: 2, align: 3 }], []),
+    ]);
+    p.step(g);
+    p.step(g);
+    expect(events.map(({ steps, batch }) => [steps, batch.copy.align])).toEqual(
+      [
+        [1, 2],
+        [0, 3],
+      ],
+    );
+  });
+  it("publishes a new copy remainder between fixed steps", () => {
+    const e = emitter(1, 20);
+    e.fixed_fps = 30;
+    e.interpolate = true;
+    const { p, g, events } = setup([message([e], [custom])]);
+    for (let i = 0; i < 4; i++) p.step(g);
+    expect(events.at(-1)?.steps).toBe(0);
+    expect(events.at(-1)?.batch.copy.remainder).toBeGreaterThan(0.01);
+  });
+  it("recopies a changed inverse emission transform without a simulation step", () => {
+    const e = emitter(1, 20);
+    e.fixed_fps = 10;
+    e.f.pre_process_time = 0.01;
+    const initial = message([e], [custom]);
+    e.f.emission_transform[9] = 7;
+    const { p, g, events } = setup([initial, message([e], [])]);
+    p.step(g);
+    p.step(g);
+    expect(events[1].steps).toBe(0);
+    expect(events[1].batch.copy.inverse[12]).toBe(-7);
+  });
+  it("reports the translator message once per hash without linking", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const program = {
+        ...meta,
+        code: "shader_type particles; varying float x;",
+      };
+      const { p, g, events, begin } = setup([
+        message(
+          [emitter(1, 20), emitter(2, 20)],
+          [{ ...custom, program }],
+          [1, 2],
+        ),
+      ]);
+      p.step(g);
+      expect(p.evidence.refused_programs).toEqual([
+        { hash: "abc", reason: expect.stringContaining("varying") },
+      ]);
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(begin).not.toHaveBeenCalled();
+      expect(events).toEqual([]);
+      expect(p.settling).toBe(false);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+  it("reports withheld shader IDs and refused hashes once without starting a clock", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const { p, g, events, begin, status } = setup([
+        message(
+          [emitter(1, 20)],
+          [
+            {
+              ...custom,
+              program: { ...meta, hash: null, code: null, withheld: true },
+            },
+          ],
+        ),
+        message([], [custom]),
+      ]);
+      p.step(g);
+      expect(begin).not.toHaveBeenCalled();
+      status.mockReturnValue("driver log");
+      p.step(g);
+      p.step(g);
+      expect(p.evidence.refused_programs).toEqual([
+        { hash: "10", reason: "shader-withheld" },
+        { hash: "abc", reason: "driver log" },
+      ]);
+      expect(warn).toHaveBeenCalledTimes(2);
+      expect(events).toEqual([]);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+});

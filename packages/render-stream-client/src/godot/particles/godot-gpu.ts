@@ -896,7 +896,7 @@ function xf(
 }
 
 /** `affine_inverse` of a `Transform3D` (memory order) into `out`. */
-function affineInverse(t: readonly number[], out: Float64Array): void {
+export function affineInverse(t: readonly number[], out: Float64Array): void {
   const a = t[0];
   const b = t[1];
   const c = t[2];

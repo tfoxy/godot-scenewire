@@ -104,12 +104,7 @@ fn queue_uploaded(
         let Some(px) = store.textures.get(&hash) else {
             continue;
         };
-        if !px.refetchable
-            || px.released
-            || px.height <= 4
-            || px.floats.is_some()
-            || surface_resident(a, &hash)
-        {
+        if !px.can_release_pixels(&hash, &store.particles.precise) || surface_resident(a, &hash) {
             continue;
         }
         if protected.contains(&hash) {

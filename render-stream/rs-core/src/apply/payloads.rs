@@ -167,6 +167,16 @@ pub fn texture_rgba8(
     height: u32,
     data: &[u8],
 ) -> Result<TexturePixels, String> {
+    decode_texture(format, width, height, data, height <= 4)
+}
+
+fn decode_texture(
+    format: &str,
+    width: u32,
+    height: u32,
+    data: &[u8],
+    keep_float: bool,
+) -> Result<TexturePixels, String> {
     let n = width as usize * height as usize;
     let Some((bpc, channels)) = channel_layout(format) else {
         return Err(format!("texture format {format} has no RGBA8 conversion"));
@@ -182,7 +192,7 @@ pub fn texture_rgba8(
     }
     let src = &data[..n * px];
     // PM6b: a curve-sized f32 texture keeps its values too.
-    let floats = (bpc == 4 && height <= 4).then(|| {
+    let floats = (bpc == 4 && keep_float).then(|| {
         let mut out = Vec::with_capacity(4 * n);
         for p in src.chunks_exact(px) {
             let mut v = [0.0f32, 0.0, 0.0, 1.0];
@@ -302,6 +312,15 @@ fn widen_rgba16f(channels: usize, src: &[u8]) -> Vec<u8> {
 }
 
 impl TexturePixels {
+    /// A requested float copy must reach the card before its CPU pixels can go.
+    /// Short textures also serve as CPU particle curves.
+    pub fn can_release_pixels(&self, hash: &Hash, precise: &HashSet<Hash>) -> bool {
+        self.refetchable
+            && !self.released
+            && self.height > 4
+            && (self.floats.is_none() || precise.contains(hash))
+    }
+
     /// [`TexturePixels::opacity`] over `rgba` (shared, not copied; the table is built on first
     /// need).
     pub fn with_opacity(mut self) -> Self {
@@ -334,6 +353,11 @@ impl TexturePixels {
     /// variant's level 0, and the levels below it.
     pub fn held_bytes(&self) -> u64 {
         self.rgba.len() as u64
+            + if self.height > 4 {
+                self.floats.as_ref().map_or(0, |v| v.len() as u64 * 4)
+            } else {
+                0
+            }
             + self.compressed.as_ref().map_or(0, |c| c.len() as u64)
             + self.half.as_ref().map_or(0, |h| h.len() as u64)
             + self.lower.bytes.as_ref().map_or(0, |l| l.len() as u64)
@@ -889,15 +913,34 @@ impl PayloadStore {
         self.textures.get(hash).is_some_and(|px| !px.released)
     }
 
+    /// Discard duplicate float data as soon as the last sampler leaves, even if it
+    /// never finished linking. Short textures also serve as CPU particle curves.
+    pub fn set_particle_requests(
+        &mut self,
+        requested: HashSet<Hash>,
+        mut retry_release: impl FnMut(Hash),
+    ) {
+        for hash in self.particles.requested.difference(&requested) {
+            if let Some(px) = self.textures.get_mut(hash).filter(|px| px.height > 4) {
+                if let Some(floats) = px.floats.take() {
+                    self.bytes = self.bytes.saturating_sub(floats.len() as u64 * 4);
+                }
+                retry_release(*hash);
+            }
+        }
+        self.particles.requested = requested;
+    }
+
     /// Release only re-fetchable non-curve pixels; metadata and opacity remain drawable.
     pub fn release_pixels(&mut self, hash: &Hash) -> bool {
         let Some(px) = self.textures.get_mut(hash) else { return false; };
-        if !px.refetchable || px.released || px.height <= 4 || px.floats.is_some() {
+        if !px.can_release_pixels(hash, &self.particles.precise) {
             return false;
         }
         if let Some(opacity) = &px.opacity { opacity.resolve_all(); }
         self.bytes = self.bytes.saturating_sub(px.held_bytes());
         px.rgba = SharedBytes::default();
+        px.floats = None;
         px.compressed = None;
         px.half = None;
         px.lower.bytes = None;
@@ -1050,6 +1093,9 @@ impl PayloadStore {
     /// into the store when its transaction is applied).
     pub fn insert(&mut self, hash: Hash, mut d: Decoded) {
         if let Decoded::Texture(px) = &mut d {
+            if px.height > 4 && !self.particles.requested.contains(&hash) {
+                px.floats = None;
+            }
             if !self.lower_levels {
                 px.lower = LowerLevels::default();
             }
@@ -1269,7 +1315,9 @@ fn texture_pixels(
     let block = block.or_else(|| texture_rgba16f(format, width, height, data));
     let mut px = match block {
         Some(b) => b.map_err(bad)?,
-        None => texture_rgba8(format, width, height, data).map_err(bad)?,
+        // Expand the original channels independently of the canvas conversion.
+        // Staging precedes acceptance, so the store decides which pixels to retain.
+        None => decode_texture(format, width, height, data, true).map_err(bad)?,
     };
     px.mipmaps = mipmaps;
     Ok(if lower { px.with_lower_levels(data) } else { px })

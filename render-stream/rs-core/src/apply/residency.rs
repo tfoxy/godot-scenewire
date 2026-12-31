@@ -103,6 +103,10 @@ pub struct Names {
     /// ([`material_textures`]), so a transaction that only upserts materials re-builds it only
     /// when one of them names other textures.
     pub(super) from_material: super::IdMap<Vec<Id>>,
+    // A process material can change shaders without changing any texture IDs.
+    process_shaders: super::IdMap<Option<Id>>,
+    program_materials: BTreeSet<Id>,
+    pub(super) particle_payloads: Vec<(Hash, bool)>,
     /// PH2 diagnostics: always re-build `from_materials` (the oracle of the fast path).
     pub always_rebuild_materials: bool,
     /// PH2 sabotage `ph2-skip-material-textures`: the fast path never re-builds, so a named
@@ -322,14 +326,21 @@ impl Names {
             && delta.shaders_removed.is_empty()
             && delta.particles_upserted.is_empty()
             && delta.particles_removed.is_empty();
-        let rebuild = if only_upserts {
+        // A replacement full can omit individual material, shader and emitter deltas.
+        let replace_process =
+            delta.full && (!state.particles.is_empty() || !self.process_shaders.is_empty());
+        let rebuild = if replace_process {
+            true
+        } else if only_upserts {
             let mut now = Vec::new();
             delta.materials_upserted.iter().any(|mid| {
                 !self.skip_material_rebuild
-                    && self.from_material.get(mid).is_some_and(|was| {
+                    && (self.process_shaders.get(mid).is_some_and(|was| {
+                        *was != state.materials.get(mid).and_then(|m| m.shader)
+                    }) || self.from_material.get(mid).is_some_and(|was| {
                         material_textures(state, *mid, &mut now);
                         *was != now
-                    })
+                    }))
             })
         } else {
             all || self.materials_dirty
@@ -345,18 +356,36 @@ impl Names {
             let mut set = BTreeSet::new();
             // PM6b: every `ok` emitter's process material too: GSW's simulation samples its curve
             // textures (apply/particles.rs), so they are named like a drawn material's.
-            let process: BTreeSet<Id> = state
+            self.process_shaders.clear();
+            self.program_materials.clear();
+            self.particle_payloads.clear();
+            let process = state
                 .particles
                 .values()
                 .filter(|p| p.status == EntryStatus::Ok)
-                .filter_map(|p| p.process_material)
-                .collect();
+                .filter_map(|p| {
+                    let mid = p.process_material?;
+                    let shader = state.materials.get(&mid).and_then(|m| m.shader);
+                    self.process_shaders.insert(mid, shader);
+                    if let Some(s) = shader
+                        .and_then(|id| state.shaders.get(&id))
+                        .filter(|s| super::particles::program(s))
+                    {
+                        if s.source != Some(ShaderSource::Payload) {
+                            return None;
+                        }
+                        if p.mode == crate::state::ParticlesMode::D2 && s.hash.is_some() {
+                            self.program_materials.insert(mid);
+                        }
+                    }
+                    Some(mid)
+                });
             let mids = self
                 .material_refs
                 .iter()
                 .filter(|(_, n)| **n > 0)
                 .map(|(m, _)| *m)
-                .chain(process.iter().copied())
+                .chain(process)
                 .collect::<BTreeSet<Id>>();
             self.from_material.clear();
             for mid in &mids {
@@ -369,6 +398,13 @@ impl Names {
                 self.changed.insert(*t);
             }
             self.from_materials = set;
+        }
+        // Sampler overrides and texture hashes can change without changing the named set.
+        if !self.program_materials.is_empty() {
+            self.particle_payloads.clear();
+            super::particles::program_payloads(state, &self.program_materials, |hash, precise| {
+                self.particle_payloads.push((hash, precise));
+            });
         }
         self.update_globals(state);
         let check: BTreeSet<Id> = if all {

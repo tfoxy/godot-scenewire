@@ -357,6 +357,7 @@ impl Applier {
     ) -> Vec<ResourceWatch> {
         let mut textures = IntegerIdSet::default();
         let mut meshes = IntegerIdSet::default();
+        let mut particles = IntegerIdSet::default();
         for id in members {
             if let Some(rec) = self.items.get(id) {
                 textures.extend(rec.lowered.texture_deps.iter().copied());
@@ -385,6 +386,7 @@ impl Applier {
                     }
                 }
                 meshes.extend(rec.lowered.mesh_deps.iter().copied());
+                particles.extend(rec.lowered.particles_deps.iter().map(|d| d.0));
             }
         }
         let mut out = Vec::new();
@@ -402,6 +404,9 @@ impl Applier {
         }
         for id in meshes {
             out.push(ResourceWatch::mesh(state, store, id));
+        }
+        for id in particles {
+            out.push(ResourceWatch::particles(state, store, id));
         }
         out
     }
@@ -818,8 +823,18 @@ impl Applier {
             if preview && !refreshing {
                 continue;
             }
-            let payloads_pending =
-                shader_pending || preview || resources.iter().any(|r| r.pending(self));
+            let (mut payloads_pending, mut particles_pending) = (shader_pending || preview, false);
+            for r in &resources {
+                if r.pending(self) {
+                    match r {
+                        ResourceWatch::Particles { .. } => particles_pending = true,
+                        _ => payloads_pending = true,
+                    }
+                }
+            }
+            // A refused program never gives a buffer, so an emitter alone always has a deadline.
+            let wait_for_complete = shader_pending || (refreshing && payloads_pending);
+            payloads_pending |= particles_pending;
             let inputs = BakeInputs {
                 target_size: [self.list.target.width, self.list.target.height],
                 root_size: [self.list.target.width, self.list.target.height],
@@ -847,7 +862,7 @@ impl Applier {
             };
             let decision =
                 self.static_cache
-                    .prepare_with_wait(root, inputs, shader_pending || refreshing);
+                    .prepare_with_wait(root, inputs, wait_for_complete);
             if decision != Some(BakeDecision::Bake) {
                 if let Some(previous) = self.static_render.previous.remove(&root) {
                     if decision == Some(BakeDecision::Defer) {
@@ -1049,6 +1064,9 @@ enum ResourceWatch {
         id: Id,
         surfaces: Vec<(Option<Hash>, Option<[usize; 2]>)>,
     },
+    /// An emitter is left out until its first buffer: its program can still link, or its
+    /// preprocess can still run. `None` when no buffer is to be expected.
+    Particles { id: Id, ready: Option<bool> },
 }
 
 impl ResourceWatch {
@@ -1074,6 +1092,23 @@ impl ResourceWatch {
                 .and_then(|h| store.textures.get(&h))
                 .map(|p| [p.width, p.height]),
         }
+    }
+
+    fn particles(state: &ResolvedState, store: &PayloadStore, id: Id) -> Self {
+        let ready = if store.particles.get(id).is_some() {
+            Some(true)
+        } else {
+            state
+                .particles
+                .get(&id)
+                .filter(|p| {
+                    p.emitting
+                        && p.status == crate::state::EntryStatus::Ok
+                        && p.mode == crate::state::ParticlesMode::D2
+                })
+                .map(|_| false)
+        };
+        Self::Particles { id, ready }
     }
 
     fn mesh(state: &ResolvedState, store: &PayloadStore, id: Id) -> Self {
@@ -1110,6 +1145,7 @@ impl ResourceWatch {
             Self::Mesh { surfaces, .. } => surfaces
                 .iter()
                 .any(|(h, geo)| geo.is_none() && h.is_some_and(|h| a.deferred.contains(&h))),
+            Self::Particles { ready, .. } => *ready == Some(false),
             _ => false,
         }
     }
@@ -1118,11 +1154,13 @@ impl ResourceWatch {
         let next = match self {
             Self::Texture { id, .. } => Self::texture(a, state, store, *id),
             Self::Mesh { id, .. } => Self::mesh(state, store, *id),
+            Self::Particles { id, .. } => Self::particles(state, store, *id),
         };
         // Disappearance keeps the held resource. Only arrival or a drawable resize re-bakes.
         let ready = match &next {
             Self::Texture { pixels, .. } => pixels.is_some(),
             Self::Mesh { surfaces, .. } => surfaces.iter().any(|(_, geo)| geo.is_some()),
+            Self::Particles { ready, .. } => *ready == Some(true),
         };
         ready && *self != next
     }

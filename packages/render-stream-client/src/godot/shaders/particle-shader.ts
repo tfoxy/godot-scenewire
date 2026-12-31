@@ -307,6 +307,7 @@ const OTHER_GLSL_FUNCTIONS = new Set([
 
 export function transpileGodotParticleShader(
   code: string,
+  zeroUndeclaredDefaults = false,
 ): TranspiledParticleShader {
   const source = stripComments(stripIncludeMarkers(unwrapShaderResource(code)));
   if (/^\s*#/m.test(source))
@@ -402,19 +403,25 @@ export function transpileGodotParticleShader(
       type,
       ...(arrayLength !== undefined ? { arrayLength } : {}),
       instance: false,
+      ...(zeroUndeclaredDefaults && decl.hints.includes("source_color")
+        ? { sourceColor: true as const }
+        : {}),
       components: COMPONENTS[type],
       integer: /^(bool|int|uint|[biu]vec[234])$/.test(type),
-      unset: unsetValue(
-        type,
-        arrayLength,
-        arrayLength === undefined
-          ? decl.hints
-          : decl.hints.filter((hint) => hint !== "source_color"),
-        decl.defaultText === null
-          ? null
-          : expandDefault(decl.defaultText, type, original.name),
-        true,
-      ),
+      unset:
+        zeroUndeclaredDefaults && decl.defaultText === null
+          ? new Array<number>(COMPONENTS[type] * (arrayLength ?? 1)).fill(0)
+          : unsetValue(
+              type,
+              arrayLength,
+              arrayLength === undefined
+                ? decl.hints
+                : decl.hints.filter((hint) => hint !== "source_color"),
+              decl.defaultText === null
+                ? null
+                : expandDefault(decl.defaultText, type, original.name),
+              true,
+            ),
     });
   }
   const uniformTypes = new Map([

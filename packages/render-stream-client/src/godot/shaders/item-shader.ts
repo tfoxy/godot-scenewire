@@ -178,6 +178,7 @@ export type ItemUniformType =
   | "vec4";
 
 export interface ItemShaderUniform {
+  sourceColor?: true;
   name: string;
   /** Its name in the module, where it differs from `name` (the renderer's prefixes). */
   glslName?: string;

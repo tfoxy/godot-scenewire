@@ -420,3 +420,72 @@ fn static_particles_expire_and_restore_retained_draws() {
         assert_eq!(calls(&apply(&mut p, &st, 10.0, &[]), &add), 1);
     }
 }
+
+#[test]
+fn process_shader_without_hash_is_skipped_until_code_arrives() {
+    let (mut p, _) = scene(false);
+    let mut st = psv_tests::particle_scene();
+    let original = st.shaders[&10].clone();
+    let library = HashMap::from([(
+        Hash([1; 32]).to_hex(),
+        Library::Ok("shader_type particles; void process() {}".into()),
+    )]);
+    let payloads = Payloads {
+        provided: &HashMap::new(),
+        library: &library,
+        dynamic: &DynamicMeshes::default(),
+        multimeshes: &MmStore::default(),
+        particle_emits: &[],
+    };
+    for (i, available) in [false, true, false].into_iter().enumerate() {
+        let mut shader = original.clone();
+        shader.version += i as i64;
+        if !available {
+            shader.mode = None;
+            shader.source = None;
+            shader.hash = None;
+            shader.builtin = None;
+            shader.payload_bytes = 0;
+        }
+        st.shaders.insert(10, shader);
+        let mut stats = Vt::new();
+        let mut ops = OpBuf::default();
+        p.apply(&st, &payloads, &mut ops, &mut stats).unwrap();
+        assert_eq!(p.particles.contains_key(&1), available);
+        let skipped = b"synthetic_skipped";
+        assert_eq!(
+            stats.out.windows(skipped.len()).any(|w| w == skipped),
+            !available
+        );
+        if i == 2 {
+            assert!(ops.words.contains(&(Op::FreeRid as u32)));
+        }
+    }
+}
+
+#[test]
+fn process_shader_requires_resident_code() {
+    let (mut p, _) = scene(false);
+    let st = psv_tests::particle_scene();
+    let mut ops = OpBuf::default();
+    let mut observed = Vec::new();
+    for available in [false, true] {
+        let mut library = HashMap::new();
+        if available {
+            library.insert(
+                Hash([1; 32]).to_hex(),
+                Library::Ok("shader_type particles; void process() {}".into()),
+            );
+        }
+        let payloads = Payloads {
+            provided: &HashMap::new(),
+            library: &library,
+            dynamic: &DynamicMeshes::default(),
+            multimeshes: &MmStore::default(),
+            particle_emits: &[],
+        };
+        p.apply(&st, &payloads, &mut ops, &mut Vt::new()).unwrap();
+        observed.push(p.particles.contains_key(&1));
+    }
+    assert_eq!(observed, [false, true]);
+}

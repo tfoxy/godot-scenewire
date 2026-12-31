@@ -637,13 +637,34 @@ impl GswRs {
     /// The accepted transaction's needed set (after `Applier::prepare`): `ACCEPT_TRANSACTION`
     /// when nothing is missing, else `ACCEPT_NEEDS_PAYLOADS` with `needed_*` filled.
     pub(crate) fn compute_needed(&mut self) -> i32 {
-        let (Some(v), Some(a)) = (self.validator.as_ref(), self.applier.as_ref()) else {
+        let (Some(v), Some(a)) = (self.validator.as_ref(), self.applier.as_mut()) else {
             self.error = "accept before start".into();
             return -1;
         };
         let t = prof::start();
         let st = v.state();
+        a.sync_particle_requests(&mut self.payloads);
         a.needed(st, v.delta(), &self.payloads, &mut self.needed);
+        // A carried image may have arrived before its first particle sampler.
+        // Re-expand the validator's verified bytes locally. Carried hashes
+        // cannot be requested over the network.
+        if !self.payloads.particles.requested.is_empty() && !self.opts.evict_carried {
+            let mut i = 0;
+            while i < self.needed.len() {
+                let hash = self.needed[i];
+                if self.payloads.particles.requested.contains(&hash) {
+                    if let Some(bytes) = v.inline_payload(&hash) {
+                        if let Err(e) = self.payloads.provide(bytes, &hash, wire::LATEST, false) {
+                            self.error = fail(e);
+                            return -1;
+                        }
+                        self.needed.remove(i);
+                        continue;
+                    }
+                }
+                i += 1;
+            }
+        }
         let maps: HashSet<Hash> = if self.payloads.opacity_maps_enabled() && !self.needed.is_empty() {
             st.textures.values().flat_map(|t| t.variants.iter()
                 .filter_map(|v| v.opacity.map(|(h, _)| h))).collect()
@@ -1008,6 +1029,16 @@ impl GswRs {
         self.presentation_viewport = None;
         self.presentation_overrides = (Vec::new(), Vec::new());
         self.transaction_pending = false;
+        // The new client has neither simulation buffers nor the previous descriptions.
+        if keep_payloads && !self.payloads.particles.requested.is_empty() {
+            self.payloads.set_particle_requests(HashSet::new(), |hash| {
+                if let Some(a) = self.previous_applier.as_mut() {
+                    a.uploaded_hashes.insert(hash);
+                }
+            });
+        }
+        self.payloads.particles.clear();
+        self.particles_curves.clear();
         if !keep_payloads {
             self.opacity_resolve.clear();
             self.payloads.clear();

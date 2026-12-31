@@ -322,11 +322,14 @@ impl lower::Tables for TableView<'_> {
                 .payloads
                 .particles
                 .get(id)
-                .is_some_and(|b| b.floats.len() == amount * particles::PT_INSTANCE_FLOATS);
+                .is_some_and(|b| b.gpu || b.floats.len() == amount * particles::PT_INSTANCE_FLOATS);
         let aabb = p.floats.as_ref().map(|f| f.custom_aabb).unwrap_or([0.0; 6]);
         let rect = [aabb[0], aabb[1], aabb[3], aabb[4]];
         let mut h = std::collections::hash_map::DefaultHasher::new();
         (drawable, p.status.as_str(), mesh, p.amount).hash(&mut h);
+        if self.payloads.particles.get(id).is_some_and(|b| b.gpu) {
+            true.hash(&mut h);
+        }
         for v in rect {
             v.to_bits().hash(&mut h);
         }

@@ -478,3 +478,238 @@ pub fn regression_release_restore_mid_drain_requeues_same_paint() {
     assert!(!store.has_pixels(&h));
     assert_eq!(a.paint_digest(), want);
 }
+
+fn particle_receiver() -> GswRs {
+    let data = include_bytes!("../../../protocol/golden-24/scene-full.rs24");
+    let spans = wire::split_records(data, 24).unwrap();
+    let v = Validator::new(spans[0].bytes(data), spans[0].offset, Options::new(24)).unwrap();
+    let mut g = GswRs::new_without_canvas("{}").unwrap();
+    g.validator = Some(v);
+    g.applier = Some(Applier::new(viewport()));
+    g
+}
+
+fn particle_state(custom: bool) -> ResolvedState {
+    let data = include_bytes!("../../../protocol/golden-24/scene-full.rs24");
+    let spans = wire::split_records(data, 24).unwrap();
+    let mut v = Validator::new(spans[0].bytes(data), spans[0].offset, Options::new(24)).unwrap();
+    for span in &spans[1..] {
+        v.accept(span.bytes(data), span.offset).unwrap();
+        if v.state().particles.contains_key(&1) {
+            let mut s = v.state().clone();
+            s.particles.remove(&2);
+            if custom {
+                s.shaders.get_mut(&2).unwrap().process = None;
+            }
+            return s;
+        }
+    }
+    panic!("missing particle scene");
+}
+
+fn remove_last_particle(phase: &str) {
+    let mut g = particle_receiver();
+    let s = particle_state(true);
+    let msg = particles::describe(&s, &mut g.payloads, false, false);
+    assert!(msg.contains("\"program\""), "{msg}");
+    match phase {
+        "drawn" => g.payloads.particles.gpu(1, true, 1),
+        "burst" => g.payloads.particles.gpu(1, false, 1),
+        "linking" => (),
+        _ => unreachable!(),
+    }
+    // The receiver now has an empty accepted state, with the old description.
+    assert_eq!(
+        g.particles_sync(),
+        r#"{"ids":[],"emitters":[],"materials":[]}"#,
+        "{phase}"
+    );
+    assert_eq!(g.particles_sync(), "");
+    assert_eq!(g.particles_sync(), "");
+}
+
+#[test]
+fn last_particle_drawn() {
+    remove_last_particle("drawn");
+}
+
+#[test]
+fn last_particle_linking() {
+    remove_last_particle("linking");
+}
+
+#[test]
+fn last_particle_burst() {
+    remove_last_particle("burst");
+}
+
+#[test]
+fn last_builtin_keeps_existing_sync_bytes() {
+    let mut g = particle_receiver();
+    let s = particle_state(false);
+    let msg = particles::describe(&s, &mut g.payloads, false, false);
+    assert!(!msg.contains("\"program\""));
+    assert_eq!(g.particles_sync(), "", "built-in only removal");
+}
+
+fn warm_particle_reset(custom: bool) {
+    let mut g = particle_receiver();
+    let s = particle_state(custom);
+    let h = s.shaders[&2].hash.unwrap();
+    g.payloads.insert(
+        h,
+        payloads::Decoded::Shader("shader_type particles;".into()),
+    );
+    let before = particles::describe(&s, &mut g.payloads, false, false);
+    assert!(before.contains("\"emitters\":[{") && before.contains("\"materials\":[{"));
+    assert_eq!(before.contains("\"program\""), custom);
+    assert_eq!(particles::describe(&s, &mut g.payloads, false, false), "");
+    g.payloads.particles.gpu(1, true, 1);
+    assert_eq!(g.live_reset(true), 0);
+    assert!(g.payloads.has(&h));
+    assert_eq!(
+        particles::describe(&s, &mut g.payloads, false, false),
+        before,
+        "warm reset must resend the full description"
+    );
+    assert!(g.payloads.particles.is_empty());
+}
+
+#[test]
+fn warm_reset_particle_program() {
+    warm_particle_reset(true);
+}
+
+#[test]
+fn warm_reset_particle_builtin() {
+    warm_particle_reset(false);
+}
+
+fn release_particle_texture(order: &str) {
+    let mut g = particle_receiver();
+    let h = Hash([41; 32]);
+    let mut px = payloads::texture_rgba8("RF", 8, 8, &[0; 256]).unwrap();
+    px.floats = Some(vec![1.25; 256]);
+    px.refetchable = true;
+    g.release_uploaded = true;
+    g.payloads.particles.requested.insert(h);
+    g.payloads.insert(h, payloads::Decoded::Texture(px));
+    let queue = |g: &mut GswRs| {
+        queue_uploaded(
+            &mut g.opacity_resolve,
+            &mut g.payloads,
+            g.applier.as_mut().unwrap(),
+            None,
+            true,
+        );
+        assert_eq!(
+            drain_releases(
+                &mut g.opacity_resolve,
+                &mut g.payloads,
+                g.applier.as_ref().unwrap(),
+                None,
+                true,
+                OPACITY_RESOLVE_SLICE_PX,
+            ),
+            0
+        );
+    };
+    if order == "precise-first" {
+        g.applier
+            .as_mut()
+            .unwrap()
+            .particle_texture_uploaded(&mut g.payloads, h);
+        // The draw consumes the canvas pixels before it drains upload notifications.
+        assert!(g.payloads.has_pixels(&h));
+    }
+    g.applier.as_mut().unwrap().uploaded_hashes.insert(h);
+    queue(&mut g);
+    if order != "precise-first" {
+        assert!(g.payloads.has_pixels(&h));
+        if order == "canvas-first" {
+            g.applier
+                .as_mut()
+                .unwrap()
+                .particle_texture_uploaded(&mut g.payloads, h);
+        } else {
+            // A later state has no users, even though the program never finished linking.
+            g.compute_needed();
+            assert!(g.payloads.particles.requested.is_empty());
+            assert!(g.payloads.textures[&h].floats.is_none());
+            assert_eq!(g.payloads.total_bytes(), 8 * 8 * 4);
+        }
+        queue(&mut g);
+    }
+    assert!(
+        !g.payloads.has_pixels(&h),
+        "{order}: canvas pixels still held"
+    );
+    assert!(g.payloads.textures[&h].floats.is_none());
+    assert_eq!(g.payloads.total_bytes(), 0);
+}
+
+#[test]
+fn late_linear_sampler_refetches_released_pixels_once() {
+    let mut g = particle_receiver();
+    let mut s = particle_state(true);
+    let (mut fixture, _, _) = synthetic();
+    let mut tex = fixture.textures.remove(&5).unwrap();
+    let hash = Hash([41; 32]);
+    tex.hash = Some(hash);
+    tex.format = Some("RF".into());
+    tex.height = 6;
+    tex.payload_bytes = 24;
+    s.textures.insert(5, tex);
+    s.shaders.get_mut(&2).unwrap().default_textures.push(fixture_core::state::DefaultTexture {
+        name: "float_image".into(),
+        index: 0,
+        tex: 5,
+    });
+    let delta = full_delta(&s);
+    let a = g.applier.as_mut().unwrap();
+    a.prepare(&s, &delta);
+    a.sync_particle_requests(&mut g.payloads);
+    let provide = |store: &mut PayloadStore| {
+        let mut px = payloads::texture_rgba8("RF", 1, 6, &[0; 24]).unwrap();
+        px.floats = Some(vec![1.25; 24]);
+        px.refetchable = true;
+        store.insert(hash, payloads::Decoded::Texture(px));
+    };
+    let fetches = |g: &GswRs| {
+        let mut needed = Vec::new();
+        g.applier.as_ref().unwrap().needed(&s, &delta, &g.payloads, &mut needed);
+        needed.iter().filter(|&&h| h == hash).count()
+    };
+    provide(&mut g.payloads);
+    // Both the ordinary canvas upload and the nearest particle upload are resident.
+    a.apply(&s, &delta, &g.payloads);
+    a.list.consumed();
+    a.prepare(&s, &TxDelta::default());
+    a.particle_texture_uploaded(&mut g.payloads, hash);
+    assert!(g.payloads.release_pixels(&hash));
+    assert_eq!(fetches(&g), 0);
+    // No float-linear capability in the canvas-free receiver.
+    assert!(!g.particles_request_linear(&hash.to_hex()));
+    assert_eq!(fetches(&g), 1);
+    provide(&mut g.payloads);
+    assert!(!g.payloads.release_pixels(&hash));
+    assert_eq!(fetches(&g), 0);
+    g.applier.as_mut().unwrap().particle_texture_uploaded(&mut g.payloads, hash);
+    assert!(g.payloads.release_pixels(&hash));
+    assert_eq!(fetches(&g), 0);
+}
+
+#[test]
+fn particle_release_canvas_first() {
+    release_particle_texture("canvas-first");
+}
+
+#[test]
+fn particle_release_precise_first() {
+    release_particle_texture("precise-first");
+}
+
+#[test]
+fn particle_release_last_request() {
+    release_particle_texture("removed");
+}

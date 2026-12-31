@@ -563,7 +563,14 @@ impl Planner {
             .and_then(|m| st.materials.get(&m))
             .and_then(|m| m.shader)
             // A native emitter cannot run its process shader without source.
-            .is_some_and(|s| self.parameters_only || self.synthetic_shaders.contains(&s))
+            .is_some_and(|s| {
+                self.parameters_only
+                    || self.synthetic_shaders.contains(&s)
+                    || self
+                        .shaders
+                        .get(&s)
+                        .is_none_or(|shader| shader.hash.is_none())
+            })
     }
 
     /// PM6a: the resident emitters `now`. Each new one is

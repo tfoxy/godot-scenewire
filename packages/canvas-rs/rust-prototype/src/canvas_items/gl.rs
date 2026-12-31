@@ -43,6 +43,8 @@ use gsw_canvas_draw_list::{
 use gsw_canvas_draw_list::{damage::{DamageFacts, FullTrigger, Plan, PlanOptions, Planner}, cover::ProgramFacts};
 #[path = "slots.rs"]
 mod slots;
+#[path = "particle_gl.rs"]
+mod particle_gl;
 use slots::{SlotPrograms, SlotPlan, SLOT_UNITS};
 #[path = "lighting_gl.rs"]
 mod lighting_gl;
@@ -512,6 +514,7 @@ struct ListObjects {
     index_buffer: glow::Buffer,
     /// `DrawList::instances`, read by DRAW_INSTANCED draws.
     instance_buffer: glow::Buffer,
+    particle_copies: std::collections::BTreeMap<u32, gsw_canvas_draw_list::ParticleRange>,
     /// Capacities in vertices, indices and instances.
     vertex_capacity: usize,
     index_capacity: usize,
@@ -666,6 +669,7 @@ impl ListObjects {
                 slot_attribute: false,
                 index_buffer,
                 instance_buffer,
+                particle_copies: Default::default(),
                 vertex_capacity: INITIAL_VERTICES,
                 index_capacity: INITIAL_INDICES,
                 instance_capacity: INITIAL_INSTANCES,
@@ -1257,6 +1261,12 @@ fn start_link(
     vert: &str,
     frag: &str,
 ) -> Result<(glow::Program, [glow::Shader; 2]), String> {
+    start_link_with_feedback(gl, vert, frag, &[])
+}
+
+fn start_link_with_feedback(
+    gl: &glow::Context, vert: &str, frag: &str, outputs: &[&str],
+) -> Result<(glow::Program, [glow::Shader; 2]), String> {
     unsafe {
         let program = gl.create_program()?;
         let mut shaders = [None, None];
@@ -1278,6 +1288,9 @@ fn start_link(
             gl.compile_shader(shader);
             gl.attach_shader(program, shader);
             shaders[k] = Some(shader);
+        }
+        if !outputs.is_empty() {
+            gl.transform_feedback_varyings(program, outputs, glow::INTERLEAVED_ATTRIBS);
         }
         gl.link_program(program);
         let [Some(v), Some(f)] = shaders else {
@@ -2035,6 +2048,7 @@ pub struct CanvasItemsExecutor {
     planned_calls: u64,
     /// Item-space programs by id ([`CanvasItemsExecutor::define_program`]).
     programs: HashMap<u32, ItemProgram>,
+    particles: particle_gl::Particles,
     /// One builtin vertex shader per live context, shared only by item programs.
     item_shaders: ItemShaders<glow::Shader>,
     /// [`CanvasItemsExecutor::poll_programs`] calls so far.
@@ -2119,6 +2133,7 @@ impl CanvasItemsExecutor {
             surface_render_revision: 0,
             planned_calls: 0,
             programs: HashMap::new(),
+            particles: Default::default(),
             item_shaders: ItemShaders::default(),
             poll_epoch: 0,
             links_restored: Vec::new(),
@@ -2332,6 +2347,7 @@ impl CanvasItemsExecutor {
         let epoch = self.poll_epoch;
         let ids: Vec<_> = self.programs.iter()
             .filter_map(|(id, p)| p.pending.is_some().then_some(*id)).collect();
+        let mut forced = false;
         let done = poll_links(context_ready, &mut self.links_restored, ids.into_iter(),
             || performance_now() - started, |id| {
             let Some(p) = self.programs.get_mut(&id) else {
@@ -2343,10 +2359,11 @@ impl CanvasItemsExecutor {
             if !link_ready(
                 parallel.then(|| unsafe { self.gl.raw.get_program_completion_status(link.program) }),
                 || link.fence.map(|f| unsafe { self.gl.raw.get_sync_status(f) == glow::SIGNALED }),
-                link.epoch < epoch,
+                link.epoch < epoch && !forced,
             ) {
                 return ControlFlow::Continue(None);
             }
+            forced |= !parallel && link.fence.is_none();
             let link = p.pending.take().unwrap();
             let result = match finish_item(&self.gl.raw, link.program, link.shaders, &mut self.item_shaders, lighting::is_lit(&p.module)) {
                 Ok(compiled) => {
@@ -2379,6 +2396,9 @@ impl CanvasItemsExecutor {
             }
             ControlFlow::Continue(Some(result))
         });
+        if context_ready && self.particles.pending() {
+            self.particles.poll(&self.gl.raw, parallel, epoch, started, !done.is_empty(), &self.context);
+        }
         self.cache.program = None;
         done
     }
@@ -2491,6 +2511,9 @@ impl CanvasItemsExecutor {
         // Prepared executors follow loss events; only preparation observes loss eagerly.
         if self.objects.is_none() && self.context.is_context_lost() { self.loss.mark_lost(); }
         if self.loss.lost() {
+            // Discard queued steps and their retained texture handles even if
+            // this context never restores. No GL deletion is valid here.
+            self.particles = Default::default();
             if !self.loss.take_restored() {
                 return ContextState::Lost;
             }
@@ -3283,6 +3306,20 @@ impl CanvasItemsExecutor {
                 }
                 TextureOp::UploadLevels { .. } => {}
             }
+            if self.particles.has_pins()
+                && !matches!(op, TextureOp::Size { .. } | TextureOp::UploadLevels { .. })
+                && self.particles.detach(
+                    id,
+                    self.textures.get(&id).copied(),
+                    !matches!(op, TextureOp::Free { .. } | TextureOp::Surface { .. }),
+                )
+            {
+                let old = self.textures.remove(&id);
+                if self.cache.draw_texture == old {
+                    self.cache.draw_texture = None;
+                }
+                stats.texture_frees += u32::from(matches!(op, TextureOp::Free { .. }));
+            }
             match op {
                 TextureOp::Size { .. } | TextureOp::UploadLevels { .. } => {}
                 // Its own arm deletes the object, and counts the free.
@@ -3955,6 +3992,7 @@ impl CanvasItemsExecutor {
         } else {
             list.dirty.instances.as_slice().to_vec()
         };
+        let instance_ranges = particle_gl::cpu_ranges(list, instance_ranges);
         for (start, end) in instance_ranges {
             let end = (end as usize).min(list.instances.len());
             let start = start as usize;
@@ -3972,6 +4010,9 @@ impl CanvasItemsExecutor {
             };
             stats.vertex_bytes += bytes.len() as u32;
             stats.upload_calls += 1;
+        }
+        if self.particles.active() || !objects.list.particle_copies.is_empty() {
+            self.particles.run(gl, cache, objects, &self.textures, list, instances_all);
         }
     }
 
@@ -4800,6 +4841,7 @@ impl Drop for CanvasItemsExecutor {
         }
         let gl = &self.gl.raw;
         self.preparation.delete(gl);
+        self.particles.delete(gl);
         #[cfg(feature = "world3d")]
         self.world.delete(gl);
         unsafe {

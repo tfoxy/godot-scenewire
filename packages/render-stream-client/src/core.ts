@@ -1432,13 +1432,16 @@ export class WasmStreamCore implements StreamCore, ExtensionCore {
     if (this.particles.expire(this.g, this.memory)) this.g.reapply?.();
     const result = this.g.draw();
     if (result < 0) throw failWith(seq, this.g.error());
+    this.particles.consumed();
     this.uploadFallbackPending ||= result > 0;
   }
 
   redraw(seq: number): "ok" | "lost" {
+    if (this.particles.restored()) this.g.reapply?.();
     if (this.particles.expire(this.g, this.memory)) this.g.reapply?.();
     const result = this.g.draw();
     if (result >= 0) {
+      this.particles.consumed();
       this.uploadFallbackPending ||= result > 0;
       return "ok";
     }

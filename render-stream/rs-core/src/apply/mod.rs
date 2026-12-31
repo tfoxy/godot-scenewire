@@ -1534,14 +1534,18 @@ impl Applier {
     }
 
     /// G7k (Q10 soak): every payload hash the retained state currently draws from -- resident
-    /// textures' and meshes' hashes. A [`PayloadStore`] budget must never evict one of these
-    /// (G6s's native rule). Shaders are not a [`PayloadStore`] eviction concern here: a
-    /// `render-stream-core` adapter transpiles a shader once per hash and keeps the transpiled
-    /// program, not the source, resident ([`Self::pending_shaders`]).
+    /// textures, meshes and particle programs. Particle descriptions need the original source
+    /// even after linking, since a missing source would suspend the simulation.
     pub fn referenced_payload_hashes(&self) -> std::collections::HashSet<crate::state::Hash> {
         let mut out: std::collections::HashSet<crate::state::Hash> =
             self.resident.values().filter_map(|r| r.hash).collect();
         out.extend(self.meshes.resident_hashes());
+        out.extend(
+            self.names
+                .particle_payloads
+                .iter()
+                .filter_map(|&(h, precise)| (!precise).then_some(h)),
+        );
         // FRZ-HOOK sabotage `frozen-sweeps`: the retention sweep drops the held subtree's payloads
         // even though its records still draw from them (they stay resident, but are not reported).
         if self.ov_sabotage.frozen_sweeps && !self.frozen.is_empty() {

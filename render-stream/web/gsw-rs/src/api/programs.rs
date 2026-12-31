@@ -272,7 +272,17 @@ impl GswRs {
                 return -1;
             }
         };
-        if self.linking.is_empty() && self.lit_links.is_empty() {
+        if self.linking.is_empty()
+            && self.lit_links.is_empty()
+            && !self
+                .executor
+                .as_ref()
+                .is_some_and(|x| x.particle_links_pending())
+            && !self
+                .oracle
+                .as_ref()
+                .is_some_and(|o| o.executor.particle_links_pending())
+        {
             return i32::from(builtin_settled);
         }
         let Some(x) = self.executor.as_mut() else {

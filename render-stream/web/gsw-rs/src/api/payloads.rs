@@ -898,7 +898,19 @@ impl GswRs {
                 if let Some(state) = state {
                     a.restore_awaited(state, &self.payloads);
                 }
-                a.restore_missing(&self.payloads)
+                let mut missing = a.restore_missing(&self.payloads);
+                for &hash in &self.payloads.particles.requested {
+                    if !self
+                        .payloads
+                        .textures
+                        .get(&hash)
+                        .is_some_and(|px| px.floats.is_some())
+                        && !missing.contains(&hash)
+                    {
+                        missing.push(hash);
+                    }
+                }
+                missing
                     .iter()
                     .map(|h| h.to_hex())
                     .collect::<Vec<_>>()
