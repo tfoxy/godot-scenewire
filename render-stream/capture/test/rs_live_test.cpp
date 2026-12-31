@@ -1,3 +1,5 @@
+#include "rs_once_budget.h"
+#include "rs_once_wire_test.h"
 // Unit tests for the live hub (src/rs_live.cpp; render-stream/2):
 // credit (one in flight; credit only on the declared stage and
 // the in-flight seq; stale and foreign acks ignored), resync, message-too-large, hello timeout,
@@ -6661,6 +6663,334 @@ void test_flipbook_retention() {
         "a live id is rejected on another item until the previous object retires without a grant");
 }
 
+void test_once_late_hello_and_budget() {
+  using grc::rs::OnceHold;
+  using grc::rs::OnceTable;
+  Rig rig;
+  OnceHold hold;
+  auto drawing = captured_state(1);
+  ViewportEntry viewport;
+  viewport.id = 1;
+  viewport.active = true;
+  viewport.active_seq = 1;
+  viewport.size_w = viewport.size_h = 64;
+  viewport.update = ViewportUpdate::Once;
+  viewport.once_seq = 1;
+  viewport.canvases.push_back({1, 0, 0, {1, 0, 0, 1, 0, 0}});
+  drawing.state.viewports.push_back(viewport);
+  TextureEntry target;
+  target.id = 20;
+  target.kind = TextureKind::Viewport;
+  target.viewport = 1;
+  target.width = target.height = 64;
+  drawing.state.textures.set(target);
+  const std::string hash = drawing.state.textures[0].hash;
+  auto body = std::make_shared<grc::rs::PayloadBytes>(std::vector<std::uint8_t>(80));
+  drawing.payloads.set(hash, body);
+  std::uint32_t next_id = 100;
+  const auto allocate = [&](OnceTable) { return next_id++; };
+  const auto noop = [](Captured &) {};
+  check(hold.prepare(drawing.state.viewports), "once drawing is due without a viewer");
+  hold.project(drawing, allocate, noop);
+
+  Captured late = drawing;
+  late.state.canvases.set(golden::root_canvas({}));
+  late.state.items = {};
+  late.state.unsupported.clear();
+  late.state.textures = {target};
+  late.payloads = {};
+  check(!hold.prepare(late.state.viewports), "idle callback trims drawing without another draw");
+  hold.project(late, allocate, noop);
+  check(hold.engaged() && late.payloads.count(hash), "late picture reaches the original image");
+  const auto retained = hold.retained();
+  std::uint64_t bytes = 0;
+  check(!grc::rs2::publication_fits(late, nullptr, &rig.hub, nullptr, 79, bytes, nullptr, &retained)
+            && bytes == 80, "once body counted only once in publication budget");
+
+  rig.hub.on_event(opened(7), 1);
+  rig.hub.on_event(text(7, kHelloSubmitted), 1);
+  rig.hub.on_frame(2, 32000000, &late, 2, 0);
+  rig.hub.sync();
+  const auto messages = rig.transport.of(Sent::Binary);
+  check(messages.size() == 2 && has(meta_at(messages.back().bytes, 0), hash),
+        "a null viewer joining after the free receives the held image name");
+  hold.give_up();
+  check(!hold.engaged(), "all copies relinquished together");
+}
+
+// Both publication sites must be able to replace an engaged picture with the
+// original state even while an earlier viewer still has the copy as its base.
+enum class OnceRelease { None, Freed, Resized, Always, AfterGiveUp, TwoHolders, DelayedPublication };
+
+void test_once_budget_fallback(bool at_end, bool over_budget, OnceRelease release = OnceRelease::None) {
+  using namespace grc::rs;
+  using namespace grc::rs2;
+  Session session = make_template();
+  session.viewports = ViewportsMode::On;
+  session.canvas2d = Canvas2dInfo{};
+  session.canvas2d->version = 3;
+  observe_particles_features(&session.features);
+  FakeTransport transport;
+  Hub hub(&transport, LiveConfig(), session);
+  ServedResources served;
+  OnceHold hold;
+  Captured drawing;
+  drawing.state.root_view = RootView{};
+  drawing.state.canvases.set(golden::root_canvas({}));
+  CanvasState canvas;
+  canvas.id = 2;
+  canvas.items = {2};
+  drawing.state.canvases.set(canvas);
+  ViewportEntry viewport;
+  viewport.id = 2;
+  viewport.active = true;
+  viewport.active_seq = 1;
+  viewport.has_parent = true;
+  viewport.size_w = viewport.size_h = 64;
+  viewport.update = ViewportUpdate::Once;
+  viewport.once_seq = 1;
+  viewport.canvases.push_back({2, 0, 0, kIdentityXform});
+  drawing.state.viewports.push_back(viewport);
+  TextureEntry target;
+  target.id = 2;
+  target.kind = TextureKind::Viewport;
+  target.viewport = 2;
+  drawing.state.textures.set(target);
+  TextureEntry image;
+  image.id = 10;
+  image.has_hash = image.has_format = true;
+  image.hash = std::string(64, 'a');
+  image.format = "RGBA8";
+  image.width = image.height = 8;
+  image.payload_bytes = 35;
+  drawing.state.textures.set(image);
+  drawing.payloads.set(image.hash, std::make_shared<PayloadBytes>(std::vector<std::uint8_t>(35)));
+  ShaderEntry shader;
+  shader.id = 1;
+  shader.has_mode = shader.has_source = shader.has_hash = true;
+  shader.hash = std::string(64, 'b');
+  shader.payload_bytes = 5;
+  shader.uses = {ShaderUse::Time};
+  drawing.state.shaders.set(shader);
+  drawing.payloads.set(shader.hash, std::make_shared<PayloadBytes>(std::vector<std::uint8_t>(5)));
+  drawing.state.shader_time = 1.0;
+  MaterialEntry material;
+  material.id = 1;
+  material.has_shader = true;
+  material.shader = 1;
+  drawing.state.materials.set(material);
+  ParticlesEntry emitter;
+  emitter.id = 1;
+  emitter.mode_2d = true;
+  emitter.amount = 1;
+  emitter.floats = std::make_shared<const std::vector<float>>(31, 1.0f);
+  drawing.state.particles.push_back(emitter);
+  ItemState item;
+  item.id = 2;
+  item.parent = {ParentKind::Canvas, 2};
+  item.has_material = true;
+  item.material = 1;
+  Command draw;
+  draw.kind = CommandKind::AddTextureRect;
+  draw.has_tex = true;
+  draw.tex = 10;
+  item.commands.push_back(draw);
+  draw = {};
+  draw.kind = CommandKind::AddParticles;
+  draw.particles = 1;
+  item.commands.push_back(draw);
+  drawing.state.items.set(item);
+  const bool two = release == OnceRelease::TwoHolders;
+  TextureEntry second_image = image;
+  second_image.id = 12;
+  second_image.hash = std::string(64, 'd');
+  second_image.payload_bytes = 10;
+  if (two) {
+    auto second_canvas = canvas;
+    second_canvas.id = 3;
+    second_canvas.items = {3};
+    drawing.state.canvases.set(second_canvas);
+    auto second = viewport;
+    second.id = 3;
+    second.active_seq = 2;
+    second.canvases[0].canvas = 3;
+    drawing.state.viewports.push_back(second);
+    auto second_target = target;
+    second_target.id = 3;
+    second_target.viewport = 3;
+    drawing.state.textures.set(second_target);
+    drawing.state.textures.set(second_image);
+    drawing.payloads.set(second_image.hash, std::make_shared<PayloadBytes>(std::vector<std::uint8_t>(10)));
+    auto second_item = item;
+    second_item.id = 3;
+    second_item.parent.id = 3;
+    second_item.has_material = false;
+    second_item.material = 0;
+    auto second_draw = second_item.commands[0];
+    second_draw.tex = second_image.id;
+    second_item.commands.clear();
+    second_item.commands.push_back(second_draw);
+    drawing.state.items.set(second_item);
+  }
+  std::uint32_t next = 100;
+  const auto publish = [&](Captured &c) {
+    hold.prepare(c.state.viewports);
+    hold.project(c, [&](OnceTable) { return next++; }, [](Captured &) {});
+  };
+  publish(drawing);
+  auto live = drawing;
+  live.state.items.clear();
+  live.state.canvases.mut(live.state.canvases.index_of(2)).items.clear();
+  live.state.textures.erase(10);
+  if (two) {
+    live.state.canvases.mut(live.state.canvases.index_of(3)).items.clear();
+    live.state.textures.erase(second_image.id);
+  }
+  live.state.shaders.clear();
+  live.state.materials.clear();
+  live.state.shader_time.reset();
+  live.once_shader_time = 2.0;
+  live.payloads = {};
+  if (release == OnceRelease::AfterGiveUp) {
+    auto older = live;
+    publish(older);
+    check(hold.engaged(), "an earlier copy was engaged before give-up");
+    hold.give_up();
+    ++drawing.state.viewports[0].once_seq;
+    publish(drawing);
+    live.state.viewports[0].once_seq = drawing.state.viewports[0].once_seq;
+  }
+  auto previous = live;
+  publish(previous);
+  check(hold.engaged() && previous.state.shader_time.has_value(), "held-only TIME shader is projected");
+  if (release == OnceRelease::DelayedPublication) {
+    // HoldBack can publish the ready older picture while the newer callback
+    // (which released its holder) waits for a texture.
+    hold.prepare({});
+  }
+  std::string error;
+  check(prepare_once_budget(previous, false, error), "prepare previous budget");
+  previous.once_unprojected.reset();
+  auto previous_map = previous.serving_payloads();
+  served.pin({&previous_map}, 2, nullptr);
+  hub.on_event(opened(7), 1);
+  hub.on_event(text(7, kHelloSubmitted), 1);
+  hub.on_frame(2, 32000000, &previous, 2, 0);
+  hub.sync();
+  const auto outstanding = hub.outstanding_payloads();
+  check(std::any_of(outstanding.begin(), outstanding.end(), [&](auto map) { return map->count(image.hash); }),
+        "viewer base retains the held image");
+  TextureEntry growth = image;
+  growth.id = two ? 13 : 11;
+  growth.hash = std::string(64, 'c');
+  growth.payload_bytes = over_budget ? 101 : 65;
+  live.state.textures.set(growth);
+  live.payloads.set(growth.hash, std::make_shared<PayloadBytes>(std::vector<std::uint8_t>(growth.payload_bytes)));
+  auto current = live;
+  switch (release) {
+    case OnceRelease::Freed:
+    case OnceRelease::AfterGiveUp:
+    case OnceRelease::TwoHolders:
+    case OnceRelease::DelayedPublication:
+      current.state.viewports.erase(current.state.viewports.begin());
+      current.state.textures.erase(target.id);
+      break;
+    case OnceRelease::Resized: current.state.viewports[0].size_w = 128; break;
+    case OnceRelease::Always: current.state.viewports[0].update = ViewportUpdate::Always; break;
+    case OnceRelease::None: break;
+  }
+  publish(current);
+  current.tweens = std::make_shared<tweens::Frame>();
+  if (at_end) {
+    // Teardown drains a pending capture, then runs the same budget recovery.
+    PayloadCopy copy;
+    copy.status = "ok";
+    copy.hash = growth.hash;
+    auto job = std::make_shared<TextureJob>(copy);
+    current.pending.push_back({current.state.textures.index_of(growth.id), job});
+    HoldBack queue;
+    HeldSnapshot offered;
+    offered.frame = 3;
+    offered.snapshot = std::move(current);
+    HeldSnapshot ready;
+    bool ready_now = false;
+    check(queue.offer(std::move(offered), 3, false, &ready, &ready_now, &error) && !ready_now,
+          "stream-end snapshot waits for its texture");
+    job->finish(copy, live.payloads.find(growth.hash)->second);
+    check(queue.take_newest(&ready, &error), "stream-end snapshot resolves: " + error);
+    current = std::move(ready.snapshot);
+  }
+  const auto tweens = current.tweens;
+  check(prepare_once_budget(current, false, error), "prepare current budget");
+  std::uint64_t bytes = 0;
+  auto retained = hold.retained();
+  check(!publication_fits(current, &previous, &hub, &served, 100, bytes, nullptr, &retained),
+        "projected state exceeds budget");
+  if (release != OnceRelease::None) {
+    // The same retry used by normal publication and the final HoldBack drain.
+    bool accepted = false;
+    if (hold.budget_generation()) {
+      retire_once_budget(current, &hub, &served, 3);
+      accepted = publication_fits_after_once(current, &previous, &hub, &served, 100, bytes,
+                                             hold.budget_generation(), &retained);
+    }
+    check(accepted == !over_budget && bytes == growth.payload_bytes + (two ? 10 : 0),
+          "normal release frees only its copy's budget with a viewer base and served bodies");
+    check(hold.counters().given_up == (release == OnceRelease::AfterGiveUp ? 1u : 0u),
+          "normal release does not give up drawings");
+    if (two) check(hold.engaged() && current.payloads.count(second_image.hash),
+                   "the unreleased holder and its image remain published");
+    if (const char *path = std::getenv("RS_ONCE_BUDGET_OUT"))
+      once_test::write_once_wire(std::string(path) + "-release-" + std::to_string(static_cast<int>(release)) +
+                                 (at_end ? "-end" : "-frame") + (over_budget ? "-over" : ""),
+                                 {previous.state, current.state});
+    if (accepted) {
+      hub.on_frame(3, 48000000, &current, 3, 0);
+      hub.sync();
+    }
+    return;
+  }
+  check(once_retained_bytes(retained) == 40 && once_published_bytes(current) == 40,
+        "held byte counter includes both bodies even after the drawing is released");
+  const bool accepted = restore_once_budget(current, hold, &previous, &hub, &served, 100, 3, bytes);
+  check(accepted == !over_budget && bytes == growth.payload_bytes, "giving up copies releases only their budget");
+  check(current.tweens == tweens, "both budget restore paths preserve tweens");
+  check(!current.state.shader_time && current.state.shaders.empty() && current.state.particles.size() == 1,
+        "fallback removes held-only TIME shader and keeps the live emitter");
+  check(hold.counters().given_up == 1, "give up counted");
+  check(publication_fits_after_once(current, &previous, &hub, &served, 100, bytes, hold.budget_generation()) == accepted,
+        "a later callback can publish while the viewer still holds the abandoned base");
+  // Give-up cannot exempt a body still named by live state, and keyed
+  // surfaces of the old copy are exempt while ordinary keyed bytes count.
+  auto shared = current;
+  shared.payloads.set(image.hash, drawing.payloads.find(image.hash)->second);
+  shared.keyed_bytes = 7;
+  auto keyed_previous = previous;
+  keyed_previous.keyed_bytes = 19;
+  auto extra = std::make_shared<OnceBudgetExtra>(*previous.once_budget_extra);
+  extra->keyed_bytes = 13;
+  keyed_previous.once_budget_extra = extra;
+  check(!publication_fits_after_once(shared, &keyed_previous, nullptr, nullptr, 100, bytes,
+                                     hold.budget_generation()) &&
+        bytes == growth.payload_bytes + 35 + 7 + 6, "live shared bodies and non-copy keyed bytes still count");
+  if (accepted) {
+    if (const char *path = std::getenv("RS_ONCE_BUDGET_OUT"))
+      once_test::write_once_wire(std::string(path) + (at_end ? "-end" : "-frame"), {previous.state, current.state});
+    hub.on_frame(3, 48000000, &current, 3, 0);
+    hub.sync();
+  }
+}
+
+void test_once_budget_cases() {
+  for (bool at_end : {false, true}) {
+    for (bool over : {false, true}) test_once_budget_fallback(at_end, over);
+    for (auto release : {OnceRelease::Freed, OnceRelease::Resized, OnceRelease::Always,
+                         OnceRelease::AfterGiveUp, OnceRelease::TwoHolders, OnceRelease::DelayedPublication})
+      test_once_budget_fallback(at_end, false, release);
+    test_once_budget_fallback(at_end, true, OnceRelease::Freed);
+  }
+}
+
 void test_flipbook_budget_after_last_grant() {
   Session tmpl = make_template(Delivery::Inline);
   tmpl.version = ProtocolVersion::V24;
@@ -7068,6 +7398,10 @@ int main(int argc, char **argv) {
   // HC5: `--formation=thread` runs every hub here through the encode thread (each frame callback
   // waiting for its own jobs, so the fake transport is read as before): the same checks hold.
   for (int i = 1; i < argc; ++i) {
+    if (std::string(argv[i]) == "--once-budget") {
+      test_once_budget_cases();
+      return g_failures != 0;
+    }
     if (std::string(argv[i]) == "--preview-bench") {
       bench_preview_demand();
       return g_failures != 0;
@@ -7101,6 +7435,8 @@ int main(int argc, char **argv) {
   test_presentation_transition();
   test_flipbook_number_spelling();
   test_flipbook_retention();
+  test_once_late_hello_and_budget();
+  test_once_budget_cases();
   test_flipbook_budget_after_last_grant();
   test_flipbook_close_releases_keyed_bytes();
   test_loading_preview_regions();

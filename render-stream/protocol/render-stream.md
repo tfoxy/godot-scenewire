@@ -1226,6 +1226,29 @@ canvas ID. A canvas can attach to multiple viewports. At `f` in
 `viewport_f32`, carry the viewport's global canvas transform followed
 by one transform per canvas row.
 
+The host retains the drawing inputs of an active `once` or `disabled`
+viewport with a new `once_seq` and `clear: always`. When the inputs diverge,
+it publishes the drawing's canvases and their reachable drawing resources
+under stable IDs, preserving the viewport's identity and sequence. A new
+drawing, a target reallocation, a change out of this update or clear mode,
+or freeing the viewport releases its retained inputs. A host may discard
+all retained inputs to stay within its resource budget.
+
+A drawing made before capture was armed cannot be recovered. If its drawing
+inputs are incomplete in the drawing callback (for example, while a reached
+resource awaits staged adoption), the host honours the sequence without
+retaining a drawing. An entry in `failures` does not stop retention. Clear modes
+`never` and `next_frame` do not retain drawings. Particles, shader time and
+shader globals continue to use live state.
+With `GRC_TEXTURE_PENDING=publish`, a viewer receiving a one-shot drawing
+while a reached image is still `delivery-pending` draws without that image
+and does not redraw when the image becomes `ok` unless the viewport draws again.
+
+The state does not record whether an inner viewport had already drawn when
+the holder drew. If the holder comes before the inner viewport in drawing
+order, a late viewer samples an empty inner viewport. A copy also draws a
+`disabled` inner viewport that has never drawn.
+
 ### Lossless transaction prediction
 
 Prediction always applies to `mesh_f32`, `mesh_u8` and `mm_f32`, including

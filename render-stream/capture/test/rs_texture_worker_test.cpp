@@ -1,3 +1,5 @@
+#include "rs_once_hold.h"
+#include "rs_once_wire_test.h"
 // Unit tests for the texture worker pool and the publication hold-back (src/rs_texture_worker.*),
 // with no engine: a fake "worker" fills each job with
 // the bytes and hash the synchronous path would have produced. The engine half (the duplicate,
@@ -27,6 +29,7 @@
 #include "rs_records.h"
 #include "rs_resource_log.h"
 #include "rs_sha256.h"
+#include "rs_shader_payload.h"
 #include "rs_texture_basis.h"
 #include "rs_texture_cache.h"
 #include "rs_texture_payload.h"
@@ -1240,6 +1243,377 @@ void test_mirror_stats_and_free() {
   async.finish(1);
 }
 
+// The mirror can forget a texture and its worker before a late viewer asks
+// for the frame. A retained drawing owns the exact job and its eventual bytes.
+void test_once_freed_pending(bool publish_pending) {
+  using namespace grc::rs;
+  using namespace grc::rs2;
+  Mirror mirror;
+  mirror.set_root(kRootViewport, kRootCanvas, kRootXform);
+  mirror.set_viewports(true);
+  mirror.set_publish_pending(publish_pending);
+  constexpr std::uint64_t vp = 0x3000;
+  mirror.viewport_create(vp, 1);
+  mirror.viewport_set_size(vp, 64, 64, 1);
+  mirror.viewport_set_active(vp, true, 1);
+  mirror.viewport_attach_canvas(vp, kRootCanvas, 1);
+  mirror.viewport_set_update_mode(vp, 1, 1);
+
+  PayloadPtr body;
+  const auto actual = sync_copy(8, 8, 77, &body);
+  auto job = std::make_shared<TextureJob>(predicted(actual));
+  mirror.texture_2d_create(500, predicted(actual), nullptr, 1, job);
+  drawing_item(&mirror, 600, 500, 1);
+  OnceHold hold;
+  std::string error;
+  auto callback = [&](std::uint64_t frame) {
+    const bool drawing = hold.prepare(mirror.once_viewports());
+    check(drawing == (frame == 1), "once drawing due only on first callback");
+    mirror.once_inputs(hold.particles(), hold.reads_time());
+    auto c = mirror.snapshot(frame, frame, true);
+    hold.project(c, [&](OnceTable table) { return mirror.allocate_once_id(table); },
+        [&](Captured &retained) {
+          bool changed = false;
+          check(resolve_once_captured(retained, changed, &error), "once worker settles");
+        });
+    return c;
+  };
+  const auto drawing = callback(1);
+  check(full_bytes(drawing) == full_bytes(mirror.snapshot(1, 1, true)), "before engagement bytes match");
+  mirror.free_rid(600, 2);
+  mirror.free_rid(500, 2);
+  auto pending = callback(2);
+  check(hold.engaged(), "once held after freeing drawing inputs");
+  if (publish_pending) {
+    check(pending.pending.empty() && !pending.once_pending.empty(), "publish-pending job retained");
+  } else {
+    check(pending.pending.size() == 1, "hold-pending job retained");
+    if (pending.pending.size() == 1) {
+      check(pending.state.textures[pending.pending[0].index].kind == TextureKind::Image,
+            "pending position names the copied image");
+    }
+  }
+  job->finish(actual, body);
+  auto completed = callback(3);
+  check(completed.pending.empty() && completed.once_pending.empty(), "retained worker no longer pending");
+  check(completed.payloads.count(actual.hash) && completed.serving_payloads().count(actual.hash),
+        "held image body is named and served after live free");
+  bool image = false;
+  for (const auto &t : completed.state.textures) {
+    if (t.hash == actual.hash && t.status == TextureStatus::Ok) image = true;
+  }
+  check(image, "held image entry uses its completed hash");
+  hold.give_up();
+  auto dropped = callback(4);
+  check(!dropped.payloads.count(actual.hash) && !hold.engaged() &&
+            hold.counters().given_up == 1, "giving up the hold releases the retained image");
+  hold.clear();
+  mirror.reset();
+  check(!mirror.once_viewports_tracked() && hold.retained().empty(), "another arm starts clean");
+}
+
+void test_once_pending_material(bool default_texture, bool direct_unsupported) {
+  using namespace grc::rs;
+  using namespace grc::rs2;
+  Mirror mirror;
+  mirror.set_root(kRootViewport, kRootCanvas, kRootXform);
+  mirror.set_viewports(true);
+  mirror.set_publish_pending(true);
+  constexpr std::uint64_t vp = 0x3000;
+  mirror.viewport_create(vp, 1);
+  mirror.viewport_set_size(vp, 64, 64, 1);
+  mirror.viewport_set_active(vp, true, 1);
+  mirror.viewport_attach_canvas(vp, kRootCanvas, 1);
+  mirror.viewport_set_update_mode(vp, 1, 1);
+  PayloadPtr body;
+  const auto actual = sync_copy(8, 8, 77, &body);
+  auto job = std::make_shared<TextureJob>(predicted(actual));
+  mirror.texture_2d_create(500, predicted(actual), nullptr, 1, job);
+  drawing_item(&mirror, 600, 500, 1);
+  OnceHold hold;
+  hold.prepare(mirror.once_viewports());
+  auto drawing = mirror.snapshot(1, 1, true);
+  check(drawing.once_pending.size() == 1, "material drawing has pending image");
+  const auto image = drawing.once_pending.front().ready.id;
+  TextureEntry unsupported;
+  unsupported.id = 900;
+  unsupported.status = TextureStatus::Unsupported;
+  unsupported.has_reason = true;
+  drawing.state.textures.set(unsupported);
+  TextureEntry proxy;
+  proxy.id = 901;
+  proxy.kind = TextureKind::Proxy;
+  proxy.has_target = true;
+  proxy.target = unsupported.id;
+  drawing.state.textures.set(proxy);
+  MaterialEntry material;
+  material.id = 1;
+  ShaderEntry shader;
+  shader.id = 1;
+  if (default_texture) {
+    shader.default_textures = {{"a", 0, image}, {"b", 0, direct_unsupported ? unsupported.id : proxy.id}};
+    drawing.state.shaders.set(shader);
+    material.has_shader = true;
+    material.shader = shader.id;
+  } else {
+    for (const auto &[name, id] : std::array<std::pair<const char *, std::uint32_t>, 2>{{
+             {"a", image}, {"b", direct_unsupported ? unsupported.id : proxy.id}}}) {
+      Param param;
+      param.name = name;
+      param.type = VariantType::Rid;
+      param.has_tex = true;
+      param.tex = id;
+      material.params.push_back(param);
+    }
+  }
+  drawing.state.materials.set(material);
+  auto &item = drawing.state.items.mut(0);
+  item.has_material = true;
+  item.material = material.id;
+  drawing.state.unsupported.push_back({"canvas_item_set_material", true, item.id,
+                                       UnsupportedReason::UnsupportedMaterial});
+  const auto allocate = [&](OnceTable table) {
+    // The test's extra resources are disjoint from the mirror's live IDs.
+    return mirror.allocate_once_id(table) + 1000;
+  };
+  std::string error;
+  const auto resolve = [&](Captured &c) {
+    bool changed = false;
+    check(resolve_once_captured(c, changed, &error), "material worker settles");
+  };
+  hold.project(drawing, allocate, resolve);
+  mirror.free_rid(600, 2);
+  mirror.free_rid(500, 2);
+  hold.prepare(mirror.once_viewports());
+  auto live = mirror.snapshot(2, 2, true);
+  hold.project(live, allocate, resolve);
+  check(hold.engaged(), "pending material retained after freeing inputs");
+  job->finish(actual, body);
+  hold.prepare(mirror.once_viewports());
+  auto settled = mirror.snapshot(3, 3, true);
+  hold.project(settled, allocate, resolve);
+  const bool diagnostic = std::any_of(settled.state.unsupported.begin(), settled.state.unsupported.end(),
+      [](const auto &ref) { return ref.reason == UnsupportedReason::UnsupportedMaterial; });
+  check(diagnostic == direct_unsupported, "material diagnostic follows named texture status, not proxy target");
+  if (const char *path = std::getenv("RS_ONCE_WORKER_OUT")) {
+    // The mirror test has no engine root sample; supply the same root view and
+    // viewport texture dimensions as an actual publication.
+    for (auto *state : {&drawing.state, &live.state, &settled.state}) {
+      state->root_view = RootView{};
+      for (std::size_t i = 0; i < state->textures.size(); ++i) {
+        auto &t = state->textures.mut(i);
+        if (t.kind == TextureKind::Viewport) t.width = t.height = 0;
+      }
+    }
+    once_test::write_once_wire(std::string(path) + "-material-" + std::to_string(default_texture) +
+        std::to_string(direct_unsupported), {live.state, settled.state});
+  }
+}
+
+void test_once_staged_drawing(bool complete) {
+  using namespace grc::rs;
+  Mirror mirror;
+  mirror.set_root(kRootViewport, kRootCanvas, kRootXform);
+  mirror.set_viewports(true);
+  mirror.set_recover(true, true, true);
+  constexpr std::uint64_t vp = 0x3000;
+  mirror.viewport_create(vp, 1);
+  mirror.viewport_set_size(vp, 64, 64, 1);
+  mirror.viewport_set_active(vp, true, 1);
+  mirror.viewport_attach_canvas(vp, kRootCanvas, 1);
+  mirror.viewport_set_update_mode(vp, 1, 1);
+  if (complete) {
+    mirror.texture_2d_placeholder_create(500, 1);
+    mirror.texture_stage_pending(501);  // an unrelated adoption is still queued
+  } else {
+    mirror.texture_stage_pending(500);
+  }
+  drawing_item(&mirror, 600, 500, 1);
+  OnceHold hold;
+  const auto project = [&](Captured &c) {
+    hold.project(c, [&](OnceTable table) { return mirror.allocate_once_id(table); }, [](Captured &) {});
+  };
+  check(hold.prepare(mirror.once_viewports()), "staged drawing due");
+  auto private_snapshot = mirror.snapshot(1, 1, true, true);
+  project(private_snapshot);
+  mirror.free_rid(600, 2);
+  for (unsigned frame = 2; frame < 5; ++frame) {
+    check(!hold.prepare(mirror.once_viewports()), "staged hold never redates drawing");
+  }
+  auto published = mirror.snapshot(5, 5, true);
+  project(published);
+  check(hold.engaged() == complete, "only a complete private drawing survives staged adoption");
+  const auto *canvas = published.state.canvases.find(published.state.viewports.front().canvases.front().canvas);
+  check(canvas && (!canvas->items.empty()) == complete, "first publication retains only a complete drawing");
+}
+
+void test_once_private_diagnostics() {
+  using namespace grc::rs;
+  using namespace grc::rs2;
+  Mirror mirror;
+  mirror.set_root(kRootViewport, kRootCanvas, kRootXform);
+  mirror.set_canvas2d(3);
+  mirror.canvas_light_create(800, 1);
+  mirror.canvas_light_set_texture(800, 999, 1);
+  mirror.canvas_light_attach_to_canvas(800, kRootCanvas, 1);
+  const auto missing_light = [](const Snapshot &s) {
+    return std::any_of(s.unsupported.begin(), s.unsupported.end(), [](const auto &ref) {
+      return ref.reason == UnsupportedReason::CanvasLightTexture;
+    });
+  };
+  auto private_snapshot = mirror.snapshot(1, 1, true, true);
+  check(missing_light(private_snapshot.state), "private drawing detects missing light texture");
+  mirror.free_rid(800, 2);
+  check(!missing_light(mirror.snapshot(2, 2).state), "private drawing does not leave a sticky diagnostic");
+}
+
+void test_once_pending_map_or_light(unsigned channel, bool proxy, bool freed) {
+  using namespace grc::rs;
+  using namespace grc::rs2;
+  Mirror mirror;
+  mirror.set_root(kRootViewport, kRootCanvas, kRootXform);
+  mirror.set_viewports(true);
+  mirror.set_canvas2d(3);
+  mirror.set_publish_pending(true);
+  constexpr std::uint64_t vp = 0x3000;
+  mirror.viewport_create(vp, 1);
+  mirror.viewport_set_size(vp, 64, 64, 1);
+  mirror.viewport_set_active(vp, true, 1);
+  mirror.viewport_attach_canvas(vp, kRootCanvas, 1);
+  mirror.viewport_set_update_mode(vp, 1, 1);
+  PayloadPtr body;
+  const auto actual = sync_copy(8, 8, 77, &body);
+  auto job = std::make_shared<TextureJob>(predicted(actual));
+  mirror.texture_2d_create(500, predicted(actual), nullptr, 1, job);
+  std::uint64_t tex = 500;
+  if (proxy) {
+    mirror.texture_proxy_create(501, 500, 0, 1);
+    tex = 501;
+  }
+  if (channel) {
+    mirror.canvas_texture_create(700, 1);
+    mirror.canvas_texture_set_channel(700, channel, tex, 1);
+    drawing_item(&mirror, 600, 700, 1);
+  } else {
+    mirror.canvas_light_create(800, 1);
+    mirror.canvas_light_set_texture(800, tex, 1);
+    mirror.canvas_light_attach_to_canvas(800, kRootCanvas, 1);
+  }
+  OnceHold hold;
+  std::string error;
+  const auto callback = [&](std::uint64_t frame) {
+    hold.prepare(mirror.once_viewports());
+    auto c = mirror.snapshot(frame, frame, true);
+    hold.project(c, [&](OnceTable table) { return mirror.allocate_once_id(table); },
+        [&](Captured &retained) {
+          bool changed = false;
+          check(resolve_once_captured(retained, changed, &error), "map/light worker settles");
+        });
+    return c;
+  };
+  callback(1);
+  if (freed) {
+    if (channel) {
+      mirror.free_rid(600, 2);
+      mirror.free_rid(700, 2);
+    } else {
+      mirror.free_rid(800, 2);
+    }
+    if (proxy) mirror.free_rid(501, 2);
+    mirror.free_rid(500, 2);
+  }
+  callback(2);
+  job->finish(actual, body);
+  const auto published = callback(3);
+  check(hold.engaged() == freed, "pending map/light decode alone does not engage");
+  const auto &viewport = published.state.viewports.front();
+  const auto canvas_id = viewport.canvases.front().canvas;
+  std::uint32_t map = 0;
+  if (channel) {
+    const auto *canvas = published.state.canvases.find(canvas_id);
+    if (canvas && !canvas->items.empty()) {
+      const auto *item = published.state.items.find(canvas->items.front());
+      if (item && !item->commands.empty()) {
+        const auto *t = published.state.textures.find(item->commands[0].tex);
+        if (t) map = channel == 1 ? t->canvas.normal : t->canvas.specular;
+      }
+    }
+  } else {
+    for (const auto &light : published.state.lights) if (light.canvas == canvas_id) map = light.texture;
+  }
+  const auto *texture = published.state.textures.find(map);
+  if (texture && texture->kind == TextureKind::Proxy)
+    texture = published.state.textures.find(texture->target);
+  check(texture && texture->hash == actual.hash && published.payloads.count(actual.hash),
+        "drawing retains the map/light texture and body after decode");
+}
+
+void test_once_particles(int free_order) {
+  using namespace grc::rs;
+  using namespace grc::rs2;
+  Mirror mirror;
+  mirror.set_root(kRootViewport, kRootCanvas, kRootXform);
+  mirror.set_viewports(true);
+  Mirror::ParticlesOptions options;
+  options.enabled = true;
+  mirror.set_particles(options);
+  constexpr std::uint64_t vp = 0x3000;
+  constexpr std::uint64_t emitter = 0x900;
+  mirror.viewport_create(vp, 1);
+  mirror.viewport_set_size(vp, 64, 64, 1);
+  mirror.viewport_set_active(vp, true, 1);
+  mirror.viewport_attach_canvas(vp, kRootCanvas, 1);
+  mirror.viewport_set_update_mode(vp, 1, 1);
+  mirror.canvas_item_create(600, 1);
+  mirror.set_parent(600, kRootCanvas, 1);
+  const auto id = mirror.particles_create(emitter, 1).id;
+  Mirror::ParticlesArgs mode;
+  mode.i = 0;
+  mirror.particles_call(emitter, Mirror::ParticlesOp::SetMode, mode, 1);
+  mirror.add_particles(600, emitter, 0, 1);
+  OnceHold hold;
+  const auto callback = [&](uint64_t frame) {
+    hold.prepare(mirror.once_viewports());
+    mirror.once_inputs(hold.particles(), hold.reads_time());
+    auto c = mirror.snapshot(frame, frame, true);
+    hold.project(c, [&](OnceTable table) { return mirror.allocate_once_id(table); },
+                 [](Captured &) {});
+    mirror.once_inputs(hold.particles(), hold.reads_time());
+    return c;
+  };
+  const auto drawing = callback(1);
+  check(drawing.state.particles.size() == 1, "drawing names live emitter");
+  if (free_order == 1) mirror.free_rid(emitter, 2);
+  mirror.free_rid(600, 2);
+  if (free_order == 2) {
+    mirror.free_rid(emitter, 2);
+    // If an emitter is forgotten before the held reach is supplied, no copy
+    // of its command can be published.
+    mirror.snapshot(2, 2);
+  }
+  const auto held = callback(2);
+  check(hold.engaged(), "copy of particle item engaged");
+  if (free_order == 0) {
+    check(held.state.particles.size() == 1 && held.state.particles.front().id == id,
+          "emitter named only by the copy is published live");
+    mirror.free_rid(emitter, 3);
+  }
+  const auto final = callback(3);
+  bool command = false;
+  for (const auto &item : final.state.items) {
+    for (const auto &cmd : item.commands) {
+      if (cmd.kind == CommandKind::AddParticles && cmd.particles == id) command = true;
+    }
+  }
+  if (free_order != 2) {
+    check(command && final.state.particles.size() == 1 &&
+              final.state.particles.front().status == ParticlesStatus::Freed,
+          "copy names the emitter tombstone whether freed before or after engagement");
+  } else {
+    check(!command && final.state.particles.empty(), "forgotten emitter command omitted");
+  }
+}
+
 // --- hook log ---------------------------------------------------------------------------------
 
 void test_log_order() {
@@ -1295,9 +1669,238 @@ void test_log_order() {
   check(expected.find("\"worker\"") == std::string::npos, "a synchronous line has no worker keys");
 }
 
+// A loader can create rows in the gap between snapshot and projection. Test
+// both the initial copy and aliases first needed by a later resource mutation.
+void test_once_snapshot_ids(bool threaded, bool free_holder) {
+  using namespace grc::rs;
+  using namespace grc::rs2;
+  Mirror mirror;
+  mirror.set_root(kRootViewport, kRootCanvas, kRootXform);
+  mirror.set_viewports(true);
+  mirror.set_canvas2d(3);
+  constexpr std::uint64_t vp = 0x3000, inner = 0x3001, canvas = 0x4000, inner_canvas = 0x4001;
+  const auto create_viewport = [&](auto rid, auto parent, std::uint64_t frame) {
+    mirror.viewport_create(rid, frame);
+    mirror.viewport_set_size(rid, 64, 64, frame);
+    mirror.viewport_set_parent_viewport(rid, parent, frame);
+    mirror.viewport_set_active(rid, true, frame);
+  };
+  create_viewport(vp, kRootViewport, 1);
+  create_viewport(inner, vp, 1);
+  mirror.canvas_create(canvas, 1);
+  mirror.canvas_create(inner_canvas, 1);
+  mirror.viewport_attach_canvas(vp, canvas, 1);
+  mirror.viewport_attach_canvas(inner, inner_canvas, 1);
+  mirror.viewport_set_update_mode(vp, 1, 1);
+  mirror.texture_proxy_create(400, 0, inner, 1);
+  drawing_item(&mirror, 600, 400, 1);
+  mirror.set_parent(600, canvas, 1);
+  const auto shader = [](const std::string &code) {
+    ShaderCodeInput input;
+    input.copy.status = "ok";
+    input.copy.mode = "canvas_item";
+    input.copy.code_bytes = code.size();
+    auto body = std::make_shared<PayloadBytes>(encode_payload(code));
+    input.copy.hash = grc::sha256_hex(body->data(), body->size());
+    input.copy.payload_bytes = body->size();
+    input.bytes = body;
+    return input;
+  };
+  const auto original_shader = shader("shader_type canvas_item;\nvoid fragment() { COLOR = vec4(1.0); }\n");
+  const auto changed_shader = shader("shader_type canvas_item;\nvoid fragment() { COLOR = vec4(0.5); }\n");
+  PayloadPtr body, changed_body;
+  const auto image = sync_copy(8, 8, 77, &body);
+  const auto changed_image = sync_copy(8, 8, 99, &changed_body);
+  for (std::uint64_t i : {0, 1}) {
+    mirror.texture_2d_create(500 + i, image, body, 1);
+    mirror.mesh_create(700 + i, 1);
+    mirror.shader_create_from_code(800 + i, original_shader, 1);
+    mirror.material_create_from_shader(900 + i, 800 + i, 1);
+    drawing_item(&mirror, 610 + i, 500 + i, 1);
+    mirror.set_parent(610 + i, canvas, 1);
+    mirror.add_mesh(610 + i, 700 + i, kRootXform, kRed, 0, 1);
+    mirror.set_material(610 + i, 900 + i, 1);
+  }
+  OnceHold hold;
+  std::vector<Snapshot> states;
+  const auto callback = [&](std::uint64_t frame, const std::function<void()> &gap = {}) {
+    hold.prepare(mirror.once_viewports());
+    Mirror::OnceIds ids(hold.reservation_counts());
+    auto c = mirror.snapshot(frame, frame, true, false, &ids);
+    if (gap) {
+      if (threaded) {
+        std::thread loader(gap);
+        loader.join();
+      } else {
+        gap();
+      }
+    }
+    hold.project(c, [&](OnceTable table) { return ids.allocate(table); }, [](Captured &) {});
+    ids.finish();
+    states.push_back(std::move(c.state));
+  };
+  callback(1);
+  if (free_holder) {
+    // A prior drawing was trimmed by prepare; the snapshot no longer has its
+    // holder. Leave that track alone until the next prepare releases it.
+    hold.prepare(mirror.once_viewports());
+    std::thread loader([&] { mirror.free_rid(vp, 2); });
+    loader.join();
+    Mirror::OnceIds ids(hold.reservation_counts());
+    auto c = mirror.snapshot(2, 2, true, false, &ids);
+    hold.project(c, [&](OnceTable table) { return ids.allocate(table); }, [](Captured &) {});
+    ids.finish();
+    check(!hold.engaged(), "freed holder does not engage a copy");
+    states.push_back(std::move(c.state));
+    callback(3);
+    check(hold.empty(), "freed holder released on next prepare");
+  } else {
+    const auto mutate = [&](std::uint64_t i, std::uint64_t frame) {
+      mirror.texture_2d_update(500 + i, changed_image, changed_body, 0, frame);
+      mirror.mesh_clear(700 + i, frame);
+      mirror.shader_set_code(800 + i, changed_shader, frame);
+      mirror.material_set_shader(900 + i, 800 + i, frame);
+    };
+    const auto create = [&](std::uint64_t offset, std::uint64_t frame) {
+      mirror.canvas_create(10000 + offset, frame);
+      mirror.canvas_item_create(11000 + offset, frame);
+      mirror.set_parent(11000 + offset, kRootCanvas, frame);
+      mirror.texture_2d_create(12000 + offset, image, body, frame);
+      mirror.mesh_create(13000 + offset, frame);
+      mirror.shader_create_from_code(14000 + offset, original_shader, frame);
+      mirror.material_create_from_shader(15000 + offset, 14000 + offset, frame);
+      create_viewport(16000 + offset, kRootViewport, frame);
+    };
+    mutate(0, 2);
+    callback(2, [&] { create(0, 2); });
+    check(hold.engaged(), "first copied drawing engaged");
+    callback(3);
+    mutate(1, 4);
+    callback(4, [&] { create(1, 4); });
+    callback(5);
+    // Every introduced ID must exceed every earlier ID of its table, including
+    // rows created by the loader whose hooks ran after the snapshot was taken.
+    const auto ordered = [&](const auto &before, const auto &after, const char *name) {
+      std::uint32_t high = 0;
+      for (const auto &row : before) high = std::max(high, row.id);
+      for (const auto &row : after) {
+        if (std::none_of(before.begin(), before.end(), [&](const auto &old) { return old.id == row.id; }))
+          check(row.id > high, (std::string("once snapshot allocation order: ") + name).c_str());
+      }
+    };
+    for (std::size_t i = 1; i < states.size(); ++i) {
+      const auto &before = states[i - 1];
+      const auto &after = states[i];
+      ordered(before.canvases, after.canvases, "canvas");
+      ordered(before.items, after.items, "item");
+      ordered(before.textures, after.textures, "texture");
+      ordered(before.meshes, after.meshes, "mesh");
+      ordered(before.shaders, after.shaders, "shader");
+      ordered(before.materials, after.materials, "material");
+      ordered(before.viewports, after.viewports, "viewport");
+    }
+    OnceHold::IdCounts before{};
+    for (std::size_t i = 0; i < before.size(); ++i) before[i] = mirror.allocate_once_id(static_cast<OnceTable>(i));
+    for (unsigned i = 0; i < 1000; ++i) {
+      hold.prepare(mirror.once_viewports());
+      Mirror::OnceIds ids(hold.reservation_counts());
+      auto c = mirror.snapshot(6 + i, 6 + i, true, false, &ids);
+      hold.project(c, [&](OnceTable table) { return ids.allocate(table); }, [](Captured &) {});
+      ids.finish();
+    }
+    for (std::size_t i = 0; i < before.size(); ++i)
+      check(mirror.allocate_once_id(static_cast<OnceTable>(i)) == before[i] + 1, "resting copy returns unused ID ranges");
+  }
+  if (const char *path = std::getenv("RS_ONCE_IDS_OUT"))
+    once_test::write_once_wire(std::string(path) + (free_holder ? "-freed" : threaded ? "-thread" : "-gap"), states);
+}
+
+// Another thread changes an input and requests a new drawing after prepare has
+// read the viewports. The snapshot has the new sequence, so it must not carry
+// the inputs of the old drawing: a viewer would honour it and never redraw.
+void test_once_redraw_gap(bool engaged) {
+  using namespace grc::rs;
+  using namespace grc::rs2;
+  Mirror mirror;
+  mirror.set_root(kRootViewport, kRootCanvas, kRootXform);
+  mirror.set_viewports(true);
+  mirror.set_canvas2d(3);
+  constexpr std::uint64_t vp = 0x3000, canvas = 0x4000, item = 600;
+  mirror.viewport_create(vp, 1);
+  mirror.viewport_set_size(vp, 64, 64, 1);
+  mirror.viewport_set_parent_viewport(vp, kRootViewport, 1);
+  mirror.viewport_set_active(vp, true, 1);
+  mirror.canvas_create(canvas, 1);
+  mirror.viewport_attach_canvas(vp, canvas, 1);
+  mirror.viewport_set_update_mode(vp, 1, 1);
+  PayloadPtr body;
+  mirror.texture_2d_create(500, sync_copy(8, 8, 77, &body), body, 1);
+  drawing_item(&mirror, item, 500, 1);
+  mirror.set_parent(item, canvas, 1);
+  OnceHold hold;
+  std::vector<Snapshot> states;
+  const auto callback = [&](std::uint64_t frame, const std::function<void()> &gap = {}) {
+    hold.prepare(mirror.once_viewports());
+    if (gap) {
+      std::thread other(gap);
+      other.join();
+    }
+    Mirror::OnceIds ids(hold.reservation_counts());
+    auto c = mirror.snapshot(frame, frame, true, false, &ids);
+    hold.project(c, [&](OnceTable table) { return ids.allocate(table); }, [](Captured &) {});
+    ids.finish();
+    states.push_back(std::move(c.state));
+  };
+  // What a viewer draws for the held viewport: the red of the item it reaches.
+  const auto shown = [&]() -> std::pair<std::uint64_t, float> {
+    const auto &s = states.back();
+    for (const auto &v : s.viewports) {
+      if (!v.once_seq) continue;
+      for (const auto &c : s.canvases) {
+        if (c.id != v.canvases.at(0).canvas) continue;
+        for (const auto &i : s.items) if (i.id == c.items.at(0)) return std::pair<std::uint64_t, float>(v.once_seq, i.modulate[0]);
+      }
+    }
+    return std::pair<std::uint64_t, float>(0, -1.0f);
+  };
+  const auto red = [&](float value, std::uint64_t frame) {
+    mirror.set_modulate(item, Color4{value, 1, 1, 1}, frame);
+  };
+  callback(1);
+  callback(2);
+  if (engaged) {
+    red(0.5f, 3);
+    callback(3);
+    check(hold.engaged() && shown().second == 1.0f, "copy keeps the first drawing");
+  }
+  const auto first = shown().first;
+  callback(4, [&] {
+    red(0.25f, 4);
+    mirror.viewport_set_update_mode(vp, 1, 4);
+  });
+  check(shown().first > first && shown().second == 0.25f, "new sequence carries the live inputs");
+  check(!hold.engaged(), "redraw in the gap releases the copy");
+  const auto drawings = hold.counters().drawings;
+  callback(5);
+  check(hold.counters().drawings == drawings + 1, "next callback records the drawing");
+  red(0.75f, 6);
+  callback(6);
+  check(hold.engaged() && shown().second == 0.25f, "copy keeps the new drawing");
+  if (const char *path = std::getenv("RS_ONCE_IDS_OUT"))
+    once_test::write_once_wire(std::string(path) + (engaged ? "-redraw-engaged" : "-redraw"), states);
+}
+
 }  // namespace
 
 int main() {
+  if (const char *only = std::getenv("RS_ONCE_IDS_ONLY")) {
+    test_once_snapshot_ids(false, std::string(only) == "freed");
+    return g_failures ? 1 : 0;
+  }
+  test_once_snapshot_ids(false, false);
+  test_once_snapshot_ids(true, false);
+  test_once_snapshot_ids(true, true);
+  for (bool engaged : {false, true}) test_once_redraw_gap(engaged);
   test_live_basis_without_hello();
   test_basis_lookup_only(false);
   test_basis_lookup_only(true);
@@ -1323,6 +1926,19 @@ int main() {
   test_holdback_finish_and_fault();
   test_mispredict();
   test_mirror_stats_and_free();
+  test_once_freed_pending(false);
+  test_once_freed_pending(true);
+  for (bool defaults : {false, true})
+    for (bool direct : {false, true}) test_once_pending_material(defaults, direct);
+  test_once_staged_drawing(true);
+  test_once_staged_drawing(false);
+  test_once_private_diagnostics();
+  for (unsigned channel = 0; channel < 3; ++channel)
+    for (bool proxy : {false, true})
+      for (bool freed : {false, true}) test_once_pending_map_or_light(channel, proxy, freed);
+  test_once_particles(0);
+  test_once_particles(1);
+  test_once_particles(2);
   test_log_order();
   if (g_failures != 0) {
     std::fprintf(stderr, "%d failure(s)\n", g_failures);

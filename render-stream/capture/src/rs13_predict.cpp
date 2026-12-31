@@ -2004,16 +2004,14 @@ void predict_meta(const rs2::Transaction &t, PredictMeta *out) {
       offset += n;
     }
   }
-  if (!t.skeletons.empty() || !t.lights.empty()) {
-    if (!t.particle_emits.empty() ||
-        std::any_of(t.particles.begin(), t.particles.end(), [](const auto &p) {
-          return p.status != rs2::ParticlesStatus::Freed && p.floats && !p.floats->empty();
-        }))
-      out->blocks.push_back(BlockName::Other);
-    if (!t.viewports.empty()) out->blocks.push_back(BlockName::Other);
-    if (!t.skeletons.empty()) out->blocks.push_back(BlockName::SkeletonF32);
-    if (!t.lights.empty()) out->blocks.push_back(BlockName::LightF32);
-  }
+  if (!t.particle_emits.empty() ||
+      std::any_of(t.particles.begin(), t.particles.end(), [](const auto &p) {
+        return p.status != rs2::ParticlesStatus::Freed && p.floats && !p.floats->empty();
+      }))
+    out->blocks.push_back(BlockName::Other);
+  if (!t.viewports.empty()) out->blocks.push_back(BlockName::Other);
+  if (!t.skeletons.empty()) out->blocks.push_back(BlockName::SkeletonF32);
+  if (!t.lights.empty()) out->blocks.push_back(BlockName::LightF32);
   for (auto id : t.removed_skeletons) out->removed_skeletons.push_back(MetaNum::of(id));
   std::int64_t light_offset = 0;
   for (const auto &light : t.lights) {

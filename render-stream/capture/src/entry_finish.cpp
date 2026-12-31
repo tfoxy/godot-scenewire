@@ -3,6 +3,7 @@
 #include "rs_platform.h"
 #include "rs_texture_preview_producer.h"
 #include "rs_detach_release.h"
+#include "rs_once_budget.h"
 
 #include <sstream>
 
@@ -225,6 +226,42 @@ void workers_finish() {
     return;
   }
   if (have && g_stream.publisher != nullptr && g_stream.reason.empty()) {
+    if (last.snapshot.once_unprojected || g_stream.once_hold.budget_generation()) {
+      if (!rs::prepare_once_budget(last.snapshot, false, error)) {
+        g_stream.reason = error;
+        return;
+      }
+      auto retained = g_stream.once_hold.retained();
+      g_stream.once_held_bytes = std::max(g_stream.once_held_bytes, std::max(rs::once_retained_bytes(retained), rs::once_published_bytes(last.snapshot)));
+      uint64_t bytes = 0;
+      const auto *previous = g_stream.publisher->last_published();
+      bool fits = rs2::publication_fits(last.snapshot, previous, g_live.hub.get(), g_live.served.get(),
+                                       g_stream.budget_bytes, bytes, nullptr, &retained);
+      if (!fits && g_stream.once_hold.budget_generation()) {
+        rs::retire_once_budget(last.snapshot, g_live.hub.get(), g_live.served.get(), last.frame);
+        fits = rs2::publication_fits_after_once(last.snapshot, previous, g_live.hub.get(), g_live.served.get(),
+            g_stream.budget_bytes, bytes, g_stream.once_hold.budget_generation(), &retained);
+      }
+      if (!fits && (!retained.empty() || last.snapshot.once_unprojected)) {
+        log_line("stream: once-held resource budget exceeded at stream end");
+        fits = rs::restore_once_budget(last.snapshot, g_stream.once_hold, previous, g_live.hub.get(),
+                                      g_live.served.get(), g_stream.budget_bytes, last.frame, bytes);
+        rs::mirror_instance().once_inputs({}, false);
+        rs::mirror_instance().once_changed();
+      }
+      g_stream.retained_bytes_max = std::max(g_stream.retained_bytes_max, bytes);
+      if (!fits) {
+        log_line("stream: resource-budget-exceeded at frame " + std::to_string(last.frame) + ": " +
+                 std::to_string(bytes) + " > " + std::to_string(g_stream.budget_bytes));
+        g_stream.reason = "resource-budget-exceeded: " + std::to_string(bytes) +
+                          " bytes retained, the budget is " + std::to_string(g_stream.budget_bytes);
+        return;
+      }
+      last.snapshot.once_unprojected.reset();
+    }
+    last.snapshot.once_pending.clear();
+    last.snapshot.once_pending_maps.clear();
+    last.snapshot.once_pending_lights.clear();
     log_line("stream: publishing the held snapshot of frame " + std::to_string(last.frame) +
              " at stream end");
     if (!g_stream.publisher->publish(std::move(last.snapshot), last.frame, last.snapshot_ns)) {
@@ -476,6 +513,11 @@ void stream_finish_after_sinks(rs2::EndReason reason) {
   if (!g_sinks_end.writer_ok && g_stream.reason.empty()) {
     g_stream.reason = g_sinks_end.writer_error;  // a queued write failed after the last publication
   }
+  const auto &once = g_stream.once_hold.counters();
+  log_line("stream: once drawings=" + std::to_string(once.drawings) +
+           " engaged=" + std::to_string(once.engaged) + " released=" + std::to_string(once.released) +
+           " given_up=" + std::to_string(once.given_up) +
+           " held_bytes_max=" + std::to_string(g_stream.once_held_bytes));
   log_line("stream: resources retained_bytes_max=" + std::to_string(g_stream.retained_bytes_max) +
            " budget=" + std::to_string(g_stream.budget_bytes));
   if (g_viewports.stream_live) {

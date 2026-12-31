@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -159,8 +160,35 @@ struct PendingTexture {
   PerKind<bool> astc_eligible{};
 };
 
+// A publish-pending texture may be retained by a one-shot viewport even after
+// its mirror record is freed. Its eventual ok entry and worker belong to that drawing.
+struct OncePendingTexture {
+  rs2::TextureEntry ready;
+  PendingTexture pending;
+};
+
 namespace flipbooks { struct Frame; }
 namespace rigid3d { class WorldBlock; }
+
+struct OnceIncomplete {
+  std::set<std::uint32_t> items, textures, materials, shaders, canvases;
+};
+
+struct OncePendingMap {
+  std::uint32_t texture = 0;
+  std::uint32_t normal = 0;
+  std::uint32_t specular = 0;
+  bool operator==(const OncePendingMap &) const = default;
+};
+
+// Bodies introduced by a projected picture, and its additional keyed bytes.
+// Once those pictures are released, older bases can finish sending their
+// resources without holding the next publication over the budget.
+struct OnceBudgetExtra {
+  std::uint64_t generation = 0;
+  PayloadKeys hashes;
+  std::uint64_t keyed_bytes = 0;
+};
 
 struct Captured {
   std::shared_ptr<const rigid3d::WorldBlock> rigid3d;
@@ -209,6 +237,17 @@ struct Captured {
   }
   // Empty unless GRC_TEXTURE_WORKERS=<N> left a texture's content to a worker (G8kw).
   std::vector<PendingTexture> pending;
+  std::vector<OncePendingTexture> once_pending;
+  std::vector<OncePendingMap> once_pending_maps;
+  std::vector<rs2::PointLightEntry> once_pending_lights;
+  std::shared_ptr<const OnceIncomplete> once_incomplete;
+  // Retained only until the resource-budget verdict, including through HoldBack.
+  std::shared_ptr<const Captured> once_unprojected;
+  // Stamp the copy before HoldBack can delay its publication past a release.
+  std::uint64_t once_budget_generation = 0;
+  std::shared_ptr<const OnceBudgetExtra> once_budget_extra;
+  // Clock for a retained TIME shader; only projection may put it on the wire.
+  std::optional<double> once_shader_time;
   // some dynamic mesh surface of `state` carries a capture-local key, not
   // its SHA-256 (rs2::MeshSurface::hash_is_key): only a /11-or-later connection may be sent it.
   bool keyed_surfaces = false;

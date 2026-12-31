@@ -389,8 +389,12 @@ void Mirror::res_publish_resources(
   stats_.hc_dirty_marks_dropped_textures = textures_.dropped_;
 }
 
-Captured Mirror::snapshot(std::uint64_t seq, std::uint64_t frame) {
+Captured Mirror::snapshot(std::uint64_t seq, std::uint64_t frame, bool retain_once_pending,
+                          bool private_once, OnceIds *once_ids) {
   std::lock_guard<std::mutex> lock(mutex_);
+  const auto unsupported_before = session_unsupported_.size();
+  std::shared_ptr<OnceIncomplete> incomplete;
+  if (private_once) incomplete = std::make_shared<OnceIncomplete>();
   Captured captured;
   Snapshot &out = captured.state;
   // the capture speaks render-stream/5; the stamp makes make_full /
@@ -622,7 +626,7 @@ Captured Mirror::snapshot(std::uint64_t seq, std::uint64_t frame) {
     ref.reason = UnsupportedReason::CanvasTextureChannel;
     out.unsupported.push_back(std::move(ref));
   }
-  if (canvas2d_ >= 3) publish_lights(out);
+  if (canvas2d_ >= 3) publish_lights(out, retain_once_pending ? &captured : nullptr, incomplete.get());
   out.unsupported.insert(out.unsupported.end(), session_unsupported_.begin(),
                          session_unsupported_.end());
   // The two per-snapshot conditions follow the sticky entries: the global canvas transform
@@ -678,6 +682,11 @@ Captured Mirror::snapshot(std::uint64_t seq, std::uint64_t frame) {
   }
   std::set<std::uint32_t> &multimeshes_published = refs.multimeshes;
   std::set<std::uint32_t> &particles_published = refs.particles;
+  if (!once_particles_.empty()) {
+    for (const auto id : once_particles_) {
+      if (particles_.count(id)) particles_published.insert(id);
+    }
+  }
   shadow_references();
   for (auto it = tex_tombstones_.begin(); it != tex_tombstones_.end();) {
     if (!refs_.textures.any(*it)) {
@@ -708,7 +717,7 @@ Captured Mirror::snapshot(std::uint64_t seq, std::uint64_t frame) {
       Particles &pt = it->second;
       note_particles(pt, frame);
       pt.noted_version = pt.version;
-      if (pt.freed && !refs_.particles.any(it->first)) {
+      if (pt.freed && !refs_.particles.any(it->first) && !once_particles_.count(it->first)) {
         it = particles_.erase(it);
         continue;
       }
@@ -738,6 +747,36 @@ Captured Mirror::snapshot(std::uint64_t seq, std::uint64_t frame) {
   // HC4b: the resource tables, the payload map and the name index, updated for the entries that
   // moved (res_publish_resources); this snapshot shares the rest.
   std::vector<std::pair<std::uint32_t, std::shared_ptr<TextureJob>>> jobs;
+  if (retain_once_pending) {
+    if (canvas2d_ && !pending_ids.empty()) {
+      for (const auto id : mapped_canvases_) {
+        const auto &canvas = tex_map.at(id);
+        OncePendingMap map;
+        map.texture = id;
+        if (!canvas.normal_id) map.normal = map_texture_id(canvas.normal_rid, true);
+        if (!canvas.specular_id) map.specular = map_texture_id(canvas.specular_rid, true);
+        if (map.normal || map.specular) captured.once_pending_maps.push_back(map);
+      }
+      std::sort(captured.once_pending_maps.begin(), captured.once_pending_maps.end(),
+                [](const auto &a, const auto &b) { return a.texture < b.texture; });
+    }
+    for (const auto id : pending_ids) {
+      const auto it = tex_map.find(id);
+      if (it == tex_map.end() || !it->second.job) continue;
+      Texture &texture = it->second;
+      OncePendingTexture retained;
+      retained.ready = wire_entry(texture, canvas2d_);
+      ++retained.ready.version;  // resolve_pending() publishes the recovered texture at this version
+      retained.pending.job = texture.job;
+      for (const auto kind : kGeneratedKinds) {
+        retained.pending.astc_eligible[kind] =
+            texture.generated[kind].result == BasisResult::Pending &&
+            astc_eligible(texture.copy, texture.updated, kind);
+        if (retained.pending.astc_eligible[kind]) texture.astc_held.unite(live_basis_demand_);
+      }
+      captured.once_pending.push_back(std::move(retained));
+    }
+  }
   res_publish_resources(tex_visit, &jobs);
   out.textures = pub_textures_;
   out.meshes = pub_meshes_;
@@ -775,6 +814,7 @@ Captured Mirror::snapshot(std::uint64_t seq, std::uint64_t frame) {
   if (carry_shader_time_ && !time_shaders_.empty()) {
     out.shader_time = shader_time_;  // P3-TM
   }
+  if (carry_shader_time_ && once_reads_time_) captured.once_shader_time = shader_time_;
   if (pt_on) {
     // PM5 ("Publication"): the emitters a published add_particles names, closed over the
     // subemitters of published entries; tombstones included.
@@ -870,6 +910,65 @@ Captured Mirror::snapshot(std::uint64_t seq, std::uint64_t frame) {
     full_walk_resources(&walk);
     shadow_compare(walk, walked_refs, &captured);
   }
+  if (incomplete) {
+    staged_recover_index_.for_each([&](const auto &entry) {
+      if (staged_refused_.count(entry.first)) return;
+      for (const auto &dep : entry.second) {
+        switch (dep.kind) {
+          case 0: {
+            const auto *material = materials_.find(dep.owner);
+            if (material && std::any_of(material->params.begin(), material->params.end(), [&](const auto &param) {
+                  return !param.second.ok && param.second.unknown_tex_rid == entry.first;
+                })) incomplete->materials.insert(dep.owner);
+            break;
+          }
+          case 1: {
+            const auto *item = items_.find(dep.owner);
+            if (item && item->command_generation == dep.generation &&
+                dep.command < item->state.commands.size() &&
+                item->state.commands[dep.command].kind == CommandKind::Unsupported)
+              incomplete->items.insert(dep.owner);
+            break;
+          }
+          case 2: {
+            const auto *shader = shaders_.find(dep.owner);
+            if (shader && std::any_of(shader->unresolvable_defaults.begin(), shader->unresolvable_defaults.end(),
+                    [&](const auto &param) { return param.second == entry.first; }))
+              incomplete->shaders.insert(dep.owner);
+            break;
+          }
+          case 3: {
+            const auto *item = items_.find(dep.owner);
+            if (item && std::any_of(item->instance_param_unsupported.begin(), item->instance_param_unsupported.end(),
+                    [&](const auto &param) { return param.second == entry.first; }))
+              incomplete->items.insert(dep.owner);
+            break;
+          }
+          case 4: {
+            const auto *proxy = textures_.find(dep.owner);
+            if (proxy && proxy->version == dep.generation && proxy->status == TextureStatus::Unsupported)
+              incomplete->textures.insert(dep.owner);
+            break;
+          }
+          case 5: {
+            const auto *canvas = textures_.find(dep.owner);
+            if (canvas && canvas->pending_diffuse_rid == entry.first) incomplete->textures.insert(dep.owner);
+            break;
+          }
+        }
+      }
+    });
+    for (const auto id : mapped_canvases_) {
+      const auto &canvas = tex_map.at(id);
+      const auto waiting = [&](std::uint64_t rid) {
+        return staged_recover_index_.count(rid) && !staged_refused_.count(rid);
+      };
+      if (waiting(canvas.normal_rid) || waiting(canvas.specular_rid)) incomplete->textures.insert(id);
+    }
+    captured.once_incomplete = std::move(incomplete);
+    session_unsupported_.resize(unsupported_before);
+  }
+  if (once_ids) once_ids->reserve(*this);
   return captured;
 }
 

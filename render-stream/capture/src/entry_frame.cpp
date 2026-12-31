@@ -2,6 +2,7 @@
 #include "rs_dev_paths.h"
 #include "rs_texture_preview_producer.h"
 #include "rs_detach_release.h"
+#include "rs_once_budget.h"
 
 #include <sstream>
 
@@ -452,7 +453,14 @@ void stream_publish(uint64_t frame) {
   if (g_live.hub && !g_live.hub->has_flipbook_viewer() && g_live.hub->flipbooks().needs_binding()) {
     g_live.hub->flipbooks().bind_pending(rs::tweens::ticks_usec(), rs::flipbooks::resolve_target);
   }
-  if (g_stream.publisher == nullptr && !live_wants && !serving) {
+  const bool idle = g_stream.publisher == nullptr && !live_wants && !serving;
+  bool once_due = false;
+  const bool once_tracked = rs::mirror_instance().once_viewports_tracked();
+  if (once_tracked) {
+    once_due = g_stream.once_hold.prepare(rs::mirror_instance().once_viewports());
+    rs::mirror_instance().once_inputs(g_stream.once_hold.particles(), g_stream.once_hold.reads_time());
+  }
+  const auto idle_frame = [&]() {
     // Credit and publish pacing must not move an omitted start to the next send.
     if (g_live.hub && g_live.hub->tweens().on()) {
       g_live.hub->tweens().announce_frame(rs::tweens::ticks_usec());
@@ -464,6 +472,9 @@ void stream_publish(uint64_t frame) {
     if (g_live.hub != nullptr) {
       g_live.hub->on_frame(frame, monotonic_ns(), nullptr, epoch, 0);
     }
+  };
+  if (idle && !once_due) {
+    idle_frame();
     return;
   }
   // File-only capture needs the backing but has no HTTP consumer. Keep the index for
@@ -474,7 +485,8 @@ void stream_publish(uint64_t frame) {
 #else
   rs::mirror_set_payload_readers(false, serving_index);
 #endif
-  if (rs::adopt_stage_holds_publish()) {
+  const bool adopt_holds = rs::adopt_stage_holds_publish();
+  if (adopt_holds && !once_due) {
     // The existing pending-delivery hold: an incomplete adoption never enters HoldBack, so
     // worker completion or teardown cannot publish an older snapshot with unknown textures.
     if (g_live.hub) g_live.hub->on_frame(frame, monotonic_ns(), nullptr, epoch, 0);
@@ -505,11 +517,15 @@ void stream_publish(uint64_t frame) {
   };
 #endif
   const uint64_t t0 = monotonic_ns();
-  rs::Captured snapshot = rs::mirror_snapshot(0, frame);
+  std::optional<rs::Mirror::OnceIds> once_ids;
+  if (once_tracked) once_ids.emplace(g_stream.once_hold.reservation_counts());
+  rs::Captured snapshot = rs::mirror_snapshot(0, frame, once_tracked, adopt_holds,
+                                             once_ids ? &*once_ids : nullptr);
   if (g_rearm.canvas2d) {
     hooks_log_global_verdicts();  // a global changed since service_globals()
   }
-  if (g_rearm.rigid3d) {
+  bool private_rigid = false;
+  if (g_rearm.rigid3d && !adopt_holds) {
     rs::rigid3d::attach_world(snapshot, g_stream.rigid3d.world);
     // Both counters advance monotonically within an arm. Camera-only updates
     // must mark the same pending target as changes to the canvas.
@@ -537,13 +553,56 @@ void stream_publish(uint64_t frame) {
       cap::gd_capture_emit({"capture_refused", {cap::Value::Object{
           {"session_id", g_api_arm.session_id}, {"frame", std::int64_t(frame)},
           {"reason", snapshot.rigid3d ? "capture-failure" : "rigid3d-invalid-view"}}}});
-      return;
+      if (!once_due) return;
+      private_rigid = true;
     }
   }
   // Only rewrite the outgoing item table. All resources, payloads and names
   // still belong to the normal snapshot and follow its publication hold-back.
   g_stream.static_textures.project(g_stream.shader_policy, snapshot.state,
                                    rs::flipbooks::resolve_static_texture);
+  if (once_tracked) {
+    bool resolved = false;
+    std::string error;
+    const bool moved = g_stream.once_hold.project(snapshot,
+        [&](rs::OnceTable table) { return once_ids->allocate(table); },
+        [&](rs::Captured &drawing) {
+          if (error.empty()) rs::resolve_once_captured(drawing, resolved, &error);
+        });
+    once_ids->finish();
+    if (!error.empty()) {
+      log_line("stream: " + error + " at frame " + std::to_string(frame));
+      g_stream.reason = error;
+      stream_finish(rs2::EndReason::Shutdown);
+      return;
+    }
+    rs::mirror_instance().once_inputs(g_stream.once_hold.particles(), g_stream.once_hold.reads_time());
+    if (resolved || moved) rs::mirror_instance().once_changed();
+    epoch = rs::mirror_epoch() + (g_rearm.rigid3d ? g_stream.rigid3d.version : 0);
+    if (idle || adopt_holds || private_rigid) {
+      const auto retained = g_stream.once_hold.retained();
+      std::vector<const rs::PayloadMap *> maps;
+      for (const auto *drawing : retained) maps.push_back(&drawing->payloads);
+      g_stream.once_held_bytes = std::max(g_stream.once_held_bytes,
+          rs::payload_union_bytes(maps) + rs::keyed_snapshot_bytes(retained));
+      uint64_t retained_bytes = 0;
+      if (!rs2::publication_fits(snapshot, nullptr, g_live.hub.get(), nullptr,
+                                 g_stream.budget_bytes, retained_bytes, nullptr, &retained)) {
+        log_line("stream: once-held resource budget exceeded at frame " + std::to_string(frame));
+        g_stream.once_hold.give_up();
+        rs::mirror_instance().once_inputs({}, false);
+        rs::mirror_instance().once_changed();
+        epoch = rs::mirror_epoch();
+        g_stream.holdback.clear();
+      }
+      if (adopt_holds) {
+        if (g_live.hub) g_live.hub->on_frame(frame, monotonic_ns(), nullptr, epoch, 0);
+      } else if (!private_rigid) {
+        idle_frame();
+      }
+      return;
+    }
+  }
   uint64_t snapshot_ns = monotonic_ns() - t0;
   // Sample the same main-thread state as the picture, before texture workers
   // can delay its publication. A consumer must only read here.
@@ -645,6 +704,14 @@ void stream_publish(uint64_t frame) {
     view.delayed.reset();
   }
 #endif
+  if (snapshot.once_unprojected) {
+    std::string error;
+    if (!rs::prepare_once_budget(snapshot, g_stream.workers.fault_publish_before_ready, error)) {
+      g_stream.reason = error;
+      stream_finish(rs2::EndReason::Shutdown);
+      return;
+    }
+  }
   if (g_live.hub && g_live.hub->has_flipbook_viewer()) {
     snapshot.flipbook_view = g_live.hub->flipbooks().project(snapshot);
   }
@@ -652,11 +719,22 @@ void stream_publish(uint64_t frame) {
   // retained from previous publications.
   {
     uint64_t retained_bytes = 0;
+    std::vector<const rs::Captured *> drawings;
+    if (once_tracked) {
+      drawings = g_stream.once_hold.retained();
+      g_stream.once_held_bytes = std::max(g_stream.once_held_bytes, std::max(rs::once_retained_bytes(drawings), rs::once_published_bytes(snapshot)));
+    }
+    const auto *previous = g_stream.publisher ? g_stream.publisher->last_published() : nullptr;
     const auto fits = [&](const rs::Captured &current) {
-      return rs2::publication_fits(current,
-          g_stream.publisher ? g_stream.publisher->last_published() : nullptr,
-          g_live.hub.get(), serving ? g_live.served.get() : nullptr, g_stream.budget_bytes,
-          retained_bytes, g_hc_shadow ? &g_hc_shadow_budget : nullptr);
+      const auto *retained = drawings.empty() ? nullptr : &drawings;
+      if (rs2::publication_fits(current, previous, g_live.hub.get(), serving ? g_live.served.get() : nullptr,
+                               g_stream.budget_bytes, retained_bytes,
+                               g_hc_shadow ? &g_hc_shadow_budget : nullptr, retained)) return true;
+      if (!g_stream.once_hold.budget_generation()) return false;
+      if (serving) retire(current, publish_frame, nullptr);
+      return rs2::publication_fits_after_once(
+          current, previous, g_live.hub.get(), serving ? g_live.served.get() : nullptr,
+          g_stream.budget_bytes, retained_bytes, g_stream.once_hold.budget_generation(), retained);
     };
     const auto &current = snapshot.flipbook_view ? *snapshot.flipbook_view : snapshot;
     bool accepted = fits(current);
@@ -678,6 +756,28 @@ void stream_publish(uint64_t frame) {
         g_live.served_flipbook_extras = false;
       }
       accepted = fits(snapshot);
+    }
+    if (!accepted && (!drawings.empty() || snapshot.once_unprojected)) {
+      log_line("stream: once-held resource budget exceeded at frame " + std::to_string(frame));
+      accepted = rs::restore_once_budget(snapshot, g_stream.once_hold, previous, g_live.hub.get(),
+          serving ? g_live.served.get() : nullptr, g_stream.budget_bytes, publish_frame, retained_bytes);
+      rs::mirror_instance().once_inputs({}, false);
+      rs::mirror_instance().once_changed();
+      publish_epoch = rs::mirror_epoch();
+      drawings.clear();
+      g_stream.holdback.clear();
+    }
+    snapshot.once_unprojected.reset();
+    snapshot.once_pending.clear();
+    snapshot.once_pending_maps.clear();
+    snapshot.once_pending_lights.clear();
+    if (snapshot.flipbook_view && snapshot.flipbook_view->once_unprojected) {
+      auto view = std::make_shared<rs::Captured>(*snapshot.flipbook_view);
+      view->once_unprojected.reset();
+      view->once_pending.clear();
+      view->once_pending_maps.clear();
+      view->once_pending_lights.clear();
+      snapshot.flipbook_view = std::move(view);
     }
     g_stream.retained_bytes_max = std::max(g_stream.retained_bytes_max, retained_bytes);
     if (!accepted) {

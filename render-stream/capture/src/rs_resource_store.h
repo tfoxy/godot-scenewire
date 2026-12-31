@@ -307,6 +307,11 @@ class ServedResources : public live::ResourceSource {
   // share of this set, without copying it. With the finished bodies of the recipes in known[0] that this
   // set does not hold yet, which neither those maps nor materialized_bytes() count.
   std::uint64_t retained_bytes_beyond(const std::vector<const PayloadMap *> &known) const;
+  // Exceptional budget recount: skip the given-up copy-only hashes, including
+  // their materialized recipe bodies. Includes materialized bytes of all other
+  // served recipes and of the current map's unserved, finished recipes.
+  std::uint64_t budget_bytes_excluding(const std::vector<const PayloadMap *> &known,
+                                       const std::set<std::string> &excluded) const;
   // Recount an over-budget publication after its supplemental textures have left the view.
   std::uint64_t recount_after_flipbooks(const std::vector<const PayloadMap *> &known,
       const std::vector<const PayloadMap *> &bases, std::uint64_t retained_bytes,

@@ -387,13 +387,14 @@ void Mirror::note_canvas_map(const Texture &canvas, std::uint64_t rid) {
   }
 }
 
-std::uint32_t Mirror::map_texture_id(std::uint64_t rid) const {
+std::uint32_t Mirror::map_texture_id(std::uint64_t rid, bool allow_pending) const {
   const auto found = rid != 0 ? texture_by_rid_.find(rid) : texture_by_rid_.end();
   if (found == texture_by_rid_.end()) {
     return 0;
   }
-  const auto ready = [this](const Texture *t) {
-    return t != nullptr && t->status == TextureStatus::Ok && pending_ids_.count(t->id) == 0;
+  const auto ready = [this, allow_pending](const Texture *t) {
+    return t != nullptr && t->status == TextureStatus::Ok &&
+           (allow_pending || pending_ids_.count(t->id) == 0);
   };
   const Texture *texture = textures_.find(found->second);
   if (!ready(texture)) {
@@ -1908,7 +1909,7 @@ bool Mirror::light_texture_pending(std::uint64_t rid) const {
   return publish_pending_ && texture && texture->job && !texture->published_ok;
 }
 
-void Mirror::publish_lights(Snapshot &out) {
+void Mirror::publish_lights(Snapshot &out, Captured *once, OnceIncomplete *incomplete) {
   // The root first, then other viewport canvases by first attachment, then
   // canvases held by none, in creation order. The sets within each canvas keep
   // the engine's point-light iteration order.
@@ -1952,7 +1953,20 @@ void Mirror::publish_lights(Snapshot &out) {
         light_nonfinite_logged_ = true;
       }
       light_texture_ref(light, finite ? texture : 0);
-      if (light.entry.texture == 0) continue;
+      if (light.entry.texture == 0) {
+        if (light.enabled && finite && light.texture_rid && light_texture_pending(light.texture_rid)) {
+          const auto pending = once ? map_texture_id(light.texture_rid, true) : 0;
+          if (pending) {
+            auto row = light.entry;
+            row.texture = pending;
+            row.order = static_cast<std::uint32_t>(out.lights.size());
+            once->once_pending_lights.push_back(std::move(row));
+          } else if (incomplete) {
+            incomplete->canvases.insert(canvas);
+          }
+        }
+        continue;
+      }
       light_reports(light);
       light.entry.order = static_cast<std::uint32_t>(out.lights.size());
       if (!listed.contains(canvas)) listed.emplace(canvas, light.entry.order);

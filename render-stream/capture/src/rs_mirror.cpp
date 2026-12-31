@@ -156,6 +156,9 @@ void Mirror::reset() {
   default_filter_ = Filter::Linear;
   default_repeat_ = Repeat::Disabled;
   viewports_.clear();  // VS2 (viewports_live_ survives)
+  once_viewports_tracked_.store(false, std::memory_order_relaxed);
+  once_particles_.clear();
+  once_reads_time_ = false;
   viewport_by_rid_.clear();
   rt_viewport_.clear();
   next_viewport_id_ = 1;
@@ -300,6 +303,10 @@ void Mirror::set_shader_time(double time) {
     return;
   }
   shader_time_ = time;
+  if (once_reads_time_) {
+    ++epoch_;
+    return;
+  }
   for (const auto &entry : shaders_) {
     if (reads_time(entry.second)) {
       ++epoch_;  // a TIME reader's picture moves with the time alone
@@ -1663,8 +1670,9 @@ void mirror_set_perturb_glyph(std::uint64_t from_frame) {
 
 std::uint64_t mirror_epoch() { return mirror_instance().epoch(); }
 
-Captured mirror_snapshot(std::uint64_t seq, std::uint64_t frame) {
-  return mirror_instance().snapshot(seq, frame);
+Captured mirror_snapshot(std::uint64_t seq, std::uint64_t frame, bool retain_once_pending,
+                         bool private_once, Mirror::OnceIds *once_ids) {
+  return mirror_instance().snapshot(seq, frame, retain_once_pending, private_once, once_ids);
 }
 
 MirrorStats mirror_stats() { return mirror_instance().stats(); }

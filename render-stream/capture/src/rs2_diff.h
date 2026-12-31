@@ -78,6 +78,11 @@ const char *texture_entry_difference(const TextureEntry &a, const TextureEntry &
 const char *mesh_entry_difference(const MeshEntry &a, const MeshEntry &b);
 const char *shader_entry_difference(const ShaderEntry &a, const ShaderEntry &b);
 const char *material_entry_difference(const MaterialEntry &a, const MaterialEntry &b);
+bool viewport_entries_equal(const ViewportEntry &a, const ViewportEntry &b);
+bool skeleton_entries_equal(const SkeletonEntry &a, const SkeletonEntry &b);
+bool light_entries_equal(const PointLightEntry &a, const PointLightEntry &b);
+bool multimesh_entries_equal(const MultimeshEntry &a, const MultimeshEntry &b);
+
 
 // Add the multimesh and particle capabilities to the advertised features when captured.
 void observe_multimesh_features(Features *features);

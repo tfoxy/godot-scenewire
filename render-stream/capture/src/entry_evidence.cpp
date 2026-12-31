@@ -304,6 +304,12 @@ std::string result_json() {
       json.field("node_route_tried", static_cast<int64_t>(ms.node_route_tried));
       json.field("unknown_viewport_calls", static_cast<int64_t>(ms.unknown_viewport_calls));
       json.field("renders_3d", static_cast<int64_t>(ms.renders_3d));
+      const auto &once = g_stream.once_hold.counters();
+      json.field("once_drawings", static_cast<int64_t>(once.drawings));
+      json.field("once_engaged", static_cast<int64_t>(once.engaged));
+      json.field("once_released", static_cast<int64_t>(once.released));
+      json.field("once_given_up", static_cast<int64_t>(once.given_up));
+      json.field("once_held_bytes_max", static_cast<int64_t>(g_stream.once_held_bytes));
       json.object_end();
     }
     {

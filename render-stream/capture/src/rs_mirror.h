@@ -66,6 +66,7 @@
 #include "rs2_snapshot.h"
 #include "rs_skeleton_round.h"
 #include "rs_captured.h"
+#include "rs_once_hold.h"
 #include "rs_command_digest.h"
 #include "rs_command_pool.h"
 #include "rs_globals.h"
@@ -1280,7 +1281,29 @@ class Mirror {
   // table (sorted by id; a `freed` tombstone leaves at the first snapshot in
   // which no add_mesh names it), the derived `unsupported-mesh` entries, and
   // every `ok` mesh's surface payloads (Captured::payloads holds both kinds).
-  Captured snapshot(std::uint64_t seq, std::uint64_t frame);
+  // Reserve while snapshot still holds the mirror lock. Hooks may allocate IDs
+  // after it returns, so projection must draw its IDs from these earlier ranges.
+  class OnceIds {
+   public:
+    explicit OnceIds(OnceHold::IdCounts counts) : counts_(counts) {}
+    OnceIds(const OnceIds &) = delete;
+    OnceIds &operator=(const OnceIds &) = delete;
+    ~OnceIds() { finish(); }
+    std::uint32_t allocate(OnceTable table);
+    void finish();
+   private:
+    friend class Mirror;
+    void reserve(Mirror &mirror);
+    Mirror *mirror_ = nullptr;
+    OnceHold::IdCounts counts_, next_{}, end_{};
+  };
+  Captured snapshot(std::uint64_t seq, std::uint64_t frame, bool retain_once_pending = false,
+                    bool private_once = false, OnceIds *once_ids = nullptr);
+  bool once_viewports_tracked() const { return once_viewports_tracked_.load(std::memory_order_relaxed); }
+  std::vector<rs2::ViewportEntry> once_viewports();
+  std::uint32_t allocate_once_id(OnceTable table);
+  void once_inputs(const std::set<std::uint32_t> &particles, bool reads_time);
+  void once_changed();
 
   // --- lazy Basis variants (rs_texture_delivery.h) --
   //
@@ -1427,7 +1450,7 @@ class Mirror {
   void light_viewport_remove(std::uint64_t viewport, std::uint32_t canvas);
   void light_canvas_free(std::uint32_t canvas);
   bool light_free(std::uint64_t rid);
-  void publish_lights(rs2::Snapshot &out);
+  void publish_lights(rs2::Snapshot &out, Captured *once = nullptr, OnceIncomplete *incomplete = nullptr);
   void light_texture_ref(LightRec &light, std::uint32_t id);
   bool light_texture_pending(std::uint64_t rid) const;
 
@@ -1653,6 +1676,7 @@ class Mirror {
   };
 
   // All private helpers expect mutex_ held.
+  std::uint32_t &once_id_counter(OnceTable table);
   // Identity taps: only omit-op applies. Advances the epoch when not dropped.
   void create_canvas(std::uint64_t rid, std::uint64_t frame, rs2::Origin origin);
   void create_item(std::uint64_t rid, std::uint64_t frame, rs2::Origin origin);
@@ -1756,7 +1780,7 @@ class Mirror {
   // canvas2d: records that `canvas` names `rid` as a map.
   void note_canvas_map(const Texture &canvas, std::uint64_t rid);
   // canvas2d: the id a map that names `rid` carries, 0 when there is none to carry.
-  std::uint32_t map_texture_id(std::uint64_t rid) const;
+  std::uint32_t map_texture_id(std::uint64_t rid, bool allow_pending = false) const;
   // canvas2d: `rid` was freed; the maps naming it fall back to the engine's default.
   void forget_map_rid(std::uint64_t rid);
   // canvas2d, in snapshot() once pending_ids_ is settled: resolves every map, adding the canvas
@@ -2058,6 +2082,9 @@ class Mirror {
   bool carry_shader_time_ = false;  // P3-TM
   V11Options v11_;                  // W11b (survives reset())
   bool hint_watch_ = false;         // Resource hints (survives reset())
+  std::atomic<bool> once_viewports_tracked_{false};
+  std::set<std::uint32_t> once_particles_;
+  bool once_reads_time_ = false;
   bool viewports_live_ = false;     // VS2 (survives reset())
   std::map<std::uint32_t, ViewportRec> viewports_;  // by id
   std::unordered_map<std::uint64_t, std::uint32_t> viewport_by_rid_;
@@ -2595,7 +2622,8 @@ void mirror_set_shader_policy(rs2::ShaderPolicy policy);
 void mirror_set_multimesh(const Mirror::MultimeshOptions &options);
 void mirror_set_particles(const Mirror::ParticlesOptions &options);
 std::uint64_t mirror_epoch();
-Captured mirror_snapshot(std::uint64_t seq, std::uint64_t frame);
+Captured mirror_snapshot(std::uint64_t seq, std::uint64_t frame, bool retain_once_pending = false,
+                         bool private_once = false, Mirror::OnceIds *once_ids = nullptr);
 MirrorStats mirror_stats();
 
 // The process-wide Mirror, for the hook taps. Callers check mirror_enabled()

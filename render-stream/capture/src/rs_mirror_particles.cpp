@@ -74,7 +74,7 @@ std::uint32_t Mirror::mesh_id_of(std::uint64_t rid) const {
 
 bool Mirror::particles_referenced(std::uint32_t id) const {
   shadow_references();
-  return refs_.particles.any(id);
+  return refs_.particles.any(id) || once_particles_.count(id) != 0;
 }
 
 void Mirror::retire_particles(Particles *p, std::uint64_t frame) {

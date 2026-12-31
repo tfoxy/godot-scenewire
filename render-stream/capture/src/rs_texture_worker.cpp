@@ -1,4 +1,6 @@
+#include "rs_command_method.h"
 #include "rs_texture_worker.h"
+#include "rs_texture_status.h"
 #include "rs_dev_paths.h"
 
 #include "rs_texture_delivery.h"
@@ -328,6 +330,121 @@ bool resolve_captured(Captured *captured, bool fault, std::string *error) {
   captured->pending.clear();
   return true;
 }
+
+bool resolve_once_captured(Captured &captured, bool &changed, std::string *error) {
+  std::vector<PendingTexture> waiting;
+  std::vector<PendingTexture> ready;
+  for (const auto &p : captured.pending) {
+    (p.job && p.job->done() ? ready : waiting).push_back(p);
+  }
+  bool was_publish_pending = false;
+  std::erase_if(captured.once_pending, [&](const OncePendingTexture &p) {
+    if (!p.pending.job || !p.pending.job->done()) return false;
+    if (!captured.state.textures.find(p.ready.id)) return true;
+    captured.state.textures.set(p.ready);
+    auto pending = p.pending;
+    pending.index = captured.state.textures.index_of(p.ready.id);
+    ready.push_back(std::move(pending));
+    was_publish_pending = true;
+    return true;
+  });
+  if (ready.empty()) return true;
+  changed = true;
+  captured.pending = std::move(ready);
+  if (!resolve_captured(&captured, false, error)) return false;
+  captured.pending = std::move(waiting);
+
+  if (was_publish_pending) {
+    using namespace rs2;
+    const auto texture = [&](std::uint32_t id) {
+      const auto *t = captured.state.textures.find(id);
+      if (t && t->kind == TextureKind::Proxy && t->status == TextureStatus::Ok && t->has_target) {
+        t = captured.state.textures.find(t->target);
+      }
+      return t;
+    };
+    const auto map_ready = [&](std::uint32_t id) {
+      const auto *t = texture(id);
+      return t && t->status == TextureStatus::Ok;
+    };
+    std::erase_if(captured.once_pending_maps, [&](OncePendingMap &map) {
+      const auto *old = captured.state.textures.find(map.texture);
+      if (!old) return true;
+      auto row = *old;
+      bool moved = false;
+      const auto restore = [&](std::uint32_t &pending, std::uint32_t &target) {
+        if (pending && map_ready(pending)) {
+          target = pending;
+          pending = 0;
+          moved = true;
+        }
+      };
+      restore(map.normal, row.canvas.normal);
+      restore(map.specular, row.canvas.specular);
+      if (moved) {
+        ++row.version;
+        captured.state.textures.set(std::move(row));
+      }
+      return !map.normal && !map.specular;
+    });
+    std::vector<PointLightEntry> waiting_lights;
+    std::uint32_t landed = 0;
+    for (auto light : captured.once_pending_lights) {
+      // Private order counts the ready lights that preceded this light.
+      // Previously pending lights that land in this callback are inserted
+      // in traversal order, before the ready lights at the same position.
+      light.order += landed;
+      if (!map_ready(light.texture)) {
+        waiting_lights.push_back(std::move(light));
+        continue;
+      }
+      for (auto &existing : captured.state.lights) if (existing.order >= light.order) ++existing.order;
+      captured.state.lights.push_back(std::move(light));
+      ++landed;
+    }
+    captured.once_pending_lights = std::move(waiting_lights);
+    std::sort(captured.state.lights.begin(), captured.state.lights.end(),
+              [](const auto &a, const auto &b) { return a.id < b.id; });
+    const auto unsupported_named_texture = [&](std::uint32_t id) {
+      const auto *t = captured.state.textures.find(id);
+      return t && t->status == TextureStatus::Unsupported;
+    };
+    const auto unsupported_material = [&](const ItemState *item) {
+      while (item && item->use_parent_material && item->parent.kind == ParentKind::Item) {
+        item = captured.state.items.find(item->parent.id);
+      }
+      if (!item || !item->has_material) return false;
+      const auto *mat = captured.state.materials.find(item->material);
+      if (!mat) return false;
+      if (mat->status == MaterialStatus::Unsupported) return true;
+      for (const auto &param : mat->params) {
+        if (param.has_tex && unsupported_named_texture(param.tex)) return true;
+      }
+      const auto *shader = mat->has_shader ? captured.state.shaders.find(mat->shader) : nullptr;
+      if (!shader) return false;
+      if (shader->status == ShaderStatus::Unsupported) return true;
+      for (const auto &ref : shader->default_textures) {
+        if (unsupported_named_texture(ref.tex)) return true;
+      }
+      return false;
+    };
+    std::erase_if(captured.state.unsupported, [&](const UnsupportedRef &ref) {
+      if (!ref.has_item) return false;
+      const auto *item = captured.state.items.find(ref.item);
+      if (!item) return false;
+      if (ref.reason == UnsupportedReason::UnsupportedTexture) {
+        for (const auto &cmd : item->commands) {
+          if (cmd.has_tex && rs_method_name(cmd.kind) == ref.op && draw_texture_unsupported(captured.state, cmd.tex)) return false;
+        }
+        return true;
+      }
+      if (ref.reason == UnsupportedReason::UnsupportedMaterial) return !unsupported_material(item);
+      return false;
+    });
+  }
+  return true;
+}
+
 
 bool HoldBack::offer(HeldSnapshot snapshot, std::uint64_t callback_frame, bool fault,
                      HeldSnapshot *ready, bool *publish, std::string *error) {

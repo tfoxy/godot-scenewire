@@ -671,13 +671,15 @@ std::vector<rs::PayloadMap> serving_maps(const std::vector<const rs::Captured *>
 
 bool publication_fits(const rs::Captured &current, const rs::Captured *previous, const Hub *hub,
                       const rs::ServedResources *served, std::uint64_t limit,
-                      std::uint64_t &bytes, std::string *shadow_failure) {
+                      std::uint64_t &bytes, std::string *shadow_failure,
+                      const std::vector<const rs::Captured *> *once) {
   std::vector<const rs::PayloadMap *> retained = {&current.payloads};
   if (previous) retained.push_back(&previous->payloads);
   if (hub) {
     const auto outstanding = hub->outstanding_payloads();
     retained.insert(retained.end(), outstanding.begin(), outstanding.end());
   }
+  if (once) for (const auto *drawing : *once) retained.push_back(&drawing->payloads);
   bytes = rs::payload_union_bytes(retained);
   if (shadow_failure && shadow_failure->empty()) {
     const auto full = rs::payload_union_bytes_full(retained);
@@ -698,7 +700,60 @@ bool publication_fits(const rs::Captured &current, const rs::Captured *previous,
   if (hub) held = hub->held_snapshots();
   held.push_back(previous);
   held.push_back(&current);
+  if (once) held.insert(held.end(), once->begin(), once->end());
   bytes += rs::keyed_snapshot_bytes(held);
+  return bytes <= limit;
+}
+
+bool publication_fits_after_once(const rs::Captured &current, const rs::Captured *previous,
+                                 const Hub *hub, const rs::ServedResources *served,
+                                 std::uint64_t limit, std::uint64_t &bytes,
+                                 std::uint64_t generation,
+                                 const std::vector<const rs::Captured *> *once) {
+  auto held = hub ? hub->held_snapshots() : std::vector<const rs::Captured *>{};
+  if (previous) push_unique(held, previous);
+  const auto dropped = [&](const rs::Captured *c) {
+    return c != &current && c->once_budget_extra && c->once_budget_extra->generation < generation &&
+           (!once || std::find(once->begin(), once->end(), c) == once->end());
+  };
+  auto outstanding = hub ? hub->outstanding_payloads() : std::vector<const rs::PayloadMap *>{};
+  if (previous) outstanding.insert(outstanding.begin(), &previous->payloads);
+  std::vector<rs::PayloadMap> filtered;
+  filtered.reserve(outstanding.size());
+  std::vector<const rs::PayloadMap *> known{&current.payloads};
+  std::set<std::string> excluded;
+  for (const auto *map : outstanding) {
+    const auto it = std::find_if(held.begin(), held.end(), [&](const auto *c) {
+      return &c->payloads == map && dropped(c);
+    });
+    if (it == held.end()) {
+      known.push_back(map);
+      continue;
+    }
+    auto &without_copy = filtered.emplace_back(*map);
+    for (const auto &[hash, _] : (*it)->once_budget_extra->hashes) {
+      if (without_copy.erase(hash)) excluded.insert(hash);
+    }
+    known.push_back(&without_copy);
+  }
+  if (once) for (const auto *drawing : *once) known.push_back(&drawing->payloads);
+  bytes = rs::payload_union_bytes(known);
+  // A body also named by an ordinary publication (or a new drawing) still
+  // counts, even if a discarded copy happened to name the same content.
+  std::erase_if(excluded, [&](const auto &hash) {
+    return std::any_of(known.begin(), known.end(), [&](const auto *map) { return map->count(hash); });
+  });
+  if (served) {
+    const auto view = current.serving_payloads();
+    if (!view.same(current.payloads)) known.insert(known.begin(), &view);
+    bytes += served->budget_bytes_excluding(known, excluded);
+  }
+  push_unique(held, &current);
+  if (once) for (const auto *drawing : *once) push_unique(held, drawing);
+  for (const auto *c : held) {
+    bytes += c->keyed_bytes;
+    if (dropped(c)) bytes -= std::min(c->keyed_bytes, c->once_budget_extra->keyed_bytes);
+  }
   return bytes <= limit;
 }
 

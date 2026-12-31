@@ -220,6 +220,8 @@ bool captured_ready(const Captured &captured);
 // with `error` set when a job mispredicted. Under `fault` (publish-before-ready) an unfinished
 // job's entry gets 64 zeros and no payload instead of waiting; otherwise every job must be done.
 bool resolve_captured(Captured *captured, bool fault, std::string *error);
+// Settle completed jobs in a retained drawing without waiting for the remaining jobs.
+bool resolve_once_captured(Captured &captured, bool &changed, std::string *error);
 
 // Publication hold-back (Q7). The frame callback offers each snapshot it took; offer() returns
 // the one to publish now: the newest held snapshot whose textures are all ready (resolved, older

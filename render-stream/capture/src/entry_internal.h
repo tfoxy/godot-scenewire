@@ -53,6 +53,7 @@
 #include "rs_live.h"
 #include "rs2_diff.h"
 #include "rs_mirror.h"
+#include "rs_once_hold.h"
 #include "rs_project_globals.h"
 #include "rs_payload_rest.h"
 #include "rs_publish.h"
@@ -237,6 +238,8 @@ struct Stream {
   void *clear_color_getter = nullptr;
   bool root_nonfinite_logged = false;
   rs::stills::Registry static_textures;
+  rs::OnceHold once_hold;
+  uint64_t once_held_bytes = 0;
   // Adoption, texture decoding and float formats are selected at arm.
   rs::Gate8Policy gate8;
   // GRC_MESH_DYNAMIC*, read at arm.

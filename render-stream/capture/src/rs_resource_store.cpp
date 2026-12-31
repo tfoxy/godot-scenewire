@@ -917,6 +917,30 @@ std::uint64_t ServedResources::retained_bytes_beyond(
   return total + unserved;
 }
 
+std::uint64_t ServedResources::budget_bytes_excluding(
+    const std::vector<const PayloadMap *> &known, const std::set<std::string> &excluded) const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  std::uint64_t total = 0;
+  for (const auto &[key, body] : served_) {
+    if (!body) continue;
+    const auto hash = key.wire();
+    if (excluded.count(hash)) continue;
+    const bool held = std::any_of(known.begin(), known.end(), [&](const auto *map) {
+      return map && map->count(hash);
+    });
+    if (!held) total += body->held_bytes();
+    const auto made = settled(body);
+    if (made != body) total += made->held_bytes();
+  }
+  if (!known.empty() && known.front()) {
+    for (const auto &[hash, body] : *known.front()) {
+      const auto made = settled(body);
+      if (made != body && served_.count(ServedKey::from(hash)) == 0) total += made->held_bytes();
+    }
+  }
+  return total;
+}
+
 std::uint64_t ServedResources::beyond_full_locked(
     const std::vector<const PayloadMap *> &known) const {
   std::uint64_t total = 0;

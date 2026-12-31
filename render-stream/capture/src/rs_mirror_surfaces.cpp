@@ -1,3 +1,4 @@
+#include "rs_once_hold.h"
 #include "rs_mirror.h"
 
 #include "rs_command_digest.h"
@@ -348,6 +349,80 @@ void Mirror::viewport_set_canvas_cull_mask(std::uint64_t vp, std::uint32_t mask,
   }
 }
 
+std::vector<rs2::ViewportEntry> Mirror::once_viewports() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  std::vector<rs2::ViewportEntry> result;
+  for (const auto &[id, viewport] : viewports_) {
+    if (viewport.entry.once_seq) result.push_back(viewport.entry);
+  }
+  if (result.empty()) once_viewports_tracked_.store(false, std::memory_order_relaxed);
+  return result;
+}
+
+std::uint32_t Mirror::allocate_once_id(OnceTable table) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  ++epoch_;
+  return once_id_counter(table)++;
+}
+
+std::uint32_t &Mirror::once_id_counter(OnceTable table) {
+  switch (table) {
+    case OnceTable::Canvas: return next_canvas_id_;
+    case OnceTable::Item: return next_item_id_;
+    case OnceTable::Light: return next_light_id_;
+    case OnceTable::Viewport: return next_viewport_id_;
+    case OnceTable::Texture: return next_texture_id_;
+    case OnceTable::Mesh: return next_mesh_id_;
+    case OnceTable::Skeleton: return next_skeleton_id_;
+    case OnceTable::Multimesh: return next_multimesh_id_;
+    case OnceTable::Material: return next_material_id_;
+    case OnceTable::Shader: return next_shader_id_;
+    case OnceTable::Count: break;
+  }
+  std::abort();
+}
+
+void Mirror::OnceIds::reserve(Mirror &mirror) {
+  for (std::size_t i = 0; i < counts_.size(); ++i) {
+    if (!counts_[i]) continue;
+    auto &counter = mirror.once_id_counter(static_cast<OnceTable>(i));
+    next_[i] = counter;
+    counter += counts_[i];
+    end_[i] = counter;
+    mirror_ = &mirror;
+  }
+}
+
+std::uint32_t Mirror::OnceIds::allocate(OnceTable table) {
+  const auto i = static_cast<std::size_t>(table);
+  if (next_[i] == end_[i]) std::abort();
+  return next_[i]++;
+}
+
+void Mirror::OnceIds::finish() {
+  if (!mirror_) return;
+  std::lock_guard<std::mutex> lock(mirror_->mutex_);
+  for (std::size_t i = 0; i < counts_.size(); ++i) {
+    if (!counts_[i]) continue;
+    auto &counter = mirror_->once_id_counter(static_cast<OnceTable>(i));
+    mirror_->epoch_ += next_[i] - (end_[i] - counts_[i]);
+    // Only return the unused tail if no hook has allocated beyond it.
+    if (counter == end_[i]) counter = next_[i];
+  }
+  mirror_ = nullptr;
+}
+
+void Mirror::once_inputs(const std::set<std::uint32_t> &particles, bool reads_time) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  once_particles_ = particles;
+  once_reads_time_ = reads_time;
+}
+
+void Mirror::once_changed() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  ++epoch_;
+}
+
 void Mirror::viewport_set_update_mode(std::uint64_t vp, std::int32_t mode, std::uint64_t frame) {
   std::lock_guard<std::mutex> lock(mutex_);
   static const char kOp[] = "viewport_set_update_mode";
@@ -361,6 +436,7 @@ void Mirror::viewport_set_update_mode(std::uint64_t vp, std::int32_t mode, std::
   v->entry.update = static_cast<ViewportUpdate>(mode);
   if (v->entry.update == ViewportUpdate::Once) {
     ++v->entry.once_seq;  // one more render owed (the dummy never flips Once to Disabled)
+    once_viewports_tracked_.store(true, std::memory_order_relaxed);
   }
 }
 
@@ -703,6 +779,7 @@ void Mirror::adopt_viewport(const AdoptedViewport &v, std::uint64_t frame) {
   }
   if (e.update == ViewportUpdate::Once) {
     e.once_seq = 1;  // an adopted `once` viewport has once_seq 1
+    once_viewports_tracked_.store(true, std::memory_order_relaxed);
   }
   if (v.clear_mode >= 0 && v.clear_mode <= static_cast<std::int32_t>(ViewportClear::NextFrame)) {
     e.clear = static_cast<ViewportClear>(v.clear_mode);

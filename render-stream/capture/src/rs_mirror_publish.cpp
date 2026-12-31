@@ -1,6 +1,7 @@
 #include "rs_mirror.h"
 
 #include "rs_command_digest.h"
+#include "rs_command_method.h"
 #include "rs_flipbooks.h"
 #include "rs_texture_delivery.h"
 #include "rs_texture_release.h"
@@ -32,31 +33,6 @@ using namespace rs2;  // NOLINT: the wire types are the mirror's own types
 // --- publication ----------------------------------------------------------------
 
 namespace {
-
-// The RenderingServer method a supported command came from (the item-level entry's `op`).
-const char *rs_method_name(CommandKind kind) {
-  switch (kind) {
-    case CommandKind::AddRect: return "canvas_item_add_rect";
-    case CommandKind::AddTextureRect: return "canvas_item_add_texture_rect";
-    case CommandKind::AddTextureRectRegion: return "canvas_item_add_texture_rect_region";
-    case CommandKind::AddMsdfTextureRectRegion: return "canvas_item_add_msdf_texture_rect_region";
-    case CommandKind::AddLine: return "canvas_item_add_line";
-    case CommandKind::AddPolyline: return "canvas_item_add_polyline";
-    case CommandKind::AddMultiline: return "canvas_item_add_multiline";
-    case CommandKind::AddCircle: return "canvas_item_add_circle";
-    case CommandKind::AddPrimitive: return "canvas_item_add_primitive";
-    case CommandKind::AddPolygon: return "canvas_item_add_polygon";
-    case CommandKind::AddTriangleArray: return "canvas_item_add_triangle_array";
-    case CommandKind::AddNinePatch: return "canvas_item_add_nine_patch";
-    case CommandKind::AddMesh: return "canvas_item_add_mesh";
-    case CommandKind::AddSetTransform: return "canvas_item_add_set_transform";
-    case CommandKind::AddClipIgnore: return "canvas_item_add_clip_ignore";
-    case CommandKind::AddMultimesh: return "canvas_item_add_multimesh";
-    case CommandKind::AddParticles: return "canvas_item_add_particles";
-    case CommandKind::Unsupported: break;
-  }
-  return "";
-}
 
 // HC2 sabotage `rerecord-stale` (V11Options): a re-record counts as identical when its commands
 // have the published list's kinds, so a list that differs in one float keeps the stale list.

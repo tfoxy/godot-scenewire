@@ -1046,11 +1046,24 @@ void test_canvas2d_viewport_maps() {
   check(null_map && missing(b) == 1, "the proxy of a freed viewport cannot be delivered");
 }
 
+// The held-only clock belongs to the projection, not the snapshot that both
+// budget fallback paths restore.
+void test_once_budget_clock() {
+  Mirror mirror;
+  bind_root(&mirror, true);
+  mirror.set_carry_shader_time(true);
+  mirror.set_shader_time(12.5);
+  mirror.once_inputs({}, true);
+  auto snapshot = mirror.snapshot(1, 1);
+  check(!snapshot.state.shader_time.has_value(), "held-only clock absent from unprojected budget fallback");
+}
+
 int main() {
   const char *shadow = std::getenv("RS_MIRROR_TEST_SHADOW");
   if (shadow != nullptr && std::string(shadow) == "1") {
     Mirror::set_default_hc_shadow(true);
   }
+  test_once_budget_clock();
   test_not_live_keeps_non_root_typing();
   test_create_fields_and_order();
   test_canvases_rows_and_unknown();

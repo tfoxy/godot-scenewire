@@ -1014,7 +1014,16 @@ class Hub {
 // The texture preparation queue precedes publication and has its own bounds.
 bool publication_fits(const rs::Captured &current, const rs::Captured *previous, const Hub *hub,
                       const rs::ServedResources *served, std::uint64_t limit,
-                      std::uint64_t &bytes, std::string *shadow_failure);
+                      std::uint64_t &bytes, std::string *shadow_failure,
+                      const std::vector<const rs::Captured *> *once = nullptr);
+
+// Exceptional recount after a copy is released or given up. Older pictures keep their backing
+// until the receivers advance, but only their unprojected inputs count here.
+bool publication_fits_after_once(const rs::Captured &current, const rs::Captured *previous,
+                                 const Hub *hub, const rs::ServedResources *served,
+                                 std::uint64_t limit, std::uint64_t &bytes,
+                                 std::uint64_t generation,
+                                 const std::vector<const rs::Captured *> *once = nullptr);
 
 }  // namespace rs2
 }  // namespace grc

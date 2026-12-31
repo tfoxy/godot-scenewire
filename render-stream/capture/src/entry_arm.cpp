@@ -1030,6 +1030,8 @@ namespace entry_impl {
 
 bool disarm_hooks(const char *phase) {
   g_stream.static_textures.clear();
+  g_stream.once_hold.clear();
+  rs::mirror_instance().once_inputs({}, false);
   g_presentation.pending.reset();
   grc::audio::cue_credential_clear();  // the arm's track credential ends with it
   if (!g_state.armed) {

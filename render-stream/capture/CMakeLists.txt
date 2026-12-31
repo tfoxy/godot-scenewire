@@ -646,6 +646,7 @@ endif()
 if(NOT GRC_WINDOWS)
 add_executable(rs_live_test
   test/rs_live_test.cpp
+  src/rs_once_hold.cpp
   src/rs2_codec.cpp
   src/rs2_diff.cpp
   src/rs_canvas_texture_shim.cpp
@@ -819,6 +820,11 @@ target_compile_definitions(rs24_codec_test PRIVATE
   GRC_GOLDEN24_DIR="${GRC_DATA_PREFIX}protocol/golden-24")
 grc_add_test(NAME rs24_codec COMMAND rs24_codec_test)
 
+add_executable(rs_once_hold_test test/rs_once_hold_test.cpp src/rs_once_hold.cpp src/rs2_diff.cpp src/rs2_codec.cpp src/rs13_predict.cpp)
+target_include_directories(rs_once_hold_test PRIVATE src test)
+target_link_libraries(rs_once_hold_test PRIVATE grc_warnings grc_codecs)
+grc_add_test(NAME rs_once_hold COMMAND rs_once_hold_test)
+
 add_executable(rs2_diff_test test/rs2_diff_test.cpp src/rs2_codec.cpp src/rs2_diff.cpp)
 target_include_directories(rs2_diff_test PRIVATE src test)
 target_link_libraries(rs2_diff_test PRIVATE grc_warnings)
@@ -879,10 +885,10 @@ endif()
 # Async predictions plus jobs resolve to the synchronous
 # snapshots (full-transaction bytes) and log lines; stop/drain/refusal, mispredict, the fault knob.
 add_executable(rs_texture_worker_test
-  test/rs_texture_worker_test.cpp src/rs_texture_worker.cpp ${GRC_MIRROR_SOURCES} src/rs_texture_delivery.cpp
+  test/rs_texture_worker_test.cpp src/rs_texture_worker.cpp src/rs_once_hold.cpp ${GRC_MIRROR_SOURCES} src/rs_texture_delivery.cpp
   src/rs_texture_basis.cpp src/rs_basis_encode.cpp src/rs_astc_encode.cpp src/rs_astc_reduce.cpp src/rs_texture_cache.cpp
   src/rs_resource_log.cpp src/rs_shader_payload.cpp src/rs_texture_payload.cpp
-  src/rs_mesh_payload.cpp src/rs_surface_reader.cpp src/rs_sha256.cpp src/rs2_codec.cpp src/rs2_diff.cpp)
+  src/rs_mesh_payload.cpp src/rs_surface_reader.cpp src/rs_sha256.cpp src/rs2_codec.cpp src/rs2_diff.cpp src/rs13_predict.cpp)
 target_include_directories(rs_texture_worker_test PRIVATE src)
 target_link_libraries(rs_texture_worker_test PRIVATE grc_warnings grc_codecs grc_basisu grc_astcenc grc_platform Threads::Threads)
 grc_add_test(NAME rs_texture_worker COMMAND rs_texture_worker_test)

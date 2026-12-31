@@ -329,6 +329,34 @@ oversampling. The existing session retains its recorded geometry and may report
 `global-canvas-transform`. To refresh the session geometry, use
 [`set_presentation`](#changing-the-live-presentation).
 
+### One-shot viewport drawings
+
+While armed, capture retains the drawing inputs of a one-shot viewport even
+when no viewer is connected. With `GRC_VIEWPORTS=on`, a viewer joining after
+those inputs change or are freed can still draw the last picture. This
+applies to `once` and `disabled` viewports with `clear: always` whose drawing
+occurs during the arm. Particles, shader time and shader globals stay live,
+and drawings before the arm and clear modes `never` and `next_frame` are
+outside this retention. A drawing whose reached inputs are incomplete in its
+callback, such as one awaiting staged adoption, is also outside this
+retention. An entry in the state's `failures` does not stop it.
+With `GRC_TEXTURE_PENDING=publish`, a viewer receiving a one-shot drawing
+while a reached image is still `delivery-pending` draws without that image
+and does not redraw when the image becomes `ok` unless the viewport draws again.
+
+The state does not record whether an inner viewport had already drawn when
+the holder drew. If the holder comes before the inner viewport in drawing
+order, a late viewer samples an empty inner viewport. A copy also draws a
+`disabled` inner viewport that has never drawn.
+
+A new drawing, target reallocation or viewport removal releases the held
+inputs, except where another retained drawing still depends on them. A change
+out of the retained update or clear mode also releases the inputs, even while
+the viewport is inactive. A drawing made while a `set_presentation` change is
+pending keeps the inputs of the first callback after the change. The
+host gives up all retained inputs if they exceed the stream's resource
+budget, then continues with the current inputs if the snapshot fits.
+
 ### Canvas 2D capture
 
 With `GRC_CANVAS2D=1` the stream carries the [`canvas2d`](render-stream.md#canvas-2d) grant,

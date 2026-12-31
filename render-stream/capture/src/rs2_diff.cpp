@@ -572,6 +572,31 @@ ItemEntry full_entry(const ItemState &item) {
 
 }  // namespace
 
+bool viewport_entries_equal(const ViewportEntry &a, const ViewportEntry &b) {
+  return viewport_entry_equal(a, b);
+}
+
+bool skeleton_entries_equal(const SkeletonEntry &a, const SkeletonEntry &b) {
+  return a.id == b.id && a.floats.size() == b.floats.size() &&
+         (a.floats.empty() || std::memcmp(a.floats.data(), b.floats.data(), a.floats.size() * sizeof(float)) == 0);
+}
+
+bool light_entries_equal(const PointLightEntry &a, const PointLightEntry &b) {
+  return a.id == b.id && a.canvas == b.canvas && a.order == b.order && a.blend == b.blend &&
+         a.item_mask == b.item_mask && a.z == b.z && a.layers == b.layers && a.texture == b.texture &&
+         arrays_equal_bits(a.floats, b.floats);
+}
+
+bool multimesh_entries_equal(const MultimeshEntry &a, const MultimeshEntry &b) {
+  if (a.id != b.id || !multimesh_entry_equal(a, b) || multimesh_buffer_needed(&a, b)) {
+    return false;
+  }
+  return a.buffer == b.buffer ||
+         (a.buffer && b.buffer && a.buffer->size() == b.buffer->size() &&
+          (a.buffer->empty() ||
+           std::memcmp(a.buffer->data(), b.buffer->data(), a.buffer->size() * sizeof(float)) == 0));
+}
+
 Transaction make_full(const Snapshot &cur) {
   TxMeta meta;
   meta.version = cur.version;
