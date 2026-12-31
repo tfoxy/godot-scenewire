@@ -203,7 +203,8 @@ before checking screen copies in the client.
 
 ### Other runners
 
-`run-hc1.sh` (capture-scale quiet-path legs), `run-client-carrier-check.sh` (the client package
+`run-hc1.sh` (capture-scale quiet-path legs), `run-repeated-layers.sh` (a scrolling `Parallax2D` and a mirrored
+`ParallaxLayer`, the host's picture against the browser's), `run-client-carrier-check.sh` (the client package
 over the `ws` and `wt` carriers; needs `build-rs-net.sh`), `run-g7x-*.sh` (the GSW Rust arm's desktop
 correctness checks, page-level sabotages and native reference shots), and the benches `bench-capture-scale.sh`, `bench-instr.sh` and
 `bench-live-scale.sh`, each with its header usage.

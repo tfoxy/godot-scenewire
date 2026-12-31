@@ -9,6 +9,7 @@
 //     [--mounts 5] [--first-s 20] [--cycle-s 8] [--rss-tolerance 0.15]
 //
 // --once-late <rendered leg> supplies the live stream and bodies in place of --ws and --http.
+// --repeated-layers <rendered leg> --viewer early|late does the same for run-repeated-layers.sh.
 // Keep the client's default resource hold so the first apply can omit delayed shaders.
 //
 // Run it as bench-live-scale.sh's host-only receiver (`--receiver host-only --rx-cmd ...`), which
@@ -65,6 +66,7 @@ import {
 } from "./lib/client-lifecycle";
 import { unexpectedClientPageInputs } from "./lib/client-page-inputs";
 import { lateViewer } from "./once-late/browser";
+import { repeatedViewer } from "./repeated-layers/browser";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, "..", "..");
@@ -78,7 +80,7 @@ function args(): Record<string, string> {
       throw new Error(`client-live-check: bad argument ${a[i]}`);
     out[a[i].slice(2)] = a[i + 1];
   }
-  for (const k of out["once-late"]
+  for (const k of out["once-late"] || out["repeated-layers"]
     ? ["dir", "port"]
     : ["dir", "port", "ws", "http"])
     if (!out[k]) throw new Error(`client-live-check: --${k} is required`);
@@ -146,7 +148,10 @@ async function main(): Promise<number> {
   const a = args();
   const dir = resolve(a.dir);
   const lateHost = a["once-late"];
-  const finalShot = lateHost ? "640x360" : a["final-shot"];
+  const repeatHost = a["repeated-layers"];
+  // A leg whose stream and bodies are replayed from its viewers' recordings.
+  const replayHost = lateHost ?? repeatHost;
+  const finalShot = replayHost ? "640x360" : a["final-shot"];
   const sabotages = a.sabotage?.split(",").filter(Boolean) ?? [];
   const residency = a.residency === "on";
   for (const name of sabotages)
@@ -357,7 +362,7 @@ export default function () {
     allowedLegNonces: [],
   });
   const { origin } = await server.start(Number(a.port));
-  if (lateHost) {
+  if (replayHost) {
     a.http = origin;
     a.ws = `${origin.replace(/^http:/, "ws:")}/render-stream`;
   }
@@ -390,7 +395,9 @@ export default function () {
     // Playwright installs the WebSocket route when the page loads.
     const replay = lateHost
       ? await lateViewer(page, a.ws, lateHost, dir)
-      : undefined;
+      : repeatHost
+        ? await repeatedViewer(page, a.ws, repeatHost, a.viewer, dir)
+        : undefined;
     await page.goto(`${origin}/index.html`);
     await page.waitForFunction(
       () => (window as unknown as { __rsc?: unknown }).__rsc !== undefined,
@@ -500,7 +507,9 @@ export default function () {
           applyOn,
           ...(viewports === "off" ? { viewports: false } : {}),
           // Measure the apply that owns the textures, as in a blocking replay.
-          ...(residency && !lateHost ? { resourceHoldMs: 5000 } : {}),
+          ...((residency && !lateHost) || repeatHost
+            ? { resourceHoldMs: 5000 }
+            : {}),
         },
       );
       await replay?.();

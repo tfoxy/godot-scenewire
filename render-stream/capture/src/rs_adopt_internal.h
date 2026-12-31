@@ -95,6 +95,7 @@ enum BindId : int {
   kModulateGetColor,
   kResourceGetRid,
   kParallaxLayerGetMirroring,
+  kNode2dGetScale,
   kParallax2dGetRepeatSize,
   kParallax2dGetRepeatTimes,
   // CG1.

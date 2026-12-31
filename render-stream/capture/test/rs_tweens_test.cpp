@@ -93,6 +93,16 @@ void alias_tests() {
     "nonfinite degree endpoint refused");
   check(record({step("rotation_degrees",std::numeric_limits<double>::max())}).empty(),
     "converted degrees still require f32 range");
+  // Below a repeating layer a turn or scale moves the copies, so the captured frames drive it.
+  pose.kind=Kind::Node2D; pose.below_repeat=true;
+  for(const char *name : {"rotation","rotation_degrees","scale:x","skew"}) {
+    Host below; below.grant(1); below.begin(begin(1,{step(name,1.0)}),1000,resolve);
+    check(drop(below,"unsupported-property")==1 && below.stats().steps_accepted==0,
+      "a turn, scale or skew below a repeating layer is not replayed");
+  }
+  check(!record({step("position",Vector2{3,4})}).empty(),"a position tween there stays");
+  pose.below_repeat=false;
+  check(!record({step("rotation",1.0)}).empty(),"the source itself, and anything outside, still turns");
   // Validate after conversion: the degree value itself need not fit f32.
   check(!record({step("rotation_degrees",1e39)}).empty(),"degree conversion occurs in double before f32 check");
 }

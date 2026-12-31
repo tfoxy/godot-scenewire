@@ -330,6 +330,10 @@ void Host::begin(const Value &value, std::uint64_t now_us, const Resolve &resolv
       if (!canonicalize(&step.property,pose)) { drop("step","unsupported-property"); continue; }
       p = property(step.property,pose.kind);
       if (!p.arity) { drop("step","unsupported-property"); continue; }
+      // Slots 2-5 are rotation, scale and skew: the captured frames drive them there.
+      if (pose.below_repeat && p.first >= 2 && p.first <= 5) {
+        drop("step","unsupported-property"); continue;
+      }
       valid = endpoint(convert_endpoint(get(*s,"to"),alias,pose), p.arity, &step.to);
       if (s->count("from")) {
         step.from.emplace();

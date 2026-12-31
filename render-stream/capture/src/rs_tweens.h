@@ -35,6 +35,8 @@ struct Pose {
   // Host-only announce-time context; never serialized in a pose or record.
   std::array<double, 6> parent_global = {1,0,0,1,0,0};
   bool global_position_supported = true;
+  // Strictly below a repeating layer: its rotation, scale and skew are not replayable.
+  bool below_repeat = false;
   std::array<float, 16> f = {0,0,0,1,1,0,0,0,1,1,1,1,1,1,1,1};
 };
 // Empty reason means published; "pending-item" supplies API context for a tracked unpublished item.

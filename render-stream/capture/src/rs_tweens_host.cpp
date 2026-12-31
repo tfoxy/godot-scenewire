@@ -112,6 +112,7 @@ std::string resolve_node(std::uint64_t object, Pose *out) {
   if (control && (rotation != 0 || scale.x != 1 || scale.y != 1))
     out->global_position_supported = false;
   out->item = item; out->kind = control ? Kind::Control : Kind::Node2D;
+  out->below_repeat = mirror_instance().repeated_below_source(rid);
   out->f = {position.x,position.y,static_cast<float>(rotation),scale.x,scale.y,static_cast<float>(skew),
       pivot.x,pivot.y,modulate.r,modulate.g,modulate.b,modulate.a,
       self_modulate.r,self_modulate.g,self_modulate.b,self_modulate.a};

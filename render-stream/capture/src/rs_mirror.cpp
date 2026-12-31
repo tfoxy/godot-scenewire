@@ -1,5 +1,6 @@
 #include "rs_mirror.h"
 
+#include "engine_profile.h"
 #include "rs_command_digest.h"
 #include "rs_flipbooks.h"
 #include "rs_texture_delivery.h"
@@ -114,6 +115,8 @@ void Mirror::reset() {
   item_by_rid_.clear();
   command_pool_.clear();
   digest_scratch_.release();
+  repeat_sources_ = 0;
+  repeat_refused_ = {};
   untracked_items_.clear();
   clear_live_basis();
   textures_.clear();
@@ -701,7 +704,13 @@ void Mirror::free_rid_locked(std::uint64_t rid, std::uint64_t frame) {
     const std::uint32_t id = item->state.id;
     item_by_rid_.erase(rid);
     count_refs(*item, false);
+    repeat_sources_ -= item->repeat.active() ? 1 : 0;
+    const std::vector<std::uint32_t> orphans =
+        item->repeated || repeat_sources_ != 0 ? item->state.children : std::vector<std::uint32_t>();
     items_.erase(id);
+    for (const std::uint32_t child : orphans) {
+      repeat_mark(child);
+    }
     for (auto &use : proxy_uses_) {
       if (use.second == rid) use.second = 0;  // VS2: a freed consumer has no node to search
     }
@@ -715,6 +724,10 @@ void Mirror::free_rid_locked(std::uint64_t rid, std::uint64_t frame) {
     for (std::uint32_t child : canvas.state.items) {
       if (Item *orphan = items_.mut(child)) {
         orphan->state.parent = ParentRef();
+        end_canvas_entry_mirroring(orphan);
+        if (orphan->repeated) {
+          repeat_mark(child);
+        }
       }
     }
     canvas.state.items.clear();
@@ -1002,29 +1015,87 @@ void Mirror::viewport_set_global_canvas_transform(std::uint64_t viewport, const 
 
 void Mirror::canvas_set_item_mirroring(std::uint64_t canvas, std::uint64_t item, float x,
                                        float y, std::uint64_t frame) {
-  (void)canvas;
-  (void)item;
   std::lock_guard<std::mutex> lock(mutex_);
-  static const char kOp[] = "canvas_set_item_mirroring";
-  if (dropped(kOp, frame)) {
-    return;
+  if (const Item *known = peek_item(item); known != nullptr) {
+    // renderer_canvas_cull.cpp:515-528: only a direct child of that canvas.
+    const auto found = canvas_by_rid_.find(canvas);
+    if (found == canvas_by_rid_.end() || known->state.parent.kind != ParentKind::Canvas ||
+        known->state.parent.id != found->second) {
+      return;
+    }
   }
-  if (x != 0.0f || y != 0.0f) {
-    session_unsupported(kOp, UnsupportedReason::CanvasRepeat);  // sticky (Q3b)
-  }
+  set_item_repeat(item, {x, y, 1}, true, "canvas_set_item_mirroring", frame);
 }
 
 void Mirror::canvas_set_item_repeat(std::uint64_t item, float x, float y, std::int32_t times,
                                     std::uint64_t frame) {
-  (void)item;
-  (void)times;
   std::lock_guard<std::mutex> lock(mutex_);
-  static const char kOp[] = "canvas_set_item_repeat";
-  if (dropped(kOp, frame)) {
+  if (times < 0) {
+    return;  // ERR_FAIL_COND
+  }
+  set_item_repeat(item, {x, y, times}, false, "canvas_set_item_repeat", frame);
+}
+
+void Mirror::set_item_repeat(std::uint64_t rid, const repeat::Own &own, bool mirroring,
+                             const char *op, std::uint64_t frame) {
+  // A call that changes nothing moves no epoch: a ParallaxLayer sends its mirroring at every
+  // scroll.
+  const Item *known = peek_item(rid);
+  if (!own.active() && (known == nullptr || !known->repeat.active())) {
     return;
   }
-  if (x != 0.0f || y != 0.0f) {
-    session_unsupported(kOp, UnsupportedReason::CanvasRepeat);  // sticky (Q3b)
+  if (known != nullptr && known->repeat.x == own.x && known->repeat.y == own.y &&
+      known->repeat.times == own.times && known->repeat_mirroring == mirroring) {
+    return;
+  }
+  if (dropped(op, frame)) {
+    return;
+  }
+  Item *item = item_for(rid, op, frame);
+  if (item == nullptr) {
+    return;
+  }
+  repeat_sources_ -= item->repeat.active() ? 1 : 0;
+  repeat_sources_ += own.active() ? 1 : 0;
+  item->repeat = own.active() ? own : repeat::Own();
+  item->repeat_mirroring = mirroring;
+  repeat_mark(item->state.id);
+}
+
+bool Mirror::repeated_below_source(std::uint64_t rid) const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  const Item *item = peek_item(rid);
+  // Where nothing is copied, a turn or scale below the source moves no copy.
+  return !engine_profile().canvas_entry_mirroring && item != nullptr && item->repeated &&
+         !item->repeat.active();
+}
+
+void Mirror::end_canvas_entry_mirroring(Item *item) {
+  if (engine_profile().canvas_entry_mirroring && item->repeat.active() && item->repeat_mirroring) {
+    --repeat_sources_;
+    item->repeat = repeat::Own();
+    item->repeat_mirroring = false;
+  }
+}
+
+void Mirror::repeat_mark(std::uint32_t root) {
+  std::vector<std::uint32_t> stack = {root};
+  std::set<std::uint32_t> seen;  // parents can form a cycle
+  while (!stack.empty()) {
+    const std::uint32_t id = stack.back();
+    stack.pop_back();
+    const Item *item = items_.find(id);
+    if (item == nullptr || !seen.insert(id).second) {
+      continue;
+    }
+    const Item *parent = item->state.parent.kind == ParentKind::Item
+                             ? items_.find(item->state.parent.id)
+                             : nullptr;
+    const bool now = item->repeat.active() || (parent != nullptr && parent->repeated);
+    stack.insert(stack.end(), item->state.children.begin(), item->state.children.end());
+    if (now || item->repeated) {
+      items_.mut(id)->repeated = now;
+    }
   }
 }
 
@@ -1240,6 +1311,7 @@ void Mirror::set_parent(std::uint64_t item_rid, std::uint64_t parent_rid, std::u
   // renderer_canvas_cull.cpp:569-598: remove from the old parent's list, then
   // append to the new one -- even when the parent is unchanged.
   detach(item);
+  end_canvas_entry_mirroring(item);  // every reparent, to the same canvas too
   if (unknown_parent != 0) {
     item->unknown_parent = unknown_parent;
   } else if (parent.kind != ParentKind::None) {
@@ -1248,6 +1320,9 @@ void Mirror::set_parent(std::uint64_t item_rid, std::uint64_t parent_rid, std::u
       list->push_back(item->state.id);
       item->state.parent = parent;
     }
+  }
+  if (item->repeated || repeat_sources_ != 0) {
+    repeat_mark(item->state.id);
   }
   if (skip_unknown() && !was_withheld && is_withheld(*item)) {
     rekey_subtree(item->state.id);  // invalidates `item`
@@ -1260,7 +1335,13 @@ void Mirror::set_transform(std::uint64_t rid, const Xform &xform, std::uint64_t 
     return;
   }
   if (Item *item = item_for(rid, "canvas_item_set_transform", frame)) {
+    // Below a repeating source a new basis moves the copies, this item's and its children's.
+    const bool turned = item->repeated && !item->repeat.active() &&
+                        repeat::basis_of(item->state.xform) != repeat::basis_of(xform);
     item->state.xform = xform;
+    if (turned) {
+      repeat_mark(item->state.id);
+    }
   }
 }
 

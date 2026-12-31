@@ -135,7 +135,7 @@
       "reach": ["pure"]
     },
     {
-      "why": "run-canvas-inputs.sh, run-skeletons-2d.sh, run-lights-2d.sh, run-once-late.sh, run-native-globals.sh, run-engine-411.sh, static playback checks, their checkers and fixtures: runners that no validation target runs",
+      "why": "run-canvas-inputs.sh, run-skeletons-2d.sh, run-lights-2d.sh, run-once-late.sh, run-repeated-layers.sh, run-native-globals.sh, run-engine-411.sh, static playback checks, their checkers and fixtures: runners that no validation target runs",
       "paths": [
         "render-stream/scripts/run-canvas-inputs.sh",
         "render-stream/scripts/run-skeletons-2d.sh",
@@ -143,6 +143,9 @@
         "render-stream/scripts/run-once-late.sh",
         "render-stream/scripts/once-late/**",
         "render-stream/fixtures/once-late/**",
+        "render-stream/scripts/run-repeated-layers.sh",
+        "render-stream/scripts/repeated-layers/**",
+        "render-stream/fixtures/repeated-layers/**",
         "render-stream/scripts/lights-2d/**",
         "render-stream/fixtures/lights-2d/**",
         "render-stream/scripts/skeletons-2d/**",

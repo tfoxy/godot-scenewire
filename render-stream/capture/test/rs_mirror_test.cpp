@@ -12,6 +12,7 @@
 // policy's exclusion rules (unknown target, unknown parent, reparent into/out of a withheld
 // subtree with re-keying, free of an unknown RID) and patch/full equivalence over them.
 
+#include <cmath>
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
@@ -27,6 +28,7 @@
 #include <thread>
 #include <vector>
 
+#include "engine_profile.h"
 #include "rs13_predict.h"
 #include "rs2_codec.h"
 #include "rs2_diff.h"
@@ -4470,48 +4472,38 @@ void test_canvas_session_entries() {
   check(m.snapshot(1, 1).state.unsupported.empty(),
         "a global canvas transform equal to the reference is not typed");
   m.canvas_set_parent(300, 0, 1);
-  m.canvas_set_item_mirroring(300, 110, 0, 0, 1);
-  m.canvas_set_item_repeat(110, 0, 0, 1, 1);
-  check(m.snapshot(1, 1).state.unsupported.empty(), "RID() parent and zero vectors are not typed");
-  m.canvas_set_item_repeat(110, 64, 0, 2, 2);
+  check(m.snapshot(1, 1).state.unsupported.empty(), "a RID() parent is not typed");
   m.canvas_set_parent(300, 0x7777, 2);
-  m.canvas_set_item_mirroring(300, 110, 32, 0, 2);
   m.viewport_set_global_canvas_transform(kRootViewport, {0.5f, 0, 0, 0.5f, 8, 4}, 2);
   m.set_snap_2d(false, true);
   Snapshot s = m.snapshot(2, 2).state;
-  check(s.unsupported.size() == 5, "five session-level entries");
-  if (s.unsupported.size() == 5) {
+  check(s.unsupported.size() == 3, "three session-level entries");
+  if (s.unsupported.size() == 3) {
     check(s.unsupported[0].reason == UnsupportedReason::Snap2d &&
               s.unsupported[0].op == "viewport_set_snap_2d_vertices_to_pixel",
           "snap-2d first, named after the vertices setter when only that flag is set");
-    check(s.unsupported[1].reason == UnsupportedReason::CanvasRepeat &&
-              s.unsupported[1].op == "canvas_set_item_repeat",
-          "then canvas-repeat (repeat observed first)");
-    check(s.unsupported[2].reason == UnsupportedReason::CanvasFollowViewport &&
-              s.unsupported[2].op == "canvas_set_parent",
+    check(s.unsupported[1].reason == UnsupportedReason::CanvasFollowViewport &&
+              s.unsupported[1].op == "canvas_set_parent",
           "then canvas-follow-viewport");
-    check(s.unsupported[3].reason == UnsupportedReason::CanvasRepeat &&
-              s.unsupported[3].op == "canvas_set_item_mirroring",
-          "then canvas-repeat named after the mirroring op");
-    check(s.unsupported[4].reason == UnsupportedReason::GlobalCanvasTransform,
+    check(s.unsupported[2].reason == UnsupportedReason::GlobalCanvasTransform,
           "then global-canvas-transform while it differs");
   }
   const Xform resized{0.5f, 0, 0, 0.5f, 8, 4};
   m.set_global_canvas_reference(resized);
-  check(m.snapshot(3, 3).state.unsupported.size() == 4,
+  check(m.snapshot(3, 3).state.unsupported.size() == 2,
         "rebasing clears global-canvas-transform and preserves sticky entries");
   m.viewport_set_global_canvas_transform(kRootViewport, {0.5f, 0, 0, 0.5f, 0, 0}, 3);
-  check(m.snapshot(3, 3).state.unsupported.size() == 5,
+  check(m.snapshot(3, 3).state.unsupported.size() == 3,
         "global-canvas-transform compares later changes with the refreshed reference");
   m.viewport_set_global_canvas_transform(kRootViewport, resized, 3);
   m.set_snap_2d(true, true);
   s = m.snapshot(3, 3).state;
-  check(s.unsupported.size() == 4 &&
+  check(s.unsupported.size() == 2 &&
             s.unsupported[0].op == "viewport_set_snap_2d_transforms_to_pixel",
         "global-canvas-transform leaves once equal again; sticky ones stay; snap names transforms");
   m.viewport_set_global_canvas_transform(0x9999, {1, 0, 0, 1, 0, 0}, 4);
   s = m.snapshot(4, 4).state;
-  check(s.unsupported.size() == 5 && s.unsupported[4].reason == UnsupportedReason::NonRootViewport,
+  check(s.unsupported.size() == 3 && s.unsupported[2].reason == UnsupportedReason::NonRootViewport,
         "a non-root viewport's global transform is non-root-viewport");
   m.reset();
   check(m.snapshot(5, 5).state.unsupported.empty(), "reset clears snap, the reference and stickies");
@@ -7628,6 +7620,827 @@ void test_reference_counts_randomized() {
   }
 }
 
+// --- repeated layers ------------------------------------------------------------
+// The model states the engine's rule with whole transforms: a copy draws each command at
+// final(item), moved by the source's final basis times the copy's offset, times the command's own
+// transform. The published list is played as a receiver plays it.
+using RepeatXf = Xform;
+
+RepeatXf xf_mul(const RepeatXf &a, const RepeatXf &b) {
+  return {a[0] * b[0] + a[2] * b[1],        a[1] * b[0] + a[3] * b[1],
+          a[0] * b[2] + a[2] * b[3],        a[1] * b[2] + a[3] * b[3],
+          a[0] * b[4] + a[2] * b[5] + a[4], a[1] * b[4] + a[3] * b[5] + a[5]};
+}
+
+constexpr RepeatXf kXfIdentity = {1, 0, 0, 1, 0, 0};
+RepeatXf xf_move(float x, float y) { return {1, 0, 0, 1, x, y}; }
+
+struct RepeatCmd {
+  enum Kind { Draw, SetTransform, ClipIgnore } kind = Draw;
+  float tag = 0;  // Draw: the rect's width
+  RepeatXf xform = kXfIdentity;
+  bool flag = false;
+};
+RepeatCmd rc_draw(float tag) { return {RepeatCmd::Draw, tag, kXfIdentity, false}; }
+RepeatCmd rc_xform(const RepeatXf &x) { return {RepeatCmd::SetTransform, 0, x, false}; }
+RepeatCmd rc_clip(bool ignore) { return {RepeatCmd::ClipIgnore, 0, kXfIdentity, ignore}; }
+
+struct RepeatDrawn {
+  float tag;
+  RepeatXf at;
+  bool unclipped;
+};
+
+constexpr uint64_t kOnCanvas = 0;
+constexpr uint64_t kNowhere = 1;
+
+struct RepeatModel {
+  struct Node {
+    uint32_t id = 0;
+    uint64_t parent = kOnCanvas;
+    RepeatXf xform = kXfIdentity;
+    float x = 0, y = 0;
+    int times = 0;
+    bool mirroring = false;
+    std::vector<RepeatCmd> cmds;
+    bool group = false, copy = false, identity = false;
+    bool repeats() const { return times > 0 && (x != 0 || y != 0); }
+  };
+  Mirror m;
+  std::map<uint64_t, Node> nodes;
+  uint32_t next_id = 1;
+  uint64_t frame = 1;
+  uint64_t seq = 0;
+  std::size_t cap = 0;
+  Snapshot last;
+
+  explicit RepeatModel(std::size_t max_commands = 4096) : cap(max_commands) {
+    bind_root(&m);
+    m.set_caps(1000, max_commands);
+    m.set_hc_shadow(true);
+  }
+  void create(uint64_t rid, uint64_t parent = kOnCanvas) {
+    m.canvas_item_create(rid, frame);
+    nodes[rid].id = next_id++;
+    set_parent(rid, parent);
+  }
+  void set_parent(uint64_t rid, uint64_t parent) {
+    nodes[rid].parent = parent;
+    m.set_parent(rid, parent == kOnCanvas ? kRootCanvas : parent == kNowhere ? 0 : parent, frame);
+  }
+  void xform(uint64_t rid, const RepeatXf &x) {
+    nodes[rid].xform = x;
+    m.set_transform(rid, x, frame);
+  }
+  void repeat(uint64_t rid, float x, float y, int times) {
+    if (times >= 0) {
+      Node &n = nodes[rid];
+      const bool on = times > 0 && (x != 0 || y != 0);
+      n.x = on ? x : 0;
+      n.y = on ? y : 0;
+      n.times = on ? times : 0;
+      n.mirroring = false;
+    }
+    m.canvas_set_item_repeat(rid, x, y, times, frame);
+  }
+  void mirroring(uint64_t rid, float x, float y) {
+    Node &n = nodes[rid];
+    if (n.parent == kOnCanvas) {
+      const bool on = x != 0 || y != 0;
+      n.x = x;
+      n.y = y;
+      n.times = on ? 1 : 0;
+      n.mirroring = on;
+    }
+    m.canvas_set_item_mirroring(kRootCanvas, rid, x, y, frame);
+  }
+  void record(uint64_t rid, const std::vector<RepeatCmd> &cmds) {
+    nodes[rid].cmds = cmds;
+    m.clear(rid, frame);
+    for (const RepeatCmd &c : cmds) {
+      if (c.kind == RepeatCmd::Draw) {
+        m.add_rect(rid, {1, 2, c.tag, 4}, kRed, false, frame);
+      } else if (c.kind == RepeatCmd::SetTransform) {
+        m.add_set_transform(rid, c.xform, frame);
+      } else {
+        m.add_clip_ignore(rid, c.flag, frame);
+      }
+    }
+  }
+  void group(uint64_t rid, bool on) {
+    nodes[rid].group = on;
+    m.set_canvas_group_mode(rid, on ? 1 : 0, 10, false, 0, false, frame);
+  }
+  void backbuffer(uint64_t rid, bool on) {
+    nodes[rid].copy = on;
+    m.set_copy_to_backbuffer(rid, on, {0, 0, 8, 8}, frame);
+  }
+  void identity(uint64_t rid, bool on) {
+    nodes[rid].identity = on;
+    m.set_use_identity_transform(rid, on, frame);
+  }
+  void free(uint64_t rid) {
+    for (auto &entry : nodes) {
+      if (entry.second.parent == rid) entry.second.parent = kNowhere;
+    }
+    nodes.erase(rid);
+    m.free_rid(rid, frame);
+  }
+  const Node *up(const Node &n) const {
+    return n.parent == kOnCanvas || n.parent == kNowhere ? nullptr : &nodes.at(n.parent);
+  }
+  RepeatXf final_of(const Node &n) const {
+    const Node *parent = up(n);
+    return parent ? xf_mul(final_of(*parent), n.xform) : n.xform;
+  }
+  // What the engine draws for `n`; `refused`: the capture publishes it once and says so.
+  std::vector<RepeatDrawn> expected(const Node &n, bool *refused, bool *mirrored) const {
+    const Node *source = &n;
+    while (source != nullptr && !source->repeats()) source = up(*source);
+    // An item with the identity transform is drawn without its ancestors'; its children still get
+    // the composed one. The source's own becomes the camera's.
+    const bool identity = n.identity || (source != nullptr && source->identity);
+    bool grouped = false;
+    for (const Node *at = &n; at != nullptr; at = up(*at)) grouped = grouped || at->group;
+    *refused = false;
+    *mirrored = false;
+    std::vector<std::array<float, 2>> offsets = {{0, 0}};
+    const bool draws_empty = n.copy || n.group;
+    if (source != nullptr) {
+      bool ends = false;
+      std::size_t clips = 0;
+      for (const RepeatCmd &c : n.cmds) {
+        if (c.kind == RepeatCmd::ClipIgnore) {
+          ++clips;
+          ends = c.flag;
+        }
+      }
+      // In 64 bits, and by division: times can be INT_MAX on both axes.
+      const uint64_t along_x = source->x != 0 ? static_cast<uint64_t>(source->times) + 1 : 1;
+      const uint64_t along_y = source->y != 0 ? static_cast<uint64_t>(source->times) + 1 : 1;
+      const uint64_t copies = along_x * along_y;
+      const uint64_t first = n.cmds.size() + 1;
+      const uint64_t later = first - (ends ? clips : 0);
+      const bool kind = n.copy || grouped || identity;
+      const bool long_list = !n.cmds.empty() && (first > cap || copies - 1 > (cap - first) / later);
+      *refused = kind ? (!n.cmds.empty() || draws_empty) : long_list;
+      *mirrored = source->mirroring;
+      // R: the basis below the source, through the item.
+      RepeatXf below = kXfIdentity;
+      for (const Node *at = &n; at != source; at = up(*at)) below = xf_mul(at->xform, below);
+      const bool singular = below[0] * below[3] - below[1] * below[2] == 0;
+      // With no commands there is nothing to draw, whatever `times` is.
+      if (!*refused && !singular && !n.cmds.empty()) {
+        if (copies > cap) {  // the model itself never grows with a game's numbers
+          check(false, "the model was asked for more copies than the command cap");
+          return {};
+        }
+        offsets.clear();
+        const float sx = source->x * -static_cast<float>(source->times / 2);
+        const float sy = source->y * -static_cast<float>(source->times / 2);
+        for (int ry = 0; ry <= (source->y != 0 ? source->times : 0); ++ry) {
+          for (int rx = 0; rx <= (source->x != 0 ? source->times : 0); ++rx) {
+            offsets.push_back({sx + rx * source->x, sy + ry * source->y});
+          }
+        }
+      }
+    }
+    std::vector<RepeatDrawn> out;
+    const RepeatXf final_item = final_of(n);
+    const RepeatXf basis = source != nullptr ? final_of(*source) : kXfIdentity;
+    bool sticky = false;  // the engine drops the clip after a copy that ends ignoring
+    for (const auto &offset : offsets) {
+      RepeatXf at = final_item;
+      at[4] += basis[0] * offset[0] + basis[2] * offset[1];
+      at[5] += basis[1] * offset[0] + basis[3] * offset[1];
+      RepeatXf current = kXfIdentity;
+      bool local = false;
+      for (const RepeatCmd &c : n.cmds) {
+        if (c.kind == RepeatCmd::Draw) {
+          out.push_back({c.tag, xf_mul(at, current), sticky || local});
+        } else if (c.kind == RepeatCmd::SetTransform) {
+          current = c.xform;
+        } else {
+          local = c.flag;
+        }
+      }
+      sticky = sticky || local;
+    }
+    return out;
+  }
+  std::vector<RepeatDrawn> played(const Node &n, const grc::rs2::ItemState &state) const {
+    std::vector<RepeatDrawn> out;
+    const RepeatXf final_item = final_of(n);
+    RepeatXf current = kXfIdentity;
+    bool ignore = false;
+    for (const auto &c : state.commands) {
+      if (c.kind == CommandKind::AddRect) {
+        out.push_back({c.rect[2], xf_mul(final_item, current), ignore});
+      } else if (c.kind == CommandKind::AddSetTransform) {
+        current = c.transform;
+      } else if (c.kind == CommandKind::AddClipIgnore) {
+        ignore = c.clip_ignore;
+      }
+    }
+    return out;
+  }
+  const grc::rs2::ItemState &published(uint64_t rid) const { return *item(last, nodes.at(rid).id); }
+  std::size_t repeat_entries(const std::string &op) const {
+    std::size_t count = 0;
+    for (const auto &u : last.unsupported) {
+      count += u.reason == UnsupportedReason::CanvasRepeat && u.op == op ? 1 : 0;
+    }
+    return count;
+  }
+  const Snapshot &verify(const std::string &what) {
+    ++seq;
+    last = m.snapshot(seq, frame).state;
+    ++frame;
+    bool any_set = false, any_mirror = false;
+    for (const auto &[rid, node] : nodes) {
+      const auto *state = item(last, node.id);
+      if (state == nullptr) {
+        check(false, what + ": item " + std::to_string(node.id) + " is published");
+        continue;
+      }
+      bool refused = false, mirrored = false;
+      const auto want = expected(node, &refused, &mirrored);
+      (mirrored ? any_mirror : any_set) |= refused;
+      const auto got = played(node, *state);
+      bool same = want.size() == got.size();
+      for (std::size_t i = 0; same && i < want.size(); ++i) {
+        same = want[i].tag == got[i].tag && want[i].unclipped == got[i].unclipped;
+        for (int k = 0; k < 6; ++k) {
+          same = same && std::fabs(want[i].at[k] - got[i].at[k]) <=
+                             1e-3f * std::max(1.0f, std::fabs(want[i].at[k]));
+        }
+      }
+      check(same, what + ": item " + std::to_string(node.id) + " draws as the engine does (" +
+                      std::to_string(got.size()) + " draws, the model " +
+                      std::to_string(want.size()) + ")");
+      check(state->commands.size() <= std::max<std::size_t>(cap, node.cmds.size()),
+            what + ": the published list keeps the command cap");
+    }
+    check(repeat_entries("canvas_set_item_repeat") == (any_set ? 1u : 0u),
+          what + ": canvas-repeat for set_repeat is present exactly while something is refused");
+    check(repeat_entries("canvas_set_item_mirroring") == (any_mirror ? 1u : 0u),
+          what + ": canvas-repeat for mirroring is present exactly while something is refused");
+    check(m.stats().hc_shadow_mismatches == 0, what + ": patch equals full (" + m.hc_shadow_failure() + ")");
+    return last;
+  }
+};
+
+std::size_t count_kind(const grc::rs2::ItemState &state, CommandKind kind) {
+  std::size_t n = 0;
+  for (const auto &c : state.commands) n += c.kind == kind ? 1 : 0;
+  return n;
+}
+
+const RepeatXf kTurned = {0.8f, 0.6f, -0.6f, 0.8f, 7, -3};
+const RepeatXf kScaled = {2.0f, 0, 0, -0.5f, 4, 9};
+
+void test_repeat_axes_and_times() {
+  for (const auto &size : std::vector<std::array<float, 2>>{{100, 0}, {0, 80}, {100, 80}}) {
+    for (int times = 1; times <= 3; ++times) {
+      RepeatModel r;
+      r.create(100);
+      r.xform(100, kScaled);
+      r.create(101, 100);
+      r.xform(101, kTurned);
+      r.record(100, {rc_draw(10)});
+      r.record(101, {rc_draw(11), rc_draw(12)});
+      r.repeat(100, size[0], size[1], times);
+      r.verify("axes");
+      const std::size_t copies = (size[0] != 0 ? times + 1 : 1) * (size[1] != 0 ? times + 1 : 1);
+      const auto &source = r.published(100);
+      check(source.commands.size() == 2 * copies, "one move and one rect for each copy");
+      check(source.commands.size() >= 1 && source.commands[0].kind == CommandKind::AddSetTransform &&
+                source.commands[0].transform ==
+                    xf_move(size[0] * -static_cast<float>(times / 2),
+                            size[1] * -static_cast<float>(times / 2)),
+            "the first copy's move is the engine's start, in the source's own space");
+      check(r.published(101).commands.size() == 3 * copies, "the child inherits the repeat");
+    }
+  }
+}
+
+void test_repeat_mirroring_and_nesting() {
+  RepeatModel r;
+  r.create(100);
+  r.create(101, 100);
+  r.create(102, 101);
+  for (uint64_t rid : {100, 101, 102}) r.record(rid, {rc_draw(float(rid))});
+  r.mirroring(101, 50, 0);  // not a child of the canvas: the engine refuses the call
+  r.verify("mirroring below the canvas");
+  check(r.published(101).commands.size() == 1, "mirroring needs a direct child of the canvas");
+  r.m.canvas_set_item_mirroring(0x999, 100, 50, 0, r.frame);
+  r.verify("mirroring on another canvas");
+  check(r.published(100).commands.size() == 1, "mirroring needs the item's own canvas");
+  r.mirroring(100, 50, 40);
+  r.verify("mirrored");
+  check(r.published(102).commands.size() == 8, "mirroring draws two copies each way");
+  r.xform(101, kTurned);
+  r.repeat(101, 30, 0, 2);
+  r.verify("nested sources");
+  check(r.published(101).commands.size() == 6 && r.published(102).commands.size() == 6 &&
+            r.published(100).commands.size() == 8,
+        "an own repeat replaces the inherited one, for its subtree");
+  r.repeat(101, 0, 0, 2);
+  r.verify("inner repeat ended");
+  check(r.published(101).commands.size() == 8, "the nearest ancestor's repeat again");
+  r.mirroring(100, 0, 0);
+  r.verify("outer ended");
+  check(r.published(102).commands.size() == 1 && r.published(100).commands.size() == 1,
+        "no repeat left: the recorded lists");
+}
+
+void test_repeat_child_lifecycle() {
+  RepeatModel r;
+  r.create(100);
+  r.repeat(100, 64, 0, 2);
+  r.create(101);
+  r.record(101, {rc_draw(5)});
+  r.verify("outside");
+  const uint64_t outside = r.published(101).content_version;
+  r.set_parent(101, 100);
+  r.verify("added");
+  check(r.published(101).commands.size() == 6, "a child added under a repeating item is widened");
+  const uint64_t added = r.published(101).content_version;
+  const uint64_t digests = r.m.stats().cv_digests;
+  const auto held = r.published(101).commands;
+  r.xform(101, xf_move(17, 23));
+  r.xform(100, kTurned);
+  r.verify("moved");
+  r.xform(100, kScaled);
+  r.verify("source scaled");
+  check(r.published(101).content_version == added && r.published(101).commands.shares(held) &&
+            r.m.stats().cv_digests == digests,
+        "moving, or turning and scaling the source, widens nothing again");
+  r.xform(101, kTurned);
+  r.verify("turned");
+  check(r.published(101).content_version != added, "a turned child gets new moves");
+  r.create(102, 101);
+  r.record(102, {rc_draw(6)});
+  r.verify("grandchild");
+  r.xform(101, kScaled);
+  r.verify("parent of a grandchild scaled");
+  r.set_parent(101, kOnCanvas);
+  r.verify("moved out");
+  check(r.published(101).content_version == outside && r.published(101).commands.size() == 1 &&
+            r.published(102).commands.size() == 1,
+        "outside a repeat the recorded list is published, as before");
+  r.set_parent(101, 100);
+  r.verify("moved back");
+  check(r.published(102).commands.size() == 6, "moved back in");
+  r.free(101);
+  r.verify("parent freed");
+  check(r.published(102).commands.size() == 1, "an orphan is not repeated");
+}
+
+void test_repeat_on_off() {
+  RepeatModel r;
+  r.create(100);
+  r.record(100, {rc_draw(3)});
+  r.verify("plain");
+  const uint64_t plain = r.published(100).content_version;
+  r.repeat(100, 64, 0, 0);
+  r.verify("times zero");
+  r.repeat(100, 64, 0, 2);
+  r.verify("on");
+  r.repeat(100, 64, 0, -1);  // the engine ignores the call
+  r.verify("negative times");
+  check(r.published(100).commands.size() == 6, "negative times change nothing");
+  r.record(100, {rc_draw(4), rc_draw(5)});
+  r.verify("re-recorded");
+  const uint64_t widened = r.published(100).content_version;
+  const auto held = r.published(100).commands;
+  const uint64_t digests = r.m.stats().cv_digests;
+  r.record(100, {rc_draw(4), rc_draw(5)});
+  r.verify("equal re-record");
+  check(r.published(100).content_version == widened && r.published(100).commands.shares(held) &&
+            r.m.stats().cv_digests == digests,
+        "an equal re-record publishes the same list");
+  r.repeat(100, 0, 0, 2);
+  r.record(100, {rc_draw(3)});
+  r.verify("off");
+  check(r.published(100).commands.size() == 1 && r.published(100).content_version == plain,
+        "off: the recorded list again");
+}
+
+void test_repeat_own_state() {
+  const std::vector<std::vector<RepeatCmd>> lists = {
+      {rc_xform(kTurned), rc_draw(1), rc_clip(false), rc_draw(2), rc_clip(true), rc_draw(3)},
+      {rc_clip(true), rc_draw(1), rc_clip(false), rc_draw(2), rc_xform(kScaled)},
+      {rc_clip(false), rc_draw(1), rc_clip(true)},
+      {rc_draw(1), rc_xform(kScaled), rc_draw(2)},
+  };
+  const std::array<std::size_t, 4> clips = {2, 6, 2, 0};  // add_clip_ignore in three copies
+  for (std::size_t i = 0; i < lists.size(); ++i) {
+    RepeatModel r;
+    r.create(100);
+    r.repeat(100, 64, 0, 2);
+    r.create(101, 100);
+    r.xform(101, kTurned);
+    r.record(101, lists[i]);
+    r.verify("own transforms and clip_ignore " + std::to_string(i));
+    check(count_kind(r.published(101), CommandKind::AddClipIgnore) == clips[i],
+          "a list that ends ignoring keeps add_clip_ignore in its first copy only");
+  }
+}
+
+void test_repeat_custom_rect() {
+  RepeatModel r;
+  r.create(100);
+  r.create(101, 100);
+  r.create(102, 100);  // no commands: the rectangle covers the copies all the same
+  r.xform(101, {0, 1, -1, 0, 0, 0});
+  r.record(100, {rc_draw(1)});
+  r.record(101, {rc_draw(2)});
+  for (uint64_t rid : {100, 101, 102}) r.m.set_custom_rect(rid, true, {10, 20, 30, 40}, r.frame);
+  r.repeat(100, 100, 50, 2);
+  r.verify("custom rect");
+  check(r.published(100).custom_rect_rect == Rect4{-90, -30, 230, 140},
+        "the source's rectangle covers every copy");
+  // A quarter turn: the source's (x, y) offsets are (y, -x) in the child's space.
+  check(r.published(101).custom_rect_rect == Rect4{-40, -80, 130, 240},
+        "a turned child's rectangle covers every copy in its own space");
+  check(r.published(102).custom_rect_rect == r.published(100).custom_rect_rect,
+        "an item without commands too");
+  r.repeat(100, 0, 0, 0);
+  r.verify("custom rect off");
+  check(r.published(101).custom_rect_rect == Rect4{10, 20, 30, 40}, "the set rectangle again");
+}
+
+void test_repeat_limits() {
+  {
+    RepeatModel r(8);
+    r.create(100);
+    r.record(100, {rc_draw(1), rc_draw(2), rc_draw(3)});
+    r.repeat(100, 64, 0, 3);
+    r.verify("too long");
+    check(r.published(100).commands.size() == 3 && r.repeat_entries("canvas_set_item_repeat") == 1,
+          "past the command cap the item is published once, and recorded");
+    r.repeat(100, 64, 0, 1);
+    r.verify("fits");
+    check(r.published(100).commands.size() == 8 && r.repeat_entries("canvas_set_item_repeat") == 0,
+          "at the cap it is widened and the entry leaves");
+    r.repeat(100, 64, 64, 0x7fffffff);
+    r.verify("huge times");
+    r.free(100);
+    r.verify("freed");
+    check(r.last.unsupported.empty(), "a freed item takes its entry with it");
+  }
+  // 0: a canvas group on the item, 1: above the source, 2: between; 3: a back-buffer copy;
+  // 4: the identity transform on the item.
+  for (int which = 0; which < 5; ++which) {
+    for (bool mirrored : {false, true}) {
+      RepeatModel r;
+      r.create(90);
+      r.create(100, mirrored ? kOnCanvas : 90);
+      if (mirrored && which == 1) continue;  // a mirrored source has no ancestor
+      r.create(101, 100);
+      r.create(102, 101);
+      r.record(102, {rc_draw(1)});
+      if (mirrored) {
+        r.mirroring(100, 64, 0);
+      } else {
+        r.repeat(100, 64, 0, 2);
+      }
+      r.verify("before the limit");
+      const std::size_t widened = r.published(102).commands.size();
+      const std::string op = mirrored ? "canvas_set_item_mirroring" : "canvas_set_item_repeat";
+      const auto apply = [&r, which](bool on) {
+        if (which < 3) r.group(which == 0 ? 102 : which == 1 ? 90 : 101, on);
+        if (which == 3) r.backbuffer(102, on);
+        if (which == 4) r.identity(102, on);
+      };
+      apply(true);
+      r.verify("limit " + std::to_string(which));
+      check(widened > 1 && r.published(102).commands.size() == 1 && r.repeat_entries(op) == 1,
+            "limit " + std::to_string(which) + " publishes once and records " + op);
+      apply(false);
+      r.verify("limit off " + std::to_string(which));
+      check(r.published(102).commands.size() == widened && r.repeat_entries(op) == 0,
+            "limit " + std::to_string(which) + " off: widened again, no entry");
+    }
+  }
+  // The identity transform on an item between, and on the source.
+  for (bool mirrored : {false, true}) {
+    RepeatModel between;
+    between.create(100);
+    between.create(101, 100);
+    between.xform(101, kTurned);
+    between.create(102, 101);
+    between.record(102, {rc_draw(1)});
+    if (mirrored) {
+      between.mirroring(100, 64, 0);
+    } else {
+      between.repeat(100, 64, 0, 2);
+    }
+    between.verify("identity: before");
+    const std::size_t widened = between.published(102).commands.size();
+    const std::string op = mirrored ? "canvas_set_item_mirroring" : "canvas_set_item_repeat";
+    between.identity(101, true);
+    between.verify("identity between");
+    check(widened > 1 && between.published(102).commands.size() == widened &&
+              between.repeat_entries(op) == 0,
+          "identity between: the child is still widened, no entry");
+    between.identity(100, true);
+    between.verify("identity on the source");
+    check(between.published(102).commands.size() == 1 && between.repeat_entries(op) == 1,
+          "identity on the source: its child is published once and recorded " + op);
+    between.identity(100, false);
+    between.verify("identity off the source");
+    check(between.published(102).commands.size() == widened && between.repeat_entries(op) == 0,
+          "identity off the source: widened again");
+  }
+  RepeatModel r;
+  r.create(100);
+  r.repeat(100, 64, 0, 2);
+  r.create(101, 100);
+  r.record(101, {rc_draw(1)});
+  r.xform(101, {1, 0, 0, 0, 0, 0});
+  r.verify("singular");
+  check(r.published(101).commands.size() == 1 && r.last.unsupported.empty(),
+        "a singular basis publishes the recorded list alone, without an entry");
+}
+
+// The cap is checked before anything is allocated, whatever the numbers are.
+void test_repeat_cap_before_allocation() {
+  namespace rp = grc::rs::repeat;
+  const std::vector<grc::rs2::Command> one(1);
+  const float inf = std::numeric_limits<float>::infinity();
+  const float nan = std::numeric_limits<float>::quiet_NaN();
+  for (const float size : {64.0f, inf, nan}) {
+    for (const int times : {1024, 0x7fffffff}) {
+      rp::Plan plan;
+      plan.own = {size, size, times};
+      std::vector<grc::rs2::Command> out;
+      check(rp::widen(one, plan, 1024, &out) == rp::Widened::Refused && out.capacity() == 0,
+            "a widening past the cap allocates nothing (times " + std::to_string(times) + ")");
+    }
+  }
+}
+
+// The inline data of a widened list is limited to 1 MiB: the command cap alone lets a few large
+// polygons grow past the message limit.
+void test_repeat_data_limit() {
+  namespace rp = grc::rs::repeat;
+  constexpr std::size_t kHalf = (1u << 20) / 2;  // two copies reach the limit
+  const auto polygon = [](std::size_t n) {
+    grc::rs2::Command c;
+    c.kind = CommandKind::AddPrimitive;
+    c.points.resize(n);
+    c.colors.resize(n);
+    c.uvs.resize(n);
+    return c;
+  };
+  rp::Plan twice;
+  twice.own = {64.0f, 0.0f, 1};
+  // 32 bytes a point, in two commands, so that the sum over the list is what counts.
+  std::vector<grc::rs2::Command> in = {polygon(kHalf / 64), polygon(kHalf / 64)};
+  std::vector<grc::rs2::Command> out;
+  check(rp::widen(in, twice, 1024, &out) == rp::Widened::Widened && out.size() == 6,
+        "a list at the data limit is widened");
+  in[1].indices.resize(1);
+  std::vector<grc::rs2::Command>().swap(out);
+  check(rp::widen(in, twice, 1024, &out) == rp::Widened::Refused && out.capacity() == 0,
+        "four bytes past the data limit allocate nothing");
+  rp::Plan many;
+  many.own = {64.0f, 0.0f, 511};
+  std::vector<grc::rs2::Command>().swap(out);
+  check(rp::widen({polygon(1024)}, many, 1024, &out) == rp::Widened::Refused && out.capacity() == 0,
+        "512 copies of a 32 KiB polygon are refused, though the commands fit");
+
+  // Through the mirror: at the limit, a step past it, and a list above the limit by itself.
+  for (const std::size_t points : {std::size_t{kHalf / 32}, std::size_t{kHalf / 32 + 1}, std::size_t{(1u << 20) / 32 + 1}}) {
+    Mirror m;
+    bind_root(&m);
+    m.set_hc_shadow(true);
+    m.canvas_item_create(100, 1);
+    m.set_parent(100, kRootCanvas, 1);
+    m.add_primitive(100, std::vector<grc::rs2::Point2>(points), std::vector<grc::rs2::Color4>(points),
+                    std::vector<grc::rs2::Point2>(points), 0, true, 1);
+    m.canvas_set_item_repeat(100, 64, 0, 1, 1);
+    const Snapshot snapshot = m.snapshot(1, 1).state;
+    std::size_t entries = 0;
+    for (const auto &u : snapshot.unsupported) {
+      entries += u.reason == UnsupportedReason::CanvasRepeat ? 1 : 0;
+    }
+    const bool fits = points == kHalf / 32;
+    const auto *state = item(snapshot, 1);
+    check(state != nullptr && state->commands.size() == (fits ? 4u : 1u) &&
+              entries == (fits ? 0u : 1u) && m.stats().hc_shadow_mismatches == 0,
+          "data limit: " + std::to_string(points) + " points " +
+              (fits ? "are widened" : "are published once, with canvas-repeat"));
+  }
+}
+
+void test_repeat_particles_and_multimesh() {
+  Mirror m;
+  pt_scene(&m);  // item 100 draws emitter 1
+  m.set_hc_shadow(true);
+  m.set_parent(100, kRootCanvas, 1);
+  m.multimesh_create(0x700, 1);
+  m.multimesh_allocate_data(0x700, 2, 0, true, true, false, 1);
+  m.add_multimesh(100, 0x700, 0, 1);
+  m.canvas_set_item_repeat(100, 64, 0, 2, 1);
+  const Snapshot s = m.snapshot(1, 1).state;
+  const auto *state = item(s, 1);
+  check(state != nullptr && count_kind(*state, CommandKind::AddParticles) == 3 &&
+            count_kind(*state, CommandKind::AddMultimesh) == 3 &&
+            count_kind(*state, CommandKind::AddSetTransform) == 3,
+        "every copy draws the emitter and the multimesh");
+  check(s.particles.size() == 1 && s.multimeshes.size() == 1, "one entry each, named three times");
+  m.canvas_set_item_repeat(100, 0, 0, 0, 2);
+  const Snapshot off = m.snapshot(2, 2).state;
+  check(item(off, 1) != nullptr && item(off, 1)->commands.size() == 2, "off: recorded again");
+  check(m.stats().hc_shadow_mismatches == 0, "particles: patch equals full (" + m.hc_shadow_failure() + ")");
+}
+
+void test_repeat_flipbook() {
+  Mirror m;
+  bind_root(&m);
+  m.canvas_item_create(100, 1);
+  m.set_parent(100, kRootCanvas, 1);
+  m.texture_2d_placeholder_create(200, 1);
+  m.add_texture_rect(100, kRect, 200, false, kRed, false, 1);
+  grc::rs::flipbooks::Target once;
+  check(m.flipbook_target(100, &once) && once.content.has_value(), "one textured rect pairs");
+  m.canvas_set_item_repeat(100, 64, 0, 2, 1);
+  grc::rs::flipbooks::Target copies;
+  check(m.flipbook_target(100, &copies) && !copies.content.has_value(),
+        "three copies of it are several textured rects: no pairing by index");
+}
+
+void test_repeat_random() {
+  std::mt19937 rng(20261231);
+  const auto pick = [&rng](int n) { return static_cast<int>(rng() % static_cast<unsigned>(n)); };
+  const std::vector<RepeatXf> xforms = {kXfIdentity, kTurned, kScaled, xf_move(13, -8),
+                                        {0, 1, -1, 0, 5, 5}, {1, 0, 0.5f, 1, 2, 2},
+                                        {0, 0, 0, 1, 3, 3}};
+  const int failures = g_failures;
+  for (int sequence = 0; sequence < 200 && g_failures == failures; ++sequence) {
+    RepeatModel r(24);
+    std::vector<uint64_t> live;
+    uint64_t next_rid = 100;
+    for (int step = 0; step < 24; ++step) {
+      const int op = live.size() < 2 ? 0 : pick(12);
+      const uint64_t rid = live.empty() ? 0 : live[pick(static_cast<int>(live.size()))];
+      const auto other = [&]() -> uint64_t {
+        const int k = pick(static_cast<int>(live.size()) + 2);
+        return k >= static_cast<int>(live.size()) ? (k == static_cast<int>(live.size()) ? kOnCanvas : kNowhere)
+                                                  : live[k];
+      };
+      if (op == 0 && live.size() < 6) {
+        const uint64_t fresh = next_rid++;
+        r.create(fresh, live.empty() || pick(3) == 0 ? kOnCanvas : rid);
+        r.record(fresh, {rc_draw(float(fresh))});
+        live.push_back(fresh);
+      } else if (op == 1) {
+        r.xform(rid, xforms[pick(static_cast<int>(xforms.size()))]);
+      } else if (op == 2) {
+        const uint64_t parent = other();
+        bool cycle = false;
+        for (uint64_t at = parent; at != kOnCanvas && at != kNowhere; at = r.nodes[at].parent) {
+          cycle = cycle || at == rid;
+        }
+        if (!cycle) r.set_parent(rid, parent);
+      } else if (op == 3 || op == 4) {
+        r.repeat(rid, pick(3) * 40.0f, pick(3) == 0 ? 30.0f : 0.0f, pick(5) - 1);
+      } else if (op == 5) {
+        r.mirroring(rid, pick(2) * 70.0f, 0);
+      } else if (op == 6) {
+        std::vector<RepeatCmd> cmds;
+        for (int i = pick(5); i > 0; --i) {
+          const int kind = pick(4);
+          cmds.push_back(kind == 0 ? rc_xform(xforms[pick(static_cast<int>(xforms.size()))])
+                         : kind == 1 ? rc_clip(pick(2) == 0)
+                                     : rc_draw(float(1 + pick(50))));
+        }
+        r.record(rid, cmds);
+      } else if (op == 7) {
+        r.group(rid, pick(4) == 0);
+      } else if (op == 8) {
+        r.backbuffer(rid, pick(3) == 0);
+      } else if (op == 9) {
+        r.identity(rid, pick(4) == 0);
+      } else if (op == 10) {
+        r.free(rid);
+        live.erase(std::find(live.begin(), live.end(), rid));
+      }
+      if (step % 3 == 2 || pick(3) == 0) {
+        r.verify("random " + std::to_string(sequence) + " step " + std::to_string(step));
+      }
+    }
+    r.verify("random " + std::to_string(sequence) + " end");
+  }
+}
+
+// Godot 4.1.1 mirrors by drawing the whole subtree again, moved in canvas space, and keeps the
+// vector on the canvas's child entry. Lists per item cannot say that: published once and recorded.
+void test_repeat_411_mirroring() {
+  const std::string op = "canvas_set_item_mirroring";
+  for (const bool old : {true, false}) {
+    grc::select_engine_profile(old ? grc::kGodot411 : grc::kGodot451);
+    const std::string on = old ? "4.1.1: " : "4.5.1: ";
+    RepeatModel r;
+    r.create(100);
+    r.xform(100, kScaled);
+    r.create(101, 100);
+    r.record(100, {rc_draw(10)});
+    r.record(101, {rc_draw(11)});
+    r.m.set_custom_rect(101, true, {10, 20, 30, 40}, r.frame);
+    // The model is the 4.5.1 engine's, so these cases check the lists themselves.
+    const auto publish = [&r, &on]() {
+      r.last = r.m.snapshot(++r.seq, r.frame).state;
+      ++r.frame;
+      check(r.m.stats().hc_shadow_mismatches == 0,
+            on + "patch equals full (" + r.m.hc_shadow_failure() + ")");
+    };
+    const auto once = [&r, &on, &publish, &op](const std::string &what, std::size_t entries) {
+      publish();
+      check(r.published(100).commands.size() == 1 && r.published(101).commands.size() == 1,
+            on + what + ": the recorded lists, once");
+      check(r.repeat_entries(op) == entries, on + what + ": " + std::to_string(entries) +
+                                                 " canvas-repeat entries");
+      check(r.published(101).custom_rect_rect == Rect4{10, 20, 30, 40},
+            on + what + ": the custom rectangle is the set one");
+    };
+    const auto mirrored = [&](const std::string &what) {
+      r.m.canvas_set_item_mirroring(kRootCanvas, 100, 100, 0, r.frame);
+      if (old) {
+        once(what, 1);
+        check(!r.m.repeated_below_source(101), on + what + ": nothing is copied below the source");
+      } else {
+        publish();
+        check(r.published(100).commands.size() == 4 && r.published(101).commands.size() == 4 &&
+                  r.repeat_entries(op) == 0 && r.m.repeated_below_source(101),
+              on + what + ": widened");
+      }
+    };
+    mirrored("mirrored");
+    r.m.canvas_set_item_mirroring(kRootCanvas, 100, 0, 0, r.frame);
+    once("mirroring ended", 0);
+    mirrored("mirrored again");
+    // The engine discards the child entry and makes a new one, the same canvas included.
+    r.set_parent(100, kOnCanvas);
+    if (old) {
+      once("reparented", 0);
+    } else {
+      publish();
+      check(r.published(101).commands.size() == 4, on + "reparented: the item keeps its mirroring");
+    }
+    mirrored("mirrored after reparenting");
+    r.create(200, kNowhere);
+    r.set_parent(100, 200);
+    r.set_parent(100, kOnCanvas);
+    if (old) once("moved away and back", 0);
+    r.m.canvas_create(300, r.frame);
+    r.m.set_parent(100, 300, r.frame);
+    r.m.canvas_set_item_mirroring(300, 100, 100, 0, r.frame);
+    r.m.free_rid(300, r.frame);
+    r.set_parent(101, kNowhere);
+    r.set_parent(101, 100);
+    publish();
+    check(r.published(101).commands.size() == (old ? 1u : 4u) && r.repeat_entries(op) == 0,
+          on + "canvas freed: no entry is left");
+  }
+  grc::select_engine_profile(grc::kGodot451);
+}
+
+// A recording of widened lists for rs-core-check (--write-repeat <prefix>).
+void test_repeat_recording(const char *prefix) {
+  Mirror m;
+  pt_scene(&m);
+  m.set_hc_shadow(true);
+  m.set_parent(100, kRootCanvas, 1);
+  m.canvas_item_create(101, 1);
+  m.set_parent(101, 100, 1);
+  m.set_transform(101, kTurned, 1);
+  m.add_set_transform(101, kScaled, 1);
+  m.add_clip_ignore(101, false, 1);
+  m.add_rect(101, kRect, kRed, false, 1);
+  m.add_clip_ignore(101, true, 1);
+  m.add_rect(101, kRect, kGreen, false, 1);
+  m.set_custom_rect(101, true, {0, 0, 16, 16}, 1);
+  std::vector<Snapshot> states;
+  states.push_back(m.snapshot(1, 1).state);
+  m.canvas_set_item_repeat(100, 64, 32, 2, 2);
+  states.push_back(m.snapshot(2, 2).state);
+  m.set_transform(100, xf_move(9, 9), 3);
+  states.push_back(m.snapshot(3, 3).state);
+  m.set_canvas_group_mode(101, 1, 10, false, 0, false, 4);
+  states.push_back(m.snapshot(4, 4).state);
+  m.set_canvas_group_mode(101, 0, 10, false, 0, false, 5);
+  m.canvas_set_item_repeat(100, 0, 0, 0, 5);
+  states.push_back(m.snapshot(5, 5).state);
+  check(m.stats().hc_shadow_mismatches == 0, "recording: patch equals full (" + m.hc_shadow_failure() + ")");
+  if (prefix != nullptr) {
+    write_test_wire(prefix, states, true);
+  }
+}
+
 int main(int argc, char **argv) {
   // HC4a: RS_MIRROR_TEST_SHADOW=1 (the rs_mirror_shadow ctest) runs every case with the shadow
   // oracle on: every snapshot of every Mirror is also built by the full walk and compared.
@@ -7758,6 +8571,20 @@ int main(int argc, char **argv) {
   test_canvas_modulate_and_light();
   test_canvas_layers();
   test_canvas_session_entries();
+  test_repeat_axes_and_times();
+  test_repeat_mirroring_and_nesting();
+  test_repeat_child_lifecycle();
+  test_repeat_on_off();
+  test_repeat_own_state();
+  test_repeat_custom_rect();
+  test_repeat_cap_before_allocation();
+  test_repeat_limits();
+  test_repeat_data_limit();
+  test_repeat_particles_and_multimesh();
+  test_repeat_flipbook();
+  test_repeat_random();
+  test_repeat_411_mirroring();
+  test_repeat_recording(argc == 3 && std::string(argv[1]) == "--write-repeat" ? argv[2] : nullptr);
   test_static_textures();
   test_shader_policy_and_perturb();
   test_material_omit_op();

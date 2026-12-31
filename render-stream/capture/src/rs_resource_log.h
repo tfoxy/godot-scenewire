@@ -104,7 +104,7 @@
 // column-major: [a, b, c, d, origin.x, origin.y], as canvas_item_add_set_transform's counters.json
 // entry already is), `parent` (canvas_set_parent's parent RID, decimal string, or null for
 // `RID()`; its scale argument is not logged -- this log is evidence, not the wire, and D2's "no
-// classification yet" rule leaves the sticky canvas-follow-viewport/canvas-repeat typing to G6b),
+// classification yet" rule leaves the canvas-follow-viewport/canvas-repeat typing to G6b),
 // `mirroring` (canvas_set_item_mirroring's Point2, `[x, y]`) and `repeat` (canvas_set_item_repeat's
 // Point2 and int flattened to `[size.x, size.y, times]`). No status/reason/outcome: unlike G55a's
 // item-material lines, G6k types no refusal (there is nothing yet to refuse against -- that is

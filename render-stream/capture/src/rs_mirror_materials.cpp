@@ -1582,6 +1582,9 @@ void Mirror::set_canvas_group_mode(std::uint64_t rid, std::int32_t mode, float c
       group.blur_mipmaps = blur_mipmaps;
     }
     item->state.canvas_group = group;
+    if (repeat_sources_ != 0) {
+      repeat_mark(item->state.id);
+    }
   }
 }
 
@@ -1611,6 +1614,9 @@ void Mirror::set_use_identity_transform(std::uint64_t rid, bool enable, std::uin
   }
   if (Item *item = item_for(rid, "canvas_item_set_use_identity_transform", frame)) {
     item->state.use_identity_transform = enable;
+    if (item->repeated) {
+      repeat_mark(item->state.id);
+    }
   }
 }
 

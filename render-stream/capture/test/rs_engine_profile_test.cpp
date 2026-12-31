@@ -86,6 +86,9 @@ int main() {
         "MegaDot v4.5.1.m.12.mono.custom_build"}) {
     check(rigid3d_refusal(*engine_profile_for_version(identity), true).empty(), identity);
   }
+  check(kGodot411.canvas_entry_mirroring && !kGodot451.canvas_entry_mirroring &&
+            !grc::kGodot472.canvas_entry_mirroring && !grc::kGodot472Fork.canvas_entry_mirroring,
+        "only 4.1.1 keeps the mirroring on the canvas's child entry");
   check(rigid3d_refusal(kGodot411, 1).empty(), "rigid3d v1 on 4.1.1");
   check(rigid3d_refusal(kGodot411, 2) == "rigid3d version 2 is not supported on engine 4.1.1",
         "rigid3d v2 on 4.1.1");

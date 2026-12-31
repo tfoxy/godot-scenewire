@@ -132,6 +132,13 @@ int tween_host_tests() {
   check(tweens::resolve_node(42,&p).empty() && !p.global_position_supported,
     "Control nonidentity scale disables global aliases");
   node.scale={1,1}; node.parent=nullptr;
+  mirror.canvas_set_item_repeat(100,64,0,2,1);
+  check(tweens::resolve_node(42,&p).empty() && !p.below_repeat,"the repeating source is not below one");
+  mirror.canvas_item_create(102,1); mirror.set_parent(102,100,1); node.rid=102;
+  check(tweens::resolve_node(42,&p)=="pending-item" && p.below_repeat,"a child of the source is below it");
+  mirror.canvas_set_item_repeat(100,0,0,0,1);
+  check(tweens::resolve_node(42,&p)=="pending-item" && !p.below_repeat,"no repeat, nothing below it");
+  mirror.free_rid(102,1); node.rid=100;
   node.rid=101; check(tweens::resolve_node(42,&p)=="unpublished-item","unpublished target refused"); node.rid=100;
   node.canvas=false; check(tweens::resolve_node(42,&p)=="non-canvas","non-canvas target refused"); node.canvas=true;
   node.control=false; check(tweens::resolve_node(42,&p)=="unsupported-node","unsupported CanvasItem refused");

@@ -435,7 +435,7 @@ enum class UnsupportedReason : std::uint8_t {
   CanvasLight,          // new at /5: session-level, sticky -- canvas_light_attach_to_canvas observed
   // --- new at /6, all session-level ("item": null) -------------------------
   CanvasStackingTie,       // viewport_set_canvas_stacking: two attached canvases share (layer, sublayer)
-  CanvasRepeat,             // canvas_set_item_mirroring/_repeat, sticky
+  CanvasRepeat,             // canvas_set_item_mirroring/_repeat, while an item is refused its copies
   CanvasFollowViewport,     // canvas_set_parent, sticky
   GlobalCanvasTransform,    // viewport_set_global_canvas_transform differs from the arm-time stretch
   Snap2d,                   // viewport_set_snap_2d_transforms_to_pixel/_vertices_to_pixel

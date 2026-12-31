@@ -311,6 +311,7 @@ const BindSpec kBinds[kBindCount] = {
     {"CanvasModulate", "get_color", 3444240500LL},
     {"Resource", "get_rid", 2944877500LL},
     {"ParallaxLayer", "get_mirroring", 3341600327LL},
+    {"Node2D", "get_scale", 3341600327LL},
     {"Parallax2D", "get_repeat_size", 3341600327LL},
     {"Parallax2D", "get_repeat_times", 3905245786LL},
     // CG1, every one const.
@@ -633,6 +634,14 @@ AdoptedItem read_item(void *node, void *item, void *parent_item, std::int32_t pa
   }
   if (as(node, tags.parallax_layer) != nullptr) {
     get_vector2(kParallaxLayerGetMirroring, node, a.mirroring_xy);
+    // What the engine sends (parallax_layer.cpp). 4.5.1 and 4.7.2 send mirroring times the layer's
+    // own scale at tree entry, while get_scale() also holds the scroll scale: exact at a scroll
+    // scale of 1, and the next scroll or camera move sends the true value. On 4.1.1 get_scale() is
+    // what is sent.
+    float scale[2] = {1.0f, 1.0f};
+    get_vector2(kNode2dGetScale, node, scale);
+    a.mirroring_xy[0] *= scale[0];
+    a.mirroring_xy[1] *= scale[1];
     a.mirroring = a.mirroring_xy[0] != 0.0f || a.mirroring_xy[1] != 0.0f;
   }
   if (tags.parallax2d && as(node, tags.parallax2d) != nullptr) {

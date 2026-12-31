@@ -730,6 +730,14 @@ Captured Mirror::snapshot(std::uint64_t seq, std::uint64_t frame, bool retain_on
       ++it;
     }
   }
+  // canvas-repeat holds only while a published item is refused its copies.
+  for (std::size_t op = 0; op < repeat_refused_.size(); ++op) {
+    if (repeat_refused_[op] == 0) continue;
+    UnsupportedRef entry;
+    entry.op = op == 0 ? "canvas_set_item_repeat" : "canvas_set_item_mirroring";
+    entry.reason = UnsupportedReason::CanvasRepeat;
+    out.unsupported.push_back(std::move(entry));
+  }
   out.unsupported.insert(out.unsupported.end(), item_level_.begin(), item_level_.end());
   out.canvases = pub_canvases_;
   out.items = pub_items_;

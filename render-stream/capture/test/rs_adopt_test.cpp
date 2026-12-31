@@ -295,6 +295,101 @@ void test_born_equals_adopted() {
         "the stats count the plan");
 }
 
+// An adopted ParallaxLayer (mirroring) and Parallax2D (repeat) publish the copies a born one does.
+void test_adopted_repeat() {
+  const uint64_t mirrored = 0x21, mirrored_child = 0x22, repeated = 0x23, repeated_child = 0x24;
+  const auto born_side = [&](Mirror *m) {
+    start(m, grc::rs2::UnknownItemPolicy::Strict);
+    for (uint64_t rid : {mirrored, mirrored_child, repeated, repeated_child}) {
+      m->canvas_item_create(rid, 1);
+    }
+    m->set_parent(mirrored, kRootCanvas, 1);
+    m->set_parent(mirrored_child, mirrored, 1);
+    m->set_parent(repeated, kRootCanvas, 1);
+    m->set_parent(repeated_child, repeated, 1);
+    m->canvas_set_item_mirroring(kRootCanvas, mirrored, 640.0f, 0.0f, 1);
+    m->canvas_set_item_repeat(repeated, 64.0f, 32.0f, 2, 1);
+  };
+  const auto draw = [&](Mirror *m, uint64_t frame) {
+    for (uint64_t rid : {mirrored_child, repeated_child}) {
+      m->add_rect(rid, {0, 0, 4, 4}, grc::rs2::kWhite, false, frame);
+    }
+  };
+  Mirror born;
+  born_side(&born);
+  draw(&born, 1);
+  AdoptPlan plan;
+  for (uint64_t rid : {mirrored, mirrored_child, repeated, repeated_child}) {
+    AdoptedItem a;
+    a.rid = rid;
+    a.parent = rid == mirrored_child ? mirrored : rid == repeated_child ? repeated : kRootCanvas;
+    a.group_member = a.parent == kRootCanvas;
+    plan.items.push_back(a);
+  }
+  plan.items[0].mirroring = true;
+  plan.items[0].mirroring_xy[0] = 640.0f;
+  plan.items[2].repeat = true;
+  plan.items[2].repeat_xy[0] = 64.0f;
+  plan.items[2].repeat_xy[1] = 32.0f;
+  plan.items[2].repeat_times = 2;
+  Mirror late;
+  start(&late, grc::rs2::UnknownItemPolicy::Strict);
+  AdoptStats stats;
+  grc::rs::apply_adopt_plan(late, plan, AdoptSabotage::None, 12, &stats);
+  draw(&late, 12);
+  const Snapshot a = born.snapshot(1, 1).state;
+  const Snapshot b = late.snapshot(1, 12).state;
+  check(a.failures.empty() && b.failures.empty(), "adopted repeat: neither side fails");
+  for (const auto &u : b.unsupported) {
+    check(u.reason != grc::rs2::UnsupportedReason::CanvasRepeat,
+          "adopted repeat: nothing is refused (" + u.op + ")");
+  }
+  std::size_t commands = 0;
+  for (size_t i = 0; i < a.items.size() && i < b.items.size(); ++i) {
+    const auto &x = a.items[i];
+    const auto &y = b.items[i];
+    check(x.commands.size() == y.commands.size() && x.content_version == y.content_version,
+          "adopted repeat: item " + std::to_string(x.id) + " publishes the born list");
+    commands += y.commands.size();
+  }
+  check(a.items.size() == b.items.size() && commands == 4 + 18,
+        "adopted repeat: two copies mirrored, nine repeated");
+}
+
+// On 4.1.1 an adopted mirrored layer is published once and recorded, as a born one is.
+void test_adopted_repeat_411() {
+  grc::select_engine_profile(grc::kGodot411);
+  const uint64_t layer = 0x21, child = 0x22;
+  AdoptPlan plan;
+  for (uint64_t rid : {layer, child}) {
+    AdoptedItem a;
+    a.rid = rid;
+    a.parent = rid == child ? layer : kRootCanvas;
+    a.group_member = a.parent == kRootCanvas;
+    plan.items.push_back(a);
+  }
+  plan.items[0].mirroring = true;
+  plan.items[0].mirroring_xy[0] = 640.0f;
+  Mirror late;
+  start(&late, grc::rs2::UnknownItemPolicy::Strict);
+  AdoptStats stats;
+  grc::rs::apply_adopt_plan(late, plan, AdoptSabotage::None, 12, &stats);
+  late.add_rect(child, {0, 0, 4, 4}, grc::rs2::kWhite, false, 12);
+  const Snapshot s = late.snapshot(1, 12).state;
+  std::size_t entries = 0;
+  for (const auto &u : s.unsupported) {
+    entries += u.reason == grc::rs2::UnsupportedReason::CanvasRepeat &&
+                       u.op == "canvas_set_item_mirroring"
+                   ? 1
+                   : 0;
+  }
+  check(entries == 1, "4.1.1 adopted mirroring: one canvas-repeat entry");
+  std::size_t commands = 0;
+  for (const auto &item : s.items) commands += item.commands.size();
+  check(s.items.size() == 2 && commands == 1, "4.1.1 adopted mirroring: the recorded list, once");
+  grc::select_engine_profile(grc::kGodot451);
+}
+
 void test_sabotages() {
   const Rids r;
   {
@@ -5103,6 +5198,8 @@ void test_411_binds() {
 int main() {
   test_light_adoption();
   test_born_equals_adopted();
+  test_adopted_repeat();
+  test_adopted_repeat_411();
   test_sabotages();
   test_residue_and_strict();
   test_caps();

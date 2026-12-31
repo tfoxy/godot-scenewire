@@ -68,6 +68,7 @@
 #include <vector>
 
 #include "rs2_snapshot.h"
+#include "rs_mirror_repeat.h"
 #include "rs_skeleton_round.h"
 #include "rs_captured.h"
 #include "rs_once_hold.h"
@@ -900,8 +901,9 @@ class Mirror {
   // global-canvas-transform}.
   void viewport_set_global_canvas_transform(std::uint64_t viewport, const rs2::Xform &xform,
                                             std::uint64_t frame);
-  // canvas_set_item_mirroring / canvas_set_item_repeat: a non-zero vector adds the sticky
-  // session-level canvas-repeat entry named after the op.
+  // canvas_set_item_mirroring / canvas_set_item_repeat: sets the item's repeat, whose copies are
+  // published in the lists of the item and those below it. An item refused them puts the
+  // canvas-repeat entry, named after the op, in the snapshot for as long as that holds.
   void canvas_set_item_mirroring(std::uint64_t canvas, std::uint64_t item, float x, float y,
                                  std::uint64_t frame);
   void canvas_set_item_repeat(std::uint64_t item, float x, float y, std::int32_t times,
@@ -996,6 +998,9 @@ class Mirror {
   bool knows_mesh(std::uint64_t rid) const;
   // LATE-RES (gap #5): whether `rid` names a live canvas item the mirror tracks.
   bool knows_item(std::uint64_t rid) const;
+  // Whether `rid` is below a repeating source (not one itself): turning, scaling or skewing it
+  // moves its copies, which a receiver replaying a tween cannot follow.
+  bool repeated_below_source(std::uint64_t rid) const;
   std::uint32_t published_item_id(std::uint64_t rid) const {
     const auto *item = peek_item(rid);
     return item && item->published ? item->state.id : 0;
@@ -1400,6 +1405,15 @@ class Mirror {
   void set_inline_max(std::uint64_t inline_max_bytes);
 
  private:
+  // What a repeated item publishes (rs_mirror_repeat.h): the list and its digest, and what they
+  // were made from.
+  struct RepeatPublished {
+    std::uint64_t counter = 0;  // the item's command counter
+    repeat::Plan plan;
+    repeat::Widened result = repeat::Widened::Unchanged;
+    rs2::SharedVector<rs2::Command> commands;  // the recorded list itself unless Widened
+    std::uint64_t digest = 0;
+  };
   struct Item {
     rs2::ItemState state;
     std::uint64_t rid = 0;
@@ -1429,6 +1443,11 @@ class Mirror {
     std::uint64_t unknown_parent = 0;
     // Emitted by at least one snapshot (decides whether entering a withheld subtree re-keys it).
     bool published = false;
+    // canvas_set_item_repeat / canvas_set_item_mirroring (the last call wins).
+    repeat::Own repeat;
+    bool repeat_mirroring = false;
+    bool repeated = false;  // an own repeat, or an ancestor's
+    std::unique_ptr<RepeatPublished> repeat_published;  // while `repeated`, once published
   };
   struct Canvas {
     rs2::CanvasState state;
@@ -2005,6 +2024,7 @@ class Mirror {
     // mesh or verdict the item reads moved (that rederives every item).
     bool own_valid = false;
     bool cyclic = false;  // in cyclic_items_
+    std::uint8_t repeat_refused = 0;  // counted in repeat_refused_: 1 set_repeat, 2 mirroring
     std::uint8_t own_flags = 0;
     std::uint64_t material_walk = 0;  // the last publication that rederived its descendants
   };
@@ -2014,6 +2034,19 @@ class Mirror {
   // the item's digest cache when its counter moved (the incremental walk) ...
   void refresh_cv(Item *item);
   void stamp_cv(const Item &item, rs2::ItemState *state) const;
+  // A repeated item's published form. repeat_plan walks to the source and up; repeat_build widens
+  // the recorded list, repeat_refresh keeps that in the item and repeat_apply puts it (and a custom
+  // rectangle over all copies) into `state`, which holds the recorded ones.
+  void set_item_repeat(std::uint64_t item, const repeat::Own &own, bool mirroring, const char *op,
+                       std::uint64_t frame);
+  // On an engine that keeps the mirroring on the canvas's child entry, ends it: that entry is gone.
+  void end_canvas_entry_mirroring(Item *item);
+  // After a change above or at `root`: recomputes `repeated` below it and marks what is repeated.
+  void repeat_mark(std::uint32_t root);
+  repeat::Plan repeat_plan(const Item &item) const;
+  void repeat_build(const Item &item, const repeat::Plan &plan, RepeatPublished *out) const;
+  void repeat_refresh(Item *item);
+  static void repeat_apply(const RepeatPublished &published, rs2::ItemState *state);
   // ... or, for the shadow oracle, computes what it would be without touching the cache.
   void stamp_cv_fresh(const Item &item, rs2::ItemState *state) const;
   // render-stream.md "Unsupported operations", D9, PM1, PM5: an item's own entries (not
@@ -2583,6 +2616,9 @@ class Mirror {
   // replaced, reused by the next canvas_item_clear so a steady re-record allocates nothing.
   CommandPool command_pool_;
   CommandDigestScratch digest_scratch_;  // refresh_cv
+  std::size_t repeat_sources_ = 0;       // items with an own repeat
+  // Published items refused their copies, by the source's call: the canvas-repeat entries.
+  std::array<std::uint32_t, 2> repeat_refused_ = {};
   static_assert(CommandPool::kMaxBytes + CommandDigestScratch::kMaxBytes <= 512u << 10);
   std::unordered_set<std::uint64_t> untracked_items_;
   std::vector<rs2::Failure> failures_;

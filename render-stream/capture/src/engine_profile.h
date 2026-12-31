@@ -118,6 +118,10 @@ struct EngineProfile {
   // Scene queries and signal connections from before the newer viewport and resource APIs.
   bool legacy_scene_api = false;
   bool gdscript_warning_ignore_start = true;
+  // canvas_item_set_mirroring draws the whole subtree again, moved in canvas space, and is kept on
+  // the canvas's child entry (renderer_canvas_cull.h:128-134), so a reparent ends it. The copies
+  // cannot be said by lists per item: the mirrored items are published once.
+  bool canvas_entry_mirroring = false;
 
   constexpr bool accepts_version(std::string_view version) const {
     return version == exact_version ||
@@ -299,6 +303,7 @@ inline constexpr EngineProfile kGodot411{
     .canvas2d = false,
     .legacy_scene_api = true,
     .gdscript_warning_ignore_start = false,
+    .canvas_entry_mirroring = true,
 };
 
 // --- Godot 4.7.2, official build only ----------------------------------------------------

@@ -486,6 +486,9 @@ Session-level reasons include `non-root-viewport`, `degenerate-host-size`,
 With viewport surfaces on, they also include `viewport-3d`,
 `viewport-hdr-2d` and `viewport-msaa-2d`.
 The legacy diagnostic spelling `extra-canvas` is invalid in resolved state.
+`canvas-repeat` has op `canvas_set_item_repeat` or `canvas_set_item_mirroring`,
+after the call that set the repeat. It holds for the present state: the entry is
+there only while a published item is refused its [copies](#repeated-layers).
 Under the `canvas2d` grant there is one more session-level entry, with op
 `canvas_texture_set_channel` and reason `canvas-texture-channel`. See
 [Canvas 2D](#canvas-2d).
@@ -938,6 +941,42 @@ tables. An unsupported command preserves its place, names the RenderingServer
 method and explains the refusal. Examples include `unsupported-op`,
 `unknown-texture`, `canvas-texture-headless`, `skinned-geometry`,
 `unknown-mesh`, `unknown-multimesh` and `unknown-particles`.
+
+#### Repeated layers
+
+The engine draws an item that repeats (`canvas_set_item_repeat`,
+`canvas_set_item_mirroring`), and every item below it, once per copy. The stream
+has no repeat of its own: the host publishes the copies in the item's command
+list, so a receiver draws them as any other commands.
+
+- For each copy, in the engine's order (rows of y, in each x), the list holds an
+  `add_set_transform` with the copy's move, then the item's commands. The item's
+  own `add_set_transform` commands carry the move too.
+- The engine keeps `add_clip_ignore` in effect from one copy to the next when a
+  list leaves it on. Later copies then omit their `add_clip_ignore` commands.
+- A custom rectangle covers all copies.
+- The move is in the item's space. It depends on the rotation, scale and skew of
+  the items below the one that repeats, through the item itself. Moving or
+  scrolling the layer does not change the list. If that basis has no inverse,
+  only the copy that does not move is published.
+
+The item is published once, with `canvas-repeat`, if the widened list would pass
+the host's limit of commands per item, or would hold more than 1 MiB of points,
+colors, UVs and indices, or if the item has or is inside a canvas group or copies
+the back buffer. The same holds if the item, or the one that repeats, uses the
+identity transform (a particle emitter in world coordinates does). Such an item
+between the two is published once, and the items below it still get their copies.
+
+On Godot 4.1.1 no copies are published. That engine mirrors by drawing the whole
+subtree again, moved in canvas space, which lists per item cannot say: each item
+there is published once, with `canvas-repeat` and op
+`canvas_set_item_mirroring`. The mirroring ends when its item changes parent, as
+in the engine.
+
+Two cases are not exact. A turn or scale tween announced before its item came
+below a repeating layer is not cancelled, although later ones are not announced.
+A `ParallaxLayer` that the capture adopted has an exact copy size only at a
+scroll scale of 1, until its next scroll or camera move.
 
 ### Textures and variants
 

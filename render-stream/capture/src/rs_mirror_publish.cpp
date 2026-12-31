@@ -1,5 +1,6 @@
 #include "rs_mirror.h"
 
+#include "engine_profile.h"
 #include "rs_command_digest.h"
 #include "rs_command_method.h"
 #include "rs_flipbooks.h"
@@ -421,6 +422,74 @@ void Mirror::refresh_cv(Item *item) {
   held.cv_digest_set = true;
 }
 
+repeat::Plan Mirror::repeat_plan(const Item &item) const {
+  repeat::Plan plan;
+  plan.draws_empty = item.state.copy_to_backbuffer ||
+                     item.state.canvas_group.mode != rs2::CanvasGroupMode::Disabled;
+  // An item with the identity transform is drawn without its ancestors', so the source's basis does
+  // not cancel for it. Its children still get the composed transform (_cull_canvas_item), so one
+  // between changes nothing below it. The source's own becomes the camera's, for all it repeats.
+  plan.refused = item.state.copy_to_backbuffer || item.state.use_identity_transform;
+  const Item *at = &item;
+  bool below = true;  // still looking for the source
+  // Parents can form a cycle: no chain is longer than the table.
+  for (std::size_t hops = 0; at != nullptr && hops <= items_.size(); ++hops) {
+    if (at->state.canvas_group.mode != rs2::CanvasGroupMode::Disabled) {
+      plan.refused = true;  // the item has a canvas group or is inside one
+    }
+    if (below) {
+      if (at->repeat.active()) {
+        plan.refused = plan.refused || at->state.use_identity_transform;
+        plan.own = at->repeat;
+        plan.mirroring = at->repeat_mirroring;
+        plan.refused = plan.refused || engine_profile().canvas_entry_mirroring;
+        below = false;
+      } else {
+        plan.basis = repeat::compose(repeat::basis_of(at->state.xform), plan.basis);
+      }
+    }
+    at = at->state.parent.kind == ParentKind::Item ? items_.find(at->state.parent.id) : nullptr;
+  }
+  return plan;
+}
+
+void Mirror::repeat_build(const Item &item, const repeat::Plan &plan, RepeatPublished *out) const {
+  std::vector<Command> wide;
+  out->counter = item.state.content_version;
+  out->plan = plan;
+  out->result = repeat::widen(item.state.commands.vector(), plan, max_commands_, &wide);
+  out->commands = out->result == repeat::Widened::Widened ? SharedVector<Command>(std::move(wide))
+                                                          : item.state.commands;
+}
+
+void Mirror::repeat_refresh(Item *item) {
+  // Widened again only when the commands, the source's repeat or the basis changed.
+  const repeat::Plan plan = repeat_plan(*item);
+  RepeatPublished *held = item->repeat_published.get();
+  if (held != nullptr && held->counter == item->state.content_version && held->plan == plan) {
+    return;
+  }
+  auto next = std::make_unique<RepeatPublished>();
+  repeat_build(*item, plan, next.get());
+  // An equal list is published again as the very one before, with no encode and no SHA-256 (HC2).
+  if (held != nullptr && command_lists_equal_bits(next->commands.vector(), held->commands.vector())) {
+    next->commands = held->commands;
+    next->digest = held->digest;
+  } else {
+    next->digest = command_list_digest(next->commands.vector(), &digest_scratch_);
+    ++stats_.cv_digests;
+  }
+  item->repeat_published = std::move(next);
+}
+
+void Mirror::repeat_apply(const RepeatPublished &published, ItemState *state) {
+  if (state->custom_rect && published.result != repeat::Widened::Refused &&
+      (published.result == repeat::Widened::Widened || state->commands.empty())) {
+    state->custom_rect_rect = repeat::cover(state->custom_rect_rect, published.plan);
+  }
+  state->commands = published.commands;
+}
+
 void Mirror::stamp_cv(const Item &item, ItemState *state) const {
   if (!v11_.cv_churn) {
     state->content_version = item.cv_digest;
@@ -428,6 +497,15 @@ void Mirror::stamp_cv(const Item &item, ItemState *state) const {
 }
 
 void Mirror::stamp_cv_fresh(const Item &item, ItemState *state) const {
+  if (item.repeated) {
+    RepeatPublished fresh;
+    repeat_build(item, repeat_plan(item), &fresh);
+    repeat_apply(fresh, state);
+    if (!v11_.cv_churn) {
+      state->content_version = command_list_digest(fresh.commands.vector());
+    }
+    return;
+  }
   if (v11_.cv_churn) {
     return;
   }
@@ -459,10 +537,12 @@ bool Mirror::flipbook_target(std::uint64_t rid, flipbooks::Target *target) const
     target->item = item->state.id;
     return true;
   }
-  const auto command = flipbooks::command_index(item->state);
-  if (!command) return true;
+  // The index is one into the published list: a repeated item's copies hold several such rects,
+  // and pair with nothing.
   auto state = item->state;
   stamp_cv_fresh(*item, &state);
+  const auto command = flipbooks::command_index(state);
+  if (!command) return true;
   *target = {state.id, *command, state.content_version, state.commands[*command].rect};
   return true;
 }
@@ -509,6 +589,7 @@ void Mirror::publish_items(const std::set<std::uint32_t> &withheld, ItemsPublish
     pt_refs_.clear();
     material_users_.clear();
     cyclic_items_.clear();
+    repeat_refused_ = {};
     mm_verdicts_.clear();
     pt_verdicts_.clear();
     material_verdicts_.clear();
@@ -590,6 +671,10 @@ void Mirror::publish_items(const std::set<std::uint32_t> &withheld, ItemsPublish
       if (pub != nullptr) {
         uncount(pub);
         pub->own_valid = false;
+        if (pub->repeat_refused != 0) {
+          --repeat_refused_[pub->repeat_refused - 1];
+          pub->repeat_refused = 0;
+        }
       }
       if (old != nullptr) {
         pub_items_.erase(id);
@@ -600,8 +685,33 @@ void Mirror::publish_items(const std::set<std::uint32_t> &withheld, ItemsPublish
     if (pub == nullptr) {
       pub = &pub_[id];
     }
-    refresh_cv(item);
     ItemState &state = item->state;
+    // A repeated item publishes its widened list: `state` holds it until the end of this turn,
+    // and the recorded one again afterwards.
+    const RepeatPublished *wide = nullptr;
+    SharedVector<Command> recorded;
+    const rs2::Rect4 recorded_rect = state.custom_rect_rect;
+    if (item->repeated) {
+      repeat_refresh(item);
+      wide = item->repeat_published.get();
+      recorded = state.commands;
+      repeat_apply(*wide, &state);
+    } else {
+      item->repeat_published.reset();
+      refresh_cv(item);
+    }
+    const std::uint8_t refused =
+        wide != nullptr && wide->result == repeat::Widened::Refused ? (wide->plan.mirroring ? 2 : 1)
+                                                                    : 0;
+    if (pub->repeat_refused != refused) {
+      if (pub->repeat_refused != 0) {
+        --repeat_refused_[pub->repeat_refused - 1];
+      }
+      if (refused != 0) {
+        ++repeat_refused_[refused - 1];
+      }
+      pub->repeat_refused = refused;
+    }
     // refresh_cv publishes an equal re-record as the very list published before, so a shared list
     // answers for every comparison and walk over the commands below.
     const bool same_commands = old != nullptr && old->commands.shares(state.commands);
@@ -621,7 +731,11 @@ void Mirror::publish_items(const std::set<std::uint32_t> &withheld, ItemsPublish
     {
       // Compared in place under the published content_version; copied only when it differs.
       const std::uint64_t counter = state.content_version;
-      stamp_cv(*item, &state);
+      if (wide == nullptr) {
+        stamp_cv(*item, &state);
+      } else if (!v11_.cv_churn) {
+        state.content_version = wide->digest;
+      }
       if (old == nullptr || item_state_difference(*old, state) != nullptr) {
         pub_items_.set(state);
         ++stats_.hc_items_republished;
@@ -681,6 +795,10 @@ void Mirror::publish_items(const std::set<std::uint32_t> &withheld, ItemsPublish
     }
     if (!pub->own_valid) {
       derive.push_back(id);
+    }
+    if (wide != nullptr) {
+      state.commands = std::move(recorded);
+      state.custom_rect_rect = recorded_rect;
     }
   }
 
