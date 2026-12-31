@@ -7,7 +7,8 @@
 # Godot-free leg replay (rs-core-capi/src/bin/), and runs the crate's tests.
 #
 # Usage: render-stream/scripts/build-rs-core-ext.sh [--no-test]
-# Honors CARGO_BUILD_JOBS and CXX. Writes receiver/ext/build/build.json (toolchains, sha256s).
+# Honors CARGO_BUILD_JOBS and CXX. Writes receiver/ext/build/build.json (toolchains, sha256s)
+# and THIRD_PARTY_LICENSES.txt for redistribution.
 set -euo pipefail
 
 # Measurement isolation: the build holds the machine-wide quiet lock SHARED (lib/quiet.sh), so it
@@ -54,6 +55,9 @@ if [ "${exported}" != "rs_core_ext_init " ]; then
   echo "build-rs-core-ext: the library exports more than rs_core_ext_init: ${exported}" >&2
   exit 1
 fi
+
+python3 -I "${HERE}/third-party-licenses.py" --adapter linux-x86_64 \
+  --out "${OUT}/THIRD_PARTY_LICENSES.txt"
 
 cat >"${OUT}/build.json" <<EOF
 {

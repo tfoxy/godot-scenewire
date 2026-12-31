@@ -16,11 +16,12 @@ the notices in binary redistributions. One text file carries every licence text,
   a LICENSES/ directory); for a package
   that ships none, rs-net/licenses/sources.json names an upstream copy checked by sha256.
 
-With --adapter, the file covers the native receiver adapter (librs_core_ext.so for Android arm64,
-rs_core_ext.dll for Windows x86_64) instead: the GDExtension interface header, the statically linked
-toolchain runtimes (the Android NDK's LLVM notices, or llvm-mingw's as above), the Rust standard
-library and the crates rs-core-capi links for that target, the WebTransport client's among them
-(the vendored wtransport, QUIC and TLS). Scenewire's own crates are not listed.
+With --adapter, the file covers the native receiver adapter (librs_core_ext.so for Android arm64 or
+Linux x86_64, rs_core_ext.dll for Windows x86_64) instead: the GDExtension interface header, the
+statically linked toolchain runtimes (the Android NDK's LLVM notices, or llvm-mingw's as above),
+the Rust standard library and the crates rs-core-capi links for that target, the WebTransport
+client's among them (the vendored wtransport, QUIC and TLS). Scenewire's own crates are not listed.
+Linux uses the system's C and C++ runtimes, so it needs only the Rust toolchain notices.
 The adapter build scripts write it beside the library, so an app that ships the adapter ships its
 notices.
 
@@ -29,6 +30,7 @@ dependency; grc_fmod.dll links nothing third-party beyond the toolchain runtimes
 
 usage: third-party-licenses.py --llvm-mingw-root DIR --out FILE
        third-party-licenses.py --adapter android-arm64 --ndk-root DIR --out FILE
+       third-party-licenses.py --adapter linux-x86_64 --out FILE
        third-party-licenses.py --adapter windows-x86_64 --llvm-mingw-root DIR --out FILE
 """
 
@@ -49,6 +51,7 @@ TARGET = "x86_64-pc-windows-gnullvm"
 # adapter: (Rust target, library file name)
 ADAPTERS = {
     "android-arm64": ("aarch64-linux-android", "librs_core_ext.so"),
+    "linux-x86_64": ("x86_64-unknown-linux-gnu", "librs_core_ext.so"),
     "windows-x86_64": (TARGET, "rs_core_ext.dll"),
 }
 NDK_LLVM_NOTICE = "toolchains/llvm/prebuilt/linux-x86_64/NOTICE"
@@ -227,13 +230,12 @@ def build_adapter(adapter, toolchain_root):
     ]
     title, _, path = VENDORED[0]
     parts.append(section(title, library, [(path, read_text(RS / path))]))
-    root = Path(toolchain_root)
     if adapter == "android-arm64":
         parts.append(section(
             "LLVM runtimes from the Android NDK (libc++, libc++abi, libunwind, compiler-rt builtins)",
-            library, [(f"NDK {NDK_LLVM_NOTICE}", read_text(root / NDK_LLVM_NOTICE))]))
-    else:
-        parts += llvm_mingw_sections(root, library)
+            library, [(f"NDK {NDK_LLVM_NOTICE}", read_text(Path(toolchain_root) / NDK_LLVM_NOTICE))]))
+    elif adapter == "windows-x86_64":
+        parts += llvm_mingw_sections(Path(toolchain_root), library)
     parts.append(section("Rust standard library", library, rust_std_texts()))
     parts += [crate_section(pkg, overrides, library) for pkg in linked]
     parts += macro_note(macros, library)
@@ -270,8 +272,9 @@ def main(argv=None):
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args(argv)
     android = args.adapter == "android-arm64"
+    linux = args.adapter == "linux-x86_64"
     toolchain = args.ndk_root if android else args.llvm_mingw_root
-    if toolchain is None:
+    if toolchain is None and not linux:
         parser.error(f"{'--ndk-root' if android else '--llvm-mingw-root'} is required")
     try:
         text, crates = build_adapter(args.adapter, toolchain) if args.adapter else build(toolchain)
@@ -281,7 +284,8 @@ def main(argv=None):
         return 1
     args.out.write_text(text, encoding="utf-8")
     vendored = 1 if args.adapter else len(VENDORED)
-    print(f"third-party-licenses: {args.out}: {vendored} vendored sources, toolchain runtimes, "
+    runtimes = "" if linux else "toolchain runtimes, "
+    print(f"third-party-licenses: {args.out}: {vendored} vendored sources, {runtimes}"
           f"Rust std, {crates} crates ({len(text.encode())} bytes)")
     return 0
 

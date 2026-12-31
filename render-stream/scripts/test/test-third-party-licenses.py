@@ -73,6 +73,23 @@ class CrateTexts(unittest.TestCase):
         self.assertIn("mit text", text)
         self.assertIn("copying", text)
 
+    def test_linux_adapter_without_toolchain_root(self):
+        crate = self.crate("a", [("LICENSE-MIT", "mit text")])
+        out = self.dir / "THIRD_PARTY_LICENSES.txt"
+        with mock.patch.dict(tpl.os.environ, {}, clear=True), \
+                mock.patch.object(tpl, "linked_crates", return_value=([crate], [])) as linked, \
+                mock.patch.object(tpl, "rust_std_texts", return_value=[("std", "std licence")]):
+            self.assertEqual(tpl.main(["--adapter", "linux-x86_64", "--out", str(out)]), 0)
+        linked.assert_called_once_with(tpl.RS / "rs-core-capi/Cargo.toml", "rs-core-capi",
+                                       "x86_64-unknown-linux-gnu", ())
+        text = out.read_text(encoding="utf-8")
+        self.assertIn("librs_core_ext.so (x86_64-unknown-linux-gnu)", text)
+        self.assertIn("Godot Engine GDExtension interface header", text)
+        self.assertIn("Rust standard library", text)
+        self.assertIn("Rust crate a 1.0.0", text)
+        self.assertIn("mit text", text)
+        self.assertEqual(text.count("Used by: librs_core_ext.so\n"), 3)
+
     def test_licenses_directory_is_included(self):
         text = tpl.crate_section(self.crate("b", [("LICENSES/MIT.txt", "dir mit")]), {})
         self.assertIn("--- LICENSES/MIT.txt ---", text)
