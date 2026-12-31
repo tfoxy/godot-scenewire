@@ -54,6 +54,11 @@ bool hooks_image_payload_available();
 // Records the calling thread as the main thread: the texture hook log marks
 // every other caller "other" (loader threads). Called at SCENE initialisation.
 void hooks_set_main_thread();
+// Main thread only. Called after the original draw returns, while the hook is still active.
+void hooks_set_after_draw(void (*callback)());
+#if SCENEWIRE_DEV_PATHS
+void hooks_set_before_draw(void (*callback)());
+#endif
 
 // Counts only off-main readers of per-arm state. Callers re-check their enabled flag after
 // entering. An off-main standby decision is inherited by all nested guards.

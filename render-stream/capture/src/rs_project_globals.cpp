@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "iface.h"
+#include "engine_profile.h"
 #include "rs_adopt.h"
 #include "rs_globals.h"
 #include "rs_mirror.h"
@@ -171,6 +172,7 @@ void project_globals_state(bool at_load) {
   std::vector<ProjectGlobalSetting> settings;
   const char *refusal = project_statement_refusal(root_process_frame(),
                                                   mirror.global_shader_call_count(), at_load);
+  if (refusal == nullptr && engine_profile().legacy_scene_api) refusal = "census-unavailable";
   if (refusal == nullptr && !read_settings(&settings)) refusal = "the settings cannot be read";
   if (refusal != nullptr) {
     log_line(std::string("GRC_GLOBALS=project refused (") + refusal + ")");

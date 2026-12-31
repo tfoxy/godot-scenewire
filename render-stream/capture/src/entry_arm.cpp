@@ -300,6 +300,18 @@ std::string api_arm_failure() {
   return "stream-refused";
 }
 
+// The engine consumes these arguments before exposing the rest to scripts.
+// A command-line choice overrides the project, up to the game argument separator.
+static bool separate_render_thread() {
+  std::ifstream cmdline("/proc/self/cmdline", std::ios::binary);
+  std::string arg, mode;
+  std::getline(cmdline, arg, '\0');  // executable
+  while (std::getline(cmdline, arg, '\0') && arg != "--" && arg != "++") {
+    if (arg == "--render-thread") std::getline(cmdline, mode, '\0');
+  }
+  return mode.empty() ? rs::project_render_thread_separate() : mode == "separate";
+}
+
 // Runs the full check pipeline, and arms when asked to. `phase` names the
 // callback it runs from, for the log. Returns true once a decision was made.
 bool attempt(const char *phase) {
@@ -498,7 +510,16 @@ bool attempt(const char *phase) {
     return true;
   }
   select_engine_profile(*profile);
+  if (g_iface.object_callbacks && separate_render_thread()) {
+    refuse("render-thread-separate");
+    return true;
+  }
   if (const std::string why = rigid3d_refusal(*profile, g_rearm.rigid3d); !why.empty()) {
+    g_state.checks.push_back({"engine_profile", false, why});
+    refuse(why);
+    return true;
+  }
+  if (const std::string why = canvas2d_refusal(*profile, g_rearm.canvas2d); !why.empty()) {
     g_state.checks.push_back({"engine_profile", false, why});
     refuse(why);
     return true;
@@ -1449,6 +1470,10 @@ void api_evidence() {
 namespace {
 
 bool attachment_attach() {
+  if (g_iface.object_callbacks && !root_exit_connected) {
+    log_line("attach: frame-callback-unavailable");
+    return false;
+  }
   if (!check_stream_version()) return false;
   // The immutable tables belong to this process's RenderingServer, never a fresh singleton.
   if (g_state.shadow.built() &&
@@ -1518,7 +1543,11 @@ bool attachment_attach() {
 #if SCENEWIRE_DEV_PATHS
   if (attached) emit("canvas-texture-resolver.json", rs::canvas_texture_resolver_json());
 #endif
-  attachment_callbacks(true);
+  if (!attachment_callbacks(true)) {
+    refuse("frame-callback-unavailable");
+    attachment_detach();
+    return false;
+  }
   return true;
 }
 

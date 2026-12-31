@@ -9,9 +9,11 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <span>
 #include <string>
 #include <string_view>
 
+#include "engine_411_slots.h"
 #include "engine_472_slots.h"
 #include "engine_fork_slots.h"
 
@@ -22,6 +24,7 @@ struct CowDataLayout {
   std::ptrdiff_t refcount;
   std::ptrdiff_t size;
   std::ptrdiff_t data;
+  std::size_t width = 8;
 };
 
 // Field offsets inside a renderer's CanvasTexture storage.
@@ -78,6 +81,9 @@ struct EngineProfile {
   // Hooked signatures that differ between engines.
   bool viewport_size_has_view_count;
   bool particle_process_time_has_residual;
+  // The rect, circle and multiline calls lack antialiased, and allocation lacks indirect.
+  bool short_canvas_and_multimesh_calls = false;
+  bool compact_surface = false;
 
   // Image::Format, in enum order without the FORMAT_ prefix, and the compressed ones.
   const char *const *image_formats;
@@ -101,10 +107,17 @@ struct EngineProfile {
   std::size_t slot_total = 0;
   // For a build verified call by call: a calibration may not omit one of them either.
   bool every_slot_required = false;
+  // Earlier records predate the optional canvas2d hooks.
+  bool allow_pre_canvas2d_record = true;
+  std::span<const std::string_view> absent_slots = {};
   // Why the live CanvasTexture storage lookup is refused. Empty: it is allowed.
   std::string_view canvas_storage_refusal = {};
-  // Whether rigid3d (GRC_RIGID3D) was tested on this engine; elsewhere every version is refused.
-  bool rigid3d = false;
+  // Only admit stream features tested on this engine.
+  int max_rigid3d_version = 0;
+  bool canvas2d = true;
+  // Scene queries and signal connections from before the newer viewport and resource APIs.
+  bool legacy_scene_api = false;
+  bool gdscript_warning_ignore_start = true;
 
   constexpr bool accepts_version(std::string_view version) const {
     return version == exact_version ||
@@ -131,8 +144,17 @@ inline int rigid3d_version(std::string_view setting) {
 // Why a capture that asks for rigid3d `version` (0: none) is refused on `profile`. Empty: it is
 // not.
 inline std::string rigid3d_refusal(const EngineProfile &profile, int version) {
-  if (version == 0 || profile.rigid3d) return {};
+  if (version <= profile.max_rigid3d_version) return {};
+  if (profile.max_rigid3d_version != 0) {
+    return "rigid3d version " + std::to_string(version) + " is not supported on engine " +
+           std::string(profile.id);
+  }
   return "rigid3d is not supported on engine " + std::string(profile.id);
+}
+
+inline std::string canvas2d_refusal(const EngineProfile &profile, int version) {
+  if (version == 0 || profile.canvas2d) return {};
+  return "canvas2d is not supported on engine " + std::string(profile.id);
 }
 
 // Why the stream settings refuse rigid3d `version`; nullptr when they do not. Version 2 names its
@@ -241,7 +263,42 @@ inline constexpr EngineProfile kGodot451{
     .compressed_format_count = std::size(kGodot451CompressedFormats),
     .decode_params_id = "engine-decompress/4.5.1",
     .canvas_texture = &kGodot451CanvasTextureCode,
-    .rigid3d = true,
+    .max_rigid3d_version = 2,
+};
+
+// --- Godot 4.1.1, official Linux template only -------------------------------------------
+
+inline constexpr EngineProfile kGodot411{
+    .id = "4.1.1",
+    .mono_version = {},
+    .fork_version_prefix = {},
+    .exact_version = "Godot Engine v4.1.1.stable.official",
+    .audio_hooks = false,
+    .audio_abi_version = {},
+    .cowdata = {.refcount = 0, .size = 4, .data = 8, .width = 4},
+    .object_prefix = 21,
+    .slot_count = 510,
+    .viewport_size_has_view_count = false,
+    .particle_process_time_has_residual = false,
+    .short_canvas_and_multimesh_calls = true,
+    .compact_surface = true,
+    .image_formats = kGodot451ImageFormats,
+    .image_format_count = std::size(kGodot451ImageFormats),
+    .compressed_formats = kGodot451CompressedFormats,
+    .compressed_format_count = std::size(kGodot451CompressedFormats),
+    .decode_params_id = "engine-decompress/4.1.1",
+    .canvas_texture = nullptr,
+    .platform = "linux-x86_64",
+    .slots = kGodot411Slots,
+    .slot_total = std::size(kGodot411Slots),
+    .every_slot_required = true,
+    .allow_pre_canvas2d_record = false,
+    .absent_slots = kGodot411AbsentSlots,
+    .canvas_storage_refusal = "engine-not-examined",
+    .max_rigid3d_version = 1,
+    .canvas2d = false,
+    .legacy_scene_api = true,
+    .gdscript_warning_ignore_start = false,
 };
 
 // --- Godot 4.7.2, official build only ----------------------------------------------------
@@ -339,7 +396,7 @@ constexpr EngineProfile fork_of_472() {
 inline constexpr EngineProfile kGodot472Fork = fork_of_472();
 
 inline constexpr const EngineProfile *kEngineProfiles[] = {&kGodot451, &kGodot472,
-                                                           &kGodot472Fork};
+                                                           &kGodot472Fork, &kGodot411};
 
 // The largest Image::FORMAT_MAX of any profile, for arrays indexed by format.
 constexpr std::int64_t max_image_format_count() {

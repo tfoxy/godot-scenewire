@@ -86,6 +86,12 @@ int main() {
         "MegaDot v4.5.1.m.12.mono.custom_build"}) {
     check(rigid3d_refusal(*engine_profile_for_version(identity), true).empty(), identity);
   }
+  check(rigid3d_refusal(kGodot411, 1).empty(), "rigid3d v1 on 4.1.1");
+  check(rigid3d_refusal(kGodot411, 2) == "rigid3d version 2 is not supported on engine 4.1.1",
+        "rigid3d v2 on 4.1.1");
+  check(canvas2d_refusal(kGodot411, 1) == "canvas2d is not supported on engine 4.1.1" &&
+            canvas2d_refusal(kGodot411, 0).empty() && canvas2d_refusal(kGodot451, 3).empty() &&
+            canvas2d_refusal(kGodot472, 3).empty(), "canvas2d by engine");
   check(rigid3d_refusal(kGodot472, true) == "rigid3d is not supported on engine 4.7.2",
         "rigid3d on 4.7.2");
   const EngineProfile *fork = engine_profile_for_identity(
@@ -147,6 +153,10 @@ int main() {
               std::string::npos, "4.7.2 record version");
   }
 
+  select_engine_profile(kGodot411);
+  const std::uint32_t narrow[] = {0xeeeeeeee, 7, 3, 0xeeeeeeee};
+  check(cowdata_size(narrow + 3) == 3, "4.1.1 size excludes element bytes");
+  check(cowdata_refcount(narrow + 3) == 7, "4.1.1 refcount excludes size");
   check_cowdata(kGodot451, false, "the 4.5.1 CowData header");
   check_cowdata(kGodot472, true, "the 4.7.2 CowData header");
 

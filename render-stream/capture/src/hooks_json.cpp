@@ -366,6 +366,7 @@ std::string hooks_counters_json(uint64_t frames_total, uint64_t frames_armed) {
   json.field("frames_total", static_cast<int64_t>(frames_total));
   json.field("frames_armed", static_cast<int64_t>(frames_armed));
   json.field("image_details_available", g_image_binds.available);
+  if (g_iface.image_get_data) json.field("image_data_copies", image_data_copies());
   json.field("validation_log", std::string(g_validation_logs ? "on" : "off"));  // LS0
 
   json.key("hooks_planned").array_begin();

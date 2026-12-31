@@ -267,6 +267,9 @@ void apply_adopt_plan(Mirror &mirror, const AdoptPlan &plan, AdoptSabotage sabot
 // True when every method bind the walk needs resolves at its 4.5.1 hash; otherwise names the
 // first missing one in `missing` (the stream refuses `adopt-unavailable`).
 bool adopt_binds_ready(std::string *missing);
+// For engines without custom Callables, the capture singleton receives node_added.
+void adopt_set_callback_target(void *target);
+void adopt_node_added(void *node);
 
 // True when the caller is the engine's main thread (OS.get_thread_caller_id() ==
 // OS.get_main_thread_id()); otherwise describes both ids (the stream refuses `adopt-thread`, D4).

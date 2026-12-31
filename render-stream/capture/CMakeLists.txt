@@ -386,6 +386,23 @@ else()
   set(GRC_LIBRARY_PATH_DESCRIPTION "the absolute library path")
 endif()
 configure_file(render_stream_capture.gdextension.in render_stream_capture.gdextension.gen @ONLY)
+if(NOT GRC_WINDOWS)
+  # The template stays whole for the bundles that read it: only this copy admits Godot 4.1.
+  file(READ "${CMAKE_CURRENT_BINARY_DIR}/render_stream_capture.gdextension.gen" GRC_DESCRIPTOR_4_1)
+  string(REPLACE "compatibility_minimum = \"4.5\"" "compatibility_minimum = \"4.1\"" GRC_DESCRIPTOR_4_1
+    "${GRC_DESCRIPTOR_4_1}")
+  file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/render_stream_capture_4_1.gdextension.gen" "${GRC_DESCRIPTOR_4_1}")
+  file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/render_stream_capture_4_1.gdextension"
+    INPUT "${CMAKE_CURRENT_BINARY_DIR}/render_stream_capture_4_1.gdextension.gen")
+  add_executable(rs_iface_411_test test/rs_iface_411_test.cpp src/iface.cpp)
+  target_include_directories(rs_iface_411_test PRIVATE src vendor)
+  target_link_libraries(rs_iface_411_test PRIVATE grc_warnings)
+  grc_add_test(NAME rs_iface_411 COMMAND rs_iface_411_test)
+  grc_add_test(NAME rs_engine_411_load COMMAND bash
+    ${CMAKE_CURRENT_SOURCE_DIR}/test/rs_engine_411_load_test.sh
+    ${CMAKE_BINARY_DIR}/render_stream_capture_4_1.gdextension $<BOOL:${SCENEWIRE_DEV_PATHS}>)
+  set_tests_properties(rs_engine_411_load PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 30)
+endif()
 file(GENERATE
   OUTPUT "${CMAKE_BINARY_DIR}/render_stream_capture.gdextension"
   INPUT "${CMAKE_CURRENT_BINARY_DIR}/render_stream_capture.gdextension.gen"
@@ -1370,7 +1387,8 @@ grc_add_test(NAME rs_hook_stream COMMAND rs_hook_stream_test)
 grc_add_test(NAME rs_hook_stream_threads COMMAND rs_hook_stream_test threads)
 add_executable(rs_engine_signature_test test/rs_engine_signature_test.cpp
   $<TARGET_OBJECTS:render_stream_capture>)
-target_compile_definitions(rs_engine_signature_test PRIVATE SCENEWIRE_DEV_PATHS=$<BOOL:${SCENEWIRE_DEV_PATHS}>)
+target_compile_definitions(rs_engine_signature_test PRIVATE SCENEWIRE_DEV_PATHS=$<BOOL:${SCENEWIRE_DEV_PATHS}>
+  "GRC_CALIBRATION_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/../calibration\"")
 target_include_directories(rs_engine_signature_test PRIVATE src vendor)
 target_link_libraries(rs_engine_signature_test PRIVATE grc_warnings grc_codecs grc_basisu grc_astcenc grc_platform
   Threads::Threads ${CMAKE_DL_LIBS})

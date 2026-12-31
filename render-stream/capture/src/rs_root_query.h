@@ -57,6 +57,8 @@
 namespace grc {
 namespace rs {
 
+bool project_render_thread_separate();
+
 struct RootInfo {
   bool ok = false;
   std::string failed_step;  // e.g. "Viewport.get_world_2d"; empty when ok

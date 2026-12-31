@@ -28,6 +28,10 @@ bool gd_capture_register(Invoke invoke, bool singleton, std::string *why,
                          FlipbookBegin flipbook_begin = {}, FlipbookCancel flipbook_cancel = {},
                          std::function<bool()> flipbook_enabled = {}, SetRigid3d set_rigid3d = nullptr,
                          int rigid3d_version = 0);
+// Register signal targets on the singleton for engines without custom Callables.
+std::uint64_t gd_capture_suppressed_signals();
+void *gd_capture_object_callbacks(void (*node_added)(void *), void (*tree_exiting)(),
+                                  void (*process_frame)());
 void gd_capture_unregister();
 void gd_capture_emit(const Signal &signal);
 }

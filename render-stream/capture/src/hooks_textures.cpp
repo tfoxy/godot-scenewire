@@ -73,7 +73,8 @@ ImageFacts read_image(const Ref *image) {
   facts.height = ok ? value : -1;
   ok = ok && call_int_getter(g_image_binds.get_format, image->object, &value);
   facts.format = ok ? value : -1;
-  ok = ok && call_int_getter(g_image_binds.get_data_size, image->object, &value);
+  if (!g_iface.image_get_data)
+    ok = ok && call_int_getter(g_image_binds.get_data_size, image->object, &value);
   facts.data_size = ok ? value : -1;
   facts.ok = ok;
   if (ok && g_image_binds.has_mipmaps != nullptr) {
@@ -83,6 +84,11 @@ ImageFacts read_image(const Ref *image) {
       facts.mipmaps_known = true;
       facts.mipmaps = (value & 0xff) != 0;
     }
+  }
+  if (g_iface.image_get_data) {
+    facts.data_size = facts.mipmaps_known
+        ? image_shape_bytes(facts.format, facts.width, facts.height, facts.mipmaps) : -1;
+    facts.ok = facts.data_size > 0;
   }
   return facts;
 }
@@ -504,11 +510,14 @@ void run_texture_job(const rs::TextureJobPtr &job, std::shared_ptr<ImageDuplicat
   rs::PayloadPtr bytes;
   rs::PayloadCopy actual = base;
   bool recalled = false;
-  if (decode) {
+  auto pixels = image_bytes(dup->object, base.data_bytes);
+  if (!pixels.data && g_iface.image_get_data) {
+    actual.reason = "payload-unavailable";
+  } else if (decode) {
     request.image = dup->object;
     bool handled = false;
     SourcePayload source;
-    const uint8_t *src_data = g_iface.image_ptr(dup->object);  // const: never a copy-on-write
+    const uint8_t *src_data = pixels.data;
     actual = derive_decoded(base, request, src_data, &bytes, &handled, &source, true);
     recalled = source.recalled;
     if (recalled) {
@@ -521,7 +530,7 @@ void run_texture_job(const rs::TextureJobPtr &job, std::shared_ptr<ImageDuplicat
       actual.reason = "unsupported-format";
     }
   } else {
-    const uint8_t *data = g_iface.image_ptr(dup->object);  // const: never a copy-on-write
+    const uint8_t *data = pixels.data;
     if (data == nullptr) {
       actual.reason = "payload-unavailable";
     } else {
@@ -667,7 +676,12 @@ rs::PayloadCopy copy_payload_identity(const ImageFacts &facts, const Ref *image,
       }
       bool handled = false;
       SourcePayload source;
-      const uint8_t *src_data = g_iface.image_ptr(image->object);
+      auto pixels = image_bytes(image->object, facts.data_size);
+      if (!pixels.data && g_iface.image_get_data) {
+        copy.reason = "payload-unavailable";
+        return copy;
+      }
+      const uint8_t *src_data = pixels.data;
       rs::PayloadCopy out = derive_decoded(copy, request, src_data, bytes, &handled, &source);
       if (handled) {
         attach_block_variant(&out, facts.format, facts.width, facts.height, facts.mipmaps,
@@ -704,7 +718,8 @@ rs::PayloadCopy copy_payload_identity(const ImageFacts &facts, const Ref *image,
       return predicted;
     }
   }
-  const uint8_t *data = g_iface.image_ptr(image->object);
+  auto pixels = image_bytes(image->object, facts.data_size);
+  const uint8_t *data = pixels.data;
   if (data == nullptr) {
     copy.reason = "payload-unavailable";
     return copy;

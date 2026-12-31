@@ -177,7 +177,7 @@ void revalidate_census_textures() {
     ptrcall(kLoaderHasCached, loader, args, &cached);
     if (!cached) continue;
     RefSlot res;
-    ptrcall(kLoaderGetCachedRef, loader, args, &res.slot);
+    cached_ref(loader, args, &res.slot);
     void *object = res.object();
     if (!object) continue;
     void *tag = Tags::tag(entry.kind == CensusKind::Compressed ? "CompressedTexture2D" : "CanvasTexture");
@@ -302,6 +302,7 @@ void adopt_resources_begin(AdoptFault f, bool dummy_host) {
   g_canvas_resource_rids.clear();
   g_texture_draw_items.clear();
   g_res_stats = AdoptResourceStats();
+  if (engine_profile().legacy_scene_api) g_res_stats.census_listing_mode = "census-unavailable";
   g_reload_stats = ReloadStats();
   g_reload_stats.fault = adopt_fault_name(f);
   g_reload_entries.clear();
@@ -447,7 +448,7 @@ WarmStats adopt_warm_at_arm(std::uint64_t arm_t0_ns, const std::string &workers)
     OwnedString path(cached.second);
     const GDExtensionConstTypePtr cached_args[] = {path.data};
     RefSlot res;
-    ptrcall(kLoaderGetCachedRef, loader, cached_args, &res.slot);
+    cached_ref(loader, cached_args, &res.slot);
     void *obj = res.object();
     if (!obj || !g_iface.object_cast_to(obj, ctex_tag) || get_rid(kResourceGetRid, obj) != rid) {
       ++stats.skipped_by.no_image;
@@ -702,7 +703,7 @@ ReloadStats adopt_reload_at_arm() {
     OwnedString path(cached.second);
     const GDExtensionConstTypePtr args[] = {path.data};
     RefSlot res;
-    ptrcall(kLoaderGetCachedRef, loader, args, &res.slot);
+    cached_ref(loader, args, &res.slot);
     void *obj = res.object();
     if (!obj || !g_iface.object_cast_to(obj, ctex_tag) || get_rid(kResourceGetRid, obj) != rid) continue;
     Shape expected;
@@ -793,8 +794,9 @@ EvictDrainResult adopt_evict_drain(std::size_t max, std::uint64_t frame) {
     if (server) ptrcall(kRsTexture2dGet, server, args, &image->slot);
     void *obj = image->object();
     const auto shape = shape_of(obj);
-    std::int64_t data_bytes = -1;
-    if (obj) g_iface.object_method_bind_ptrcall(g_reload_bind[kReloadDataSize], obj, nullptr, &data_bytes);
+    std::int64_t data_bytes = shape.pixels.size;
+    if (obj && !g_iface.image_get_data)
+      g_iface.object_method_bind_ptrcall(g_reload_bind[kReloadDataSize], obj, nullptr, &data_bytes);
     const auto image_decision = evict_image_decision({
         obj != nullptr, shape.width, shape.height, shape.format, shape.mipmaps, data_bytes,
         rec.facts.width, rec.facts.height, rec.facts.format, rec.facts.mipmaps});

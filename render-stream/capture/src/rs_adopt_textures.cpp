@@ -260,7 +260,7 @@ bool adopt_canvas_texture_locked_out(std::uint64_t rid) {
   {
     OwnedString arg(path);
     const GDExtensionConstTypePtr args[1] = {arg.data};
-    ptrcall(kLoaderGetCachedRef, loader, args, &res.slot);
+    cached_ref(loader, args, &res.slot);
   }
   void *canvas = res.object();
   void *ct_tag = Tags::tag("CanvasTexture");
@@ -356,8 +356,12 @@ namespace rs_adopt_impl {
 bool reload_binds_ready() {
   if (!adopt_binds_ready(nullptr)) return false;
   for (int i = 0; i < kReloadBindCount; ++i) {
+    if (i == kReloadDataSize && g_iface.image_get_data) continue;
+    // The same (String, String, CacheMode) -> Resource, bound at another hash; 4.5.1 lists it as compatible.
+    const std::int64_t hash = i == kReloadLoad && engine_profile().legacy_scene_api
+                                  ? 2622212233LL : kReloadBinds[i].hash;
     if (!g_reload_bind[i]) g_reload_bind[i] = method_bind(
-        kReloadBinds[i].cls, kReloadBinds[i].method, kReloadBinds[i].hash);
+        kReloadBinds[i].cls, kReloadBinds[i].method, hash);
   }
   g_reload_bytes_new = g_iface.variant_get_ptr_constructor(GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY, 0);
   StringName resize("resize");
@@ -366,7 +370,8 @@ bool reload_binds_ready() {
   if (g_iface.get_proc_address) g_reload_bytes_index =
       reinterpret_cast<GDExtensionInterfacePackedByteArrayOperatorIndex>(
           g_iface.get_proc_address("packed_byte_array_operator_index"));
-  for (const auto bind : g_reload_bind) if (!bind) return false;
+  for (int i = 0; i < kReloadBindCount; ++i)
+    if (!g_reload_bind[i] && !(i == kReloadDataSize && g_iface.image_get_data)) return false;
   return g_reload_bytes_new && g_reload_bytes_resize && g_reload_bytes_index;
 }
 
@@ -1107,7 +1112,8 @@ void adopt_multimesh_locked_out(std::uint64_t rid) {
       std::int64_t visible = -1;
       ptrcall(kRsMultimeshGetVisibleInstances, rs_singleton, a1, &visible);
       reg.visible = static_cast<std::int32_t>(visible);
-      ptrcall(kRsMultimeshGetCustomAabb, rs_singleton, a1, reg.custom_aabb.data());
+      if (g_bind[kRsMultimeshGetCustomAabb])
+        ptrcall(kRsMultimeshGetCustomAabb, rs_singleton, a1, reg.custom_aabb.data());
     }
     adopt.visible = reg.visible;
     adopt.mesh = reg.mesh;

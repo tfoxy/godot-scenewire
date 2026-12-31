@@ -132,6 +132,7 @@ int main(int argc, char **argv) {
     loop_ready = true;
     frames_drawn = 0;
     process_delta = 0.25;
+    check(shader_clock_tick(true) && clock.total == 0.0, "a tick before the first draw adds nothing");
     check(shader_clock_tick() && clock.total == 0.25, "headless tick adds the tree's delta");
     shader_clock_draw(0.0);
     check(clock.draws == 1 && clock.total == 0.25, "a force_draw with step 0 adds nothing");

@@ -175,12 +175,12 @@ std::vector<UniformDecl> scan_uniforms(const std::string &code) {
   return out;
 }
 
-bool has_include_directive(const std::string &code) {
+static bool has_directive(const std::string &code, const std::string &prefix) {
   std::size_t line = 0;
   while (line < code.size()) {
     std::size_t p = line;
     while (p < code.size() && (code[p] == ' ' || code[p] == '\t')) ++p;
-    if (code.compare(p, 8, "#include") == 0) {
+    if (code.compare(p, prefix.size(), prefix) == 0) {
       return true;
     }
     const std::size_t next = code.find('\n', line);
@@ -189,6 +189,8 @@ bool has_include_directive(const std::string &code) {
   }
   return false;
 }
+
+bool has_include_directive(const std::string &code) { return has_directive(code, "#include"); }
 
 const char *adopt_material_sabotage_name(AdoptMaterialSabotage s) {
   switch (s) {
@@ -338,6 +340,8 @@ std::int32_t resolved_cache(void *item, BindId getter) {
   return true;
 }
 
+void record_node_added(void *object);
+
 void node_added_call(void * /*userdata*/, const GDExtensionConstVariantPtr *args,
                      GDExtensionInt count, GDExtensionVariantPtr /*ret*/,
                      GDExtensionCallError *error) {
@@ -358,6 +362,10 @@ void node_added_call(void * /*userdata*/, const GDExtensionConstVariantPtr *args
   void *object = nullptr;
   g_iface.get_variant_to_type_constructor(GDEXTENSION_VARIANT_TYPE_OBJECT)(
       &object, const_cast<GDExtensionVariantPtr>(args[0]));
+  record_node_added(object);
+}
+
+void record_node_added(void *object) {
   void *item = as(object, g_mat_tags.canvas_item);
   if (item == nullptr) {
     return;
@@ -391,13 +399,24 @@ void node_added_call(void * /*userdata*/, const GDExtensionConstVariantPtr *args
 }
 }  // namespace
 
+void adopt_node_added(void *node) {
+  OffmainGuard inflight;
+  if (hooks_offmain_standby() || g_root_finalized || !node ||
+      !(g_res_active.load(std::memory_order_seq_cst) || g_tag_active.load(std::memory_order_seq_cst) ||
+        g_vp_live.load(std::memory_order_seq_cst))) return;
+  record_node_added(node);
+}
+
 namespace rs_adopt_impl {
 void node_map_connect() {
   void *tree = scene_tree();
   if (tree == nullptr || g_node_added_connected) {  // TAG1: adoption and TAG share one connection
     return;
   }
-  if (!g_node_added_made) {
+  ObjectCallable plain(g_callback_target, "_rs_node_added");
+  if (g_iface.object_callbacks) {
+    if (!plain.ptr()) return;
+  } else if (!g_node_added_made) {
     GDExtensionCallableCustomInfo2 info;
     std::memset(&info, 0, sizeof(info));
     info.callable_userdata = &g_node_added_userdata;
@@ -408,7 +427,8 @@ void node_map_connect() {
   }
   StringName signal("node_added");
   const std::int64_t flags = 0;
-  const GDExtensionConstTypePtr args[3] = {signal.ptr(), g_node_added_callable, &flags};
+  const void *callback = g_iface.object_callbacks ? plain.ptr() : g_node_added_callable;
+  const GDExtensionConstTypePtr args[3] = {signal.ptr(), callback, &flags};
   std::int64_t result = -1;
   ptrcall(kObjectConnect, tree, args, &result);
   g_node_added_connected = result == 0;
@@ -530,6 +550,10 @@ bool ensure_shader(void *shader, std::uint64_t rid) {
   bool refused = false;
   if (mat_sabotage() == AdoptMaterialSabotage::RawShaderCode) {
     code = raw;  // the sabotage: get_code() as the server never received it
+  } else if (!g_bind[kResourceSetPathCache]) {
+    // No shader_create_from_code hook can observe a temporary shader here.
+    refused = has_directive(raw, "#");
+    if (!refused) code = raw;
   } else if (!preprocess_with_temp(raw, string_of(kResourceGetPath, shader), &code)) {
     code = raw;  // no code reached the server (an empty source): what the original got too
   } else if (has_include_directive(code)) {
@@ -1042,6 +1066,7 @@ bool same_value(const void *a, const void *b) {
 // (canvas_item_get_instance_shader_parameter over the item's list, renderer_canvas_cull.cpp:1943,
 // :1957; an unset one reads back NIL, instance_uniforms.cpp:103-108).
 void adopt_instance_params(std::uint64_t item) {
+  if (!g_bind[kRsCanvasItemGetInstanceShaderParameterList]) return;
   void *rs_singleton = singleton_object("RenderingServer");
   if (rs_singleton == nullptr) {
     return;
@@ -1095,7 +1120,10 @@ void node_map_disconnect_now() {
                    : nullptr;
   if (tree != nullptr) {
     StringName signal("node_added");
-    const GDExtensionConstTypePtr args[2] = {signal.ptr(), g_node_added_callable};
+    ObjectCallable plain(g_callback_target, "_rs_node_added");
+    const void *callback = g_iface.object_callbacks ? plain.ptr() : g_node_added_callable;
+    if (!callback) return;
+    const GDExtensionConstTypePtr args[2] = {signal.ptr(), callback};
     ptrcall(kObjectDisconnect, tree, args, nullptr);
   }
 }

@@ -1405,24 +1405,59 @@ def discover_placeholder(elf, slots, concrete, abstract_class, address_point=Non
             raise CalibrationError(f"{abstract_class}: expected uniform ___cxa_pure_virtual binds, got {symbols}")
         return "bind", None, [value is not None and elf.is_code(value) for value in slots]
     unimplemented = {value for value in slots if value is None or not elf.is_code(value)}
-    if unimplemented:
-        if len(unimplemented) > 1:
-            raise CalibrationError(
-                f"{abstract_class}: pure-virtual slots are not uniform: {sorted(unimplemented, key=str)}"
-            )
-        return "null", None, [value is not None and elf.is_code(value) for value in slots]
+    if len(unimplemented) > 1:
+        raise CalibrationError(
+            f"{abstract_class}: pure-virtual slots are not uniform: {sorted(unimplemented, key=str)}"
+        )
+    # An abstract class can have null destructor entries even when pure virtual
+    # methods point to a shared handler. Count both candidates before choosing.
     concrete_values = set(concrete)
     counts = Counter(v for v in slots if v not in concrete_values)
     if not counts:
         raise CalibrationError("no pure-virtual placeholder")
     top = counts.most_common(2)
     if len(top) > 1 and top[0][1] == top[1][1]:
-        raise CalibrationError(f"placeholder ambiguous: {hex(top[0][0])} and {hex(top[1][0])} both occur {top[0][1]} times")
+        raise CalibrationError(f"placeholder ambiguous: {hex(top[0][0] or 0)} and {hex(top[1][0] or 0)} both occur {top[0][1]} times")
     placeholder = top[0][0]
-    return "code", placeholder, [value != placeholder for value in slots]
+    implemented = [value not in unimplemented and value != placeholder for value in slots]
+    if placeholder in unimplemented:
+        return "null", None, implemented
+    return "code", placeholder, implemented
 
 
-def wanted_indices(new_slots: list[dict], prefix: int, abstract_class: str) -> dict[str, int]:
+ABSENT_SLOTS = {
+    "4.1.1": (
+        "shader_create_from_code", "material_create_from_shader", "mesh_surface_update_index_region",
+        "mesh_surface_remove", "canvas_item_set_instance_shader_parameter", "canvas_set_item_repeat",
+        "canvas_item_set_use_identity_transform", "multimesh_set_custom_aabb",
+        "multimesh_set_buffer_interpolated", "multimesh_set_physics_interpolated",
+        "particles_set_amount_ratio", "particles_request_process_time", "particles_set_seed",
+        "particles_set_emitter_velocity", "particles_set_interp_to_end", "viewport_set_use_hdr_2d",
+    ),
+}
+
+
+def absence_set(document: dict, requested: str | None = None) -> str | None:
+    """Accept only an entire named set, never arbitrary omissions from a file."""
+    if "absent_slots" not in document:
+        if requested:
+            raise CalibrationError(f"missing absent_slots for {requested}")
+        return None
+    for name, keys in ABSENT_SLOTS.items():
+        if document["absent_slots"] == list(keys) and requested in (None, name):
+            return name
+    raise CalibrationError("absent_slots differ from the named absence set")
+
+
+def check_absent_version(name: str | None, version: str) -> None:
+    if name:
+        expected = f"Godot Engine v{name}.stable.official"
+        if version != expected:
+            raise CalibrationError(f"--absent-set {name} requires {expected}, got {version!r}")
+
+
+def wanted_indices(new_slots: list[dict], prefix: int, abstract_class: str,
+                   absent_set: str | None = None) -> dict[str, int]:
     """Resolve all wanted slots from the header, including omitted hook families."""
     index_by_name = {}
     for i, virtual in enumerate(new_slots):
@@ -1435,6 +1470,10 @@ def wanted_indices(new_slots: list[dict], prefix: int, abstract_class: str) -> d
     wanted = {}
     for key, accepted in WANTED_SLOTS:
         match = next((name for name in accepted if name in index_by_name), None)
+        if key in ABSENT_SLOTS.get(absent_set, ()):
+            if match is not None:
+                raise CalibrationError(f"{abstract_class}::{match} declared but listed as absent in {absent_set}")
+            continue
         if match is None:
             raise CalibrationError(
                 f"{abstract_class}::{'/'.join(accepted)} not declared in the header"
@@ -1449,7 +1488,7 @@ def wanted_indices(new_slots: list[dict], prefix: int, abstract_class: str) -> d
 
 
 def wanted_aliases(wanted: dict[str, int]) -> dict[str, list[str]]:
-    aliases = {key: list(accepted) for key, accepted in WANTED_SLOTS}
+    aliases = {key: list(accepted) for key, accepted in WANTED_SLOTS if key in wanted}
     batch = "skeleton_set_bone_transforms_2d"
     if batch in wanted:
         aliases[batch] = [batch]
@@ -1457,11 +1496,11 @@ def wanted_aliases(wanted: dict[str, int]) -> dict[str, list[str]]:
 
 
 def build_abi_table(header_path: str, abstract_class: str, defines: set[str],
-                    version_name: str = DEFAULT_VERSION_NAME) -> dict:
+                    version_name: str = DEFAULT_VERSION_NAME, absent_set: str | None = None) -> dict:
     """Only header-derived facts; no executable identities or addresses."""
     virtuals = parse_virtuals(header_path, abstract_class, defines)
     new_slots = [v for v in virtuals if not v["override"] and not v["destructor"]]
-    wanted = wanted_indices(new_slots, 0, abstract_class)
+    wanted = wanted_indices(new_slots, 0, abstract_class, absent_set)
     return {
         "schema": ABI_TABLE_SCHEMA,
         "version_name": version_name,
@@ -1470,6 +1509,7 @@ def build_abi_table(header_path: str, abstract_class: str, defines: set[str],
         "defines": sorted(defines),
         "virtuals": virtuals,
         "wanted_slots": wanted,
+        **({"absent_slots": list(ABSENT_SLOTS[absent_set])} if absent_set else {}),
         "wanted_slot_aliases": wanted_aliases(wanted),
         "anchor_selection": ANCHOR_SELECTION,
     }
@@ -1515,7 +1555,7 @@ def load_abi_table(path: str, abstract_class: str, defines: set[str]) -> dict:
         if table["wanted_slot_aliases"] != wanted_aliases(wanted):
             raise ValueError("wanted slot aliases differ from accepted header names")
         if (not isinstance(wanted, dict) or any(type(v) is not int for v in wanted.values())
-                or wanted != wanted_indices(new_slots, 0, abstract_class)):
+                or wanted != wanted_indices(new_slots, 0, abstract_class, absence_set(table))):
             raise ValueError("wanted slots differ from virtual list")
         return table
     except (OSError, ValueError, KeyError, TypeError) as exc:
@@ -1568,6 +1608,13 @@ def derive(
         return all(implemented[prefix + i] == (not pure) for i, pure in enumerate(expected_pure))
 
     prefix = slot_count - len(new_slots)
+    if kind == "code":
+        for i in range(prefix, slot_count):
+            if not implemented[i] and slots[i] != placeholder:
+                raise CalibrationError(
+                    f"header/binary mask mismatch: null at slot {i} "
+                    f"({abstract_class}::{new_slots[i - prefix]['name']}) with a code placeholder"
+                )
     viable = [p for p in range(0, slot_count - len(new_slots) + 1) if matches(p)]
     if prefix not in viable:
         mismatches = [
@@ -1621,17 +1668,21 @@ def derive(
 def build_record(args: argparse.Namespace, census: bool = True,
                  listing: str | None = None) -> tuple[dict, dict]:
     table_path = getattr(args, "abi_table", None)
+    requested = getattr(args, "absent_set", None)
     table = (load_abi_table(table_path, args.abstract_class, set(args.define)) if table_path
-             else build_abi_table(args.header, args.abstract_class, set(args.define), args.version_name))
+             else build_abi_table(args.header, args.abstract_class, set(args.define), args.version_name, requested))
+    absent_set = absence_set(table, requested)
     elf = open_image(args.binary, getattr(args, "arch", None))
     derived = derive(elf, args.header, args.abstract_class, args.concrete_class, set(args.define), table)
+    version = engine_version_string(elf, args.version_name)
+    check_absent_version(absent_set, version)
     flavor = args.flavor
     if flavor == "auto":
         flavor = "template_debug" if "debug" in os.path.basename(args.binary) else "template_release"
     record = {
         "schema": SCHEMA,
         "engine": {
-            "version_string": engine_version_string(elf, args.version_name),
+            "version_string": version,
             "build_id": elf.build_id(),
             "sha256": sha256_file(args.binary),
             "platform": elf.platform,
@@ -1648,6 +1699,7 @@ def build_record(args: argparse.Namespace, census: bool = True,
             "anchors_matched": len(derived["anchors"]),
         },
         "slots": derived["slots"],
+        **({"absent_slots": table["absent_slots"]} if absent_set else {}),
         "anchors": derived["anchors"],
         "calibrator": {
             "version": CALIBRATOR_VERSION,
@@ -1691,6 +1743,9 @@ def build_record(args: argparse.Namespace, census: bool = True,
             )
             raise CalibrationError(f"devirtualized required slot(s): {details}; the capture would miss calls it must see")
         dropped = result["dropped_families"]
+        if absent_set and entries:
+            keys = ", ".join(entry["key"] for entry in entries)
+            raise CalibrationError(f"{absent_set} requires every declared wanted slot; called directly: {keys}")
         record["slots"] = {key: index for key, index in record["slots"].items()
                            if FAMILIES[key] not in dropped}
         if isinstance(elf, (Pe, MachO)) or entries:
@@ -1813,7 +1868,11 @@ def devirtualized_check(record: dict, image: Elf | Pe, header: str | None,
     listed = record.get("devirtualized_slots", [])
     virtuals = parse_virtuals(header, abstract_class, defines or set())
     new_slots = [v for v in virtuals if not v["override"] and not v["destructor"]]
-    indices = wanted_indices(new_slots, rs["object_prefix"], abstract_class)
+    absent_set = absence_set(record)
+    check_absent_version(absent_set, record["engine"]["version_string"])
+    indices = wanted_indices(new_slots, rs["object_prefix"], abstract_class, absent_set)
+    if absent_set and indices != record["slots"]:
+        return False, "record must contain every declared wanted slot"
     if any(i < 0 or i >= len(concrete["slots"]) for i in indices.values()):
         raise CalibrationError("header slot indices exceed the concrete vtable")
     if any(indices.get(key) != index for key, index in record["slots"].items()):
@@ -1923,6 +1982,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--arch", choices=["arm64", "x86_64"], help="Mach-O slice to select")
     parser.add_argument("--pe-identity", metavar="BINARY", help="print the PE file identity")
     parser.add_argument("--verify-record", metavar="RECORD", help="verify a record offline")
+    parser.add_argument("--absent-set", choices=ABSENT_SLOTS, help="require exactly these known header omissions")
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--header", help="matching RenderingServer header")
     source.add_argument("--abi-table", help="header-derived ABI table (instead of --header)")
@@ -1954,6 +2014,8 @@ def main(argv: list[str]) -> int:
         help="engine flavor recorded in the record",
     )
     args = parser.parse_args(argv)
+    if args.absent_set and (args.mask_only or args.pe_identity):
+        parser.error("--absent-set requires table or record calibration")
 
     try:
         if args.pe_identity:
@@ -1966,7 +2028,7 @@ def main(argv: list[str]) -> int:
             if not args.header:
                 parser.error("--emit-abi-table requires --header")
             table = build_abi_table(args.header, args.abstract_class, set(args.define),
-                                    args.version_name or DEFAULT_VERSION_NAME)
+                                    args.version_name or DEFAULT_VERSION_NAME, args.absent_set)
             text = format_abi_table(table)
             if args.out:
                 with open(args.out, "w", encoding="utf-8") as handle:
@@ -1978,7 +2040,9 @@ def main(argv: list[str]) -> int:
             parser.error("--binary is required")
         if args.verify_record:
             with open(args.verify_record, encoding="utf-8") as handle:
-                return verify_record(json.load(handle), open_image(args.binary, args.arch), version_name=args.version_name,
+                record = json.load(handle)
+                absence_set(record, args.absent_set)
+                return verify_record(record, open_image(args.binary, args.arch), version_name=args.version_name,
                                      header=args.header,
                                      abstract_class=args.abstract_class, defines=set(args.define))
         if args.abi_table:

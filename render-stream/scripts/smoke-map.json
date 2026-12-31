@@ -135,7 +135,7 @@
       "reach": ["pure"]
     },
     {
-      "why": "run-canvas-inputs.sh, run-skeletons-2d.sh, run-lights-2d.sh, run-once-late.sh, run-native-globals.sh, static playback checks, their checkers and fixtures: runners that no validation target runs",
+      "why": "run-canvas-inputs.sh, run-skeletons-2d.sh, run-lights-2d.sh, run-once-late.sh, run-native-globals.sh, run-engine-411.sh, static playback checks, their checkers and fixtures: runners that no validation target runs",
       "paths": [
         "render-stream/scripts/run-canvas-inputs.sh",
         "render-stream/scripts/run-skeletons-2d.sh",
@@ -155,6 +155,9 @@
         "render-stream/scripts/test/early-globals.test.ts",
         "render-stream/scripts/native-globals-check.ts",
         "render-stream/scripts/run-native-globals.sh",
+        "render-stream/scripts/run-engine-411.sh",
+        "render-stream/scripts/check-engine-411.ts",
+        "render-stream/fixtures/engine-411/**",
         "render-stream/fixtures/canvas-inputs/**",
         "render-stream/scripts/lib/static-playback.sh",
         "render-stream/fixtures/static-background/**"
@@ -1261,8 +1264,11 @@
       "reach": ["pure"]
     },
     {
-      "why": "the 4.7.2 calibration check, run by hand: it compares the committed table and record with a fresh derivation, and no leg runs it",
-      "paths": ["render-stream/scripts/check-calibration-4.7.2.sh"],
+      "why": "the 4.7.2 and 4.1.1 calibration checks, run by hand: each compares the committed table and record with a fresh derivation, and no leg runs it",
+      "paths": [
+        "render-stream/scripts/check-calibration-4.7.2.sh",
+        "render-stream/scripts/check-calibration-4.1.1.sh"
+      ],
       "reach": ["pure"]
     },
     {

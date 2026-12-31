@@ -1462,7 +1462,8 @@ void evict_frame() {
 
 namespace entry_impl {
 
-void on_frame() {
+namespace {
+uint64_t frame_begin(bool before_draw) {
   audio::sample_frame();
   rs::collect_private_heap_when_due();
 #if SCENEWIRE_DEV_PATHS
@@ -1471,7 +1472,7 @@ void on_frame() {
   constexpr uint64_t frame_start_ns = 0;
 #endif
   // P3-TM: the host's shader time follows every iteration from the first, armed or not.
-  if (!rs::shader_clock_tick() && !g_state.shader_clock_logged) {
+  if (!rs::shader_clock_tick(before_draw) && !g_state.shader_clock_logged) {
     g_state.shader_clock_logged = true;
     log_line("shader-clock: unavailable (" + rs::shader_clock().unavailable + ")");
   }
@@ -1486,8 +1487,10 @@ void on_frame() {
     g_perf.last_frame_ns = frame_start_ns;
   }
 #endif
-  ++g_state.frames_total;
-  if (g_state.identity_pending) return;
+  return frame_start_ns;
+}
+
+void frame_registry() {
   // LAR0: a registry timeline row for the calls this iteration carried (label frames_total, set
   // by the previous callback's hooks_set_frame), when any changed it. Off: one relaxed load.
   if (rs::registry_on()) {
@@ -1497,22 +1500,28 @@ void on_frame() {
     if (rs::hold_active()) hold_frame();
   }
   if (rs::evict_pending()) evict_frame();
-  if (g_state.standby && !g_state.api_pending_arm) {
-    // a standby callback runs the shader clock, the registry's row
-    // and the carriers' flush, plus a census slice until complete (then one relaxed load): no attempt, no
-    // linger, no live or track work (no hub exists to feed a track receiver before an arm).
-    rs::adopt_census_frame(g_stream.adopt_frame_budget_us);
-    hooks_set_frame(g_state.frames_total + 1);
-    live::gd_carriers_flush();
-    api_flush();
-    if (g_swap.on) swap_cycle_frame(frame_start_ns);
-    return;
-  }
+}
+
+void standby_frame(uint64_t frame_start_ns) {
+  // a standby callback runs the shader clock, the registry's row
+  // and the carriers' flush, plus a census slice until complete (then one relaxed load): no attempt, no
+  // linger, no live or track work (no hub exists to feed a track receiver before an arm).
+  rs::adopt_census_frame(g_stream.adopt_frame_budget_us);
+  hooks_set_frame(g_state.frames_total + 1);
+  live::gd_carriers_flush();
+  api_flush();
+  if (g_swap.on) swap_cycle_frame(frame_start_ns);
+}
+
+void frame_linger() {
 #if SCENEWIRE_DEV_PATHS
   g_api_teardown.callback_phase = g_api_teardown.pool_pending ? "pool-wait" :
       g_api_teardown.carrier_pending ? "carrier-wait" : "linger";
 #endif
   live_linger(false);  // after a disarm: the receivers' closes, then the server stop
+}
+
+void frame_drain() {
   if (g_state.armed && g_stream.gate8.adopt) {
     // the queues this iteration's hooked calls filled drain
     // now, dated this frame, before the transaction is formed: off-main references, then G8m's
@@ -1538,40 +1547,30 @@ void on_frame() {
     }
   }
   hooks_set_frame(g_state.frames_total + 1);
-  // Only a library armed before this callback publishes for this frame: one
-  // armed by the deferred attempt below saw none of the frame's calls.
-  const bool armed_at_start = g_state.armed;
-  if (!g_state.decided) {
-    attempt("frame");
-  } else if (g_state.api_pending_arm) {
-    api_arm_point();
+}
+
+void frame_publish(uint64_t frame) {
+  // Resolve the node route after adoption and the drain, before taking this snapshot.
+  if (g_viewports.stream_live && g_stream.status == "open") {
+    ++g_viewports.node_route_calls;
+    // The node route and its re-resolution carry the published frame's stamp.
+    hooks_set_log_frame(frame);
+    g_viewports.node_route_bound += rs::resolve_unresolved_proxies(frame);
+    hooks_set_log_frame(0);
   }
-  if (armed_at_start) {
-    // VS2 (viewport-surfaces-design.md Q3b(3), the node route): on the main thread, every armed
-    // frame, before this frame's snapshot (stream_publish). The arm's adoption ran inside the
-    // callback that armed (attempt/api_arm_point above, which publishes nothing), so on the first
-    // publishing frame it has already run; this frame's hooked calls and adopt_frame_drain too.
-    if (g_viewports.stream_live && g_stream.status == "open") {
-      ++g_viewports.node_route_calls;
-      // VS5: the node route and its re-resolution are this frame's publication, so their hook-log
-      // lines carry frames_total, not the next iteration's stamp set above.
-      hooks_set_log_frame(g_state.frames_total);
-      g_viewports.node_route_bound += rs::resolve_unresolved_proxies(g_state.frames_total);
-      hooks_set_log_frame(0);
-    }
-    api_presentation_point(g_state.frames_total);
-    stream_publish(g_state.frames_total);
-    if (g_stream.status == "closed" && g_api->phase() == cap::State::Armed) {
-      g_api->stream_ended(g_stream.reason);
-    }
-    const uint64_t frame = g_state.frames_total;
-    if (const uint64_t hold_from = live_hold_after_publish(frame)) {  // LF1: the window's apply
-      const bool quit_window = live_hold_from(frame) == frame;  // a `q-q` window: the last frame
-      live_hold_phase(frame, hold_from, false, quit_window ? frame : frame + 1);
-    }
+  api_presentation_point(frame);
+  stream_publish(frame);
+  if (g_stream.status == "closed" && g_api->phase() == cap::State::Armed) {
+    g_api->stream_ended(g_stream.reason);
   }
+  if (const uint64_t hold_from = live_hold_after_publish(frame)) {  // LF1: the window's apply
+    const bool quit_window = live_hold_from(frame) == frame;  // a `q-q` window: the last frame
+    live_hold_phase(frame, hold_from, false, quit_window ? frame : frame + 1);
+  }
+}
+
+void frame_disarm() {
   if (g_state.armed) {
-    ++g_state.frames_armed;
     if (g_state.disarm_after_frames >= 0 &&
         static_cast<int64_t>(g_state.frames_armed) >= g_state.disarm_after_frames) {
       if (!g_api->disarm_pending()) g_api->schedule_disarm({"frame", 1500});
@@ -1580,6 +1579,9 @@ void on_frame() {
   }
   if (g_api->disarm_pending()) api_disarm_point("api");
   api_disarm_poll();
+}
+
+void frame_flush(uint64_t frame_start_ns, [[maybe_unused]] bool armed_at_start) {
 #if SCENEWIRE_DEV_PATHS
   if (armed_at_start && g_state.evidence_ready) {
     const uint64_t now_ns = monotonic_ns();
@@ -1599,9 +1601,99 @@ void on_frame() {
   if (g_swap.on) swap_cycle_frame(frame_start_ns);
 }
 
+void frame_arm();
+}  // namespace
+
+void on_frame() {
+  const auto frame_start_ns = frame_begin(false);
+  ++g_state.frames_total;
+  if (g_state.identity_pending) return;
+  frame_registry();
+  if (g_state.standby && !g_state.api_pending_arm) {
+    standby_frame(frame_start_ns);
+    return;
+  }
+  frame_linger();
+  frame_drain();
+  // A deferred arm saw none of the calls made before this callback.
+  const bool armed_at_start = g_state.armed;
+  frame_arm();
+  if (armed_at_start) frame_publish(g_state.frames_total);
+  if (g_state.armed) ++g_state.frames_armed;
+  frame_disarm();
+  frame_flush(frame_start_ns, armed_at_start);
+}
+
+namespace {
+void frame_arm() {
+  if (!g_state.decided) {
+    attempt("frame");
+  } else if (g_state.api_pending_arm) {
+    api_arm_point();
+  }
+}
+
+bool frame_limit_reached() {
+  return g_state.disarm_after_frames >= 0 &&
+         static_cast<int64_t>(g_state.frames_armed) >= g_state.disarm_after_frames;
+}
+
+// SceneTree's process_frame opens an iteration. Each outermost draw closes one, also a force_draw
+// made before process_frame or beside the engine's own draw, so no drawn state is left out. An
+// iteration without a draw is closed by the next process_frame.
+void finish_iteration(bool drew) {
+  g_state.draw_pending = false;
+  ++g_state.frames_total;
+  frame_registry();
+  frame_drain();
+  if (!g_state.armed) return;
+  // The disarm waits for the next request point, so a further draw before it is over the limit.
+  const bool full = frame_limit_reached();
+  if (!drew || full) {
+    live_drain(g_state.frames_total);
+    if (full) return;
+  } else {
+#if SCENEWIRE_DEV_PATHS
+    if (!g_stream.publish_before_draw)
+#endif
+      frame_publish(g_state.frames_total);
+  }
+  ++g_state.frames_armed;  // the next request point compares it with the disarm threshold
+}
+}  // namespace
+
+void on_process_frame() {
+  if (!g_frame_registered || std::this_thread::get_id() != g_api_main) return;
+  if (g_state.draw_pending) finish_iteration(false);
+  g_state.draw_pending = true;
+  const auto frame_start_ns = frame_begin(true);
+  if (g_state.standby && !g_state.api_pending_arm) {
+    standby_frame(frame_start_ns);
+    return;
+  }
+  frame_linger();
+  const bool armed_at_start = g_state.armed;
+  frame_arm();
+  frame_disarm();
+  frame_flush(frame_start_ns, armed_at_start);
+}
+
+#if SCENEWIRE_DEV_PATHS
+void on_before_draw() {
+  // Leave the iteration open so frame_post_draw still observes the previous frame.
+  if (!g_root_finalized && g_state.armed && g_stream.publish_before_draw && !frame_limit_reached())
+    frame_publish(g_state.frames_total + 1);
+}
+#endif
+
+void on_after_draw() {
+  if (!g_root_finalized) finish_iteration(true);
+}
+
 void on_shutdown() {
+  // The root is exiting or already gone. Block engine calls before releasing anything.
+  g_root_finalized = true;
   g_identity_digest.shutdown();
-  g_root_finalized = true;  // SceneTree::finalize deletes root before shutdown_func runs.
   forget_engine_lookups();
   log_line("shutdown: root-finalized");
   audio::shutdown();
@@ -1650,6 +1742,14 @@ void deinitialize(void * /*userdata*/, GDExtensionInitializationLevel level) {
   if (level != GDEXTENSION_INITIALIZATION_SCENE) {
     return;
   }
+  if (g_iface.object_callbacks && !g_root_finalized) {
+    void *loop = nullptr;
+    if (!call_object_getter(method_bind("Engine", "get_main_loop", 1016888095LL),
+                            singleton_object("Engine"), &loop) || !loop) {
+      g_root_finalized = true;
+      forget_engine_lookups();
+    }
+  }
   g_identity_digest.shutdown();
   g_identity_event.clear();
   audio::shutdown();
@@ -1683,6 +1783,11 @@ void deinitialize(void * /*userdata*/, GDExtensionInitializationLevel level) {
 #if SCENEWIRE_DEV_PATHS
   api_evidence();
 #endif
+  rs::adopt_set_callback_target(nullptr);
+  if (g_iface.object_callbacks) {
+    log_line("shutdown: suppressed_late_signals=" +
+             std::to_string(cap::gd_capture_suppressed_signals()));
+  }
   cap::gd_capture_unregister();
   live::gd_carrier_class_unregister();
   live::gd_track_class_unregister();

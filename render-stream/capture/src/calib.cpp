@@ -824,7 +824,8 @@ bool check_profile_slots(const EngineProfile &profile, const Calibration &calib,
   };
   // canvas2d's global, skeleton and light calls may be absent from a calibration made before it: only the grant
   // needs them (hooks_canvas2d_planned). One that is named is held to its slot like any other.
-  const auto may_omit = [](std::string_view name) {
+  const auto may_omit = [&profile](std::string_view name) {
+    if (!profile.allow_pre_canvas2d_record) return false;
     return name.rfind("global_shader_parameter_", 0) == 0 || name.rfind("skeleton_", 0) == 0 ||
            (name.rfind("canvas_light_", 0) == 0 && name != "canvas_light_attach_to_canvas") ||
            name == "canvas_item_set_light_mask";
@@ -840,7 +841,13 @@ bool check_profile_slots(const EngineProfile &profile, const Calibration &calib,
             std::to_string(calib.slot_count - calib.object_prefix) + ", not " +
             std::to_string(profile.object_prefix) + "+" +
             std::to_string(profile.slot_count - profile.object_prefix);
-  } else if (profile.every_slot_required && calib.slots.size() != profile.slot_total - omitted) {
+  }
+  for (const auto name : profile.absent_slots) {
+    if (wrong.empty() && calib.slot(std::string(name)) >= 0) {
+      wrong = std::string(name) + " is absent in " + std::string(profile.id);
+    }
+  }
+  if (wrong.empty() && profile.every_slot_required && calib.slots.size() != profile.slot_total - omitted) {
     wrong = std::to_string(calib.slots.size()) + " slots, not " +
             std::to_string(profile.slot_total - omitted);
   }

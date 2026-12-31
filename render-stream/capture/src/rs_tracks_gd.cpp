@@ -18,6 +18,7 @@
 #include <utility>
 #include <vector>
 
+#include "engine_profile.h"
 #include "iface.h"
 #include "rs_track_inject_script.h"
 #include "rs_tracks.h"
@@ -949,6 +950,10 @@ bool gd_track_class_register(std::string *why) {
   info.create_instance_func = &create_instance;
   info.free_instance_func = &free_instance;
   f.register_class(g_iface.library, cls.ptr(), parent.ptr(), &info);
+  if (!g_iface.class_error.empty()) {
+    *why = g_iface.class_error;
+    return false;
+  }
   for (const Method &m : methods()) register_method(cls.ptr(), m);
   register_signal(cls.ptr(), "opened", {{T::Int, "source"}, {T::Dict, "info"}});
   register_signal(cls.ptr(), "message", {{T::Int, "source"}, {T::String, "text"}});
@@ -1063,8 +1068,11 @@ bool gd_tracks_builtin_prepare(const std::string &config_json, bool sabotage_no_
   }
   GVariant script_var;
   g_fn.var_from_object(&script_var, &script);  // takes the new script's reference
-  const std::string source(reinterpret_cast<const char *>(kBuiltinInjectScript),
-                           sizeof(kBuiltinInjectScript));
+  std::string source(reinterpret_cast<const char *>(kBuiltinInjectScript),
+                     sizeof(kBuiltinInjectScript));
+  if (!engine_profile().gdscript_warning_ignore_start) {
+    source.erase(kBuiltinInjectWarningOffset, kBuiltinInjectWarningLength);
+  }
   GVariant ret;
   bool ok = vcall(&script_var, "set_source_code", {string(source)}, &ret);
   g_fn.variant_destroy(&ret);

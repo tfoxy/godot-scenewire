@@ -361,6 +361,15 @@ void stream_start() {
   const char *sabotage_kind = GRC_TEST_SWITCH("GRC_SABOTAGE");
   const char *sabotage_frame = GRC_TEST_SWITCH("GRC_SABOTAGE_FRAME");
   const char *sabotage_op = GRC_TEST_SWITCH("GRC_SABOTAGE_OP");
+#if SCENEWIRE_DEV_PATHS
+  // Only the object callback path publishes from the draw hook. Leave the name
+  // to the normal parser on other paths so they refuse it explicitly.
+  if (g_iface.object_callbacks && sabotage_kind &&
+      std::string(sabotage_kind) == "publish-before-draw") {
+    g_stream.publish_before_draw = true;
+    sabotage_kind = nullptr;
+  }
+#endif
   // G7n: a listener sabotage never reaches the stream's sabotage parser (nor the wire).
   if (is_listener_sabotage(sabotage_kind)) {
     g_live.listener_sabotage = sabotage_kind;

@@ -54,6 +54,11 @@ std::function<bool()> g_flipbook_enabled;
 SetRigid3d g_set_rigid3d = nullptr;
 bool g_registered = false;
 GDExtensionObjectPtr g_object = nullptr;
+bool g_singleton = false;
+void (*g_node_added)(void *) = nullptr;
+void (*g_tree_exiting)() = nullptr;
+void (*g_process_frame)() = nullptr;
+std::uint64_t g_suppressed_signals = 0;
 struct Var {
   Variant v;
   Var() { GDExtensionCallError e{}; f.construct(GDEXTENSION_VARIANT_TYPE_NIL, &v, nullptr, 0, &e); }
@@ -612,7 +617,10 @@ void emit_deferred(void *, const GDExtensionConstVariantPtr *args, GDExtensionIn
                    GDExtensionVariantPtr, GDExtensionCallError *error) {
   *error = {};
   // Godot can flush its queue during shutdown, after the scene root is gone.
-  if (g_root_finalized || !g_object) return;
+  if (g_root_finalized || !g_object) {
+    if (g_iface.object_callbacks) ++g_suppressed_signals;
+    return;
+  }
   Var ret;
   g_iface.object_method_bind_call(f.emit, g_object, args, argc, &ret.v, error);
 }
@@ -674,7 +682,7 @@ bool gd_capture_register(Invoke invoke, bool singleton, std::string *why,
     f.destroy[t] = g_iface.variant_get_ptr_destructor(t);
     if (!f.destroy[t]) { *why = "capture-class-unavailable: destructor"; return false; }
   }
-  if (singleton) {
+  if (singleton && !g_iface.object_callbacks) {
     f.from[kCallable] = g_iface.get_variant_from_type_constructor(kCallable);
     f.destroy[kCallable] = g_iface.variant_get_ptr_destructor(kCallable);
     if (!g_iface.callable_custom_create2 || !g_iface.object_get_instance_id ||
@@ -698,6 +706,21 @@ bool gd_capture_register(Invoke invoke, bool singleton, std::string *why,
   GDExtensionClassCreationInfo4 ci{};
   ci.is_exposed = true; ci.create_instance_func = create; ci.free_instance_func = free_instance;
   f.register_class(g_iface.library, cls.ptr(), parent.ptr(), &ci);
+  if (!g_iface.class_error.empty()) {
+    *why = g_iface.class_error;
+    return false;
+  }
+  if (g_iface.object_callbacks) {
+    StringName name("_rs_emit_deferred");
+    GDExtensionClassMethodInfo mi{};
+    mi.name = const_cast<void *>(name.ptr());
+    mi.method_flags = GDEXTENSION_METHOD_FLAGS_DEFAULT | GDEXTENSION_METHOD_FLAG_VARARG;
+    mi.call_func = [](void *, void *, const void *const *args, GDExtensionInt argc,
+                      void *ret, GDExtensionCallError *error) {
+      emit_deferred(nullptr, args, argc, ret, error);
+    };
+    f.register_method(g_iface.library, cls.ptr(), &mi);
+  }
   for (auto &m : methods) {
     if (m.rigid3d && !g_set_rigid3d) continue;
     StringName name(m.name); Prop result(m.state ? kDictionary : kInt, ""), arg(m.cancel ? kInt : kDictionary, m.cancel ? (m.flipbook ? "flipbook_id" : "tween_id") : m.report ? "info" : "options");
@@ -730,13 +753,66 @@ bool gd_capture_register(Invoke invoke, bool singleton, std::string *why,
     f.register_signal(g_iface.library, cls.ptr(), name.ptr(), props, client ? 2 : 1);
   }
   g_registered = true;
+  g_singleton = singleton;
+  // Without custom Callables the object also receives the engine's signals, in every mode.
+  if (singleton || g_iface.object_callbacks) g_object = create(nullptr, false);
   if (singleton) {
-    g_object = create(nullptr, false);
     const void *args[] = {cls.ptr(), &g_object};
     g_iface.object_method_bind_ptrcall(f.reg, singleton_object("Engine"), args, nullptr);
   }
   return true;
 }
+std::uint64_t gd_capture_suppressed_signals() { return g_suppressed_signals; }
+
+void *gd_capture_object_callbacks(void (*node_added)(void *), void (*tree_exiting)(),
+                                  void (*process_frame)()) {
+  if (!g_object || !g_iface.object_callbacks) return nullptr;
+  g_node_added = node_added;
+  g_tree_exiting = tree_exiting;
+  g_process_frame = process_frame;
+  g_suppressed_signals = 0;
+  StringName cls(kClass), added("_rs_node_added"), exiting("_rs_tree_exiting");
+  Prop node(kObject, "node");
+  GDExtensionClassMethodArgumentMetadata meta = GDEXTENSION_METHOD_ARGUMENT_METADATA_NONE;
+  GDExtensionClassMethodInfo mi{};
+  mi.name = const_cast<void *>(added.ptr());
+  mi.method_flags = GDEXTENSION_METHOD_FLAGS_DEFAULT;
+  mi.argument_count = 1;
+  mi.arguments_info = &node.info;
+  mi.arguments_metadata = &meta;
+  mi.call_func = [](void *, void *self, const void *const *args, GDExtensionInt count,
+                    void *, GDExtensionCallError *error) {
+    *error = {};
+    if (self != g_object || g_root_finalized || count != 1 || f.type(args[0]) != kObject) return;
+    void *object = nullptr;
+    f.to[kObject](&object, const_cast<void *>(args[0]));
+    g_node_added(object);
+  };
+  mi.ptrcall_func = [](void *, void *self, const void *const *args, void *) {
+    if (self == g_object && !g_root_finalized) g_node_added(*static_cast<void *const *>(args[0]));
+  };
+  f.register_method(g_iface.library, cls.ptr(), &mi);
+  mi = {};
+  mi.name = const_cast<void *>(exiting.ptr());
+  mi.method_userdata = &g_tree_exiting;
+  mi.method_flags = GDEXTENSION_METHOD_FLAGS_DEFAULT;
+  using Callback = void (*)();
+  mi.call_func = [](void *data, void *self, const void *const *, GDExtensionInt,
+                    void *, GDExtensionCallError *error) {
+    *error = {};
+    if (self == g_object && !g_root_finalized) (*static_cast<Callback *>(data))();
+  };
+  mi.ptrcall_func = [](void *data, void *self, const void *const *, void *) {
+    if (self == g_object && !g_root_finalized) (*static_cast<Callback *>(data))();
+  };
+  f.register_method(g_iface.library, cls.ptr(), &mi);
+  StringName process("_rs_process_frame");
+  mi.name = const_cast<void *>(process.ptr());
+  mi.method_userdata = &g_process_frame;
+  f.register_method(g_iface.library, cls.ptr(), &mi);
+  return g_object;
+}
+
 void gd_capture_emit(const Signal &signal) {
   if (g_root_finalized || !g_object) return;
   StringName name(signal.name.c_str()); Var vname, a, b, ret;
@@ -750,6 +826,16 @@ void gd_capture_emit(const Signal &signal) {
       signal.name == "presentation_changed") {
     // Awaiters can resume inline and submit work or release RIDs. Let Godot emit after
     // the capture frame callback returns, even for connections without CONNECT_DEFERRED.
+    if (g_iface.object_callbacks) {
+      // Both call_deferred and the queued method are varargs. Use Variant::call.
+      StringName method("_rs_emit_deferred"), deferred("call_deferred");
+      Var target, callback;
+      f.from[kObject](&target.v, &g_object);
+      f.from[GDEXTENSION_VARIANT_TYPE_STRING_NAME](&callback.v, const_cast<void *>(method.ptr()));
+      const void *queued[] = {&callback.v, &vname.v, &a.v, &b.v};
+      f.call(&target.v, deferred.ptr(), queued, argc + 1, &ret.v, &e);
+      return;
+    }
     alignas(8) std::uint8_t callable[16];
     GDExtensionCallableCustomInfo2 info{};
     info.token = g_iface.library;
@@ -770,7 +856,8 @@ void gd_capture_unregister() {
   StringName cls(kClass);
   if (g_object) {
     const void *args[] = {cls.ptr()};
-    g_iface.object_method_bind_ptrcall(f.unreg, singleton_object("Engine"), args, nullptr);
+    if (g_singleton)
+      g_iface.object_method_bind_ptrcall(f.unreg, singleton_object("Engine"), args, nullptr);
     g_iface.object_destroy(g_object); g_object = nullptr;
   }
   f.unregister_class(g_iface.library, cls.ptr()); g_registered = false; g_invoke = {};

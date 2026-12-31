@@ -34,8 +34,8 @@ def fixture_header(path):
 
 
 def build(path, variant, code=None):
-    pe = variant not in ("elf", "elf-pie")
-    code_placeholder = variant in ("pe-code", "placeholder-tie", "mixed-placeholder")
+    pe = variant not in ("elf", "elf-pie", "elf-code", "elf-code-null")
+    code_placeholder = variant in ("pe-code", "placeholder-tie", "mixed-placeholder", "elf-code", "elf-code-null")
     base = IMAGE_BASE if pe else (0 if variant == "elf-pie" else 0x400000)
     text_va, rdata_va = base + 0x1000, base + 0x4000
     text = bytearray(b"\xcc" * 0x2000)
@@ -86,7 +86,9 @@ def build(path, variant, code=None):
                 value = placeholder + 32
             elif i in pure_indices[len(pure_indices) // 2:len(pure_indices) - odd]:
                 value = placeholder + 16
-        if variant == "mixed-placeholder" and i == pure_indices[0]:
+        if variant in ("elf-code", "elf-code-null") and i in (3, 4):
+            value = 0
+        if variant in ("mixed-placeholder", "elf-code-null") and i == pure_indices[0]:
             value = 0
         put(av + 16 + i * 8, value, unresolved=variant == "elf-pie" and not mask[i])
         put(cv + 16 + i * 8, impl)

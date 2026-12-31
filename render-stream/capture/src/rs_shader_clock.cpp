@@ -107,7 +107,7 @@ void shader_clock_reset_attachment() {
   g_clock.later_missed = 0;
 }
 
-bool shader_clock_tick() {
+bool shader_clock_tick(bool draws_only) {
   if (!resolve()) {
     return false;
   }
@@ -151,7 +151,7 @@ bool shader_clock_tick() {
     // here. That is the engine's count, not the hook's: a script's force_draw reaches the hook
     // without moving Engine.get_frames_drawn(), and a headless host that took one still never draws
     // an iteration, so counting it would stop the clock for good.
-    if (drawn == 0) {
+    if (drawn == 0 && !draws_only) {
       g_clock.total = std::fmod(g_clock.total + delta, g_clock.rollover);
       ++g_clock.advanced;
     }

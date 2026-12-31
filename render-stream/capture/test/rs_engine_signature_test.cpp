@@ -8,8 +8,10 @@
 #include "abi.h"
 #include "calib.h"
 #include "engine_profile.h"
+#include "entry_internal.h"
 #include "fake_godot_iface.h"
 #include "hooks.h"
+#include "rs_registry.h"
 #include "vtable.h"
 
 namespace {
@@ -71,6 +73,174 @@ bool counted(const std::string &name, int value) {
          std::string::npos;
 }
 
+void unavailable_viewports() {
+  check(!hooks_viewports_planned(), "4.1.1 viewport hooks unavailable");
+  entry_impl::g_viewports.policy.on = true;
+  check(std::string(rs2::to_wire(entry_impl::viewports_mode())) == "unavailable",
+        "4.1.1 reports missing viewport hooks, not an opt-out");
+}
+
+void draw(void *, RID, RID, RID) {}
+
+void unavailable_draw(const Calibration &calib, const HookPlan &plan, const char *op, bool planned) {
+  check(!planned, std::string(op) + " family unavailable");
+  rs::mirror_enable(true);
+  auto &mirror = rs::mirror_instance();
+  mirror.set_root(1, 2, rs2::kIdentityXform);
+  mirror.canvas_item_create(100, 1);
+  for (const auto &replacement : plan.replacements) {
+    if (replacement.index != static_cast<std::size_t>(calib.slot(op))) continue;
+    *replacement.original_out = reinterpret_cast<void *>(&draw);
+    reinterpret_cast<decltype(&draw)>(replacement.hook)(nullptr, RID{100}, RID{200}, RID{});
+  }
+  const auto state = mirror.snapshot(1, 1).state;
+  check(state.unsupported.size() == 1 && state.unsupported.front().op == op &&
+            state.unsupported.front().reason == rs2::UnsupportedReason::UnsupportedOp,
+        std::string(op) + " reports unsupported-op");
+  rs::mirror_enable(false);
+  rs::mirror_release();
+}
+
+#if defined(__linux__) && defined(__x86_64__)
+// SysV passes the missing fifth integer argument in r8 (floats use SSE) and the
+// missing seventh on the stack. Enter the planned thunk with a true value there.
+// self points at the target. The push also aligns the stack before the nested call.
+extern "C" void call_rect(void *, RID, const Rect2 *, const Color *);
+extern "C" void call_circle(void *, RID, const Point2 *, float, const Color *);
+extern "C" void call_multiline(void *, RID, const Vector<Point2> *, const Vector<Color> *, float);
+extern "C" void call_allocate(void *, RID, int, int32_t, bool, bool);
+asm(".text\n"
+    "call_rect:\ncall_circle:\ncall_multiline:\n"
+    "mov $1, %r8d\n"
+    "jmp *(%rdi)\n"
+    "call_allocate:\n"
+    "pushq $1\n"
+    "call *(%rdi)\n"
+    "add $8, %rsp\n"
+    "ret\n");
+
+void signatures_411(const Calibration &calib, const HookPlan &plan) {
+  const auto target = [&](const char *name, auto fn, bool lean = false) -> void * {
+    for (const auto &r : plan.replacements) {
+      if (r.index != static_cast<size_t>(calib.slot(name))) continue;
+      *r.original_out = reinterpret_cast<void *>(fn);
+      return lean ? r.lean_hook : r.hook;
+    }
+    return nullptr;
+  };
+  static Rect2 rect{};
+  static Color color{};
+  static Vector<Point2> points{};
+  static Vector<Color> colors{};
+  static int calls;
+#if SCENEWIRE_DEV_PATHS  // only developer builds record the arguments
+  hooks_set_validation_log(true);
+#endif
+  void *r = target("canvas_item_add_rect", +[](void *, RID id, const Rect2 *p, const Color *c) {
+    check(id.id == 11 && p == &rect && c == &color, "rect forwarded");
+    ++calls;
+  });
+  void *c = target("canvas_item_add_circle",
+                   +[](void *, RID id, const Point2 *p, float radius, const Color *tint) {
+    check(id.id == 12 && p == &rect.position && radius == 3 && tint == &color, "circle forwarded");
+    ++calls;
+  });
+  void *m = target("canvas_item_add_multiline",
+                   +[](void *, RID id, const Vector<Point2> *p, const Vector<Color> *tint, float w) {
+    check(id.id == 13 && p == &points && tint == &colors && w == 2, "multiline forwarded");
+    ++calls;
+  });
+  if (r) call_rect(&r, RID{11}, &rect, &color);
+  if (c) call_circle(&c, RID{12}, &rect.position, 3, &color);
+  if (m) call_multiline(&m, RID{13}, &points, &colors, 2);
+#if SCENEWIRE_DEV_PATHS
+  const std::string json = hooks_counters_json(0, 0);
+  const std::string field = "\"antialiased\": false";
+  int recorded = 0;
+  for (auto pos = json.find(field); pos != std::string::npos; pos = json.find(field, pos + 1))
+    ++recorded;
+  check(recorded == 3, "rect, circle and multiline record antialiased=false");
+  hooks_set_validation_log(false);
+#endif
+
+  rs::registry_configure(true, rs::RegistryFault::None);
+  for (bool lean : {false, true}) {
+    const RID rid{lean ? 15u : 14u};
+    rs::registry_note_create(rid.id, rs::RegistryKind::Multimesh);
+    void *a = target("multimesh_allocate_data",
+                     +[](void *, RID id, int n, int32_t fmt, bool use_colors, bool custom) {
+      check((id.id == 14 || id.id == 15) && n == 5 && fmt == 1 && use_colors && !custom,
+            "allocate forwarded");
+      ++calls;
+    }, lean);
+    if (a) call_allocate(&a, rid, 5, 1, true, false);
+    rs::RegistryMultimesh entry;
+    check(rs::registry_multimesh(rid.id, &entry) && entry.allocated && entry.instances == 5 &&
+              entry.format == 1 && entry.colors && !entry.custom && !entry.indirect,
+          lean ? "lean allocation records indirect=false" : "allocation records indirect=false");
+  }
+  check(calls == 5, "one original call per 4.1.1 thunk");
+  rs::registry_configure(false, rs::RegistryFault::None);
+}
+#endif
+
+// detach() asks hooks_in_draw(): the draw's own hook holds an attachment reader until it returns,
+// also while the callback after the draw runs.
+struct Drawing {
+  void (*hook)(void *, bool, double) = nullptr;
+  int originals = 0, after = 0;
+  bool nested = false;
+} g_drawing;
+
+void in_draw(const Calibration &calib, const HookPlan &plan) {
+  for (const auto &r : plan.replacements) {
+    if (r.index != static_cast<std::size_t>(calib.slot("draw"))) continue;
+    *r.original_out = reinterpret_cast<void *>(+[](void *, bool, double) {
+      ++g_drawing.originals;
+      check(hooks_in_draw(), "in a draw while the engine draws");
+      if (g_drawing.nested) return;
+      g_drawing.nested = true;
+      g_drawing.hook(nullptr, false, 0);
+      check(hooks_in_draw() && g_drawing.after == 0, "a nested draw does not end the outer one");
+    });
+    g_drawing.hook = reinterpret_cast<decltype(g_drawing.hook)>(r.hook);
+  }
+  check(g_drawing.hook != nullptr, "4.1.1 plans the draw hook");
+  if (!g_drawing.hook) return;
+  hooks_set_after_draw([] {
+    ++g_drawing.after;
+    check(hooks_in_draw(), "in a draw while the callback after it runs");
+  });
+  g_drawing.hook(nullptr, false, 0);
+  hooks_set_after_draw(nullptr);
+  check(!hooks_in_draw(), "no draw after the outer hook returned");
+  check(g_drawing.originals == 2 && g_drawing.after == 1, "one callback for the outermost draw");
+}
+
+void run_411() {
+  Calibration calib;
+  std::string error;
+  if (!load_calibration(std::string(GRC_CALIBRATION_DIR) + "/godot-4.1.1-stable-linux-release.json",
+                        &calib, &error)) {
+    check(false, error);
+    return;
+  }
+  const auto *profile = engine_profile_for_version("Godot Engine v4.1.1.stable.official");
+  check(profile != nullptr, "4.1.1 hook profile");
+  if (!profile) return;
+  select_engine_profile(*profile);
+  hooks_set_viewports(true, false);
+  HookPlan plan;
+  check(hooks_plan(calib, &plan), "4.1.1 hooks plan");
+#if defined(__linux__) && defined(__x86_64__)
+  signatures_411(calib, plan);
+#endif
+  in_draw(calib, plan);
+  unavailable_viewports();
+  unavailable_draw(calib, plan, "canvas_item_add_multimesh", hooks_multimesh_planned());
+  unavailable_draw(calib, plan, "canvas_item_add_particles", hooks_particles_planned());
+}
+
 void run_451() {
   select_engine_profile(kGodot451);
   Server s;
@@ -125,6 +295,7 @@ int main() {
   hooks_attachment_open();
   run_451();
   run_472();
+  run_411();
   std::printf("rs_engine_signature: %s\n", failures == 0 ? "ok" : "failed");
   return failures == 0 ? 0 : 1;
 }

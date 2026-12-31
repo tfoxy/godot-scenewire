@@ -202,6 +202,14 @@ void lean_multimesh_allocate_data(void *self, RID multimesh, int instances, int3
   if (rs::registry_on()) rs::registry_note_multimesh_allocate(multimesh.id, instances, format, colors, custom, indirect);
 }
 
+void lean_multimesh_allocate_data_direct(void *self, RID multimesh, int instances, int32_t format,
+                                  bool colors, bool custom) {
+  bump(kMultimeshAllocateData);
+  original<decltype(&lean_multimesh_allocate_data_direct)>(kMultimeshAllocateData)(
+      self, multimesh, instances, format, colors, custom);
+  if (rs::registry_on()) rs::registry_note_multimesh_allocate(multimesh.id, instances, format, colors, custom, false);
+}
+
 void lean_multimesh_set_mesh(void *self, RID multimesh, RID mesh) {
   bump(kMultimeshSetMesh);
   original<FnSetMaterial>(kMultimeshSetMesh)(self, multimesh, mesh);
@@ -600,7 +608,10 @@ void *lean_hook(HookId id) {
   case kCanvasTextureSetChannel: return as_ptr(&LeanThunk<kCanvasTextureSetChannel, &lean_canvas_texture_set_channel>::call);
   case kCanvasTextureSetTextureFilter: return as_ptr(&LeanThunk<kCanvasTextureSetTextureFilter, &lean_canvas_texture_set_texture_filter>::call);
   case kCanvasTextureSetTextureRepeat: return as_ptr(&LeanThunk<kCanvasTextureSetTextureRepeat, &lean_canvas_texture_set_texture_repeat>::call);
-  case kMultimeshAllocateData: return as_ptr(&LeanThunk<kMultimeshAllocateData, &lean_multimesh_allocate_data>::call);
+  case kMultimeshAllocateData:
+    if (engine_profile().short_canvas_and_multimesh_calls)
+      return as_ptr(&LeanThunk<kMultimeshAllocateData, &lean_multimesh_allocate_data_direct>::call);
+    return as_ptr(&LeanThunk<kMultimeshAllocateData, &lean_multimesh_allocate_data>::call);
   case kMultimeshSetMesh: return as_ptr(&LeanThunk<kMultimeshSetMesh, &lean_multimesh_set_mesh>::call);
   case kParticlesSetMode: return as_ptr(&LeanThunk<kParticlesSetMode, &lean_particles_set_mode>::call);
   case kParticlesSetEmitting: return as_ptr(&LeanThunk<kParticlesSetEmitting, &lean_particles_set_emitting>::call);

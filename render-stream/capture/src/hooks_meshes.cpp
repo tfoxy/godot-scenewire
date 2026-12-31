@@ -69,14 +69,15 @@ using FnMeshUpdateRegion = void (*)(void *, RID, int, int, const Vector<uint8_t>
 //    396: virtual RID mesh_create_from_surfaces(const Vector<SurfaceData> &, int) = 0;
 using FnMeshCreateFromSurfaces = RID (*)(void *, const Vector<SurfaceDataPrefix> *, int32_t);
 
-SurfaceView surface_view(const SurfaceDataPrefix &sd) {
+template <typename Surface>
+SurfaceView surface_view(const Surface &sd) {
   SurfaceView v;
   v.primitive = sd.primitive;
   v.format = sd.format;
   v.vertex_count = sd.vertex_count;
   v.index_count = sd.index_count;
   v.aabb = sd.aabb;
-  v.uv_scale = sd.uv_scale;
+  if constexpr (requires { sd.uv_scale; }) v.uv_scale = sd.uv_scale;
   v.vertex = sd.vertex_data.ptr();
   v.vertex_bytes = static_cast<size_t>(sd.vertex_data.size());
   v.attribute = sd.attribute_data.ptr();
@@ -200,7 +201,8 @@ rs::MeshSurfaceCopy copy_mesh_surface(const SurfaceView &sd, MeshSurfaceBuffer *
   return copy;
 }
 
-rs::MeshSurfaceCopy copy_mesh_surface(const SurfaceDataPrefix &sd, MeshSurfaceBuffer *buffer,
+template <typename Surface>
+rs::MeshSurfaceCopy copy_mesh_surface(const Surface &sd, MeshSurfaceBuffer *buffer,
                                       rs::PayloadPtr *payload_out) {
   return copy_mesh_surface(surface_view(sd), buffer, payload_out);
 }
@@ -303,10 +305,8 @@ RID hook_mesh_create(void *self) {
   return result;
 }
 
-void hook_mesh_add_surface(void *self, RID mesh, const SurfaceDataPrefix *surface) {
-  OffmainGuard inflight;
-
-  bump(kMeshAddSurface);
+template <typename Surface>
+GRC_HOOK_INLINE void record_mesh_add_surface(RID mesh, const Surface *surface) {
   if (surface != nullptr) {
     MeshSurfaceKey key;
     zero(&key);
@@ -340,7 +340,22 @@ void hook_mesh_add_surface(void *self, RID mesh, const SurfaceDataPrefix *surfac
     }
     resources().mesh_add_surface(tap_context(), mesh.id, input.copy, omit);
   }
+}
+
+void hook_mesh_add_surface(void *self, RID mesh, const SurfaceDataPrefix *surface) {
+  OffmainGuard inflight;
+
+  bump(kMeshAddSurface);
+  record_mesh_add_surface(mesh, surface);
   original<FnMeshAddSurface>(kMeshAddSurface)(self, mesh, surface);
+}
+
+void hook_mesh_add_compact_surface(void *self, RID mesh, const SurfaceData411 *surface) {
+  OffmainGuard inflight;
+
+  bump(kMeshAddSurface);
+  record_mesh_add_surface(mesh, surface);
+  original<decltype(&hook_mesh_add_compact_surface)>(kMeshAddSurface)(self, mesh, surface);
 }
 
 PodEntry<RegionKey> region(RID mesh, int surface, int offset, const Vector<uint8_t> *data) {
@@ -622,14 +637,8 @@ void hook_mesh_set_custom_aabb(void *self, RID mesh, const AABB *aabb) {
 // mesh storage (rsd.h:332-356), so neither mesh_create nor mesh_add_surface is called through the
 // vtable -- this is the ONLY place a loaded ArrayMesh's surfaces are seen. Each surface is copied,
 // classified and hashed exactly as a plain mesh_add_surface's is.
-RID hook_mesh_create_from_surfaces(void *self, const Vector<SurfaceDataPrefix> *surfaces,
-                                   int32_t blend_shape_count) {
-  OffmainGuard inflight;
-
-  bump(kMeshCreateFromSurfaces);
-  const RID result =
-      original<FnMeshCreateFromSurfaces>(kMeshCreateFromSurfaces)(self, surfaces, blend_shape_count);
-  registry_create(result.id, rs::RegistryKind::Mesh);
+template <typename Surface>
+GRC_HOOK_INLINE void record_mesh_create_from_surfaces(RID result, const Vector<Surface> *surfaces) {
   log_entry(&g_mesh_create_from_surfaces_calls,
            rids(result.id, surfaces != nullptr ? static_cast<uint64_t>(surfaces->size()) : 0));
   if (log_active()) {
@@ -658,6 +667,29 @@ RID hook_mesh_create_from_surfaces(void *self, const Vector<SurfaceDataPrefix> *
     }
     resources().mesh_create_from_surfaces(tap_context(), result.id, copies, omit);
   }
+}
+
+RID hook_mesh_create_from_surfaces(void *self, const Vector<SurfaceDataPrefix> *surfaces,
+                                   int32_t blend_shape_count) {
+  OffmainGuard inflight;
+
+  bump(kMeshCreateFromSurfaces);
+  const RID result =
+      original<FnMeshCreateFromSurfaces>(kMeshCreateFromSurfaces)(self, surfaces, blend_shape_count);
+  registry_create(result.id, rs::RegistryKind::Mesh);
+  record_mesh_create_from_surfaces(result, surfaces);
+  return result;
+}
+
+RID hook_mesh_create_from_compact_surfaces(void *self, const Vector<SurfaceData411> *surfaces,
+                                   int32_t blend_shape_count) {
+  OffmainGuard inflight;
+
+  bump(kMeshCreateFromSurfaces);
+  const RID result =
+      original<decltype(&hook_mesh_create_from_compact_surfaces)>(kMeshCreateFromSurfaces)(self, surfaces, blend_shape_count);
+  registry_create(result.id, rs::RegistryKind::Mesh);
+  record_mesh_create_from_surfaces(result, surfaces);
   return result;
 }
 
@@ -762,11 +794,17 @@ template <> void *thunk_ptr<kSkeletonBone>() { return as_ptr(&AttachmentThunk<kS
 template <> void *thunk_ptr<kSkeletonBase>() { return as_ptr(&AttachmentThunk<kSkeletonBase, &hook_skeleton_set_base_transform_2d>::call); }
 template <> void *thunk_ptr<kSkeletonBatch>() { return as_ptr(&AttachmentThunk<kSkeletonBatch, &hook_skeleton_set_bone_transforms_2d>::call); }
 template <> void *thunk_ptr<kMeshCreate>() { return as_ptr(&AttachmentThunk<kMeshCreate, &hook_mesh_create>::call); }
+void *mesh_add_compact_surface_thunk() {
+  return as_ptr(&AttachmentThunk<kMeshAddSurface, &hook_mesh_add_compact_surface>::call);
+}
 template <> void *thunk_ptr<kMeshAddSurface>() { return as_ptr(&AttachmentThunk<kMeshAddSurface, &hook_mesh_add_surface>::call); }
 template <> void *thunk_ptr<kMeshUpdateVertexRegion>() { return as_ptr(&AttachmentThunk<kMeshUpdateVertexRegion, &hook_mesh_update_vertex_region>::call); }
 template <> void *thunk_ptr<kMeshUpdateAttributeRegion>() { return as_ptr(&AttachmentThunk<kMeshUpdateAttributeRegion, &hook_mesh_update_attribute_region>::call); }
 template <> void *thunk_ptr<kMeshClear>() { return as_ptr(&AttachmentThunk<kMeshClear, &hook_mesh_clear>::call); }
 template <> void *thunk_ptr<kMeshSetCustomAabb>() { return as_ptr(&AttachmentThunk<kMeshSetCustomAabb, &hook_mesh_set_custom_aabb>::call); }
+void *mesh_create_from_compact_surfaces_thunk() {
+  return as_ptr(&AttachmentThunk<kMeshCreateFromSurfaces, &hook_mesh_create_from_compact_surfaces>::call);
+}
 template <> void *thunk_ptr<kMeshCreateFromSurfaces>() { return as_ptr(&AttachmentThunk<kMeshCreateFromSurfaces, &hook_mesh_create_from_surfaces>::call); }
 template <> void *thunk_ptr<kMeshUpdateSkinRegion>() { return as_ptr(&AttachmentThunk<kMeshUpdateSkinRegion, &hook_mesh_update_skin_region>::call); }
 template <> void *thunk_ptr<kMeshUpdateIndexRegion>() { return as_ptr(&AttachmentThunk<kMeshUpdateIndexRegion, &hook_mesh_update_index_region>::call); }

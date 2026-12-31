@@ -11,7 +11,8 @@
 # so nothing collides with a project that ships the addon itself. The project's copy is untouched.
 #
 # Inputs (-D): ADDON_DIR, GLUE, OUT_DIR. Outputs in OUT_DIR: rs_track_inject_script.gd (the
-# composed source, for tests) and rs_track_inject_script.h (the bytes and the addon digest), each
+# composed source), rs_track_inject_script_4_1.gd (without the unsupported warning annotation)
+# and rs_track_inject_script.h (the bytes, annotation range and addon digest), each
 # written only when its content changed so an unchanged addon rebuilds nothing.
 cmake_minimum_required(VERSION 3.20)
 
@@ -60,6 +61,18 @@ endfunction()
 
 write_if_changed("${OUT_DIR}/rs_track_inject_script.gd" "${script}")
 
+# CMake string offsets count bytes, as does the embedded UTF-8 source.
+string(REGEX MATCH "@warning_ignore_start\\([^)]*\\)\n" annotation "${glue}")
+if(annotation STREQUAL "")
+  message(FATAL_ERROR "embed_gsw_input: missing warning annotation")
+endif()
+string(FIND "${glue}" "${annotation}" warning_offset)
+string(LENGTH "${annotation}" warning_length)
+math(EXPR warning_end "${warning_offset} + ${warning_length}")
+string(SUBSTRING "${script}" 0 ${warning_offset} before)
+string(SUBSTRING "${script}" ${warning_end} -1 after)
+write_if_changed("${OUT_DIR}/rs_track_inject_script_4_1.gd" "${before}${after}")
+
 file(READ "${OUT_DIR}/rs_track_inject_script.gd" hex HEX)
 string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," bytes "${hex}")
 string(REGEX REPLACE "(0x[0-9a-f][0-9a-f],){24}" "\\0\n" bytes "${bytes}")
@@ -73,6 +86,9 @@ namespace live {
 
 // SHA-256 (lowercase hex) of the addon's *.gd files, concatenated in file-name order.
 inline constexpr char kBuiltinInjectAddonSha256[] = \"${addon_sha}\";
+
+inline constexpr unsigned kBuiltinInjectWarningOffset = ${warning_offset};
+inline constexpr unsigned kBuiltinInjectWarningLength = ${warning_length};
 
 // The composed GDScript source (UTF-8, no terminator).
 inline constexpr unsigned char kBuiltinInjectScript[] = {

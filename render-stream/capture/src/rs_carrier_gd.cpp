@@ -981,6 +981,10 @@ bool gd_carrier_class_register(std::string *why) {
   info.create_instance_func = &create_instance;
   info.free_instance_func = &free_instance;
   f.register_class(g_iface.library, cls.ptr(), parent.ptr(), &info);
+  if (!g_iface.class_error.empty()) {
+    *why = g_iface.class_error;
+    return false;
+  }
   for (const Method &m : methods()) register_method(cls.ptr(), m);
   register_signal(cls.ptr(), "started", {});
   register_signal(cls.ptr(), "stopped", {});

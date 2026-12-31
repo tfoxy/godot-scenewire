@@ -114,6 +114,7 @@ bash $S/build-basis-transcoder.sh
 
 `scripts/calibrate.sh --check` re-derives the committed 4.5.1 calibration records and diffs them.
 `scripts/check-calibration-4.7.2.sh` does the same for the 4.7.2 ABI table and Linux record, and checks the profile's CanvasTexture code patterns against the template.
+`scripts/check-calibration-4.1.1.sh` does the same for the 4.1.1 ABI table and Linux record.
 `scripts/verify-fork-calibration.sh ENGINE` judges whether that table, with the insertions under `calibration/forks/`, and the private layouts the capture reads hold for a fork of 4.7.2. It only reads the file and enables nothing; `scripts/test/self-test-fork-calibration.py --fork ENGINE` checks the verifier itself.
 On 4.7.2 the capture's `counters.json` also has `viewport_view_count_other` and `particle_residual_nonzero`: calls whose view count or residual time the wire does not carry.
 `scripts/prepare-textures.sh --cache <dir> (--project <dir> | --images <dir> | --list <file>)`
@@ -151,12 +152,13 @@ render-stream/scripts/run-lights-2d.sh \
 ### Supported engines
 
 The capture supports these builds on Linux x86-64. Any other engine refuses to arm with
-`fingerprint-mismatch`. Windows and macOS support is for 4.5.1 alone: neither was examined for 4.7.2,
-so both 4.7.2 builds are refused there.
+`fingerprint-mismatch`. Windows and macOS support is for 4.5.1 alone: neither was examined for 4.1.1
+or 4.7.2, so those builds are refused there.
 
 | Engine                                     | Chosen by                                                                                                            | Refused on it                     |
 | ------------------------------------------ | -------------------------------------------------------------------------------------------------------------------- | --------------------------------- |
 | Godot 4.5.1 official, and its MegaDot fork | version string                                                                                                       | nothing                           |
+| Godot 4.1.1 official                       | version string                                                                                                       | see [Godot 4.1.1](#godot-411)     |
 | Godot 4.7.2 official                       | version string                                                                                                       | audio hooks                       |
 | One fork of Godot 4.7.2, four calls added  | version string `Godot Engine v4.7.2.stable.custom_build` and GNU build ID `e8990dcbf06af83ac5afcfef1d5a0bc494eed6c1` | audio hooks, CanvasTexture lookup |
 
@@ -186,6 +188,44 @@ Audio hooks are off on 4.7.2 because its audio driver ABI is not reproduced. On 
 
 4.7.2 adds uncompressed image formats that the wire has no names for. A texture in one of them is
 refused by name and the rest of the stream continues.
+
+#### Godot 4.1.1
+
+Godot 4.1.1 has its own extension descriptor, `capture/build/render_stream_capture_4_1.gdextension`,
+and needs its saved record: set `GRC_CALIBRATION` to
+`calibration/godot-4.1.1-stable-linux-release.json`. Deriving the record in the running game does not
+work there. Load the extension from a script, after the SceneTree exists. A load without one, for
+example through the project's extension list, is refused as `frame-callback-unavailable`.
+
+Two runners check this engine with the cached official files:
+`capture/test/rs_engine_411_lifecycle.sh <descriptor>` starts, arms, detaches and ends the capture,
+with and without draws, and `scripts/run-engine-411.sh --engine 4.1.1 --out <empty dir>` compares each
+published state with the pixels drawn.
+
+Every outermost draw publishes one state, so two draws in one process frame give two transactions.
+As on the other engines, a change made in a `frame_post_draw` handler goes out with the draw that has
+just ended, although that draw did not show it.
+
+Viewers are served only while the host draws. When it stops drawing, for example with its window
+minimized, in low-processor mode or with the render loop off, a viewer that joins gets no picture and no
+error until the next draw, and a viewer that was not ready for the last drawn state keeps the one before
+it. A `--headless` host never draws by itself on 4.1.1, so it must call
+`RenderingServer.force_draw()` to send anything.
+
+Not supported on 4.1.1:
+
+| What                                                 | What happens                                                                                          |
+| ---------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| A renderer on its own thread                         | refused as `render-thread-separate`                                                                   |
+| `GRC_RIGID3D` version 2, `GRC_CANVAS2D`              | refused by name                                                                                       |
+| MultiMeshes and particles in the 2D canvas           | the item is reported as `unsupported-op`, and the rest of the stream continues                        |
+| Meshes with 3D positions or normals in the 2D canvas | refused as `mesh-format`                                                                              |
+| SubViewport contents                                 | the session says `"viewports": "unavailable"`                                                         |
+| Resources loaded before capture, found by path       | the search is off (`census-unavailable`): a late stream can lack textures and fonts it saw only by ID |
+| A shader that already existed and has a `#` line     | refused as `shader-adopt-include`                                                                     |
+| CanvasTexture lookup in the engine's storage         | off (`engine-not-examined`)                                                                           |
+| Audio hooks                                          | off: the audio driver ABI is not reproduced                                                           |
+| Three details of injected input                      | see [Godot 4.1](../docs/input.md#godot-41)                                                            |
 
 `GRC_CALIBRATION=<record.json>` selects the preferred offline calibration record. Its exact engine
 identity must match; an unreadable, invalid or mismatched record refuses to arm. A committed offline

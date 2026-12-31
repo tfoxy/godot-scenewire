@@ -19,6 +19,7 @@
 #include "abi.h"
 #include "hooks.h"
 #include "iface.h"
+#include "engine_profile.h"
 #include "rs_evict.h"
 #include "rs_item_meta.h"
 #include "rs_mirror.h"
@@ -231,6 +232,7 @@ enum VpBindId : int {
 
 extern GDExtensionMethodBindPtr g_bind[kBindCount];
 extern bool g_binds_resolved;
+extern void *g_callback_target;
 extern GDExtensionMethodBindPtr g_vp_bind[kVpBindCount];
 extern bool g_vp_binds_resolved;
 extern std::atomic<bool> g_vp_live;
@@ -246,6 +248,11 @@ extern std::mutex g_node_mutex;
 
 inline void ptrcall(BindId id, void *instance, const GDExtensionConstTypePtr *args, void *ret) {
   g_iface.object_method_bind_ptrcall(g_bind[id], instance, args, ret);
+}
+
+// A missing cache API leaves the caller's empty Ref untouched.
+inline void cached_ref(void *loader, const GDExtensionConstTypePtr *args, void *ret) {
+  if (g_bind[kLoaderGetCachedRef]) ptrcall(kLoaderGetCachedRef, loader, args, ret);
 }
 
 inline void vp_ptrcall(VpBindId id, void *instance, const GDExtensionConstTypePtr *args, void *ret) {
@@ -308,7 +315,7 @@ struct Tags {
     canvas_layer = tag("CanvasLayer");
     light = tag("Light2D");
     parallax_layer = tag("ParallaxLayer");
-    parallax2d = tag("Parallax2D");
+    parallax2d = engine_profile().legacy_scene_api ? nullptr : tag("Parallax2D");
     canvas_modulate = tag("CanvasModulate");
     canvas_group = tag("CanvasGroup");
     back_buffer_copy = tag("BackBufferCopy");
@@ -552,6 +559,7 @@ struct ImageShape {
   bool mipmaps = false;
   const std::uint8_t *data = nullptr;
   std::int64_t level0_bytes = -1;
+  ImageBytes pixels;
 };
 
 ImageShape shape_of(void *image);

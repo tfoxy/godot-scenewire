@@ -86,20 +86,20 @@ void hooks_init_image_binds() {
   g_image_binds.get_width = method_bind("Image", "get_width", 3905245786LL);
   g_image_binds.get_height = method_bind("Image", "get_height", 3905245786LL);
   g_image_binds.get_format = method_bind("Image", "get_format", 3847873762LL);
-  g_image_binds.get_data_size = method_bind("Image", "get_data_size", 3905245786LL);
+  if (!g_iface.image_get_data)
+    g_image_binds.get_data_size = method_bind("Image", "get_data_size", 3905245786LL);
   g_image_binds.available = g_image_binds.get_width != nullptr &&
                             g_image_binds.get_height != nullptr &&
                             g_image_binds.get_format != nullptr &&
-                            g_image_binds.get_data_size != nullptr;
-  // Gate 2 (G2a): has_mipmaps (hash from the same dump) and the image_ptr
-  // interface function complete what a payload copy needs.
+                            (g_image_binds.get_data_size || g_iface.image_get_data);
+  // Payloads also need the mipmap flag and access to the bytes.
   g_image_binds.has_mipmaps = method_bind("Image", "has_mipmaps", 36873697LL);
   // G8kw: optional; without it a texture worker is never used (the copy stays synchronous).
   g_image_binds.duplicate = method_bind("Resource", "duplicate", 482882304LL);
   g_image_binds.texture_2d_get = method_bind("RenderingServer", "texture_2d_get", 4206205781LL);
   g_image_binds.payload_available = g_image_binds.available &&
                                     g_image_binds.has_mipmaps != nullptr &&
-                                    g_iface.image_ptr != nullptr;
+                                    g_iface.image_access();
 }
 
 bool hooks_image_details_available() { return g_image_binds.available; }
@@ -775,6 +775,19 @@ namespace {
 // signature differs between engines has one thunk per signature; kSpecs holds 4.5.1's.
 void *hook_for_engine(const HookSpec &spec) {
   const EngineProfile &engine = engine_profile();
+  if (engine.short_canvas_and_multimesh_calls) {
+    switch (spec.id) {
+      case kAddRect: return add_rect_no_aa_thunk();
+      case kAddCircle: return add_circle_no_aa_thunk();
+      case kAddMultiline: return add_multiline_no_aa_thunk();
+      case kMultimeshAllocateData: return multimesh_allocate_data_direct_thunk();
+      default: break;
+    }
+  }
+  if (engine.compact_surface) {
+    if (spec.id == kMeshAddSurface) return mesh_add_compact_surface_thunk();
+    if (spec.id == kMeshCreateFromSurfaces) return mesh_create_from_compact_surfaces_thunk();
+  }
   if (spec.id == kViewportSetSize && engine.viewport_size_has_view_count) {
     return viewport_set_size_views_thunk();
   }

@@ -57,7 +57,7 @@ void color_ptrcall(GDExtensionMethodBindPtr, GDExtensionObjectPtr, const GDExten
 std::uint64_t address_of(void (*function)()) { return reinterpret_cast<std::uint64_t>(function); }
 
 // The RTTI and both vtables a table describes, in one read-only mapping that stands for the
-// engine's image. Object's slots hold code; a pure virtual of the abstract class is null.
+// engine's image. A code placeholder can coexist with null Object destructor entries.
 struct Server {
   std::size_t object_prefix;
   std::uint64_t *page = nullptr;
@@ -66,7 +66,8 @@ struct Server {
   grc::ProcessFingerprint fp;
 
   explicit Server(const grc::AbiTable &table, const char *version = kForkVersion,
-                  const char *build = kForkBuild, std::size_t prefix = 22)
+                  const char *build = kForkBuild, std::size_t prefix = 22,
+                  grc::Calibration *record = nullptr)
       : object_prefix(prefix) {
     const std::size_t slots = prefix + table.new_virtuals.size();
     const std::size_t abstract = 64, concrete = abstract + slots + 8;
@@ -85,9 +86,11 @@ struct Server {
     page[42] = address(32);
     page[abstract + 1] = address(32);
     page[concrete + 1] = address(40);
+    const bool code = record && record->placeholder_kind == "code";
     for (std::size_t i = 0; i < slots; ++i) {
       const bool pure = i >= prefix && table.new_virtuals[i - prefix].pure;
-      page[abstract + 2 + i] = pure ? 0 : address_of(&engine_code);
+      page[abstract + 2 + i] = pure ? (code ? address_of(&engine_code) : 0) : address_of(&any_slot);
+      if (code && (i == prefix - 2 || i == prefix - 1)) page[abstract + 2 + i] = 0;
       page[concrete + 2 + i] = address_of(&any_slot);
     }
     for (const auto &[key, index] : table.wanted_slots) {
@@ -105,6 +108,11 @@ struct Server {
     fp.build_id = build;
     fp.exe_path = "/fixture/engine";
     fp.load_bias = address(0) - 0x1000;
+    if (record) {
+      record->abstract_vtable_vaddr = address(abstract) - fp.load_bias;
+      record->concrete_vtable_vaddr = address(concrete) - fp.load_bias;
+      if (code) record->pure_placeholder = address_of(&engine_code) - fp.load_bias;
+    }
     fp.pie = true;
     for (const std::uint64_t code : {address_of(&engine_code), address_of(&any_slot),
                                      reinterpret_cast<std::uint64_t>(&clear_color)}) {
@@ -198,6 +206,54 @@ std::int64_t &slot_of(grc::Calibration &calib, const std::string &name) {
   check(false, "the record names " + name);
   static std::int64_t none = -1;
   return none;
+}
+
+void official_411() {
+  using namespace grc;
+  const char *version = "Godot Engine v4.1.1.stable.official";
+  const auto *profile = engine_profile_for_identity(version, "", "linux-x86_64");
+  check(profile && profile->id == "4.1.1", "official 4.1.1 on Linux");
+  check(!engine_profile_for_identity(version, "", "windows-x86_64") &&
+            !engine_profile_for_version("Godot Engine v4.1.1.stable.mono.official") &&
+            !engine_profile_for_version("Godot Engine v4.1.1.stable.custom_build"),
+        "only official Linux 4.1.1");
+  const auto table = load("godot-4.1.1-rendering-server.json");
+  Calibration record;
+  std::string error;
+  if (!load_calibration(std::string(GRC_CALIBRATION_DIR) + "/godot-4.1.1-stable-linux-release.json",
+                        &record, &error)) {
+    check(false, error);
+    return;
+  }
+  check(record.placeholder_kind == "code" && record.pure_placeholder == 0x385bc50,
+        "4.1.1 has a code placeholder");
+  check(table.wanted_slots.size() == 162 && profile && profile->slot_total == 162,
+        "4.1.1 table and profile have 162 slots");
+  for (const auto &[key, index] : table.wanted_slots) {
+    check(record.slot(key) == index + 21, "4.1.1 record matches table for " + key);
+  }
+  Server server(table, version, "", 21, &record);
+  passes(live(record, server, server.fp), "4.1.1 committed slots match the profile");
+  auto moved = record;
+  ++slot_of(moved, "canvas_item_add_rect");
+  refused(live(moved, server, server.fp), "slot-mask-mismatch", "canvas_item_add_rect is at",
+          "4.1.1 moved slot");
+  auto extra = record;
+  extra.slots.emplace_back("shader_create_from_code", 42);
+  refused(live(extra, server, server.fp), "slot-mask-mismatch", "shader_create_from_code is absent in 4.1.1",
+          "4.1.1 absent call");
+  const auto omit_skeleton = [](Calibration &calib) {
+    std::erase_if(calib.slots, [](const auto &entry) { return entry.first == "skeleton_create"; });
+  };
+  omit_skeleton(record);
+  refused(live(record, server, server.fp), "slot-mask-mismatch", "161 slots, not 162",
+          "4.1.1 missing skeleton_create");
+
+  const auto old_table = load("godot-4.5.1-rendering-server.json");
+  Server old(old_table, "Godot Engine v4.5.1.stable.official", "", 23);
+  auto older = recorded(old.derive(old_table), old_table);
+  omit_skeleton(older);
+  passes(live(older, old, old.fp), "4.5.1 without skeleton_create");
 }
 
 // Official 4.7.2 is held to the slots of its committed table, whichever path calibrates it.
@@ -346,7 +402,7 @@ void identities() {
   check(!kGodot472Fork.audio_hooks && !kGodot472Fork.canvas_storage_refusal.empty(), "refusals");
   check(kGodot472Fork.every_slot_required && !kGodot472.every_slot_required &&
             kGodot451.slots == nullptr,
-        "only the fork needs every slot, and 4.5.1 names none");
+        "the fork needs every slot, and 4.5.1 names none");
   check(kGodot472.canvas_storage_refusal.empty() && kGodot451.canvas_storage_refusal.empty(),
         "official profiles refuse no lookup");
 }
@@ -454,6 +510,7 @@ int main() {
     }
   }
 
+  official_411();
   official_472();
   builds_of_451();
   platforms();

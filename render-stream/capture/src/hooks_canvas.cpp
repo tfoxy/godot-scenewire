@@ -242,10 +242,7 @@ bool known_first() {
 
 // --- gate -1 hooks -----------------------------------------------------------
 
-void hook_add_rect(void *self, RID item, const Rect2 *rect, const Color *color, bool antialiased) {
-  OffmainGuard inflight;
-
-  bump(kAddRect);
+GRC_HOOK_INLINE void record_add_rect(RID item, const Rect2 *rect, const Color *color, bool antialiased) {
   if (g_validation_logs && rect != nullptr && color != nullptr) {
     RectCapture capture = {item.id, *rect, *color, antialiased};
     std::lock_guard<std::mutex> lock(g_mutex);
@@ -265,7 +262,22 @@ void hook_add_rect(void *self, RID item, const Rect2 *rect, const Color *color, 
   if (streaming() && rect != nullptr && color != nullptr) {
     mirror().add_rect(item.id, to_rect(*rect), to_color(*color), antialiased, current_frame());
   }
+}
+
+void hook_add_rect(void *self, RID item, const Rect2 *rect, const Color *color, bool antialiased) {
+  OffmainGuard inflight;
+
+  bump(kAddRect);
+  record_add_rect(item, rect, color, antialiased);
   original<FnAddRect>(kAddRect)(self, item, rect, color, antialiased);
+}
+
+void hook_add_rect_no_aa(void *self, RID item, const Rect2 *rect, const Color *color) {
+  OffmainGuard inflight;
+
+  bump(kAddRect);
+  record_add_rect(item, rect, color, false);
+  original<decltype(&hook_add_rect_no_aa)>(kAddRect)(self, item, rect, color);
 }
 
 void hook_add_texture_rect(void *self, RID item, const Rect2 *rect, RID texture, bool tile,
@@ -604,11 +616,8 @@ void hook_add_polyline(void *self, RID item, const Vector<Point2> *points,
   original<FnAddPolyline>(kAddPolyline)(self, item, points, colors, width, antialiased);
 }
 
-void hook_add_circle(void *self, RID item, const Point2 *position, float radius,
+GRC_HOOK_INLINE void record_add_circle(RID item, const Point2 *position, float radius,
                      const Color *color, bool antialiased) {
-  OffmainGuard inflight;
-
-  bump(kAddCircle);
   if (streaming() && position != nullptr && color != nullptr) {
     mirror().add_circle(item.id, to_point(*position), radius, to_color(*color), antialiased,
                         current_frame());
@@ -623,7 +632,24 @@ void hook_add_circle(void *self, RID item, const Point2 *position, float radius,
     key.antialiased = antialiased;
     log_entry(&g_circles, pod(key));
   }
+}
+
+void hook_add_circle(void *self, RID item, const Point2 *position, float radius,
+                     const Color *color, bool antialiased) {
+  OffmainGuard inflight;
+
+  bump(kAddCircle);
+  record_add_circle(item, position, radius, color, antialiased);
   original<FnAddCircle>(kAddCircle)(self, item, position, radius, color, antialiased);
+}
+
+void hook_add_circle_no_aa(void *self, RID item, const Point2 *position, float radius,
+                     const Color *color) {
+  OffmainGuard inflight;
+
+  bump(kAddCircle);
+  record_add_circle(item, position, radius, color, false);
+  original<decltype(&hook_add_circle_no_aa)>(kAddCircle)(self, item, position, radius, color);
 }
 
 PodEntry<ItemTransformKey> item_transform(RID item, const Transform2D &transform) {
@@ -725,11 +751,8 @@ void hook_set_material(void *self, RID item, RID material) {
 // :771-784) reach this hook, which was unhooked before calibrator 7 and silently dropped both
 // (rs-gate5-geometry-engine-facts). Typed unsupported until /4; since G5d the /4 add_multiline
 // command (whole arrays); counters.json is truncated like every other optional geometry op.
-void hook_add_multiline(void *self, RID item, const Vector<Point2> *points,
+GRC_HOOK_INLINE void record_add_multiline(RID item, const Vector<Point2> *points,
                         const Vector<Color> *colors, float width, bool antialiased) {
-  OffmainGuard inflight;
-
-  bump(kAddMultiline);
   if (streaming()) {
     mirror().add_polyline(item.id, whole_points(points), whole_colors(colors), width, antialiased,
                           /*multiline=*/true, current_frame());
@@ -743,7 +766,24 @@ void hook_add_multiline(void *self, RID item, const Vector<Point2> *points,
     entry.antialiased = antialiased;
     log_entry(&g_multilines, std::move(entry));
   }
+}
+
+void hook_add_multiline(void *self, RID item, const Vector<Point2> *points,
+                        const Vector<Color> *colors, float width, bool antialiased) {
+  OffmainGuard inflight;
+
+  bump(kAddMultiline);
+  record_add_multiline(item, points, colors, width, antialiased);
   original<FnAddPolyline>(kAddMultiline)(self, item, points, colors, width, antialiased);
+}
+
+void hook_add_multiline_no_aa(void *self, RID item, const Vector<Point2> *points,
+                        const Vector<Color> *colors, float width) {
+  OffmainGuard inflight;
+
+  bump(kAddMultiline);
+  record_add_multiline(item, points, colors, width, false);
+  original<decltype(&hook_add_multiline_no_aa)>(kAddMultiline)(self, item, points, colors, width);
 }
 
 void hook_add_particles(void *self, RID item, RID particles, RID texture) {
@@ -1034,6 +1074,9 @@ void hook_add_clip_ignore(void *self, RID item, bool ignore) {
 
 namespace hooks_impl {
 
+void *add_rect_no_aa_thunk() {
+  return as_ptr(&AttachmentThunk<kAddRect, &hook_add_rect_no_aa>::call);
+}
 template <> void *thunk_ptr<kAddRect>() { return as_ptr(&AttachmentThunk<kAddRect, &hook_add_rect>::call); }
 template <> void *thunk_ptr<kAddTextureRect>() { return as_ptr(&AttachmentThunk<kAddTextureRect, &hook_add_texture_rect>::call); }
 template <> void *thunk_ptr<kAddTextureRectRegion>() { return as_ptr(&AttachmentThunk<kAddTextureRectRegion, &hook_add_texture_rect_region>::call); }
@@ -1046,6 +1089,9 @@ template <> void *thunk_ptr<kAddNinePatch>() { return as_ptr(&AttachmentThunk<kA
 template <> void *thunk_ptr<kAddPrimitive>() { return as_ptr(&AttachmentThunk<kAddPrimitive, &hook_add_primitive>::call); }
 template <> void *thunk_ptr<kAddLine>() { return as_ptr(&AttachmentThunk<kAddLine, &hook_add_line>::call); }
 template <> void *thunk_ptr<kAddPolyline>() { return as_ptr(&AttachmentThunk<kAddPolyline, &hook_add_polyline>::call); }
+void *add_circle_no_aa_thunk() {
+  return as_ptr(&AttachmentThunk<kAddCircle, &hook_add_circle_no_aa>::call);
+}
 template <> void *thunk_ptr<kAddCircle>() { return as_ptr(&AttachmentThunk<kAddCircle, &hook_add_circle>::call); }
 template <> void *thunk_ptr<kAddSetTransform>() { return as_ptr(&AttachmentThunk<kAddSetTransform, &hook_add_set_transform>::call); }
 template <> void *thunk_ptr<kSetTransform>() { return as_ptr(&AttachmentThunk<kSetTransform, &hook_set_transform>::call); }
@@ -1067,6 +1113,9 @@ template <> void *thunk_ptr<kSetDefaultTextureFilter>() { return as_ptr(&Attachm
 template <> void *thunk_ptr<kSetDefaultTextureRepeat>() { return as_ptr(&AttachmentThunk<kSetDefaultTextureRepeat, &hook_set_default_texture_repeat>::call); }
 template <> void *thunk_ptr<kAddLcdTextureRectRegion>() { return as_ptr(&AttachmentThunk<kAddLcdTextureRectRegion, &hook_add_lcd_texture_rect_region>::call); }
 template <> void *thunk_ptr<kAddClipIgnore>() { return as_ptr(&AttachmentThunk<kAddClipIgnore, &hook_add_clip_ignore>::call); }
+void *add_multiline_no_aa_thunk() {
+  return as_ptr(&AttachmentThunk<kAddMultiline, &hook_add_multiline_no_aa>::call);
+}
 template <> void *thunk_ptr<kAddMultiline>() { return as_ptr(&AttachmentThunk<kAddMultiline, &hook_add_multiline>::call); }
 template <> void *thunk_ptr<kAddParticles>() { return as_ptr(&AttachmentThunk<kAddParticles, &hook_add_particles>::call); }
 template <> void *thunk_ptr<kAddAnimationSlice>() { return as_ptr(&AttachmentThunk<kAddAnimationSlice, &hook_add_animation_slice>::call); }

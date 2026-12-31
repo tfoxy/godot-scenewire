@@ -581,10 +581,19 @@ void scenario_note(uint64_t instance, uint64_t scenario) {
 }  // namespace hooks_impl
 
 namespace {
+void (*g_after_draw)() = nullptr;
+#if SCENEWIRE_DEV_PATHS
+void (*g_before_draw)() = nullptr;
+#endif
 int g_draw_depth = 0;  // main thread; a frame_pre_draw handler can call force_draw
 }
 
 bool hooks_in_draw() { return g_draw_depth != 0; }
+
+void hooks_set_after_draw(void (*callback)()) { g_after_draw = callback; }
+#if SCENEWIRE_DEV_PATHS
+void hooks_set_before_draw(void (*callback)()) { g_before_draw = callback; }
+#endif
 
 namespace {
 
@@ -609,9 +618,16 @@ void hook_draw(void *self, bool swap_buffers, double frame_step) {
   if (main) {
     ++g_draw_depth;
     rs::shader_clock_draw(frame_step);
+#if SCENEWIRE_DEV_PATHS
+    if (g_draw_depth == 1 && g_before_draw) g_before_draw();
+#endif
   }
   original<FnDraw>(kDraw)(self, swap_buffers, frame_step);
-  if (main) --g_draw_depth;
+  if (main) {
+    // The callback still runs inside this hook, so hooks_in_draw() must hold for it too.
+    if (g_draw_depth == 1 && g_after_draw) g_after_draw();
+    --g_draw_depth;
+  }
 }
 
 void hook_viewport_set_default_texture_filter(void *self, RID viewport, int32_t filter) {

@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import synth
@@ -62,6 +63,78 @@ def main():
         root = Path(temp)
         header = root / "fixture.h"
         synth.fixture_header(header)
+        def older_header(keep=None, omit=None):
+            text = header.read_text()
+            for name in calibrate.ABSENT_SLOTS["4.1.1"]:
+                if name != keep:
+                    text = text.replace(f" {name}(", f" replacement_{name}(")
+            if omit:
+                text = text.replace(f" {omit}(", f" replacement_{omit}(")
+            path = root / "older.h"
+            path.write_text(text)
+            return path
+
+        def unlisted_absence():
+            result = invoke("--emit-abi-table", "--absent-set", "4.1.1",
+                            "--header", older_header(omit="skeleton_create"), tool=args.tool)
+            require(result.returncode == 2 and "skeleton_create not declared" in result.stderr, result.stderr)
+
+        def listed_but_declared():
+            result = invoke("--emit-abi-table", "--absent-set", "4.1.1",
+                            "--header", older_header(keep="shader_create_from_code"), tool=args.tool)
+            require(result.returncode == 2 and "shader_create_from_code declared" in result.stderr, result.stderr)
+
+        def wrong_engine():
+            binary = root / "other-engine"
+            synth.build(binary, "elf")
+            result = invoke("--binary", binary, "--absent-set", "4.1.1",
+                            "--header", older_header(), tool=args.tool)
+            require(result.returncode == 2 and "requires Godot Engine v4.1.1.stable.official" in result.stderr,
+                    result.stderr)
+
+        test("unlisted absence", unlisted_absence)
+        test("listed but declared", listed_but_declared)
+        test("absence set on another engine", wrong_engine)
+
+        def optional_direct_call():
+            binary = root / "direct-call"
+            synth.build(binary, "elf-code")
+            args_411 = argparse.Namespace(
+                binary=str(binary), header=str(older_header()), abstract_class="RenderingServer",
+                concrete_class="RenderingServerDefault", define=[], version_name=calibrate.DEFAULT_VERSION_NAME,
+                flavor="auto", absent_set="4.1.1")
+            hit = {"key": "skeleton_create", "family": "skeletons", "direct_calls": 1, "sites": ["0x1"]}
+            census = {"devirtualized_slots": [hit], "dropped_families": ["skeletons"]}
+            with patch.object(calibrate, "check_absent_version"), \
+                    patch.object(calibrate.call_census, "run", return_value=census):
+                try:
+                    calibrate.build_record(args_411)
+                except calibrate.CalibrationError as exc:
+                    require("skeleton_create" in str(exc), str(exc))
+                else:
+                    require(False, "a record without skeleton_create was written")
+
+        test("optional direct call with an absence set", optional_direct_call)
+
+        def null_destructors():
+            binary = root / "elf-code"
+            synth.build(binary, "elf-code")
+            result = invoke("--binary", binary, "--header", header, tool=args.tool)
+            require(result.returncode == 0, result.stderr)
+            rs = json.loads(result.stdout)["rendering_server"]
+            require(rs["object_prefix"] == synth.PREFIX and rs["placeholder_kind"] == "code", rs)
+
+        def null_header_slot():
+            binary = root / "elf-code-null"
+            synth.build(binary, "elf-code-null")
+            result = invoke("--binary", binary, "--header", header, tool=args.tool)
+            first = next(i for i, (_, pure) in enumerate(synth.declarations()) if pure)
+            require(result.returncode == 2 and f"null at slot {synth.PREFIX + first}" in result.stderr,
+                    result.stderr)
+
+        test("ELF code placeholder with null destructors", null_destructors)
+        test("ELF code placeholder with null header slot", null_header_slot)
+
         for variant in ("elf", "elf-pie", "pe-null", "pe-code"):
             binary = root / variant
             facts = synth.build(binary, variant)

@@ -151,6 +151,7 @@ struct State {
   std::string reason = "not-initialized";
 
   uint64_t frames_total = 0;
+  bool draw_pending = false;  // process_frame ran and no draw has returned yet
   uint64_t frames_armed = 0;
 
   std::string display_server;
@@ -281,6 +282,7 @@ struct Stream {
   uint64_t retained_bytes_max = 0;
   uint64_t spurious_frame = 0;
 #if SCENEWIRE_DEV_PATHS
+  bool publish_before_draw = false;
   // Gate 2 (G2a): evidence/resources.jsonl, the texture hook log
   // (rs_resource_log.h), written whenever a stream is enabled.
   std::FILE *resources_file = nullptr;
@@ -733,6 +735,13 @@ void on_startup();
 void on_shutdown();
 
 void on_frame();
+void on_process_frame();
+#if SCENEWIRE_DEV_PATHS
+void on_before_draw();
+#endif
+void on_after_draw();
+bool scene_frame_callback(bool connect);
+extern bool root_exit_connected;  // made at load only; without it nothing stops a late signal
 
 bool is_listener_sabotage(const char *kind);
 
@@ -928,13 +937,25 @@ inline bool siblings_started() {
   return g_siblings.started;
 }
 
-inline void attachment_callbacks(bool frame) {
+inline bool attachment_callbacks(bool frame) {
+  if (g_iface.object_callbacks) {
+    if (frame == g_frame_registered) return true;
+    if (!g_root_finalized && !scene_frame_callback(frame)) return false;
+    hooks_set_after_draw(frame ? on_after_draw : nullptr);
+#if SCENEWIRE_DEV_PATHS
+    hooks_set_before_draw(frame ? on_before_draw : nullptr);
+#endif
+    g_frame_registered = frame;
+    return true;
+  }
+  if (!g_iface.register_main_loop_callbacks) return false;
   GDExtensionMainLoopCallbacks callbacks = {};
   callbacks.startup_func = on_startup;
   callbacks.shutdown_func = on_shutdown;
   callbacks.frame_func = frame ? on_frame : nullptr;
   g_iface.register_main_loop_callbacks(g_iface.library, &callbacks);
   g_frame_registered = frame;
+  return true;
 }
 
 

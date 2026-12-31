@@ -343,6 +343,7 @@ StringName &property_list_changed_name() {
 }  // namespace
 
 bool filter_watch(std::uint64_t instance_id, std::uint64_t rid) {
+  if (!g_iface.callable_custom_create2) return false;
   if (g_filter_watches.find(instance_id) != g_filter_watches.end()) {
     return true;
   }

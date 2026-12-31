@@ -131,7 +131,9 @@ ImageShape shape_of(void *image) {
   out.height = get_int(kImageGetHeight, image);
   out.format = get_int(kImageGetFormat, image);
   out.mipmaps = get_bool(kImageHasMipmaps, image);
-  out.data = g_iface.image_ptr(image);
+  out.pixels = image_bytes(image, g_iface.image_get_data
+      ? image_shape_bytes(out.format, out.width, out.height, out.mipmaps) : -1);
+  out.data = out.pixels.data;
   out.level0_bytes = expected_data_bytes(out.format, out.width, out.height, false);
   return out;
 }
@@ -158,7 +160,7 @@ void census_path(void *loader, const std::string &path) {
     return;
   }
   RefSlot res;
-  ptrcall(kLoaderGetCachedRef, loader, args, &res.slot);
+  cached_ref(loader, args, &res.slot);
   void *object = res.object();
   if (object == nullptr) {
     return;
@@ -334,6 +336,10 @@ namespace rs_adopt_impl {
 // Caller holds g_res_mutex for this slice only. Even an expired deadline performs one
 // unit, so arbitrarily small budgets make progress. Listings yield between entry batches.
 bool census_step_locked(std::uint64_t deadline, std::uint64_t (*clock)()) {
+  if (!g_bind[kLoaderListDirectory] || !g_bind[kLoaderGetCachedRef]) {
+    g_res_stats.census_listing_mode = "census-unavailable";
+    return false;
+  }
   if (g_census.built) return true;
   const auto t0 = clock();
   auto &walk = g_census_walk;
@@ -464,7 +470,7 @@ bool census_compressed_at_reference(std::uint64_t rid) {
   ptrcall(kLoaderHasCached, loader, args, &cached);
   if (!cached) return false;
   RefSlot resource;
-  ptrcall(kLoaderGetCachedRef, loader, args, &resource.slot);
+  cached_ref(loader, args, &resource.slot);
   void *object = resource.object();
   void *tag = Tags::tag("CompressedTexture2D");
   if (!object || !tag || !as(object, tag) || get_rid(kResourceGetRid, object) != rid) return false;
@@ -489,7 +495,7 @@ void revalidate_census_fonts() {
       ptrcall(kLoaderHasCached, loader, args, &cached);
       if (!cached) continue;
       RefSlot resource;
-      ptrcall(kLoaderGetCachedRef, loader, args, &resource.slot);
+      cached_ref(loader, args, &resource.slot);
       void *object = resource.object();
       if (!object) continue;
       if (!as(object, font_tag)) continue;
@@ -524,6 +530,10 @@ void revalidate_census_fonts() {
 void adopt_census_attach(bool dummy_host) {
   if (dummy_host) return;
   std::lock_guard<std::mutex> lock(g_res_mutex);
+  if (engine_profile().legacy_scene_api) {
+    g_res_stats.census_listing_mode = "census-unavailable";
+    return;
+  }
   if (!g_census.built) g_census_wanted.store(true, std::memory_order_relaxed);
 }
 

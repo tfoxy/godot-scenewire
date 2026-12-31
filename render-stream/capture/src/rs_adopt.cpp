@@ -404,6 +404,32 @@ const BindSpec kBinds[kBindCount] = {
     {"Object", "has_method", 2619796661LL},                       // (StringName) -> bool
 };
 
+// Entries absent from this table retain the current signature and requirement.
+// An unavailable method disables the operation that depends on it. An inapplicable
+// method describes state this engine cannot have.
+enum class BindChange { Hash, Inapplicable, Unavailable, RawFilter };
+struct SceneBindChange {
+  BindId id;
+  BindChange change;
+  std::int64_t hash = 0;
+};
+constexpr SceneBindChange kLegacySceneBinds[] = {
+    {kObjectConnect, BindChange::Hash, 1469446357LL},
+    {kDirBegin, BindChange::Hash, 2018049411LL},
+    {kRsShaderGetDefaultTexture, BindChange::Hash, 2523186822LL},
+    {kShaderGetDefaultTextureParameter, BindChange::Hash, 3823812009LL},
+    {kParallax2dGetRepeatSize, BindChange::Inapplicable},
+    {kParallax2dGetRepeatTimes, BindChange::Inapplicable},
+    {kRsCanvasItemGetInstanceShaderParameterList, BindChange::Inapplicable},
+    {kRsCanvasItemGetInstanceShaderParameter, BindChange::Inapplicable},
+    {kRsCanvasItemGetInstanceShaderParameterDefault, BindChange::Inapplicable},
+    {kRsMultimeshGetCustomAabb, BindChange::Inapplicable},
+    {kControlGetMouseFilterWithOverride, BindChange::RawFilter},
+    {kLoaderGetCachedRef, BindChange::Unavailable},
+    {kLoaderListDirectory, BindChange::Unavailable},
+    {kResourceSetPathCache, BindChange::Unavailable},
+};
+
 const BindSpec kVpBinds[kVpBindCount] = {
     {"RenderingServer", "viewport_get_update_mode", 3803901472LL},  // (RID) -> ViewportUpdateMode
     {"SubViewport", "get_size", 3690982128LL},                      // -> Vector2i
@@ -458,7 +484,7 @@ bool resolve_binds(std::string *missing) {
   if (g_iface.classdb_get_method_bind == nullptr || g_iface.object_method_bind_ptrcall == nullptr ||
       g_iface.classdb_get_class_tag == nullptr || g_iface.object_cast_to == nullptr ||
       g_iface.ref_get_object == nullptr || g_iface.ref_set_object == nullptr ||
-      g_iface.image_ptr == nullptr || g_iface.variant_get_ptr_constructor == nullptr ||
+      !g_iface.image_access() || g_iface.variant_get_ptr_constructor == nullptr ||
       g_iface.variant_get_ptr_destructor == nullptr ||
       g_iface.get_variant_to_type_constructor == nullptr ||
       g_iface.get_variant_from_type_constructor == nullptr || g_iface.variant_destroy == nullptr ||
@@ -466,7 +492,7 @@ bool resolve_binds(std::string *missing) {
       g_iface.array_operator_index_const == nullptr ||
       g_iface.string_new_with_utf8_chars == nullptr || g_iface.string_to_utf8_chars == nullptr ||
       g_iface.classdb_construct_object2 == nullptr || g_iface.object_destroy == nullptr ||
-      g_iface.callable_custom_create2 == nullptr ||
+      (!g_iface.object_callbacks && g_iface.callable_custom_create2 == nullptr) ||
       g_iface.object_get_instance_from_id == nullptr || g_iface.get_godot_version2 == nullptr) {
     *missing = "GDExtension interface (method binds, cast_to, refs, variants, arrays, objects, "
                "callables)";
@@ -474,9 +500,18 @@ bool resolve_binds(std::string *missing) {
   }
   for (int i = 0; i < kBindCount; ++i) {
     if (i == kItemGetLightMask) continue;  // resolved only for a version 3 adoption
-    if (g_bind[i] == nullptr) {
-      g_bind[i] = method_bind(kBinds[i].cls, kBinds[i].method, kBinds[i].hash);
+    auto spec = kBinds[i];
+    if (engine_profile().legacy_scene_api) {
+      for (const auto &entry : kLegacySceneBinds) {
+        if (entry.id != i) continue;
+        if (entry.change == BindChange::Hash) spec.hash = entry.hash;
+        else if (entry.change == BindChange::RawFilter) g_bind[i] = g_bind[kControlGetMouseFilter];
+        else spec.method = nullptr;
+        break;
+      }
+      if (!spec.method) continue;
     }
+    if (!g_bind[i]) g_bind[i] = method_bind(spec.cls, spec.method, spec.hash);
     if (i >= kLoaderExtensions && i <= kDirNavigational) continue;
     if (g_bind[i] == nullptr) {
       *missing = std::string(kBinds[i].cls) + "." + kBinds[i].method;
@@ -488,6 +523,11 @@ bool resolve_binds(std::string *missing) {
 }
 
 bool resolve_vp_binds(std::string *missing) {
+  // This family lacks the HDR setter, so it never goes live. Fail closed if requested.
+  if (engine_profile().legacy_scene_api) {
+    *missing = "RenderingServer.viewport_get_update_mode";
+    return false;
+  }
   for (int i = 0; i < kVpBindCount; ++i) {
     if (g_vp_bind[i] == nullptr) {
       g_vp_bind[i] = method_bind(kVpBinds[i].cls, kVpBinds[i].method, kVpBinds[i].hash);
@@ -595,7 +635,7 @@ AdoptedItem read_item(void *node, void *item, void *parent_item, std::int32_t pa
     get_vector2(kParallaxLayerGetMirroring, node, a.mirroring_xy);
     a.mirroring = a.mirroring_xy[0] != 0.0f || a.mirroring_xy[1] != 0.0f;
   }
-  if (as(node, tags.parallax2d) != nullptr) {
+  if (tags.parallax2d && as(node, tags.parallax2d) != nullptr) {
     get_vector2(kParallax2dGetRepeatSize, node, a.repeat_xy);
     a.repeat_times = static_cast<std::int32_t>(get_int(kParallax2dGetRepeatTimes, node));
     a.repeat = a.repeat_xy[0] != 0.0f || a.repeat_xy[1] != 0.0f;
@@ -780,7 +820,17 @@ struct Walker {
 };
 }  // namespace
 
+namespace rs_adopt_impl {
+void *g_callback_target = nullptr;
+}
+
+void adopt_set_callback_target(void *target) { g_callback_target = target; }
+
 bool adopt_binds_ready(std::string *missing) {
+  if (g_iface.object_callbacks && !g_callback_target) {
+    if (missing) *missing = "SceneTree.node_added target";
+    return false;
+  }
   std::string what;
   bool ok = g_binds_resolved || resolve_binds(&what);
   // VS2: the viewport walk's binds count only when viewports are live.
@@ -1028,7 +1078,7 @@ AdoptedSurface read_viewport(void *vp, std::uint64_t enclosing, const Tags &tags
   s.snap_vertices = vp_bool(kVpSnapVertices, vp);
   s.canvas_xform = vp_xform(kVpGetCanvasTransform, vp);
   s.global_xform = vp_xform(kVpGetFinalTransform, vp);
-  s.hdr_2d = vp_bool(kVpIsUsingHdr2d, vp);
+  s.hdr_2d = g_vp_bind[kVpIsUsingHdr2d] && vp_bool(kVpIsUsingHdr2d, vp);
   s.msaa_2d = static_cast<std::int32_t>(vp_int(kVpGetMsaa2d, vp));
   s.world_canvas = world_canvas_of(vp);
   void *camera = nullptr;

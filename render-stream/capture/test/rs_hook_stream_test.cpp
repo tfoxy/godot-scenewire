@@ -1048,6 +1048,72 @@ void start_mesh_stream() {
   rs::resource_log().start(0, 1, true);
 }
 
+// The old allocation puts two 32-bit words immediately before the first element.
+template <typename T, size_t N>
+struct Array411 {
+  uint32_t refs = 1, count = N;
+  T data[N]{};
+  Vector<T> vector() const { return {0, data}; }
+};
+
+int test_surfaces_411() {
+  const int before = g_replace_failures;
+  select_engine_profile(kGodot411);
+  Calibration calib;
+  for (const auto &slot : kGodot411Slots) calib.slots.emplace_back(slot.name, slot.slot);
+  HookPlan plan;
+  expect(hooks_plan(calib, &plan), "plan both 4.1.1 mesh calls");
+  const auto hook = [&](const char *name, auto fn) {
+    for (const auto &r : plan.replacements) {
+      if (r.index != static_cast<size_t>(calib.slot(name))) continue;
+      *r.original_out = reinterpret_cast<void *>(fn);
+      return reinterpret_cast<decltype(fn)>(r.hook);
+    }
+    return decltype(fn){};
+  };
+  const auto create = hook("mesh_create_from_surfaces",
+                           +[](void *, const Vector<SurfaceData411> *, int32_t) { return RID{71}; });
+  const auto add = hook("mesh_add_surface", +[](void *, RID, const SurfaceData411 *) {});
+  expect(create && add, "4.1.1 mesh callbacks present");
+  hooks_attachment_open();
+  start_mesh_stream();
+  Array411<uint8_t, 24> vertices;
+  constexpr uint32_t format = (1u << 25) | 1u;
+  Array411<SurfaceData411, 2> surfaces;
+  for (auto &surface : surfaces.data) {
+    surface.primitive = 0;
+    surface.format = format;
+    surface.vertex_data = vertices.vector();
+    surface.vertex_count = 3;
+  }
+  auto &second = surfaces.data[1];
+  second.primitive = 3;
+  second.aabb.size = {9, 7, 0};
+  second.material = RID{123};
+  const auto vector = surfaces.vector();
+  if (create) create(nullptr, &vector, 0);
+  rs::mirror_instance().mesh_create(72, 1);
+  if (add) {
+    add(nullptr, RID{72}, &surfaces.data[0]);
+    add(nullptr, RID{72}, &second);
+  }
+  const auto snapshot = rs::mirror_instance().snapshot(1, 1).state;
+  expect(snapshot.meshes.size() == 2, "two 4.1.1 mesh paths");
+  const auto bytes = rs::encode_payload(3, format, 3, 0, {{}, {9, 7, 0}}, {},
+                                        vertices.data, sizeof(vertices.data), nullptr, 0,
+                                        nullptr, 0, nullptr, 0);
+  for (const auto &mesh : snapshot.meshes) {
+    expect(mesh.surfaces.size() == 2 && mesh.surfaces[0].hash != mesh.surfaces[1].hash &&
+               mesh.surfaces[1].format == format &&
+               mesh.surfaces[1].hash == sha256_hex(bytes.data(), bytes.size()),
+           "second 4.1.1 surface has its own format, bounds, zero UV scale and vertex bytes");
+  }
+  rs::resource_log().take_lines();
+  rs::adopt_resources_end();
+  select_engine_profile(kGodot451);
+  return g_replace_failures - before;
+}
+
 template <Slot S>
 void update(Server &s, RID mesh, int offset, const std::uint8_t *data, std::size_t size) {
   Bytes bytes(size);
@@ -1979,7 +2045,7 @@ int main(int argc, char **argv) {
   const bool wide_digest = mode == "digest-wide";
   fake::install();
   hooks_set_main_thread();
-  if (mode.empty() && (test_skeletons() || test_lights())) return 1;
+  if (mode.empty() && (test_skeletons() || test_lights() || test_surfaces_411())) return 1;
   Server server;
   if (!server.arm()) {
     std::fprintf(stderr, "FAIL the fake server's table arms\n");

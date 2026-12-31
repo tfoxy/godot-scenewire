@@ -1,4 +1,4 @@
-// Godot 4.5.1 internal C++ ABI, reproduced (not vendored) for the capture seam.
+// Godot internal C++ ABI, reproduced (not vendored) for the capture seam.
 //
 // The hooks installed in the RenderingServer vtable are called by the engine
 // with Godot's own argument types, so these declarations must be
@@ -15,7 +15,31 @@
 //   core/templates/vector.h     class Vector<T> { CowData<T> _cowdata; }
 //   core/templates/cowdata.h    class CowData<T> { T *_ptr; }
 //   core/object/ref_counted.h   class Ref<T> { T *reference; }
-//   servers/rendering_server.h  struct RenderingServer::SurfaceData (leading members only)
+//
+// Compared with the 4.1.1 headers (line pairs below are 4.1.1 / 4.5.1).
+// The ordinary value layouts agree, including the two-word Vector with data at +8.
+// core/templates: rid.h 40/39, vector.h 63/65, cowdata.h 68/66 (pointer only).
+// core/object/ref_counted.h 58/57, core/string/{ustring.h 184/267, string_name.h 72/57},
+// core/variant/variant.h 247/275 (24 bytes). StringName and Variant stay opaque.
+// core/math/*.h: vector2 51/50, rect2 42/41, color 41/41, transform_2d 53/55,
+// vector3 53/53, aabb 45/44, transform_3d 40/39, vector4 51/53, vector2i 51/50,
+// vector3i 51/51, vector4i 52/52, rect2i 41/40, plane 39/38, quaternion 42/41,
+// basis 38/37, projection 56/55. CowData headers and SurfaceData differ as below.
+//
+// All shared values match, excluding the two end markers noted below.
+// core/io/image.h Format 76/74 (39 formats), core/variant/variant.h Type 81/92
+// (no PACKED_VECTOR4_ARRAY in 4.1.1, VARIANT_MAX 38/39).
+// servers/rendering_server.h: ArrayType 219/276, ArrayCustomFormat 240/297,
+// ArrayFormat 252/309 (no compression or version flags in 4.1.1, so surfaces
+// needing conversion still fail the format check), PrimitiveType 287/357,
+// MultimeshTransformFormat 373/470, ParticlesMode 637/772, TransformAlign 660/798,
+// DrawOrder 688/826, CanvasItemTextureFilter 783/925, Repeat 794/936,
+// ViewportUpdateMode 825/996, ClearMode 835/1007, MSAA 892/1066,
+// CanvasTextureChannel 1306/1536, NinePatchAxisMode 1341/1572, CanvasGroupMode
+// 1383/1619, CanvasLightMode 1395/1638, BlendMode 1419/1662 and GlobalShaderParameterType
+// 1466/1720 (no SAMPLEREXT in 4.1.1, GLOBAL_VAR_TYPE_MAX 28/29).
+// The only shorter signatures are multimesh_allocate_data 378/485 and
+// canvas_item_add_{multiline,rect,circle} 1349-1351/1580-1582.
 
 #pragma once
 
@@ -66,7 +90,19 @@ static_assert(sizeof(Transform2D) == 24, "single-precision Transform2D");
 //   └────────────────────┴─────────────┴──────────...
 //   ↑ ptr - 16             ↑ ptr - 8     ↑ ptr
 //
-// The header's offsets differ between engines: engine_profile().cowdata.
+// core/templates/cowdata.h:72-86 (4.1.1) uses uint32_t at -8 and -4.
+// The diagram shows 4.5.1 (:51-87). Read only the selected width, even when
+// there is no padding between the count and the first element.
+inline uint64_t cowdata_word(const uint8_t *p, size_t width) {
+  if (width == 4) {
+    uint32_t value;
+    __builtin_memcpy(&value, p, sizeof(value));
+    return value;
+  }
+  uint64_t value;
+  __builtin_memcpy(&value, p, sizeof(value));
+  return value;
+}
 
 // Element count of a CowData allocation whose element pointer is `data`.
 // A null pointer means an empty vector (Godot's Vector<T>::size() does the same).
@@ -76,9 +112,7 @@ inline int64_t cowdata_size(const void *data) {
   }
   const CowDataLayout &layout = engine_profile().cowdata;
   const auto *header = static_cast<const uint8_t *>(data) - layout.data;
-  uint64_t size = 0;
-  __builtin_memcpy(&size, header + layout.size, sizeof(size));
-  return static_cast<int64_t>(size);
+  return static_cast<int64_t>(cowdata_word(header + layout.size, layout.width));
 }
 
 // Reference count of a CowData allocation. Read for diagnostics only.
@@ -88,9 +122,7 @@ inline uint64_t cowdata_refcount(const void *data) {
   }
   const CowDataLayout &layout = engine_profile().cowdata;
   const auto *header = static_cast<const uint8_t *>(data) - layout.data;
-  uint64_t count = 0;
-  __builtin_memcpy(&count, header + layout.refcount, sizeof(count));
-  return count;
+  return cowdata_word(header + layout.refcount, layout.width);
 }
 
 // Layout-compatible stand-in for Godot's Vector<T>. Note that Godot's Vector is
@@ -157,7 +189,7 @@ static_assert(sizeof(Vector4) == 16, "single-precision Vector4");
 // `mesh_create_from_surfaces` walks as `Vector<SurfaceData>`. It is only ever READ through the
 // engine's pointer: never construct, copy or size one of these.
 //
-// One layout serves both engines: the same members of the same types in the same order in
+// The newer layout has the same members of the same types in the same order in
 // 4.5.1 (servers/rendering_server.h:366-394) and in 4.7.2, which names it
 // RenderingServerTypes::SurfaceData (servers/rendering/rendering_server_types.h:83-115). The
 // offset checks below are therefore not engine profile data.
@@ -208,6 +240,38 @@ static_assert(offsetof(SurfaceDataPrefix, blend_shape_data) == 200, "SurfaceData
 static_assert(offsetof(SurfaceDataPrefix, uv_scale) == 216, "SurfaceData::uv_scale");
 static_assert(offsetof(SurfaceDataPrefix, material) == 232, "SurfaceData::material");
 static_assert(sizeof(SurfaceDataPrefix) == 240, "SurfaceData is 240 bytes (gate5-design.md Q2)");
+
+// servers/rendering_server.h:296 (4.1.1). The 32-bit format precedes the first
+// vector directly. No mesh-to-skeleton transform or UV scale is stored.
+struct SurfaceData411 {
+  int32_t primitive;
+  uint32_t format;
+  Vector<uint8_t> vertex_data;
+  Vector<uint8_t> attribute_data;
+  Vector<uint8_t> skin_data;
+  uint32_t vertex_count;
+  Vector<uint8_t> index_data;
+  uint32_t index_count;
+  AABB aabb;
+  Vector<uint8_t> lods;
+  Vector<uint8_t> bone_aabbs;
+  Vector<uint8_t> blend_shape_data;
+  RID material;
+};
+static_assert(offsetof(SurfaceData411, primitive) == 0);
+static_assert(offsetof(SurfaceData411, format) == 4);
+static_assert(offsetof(SurfaceData411, vertex_data) == 8);
+static_assert(offsetof(SurfaceData411, attribute_data) == 24);
+static_assert(offsetof(SurfaceData411, skin_data) == 40);
+static_assert(offsetof(SurfaceData411, vertex_count) == 56);
+static_assert(offsetof(SurfaceData411, index_data) == 64);
+static_assert(offsetof(SurfaceData411, index_count) == 80);
+static_assert(offsetof(SurfaceData411, aabb) == 84);
+static_assert(offsetof(SurfaceData411, lods) == 112);
+static_assert(offsetof(SurfaceData411, bone_aabbs) == 128);
+static_assert(offsetof(SurfaceData411, blend_shape_data) == 144);
+static_assert(offsetof(SurfaceData411, material) == 160);
+static_assert(sizeof(SurfaceData411) == 168);
 
 // --- gate 5.5: material parameter decode -------
 //

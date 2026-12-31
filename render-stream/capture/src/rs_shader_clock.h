@@ -65,7 +65,9 @@ ShaderClock &shader_clock();
 void shader_clock_reset_attachment();
 
 // One frame callback (every iteration, armed or not). Returns false when the clock is unavailable.
-bool shader_clock_tick();
+// `draws_only` leaves out the step of a host that has never drawn: a callback that runs before the
+// iteration's draw cannot know yet whether the draw will add its own.
+bool shader_clock_tick(bool draws_only = false);
 
 // P3-CK: whether hooks_plan planned the draw hook (set before arming).
 void shader_clock_set_draw_hooked(bool hooked);

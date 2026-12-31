@@ -18,6 +18,7 @@
 #include <thread>
 #include <vector>
 
+#include "engine_profile.h"
 #include "fake_godot_iface.h"
 #include "hooks.h"
 #include "rs_adopt.h"
@@ -508,7 +509,11 @@ bool hooks_adopt_shader(uint64_t rid, const std::string &code) {
   rs::mirror_instance().shader_create(rid, 1);
   return true;
 }
-bool hooks_adopt_shader_refused(uint64_t, rs2::ShaderReason) { return false; }
+static uint64_t include_refused = 0;
+bool hooks_adopt_shader_refused(uint64_t rid, rs2::ShaderReason reason) {
+  if (reason == rs2::ShaderReason::ShaderAdoptInclude) include_refused = rid;
+  return false;
+}
 void hooks_adopt_default_texture(uint64_t shader, const std::string &name, uint64_t texture, int32_t,
                                  rs::TextureProof proof) {
   rs::materialize_param_texture(texture, true, proof);
@@ -4828,6 +4833,128 @@ void test_light_adoption() {
   }
 }
 
+void test_411_binds() {
+  using namespace grc;
+  using namespace grc::rs;
+  fake::install();
+  adopt_process_reset();
+  auto &w = fake::world();
+  w.reset_calls();
+  select_engine_profile(kGodot411);
+  g_iface.object_callbacks = true;
+  g_iface.callable_custom_create2 = nullptr;
+  std::fill_n(g_bind, kBindCount, nullptr);
+  static std::map<std::string, GDExtensionInt> queries;
+  g_iface.classdb_get_method_bind = [](const void *cls, const void *name, GDExtensionInt hash) {
+    queries[fake::name_of(cls) + "." + fake::name_of(name)] = hash;
+    return fake::detail::method_bind(cls, name, hash);
+  };
+  std::string missing;
+  check(!adopt_binds_ready(&missing) && missing.find("target") != std::string::npos,
+        "4.1: no node_added target refuses adoption");
+  auto &target = w.make({"Object", "RenderStreamCapture"});
+  material_parameter_interface();
+  g_iface.variant_get_ptr_destructor = [](GDExtensionVariantType) -> GDExtensionPtrDestructor {
+    return [](void *) {};
+  };
+  g_iface.variant_get_ptr_constructor = [](GDExtensionVariantType type, int32_t index)
+      -> GDExtensionPtrConstructor {
+    if (type != GDEXTENSION_VARIANT_TYPE_CALLABLE || index != 2) return nullptr;
+    return [](void *out, FakeArgs args) {
+      std::memcpy(out, args[0], sizeof(void *));
+      std::memcpy(static_cast<char *>(out) + sizeof(void *), args[1], sizeof(void *));
+    };
+  };
+  adopt_set_callback_target(&target);
+  w.missing_binds.insert("CanvasItem._top_level_raise_self");
+  check(!adopt_binds_ready(&missing) && missing == "CanvasItem._top_level_raise_self",
+        "4.1: a required bind is named");
+  w.missing_binds.clear();
+  check(adopt_binds_ready(&missing), "4.1: binds resolve");
+  check(queries["Object.connect"] == 1469446357 && queries["DirAccess.list_dir_begin"] == 2018049411 &&
+        queries["RenderingServer.shader_get_default_texture_parameter"] == 2523186822 &&
+        queries["Shader.get_default_texture_parameter"] == 3823812009, "4.1: compatible hashes");
+  for (const auto *name : {"Parallax2D.get_repeat_size", "Parallax2D.get_repeat_times",
+       "RenderingServer.canvas_item_get_instance_shader_parameter_list",
+       "RenderingServer.canvas_item_get_instance_shader_parameter",
+       "RenderingServer.canvas_item_get_instance_shader_parameter_default_value",
+       "RenderingServer.multimesh_get_custom_aabb", "Control.get_mouse_filter_with_override",
+       "ResourceLoader.get_cached_ref", "ResourceLoader.list_directory", "Resource.set_path_cache",
+       "RenderingServer.viewport_get_update_mode", "Viewport.is_using_hdr_2d",
+       "CanvasItem.get_light_mask", "ParticleProcessMaterial.get_emission_shape"})
+    check(!queries.count(name), std::string("4.1: no lookup for ") + name);
+  check(g_bind[kControlGetMouseFilter] &&
+        g_bind[kControlGetMouseFilterWithOverride] == g_bind[kControlGetMouseFilter],
+        "4.1: mouse filter has no override");
+  adopt_census_attach(false);
+  check(!g_census_wanted && !adopt_census_step(UINT64_MAX) &&
+        adopt_resource_stats().census_listing_mode == "census-unavailable",
+        "4.1: cached resource search never starts");
+  auto &engine = w.make({"Object", "Engine"});
+  auto &tree = w.make({"Object", "SceneTree"});
+  auto &node = w.make({"Object", "Node", "CanvasItem", "Control"}, 0x41101);
+  w.singletons["Engine"] = &engine;
+  w.overrides["Engine.get_main_loop"] = [&tree](fake::Object *, FakeArgs, void *out) {
+    fake::put_object(out, &tree);
+  };
+  std::array<void *, 2> connected{};
+  bool listening = false;
+  w.overrides["Object.connect"] = [&](fake::Object *, FakeArgs args, void *out) {
+    std::memcpy(connected.data(), args[1], sizeof(connected));
+    listening = connected[0] == &target && connected[1] == &fake::intern("_rs_node_added") &&
+                fake::name_of(args[0]) == "node_added";
+    fake::put_int(out, listening ? 0 : 1);
+  };
+  w.overrides["Object.disconnect"] = [&](fake::Object *, FakeArgs args, void *) {
+    if (fake::name_of(args[0]) == "node_added" &&
+        std::memcmp(connected.data(), args[1], sizeof(connected)) == 0) listening = false;
+  };
+  adopt_materials_attachment_end();
+  stream_begin();
+  g_material_adopt_to_mirror = true;
+  adopt_materials_configure(AdoptMaterialSabotage::None);
+  adopt_materials_at_arm();
+  adopt_materials_at_arm();
+  if (listening) adopt_node_added(&node);
+  check(w.count("Object.connect") == 1 && adopt_material_stats().nodes_added == 1,
+        "4.1: a single node_added delivery");
+  check(!filter_watch(node.id, node.rid), "4.1: no filter watch without custom callables");
+  auto &m = mirror_instance();
+  for (int i = 0; i < 2; ++i) {
+    auto &material = w.make({"Object", "Resource", "Material", "ShaderMaterial"}, 0x41110 + i);
+    auto &shader = w.make({"Object", "Resource", "Shader"}, 0x41120 + i);
+    const char *raw = i ? "shader_type canvas_item;\n  #define A 1" : "shader_type canvas_item;";
+    w.overrides["CanvasItem.get_material"] = [&material](fake::Object *, FakeArgs, void *out) {
+      fake::put_object(out, &material);
+    };
+    w.overrides["ShaderMaterial.get_shader"] = [&shader](fake::Object *, FakeArgs, void *out) {
+      fake::put_object(out, &shader);
+    };
+    w.overrides["Shader.get_code"] = [raw](fake::Object *, FakeArgs, void *out) {
+      const auto *text = &fake::intern(raw);
+      std::memcpy(out, &text, sizeof(text));
+    };
+    m.adopt_item(node.rid, 1);
+    m.set_parent(node.rid, kRootCanvas, 1);
+    m.set_material(node.rid, material.rid, 1);
+    adopt_materials_at_arm();
+    check(i ? include_refused == shader.rid : g_shader_adopt_codes[shader.rid] == raw,
+          i ? "4.1: shader directive refused" : "4.1: plain shader adopted verbatim");
+  }
+  check(!w.count("Shader.set_code") && !w.count("Resource.set_path_cache"),
+        "4.1: no temporary shader");
+  adopt_resources_end();
+  if (listening) adopt_node_added(&node);
+  check(!listening && w.count("Object.disconnect") == 1 && adopt_material_stats().nodes_added == 1,
+        "4.1: equal callable disconnects node_added");
+  check(w.null_bind_calls == 0, "4.1: no null bind calls");
+  g_material_adopt_to_mirror = false;
+  mirror_enable(false);
+  adopt_release();
+  adopt_set_callback_target(nullptr);
+  select_engine_profile(kGodot451);
+}
+
 int main() {
   test_light_adoption();
   test_born_equals_adopted();
@@ -4889,6 +5016,7 @@ int main() {
   test_canvas2d_adopted_shading();
   test_staged_recovery_evidence();
   test_staged_texture_replace_source();
+  test_411_binds();
   std::printf("rs_adopt_test: %d checks, %d failures\n", g_checks, g_failures);
   return g_failures == 0 ? 0 : 1;
 }

@@ -79,7 +79,8 @@ void resolve_binds() {
   g_binds.get_width = method_bind("Image", "get_width", 3905245786LL);
   g_binds.get_height = method_bind("Image", "get_height", 3905245786LL);
   g_binds.get_format = method_bind("Image", "get_format", 3847873762LL);
-  g_binds.get_data_size = method_bind("Image", "get_data_size", 3905245786LL);
+  if (!g_iface.image_get_data)
+    g_binds.get_data_size = method_bind("Image", "get_data_size", 3905245786LL);
   g_binds.has_mipmaps = method_bind("Image", "has_mipmaps", 36873697LL);
   if (g_iface.variant_get_ptr_constructor == nullptr || g_iface.variant_get_ptr_destructor == nullptr ||
       g_iface.variant_get_ptr_builtin_method == nullptr || g_iface.get_proc_address == nullptr) {
@@ -113,9 +114,9 @@ bool engine_backend(void *image, DecodedImage *out) {
   const Binds &b = g_binds;
   if (image == nullptr || b.duplicate == nullptr || b.decompress == nullptr ||
       b.get_width == nullptr || b.get_height == nullptr || b.get_format == nullptr ||
-      b.get_data_size == nullptr || b.has_mipmaps == nullptr ||
+      (!g_iface.image_get_data && !b.get_data_size) || b.has_mipmaps == nullptr ||
       g_iface.object_method_bind_ptrcall == nullptr || g_iface.ref_get_object == nullptr ||
-      g_iface.ref_set_object == nullptr || g_iface.image_ptr == nullptr) {
+      g_iface.ref_set_object == nullptr || !g_iface.image_access()) {
     return false;
   }
   auto holder = std::make_shared<RefSlot>();
@@ -134,20 +135,23 @@ bool engine_backend(void *image, DecodedImage *out) {
   std::int64_t width = 0, height = 0, format = -1, size = 0, mip = 0;
   if (!call_int_getter(b.get_width, copy, &width) || !call_int_getter(b.get_height, copy, &height) ||
       !call_int_getter(b.get_format, copy, &format) ||
-      !call_int_getter(b.get_data_size, copy, &size) || !call_int_getter(b.has_mipmaps, copy, &mip)) {
+      (!g_iface.image_get_data && !call_int_getter(b.get_data_size, copy, &size)) ||
+      !call_int_getter(b.has_mipmaps, copy, &mip)) {
     return false;
   }
-  const std::uint8_t *data = g_iface.image_ptr(copy);  // the copy's own, freshly decoded bytes
-  if (data == nullptr || size <= 0) {
+  if (g_iface.image_get_data) size = image_shape_bytes(format, width, height, (mip & 0xff) != 0);
+  auto pixels = image_bytes(copy, size);
+  if (!pixels.data || size <= 0) {
+    out->payload_unavailable = g_iface.image_get_data != nullptr;
     return false;
   }
   out->format = format;
   out->width = static_cast<std::int32_t>(width);
   out->height = static_cast<std::int32_t>(height);
   out->mipmaps = (mip & 0xff) != 0;
-  out->data = data;
-  out->data_size = size;
-  out->hold = std::move(holder);
+  out->data = pixels.data;
+  out->data_size = pixels.size;
+  out->hold = pixels.hold ? std::move(pixels.hold) : std::move(holder);
   return true;
 }
 
@@ -292,6 +296,13 @@ DecodeResult texture_decode(const DecodeRequest &request) {
   const bool ok = backend != nullptr && backend(request.image, &decoded);
   const std::uint64_t t1 = now_ns();
   result.decode_ns = static_cast<std::int64_t>(t1 - t0);
+  if (decoded.payload_unavailable) {
+    // Let the payload check report the bad array length instead of an unsupported format.
+    result.handled = true;
+    result.format = target;
+    count(false, result.decode_ns, 0);
+    return result;
+  }
   // The engine must have produced exactly the table's format at the source's shape.
   if (!ok || decoded.format != target || decoded.width != request.width ||
       decoded.height != request.height || decoded.mipmaps != request.mipmaps ||

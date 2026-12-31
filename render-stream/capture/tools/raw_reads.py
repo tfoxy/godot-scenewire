@@ -33,7 +33,7 @@ READ = re.compile(
     r"|\b(?:read_vptr|publish_vptr|storage_vptr|safe_read_self|cowdata_size|cowdata_refcount)\s*\("
     r"|\bword\s*\(\s*(?:reader|r|m)\s*,")
 # abi.h's stand-ins for engine types: a hook that takes one reads the engine's object by offset.
-STAND_IN = re.compile(r"\bVector<|\bSurfaceDataPrefix\b")
+STAND_IN = re.compile(r"\bVector<|\bSurfaceData(?:Prefix|411)\b")
 OTHER_PLATFORM = re.compile(r"^(rs_platform|pe_image|macho_image|alloc_|rs_sha)|_(win32|darwin)")
 
 # group: (engine fact needed, fork_layouts checks that show it, feature refused on a fork)

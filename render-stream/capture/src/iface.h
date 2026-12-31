@@ -6,6 +6,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <string>
 
 #include "gdextension_interface.h"
@@ -16,6 +17,9 @@ class StringName;
 
 struct Iface {
   GDExtensionClassLibraryPtr library = nullptr;
+  // The original interface uses object methods in place of custom callables.
+  bool object_callbacks = false;
+  std::string class_error;
   // CAR6: kept so optional modules (rs_carrier_gd's class registration) resolve their own
   // interface functions; never part of `complete`.
   GDExtensionInterfaceGetProcAddress get_proc_address = nullptr;
@@ -48,7 +52,7 @@ struct Iface {
   GDExtensionInterfaceGetVariantToTypeConstructor get_variant_to_type_constructor = nullptr;
   GDExtensionInterfaceVariantGetPtrConstructor variant_get_ptr_constructor = nullptr;
 
-  // True when every pointer above resolved.
+  // True when every required function or its adapter resolved.
   bool complete = false;
 
   // Used only by the root query (rs_root_query). Resolved by
@@ -58,9 +62,9 @@ struct Iface {
   GDExtensionInterfaceRefSetObject ref_set_object = nullptr;
   GDExtensionInterfaceClassdbGetClassTag classdb_get_class_tag = nullptr;
   GDExtensionInterfaceObjectCastTo object_cast_to = nullptr;
-  // Gate 2 (G2a): the Image data pointer (core/extension/gdextension_interface.cpp:1085-1088,
-  // since 4.3) the texture hooks copy payload bytes through. Optional like the four above: a
-  // host without it still arms, and a stream refuses at arm (`image-access-unavailable`).
+  // Older interfaces only expose a PackedByteArray copy through Image.get_data.
+  GDExtensionMethodBindPtr image_get_data = nullptr;
+  bool image_access() const { return image_ptr || image_get_data; }
   GDExtensionInterfaceImagePtr image_ptr = nullptr;
   // G8r (rs_adopt.cpp, lazy resource adoption): the Variant, Array and Dictionary access the
   // TextServer, resource-cache and mesh read-backs need. Optional like the above: a host without
@@ -86,6 +90,18 @@ struct Iface {
 
 extern Iface g_iface;
 
+struct ImageBytes {
+  const std::uint8_t *data = nullptr;
+  std::int64_t size = -1;
+  std::shared_ptr<void> hold;  // Keeps the returned PackedByteArray alive, if copied.
+};
+
+// Direct bytes borrow the caller's Image. A copied array must match the shape exactly.
+ImageBytes image_bytes(void *image, std::int64_t size);
+std::int64_t image_shape_bytes(std::int64_t format, std::int64_t width, std::int64_t height,
+                               bool mipmaps);
+std::int64_t image_data_copies();
+
 // Main-thread scene lifetime barrier; engine singletons and builtins remain available.
 extern bool g_root_finalized;
 
@@ -107,6 +123,31 @@ class StringName {
  private:
   mutable void *opaque_ = nullptr;
   bool valid_ = false;
+};
+
+// Ordinary Callable(object, method). Reconstructing it for disconnect compares equal.
+class ObjectCallable {
+ public:
+  ObjectCallable(void *target, const char *method) {
+    if (!target || !g_iface.variant_get_ptr_constructor || !g_iface.variant_get_ptr_destructor) return;
+    const auto make = g_iface.variant_get_ptr_constructor(GDEXTENSION_VARIANT_TYPE_CALLABLE, 2);
+    drop_ = g_iface.variant_get_ptr_destructor(GDEXTENSION_VARIANT_TYPE_CALLABLE);
+    if (!make || !drop_) {
+      drop_ = nullptr;
+      return;
+    }
+    StringName name(method);
+    const void *args[] = {&target, name.ptr()};
+    make(data_, args);
+  }
+  ObjectCallable(const ObjectCallable &) = delete;
+  ObjectCallable &operator=(const ObjectCallable &) = delete;
+  ~ObjectCallable() { if (drop_) drop_(data_); }
+  const void *ptr() const { return drop_ ? data_ : nullptr; }
+
+ private:
+  alignas(8) unsigned char data_[16]{};
+  GDExtensionPtrDestructor drop_ = nullptr;
 };
 
 // Looks up a ClassDB method bind. Returns nullptr when the engine does not have

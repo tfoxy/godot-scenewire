@@ -147,6 +147,9 @@ int main(int argc, char **argv) {
             c.slice_size > 0 && c.slice_offset > 0 && c.pie &&
             c.placeholder_kind == "bind" && c.pure_placeholder == 0 &&
             c.pure_placeholder_symbol == "___cxa_pure_virtual", "committed Mach-O identity fields");
+    } else if (c.platform == "linux-x86_64" && c.version_string == "Godot Engine v4.1.1.stable.official") {
+      check(c.placeholder_kind == "code" && c.pure_placeholder == 0x385bc50 &&
+            c.devirtualized_slots.empty(), "4.1.1 ELF code placeholder");
     } else check(c.placeholder_kind == "null" && c.devirtualized_slots.empty(), "ELF optional defaults");
   }
   const std::string path = "calib-slot-mask-" + std::to_string(rs::process_id()) + ".json";

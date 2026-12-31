@@ -4,6 +4,7 @@
 #include <cstdio>
 
 #include "abi.h"
+#include "engine_profile.h"
 #include "iface.h"
 #include "rs_mirror.h"
 #include "rs_variant.h"
@@ -77,6 +78,25 @@ bool numeric_setting(const char *path, double *out) {
   return true;
 }
 
+// Older viewports expose only final = stretch * global. Solve for the basis
+// first, then remove the transformed translation. A singular global has no inverse.
+bool read_stretch(void *root, RootInfo *info) {
+  Transform2D global{};
+  if (!call_value_getter(method_bind("Viewport", "get_global_canvas_transform", 3814499831LL),
+                         root, &global, sizeof(global))) return false;
+  const auto &[x, y, origin] = global.columns;
+  const double det = double(x.x) * y.y - double(x.y) * y.x;
+  if (!std::isfinite(det) || det == 0) return false;
+  const auto &f = info->final_transform;
+  auto &s = info->stretch_transform;
+  for (int i = 0; i < 2; ++i) {
+    s[i] = static_cast<float>((double(f[i]) * y.y - double(f[i + 2]) * x.y) / det);
+    s[i + 2] = static_cast<float>((double(f[i + 2]) * x.x - double(f[i]) * y.x) / det);
+    s[i + 4] = f[i + 4] - s[i] * origin.x - s[i + 2] * origin.y;
+  }
+  return true;
+}
+
 void note(RootInfo *info, const char *step) {
   if (info->failed_step.empty()) {
     info->failed_step = step;
@@ -84,6 +104,11 @@ void note(RootInfo *info, const char *step) {
 }
 
 }  // namespace
+
+bool project_render_thread_separate() {
+  double model = 0;
+  return numeric_setting("rendering/driver/threads/thread_model", &model) && model == 2;
+}
 
 RootInfo root_query_run() {
   RootInfo info;
@@ -238,7 +263,8 @@ RootInfo root_query_run() {
             window, &info.content_scale_aspect)) {
       note(&info, "Window.get_content_scale_aspect");
     }
-    if (!call_int_getter(
+    // Before integer scaling the only mode was fractional (zero).
+    if (!engine_profile().legacy_scene_api && !call_int_getter(
             method_bind("Window", "get_content_scale_stretch", kWindowGetContentScaleStretch),
             window, &info.content_scale_stretch)) {
       note(&info, "Window.get_content_scale_stretch");
@@ -291,7 +317,19 @@ RootInfo root_query_run() {
   // 14-16 (G6b): oversampling, snap flags and the stretch transform.
   {
     double oversampling = 0.0;
-    if (call_value_getter(method_bind("Viewport", "get_oversampling", kViewportGetOversampling),
+    if (engine_profile().legacy_scene_api) {
+      RefHolder server;
+      if (!server.call(method_bind("TextServerManager", "get_primary_interface", 905850878LL),
+                       singleton_object("TextServerManager")) || !server.object()) {
+        note(&info, "TextServerManager.get_primary_interface");
+      } else if (!call_value_getter(method_bind("TextServer", "font_get_global_oversampling",
+                                                1740695150LL),
+                                    server.object(), &oversampling, sizeof(oversampling))) {
+        note(&info, "TextServer.font_get_global_oversampling");
+      } else {
+        info.font_oversampling = static_cast<float>(oversampling);
+      }
+    } else if (call_value_getter(method_bind("Viewport", "get_oversampling", kViewportGetOversampling),
                           root, &oversampling, sizeof(oversampling))) {
       info.font_oversampling = static_cast<float>(oversampling);
     } else {
@@ -315,7 +353,9 @@ RootInfo root_query_run() {
       note(&info, "Viewport.is_snap_2d_vertices_to_pixel_enabled");
     }
     Transform2D xform = {};
-    if (call_value_getter(
+    if (engine_profile().legacy_scene_api) {
+      if (!read_stretch(root, &info)) note(&info, "Viewport.get_global_canvas_transform");
+    } else if (call_value_getter(
             method_bind("Viewport", "get_stretch_transform", kViewportGetStretchTransform), root,
             &xform, sizeof(xform))) {
       info.stretch_transform = {xform.columns[0].x, xform.columns[0].y, xform.columns[1].x,

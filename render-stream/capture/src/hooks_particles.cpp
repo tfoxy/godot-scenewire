@@ -114,16 +114,8 @@ RID hook_multimesh_create(void *self) {
   return result;
 }
 
-void hook_multimesh_allocate_data(void *self, RID multimesh, int instances, int32_t format,
-                                  bool colors, bool custom, bool indirect) {
-  OffmainGuard inflight;
-
-  bump(kMultimeshAllocateData);
-  original<FnMultimeshAllocateData>(kMultimeshAllocateData)(self, multimesh, instances, format,
-                                                            colors, custom, indirect);
-  if (rs::registry_on()) {  // LAR2: the allocation RenderingServer has no getter for
-    rs::registry_note_multimesh_allocate(multimesh.id, instances, format, colors, custom, indirect);
-  }
+GRC_HOOK_INLINE void record_multimesh_allocation(RID multimesh, int instances, int32_t format,
+                                 bool colors, bool custom, bool indirect) {
   if (streaming()) {
     std::lock_guard<std::mutex> order(g_texture_order);
     if (!streaming()) return;  // LS3: re-checked under the order lock
@@ -142,6 +134,32 @@ void hook_multimesh_allocate_data(void *self, RID multimesh, int instances, int3
     }
 #endif
   }
+}
+
+void hook_multimesh_allocate_data(void *self, RID multimesh, int instances, int32_t format,
+                                  bool colors, bool custom, bool indirect) {
+  OffmainGuard inflight;
+
+  bump(kMultimeshAllocateData);
+  original<FnMultimeshAllocateData>(kMultimeshAllocateData)(self, multimesh, instances, format,
+                                                            colors, custom, indirect);
+  if (rs::registry_on()) {  // LAR2: the allocation RenderingServer has no getter for
+    rs::registry_note_multimesh_allocate(multimesh.id, instances, format, colors, custom, indirect);
+  }
+  record_multimesh_allocation(multimesh, instances, format, colors, custom, indirect);
+}
+
+void hook_multimesh_allocate_data_direct(void *self, RID multimesh, int instances, int32_t format,
+                                  bool colors, bool custom) {
+  OffmainGuard inflight;
+
+  bump(kMultimeshAllocateData);
+  original<decltype(&hook_multimesh_allocate_data_direct)>(kMultimeshAllocateData)(
+      self, multimesh, instances, format, colors, custom);
+  if (rs::registry_on()) {  // LAR2: the allocation RenderingServer has no getter for
+    rs::registry_note_multimesh_allocate(multimesh.id, instances, format, colors, custom, false);
+  }
+  record_multimesh_allocation(multimesh, instances, format, colors, custom, false);
 }
 
 void hook_multimesh_set_mesh(void *self, RID multimesh, RID mesh) {
@@ -952,6 +970,9 @@ const char *hook_name(HookId id) { return kSpecs[id].name; }
 namespace hooks_impl {
 
 template <> void *thunk_ptr<kMultimeshCreate>() { return as_ptr(&AttachmentThunk<kMultimeshCreate, &hook_multimesh_create>::call); }
+void *multimesh_allocate_data_direct_thunk() {
+  return as_ptr(&AttachmentThunk<kMultimeshAllocateData, &hook_multimesh_allocate_data_direct>::call);
+}
 template <> void *thunk_ptr<kMultimeshAllocateData>() { return as_ptr(&AttachmentThunk<kMultimeshAllocateData, &hook_multimesh_allocate_data>::call); }
 template <> void *thunk_ptr<kMultimeshSetMesh>() { return as_ptr(&AttachmentThunk<kMultimeshSetMesh, &hook_multimesh_set_mesh>::call); }
 template <> void *thunk_ptr<kMultimeshInstanceSetTransform>() { return as_ptr(&AttachmentThunk<kMultimeshInstanceSetTransform, &hook_multimesh_instance_set_transform>::call); }

@@ -44,6 +44,13 @@
 #include "rs_texture_worker.h"
 #include "rs_variant.h"
 
+// Recording shared by two forms of one hook. Inlined into each, so the second form adds no call.
+#if defined(__GNUC__)
+#define GRC_HOOK_INLINE inline __attribute__((always_inline))
+#else
+#define GRC_HOOK_INLINE inline
+#endif
+
 #pragma GCC visibility push(hidden)
 
 namespace grc {
@@ -1456,6 +1463,12 @@ template <> void *thunk_ptr<kGlobalShaderParameterRemove>();
 template <> void *thunk_ptr<kGlobalShaderParameterSet>();
 template <> void *thunk_ptr<kGlobalShaderParameterSetOverride>();
 // The thunks for the signatures the engine profile selects over the kSpecs ones.
+void *add_rect_no_aa_thunk();
+void *add_circle_no_aa_thunk();
+void *add_multiline_no_aa_thunk();
+void *multimesh_allocate_data_direct_thunk();
+void *mesh_add_compact_surface_thunk();
+void *mesh_create_from_compact_surfaces_thunk();
 void *viewport_set_size_views_thunk();
 void *particles_request_process_time_residual_thunk();
 

@@ -319,6 +319,29 @@ void rearm_kept_release() {
   g_rearm.kept_served.clear();
 }
 
+namespace {
+void *scene_callback_target = nullptr;
+}
+bool root_exit_connected = false;
+
+bool scene_frame_callback(bool connect) {
+  void *loop = nullptr;
+  if (!call_object_getter(method_bind("Engine", "get_main_loop", 1016888095LL),
+                          singleton_object("Engine"), &loop) || !loop) return false;
+  void *tree = cast_to(loop, "SceneTree");
+  ObjectCallable callback(scene_callback_target, "_rs_process_frame");
+  if (!tree || !callback.ptr()) return false;
+  StringName signal("process_frame");
+  const std::int64_t flags = 0;
+  const void *args[] = {signal.ptr(), callback.ptr(), &flags};
+  auto bind = connect ? method_bind("Object", "connect", 1469446357LL)
+                      : method_bind("Object", "disconnect", 1874754934LL);
+  if (!bind) return false;
+  std::int64_t result = 0;
+  g_iface.object_method_bind_ptrcall(bind, tree, args, connect ? &result : nullptr);
+  return result == 0;
+}
+
 }  // namespace entry_impl
 
 namespace {
@@ -469,6 +492,31 @@ void initialize(void * /*userdata*/, GDExtensionInitializationLevel level) {
         }, g_rearm.rigid3d ? api_set_rigid3d_view : nullptr, g_rearm.rigid3d)) {
       log_line("capture class: " + why);
     }
+    if (g_iface.object_callbacks) {
+      void *target = cap::gd_capture_object_callbacks(rs::adopt_node_added, on_shutdown,
+                                                     on_process_frame);
+      scene_callback_target = target;
+      rs::adopt_set_callback_target(target);
+      void *loop = nullptr, *root = nullptr;
+      ObjectCallable exiting(target, "_rs_tree_exiting");
+      const auto connect = method_bind("Object", "connect", 1469446357LL);
+      std::int64_t result = -1;
+      if (exiting.ptr() && connect &&
+          call_object_getter(method_bind("Engine", "get_main_loop", 1016888095LL),
+                             singleton_object("Engine"), &loop) &&
+          call_object_getter(method_bind("SceneTree", "get_root", 1757182445LL),
+                             cast_to(loop, "SceneTree"), &root) && root) {
+        StringName signal("tree_exiting");
+        const std::int64_t flags = 0;
+        const void *args[] = {signal.ptr(), exiting.ptr(), &flags};
+        g_iface.object_method_bind_ptrcall(connect, root, args, &result);
+      }
+      root_exit_connected = result == 0;
+      if (!root_exit_connected || !attachment_callbacks(g_state.mode != "detached")) {
+        refuse("frame-callback-unavailable");
+        return;
+      }
+    }
     // RenderStreamTrack, a script receiver of one track kind.
     if (!live::gd_track_class_register(&why)) {
       log_line("track class: " + why);
@@ -556,6 +604,10 @@ grc_library_init(GDExtensionInterfaceGetProcAddress p_get_proc_address,
   if (!grc::iface_load(p_get_proc_address, p_library)) {
     grc::log_line("GDExtension interface incomplete: missing " + grc::g_iface.missing);
     return 1;  // loaded, but every later decision refuses
+  }
+  if (!grc::g_iface.register_main_loop_callbacks) {
+    grc::entry_impl::g_frame_registered = false;
+    return 1;
   }
   GDExtensionMainLoopCallbacks callbacks = {};
   callbacks.startup_func = grc::on_startup;
