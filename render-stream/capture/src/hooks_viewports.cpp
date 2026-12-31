@@ -641,7 +641,7 @@ void hook_sync(void *self) {
 
   bump(kSync);
   original<void (*)(void *)>(kSync)(self);
-  if (!g_after_sync || std::this_thread::get_id() != g_main_thread || g_draw_depth != 0) return;
+  if (std::this_thread::get_id() != g_main_thread || !g_after_sync || g_draw_depth != 0) return;
   ++g_draw_depth;
   g_after_sync();
   --g_draw_depth;

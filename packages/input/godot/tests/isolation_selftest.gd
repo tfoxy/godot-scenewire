@@ -80,8 +80,14 @@ func _virtual_device_facts() -> void:
 func _isolation() -> void:
 	var original_jump: int = InputMap.action_get_events(JUMP).size()
 	var devices: Array[int] = [VIRTUAL]
+	# The project's two, and in Godot 4.6.2 and 4.7.2 the engine's own `ui_*` ones.
+	var expected: Array[StringName] = []
+	for action in InputMap.get_actions():
+		if _joypad_devices(action).has(GswJoypadIsolation.ALL_DEVICES):
+			expected.append(action)
 	var saved: Dictionary = GswJoypadIsolation.isolate(devices)
-	_check("isolate reports the two joypad actions", saved.size() == 2 and saved.has(JUMP) and saved.has(RIGHT))
+	_check("isolate reports every all-devices joypad action",
+			saved.size() == expected.size() and saved.has_all(expected) and saved.has(JUMP) and saved.has(RIGHT))
 	_check("isolate keeps one binding per joypad binding", InputMap.action_get_events(JUMP).size() == original_jump)
 	_check("joypad binding is now device 64", _joypad_devices(JUMP) == devices)
 	_check("key binding stays on all devices", _key_devices(JUMP) == [GswJoypadIsolation.ALL_DEVICES])

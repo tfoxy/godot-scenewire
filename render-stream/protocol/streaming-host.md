@@ -73,6 +73,11 @@ or expired samples and clear state on disconnect, presentation replacement and d
 A sample may never be selected, or may be selected by several viewers with different
 credit. Neither signal depends on input echo or timing instrumentation.
 
+Connect methods to the signals of this singleton and of `RenderingServer`, or disconnect lambdas before
+the game quits. A GDScript lambda that does not use `self` and is still connected at exit can crash Godot
+4.5.1 and 4.7.2 on either object, and Godot 4.1.1 on `RenderingServer`. Godot 4.8 has the fix for the
+fault found in 4.5.1 and 4.7.2.
+
 ## Static textures for withheld effects
 
 In a `parametersOnly` arm, a host can replace one custom shader's input quad with a still image
@@ -138,8 +143,9 @@ closed, capture workers have joined, the live hub and listeners are closed, and 
 callback is unregistered. The dormant singleton still accepts explicit control calls. The net module,
 if loaded, stays mapped; detach does not unload it. During a draw that began while
 attached, for example in a `frame_pre_draw` or `frame_post_draw` handler, it returns `44` (`busy`)
-and changes nothing; call it deferred. Do not unload the extension during a draw, and do not call
-`detach()` from a script `Logger`: both can hang the game.
+and changes nothing; call it deferred. Do not unload the extension during a draw or in a
+`frame_pre_draw` handler of a headless host, and do not call `detach()` from a script `Logger`: the
+game can hang or crash. Defer the unload instead.
 
 Lean detached mode retains descriptors that the renderer cannot return later: CanvasTexture
 channels and settings, texture logical size (size override), texture-proxy base and viewport bindings,
