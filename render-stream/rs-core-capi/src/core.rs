@@ -601,11 +601,7 @@ impl Core {
                 width: size[0].max(1) as u32,
                 height: size[1].max(1) as u32,
                 clear: s.clear_color,
-                global_xform: if size == s.viewport.logical_size {
-                    render_stream_core::apply::geom::IDENTITY
-                } else {
-                    s.host_final_xform
-                },
+                global_xform: render_stream_core::apply::geom::presentation_xform(s),
                 cull_mask: s.viewport.canvas_cull_mask as u32,
                 format: gsw_canvas_draw_list::Format::Rgb10A2,
             });
@@ -1556,10 +1552,12 @@ impl render_stream_core::apply::overrides::PickSource for Core {
         None
     }
     fn viewport_xform(&self) -> [f32; 6] {
-        // Godot applies this viewport stretch before the planner's per-canvas transform.
+        // The receiver has already localized input to presentation pixels.
         self.validator
             .as_ref()
-            .map_or([1., 0., 0., 1., 0., 0.], |v| v.session().host_final_xform)
+            .map_or(render_stream_core::apply::geom::IDENTITY, |v| {
+                render_stream_core::apply::geom::presentation_xform(v.session())
+            })
     }
     fn has_overrides(&self) -> bool {
         self.movement.as_ref().is_some_and(|m| m.native().next().is_some())

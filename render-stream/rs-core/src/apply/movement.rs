@@ -407,7 +407,7 @@ impl Movement {
         self.observe_scene(
             state,
             meta,
-            session.host_final_xform,
+            geom::presentation_xform(session),
             v.presentation_size
                 .unwrap_or(v.logical_size)
                 .map(|v| v as f32),

@@ -443,8 +443,8 @@ accepted without evaluation.
 
 The view forwards touch releases and real left mouse releases (ignoring mouse events emulated from touches) to
 `tapped(screen_pos: Vector2, item: int, game_pos: Vector2)` on its live client. Positions are
-host presentation pixels (the view maps localized input through the session's host final transform,
-independent of the receiver window's size),
+host presentation pixels (the view maps localized input through the same canvas transform used
+to draw the picture, independent of the receiver window's size),
 and `game_pos` comes from `RsCore.to_game`. Taps are suppressed before the first frame is applied
 on each session and while an apply is waiting for HTTP resources: the picker reads the latest
 accepted state, which may not yet be on screen. An empty mapping emits **nothing**; a valid mapping
@@ -471,8 +471,10 @@ on the receiver scene node). Add that receiver directly under the shell; no `Sub
 `ViewportTexture` or `TextureRect` is needed. Use only one such receiver per window, because
 this mode configures that window's content scale and global canvas transform.
 
-The receiver computes the host content rect in presentation pixels by transforming the session's
-visible rect (block 2) through its host final transform (block 3). It uniformly fits **that content
+When the presentation and logical sizes match, the content rect is the whole picture, starting
+at (0,0). The host window's stretch and margins have no effect on drawing or picking. For a
+scaled presentation, the receiver transforms the session's visible rect (block 2) through its
+host final transform (block 3) to get the content rect. It uniformly fits **that content
 rect**, with the host's margins removed, into the window using fractional canvas-items scaling
 and centered black letterbox bars. This also applies when the window and host presentation have
 different aspects: the content rect determines the fit, rather than the full presentation with
@@ -490,7 +492,7 @@ continues to select the host presentation and hello; it is independent of the ac
 
 The default is `false`, preserving the standalone gate receiver's stretch and diagnostics.
 A receiver hosted in a `SubViewport` for a `canvas_items` session sets that viewport's size to
-the host content rect's size, clears its 2D size override, and applies the host transform with
+the host content rect's size, clears its 2D size override, and applies the presentation transform with
 the content rect's origin removed. The resulting texture contains only the host content, without
 host bars; the presenter must uniformly fit this texture over a black background. Do not put this
 viewport under a `SubViewportContainer` with `stretch` enabled, which prevents manual sizing.

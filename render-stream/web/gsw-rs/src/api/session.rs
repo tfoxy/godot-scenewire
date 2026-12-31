@@ -177,21 +177,15 @@ impl GswRs {
         let vp = &s.viewport;
         let size = vp.presentation_size.unwrap_or(vp.logical_size);
         let pres = [size[0].max(1) as u32, size[1].max(1) as u32];
-        // G7g (receiver.gd `_adopt_presentation`): the receiver draws into its window. In the
-        // session's own presentation it adopts the host's final transform bit for bit; in another
-        // window (the presentation hazard) it computes the engine's canvas_items stretch for that
-        // window; `ignore-presentation` keeps stretch disabled whatever the session says.
+        // An explicit alternate window computes its own canvas_items stretch.
+        // The normal presentation shares its transform with movement and picking.
         let window = self.window.unwrap_or(pres);
         let canvas_items = vp.stretch.mode == "canvas_items" && !self.opts.ignore_presentation;
         let (global, oversampling) = if !canvas_items {
             (geom::IDENTITY, 1.0)
         } else if window == pres {
             let o = canvas_items_stretch(&vp.stretch, vp.logical_size, window).1;
-            if size == vp.logical_size {
-                (geom::IDENTITY, o)
-            } else {
-                (s.host_final_xform, o)
-            }
+            (geom::presentation_xform(s), o)
         } else {
             canvas_items_stretch(&vp.stretch, vp.logical_size, window)
         };

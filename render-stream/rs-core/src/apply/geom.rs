@@ -9,6 +9,18 @@ pub type Rect = [f32; 4];
 
 pub const IDENTITY: Xform = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
 
+/// Factor before each canvas when drawing at the session's presentation size.
+/// A logical-size picture draws the canvas directly. The host's final transform
+/// (including any window stretch and margin) belongs only to a scaled presentation.
+pub fn presentation_xform(session: &crate::meta::Session) -> Xform {
+    let vp = &session.viewport;
+    if vp.presentation_size.unwrap_or(vp.logical_size) == vp.logical_size {
+        IDENTITY
+    } else {
+        session.host_final_xform
+    }
+}
+
 /// `Transform2D a * b` (b applied first), float32 per operation (`clip-derive.ts` `mulAffine`).
 pub fn mul(a: &Xform, b: &Xform) -> Xform {
     [

@@ -3,6 +3,8 @@ extends SceneTree
 ## the mise editor, a debug build, so GDScript warnings are live):
 ##
 ##   godot --headless --path receiver --script res://tests/receiver_selftest.gd
+## For the rendered card check alone, use a private 1260 x 720 window and pass
+## -- --movement-pixels. The other window tests require headless, synchronous resizing.
 ##
 ##   1. every glue script at res:// loads and compiles (a parse error or a typed-GDScript warning,
 ##      which project.godot levels as an error, fails the load and prints a script diagnostic the
@@ -46,6 +48,13 @@ func _init() -> void:
 
 
 func _run_checks() -> void:
+	if "--movement-pixels" in OS.get_cmdline_user_args():
+		if DisplayServer.get_name() == "headless":
+			_fail("movement pixels require a rendered window")
+		else:
+			await _check_wide_movement()
+		_report_checks()
+		return
 	_check_scripts()
 	_check_fetcher_coding()
 	await _check_redirect_rejection()
@@ -56,6 +65,7 @@ func _run_checks() -> void:
 	_check_cache_budget()
 	_check_native_queries()
 	_check_movement()
+	await _check_wide_movement()
 	_check_parameters_only()
 	_check_static_shaders()
 	_check_inline_budget()
@@ -91,6 +101,10 @@ func _run_checks() -> void:
 		golden_dir = ProjectSettings.globalize_path("res://../protocol/golden-24").simplify_path()
 	_check_golden(golden_dir)
 	_check_canvas2d(golden_dir)
+	_report_checks()
+
+
+func _report_checks() -> void:
 	if _failures.is_empty():
 		print("[receiver-selftest] ok (%d checks)" % _checked)
 		quit(0)
@@ -2103,6 +2117,115 @@ func _check_input_echo_view() -> void:
 	if core.echo_calls.size() != calls:
 		_fail("input echo after stop made calls %s" % str(core.echo_calls.slice(calls)))
 	view.free()
+
+
+## Same red card, receiver pixels and host point as the browser's movement pixel test.
+## With a renderer, also sample the window's content texture after each draw.
+func _check_wide_movement() -> void:
+	var load_error: String = RsRustApplier.load_core(RsRustApplier.DEFAULT_EXTENSION)
+	if load_error != "":
+		_fail(load_error)
+		return
+	var saved_size: Vector2i = root.size
+	root.size = Vector2i(1260, 720)
+	var view := InputView.new()
+	view.fit_presentation = true
+	view.enable_movement()
+	root.add_child(view)
+	view._new_applier()
+	view._init_report("file")
+	await _wide_card(view)
+	view._dispose_applier()
+	view.free()
+	root.global_canvas_transform = Transform2D.IDENTITY
+	root.content_scale_mode = Window.CONTENT_SCALE_MODE_DISABLED
+	root.content_scale_size = Vector2i.ZERO
+	root.size = saved_size
+
+
+func _wide_card(view: InputView) -> void:
+	var fixture: Dictionary = JSON.parse_string(FileAccess.get_file_as_string("res://../protocol/golden-24/draw-full.decoded.json"))
+	var session: Dictionary = fixture["records"][0]
+	var viewport: Dictionary = session["meta"]["viewport"]
+	viewport["logical_size"] = [2520, 1080]
+	viewport["presentation_size"] = [2520, 1080]
+	viewport["host_window_size"] = [1920, 1080]
+	viewport["host_size_status"] = "degenerate-window"
+	viewport["stretch"] = {"mode": "canvas_items", "aspect": "keep", "scale_mode": "fractional"}
+	session["blocks"][2] = [0, 0, 2520, 1080]
+	session["blocks"][3] = [1920.0 / 2520, 0, 0, 822.0 / 1080, 0, 129]
+	var accepted: Dictionary = view._accept_session(_tap_record(session), 0)
+	if accepted["kind"] != "session":
+		_fail("wide movement session: %s" % accepted["errors"])
+		return
+	var blocks: Array = accepted["record"]["blocks"]
+	view._adopt_presentation(viewport, blocks)
+	_checked += 1
+	if view._host_content_rect != Rect2(0, 0, 2520, 1080):
+		_fail("wide picture content rect: %s" % view._host_content_rect)
+	var applier: RsRustApplier = view.get("_applier")
+	applier.begin_session()
+	var metadata: Dictionary = {"meta": {"type": "item_meta", "form": "full",
+		"grant": {"fields": ["instance_id", "mouse_filter"], "groups": [], "meta_keys": []},
+		"strings_from": 0, "strings": [], "items": [[1, "1", 0]], "blocks": []}, "blocks": []}
+	var tx: Dictionary = fixture["records"][1]
+	var meta: Dictionary = tx["meta"]
+	meta["frame"] = 7
+	meta["canvases"][0]["items"] = [1]
+	meta["items"] = [meta["items"][0]]
+	meta["items"][0]["custom_rect"] = true
+	meta["items"][0]["commands"] = [{"op": "add_rect", "aa": false, "f": 0}]
+	for key: String in ["textures", "meshes", "shaders", "materials", "unsupported"]:
+		meta[key] = []
+	tx["blocks"][0] = [1, 0, 0, 1, 20, 30, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 30, 40]
+	tx["blocks"][2] = [0, 0, 30, 40, 1, 0, 0, 1]
+	for i: int in [0, 2]:
+		var values: Array = tx["blocks"][i]
+		meta["blocks"][i]["count"] = values.size()
+	accepted = applier.accept(_tap_record(metadata), 0)
+	if accepted["kind"] == "item_meta":
+		accepted = applier.accept(_tap_record(tx), 0)
+	if accepted["kind"] != "transaction":
+		_fail("wide card transaction: %s" % accepted["errors"])
+		return
+	var cache: RsResourceCache = view.get("_cache")
+	var stats: Dictionary = applier.apply_state(cache)
+	if stats.has("error"):
+		_fail("wide card apply: %s" % stats["error"])
+		return
+	view._note_applied({"seq": 1, "frame": 7}, meta, stats)
+	var native: Object = applier.get("_core")
+	native.call("set_hit_filters", PackedInt32Array([1]), PackedByteArray([1]))
+	var taps: Array = []
+	view.live_client().tapped.connect(func(screen: Vector2, item: int, game: Vector2) -> void:
+		taps.append([screen, item, game])
+	)
+	var row: Dictionary = {"instanceId": "1", "root": "1", "itemGeneration": 1, "generation": 1,
+		"handle": "a", "order": 1, "flags": 3, "bounds": [0, 0, 30, 40], "pose": [1, 0, 0, 1, 20, 30]}
+	# 1260 x 540 content, centered in 1260 x 720. The upper bar emits no tap.
+	view._tap_local_point(root.get_final_transform().affine_inverse() * Vector2(15, 80))
+	for lift: int in [0, 12]:
+		row["drawn"] = [1, 0, 0, 1, 20, 30 - lift]
+		row["raised"] = lift > 0
+		if not view.movement_apply(7, [row]):
+			_fail("wide movement pose refused")
+			return
+		var pixel := Vector2i(15, 108 if lift == 0 else 102)
+		if DisplayServer.get_name() != "headless":
+			await RenderingServer.frame_post_draw
+			var image: Image = root.get_texture().get_image()
+			_checked += 1
+			if image.get_size() != Vector2i(1260, 540) or image.get_pixel(pixel.x, pixel.y - 90) != Color.RED:
+				_fail("wide card missing at %s in %s" % [pixel, image.get_size()])
+		var local: Vector2 = root.get_final_transform().affine_inverse() * Vector2(pixel)
+		var hit: Dictionary = view.movement_pick(local)
+		view._tap_local_point(local)
+		_checked += 2
+		if hit.get("handle") != "a" or hit.get("mapped") != [30.0, 36.0]:
+			_fail("wide movement pick at %s: %s" % [pixel, hit])
+		if taps != [[Vector2(30, 36 - lift), 1, Vector2(30, 36)]]:
+			_fail("wide tap at %s: %s" % [pixel, taps])
+		taps.clear()
 
 
 ## Real session, metadata and transaction records through the native adapter.

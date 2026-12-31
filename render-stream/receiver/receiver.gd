@@ -1389,7 +1389,7 @@ func _expected_visible_size(session_viewport: Dictionary, blocks: Array) -> Vect
 ## stretch is still adopted, the checks are skipped.
 var _presentation_done: bool = false
 ## Picking consumes host presentation pixels, independent of this receiver window's size.
-var _host_final_xform: Transform2D = Transform2D.IDENTITY
+var _presentation_xform: Transform2D = Transform2D.IDENTITY
 var _host_content_rect: Rect2 = Rect2()
 var _host_content_size: Vector2i = Vector2i.ZERO
 var _presentation_fitted: bool = false
@@ -1397,12 +1397,22 @@ var _presentation_space_viewport: bool = false
 
 
 func _adopt_presentation(session_viewport: Dictionary, blocks: Array) -> void:
-	var host_final: PackedFloat32Array = blocks[3]
-	_host_final_xform = Transform2D(Vector2(host_final[0], host_final[1]), Vector2(host_final[2], host_final[3]), Vector2(host_final[4], host_final[5]))
-	var host_visible: PackedFloat32Array = blocks[2]
-	_host_content_rect = _host_final_xform * Rect2(host_visible[0], host_visible[1], host_visible[2], host_visible[3])
-	# Recover the integer host target from float32 stretch products on either side of it.
-	_host_content_size = Vector2i(_host_content_rect.size.round())
+	var logical: Array = session_viewport["logical_size"]
+	var presentation: Array = session_viewport.get("presentation_size", logical)
+	var presentation_size := Vector2i(RsWire.as_int(presentation[0]), RsWire.as_int(presentation[1]))
+	# Match rs-core's presentation_xform. A logical-size picture draws each
+	# canvas directly, regardless of the window the host displayed it in.
+	if presentation_size == Vector2i(RsWire.as_int(logical[0]), RsWire.as_int(logical[1])):
+		_presentation_xform = Transform2D.IDENTITY
+		_host_content_rect = Rect2(Vector2.ZERO, Vector2(presentation_size))
+		_host_content_size = presentation_size
+	else:
+		var host_final: PackedFloat32Array = blocks[3]
+		_presentation_xform = Transform2D(Vector2(host_final[0], host_final[1]), Vector2(host_final[2], host_final[3]), Vector2(host_final[4], host_final[5]))
+		var host_visible: PackedFloat32Array = blocks[2]
+		_host_content_rect = _presentation_xform * Rect2(host_visible[0], host_visible[1], host_visible[2], host_visible[3])
+		# Recover the integer target from float32 stretch products on either side of it.
+		_host_content_size = Vector2i(_host_content_rect.size.round())
 	if _presentation_done:
 		if _presentation_space_viewport:
 			_fit_host_content()
@@ -1414,8 +1424,6 @@ func _adopt_presentation(session_viewport: Dictionary, blocks: Array) -> void:
 	# change its ancestor Window, which would stretch the presentation twice.
 	var window: Window = get_viewport() as Window
 	var headless: bool = DisplayServer.get_name() == "headless"
-	var logical: Array = session_viewport["logical_size"]
-	var presentation: Array = session_viewport.get("presentation_size", logical)
 	_presentation_fitted = fit_presentation and window != null and mode != "viewport" and _sabotage != "ignore-presentation"
 	_presentation_space_viewport = _presentation_fitted or (window == null and mode == "canvas_items" and _sabotage != "ignore-presentation")
 	if _presentation_fitted:
@@ -1461,7 +1469,6 @@ func _adopt_presentation(session_viewport: Dictionary, blocks: Array) -> void:
 	if not session_viewport.has("presentation_size"):
 		_viewport_report["presentation_check"] = "skipped-headless" if headless else null
 		return
-	var presentation_size := Vector2i(RsWire.as_int(presentation[0]), RsWire.as_int(presentation[1]))
 	_viewport_report["presentation_size"] = [presentation_size.x, presentation_size.y]
 	if headless:
 		_viewport_report["presentation_check"] = "skipped-headless"
@@ -1482,7 +1489,7 @@ func _adopt_presentation(session_viewport: Dictionary, blocks: Array) -> void:
 
 
 ## Crop at the render target, so the session clear and every canvas layer stay out of bars.
-## The host margin remains in _host_final_xform for picking in full presentation pixels.
+## A scaled presentation keeps its margin in _presentation_xform for picking.
 func _fit_host_content() -> void:
 	var viewport: Viewport = get_viewport()
 	var window: Window = viewport as Window
@@ -1494,7 +1501,7 @@ func _fit_host_content() -> void:
 		# texture. Its presenter owns the uniform fit and black background.
 		subviewport.size_2d_override = Vector2i.ZERO
 		subviewport.size = _host_content_size
-	var content_xform: Transform2D = _host_final_xform
+	var content_xform: Transform2D = _presentation_xform
 	content_xform.origin -= _host_content_rect.position
 	viewport.global_canvas_transform = content_xform
 	var visible_size: Vector2 = viewport.get_visible_rect().size
@@ -4518,7 +4525,7 @@ func _unhandled_input(event: InputEvent) -> void:
 
 
 func _tap_local_point(local: Vector2) -> void:
-	var presentation: Vector2 = _host_final_xform * local
+	var presentation: Vector2 = _presentation_xform * local
 	if _presentation_space_viewport and not _host_content_rect.has_point(presentation):
 		return
 	_client.tap(presentation, _applier)

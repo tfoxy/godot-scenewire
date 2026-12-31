@@ -732,6 +732,137 @@ fn the_order_survives_a_coding_resync() {
 }
 
 #[test]
+fn movement_uses_the_drawn_presentation_for_every_host_window() {
+    use crate::item_meta::{ItemMetaCol, ItemMetaGrant, ItemMetaRow, ItemMetaTable};
+    use crate::validate::{Options, Validator};
+    use serde_json::json;
+
+    let fixture = include_bytes!("../../../protocol/golden-24/draw-full.rs24");
+    let record = crate::wire::split_records(fixture, 24).unwrap()[0];
+    let validator = Validator::new(record.bytes(fixture), record.offset, Options::new(24)).unwrap();
+    let mut session = validator.session().clone();
+    session.viewport.stretch.mode = "canvas_items";
+    session.viewport.root_size_policy = "presentation";
+    let mut scene = state(vec![control(
+        1,
+        in_canvas(CANVAS),
+        0,
+        at(520., 800.),
+        [80., 120.],
+        true,
+    )]);
+    scene.frame = 7;
+    // The canvas's own transform is always part of the picture.
+    scene.canvases.get_mut(&CANVAS).unwrap().xform = at(20., 40.);
+    let mut meta = ItemMetaTable {
+        grant: Some(ItemMetaGrant {
+            fields: vec!["instance_id".into(), "mouse_filter".into()],
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    meta.rows.insert(
+        1,
+        ItemMetaRow::Node(Box::new([
+            ItemMetaCol::Str("1".into()),
+            ItemMetaCol::Uint(0),
+        ])),
+    );
+    let ids = json!(["1"]);
+    let half = [0.5, 0., 0., 0.5, 0., 30.];
+    // Godot rounds each axis of the window's content target to whole pixels.
+    for (width, window, final_xform, presentation, factor) in [
+        (
+            2520,
+            [1920, 1080],
+            [1920. / 2520., 0., 0., 822. / 1080., 0., 129.],
+            [2520, 1080],
+            geom::IDENTITY,
+        ),
+        (
+            2340,
+            [1920, 1080],
+            [1920. / 2340., 0., 0., 886. / 1080., 0., 97.],
+            [2340, 1080],
+            geom::IDENTITY,
+        ),
+        (
+            1920,
+            [2560, 1440],
+            [4. / 3., 0., 0., 4. / 3., 0., 0.],
+            [1920, 1080],
+            geom::IDENTITY,
+        ),
+        (
+            1920,
+            [1280, 720],
+            [2. / 3., 0., 0., 2. / 3., 0., 0.],
+            [1920, 1080],
+            geom::IDENTITY,
+        ),
+        (
+            1920,
+            [1920, 1080],
+            geom::IDENTITY,
+            [1920, 1080],
+            geom::IDENTITY,
+        ),
+        // Non-identity global canvas transform with no stretch.
+        (
+            1920,
+            [1920, 1080],
+            at(75., 25.),
+            [1920, 1080],
+            geom::IDENTITY,
+        ),
+        // In a scaled presentation the final transform, including its margin, is drawn.
+        (1920, [960, 600], half, [960, 600], half),
+    ] {
+        session.viewport.logical_size = [width, 1080];
+        session.viewport.presentation_size = Some(presentation);
+        session.viewport.host_window_size = window;
+        session.host_final_xform = final_xform;
+        let mut m = movement::Movement::default();
+        m.observe(&scene, &meta, &session);
+        m.applied();
+        m.capture_native_bounds(&scene, std::iter::empty(), |_| true);
+        let pose = geom::mul(&factor, &at(540., 840.));
+        assert_eq!(
+            m.poses(&ids)[0]["pose"],
+            json!(pose),
+            "{width} in {window:?}"
+        );
+        assert_eq!(
+            m.bounds(&ids)[0]["bounds"],
+            json!(geom::xform_rect(&pose, &[0., 0., 80., 120.]))
+        );
+        let row = |host, drawn| {
+            json!([{
+                "root":"1", "instanceId":"1", "itemGeneration":1, "generation":1,
+                "handle":"card", "flags":3, "raised":false, "order":1,
+                "pose":host, "drawn":drawn, "bounds":[0,0,80,120]
+            }])
+        };
+        let window_pose = geom::mul(&final_xform, &at(540., 840.));
+        let [x, y] = geom::xform_point(&pose, [40., 60.]);
+        if window_pose != pose {
+            assert!(!m.replace(7, &row(window_pose, window_pose)));
+            assert_eq!(m.pick(x, y), json!({}));
+        }
+        assert!(m.replace(7, &row(pose, pose)));
+        assert_eq!(m.pick(x, y)["mapped"], json!([x, y]));
+        let drawn = geom::mul(&at(100., -160.), &pose);
+        assert!(m.replace(7, &row(pose, drawn)));
+        let hit = m.pick(x + 100., y - 160.);
+        assert_eq!(hit["handle"], "card");
+        assert_eq!(hit["mapped"], json!([x, y]));
+        assert_eq!(geom::mul(&m.override_of(1).unwrap().xform, &pose), drawn);
+        let local = m.native().next().unwrap().1;
+        assert_eq!(geom::mul(&geom::mul(&factor, &at(20., 40.)), &local), drawn);
+    }
+}
+
+#[test]
 fn retained_movement_replays_applied_pictures_and_coalesced_identity_breaks() {
     use crate::item_meta::{ItemMetaCol, ItemMetaGrant, ItemMetaRow, ItemMetaTable};
     use serde_json::{json, Value};

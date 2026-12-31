@@ -138,12 +138,34 @@ async function recording(
     meta.stream.connection = 1;
     meta.resources.fetch = "http";
     meta.resources.http_path = "/resources/{hash}";
+    let payload = original.subarray(16 + original.readUInt32LE(12), sessionEnd);
+    if (movement) {
+      // The picture is wider than the host's window. Godot rounded its
+      // content target to 1920 x 822 and centered it vertically.
+      Object.assign(meta.viewport, {
+        logical_size: [2520, 1080],
+        presentation_size: [2520, 1080],
+        host_window_size: [1920, 1080],
+        host_size_status: "degenerate-window",
+        stretch: {
+          mode: "canvas_items",
+          aspect: "keep",
+          scale_mode: "fractional",
+        },
+      });
+      const blocks: number[][] = decoded.records[0].blocks;
+      blocks[2] = [0, 0, 2520, 1080];
+      blocks[3] = [1920 / 2520, 0, 0, 822 / 1080, 0, 129];
+      payload = Buffer.concat([
+        u32(blocks.length),
+        ...blocks.flatMap((values) => [
+          u32(values.length * 4),
+          Buffer.from(new Float32Array(values).buffer),
+        ]),
+      ]);
+    }
     const json = Buffer.from(JSON.stringify(meta));
-    const body = Buffer.concat([
-      u32(json.length),
-      json,
-      original.subarray(16 + original.readUInt32LE(12), sessionEnd),
-    ]);
+    const body = Buffer.concat([u32(json.length), json, payload]);
     session = Buffer.concat([original.subarray(0, 8), u32(body.length), body]);
   }
   return Buffer.concat([session, u32(body.length), body]).toString("base64");
@@ -390,6 +412,18 @@ it.skipIf(!enabled)(
         },
       );
       expect(result.request).toEqual(["instance_id", "mouse_filter"]);
+      expect(result.bar).toBeNull();
+      for (const [sample, y] of [
+        [result.press, 36],
+        [result.drag, 24],
+      ] as const) {
+        expect(sample.pixel).toEqual([255, 0, 0, 255]);
+        expect(sample.hit).toMatchObject({
+          handle: "a",
+          drawn: [30, y],
+          mapped: [30, 36],
+        });
+      }
       expect(result.hits).toHaveLength(4);
       expect(result.bounds).toMatchObject([
         { instanceId: objects[0].instanceId, bounds: [20, 20, 60, 50] },

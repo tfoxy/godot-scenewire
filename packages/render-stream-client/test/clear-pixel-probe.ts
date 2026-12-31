@@ -149,6 +149,7 @@ async function replayMovement(input: {
   const bytes = (data: string) =>
     Uint8Array.from(atob(data), (c) => c.charCodeAt(0));
   const canvas = document.createElement("canvas");
+  canvas.style.cssText = "width:1260px;height:720px;object-fit:contain";
   document.body.append(canvas);
   const pictures: (MovementPicture | null)[] = [];
   const receiver = new MovementReceiver((picture) => pictures.push(picture));
@@ -245,14 +246,14 @@ async function replayMovement(input: {
     client.connect();
     await first;
     const gl = canvas.getContext("webgl2")!;
-    const pixel = (y = 10) => {
+    const pixel = (y = 10, x = 65) => {
       const rgba = new Uint8Array(4);
       // The executor retains its GL bindings across redraws. Read the
       // presented canvas without disturbing its active draw target.
       const previous = gl.getParameter(gl.READ_FRAMEBUFFER_BINDING);
       gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
       gl.readPixels(
-        65,
+        x,
         canvas.height - 1 - y,
         1,
         1,
@@ -282,6 +283,18 @@ async function replayMovement(input: {
           raised: y !== 0,
         };
       });
+    // A 2520 x 1080 picture fits this box at half scale with 90 px bars.
+    // Read the painted pixel at the same position we send through the picker.
+    const box = canvas.getBoundingClientRect();
+    const bar = client.cssToPresentation(box.left + 15, box.top + 80);
+    const sample = (y: number) => {
+      const p = client.cssToPresentation(box.left + 15, box.top + y);
+      if (!p) throw new Error("card point outside the picture");
+      return { pixel: pixel(p.y, p.x), hit: receiver.movementPick([p.x, p.y]) };
+    };
+    if (!receiver.movementApply(frame, rowsFor([0, 0])))
+      throw new Error("initial movement pose refused");
+    const press = sample(108);
     for (const t of input.trace.transforms) {
       if (!receiver.movementApply(frame, rowsFor(t.offset)))
         throw new Error("movement pose refused");
@@ -294,7 +307,11 @@ async function replayMovement(input: {
       !receiver.movementApply(frame, [stale[0], stale[0]]) &&
       !receiver.movementApply(frame + 1, stale);
     // The next host picture is withheld. This frame can only be a local redraw.
-    const [lifted, vacated] = await afterRedraw(() => [pixel(), pixel(45)]);
+    const { lifted, vacated, drag } = await afterRedraw(() => ({
+      lifted: pixel(),
+      vacated: pixel(45),
+      drag: sample(102),
+    }));
     const redrawCounts = [submissions, pictures.length];
     const second = submitted();
     next!();
@@ -323,6 +340,9 @@ async function replayMovement(input: {
       !receiver.movementApply(frame + 1, again);
     receiver.movementClear();
     return {
+      bar,
+      press,
+      drag,
       resyncs,
       liftedAgain,
       restored,
