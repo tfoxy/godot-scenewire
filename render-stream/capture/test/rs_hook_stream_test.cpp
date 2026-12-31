@@ -62,6 +62,11 @@ static std::atomic<int> g_large_allocations{0};
 [[gnu::noinline]] void operator delete(void *p, std::size_t) noexcept { std::free(p); }
 [[gnu::noinline]] void operator delete[](void *p, std::size_t) noexcept { std::free(p); }
 
+#if !SCENEWIRE_DEV_PATHS
+// The library keeps no hook log lines without developer paths, so this program has none to take.
+std::string grc::rs::ResourceLog::take_lines() { return {}; }
+#endif
+
 namespace {
 using namespace grc;
 using Clock = std::chrono::steady_clock;
@@ -769,6 +774,11 @@ std::string logged(const std::string &lines, std::uint64_t rid) {
   return value("id") + " " + value("version") + " " + value("kind") + " " + value("status");
 }
 
+// The last hook log line naming `rid` reads `want`. True in a build that keeps no lines.
+bool log_reads(const std::string &lines, std::uint64_t rid, const std::string &want) {
+  return !SCENEWIRE_DEV_PATHS || logged(lines, rid) == want;
+}
+
 std::string published(const rs2::Snapshot &s, std::uint32_t id) {
   for (const auto &t : s.textures) {
     if (t.id != id) continue;
@@ -893,10 +903,12 @@ void expect_registered(const ReplaceRun &run, const std::string &label) {
   // The source is texture 1 and leaves the table; the target is texture 2.
   expect(published(run.snapshot, 2) == "2 1 image ok" && adopted(run.snapshot, 2),
          label + "the mirror registers the target as adopted: '" + published(run.snapshot, 2) + "'");
+#if SCENEWIRE_DEV_PATHS
   expect(logged(run.lines, run.target) == "2 1 image ok",
          label + "the hook log registers the same target: '" + logged(run.lines, run.target) + "'");
+#endif
   expect(published(run.snapshot, 3) == "3 1 placeholder ok" &&
-             logged(run.lines, run.later) == "3 1 placeholder ok",
+             log_reads(run.lines, run.later, "3 1 placeholder ok"),
          label + "the next texture has one ID in both: '" + published(run.snapshot, 3) + "' '" +
              logged(run.lines, run.later) + "'");
   expect(published(run.snapshot, 1).empty(), label + "the source leaves the table");
@@ -939,29 +951,31 @@ int test_replace_first(Server &s) {
   // Exclusions: each leaves the target unregistered and the later texture's IDs in step.
   const ReplaceRun off = run_replace(s, Order::ReplaceFirst, false);
   expect(unlogged(off.lines, off.target) && published(off.snapshot, 2) == "2 1 placeholder ok" &&
-             logged(off.lines, off.later) == "2 1 placeholder ok",
+             log_reads(off.lines, off.later, "2 1 placeholder ok"),
          "adoption off: the target stays unknown: '" + logged(off.lines, off.target) + "'");
   const ReplaceRun unknown = run_replace(s, Order::ReplaceFirst, true, Source::Unknown);
   expect(published(unknown.snapshot, 1) == "1 1 placeholder ok" &&
-             logged(unknown.lines, unknown.later) == "1 1 placeholder ok",
+             log_reads(unknown.lines, unknown.later, "1 1 placeholder ok"),
          "unknown source: nothing is registered");
   const ReplaceRun refused = run_replace(s, Order::ReplaceFirst, true, Source::Refused);
   expect(published(refused.snapshot, 2) == "2 1 placeholder ok" &&
-             logged(refused.lines, refused.later) == "2 1 placeholder ok",
+             log_reads(refused.lines, refused.later, "2 1 placeholder ok"),
          "unsupported source: nothing is registered: '" + published(refused.snapshot, 2) + "'");
   const ReplaceRun other =
       run_replace(s, Order::ReplaceFirst, true, Source::Image, Target::Material);
   expect(unlogged(other.lines, other.target) && published(other.snapshot, 2) == "2 1 placeholder ok" &&
-             logged(other.lines, other.later) == "2 1 placeholder ok",
+             log_reads(other.lines, other.later, "2 1 placeholder ok"),
          "a target known as a material stays as it is: '" + logged(other.lines, other.target) + "'");
   for (const Target kind : {Target::Canvas, Target::Null}) {
     const ReplaceRun run = run_replace(s, Order::ReplaceFirst, true, Source::Image, kind);
     const std::string label = kind == Target::Canvas ? "a canvas target: " : "a null target: ";
     expect(unlogged(run.lines, run.target) && published(run.snapshot, 2) == "2 1 placeholder ok",
            label + "the mirror registers no texture: '" + published(run.snapshot, 2) + "'");
+#if SCENEWIRE_DEV_PATHS
     expect(logged(run.lines, run.later) == "2 1 placeholder ok",
            label + "the next texture has ID 2 in the hook log: '" + logged(run.lines, run.later) +
                "' target '" + logged(run.lines, run.target) + "'");
+#endif
   }
   return g_replace_failures;
 }
@@ -1157,10 +1171,12 @@ int test_converted_meshes(Server &s) {
   expect(after.size() == 2 && after[1].status == rs2::MeshStatus::Unsupported &&
              after[1].version == refused[1].version + 1,
          "a refused surface stays refused");
+#if SCENEWIRE_DEV_PATHS
   const std::string lines = rs::resource_log().take_lines();
   expect(after.size() == 2 && logged(lines, deep_mesh.id) == std::to_string(after[1].id) + " " +
                                   std::to_string(after[1].version) + " mesh unsupported",
          "the hook log agrees: " + logged(lines, deep_mesh.id));
+#endif
   rs::adopt_resources_end();
   return g_replace_failures - before;
 }

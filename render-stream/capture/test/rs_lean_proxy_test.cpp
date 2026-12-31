@@ -29,6 +29,10 @@ struct ResourceLogTestAccess {
     return material == nullptr ? 0 : material->version;
   }
 };
+#if !SCENEWIRE_DEV_PATHS
+// The library keeps no hook log lines without developer paths, so this program has none to take.
+std::string ResourceLog::take_lines() { return {}; }
+#endif
 }  // namespace rs
 }  // namespace grc
 
@@ -766,7 +770,9 @@ void test_canvas2d_lean_state() {
   }).join();
   expect(hooks_test_uncounted_accesses() == uncounted,
          "a lean thunk reaches nothing of an arm off the main thread");
+#if SCENEWIRE_DEV_PATHS
   expect(rs::resource_log().take_lines().empty(), "a lean thunk writes no hook log line");
+#endif
   expect(reads.empty(), "a lean global call adopts nothing");
   const auto seen = mirror.global_shader_value(name);
   expect(seen && seen->tex_rid == 0xabe101, "a lean global call is still recorded");
@@ -881,7 +887,7 @@ void test_canvas2d_global_shader_log() {
     }
   };
   // The log's lines for re-judged shaders since the last call.
-  const auto rejudged_lines = [&] {
+  [[maybe_unused]] const auto rejudged_lines = [&] {
     const std::string text = log.take_lines();
     std::size_t count = 0;
     for (std::size_t at = text.find("\"shader_rejudged\""); at != std::string::npos;
@@ -901,9 +907,13 @@ void test_canvas2d_global_shader_log() {
 
   declare(true);
   service();
+#if SCENEWIRE_DEV_PATHS
   expect(rejudged_lines() == 1, "a lift is one line, taken after service_globals()");
+#endif
   agree(true, 0x801, "a global that lifts a shader lifts it in the log, with its material");
+#if SCENEWIRE_DEV_PATHS
   expect(rejudged_lines() == 0, "each change is taken once");
+#endif
   create_material(0x702, 0x801);
   agree(true, 0x801, "a new material on a lifted shader");
   set_code(0x801, windier);
@@ -912,7 +922,9 @@ void test_canvas2d_global_shader_log() {
   log.take_lines();
   declare(false);
   agree(false, 0x801, "a refusal that the snapshot judged reaches the log");
+#if SCENEWIRE_DEV_PATHS
   expect(rejudged_lines() == 1, "once, whichever call ran first");
+#endif
   set_code(0x801, wind);
   agree(false, 0x801, "a refused shader's new code stays refused in both");
 
@@ -978,7 +990,9 @@ void test_canvas2d_global_shader_log() {
              first_entry->reason == "shader-global-uniform",
          "the last stream's sampler does not lift a shader of the next one");
   service();
+#if SCENEWIRE_DEV_PATHS
   expect(rejudged_lines() == 0, "and no verdict has to take it back");
+#endif
   const auto unmapped = snapshot();
   std::size_t judged = 0;
   for (const auto &shader : unmapped.shaders) {
