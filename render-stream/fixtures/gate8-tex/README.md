@@ -40,7 +40,8 @@ Every pixel is a pure function of its coordinates, so the sources are identical 
 - `oracle.gd`: the decode oracle, a separate headless template process run with
   `--script`: it loads every `.ctex`, decodes a duplicate with `Image.decompress()` and records the
   GRT1 payload's SHA-256 (`oracle.json`) and the payload itself (`<name>.<family>.grt1`); also
-  the `.ctex`'s own block bytes as a GRT1 payload in their block format
+  the compressed source's GRT1 hash (`source_payload_sha256`) for cache lookups. For formats
+  eligible for passthrough it writes the block bytes as a GRT1 payload
   (`<name>.<family>.block.grt1`, `block_payload_sha256`), what a `passthrough` capture's `block`
   variant must equal (run-gate8.sh's `g8kp` group). With
   `RS_ORACLE_TIMING=1` it times the decode of the cost textures instead, best of 3.
@@ -85,15 +86,15 @@ and one dropped source; the once-armed run has 7 reloads, 6 adoptions and one dr
 
 Derived from the 4.5.1 importer and decoders, not measured:
 
-| texture                              | channels (`detect_used_channels`) | desktop → payload   | mobile → payload      |
-| ------------------------------------ | --------------------------------- | ------------------- | --------------------- |
-| `opaque`                             | RGB                               | DXT1 → RGBA8        | ETC2_RGB8 → RGBA8     |
-| `alpha`, `alpha_mip` (mipmaps)       | RGBA                              | DXT5 → RGBA8        | ETC2_RGBA8 → RGBA8    |
-| `hq` (`high_quality`)                | RGBA                              | BPTC_RGBA → RGBA8   | ASTC_4x4 → RGBA8      |
-| `mask_r` (`channel_pack` Optimized)  | R                                 | RGTC_R → R8         | ETC2_R11 → RGBA8      |
-| `mask_rg` (`channel_pack` Optimized) | RG                                | RGTC_RG → RG8       | ETC2_RG11 → RGBA8     |
-| `control` (Lossless)                 | RGBA                              | RGBA8, not decoded  | (one variant)         |
-| `hdr` (opaque float EXR)             | HDR                               | BPTC_RGBFU, refused | ASTC_4x4_HDR, refused |
+| texture                              | channels (`detect_used_channels`) | desktop → payload   | mobile → payload     |
+| ------------------------------------ | --------------------------------- | ------------------- | -------------------- |
+| `opaque`                             | RGB                               | DXT1 → RGBA8        | ETC2_RGB8 → RGBA8    |
+| `alpha`, `alpha_mip` (mipmaps)       | RGBA                              | DXT5 → RGBA8        | ETC2_RGBA8 → RGBA8   |
+| `hq` (`high_quality`)                | RGBA                              | BPTC_RGBA → RGBA8   | ASTC_4x4 → RGBA8     |
+| `mask_r` (`channel_pack` Optimized)  | R                                 | RGTC_R → R8         | ETC2_R11 → RGBA8     |
+| `mask_rg` (`channel_pack` Optimized) | RG                                | RGTC_RG → RG8       | ETC2_RG11 → RGBA8    |
+| `control` (Lossless)                 | RGBA                              | RGBA8, not decoded  | (one variant)        |
+| `hdr` (opaque float EXR)             | HDR                               | BPTC_RGBFU, refused | ASTC_4x4_HDR → RGBAH |
 
 Channel detection: `core/io/image.cpp:3412-3488` (sRGB-friendly packing turns R/RG into RGB, hence
 `channel_pack` Optimized for the masks); format choice: `modules/etcpak/image_compress_etcpak.cpp:41-80`,

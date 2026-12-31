@@ -6,8 +6,8 @@ extends RefCounted
 ##
 ## `pattern`: rgb (opaque colour: DXT1 / ETC2_RGB8), rgba (alpha: DXT5 / ETC2_RGBA8, or BPTC_RGBA /
 ## ASTC_4x4 with high_quality), r and rg (channel_pack Optimized: RGTC_R / ETC2_R11, RGTC_RG /
-## ETC2_RG11), hdr (an opaque float EXR: BPTC_RGBFU / ASTC_4x4_HDR, both refused by G8t's decode).
-## `drawn`: whether gate8_tex.gd draws it (hdr is created only, its refusal is the census's).
+## ETC2_RG11), hdr (an opaque float EXR: BPTC_RGBFU / ASTC_4x4_HDR).
+## `drawn`: whether gate8_tex.gd draws it (hdr is created only for the decode census).
 ## `cost`: a 2048x2048 source for the decode-cost timing leg only.
 
 const TEXTURES: Array[Dictionary] = [

@@ -34,7 +34,7 @@ void test_stream_policy() {
   std::string error;
   for (const char *version : {static_cast<const char *>(nullptr), "", "24"}) {
     check(parse(version, nullptr, nullptr, nullptr, &p, &error) &&
-              p.decode_engine && !p.adopt && !p.float_formats,
+              p.decode_engine && !p.adopt && p.float_formats,
           "unset, empty and 24 use the same protocol 24 capture policy");
     const bool defaults_on = grc::rs::headless_defaults_apply("headless");
     check(grc::rs::resolve_headless_default(nullptr, defaults_on, "synthesize", "") == "synthesize" &&

@@ -289,9 +289,9 @@ const std::unordered_map<std::uint64_t, std::uint64_t> &adopted_item_nodes();
 // VS2 (viewport-surfaces-design.md Q3b, Q4): called at stream start (main thread) with
 // `viewports live` (all viewport hooks are available and enabled). Live: the arm walk descends into
 // non-root viewports, and the node map (CanvasItem RID -> node) is kept current through
-// SceneTree.node_added even without GRC_ADOPT=arm, for the node route. Not live: today's behaviour.
-// The connection leaves with the stream (adopt_resources_end).
-void adopt_set_viewports_live(bool live);
+// SceneTree.node_added even without GRC_ADOPT=arm. Particle classification can also request
+// post-start nodes alone, without enabling viewport traversal or proxy recovery.
+void adopt_set_viewports_live(bool live, bool particle_nodes = false);
 // VS2 (Q3b(3)): the node route, main thread, each armed frame before the snapshot: every unresolved
 // proxy a live item's command names, not yet tried, is looked up through the item's node (its
 // Texture2D-valued properties, one Resource level deeper: an AtlasTexture's atlas, a ShaderMaterial's
@@ -806,13 +806,10 @@ void adopt_materials_resolve();
 // shader (adopted first) and parameters. True when the mirror knows the RID afterwards. Anything
 // else stays the mirror's pending reference, for the residual (G8m's node-map reader, M12-M14).
 
-// PM5 (render-stream.md "Particles"): at the frame boundary
-// (after adopt_materials_resolve), keys every `particles`-mode shader of a queued emitter
-// (Mirror::take_ppm_candidates, LAR4's queue) through the node map: the drawing item's node is a
-// GPUParticles2D whose process_material is a ParticleProcessMaterial with the emitter's material
-// RID; its class getters give ParticleProcessMaterial::MaterialKey (_compute_key). One atomic load
-// when nothing was queued. A shader it cannot key stays shader-mode (counted unresolved, once per
-// shader) until its emitter is queued again (its next draw or binding).
+// At the frame boundary, match each queued emitter's material RID to the process material
+// of the GPUParticles2D drawing it. ShaderMaterial identifies a program and the getters of
+// ParticleProcessMaterial supply its builtin key. An unresolved mode stays unsupported
+// until the next draw or binding queues the emitter again.
 void adopt_particles_resolve();
 // LATE-RES (gap #5): adopt_particles_resolve also adopts every pre-arm process material the mirror
 // lists as `unknown-material` (Mirror::ppm_unknown_material_candidates) through the node map

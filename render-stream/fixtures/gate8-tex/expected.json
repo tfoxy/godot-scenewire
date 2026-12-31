@@ -32,7 +32,7 @@
       "mobile": { "source_format": null, "format": "RGBA8" } },
     "hdr": { "width": 16, "height": 16, "mipmaps": false, "drawn": false,
       "desktop": { "source_format": "BPTC_RGBFU", "refused": "unsupported-format" },
-      "mobile": { "source_format": "ASTC_4x4_HDR", "refused": "unsupported-format" } }
+      "mobile": { "source_format": "ASTC_4x4_HDR", "format": "RGBAH" } }
   },
   "cost": {
     "cost_rgb": { "width": 2048, "height": 2048, "mipmaps": false,

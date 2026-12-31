@@ -626,7 +626,7 @@ rs::PayloadCopy copy_payload_identity(const ImageFacts &facts, const Ref *image,
     copy.reason = "payload-unavailable";
     return copy;
   }
-  if (!rs::format_permitted(g_resource_policy.formats, facts.format, facts.height)) {
+  if (!rs::format_permitted(g_resource_policy.formats, facts.format)) {
     if (rs::texture_decode_enabled() && facts.format >= 0 && facts.format < rs::image_format_count()) {
       // under GRC_TEXTURE_DECODE=engine the host-decode seam
       // (rs_texture_decode.cpp) turns a block-compressed image into an RGBA8/R8/RG8 payload with
@@ -634,9 +634,8 @@ rs::PayloadCopy copy_payload_identity(const ImageFacts &facts, const Ref *image,
       const int64_t target = rs::decode_target_format(facts.format);
       if (target >= 0 && (target >= rs::image_format_count() ||
                           !g_resource_policy.formats.permitted[target])) {
-        // G8f: a decode whose payload the policy would refuse is not run. BC6H and ASTC HDR
-        // decode to half floats (RGBH, RGBAH), which only a GRC_RESOURCE_FORMATS naming them
-        // admits; without that the texture keeps G8t's typed refusal and costs nothing.
+        // Skip a decode whose output the policy would refuse. For example, BC6H
+        // needs RGBH, while ASTC HDR needs RGBAH.
         copy.reason = "unsupported-format";
         return copy;
       }

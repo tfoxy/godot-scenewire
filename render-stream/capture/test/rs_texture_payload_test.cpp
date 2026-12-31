@@ -223,9 +223,25 @@ int main() {
   // GRC_RESOURCE_FORMATS.
   FormatPolicy policy;
   std::string error;
+  const std::vector<std::string> defaults = {
+      "L8", "LA8", "R8", "RF", "RG8", "RGB8", "RGBA8", "RGBAF", "RGBAH", "RGBF", "RGF"};
   EXPECT(parse_format_policy(nullptr, &policy, &error));
-  EXPECT(policy.names == (std::vector<std::string>{"L8", "LA8", "R8", "RG8", "RGB8", "RGBA8"}));
-  EXPECT(policy.permitted[5] && policy.permitted[0] && !policy.permitted[11]);
+  EXPECT(policy.names == defaults);
+  EXPECT(policy.permitted[5] && policy.permitted[0]);
+  for (const char *name : {"RGBAH", "RF"}) {
+    const auto format = image_format_from_name(name);
+    EXPECT(format_permitted(policy, format));
+    EXPECT(expected_data_bytes(format, 16, 512, false) == 16 * 512 * payload_pixel_size(format));
+  }
+  for (const char *name : {"RH", "RGH", "RGBH"}) {
+    EXPECT(!format_permitted(policy, image_format_from_name(name)));
+  }
+  EXPECT(parse_format_policy("", &policy, &error) && policy.names == defaults);
+  EXPECT(parse_format_policy("L8,LA8,R8,RG8,RGB8,RGBA8", &policy, &error));
+  for (const char *name : {"RF", "RGF", "RGBF", "RGBAF", "RH", "RGH", "RGBH", "RGBAH"}) {
+    EXPECT(!format_permitted(policy, image_format_from_name(name)));
+  }
+  EXPECT(!format_permitted(policy, -1) && !format_permitted(policy, image_format_count()));
   EXPECT(parse_format_policy("RGBA8,LA8,RGBA8", &policy, &error));
   EXPECT(policy.names == (std::vector<std::string>{"LA8", "RGBA8"}));
   EXPECT(!policy.permitted[0]);

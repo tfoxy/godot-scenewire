@@ -49,7 +49,8 @@ const path = (name: string, family: string) =>
   `res://.godot/imported/${name}.png-x.${family === "desktop" ? "s3tc" : "etc2"}.ctex`;
 const lines: { name: string; family: string }[] = [];
 for (const f of FAMILIES)
-  for (const n of NAMES) lines.push({ name: n, family: f });
+  for (const n of NAMES)
+    lines.push({ name: n === "hq" && f === "mobile" ? "hdr" : n, family: f });
 const srcKey = (i: number) =>
   (0x10 + i).toString(16).padStart(2, "0").repeat(32);
 const decKey = (i: number) =>
@@ -255,7 +256,8 @@ function tree(mutate?: (root: string) => void): string {
       key: "k",
       path: path(l.name, l.family),
       payload_sha256: decKey(i),
-      block_payload_sha256: srcKey(i),
+      source_payload_sha256: srcKey(i),
+      block_payload_sha256: l.name === "hdr" ? null : srcKey(i),
     })),
   });
   const n = lines.length;

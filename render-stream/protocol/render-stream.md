@@ -1083,6 +1083,15 @@ when every global the shader reads is in the `globals` table with a value.
 Otherwise the shader stays `unsupported` with `shader-global-uniform`. A decoder
 cannot check this, because the names are in the shader body.
 
+In a session with `add_particles`, a `particles` shader from a
+`ShaderMaterial` can be `ok` with `builtin` null. The host identifies the
+program by the emitter's process material class, including when the program
+was converted from a `ParticleProcessMaterial`. It follows the same source
+policy as a canvas program. A global uniform remains unsupported, and
+`TIME` requires the session to carry shader time. Generated process shaders
+and synthetic placeholders stay `unsupported` with `shader-mode` until the
+host resolves their `particle_process_material` key.
+
 `builtin` is null or one of these ordered objects:
 
 - `kind:"canvas_item_material", blend_mode, light_mode, particles_animation`.

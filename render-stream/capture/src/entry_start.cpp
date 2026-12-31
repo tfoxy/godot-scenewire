@@ -671,7 +671,7 @@ void stream_start() {
   // VS2: viewports live for adoption and the node route (rs_adopt.h), set before the readiness
   // check below, which then also requires the viewport binds (a missing one refuses
   // `adopt-unavailable` here, up front). It also keeps the node map current from now on.
-  rs::adopt_set_viewports_live(g_viewports.stream_live);
+  rs::adopt_set_viewports_live(g_viewports.stream_live, !g_stream.gate8.adopt && hooks_particles_planned());
   // Every return below that leaves the stream unopened (a refusal, an open failure) turns it off
   // again, so node_added is disconnected and the node map emptied (adopt_set_viewports_live(false)).
   struct ViewportsLiveUndo {
@@ -797,12 +797,6 @@ void stream_start() {
         // A recording whose payloads have nowhere to go.
         error = "resource-store-missing";
       }
-    }
-    if (error.empty() && env_string("GRC_RESOURCE_FORMATS").empty()) {
-      // PM5 (render-stream.md "Particles"): /12's default policy also permits the four
-      // float formats for textures at most 4 rows high; nothing changes below /12, and an
-      // explicit GRC_RESOURCE_FORMATS is honoured as written.
-      rs::enable_short_float_formats(&formats);
     }
     g_stream.policy.permitted_formats = formats.names;
     g_stream.policy.max_payload_bytes = max_payload_bytes;

@@ -236,6 +236,7 @@ extern void *g_callback_target;
 extern GDExtensionMethodBindPtr g_vp_bind[kVpBindCount];
 extern bool g_vp_binds_resolved;
 extern std::atomic<bool> g_vp_live;
+extern std::atomic<bool> g_node_route_live;
 extern std::thread::id g_vp_main;
 extern std::unordered_map<std::uint64_t, std::uint64_t> g_adopted_rt;
 

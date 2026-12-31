@@ -50,6 +50,7 @@ using grc::rs2::Xform;
 
 int g_failures = 0;
 int g_checks = 0;
+grc::rs::ShaderCodeInput shader_input(const std::string &code);
 int g_shader_adopt_calls = 0;
 bool g_material_adopt_to_mirror = false;
 std::map<uint64_t, double> g_material_adopt_values;
@@ -502,11 +503,12 @@ bool hooks_adopt_mesh(uint64_t, const std::vector<rs::AdoptSurface> &, const flo
 // The material path's hooks publish into the fake mirror when enabled.
 void hooks_internal_begin(std::string *, uint64_t *) {}
 void hooks_internal_end() {}
+void hooks_log_global_verdicts() { rs::mirror_instance().take_global_shader_verdicts(); }
 bool hooks_adopt_shader(uint64_t rid, const std::string &code) {
   ++g_shader_adopt_calls;
   g_shader_adopt_codes[rid] = code;
   if (!g_material_adopt_to_mirror) return false;
-  rs::mirror_instance().shader_create(rid, 1);
+  rs::mirror_instance().shader_adopt(rid, shader_input(code), 1);
   return true;
 }
 static uint64_t include_refused = 0;
@@ -841,8 +843,10 @@ namespace {
 
 grc::rs::ShaderCodeInput shader_input(const std::string &code) {
   grc::rs::ShaderCodeInput in;
-  in.copy.status = "ok";
-  in.copy.mode = "canvas_item";
+  const auto scan = grc::rs::scan_shader_code(code, true);
+  in.copy.status = scan.reason.empty() ? "ok" : "unsupported";
+  in.copy.reason = scan.reason;
+  in.copy.mode = scan.mode;
   const grc::rs::CanvasItemMaterialBuiltin b = grc::rs::recognize_canvas_item_material(code);
   in.copy.builtin = b.recognized;
   in.copy.builtin_blend_mode = b.blend_mode;
@@ -2123,6 +2127,147 @@ void test_canvas_texture_registry_gating() {
   grc::rs::registry_configure(true, grc::rs::RegistryFault::Off);
   check(!grc::rs::registry_on(), "registry: registry-off closes the gate");
   grc::rs::registry_configure(false, grc::rs::RegistryFault::None);
+}
+
+// The process-material class, not the shader text, identifies an authored particle program.
+void test_particle_program_class(bool pre_arm, bool generated, bool adopt = true, bool edit = false) {
+  using namespace grc::rs;
+  using namespace grc::rs2;
+  constexpr uint64_t kItem = 0x40, kEmitter = 0x900, kMaterial = 0x777, kShader = 0x778;
+  fake::World &w = fake::world();
+  w.reset_calls();
+  const auto saved_iface = grc::g_iface;
+  material_parameter_interface();
+  const auto *code = &fake::intern(
+      "// Automatically converted from Godot Engine 4.5.1's ParticleProcessMaterial.\n"
+      "shader_type particles;\nvoid process() {}");
+  registry_configure(pre_arm, RegistryFault::None);
+  if (pre_arm) {
+    registry_note_create(kShader, RegistryKind::Shader);
+    registry_note_shader_code(kShader, RegistryValue(&code, [](const void *) {}));
+    registry_note_create(kMaterial, RegistryKind::Material);
+    registry_note_material_shader(kMaterial, kShader);
+  }
+  std::vector<uint64_t> unused;
+  fake_rendering_server(&unused);
+  auto &engine = w.make({"Object", "Engine"});
+  auto &tree = w.make({"Object", "MainLoop", "SceneTree"});
+  auto &root = w.make({"Object", "Node", "Viewport", "Window"});
+  auto &node = w.make({"Object", "Node", "CanvasItem", "Node2D", "GPUParticles2D"}, kItem);
+  auto &material = w.make({"Object", "RefCounted", "Resource", "Material",
+                           generated ? "ParticleProcessMaterial" : "ShaderMaterial"}, kMaterial);
+  node.canvas = kRootCanvas;
+  w.adopt_child(root, node);
+  w.singletons["Engine"] = &engine;
+  w.overrides["Engine.get_main_loop"] = [&tree](fake::Object *, FakeArgs, void *ret) {
+    fake::put_object(ret, &tree);
+  };
+  w.overrides["SceneTree.get_root"] = [&root](fake::Object *, FakeArgs, void *ret) {
+    fake::put_object(ret, &root);
+  };
+  w.overrides["GPUParticles2D.get_process_material"] = [&material](fake::Object *, FakeArgs, void *ret) {
+    fake::put_object(ret, &material);
+  };
+  if (adopt) {
+    stream_begin();
+    adopt_materials_configure(AdoptMaterialSabotage::None);
+    const auto arm = adopt_at_arm(AdoptConfig());
+    check(arm.error.empty() && adopted_item_nodes().count(kItem) == 1,
+          "particle program: node mapped at arm");
+    adopt_materials_at_arm();
+  } else {
+    w.overrides["Object.connect"] = [](fake::Object *, FakeArgs, void *ret) {
+      fake::put_int(ret, 0);
+    };
+    adopt_set_viewports_live(!generated, true);
+    mirror_enable(true);
+    mirror_instance().set_root(kRootViewport, kRootCanvas, kIdentity);
+    mirror_instance().canvas_item_create(kItem, 2);
+    alignas(8) unsigned char variant[24]{};
+    void *object = &node;
+    fake::detail::from_type<void *, GDEXTENSION_VARIANT_TYPE_OBJECT>(variant, &object);
+    const GDExtensionConstVariantPtr args[] = {variant};
+    GDExtensionCallError error{};
+    if (g_node_added_info.call_func)
+      g_node_added_info.call_func(g_node_added_info.callable_userdata, args, 1, nullptr, &error);
+    check(!adopt_resources_active() && adopted_item_nodes().count(kItem) == 1,
+          "particle program: post-start node mapped without adoption");
+  }
+  Mirror &m = mirror_instance();
+  Mirror::ParticlesOptions options;
+  options.enabled = true;
+  mirror_set_particles(options);
+  const std::string canvas = "shader_type canvas_item; void fragment() {}";
+  if (pre_arm) {
+    g_material_adopt_to_mirror = true;
+    check(materialize(kMaterial, RefKind::ProcessMaterial),
+          "particle program: registered process material adopted");
+    g_material_adopt_to_mirror = false;
+  } else {
+    m.shader_create_from_code(kShader, shader_input(edit ? canvas : *code), 2);
+    m.material_create_from_shader(kMaterial, kShader, 2);
+    m.material_set_shader(kMaterial, kShader, 2);
+    check(!m.has_pending_ppm(), "particle program: no work before an emitter exists");
+  }
+  m.particles_create(kEmitter, 2);
+  Mirror::ParticlesArgs args;
+  m.particles_call(kEmitter, Mirror::ParticlesOp::SetMode, args, 2);
+  args.rid = kMaterial;
+  m.particles_call(kEmitter, Mirror::ParticlesOp::SetProcessMaterial, args, 2);
+  m.add_particles(kItem, kEmitter, 0, 2);
+  if (edit) {
+    adopt_particles_resolve();
+    check(!m.has_pending_ppm(), "particle edit: initial canvas binding drained");
+    m.shader_set_code(kShader, shader_input(*code), 2);
+    check(m.has_pending_ppm(), "particle edit: code change alone queues the retained draw");
+  }
+  const auto before = m.snapshot(2, 2);
+  check(before.state.shaders.size() == 1 &&
+            before.state.shaders[0].status == ShaderStatus::Unsupported &&
+            before.state.shaders[0].reason == ShaderReason::ShaderMode &&
+            before.state.shaders[0].origin == (pre_arm ? Origin::Adopted : Origin::Created),
+        "particle program: no verdict before class resolution");
+  check(m.has_pending_ppm(), "particle program: known resources queued for class resolution");
+  adopt_particles_resolve();
+  const auto after = m.snapshot(3, 3);
+  check(after.state.shaders.size() == 1 && after.state.shaders[0].status == ShaderStatus::Ok &&
+            after.state.shaders[0].has_ppm == generated &&
+            after.state.shaders[0].version > before.state.shaders[0].version,
+        "particle program: class resolves shader with builtin only for ParticleProcessMaterial");
+  check(m.ppm_candidates().empty(), "particle program: resolution removes candidate");
+  check(after.payloads.count(shader_input(*code).copy.hash) == 1,
+        "particle program: classified shader source published");
+  if (edit) {
+    m.shader_set_code(kShader, shader_input(canvas), 4);
+    const auto middle = m.snapshot(4, 4);
+    check(middle.state.shaders[0].mode == ShaderMode::CanvasItem &&
+              middle.state.shaders[0].status == ShaderStatus::Ok,
+          "particle edit: program replaced by canvas code");
+    m.shader_set_code(kShader, shader_input(*code), 5);
+    adopt_particles_resolve();
+    const auto back = m.snapshot(5, 5);
+    check(back.state.shaders[0].mode == ShaderMode::Particles &&
+              back.state.shaders[0].status == ShaderStatus::Ok &&
+              back.state.shaders[0].version > middle.state.shaders[0].version &&
+              !back.state.shaders[0].has_ppm,
+          "particle edit: program restored without rebinding");
+  }
+  if (!adopt) {
+    m.material_set_shader(kMaterial, kShader + 1, 4);
+    const auto reads = w.count("GPUParticles2D.get_process_material");
+    adopt_particles_resolve();
+    args.rid = kMaterial + 2;
+    m.particles_call(kEmitter, Mirror::ParticlesOp::SetProcessMaterial, args, 5);
+    adopt_particles_resolve();
+    check(w.count("GPUParticles2D.get_process_material") == reads,
+          "particle program: adoption off leaves unknown bindings alone");
+    adopt_set_viewports_live(false);
+  }
+  stream_end();
+  adopt_release();
+  adopt_materials_attachment_end();
+  registry_configure(false, RegistryFault::None);
+  grc::g_iface = saved_iface;
 }
 
 // LATE-RES: a post-arm emitter drawing with a pre-arm ParticleProcessMaterial is
@@ -4982,6 +5127,12 @@ int main() {
   test_offmain_lean_material();
   test_canvas_texture_channels_not_reread();
   test_canvas_texture_registry_gating();
+  test_particle_program_class(true, false);
+  test_particle_program_class(false, false);
+  test_particle_program_class(false, true);
+  test_particle_program_class(false, false, false);
+  test_particle_program_class(false, true, false);
+  test_particle_program_class(false, false, true, true);
   test_ppm_getters(false, false, false);
   test_ppm_getters(true, false, true);
   test_ppm_getters(false, true, true);

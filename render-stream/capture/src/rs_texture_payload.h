@@ -8,9 +8,7 @@
 //   u32le      data_len  (== data_bytes)
 //   data       the Image's bytes exactly (Image::ptr(), Image::get_data_size())
 //
-// The content address is the lowercase hex SHA-256 of the whole payload. Only
-// the 8-bit uncompressed formats have a payload at gate 2; everything here is
-// engine-free so the ctest can pin the bytes.
+// The content address is the lowercase hex SHA-256 of the whole payload.
 #ifndef GRC_RS_TEXTURE_PAYLOAD_H
 #define GRC_RS_TEXTURE_PAYLOAD_H
 
@@ -38,7 +36,7 @@ const char *image_format_name(std::int64_t format);
 std::int64_t image_format_from_name(const std::string &name);
 
 // Bytes per pixel of the formats a payload may carry (L8 1, LA8 2, R8 1, RG8 2,
-// RGB8 3, RGBA8 4; G8f, at /8 only: RF 4, RGF 8, RGBF 12, RGBAF 16, RH 2, RGH 4, RGBH 6,
+// RGB8 3, RGBA8 4, RF 4, RGF 8, RGBF 12, RGBAF 16, RH 2, RGH 4, RGBH 6,
 // RGBAH 8); 0 for every other format.
 int payload_pixel_size(std::int64_t format);
 
@@ -67,25 +65,14 @@ std::vector<std::uint8_t> encode_payload(std::int64_t format, std::int64_t width
                                          std::int64_t height, bool mipmaps,
                                          const std::uint8_t *data, std::size_t data_bytes);
 
-// GRC_RESOURCE_FORMATS: a comma-separated list of format names, each one a
-// format payload_pixel_size() knows. Unset or empty means the gate 2 default,
-// L8,LA8,R8,RG8,RGB8,RGBA8. `permitted` is indexed by Image::Format; `names`
-// is sorted ascending by byte value (the session's `permitted_formats`).
+// GRC_RESOURCE_FORMATS selects payload formats at every image height. The sorted
+// names in the session and the Image::Format lookup describe the same set.
 struct FormatPolicy {
   bool permitted[kMaxImageFormatCount] = {};
   std::vector<std::string> names;
-  // PM5 (render-stream.md "Particles"): RF, RGF, RGBF and RGBAF are permitted for
-  // textures at most kShortFloatMaxRows rows high (the /12 default policy only).
-  bool short_float = false;
 };
 bool parse_format_policy(const char *value, FormatPolicy *out, std::string *error);
-inline constexpr std::int64_t kShortFloatMaxRows = 4;
-// PM5: /12's default (GRC_RESOURCE_FORMATS unset): also the four float formats, short textures
-// only. Adds them to `names` (kept sorted) and sets short_float; the 32-bit float formats stay out
-// of `permitted`, so a taller float texture is still unsupported-format.
-void enable_short_float_formats(FormatPolicy *policy);
-// Whether `format` at `height` rows is permitted: `permitted`, or short_float's rule.
-bool format_permitted(const FormatPolicy &policy, std::int64_t format, std::int64_t height);
+bool format_permitted(const FormatPolicy &policy, std::int64_t format);
 
 // GRC_RESOURCE_MAX_PAYLOAD_BYTES: a decimal integer >= 1; unset means
 // kDefaultMaxPayloadBytes.

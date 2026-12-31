@@ -36,6 +36,7 @@ import {
   corruptTransactionMeta,
   drawIndexTies,
   expectedReceiverUnsupported,
+  FILE_RESOURCES,
   GATE0_HOOKS,
   type Gate0Context,
   type Gate0Expected,
@@ -1036,6 +1037,22 @@ const scenarios: Scenario[] = [
       ),
     checks: { "manifest-present": false, "leg-class-capture": true },
     classes: { capture: "success" },
+  },
+  {
+    name: "a capture omitting RGBAH from the default formats fails manifest-present",
+    mutate: (out) =>
+      writeFile(
+        join(out, "capture", "recording.rs2"),
+        encodeRecording({
+          quit: 400,
+          resources: {
+            permitted_formats: FILE_RESOURCES.permitted_formats.filter(
+              (format) => format !== "RGBAH",
+            ),
+          },
+        }),
+      ),
+    checks: { "manifest-present": false, "recording-decodes": true },
   },
   {
     name: "a capture session declaring inline delivery fails manifest-present",

@@ -251,7 +251,7 @@ void node_map_release_tag() {
   }
   g_tag_early.clear();
   if (!g_res_active.load(std::memory_order_acquire) &&
-      !g_vp_live.load(std::memory_order_acquire)) {  // VS2: the node route still needs the map
+      !g_node_route_live.load(std::memory_order_acquire)) {  // VS2: the node route still needs the map
     node_map_disconnect_now();
     std::lock_guard<std::mutex> lock(g_node_mutex);
     g_item_nodes.clear();
@@ -654,9 +654,10 @@ std::uint64_t search_properties(void *object, std::uint64_t proxy, int depth,
 }
 }  // namespace
 
-void adopt_set_viewports_live(bool live) {
+void adopt_set_viewports_live(bool live, bool particle_nodes) {
   g_vp_live.store(live, std::memory_order_seq_cst);
-  if (!live) {
+  g_node_route_live.store(live || particle_nodes, std::memory_order_seq_cst);
+  if (!live && !particle_nodes) {
     g_reresolved.clear();
     if (!g_res_active.load(std::memory_order_seq_cst) &&
         !g_tag_active.load(std::memory_order_seq_cst)) {
@@ -680,7 +681,7 @@ void adopt_set_viewports_live(bool live) {
   g_viewport_tag = Tags::tag("Viewport");
   const bool fresh = !g_node_added_connected;
   node_map_connect();
-  if (fresh && g_node_added_connected) {
+  if (live && fresh && g_node_added_connected) {
     // Items already in the tree (a stream started after its scene, no arm walk to fill the map).
     void *tree = scene_tree();
     void *root = tree != nullptr ? get_object(kSceneTreeGetRoot, tree) : nullptr;

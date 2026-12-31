@@ -1194,8 +1194,8 @@ export function builtinDiffs(
   return out;
 }
 
-/** pt-builtin over a trace: every ok particles-mode shader carries the builtin, equal to the key
- * its stored code derives; every cell's material's shader's builtin equals expected.json's key. */
+/** Check each generated shader against its code and require each fixture cell's expected key.
+ * A ShaderMaterial program outside those cells has no builtin. */
 export function ptBuiltinProblems(
   trace: PtTrace,
   lines: readonly PtLine[],
@@ -1204,11 +1204,29 @@ export function ptBuiltinProblems(
 ): { problems: string[]; shaders: number } {
   const problems: string[] = [];
   const seen = new Map<string, ResolvedShader>();
-  for (const t of trace.txs)
+  const map = mapPtCells(lines, expected);
+  const generated = new Set<string>();
+  function binding(t: PtTx, id: number | undefined) {
+    const p = id === undefined ? undefined : t.table.get(id);
+    const m =
+      p?.process_material == null
+        ? undefined
+        : t.materials.get(p.process_material);
+    const s = m?.shader == null ? undefined : t.shaders.get(m.shader);
+    return { p, m, s };
+  }
+  for (const t of trace.txs) {
     for (const s of t.shaders.values())
       if (s.mode === "particles") seen.set(`${s.id}:${s.version}`, s);
-  for (const s of seen.values()) {
+    // A later version with a key cannot repair a generated program published without one.
+    for (const id of map.idOfCell.values()) {
+      const { s } = binding(t, id);
+      if (s) generated.add(`${s.id}:${s.version}`);
+    }
+  }
+  for (const [version, s] of seen) {
     const b = s.builtin;
+    if (s.status === "ok" && b === null && !generated.has(version)) continue;
     if (b?.kind !== "particle_process_material") {
       problems.push(
         `shader ${s.id} v${s.version}: particles mode, ${s.status}/${s.reason ?? "-"}, builtin ${b ? b.kind : "null"}`,
@@ -1231,19 +1249,10 @@ export function ptBuiltinProblems(
     problems.push("no particles-mode shader in the recording");
   // each cell's key, through its emitter's process material at the last transaction
   const last = trace.txs.at(-1);
-  const map = mapPtCells(lines, expected);
   if (last)
     for (const [name, cell] of Object.entries(expected.cells)) {
       const id = map.idOfCell.get(name);
-      const p = id === undefined ? undefined : last.table.get(id);
-      const m =
-        p?.process_material === null || p?.process_material === undefined
-          ? undefined
-          : last.materials.get(p.process_material);
-      const s =
-        m?.shader === null || m?.shader === undefined
-          ? undefined
-          : last.shaders.get(m.shader);
+      const { p, m, s } = binding(last, id);
       const b = s?.builtin;
       if (b?.kind !== "particle_process_material") {
         problems.push(
@@ -1773,7 +1782,7 @@ export async function runG8pt(
       checks.push(
         check(
           "pt-builtin",
-          "PM5: every particles-mode shader carries a particle_process_material builtin equal to the MaterialKey derived from its stored generated code (_update_shader's markers), and each cell's builtin equals expected.json's key",
+          "PM5: each particle_process_material builtin equals the MaterialKey derived from its stored generated code (_update_shader's markers), and each cell's builtin equals expected.json's key",
           r ? r.problems : null,
           r ? `${r.shaders} particles shader(s)` : undefined,
         ),

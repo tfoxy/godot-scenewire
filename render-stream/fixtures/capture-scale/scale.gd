@@ -8,7 +8,8 @@ extends Node2D
 ##   RS_SCALE_TEXTURES [700]      resident ImageTextures, each a distinct solid colour (distinct
 ##                                content hash), RS_SCALE_TEX_W x RS_SCALE_TEX_H [640x512] RGBA8:
 ##                                about 0.9 GB decoded at the defaults
-##   RS_SCALE_FLOAT_TEXTURES [800] small RGBF textures (64x8): unsupported-format table entries
+##   RS_SCALE_FLOAT_TEXTURES [800] small RGBH textures (64x8): unsupported-format table entries
+##                                (RGBH needs an explicit GRC_RESOURCE_FORMATS opt-in)
 ##   RS_SCALE_DRAWN_TEXTURES [170] how many of them an item draws (add_texture_rect); the rest are
 ##                                resident but undrawn, like a preloaded atlas
 ##   RS_SCALE_MESHES [187]        meshes, each drawn by one item (add_mesh over a texture)
@@ -226,7 +227,7 @@ func _ready() -> void:
 		image.fill(Color8(i & 255, (i >> 8) & 255, 91, 255))
 		_textures.append(ImageTexture.create_from_image(image))
 	for i: int in n_float:
-		var fimage: Image = Image.create_empty(64, 8, false, Image.FORMAT_RGBF)
+		var fimage: Image = Image.create_empty(64, 8, false, Image.FORMAT_RGBH)
 		fimage.fill(Color(i / 1024.0, 0.5, 0.25, 1.0))
 		_textures.append(ImageTexture.create_from_image(fimage))
 
@@ -363,7 +364,7 @@ func _record(rec: Array, nudge: float = 0.0) -> void:
 	for c: int in _cmds:
 		RenderingServer.canvas_item_add_rect(item, Rect2(c * 3.0, 14.0, 2.0, 2.0 + (nudge if c == 0 else 0.0)), Color8(c * 40, 200, 80, 255))
 	if rec[3] >= 0:
-		# an unsupported (RGBF) texture drawn: an item-level unsupported-texture entry
+		# an unsupported (RGBH) texture drawn: an item-level unsupported-texture entry
 		RenderingServer.canvas_item_add_texture_rect(item, Rect2(0, 20, 8, 4), _textures[rec[3]].get_rid())
 
 

@@ -46,8 +46,6 @@ int payload_pixel_size(std::int64_t format) {
     case 5:  // RGBA8
       return 4;
     // the float formats, Godot's pixel sizes (core/io/image.cpp:1700-1745).
-    // They are payload formats at /8 only; the capture admits them solely through
-    // GRC_RESOURCE_FORMATS, which a /6 file sink refuses (rs_gate8_policy).
     case 8:   // RF
       return 4;
     case 9:   // RGF
@@ -137,8 +135,9 @@ std::vector<std::uint8_t> encode_payload(std::int64_t format, std::int64_t width
 
 bool parse_format_policy(const char *value, FormatPolicy *out, std::string *error) {
   *out = FormatPolicy();
-  std::string text =
-      value != nullptr && *value != '\0' ? std::string(value) : std::string("L8,LA8,R8,RG8,RGB8,RGBA8");
+  const std::string text = value != nullptr && *value != '\0'
+                               ? value
+                               : "L8,LA8,R8,RG8,RGB8,RGBA8,RGBAH,RF,RGF,RGBF,RGBAF";
   std::size_t start = 0;
   while (start <= text.size()) {
     const std::size_t comma = text.find(',', start);
@@ -148,7 +147,7 @@ bool parse_format_policy(const char *value, FormatPolicy *out, std::string *erro
     if (format < 0 || payload_pixel_size(format) == 0) {
       *error = "GRC_RESOURCE_FORMATS: \"" + name +
                "\" is not one of L8, LA8, R8, RG8, RGB8, RGBA8 (the 8-bit uncompressed formats) or "
-               "RF, RGF, RGBF, RGBAF, RH, RGH, RGBH, RGBAH (the float formats, render-stream/8)";
+               "RF, RGF, RGBF, RGBAF, RH, RGH, RGBH, RGBAH (the float formats)";
       return false;
     }
     if (!out->permitted[format]) {
@@ -164,35 +163,8 @@ bool parse_format_policy(const char *value, FormatPolicy *out, std::string *erro
   return true;
 }
 
-void enable_short_float_formats(FormatPolicy *policy) {
-  policy->short_float = true;
-  for (const char *name : {"RF", "RGF", "RGBF", "RGBAF"}) {
-    if (std::find(policy->names.begin(), policy->names.end(), name) == policy->names.end()) {
-      policy->names.push_back(name);
-    }
-  }
-  std::sort(policy->names.begin(), policy->names.end());
-}
-
-bool format_permitted(const FormatPolicy &policy, std::int64_t format, std::int64_t height) {
-  if (format < 0 || format >= image_format_count()) {
-    return false;
-  }
-  if (policy.permitted[format]) {
-    return true;
-  }
-  if (!policy.short_float || height > kShortFloatMaxRows) {
-    return false;
-  }
-  static const std::int64_t kShort[] = {image_format_from_name("RF"), image_format_from_name("RGF"),
-                                        image_format_from_name("RGBF"),
-                                        image_format_from_name("RGBAF")};
-  for (std::int64_t f : kShort) {
-    if (f == format) {
-      return true;
-    }
-  }
-  return false;
+bool format_permitted(const FormatPolicy &policy, std::int64_t format) {
+  return format >= 0 && format < image_format_count() && policy.permitted[format];
 }
 
 bool parse_max_payload_bytes(const char *value, std::uint64_t *out, std::string *error) {

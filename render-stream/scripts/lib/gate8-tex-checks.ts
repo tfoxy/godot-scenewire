@@ -116,6 +116,7 @@ export interface OracleEntry {
   height?: number;
   mipmaps?: boolean;
   decoded_format?: string | null;
+  source_payload_sha256?: string;
   payload_sha256?: string | null;
   decompress_best_us?: number;
   mpx_per_s?: number;
@@ -674,7 +675,7 @@ export async function runG8t(
     checks.push(
       check(
         "decode-census",
-        "under GRC_TEXTURE_DECODE=engine every fixture texture of both families is created with the payload format and source_format expected.json names (RGBA8/R8/RG8 from DXT1, DXT5, BPTC_RGBA, RGTC_R, RGTC_RG, ETC2_RGB8, ETC2_RGBA8, ETC2_R11, ETC2_RG11, ASTC_4x4), the lossless control and the engine's hue strip pass through undecoded, and only the declared formats (BPTC_RGBFU, ASTC_4x4_HDR) stay typed unsupported-format",
+        "under GRC_TEXTURE_DECODE=engine every fixture texture of both families is created with the payload format and source_format expected.json names (RGBA8/R8/RG8 from DXT1, DXT5, BPTC_RGBA, RGTC_R, RGTC_RG, ETC2_RGB8, ETC2_RGBA8, ETC2_R11, ETC2_RG11, ASTC_4x4), the lossless control and the engine's hue strip pass through undecoded, ASTC_4x4_HDR decodes to RGBAH, and BPTC_RGBFU stays typed unsupported-format",
         capRan ? problems : null,
         `${decoded} decoded, ${refused} refused as declared`,
       ),

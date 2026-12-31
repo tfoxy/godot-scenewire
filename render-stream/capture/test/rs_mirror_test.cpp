@@ -6143,6 +6143,120 @@ void test_particles_builtin_and_array() {
         "disabled: no table, the command is unsupported-op");
 }
 
+// Particle source is usable once the emitter proves its material is a ShaderMaterial.
+void write_test_wire(const std::string &prefix, const std::vector<Snapshot> &states, bool particles);
+
+void test_particles_program(const char *prefix) {
+  using namespace grc::rs2;
+  auto input = [](const std::string &code, bool time_carried) {
+    auto scan = grc::rs::scan_shader_code(code, time_carried);
+    auto in = shader_input(code, scan.reason.empty() ? "ok" : "unsupported", scan.reason.c_str());
+    in.copy.mode = scan.mode;
+    in.copy.uses = scan.uses;
+    in.copy.globals = scan.globals;
+    in.copy.globals_parsed = scan.globals_parsed;
+    return in;
+  };
+  const std::string code = "shader_type particles;\nuniform float gain; uniform sampler2D tex;"
+                           "\nvoid process() { VELOCITY.x = gain; }";
+  for (ShaderPolicy policy : {ShaderPolicy::Source, ShaderPolicy::Params,
+                              ShaderPolicy::Exclude, ShaderPolicy::ParametersOnly}) {
+    Mirror m;
+    pt_scene(&m);
+    m.set_shader_policy(policy);
+    const auto program = input(code, true);
+    m.shader_create_from_code(0x600, program, 1);
+    m.material_create(0x610, 1);
+    m.material_set_shader(0x610, 0x600, 1);
+    m.material_set_param(0x610, "gain", scalar("float", {2.5}), 1);
+    grc::rs::PayloadPtr bytes;
+    const auto copy = rgba8_copy(4, 4, fill(4, 4, 10), &bytes);
+    m.texture_2d_create(0x620, copy, bytes, 1);
+    grc::rs::DecodedParam tex;
+    tex.type = "rid";
+    tex.n = 1;
+    tex.tex_rid = 0x620;
+    m.material_set_param(0x610, "tex", tex, 1);
+    m.particles_call(0x900, PtOp::SetProcessMaterial, pt_i(0, 0x610), 1);
+    const auto before = m.snapshot(1, 1);
+    check(before.state.shaders[0].status == ShaderStatus::Unsupported &&
+              before.state.shaders[0].reason == ShaderReason::ShaderMode,
+          "program: unresolved class leaves shader-mode");
+    m.set_shader_particle_program(0x600);
+    const auto after = m.snapshot(2, 2);
+    const auto &sh = after.state.shaders[0];
+    const bool excluded = policy == ShaderPolicy::Exclude;
+    check(sh.status == (excluded ? ShaderStatus::Unsupported : ShaderStatus::Ok) &&
+              sh.has_reason == excluded && (!excluded || sh.reason == ShaderReason::ShaderExcluded) &&
+              !sh.has_ppm && !sh.has_builtin && sh.version > before.state.shaders[0].version,
+          "program: resolved ShaderMaterial verdict and version");
+    check(sh.source == (policy == ShaderPolicy::Source ? ShaderSource::Payload : ShaderSource::Withheld) &&
+              after.payloads.count(program.copy.hash) == (policy == ShaderPolicy::Source ? 1 : 0),
+          "program: shader policy governs payload");
+    const auto &mat = after.state.materials[0];
+    check(mat.status == MaterialStatus::Ok && mat.params.size() == 2 &&
+              mat.params[0].floats[0] == 2.5 && mat.params[1].has_tex &&
+              mat.params[1].tex == 1 && after.state.particles[0].process_material == mat.id,
+          "program: material retains values and texture and emitter links to it");
+    if (prefix && policy == ShaderPolicy::Source) {
+      write_test_wire(prefix, {before.state, after.state}, true);
+    }
+    const auto verdicts = m.take_global_shader_verdicts();
+    check(verdicts.size() == 1 && verdicts[0].known && verdicts[0].reason.empty() &&
+              verdicts[0].material_rids == std::vector<uint64_t>{0x610} &&
+              mat.version > before.state.materials[0].version,
+          "program: shader and material versions reach the resource log");
+    check(m.ppm_candidates().empty(), "program: classified shader needs no further resolution");
+    m.set_shader_particle_program(0x600);
+    check(m.snapshot(3, 3).state.shaders[0].version == sh.version,
+          "program: repeated classification does not change version");
+  }
+  for (bool time_carried : {false, true}) {
+    Mirror m;
+    pt_scene(&m);
+    m.set_carry_shader_time(time_carried);
+    m.set_canvas2d(true);
+    grc::rs::GlobalValue speed;
+    speed.kind = grc::rs::GlobalValue::Kind::Float;
+    speed.d = 1.0;
+    m.global_shader_call({grc::rs::GlobalShaderCall::Add, "speed",
+                          static_cast<std::int32_t>(grc::rs::GlobalType::Float), speed});
+    m.service_globals();
+    const auto globals = input("shader_type particles; global uniform float speed;"
+                               "void process() { VELOCITY.x = speed; }", time_carried);
+    m.shader_create_from_code(0x600, globals, 1);
+    m.set_shader_particle_program(0x600);
+    auto before = m.snapshot(1, 1);
+    check(before.state.shaders[0].status == ShaderStatus::Unsupported &&
+              before.state.shaders[0].reason == ShaderReason::ShaderGlobalUniform,
+          "program: global uniforms remain unsupported");
+    auto changed = input("shader_type particles; void process() { VELOCITY.x = TIME; }",
+                         time_carried);
+    m.shader_set_code(0x600, changed, 2);
+    m.judge_shader_copy(0x600, &changed.copy);
+    const auto epoch = m.epoch();
+    m.set_shader_time(1.25);
+    check((m.epoch() > epoch) == time_carried &&
+              changed.copy.status == (time_carried ? "ok" : "unsupported"),
+          "program: hook verdict and time-only updates follow changed code");
+    auto after = m.snapshot(2, 2);
+    const auto &sh = after.state.shaders[0];
+    check(sh.version > before.state.shaders[0].version &&
+              sh.status == (time_carried ? ShaderStatus::Ok : ShaderStatus::Unsupported) &&
+              (time_carried || sh.reason == ShaderReason::ShaderTime) &&
+              after.state.shader_time.has_value() == time_carried,
+          "program: changed code retains class and requires carried TIME");
+  }
+  Mirror placeholder;
+  pt_scene(&placeholder);
+  placeholder.shader_create_from_code(
+      0x600, input("shader_type particles;\n// Synthetic\nvoid process() {}", true), 1);
+  const auto p = placeholder.snapshot(1, 1);
+  check(p.state.shaders[0].status == ShaderStatus::Unsupported &&
+            p.state.shaders[0].reason == ShaderReason::ShaderMode && !p.state.shaders[0].has_ppm,
+        "program: unclassified placeholder stays unsupported");
+}
+
 // LATE-CMBT: a post-arm process material whose material_create_from_shader named a pre-arm shader
 // RID (unknown to the mirror) is `unknown-shader`; ppm_unknown_candidates lists its (material, item)
 // pairs so the frame-boundary resolve can re-key it through the particle_process_material builtin.
@@ -6411,16 +6525,21 @@ void test_recover_index_notes() {
   check(m.stats().recover_index == 0, "reset disables recovery notes");
 }
 
-// Replay the same Skip session through the receiver's full and patch paths.
-void write_skip_wire(const std::string &prefix, const std::vector<Snapshot> &states) {
+// Replay the same snapshots through the receiver's full and patch paths.
+void write_test_wire(const std::string &prefix, const std::vector<Snapshot> &states, bool particles) {
   using namespace grc::rs2;
   for (bool patch : {false, true}) {
     Session session;
     session.session_id = std::string(32, '1');
     session.stream.stream_id = std::string(32, '2');
     session.stream.encoding = patch ? Encoding::Patch : Encoding::Full;
-    session.unknown_item_policy = UnknownItemPolicy::Skip;
-    session.adoption.present = true;  // the pending texture is adopted at the end
+    if (particles) {
+      observe_multimesh_features(&session.features);
+      observe_particles_features(&session.features);
+    } else {
+      session.unknown_item_policy = UnknownItemPolicy::Skip;
+      session.adoption.present = true;  // the pending texture is adopted at the end
+    }
     session.viewport.logical_size = session.viewport.presentation_size =
         session.viewport.host_window_size = {96, 64};
     session.host_visible_rect = kRect;
@@ -6448,7 +6567,7 @@ void write_skip_wire(const std::string &prefix, const std::vector<Snapshot> &sta
     end.stats.patch_transactions = states.size() - end.stats.full_transactions;
     write(encode_end(end));
     file.close();
-    check(file.good(), "skip: write recording");
+    check(file.good(), "write test recording");
   }
 }
 
@@ -6664,7 +6783,7 @@ void test_skip_returns(const char *prefix) {
   m.mirror.texture_adopt(0x900, copy, bytes, grc::rs2::AdoptedContent::Current, m.frame);
   m.delivered = true;
   snap();
-  if (prefix) write_skip_wire(prefix, states);
+  if (prefix) write_test_wire(prefix, states, false);
 }
 
 void test_skip_random() {
@@ -7538,6 +7657,7 @@ int main(int argc, char **argv) {
   test_particles_reasons_and_publication();
   test_particles_emits_and_drop_restart();
   test_particles_builtin_and_array();
+  test_particles_program(argc == 3 && std::string(argv[1]) == "--write-program" ? argv[2] : nullptr);
   test_ppm_unknown_candidates();
   test_ppm_resolve_candidates();
   test_ppm_queue();

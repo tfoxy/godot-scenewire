@@ -21,7 +21,7 @@ namespace rs {
 struct Gate8Policy {
   bool adopt = false;               // GRC_ADOPT=arm
   bool decode_engine = false;       // GRC_TEXTURE_DECODE=engine or unset
-  bool float_formats = false;       // GRC_RESOURCE_FORMATS names a float payload format
+  bool float_formats = false;       // the effective policy permits float payloads
 };
 
 // VS2 (viewport-surfaces-design.md D3; render-stream.md "Session record"), read at load:

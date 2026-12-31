@@ -90,9 +90,9 @@ func _change(index: int) -> void:
 		5:
 			_canvas_texture.specular_shininess = 0.75
 		6:
-			# A float texture taller than four rows, which the default format policy refuses.
+			# RGBH requires explicit opt-in, so the default policy refuses this channel.
 			_canvas_texture.specular_texture = ImageTexture.create_from_image(
-				_image(8, Color.WHITE, Image.FORMAT_RF)
+				_image(8, Color.WHITE, Image.FORMAT_RGBH)
 			)
 		7:
 			_canvas_texture.specular_texture = _specular

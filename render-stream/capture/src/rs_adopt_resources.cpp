@@ -954,7 +954,8 @@ void node_map_disconnect();  // G8m, below
 void adopt_resources_end() {
   // Pairs with post-increment admission reads and inflight_ready's seq_cst counter poll.
   g_res_active.store(false, std::memory_order_seq_cst);
-  g_vp_live.store(false, std::memory_order_seq_cst);  // VS2: the node route ends with the stream
+  g_vp_live.store(false, std::memory_order_seq_cst);
+  g_node_route_live.store(false, std::memory_order_seq_cst);  // VS2: the node route ends with the stream
   stage_end();
   node_map_disconnect();  // G8m: the SceneTree.node_added callable leaves with the stream
 }

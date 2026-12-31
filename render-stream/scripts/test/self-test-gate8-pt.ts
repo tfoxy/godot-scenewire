@@ -1088,6 +1088,45 @@ async function main(): Promise<void> {
       ok.problems,
     );
     const aId = map.idOfCell.get("A_BOX") as number;
+    const mixed = new Map(shaders);
+    const program = {
+      ...(shaders.get(aId) as ResolvedShader),
+      id: 999,
+      builtin: null,
+    };
+    mixed.set(program.id, program);
+    const checkMixed = () =>
+      ptBuiltinProblems(
+        traceOf(24, [tx(1, 90, { shaders: mixed, materials, table })]),
+        honest.lines,
+        expected,
+        (h) => codes.get(h) ?? null,
+      ).problems;
+    expect(
+      checkMixed().length === 0,
+      "ptBuiltinProblems: an additional particle program needs no builtin",
+    );
+    mixed.set(aId, { ...program, id: aId });
+    expect(
+      checkMixed().some((p) => p.includes("A_BOX: no builtin")),
+      "ptBuiltinProblems: a program cannot replace a fixture cell's builtin",
+    );
+    const repaired = new Map(shaders);
+    repaired.set(aId, { ...(shaders.get(aId) as ResolvedShader), version: 2 });
+    const earlier = ptBuiltinProblems(
+      traceOf(24, [
+        tx(1, 90, { shaders: mixed, materials, table }),
+        tx(2, 91, { shaders: repaired, materials, table }),
+      ]),
+      honest.lines,
+      expected,
+      (h) => codes.get(h) ?? null,
+    );
+    expect(
+      earlier.problems.some((p) => p.includes(`shader ${aId} v1`)),
+      "ptBuiltinProblems: a later key cannot repair a generated shader's missing builtin",
+      earlier.problems,
+    );
     const sh2 = new Map(shaders);
     sh2.set(aId, {
       ...(shaders.get(aId) as ResolvedShader),

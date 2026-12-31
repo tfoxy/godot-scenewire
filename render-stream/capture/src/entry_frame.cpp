@@ -1536,6 +1536,8 @@ void frame_drain() {
                " cache_bytes=" + std::to_string(warm.warm_cache_bytes) +
                " completed=" + std::to_string(warm.completed) + " promoted=" + std::to_string(warm.promoted));
     }
+  } else if (g_state.armed && rs::mirror_instance().has_pending_ppm()) {
+    rs::adopt_particles_resolve();
   }
   if (g_state.armed && g_state.pump_connected) {
     // PM5 (GRC_PREDRAW_PUMP=1): before the snapshot, frame_pre_draw when the engine did not emit

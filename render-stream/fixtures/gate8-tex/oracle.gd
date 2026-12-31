@@ -14,11 +14,11 @@ extends SceneTree
 ##                              (default 3) fresh duplicates (`decode-cost`, a timing leg)
 ##
 ## An entry's `decoded_format` is null when `decompress()` failed or produced a format G8t does not
-## carry (half floats), exactly the textures the capture must refuse.
+## carry by default. The mobile HDR decode produces RGBAH, the desktop decode RGBH.
 
 const Textures := preload("res://textures.gd")
 const Payload := preload("res://payload.gd")
-const CARRIED: Array[String] = ["RGBA8", "R8", "RG8"]
+const CARRIED: Array[String] = ["RGBA8", "R8", "RG8", "RGBAH"]
 ## G8kp: the block formats the host offers as a `block` variant.
 const BLOCK_FORMATS: Array[String] = ["DXT1", "DXT3", "DXT5", "RGTC_R", "RGTC_RG", "BPTC_RGBA", "ETC", "ETC2_R11", "ETC2_R11S", "ETC2_RG11", "ETC2_RG11S", "ETC2_RGB8", "ETC2_RGBA8", "ETC2_RGB8A1", "ASTC_4x4", "ASTC_8x8"]
 
@@ -85,9 +85,14 @@ func _decode(texture: Dictionary, family: String, v: Dictionary, timed: bool, re
 	# payload in their block format, what a `block` variant must equal byte for byte
 	# (`block-exact`); null for a format the host never offers as a variant.
 	var source_format: String = entry["source_format"]
-	if not timed and source.is_compressed() and BLOCK_FORMATS.has(source_format):
-		var block: PackedByteArray = Payload.encode(source)
-		entry["block_payload_sha256"] = Payload.sha256_hex(block)
+	# The cache keys every decode by the compressed source, even ASTC HDR, which
+	# has no passthrough variant.
+	var block := PackedByteArray()
+	if not timed and source.is_compressed():
+		block = Payload.encode(source)
+		entry["source_payload_sha256"] = Payload.sha256_hex(block)
+	if not block.is_empty() and BLOCK_FORMATS.has(source_format):
+		entry["block_payload_sha256"] = entry["source_payload_sha256"]
 		entry["block_payload_bytes"] = block.size()
 		var block_out := FileAccess.open(out_dir.path_join("%s.%s.block.grt1" % [name, family]), FileAccess.WRITE)
 		block_out.store_buffer(block)

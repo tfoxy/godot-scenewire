@@ -118,7 +118,16 @@ function oracle(
 }
 
 function expectedCases(expected: G8tExpected): void {
-  const carried = new Set(["RGBA8", "R8", "RG8"]);
+  const carried = new Set(["RGBA8", "R8", "RG8", "RGBAH"]);
+  const hdr = expected.textures.hdr;
+  assert(
+    hdr.desktop.source_format === "BPTC_RGBFU" &&
+      hdr.desktop.refused === "unsupported-format" &&
+      hdr.mobile.source_format === "ASTC_4x4_HDR" &&
+      hdr.mobile.format === "RGBAH" &&
+      hdr.mobile.refused === undefined,
+    "expected.json: default formats carry mobile HDR as RGBAH and refuse desktop RGBH",
+  );
   let ok = true;
   for (const [name, tex] of Object.entries({
     ...expected.textures,

@@ -938,15 +938,19 @@ void Mirror::rejudge_global_readers(const std::set<std::string> &names) {
     const std::string before = shader_reason(shader);
     shader.globals_ready = globals_ready(shader.copy);
     if (shader_reason(shader) != before) {
-      ++epoch_;
-      shaders_.mark(entry.first, &shader);
-      ++shader.version;
-      GlobalShaderVerdict verdict;
-      verdict.shader_rid = shader.rid;
-      verdict.material_rids = shader_defaults_changed(shader.id);  // its materials change with it
-      rejudged_.push_back(std::move(verdict));
+      shader_verdict_changed(shader);
     }
   }
+}
+
+void Mirror::shader_verdict_changed(Shader &shader) {
+  ++epoch_;
+  shaders_.mark(shader.id, &shader);
+  ++shader.version;
+  GlobalShaderVerdict verdict;
+  verdict.shader_rid = shader.rid;
+  verdict.material_rids = shader_defaults_changed(shader.id);
+  rejudged_.push_back(std::move(verdict));
 }
 
 std::vector<GlobalShaderVerdict> Mirror::take_global_shader_verdicts() {
@@ -966,7 +970,7 @@ std::vector<GlobalShaderVerdict> Mirror::take_global_shader_verdicts() {
 
 void Mirror::judge_shader_copy(std::uint64_t rid, ShaderCopy *copy) {
   std::lock_guard<std::mutex> lock(mutex_);
-  if (copy->reason != "shader-global-uniform") return;
+  if (copy->reason != "shader-global-uniform" && copy->reason != "shader-mode") return;
   const auto id = shader_by_rid_.find(rid);
   if (id == shader_by_rid_.end()) return;
   const Shader *shader = shaders_.find(id->second);
@@ -978,6 +982,11 @@ void Mirror::judge_shader_copy(std::uint64_t rid, ShaderCopy *copy) {
 std::string Mirror::shader_reason(const Shader &shader) const {
   const ShaderCopy &copy = shader.copy;
   if (copy.status == "ok") return std::string();
+  if (pt_options_.enabled && shader.particle_program && copy.mode == "particles") {
+    // Only lift the mode refusal. Particle programs cannot use the canvas globals table.
+    if (copy.reason == "shader-mode") return {};
+    if (copy.reason == "shader-global-uniform") return copy.reason;
+  }
   if (!canvas2d_ || !shader.globals_ready || copy.reason != "shader-global-uniform") {
     return copy.reason.empty() ? std::string("payload-unavailable") : copy.reason;
   }
@@ -1311,8 +1320,21 @@ void Mirror::shader_set_code(std::uint64_t rid, const ShaderCodeInput &code, std
     ++stats_.material_unknown;
     return;
   }
+  const bool was_particles = shader->copy.mode == "particles";
   take_shader_code(shader, code, frame);
   ++shader->version;
+  // A code edit can change the mode without rebinding the material or redrawing the item.
+  if (ppm_queue_on_ && !was_particles && shader->copy.mode == "particles" &&
+      !shader->particle_program && !shader->has_ppm) {
+    for (const auto &entry : particles_) {
+      const Particles &p = entry.second;
+      if (p.freed || p.material_id == 0) continue;
+      const Material *material = materials_.find(p.material_id);
+      if (material && material->has_shader && material->shader == shader->id) {
+        queue_ppm(p.id, 0);
+      }
+    }
+  }
 }
 
 void Mirror::shader_set_default_texture_parameter(std::uint64_t rid, const std::string &name,
@@ -1413,7 +1435,7 @@ void Mirror::material_set_shader(std::uint64_t rid, std::uint64_t shader, std::u
     }
   }
   ++material->version;
-  if (ppm_queue_on_) {
+  if (ppm_queue_on_ && !particles_.empty()) {
     ppm_queue_materials_.push_back(material->id);  // LAR4: its emitters' needs may have changed
     ppm_queued_.store(true, std::memory_order_release);
   }

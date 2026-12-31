@@ -1158,7 +1158,7 @@ void adopt_resource_freed(std::uint64_t rid) {
   if (rid == 0) {
     return;
   }
-  if (g_vp_live.load(std::memory_order_seq_cst) || g_res_active.load(std::memory_order_seq_cst)) {
+  if (g_node_route_live.load(std::memory_order_seq_cst) || g_res_active.load(std::memory_order_seq_cst)) {
     // VS2: a freed canvas item leaves the node map (RIDs are never reused, so its entry would
     // otherwise stay for the stream; a viewports-only stream has no prune). TAG-only streams
     // keep their own prune (tag_prune_map).

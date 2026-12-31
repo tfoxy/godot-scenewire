@@ -123,7 +123,7 @@
 // payload and hash it on the calling thread before forwarding, and every
 // texture-related call is written to evidence/resources.jsonl
 // (render-stream-resource-log/1, rs_resource_log.h), drained at each frame
-// callback. GRC_RESOURCE_FORMATS (default L8,LA8,R8,RG8,RGB8,RGBA8) and
+// callback. GRC_RESOURCE_FORMATS (see parse_format_policy) and
 // GRC_RESOURCE_MAX_PAYLOAD_BYTES (default 64 MiB) are read at arm; an invalid
 // value, or an engine without the Image binds and image_ptr
 // (image-access-unavailable), refuses to publish.

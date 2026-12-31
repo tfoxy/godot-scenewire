@@ -503,6 +503,7 @@ void adopt_particles_resolve() {
     std::lock_guard<std::mutex> lock(g_ppm_mutex);
     ++g_ppm_stats.drains;
   }
+  bool program_found = false;
   for (const Mirror::PpmCandidate &c : candidates.builtin) {
     bool done = false;
     for (const auto &pair : c.pairs) {
@@ -513,7 +514,8 @@ void adopt_particles_resolve() {
       RefSlot slot;
       g_iface.object_method_bind_ptrcall(g_ppm.get_process_material, node, nullptr, &slot.slot);
       void *material = slot.object();
-      if (material == nullptr || as(material, g_ppm.tag_ppm) == nullptr) {
+      const bool generated = as(material, g_ppm.tag_ppm) != nullptr;
+      if (!generated && as(material, g_mat_tags.shader_material) == nullptr) {
         continue;
       }
       std::uint64_t rid = 0;
@@ -521,9 +523,14 @@ void adopt_particles_resolve() {
       if (rid != pair.first) {
         continue;
       }
-      m.set_shader_ppm(c.shader_rid, ppm_key(material));
+      if (generated) {
+        m.set_shader_ppm(c.shader_rid, ppm_key(material));
+      } else {
+        m.set_shader_particle_program(c.shader_rid);
+        program_found = true;
+      }
       std::lock_guard<std::mutex> lock(g_ppm_mutex);
-      ++g_ppm_stats.builtin_resolved;
+      if (generated) ++g_ppm_stats.builtin_resolved;
       g_ppm_unresolved.erase(c.shader_rid);
       done = true;
       break;
@@ -535,6 +542,10 @@ void adopt_particles_resolve() {
       }
     }
   }
+  // The frame's regular global-verdict drain runs only in canvas2d sessions.
+  if (program_found) hooks_log_global_verdicts();
+  // Classifying captured resources needs no adoption. Recovering missing RIDs below does.
+  if (!adopt_resources_active()) return;
   // LATE-CMBT: a post-arm process material whose material_create_from_shader / material_set_shader
   // named a shader RID the mirror does not know is `unknown-shader`. Key it through its
   // particle_process_material builtin: adopt a synthetic `particles` shader carrying the key, then

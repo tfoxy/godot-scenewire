@@ -518,12 +518,15 @@ export async function runG8kp(
       problems.push(
         `result.json delivery_stats ${JSON.stringify(stats)}: no block built`,
       );
-    else if (stats.block_declined !== 0)
-      problems.push(`delivery_stats.block_declined ${stats.block_declined}`);
+    // The mobile HDR image decodes to RGBAH but ASTC HDR has no block variant.
+    else if (stats.block_declined !== 1)
+      problems.push(
+        `delivery_stats.block_declined ${stats.block_declined}, expected 1 (mobile HDR)`,
+      );
     checks.push(
       check(
         "delivery-capture",
-        "G8kp: a /24 capture under GRC_TEXTURE_DELIVERY=passthrough writes full and patch recordings that start GRSO, validate at /24 with the independent TypeScript validator (delivery-entry included), declare resources.texture_delivery {passthrough, encoder null}, and count the block payloads it built (stream.gate8.delivery_stats, none declined)",
+        "G8kp: a /24 capture under GRC_TEXTURE_DELIVERY=passthrough writes full and patch recordings that start GRSO, validate at /24 with the independent TypeScript validator (delivery-entry included), declare resources.texture_delivery {passthrough, encoder null}, and count the block payloads it built (stream.gate8.delivery_stats, only mobile HDR declined)",
         ran("capture") ? problems : null,
         `delivery_stats ${JSON.stringify(stats)}`,
         "g8kp/capture",
@@ -644,7 +647,7 @@ export async function runG8kp(
     checks.push(
       check(
         "block-exact",
-        "G8kp (D1 passthrough, render-stream.md \"Texture payload\"): every fixture texture whose .ctex holds a block format the host decodes (DXT1/5, BPTC, RGTC, ETC2, ASTC) carries exactly one `block` variant whose payload is that .ctex's own block bytes as GRT1 (hash, format, size and the store file equal the oracle's <name>.<family>.block.grt1), beside an unchanged `decoded` base (the oracle's decoded hash); the lossless control and engine textures carry none",
+        "G8kp (D1 passthrough, render-stream.md \"Texture payload\"): every fixture texture whose .ctex holds a passthrough format (DXT1/5, BPTC, RGTC, ETC2, ASTC) carries exactly one `block` variant whose payload is that .ctex's own block bytes as GRT1 (hash, format, size and the store file equal the oracle's <name>.<family>.block.grt1), beside an unchanged `decoded` base (the oracle's decoded hash); mobile HDR, the lossless control and engine textures carry none",
         ran("capture") && ran("oracle") ? [...new Set(problems)] : null,
         `${blocks} block variants exact, ${plain} non-block textures without variants`,
         "g8kp/capture",

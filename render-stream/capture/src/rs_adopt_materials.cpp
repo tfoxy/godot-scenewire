@@ -350,11 +350,11 @@ void node_added_call(void * /*userdata*/, const GDExtensionConstVariantPtr *args
   }
   OffmainGuard inflight;
   if (hooks_offmain_standby()) return;
-  // VS2: viewports live keeps the map current for the node route (no adoption, no tags).
+  // Live viewports and particle programs also need the map without adoption or tags.
   if (g_root_finalized || count < 1 || args == nullptr ||
       !(g_res_active.load(std::memory_order_seq_cst) ||
         g_tag_active.load(std::memory_order_seq_cst) ||
-        g_vp_live.load(std::memory_order_seq_cst)) ||
+        g_node_route_live.load(std::memory_order_seq_cst)) ||
       g_iface.variant_get_type(const_cast<GDExtensionVariantPtr>(args[0])) !=
           GDEXTENSION_VARIANT_TYPE_OBJECT) {
     return;

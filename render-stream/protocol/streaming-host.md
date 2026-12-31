@@ -298,8 +298,8 @@ development builds, diagnostic evidence; files are mode 0600 where they hold a s
 | `GRC_RESOURCE_INLINE_MAX_BYTES` | Live and file sinks carry payloads up to and including this size as resource records before the transaction that first names them (default 0, off). The limit applies to each GOM1 opacity map independently of its texture. Texture variant bodies stay out of band. |
 | `GRC_RESOURCE_HINT_BUDGET_BYTES` | Budget for the at-rest bytes of hinted payloads the current state does not name yet (default 268435456, 256 MiB). This includes the coded body, its gzip sibling once made, and variant bodies other than generated ASTC, so the budget admits the same hints under `GRC_TEXTURE_DELIVERY=astc` as under `passthrough`. The host omits hints beyond the budget in priority order and withdraws any it already sent. Hinted bodies do not count toward `GRC_RESOURCE_BUDGET_BYTES`. |
 | `GRC_OPACITY_MAPS` | `on` enables GOM1 opacity maps for block, UASTC and ASTC variants. UASTC maps prove opacity for the ASTC 4x4 transcode, and ASTC maps for the delivered blocks. Default `off`. |
-| `GRC_RESOURCE_FORMATS` | Float texture formats a stream may carry. Default `off`. |
-| `GRC_SHADER_POLICY` | `source` (default) serves game shader code. `params` and `exclude` can still serve engine templates. `parametersOnly` withholds all source, including canvas and particle templates, and retains parameter data. On /24 it uses the existing `params` wire spelling. |
+| `GRC_RESOURCE_FORMATS` | Comma-separated list of permitted texture formats at any height. The default is `L8,LA8,R8,RG8,RGB8,RGBA8,RGBAH,RF,RGF,RGBF,RGBAF`. These float formats cost 4 to 16 bytes per pixel. Set `L8,LA8,R8,RG8,RGB8,RGBA8` to restrict payloads to 8-bit channels (1 to 4 bytes per pixel) and refuse all floats. An explicit list replaces the default. Only a list naming `RH`, `RGH` or `RGBH` permits that format. |
+| `GRC_SHADER_POLICY` | `source` (default) serves game shader code, including particle programs on a `ShaderMaterial`. `params` withholds that code and `exclude` marks the program unsupported with `shader-excluded`. Both can still serve engine templates. `parametersOnly` withholds all source, including canvas and particle templates, and retains parameter data. On /24 it uses the existing `params` wire spelling. |
 | `GRC_ITEM_META` | Opt-in per-item metadata, as comma-separated grants (`groups`, `meta`, or column names, including identity columns). See [Marking a decorative background](#marking-a-decorative-background). |
 | `GRC_PERF_TIMELINE_MAX_BYTES` | Development builds only. Bounds the perf timeline evidence file by rotating it (unbounded when unset). Set it on a long-running host. |
 
@@ -390,8 +390,8 @@ version 1:
 - every transaction carries `root_view`: the root viewport's canvas cull mask, its two 2D snap
   flags and the default clear colour. `GRC_VIEWPORTS=off` does not remove it;
 - canvas textures carry their normal and specular maps, specular colour and shininess. While a live
-  one has a map that cannot be delivered, such as a float texture above the default format
-  limit, the transaction lists the session-level `canvas-texture-channel` entry.
+  one has a map that cannot be delivered, such as an `RGBH` texture under the default
+  policy, the transaction lists the session-level `canvas-texture-channel` entry.
 
 A live viewer must offer the grant. One that does not gets the error `canvas2d-required` and a
 close with code 1008, before the session and any resource. Without the switch the offer is

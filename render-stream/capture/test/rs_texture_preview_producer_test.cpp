@@ -204,8 +204,7 @@ void unsupported_format() {
   Fixture f;
   FormatPolicy policy; std::string error;
   EXPECT(parse_format_policy(nullptr, &policy, &error));
-  enable_short_float_formats(&policy);
-  EXPECT(format_permitted(policy, 8, 1));
+  EXPECT(format_permitted(policy, 8));
   EXPECT(!texture_preview_format_supported(8));
   std::vector<std::uint8_t> pixels(64 * 4, 0);
   const auto bytes = encode_payload(8, 64, 1, false, pixels.data(), pixels.size());

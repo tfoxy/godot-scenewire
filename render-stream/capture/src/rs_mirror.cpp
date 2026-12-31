@@ -75,6 +75,7 @@ void Mirror::reset() {
   ppm_queue_on_ = false;  // LAR4: likewise the process-material queue
   ppm_queue_.clear();
   ppm_queue_materials_.clear();
+  ppm_scans_ = 0;
   ppm_queued_.store(false, std::memory_order_release);
   drop_frame_ = 0;
   omit_op_.clear();
@@ -1668,6 +1669,7 @@ void mirror_set_perturb_shader(std::uint64_t from_frame) {
 void mirror_set_shader_policy(ShaderPolicy policy) { mirror_instance().set_shader_policy(policy); }
 void mirror_set_particles(const Mirror::ParticlesOptions &options) {
   mirror_instance().set_particles(options);
+  mirror_instance().set_ppm_queue(options.enabled);
 }
 void mirror_set_multimesh(const Mirror::MultimeshOptions &options) {
   mirror_instance().set_multimesh(options);

@@ -39,7 +39,6 @@ import {
   type FixtureTextureLine,
   type G8tCheck,
   maskedHookLog,
-  type OracleEntry,
   type OracleReport,
 } from "./gate8-tex-checks";
 import {
@@ -292,9 +291,7 @@ export async function runG8kc(out: string): Promise<G8kcReport> {
     join(out, "oracle", "oracle.json"),
   );
   const oracleOf = (name: string, family: string) =>
-    oracle?.textures.find((e) => e.name === name && e.family === family) as
-      | (OracleEntry & { block_payload_sha256?: string | null })
-      | undefined;
+    oracle?.textures.find((e) => e.name === name && e.family === family);
   const fixtureLines = async (l: string) =>
     jsonl<FixtureTextureLine>(
       await readText(join(legDirs[l], "textures.jsonl")),
@@ -305,7 +302,7 @@ export async function runG8kc(out: string): Promise<G8kcReport> {
   const coldFixture = await fixtureLines(cold);
   const decodable = coldFixture.filter((f) => {
     const o = oracleOf(f.name, f.family);
-    return !!o?.payload_sha256 && !!o.block_payload_sha256;
+    return !!o?.payload_sha256 && !!o.source_payload_sha256;
   });
 
   const resolvedOf = async (l: string): Promise<ResolvedRecording | string> => {
@@ -508,9 +505,9 @@ export async function runG8kc(out: string): Promise<G8kcReport> {
         problems.push(`${f.name}/${f.family}: no texture-cache entry`);
         continue;
       }
-      if (t.source_key !== o?.block_payload_sha256)
+      if (t.source_key !== o?.source_payload_sha256)
         problems.push(
-          `${f.name}/${f.family}: source key ${t.source_key?.slice(0, 12)} != the oracle's block payload ${o?.block_payload_sha256?.slice(0, 12)}`,
+          `${f.name}/${f.family}: source key ${t.source_key?.slice(0, 12)} != the oracle's compressed source ${o?.source_payload_sha256?.slice(0, 12)}`,
         );
       if (t.hash !== o?.payload_sha256)
         problems.push(
@@ -576,7 +573,7 @@ export async function runG8kc(out: string): Promise<G8kcReport> {
     checks.push(
       check(
         "cache-cold",
-        "G8kc (D7, D8): on an empty cache every decodable fixture texture is derived once and stored (derivations = puts = misses), its source key equals the oracle's independently built block payload hash, its stored decoded hash equals the oracle's payload hash, and the index maps (source key, decoded, params_id) to that hash; G8ku: under basis-uastc every UASTC encode is stored as (source key, uastc, basisu-1.60/uastc-l1/zstd6/linear) -> its KTX2 (puts = derivations + encodes, one row per encode) and every published uastc variant has its row",
+        "G8kc (D7, D8): on an empty cache every decodable fixture texture is derived once and stored (derivations = puts = misses), its source key equals the oracle's independently built compressed source hash, its stored decoded hash equals the oracle's payload hash, and the index maps (source key, decoded, params_id) to that hash; G8ku: under basis-uastc every UASTC encode is stored as (source key, uastc, basisu-1.60/uastc-l1/zstd6/linear) -> its KTX2 (puts = derivations + encodes, one row per encode) and every published uastc variant has its row",
         ran(cold, "uastc-cold/capture") ? problems : null,
         `${s?.misses} derived and stored, ${s?.bytes_put} bytes; ${us?.encodes} UASTC encodes stored`,
         missingOf(cold, "uastc-cold/capture"),
@@ -774,12 +771,12 @@ export async function runG8kc(out: string): Promise<G8kcReport> {
         );
         continue;
       }
-      if (t.status !== "ok") continue; // hdr: refused at the hook, nothing to key
+      if (t.status !== "ok") continue; // Desktop HDR is refused at the hook.
       if (t.source_key !== p.source_key)
         problems.push(
           `${f.name}/${f.family}: source key ${t.source_key?.slice(0, 12)} != prepared ${p.source_key?.slice(0, 12)}`,
         );
-      else if (oracleOf(f.name, f.family)?.block_payload_sha256) {
+      else if (oracleOf(f.name, f.family)?.source_payload_sha256) {
         if (t.outcome !== "hit")
           problems.push(
             `${f.name}/${f.family}: outcome ${t.outcome}, not a hit`,

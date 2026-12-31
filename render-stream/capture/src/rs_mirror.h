@@ -690,10 +690,8 @@ class Mirror {
     rs2::ParticlesEntry entry;
   };
   std::vector<ParticlesStateNote> take_particles_states();
-  // The particle_process_material builtin: the particles-mode shaders with
-  // code and no builtin yet, each with candidate (material RID, item RID) pairs: an emitter whose
-  // process material is on the shader, drawn by the item. rs_adopt.cpp resolves them at the frame
-  // boundary through the node map and calls set_shader_ppm().
+  // Particles shaders whose process material class is still unknown. Each pair identifies
+  // the emitter's material and drawing item for the frame-boundary lookup through the node map.
   struct PpmCandidate {
     std::uint64_t shader_rid = 0;
     std::vector<std::pair<std::uint64_t, std::uint64_t>> pairs;  // (material RID, item RID)
@@ -725,9 +723,9 @@ class Mirror {
   // Every live emitter's needs (a diagnostic, and the unit tests' oracle for the queue below).
   PpmResolveCandidates ppm_resolve_candidates() const;
   // a queue replaces the ppm epoch
-  // and its walk of every emitter on most frames. While it is on (adoption's arm turns it on with
-  // the material queue), the calls that can change what an emitter needs append it: its process
-  // material set (particles_set_process_material, an adopted emitter), a shader binding of a
+  // and its walk of every emitter on most frames. Particle sessions enable it at start, or
+  // before the adoption walk. An emitter is queued when its shader changes to particles mode,
+  // on a process material set (particles_set_process_material, an adopted emitter), a shader binding of a
   // material (material_set_shader: every emitter on that material), and a draw of an emitter that
   // still needs work (canvas_item_add_particles, with the drawing item). take_ppm_candidates()
   // drains it into the three lists for the queued emitters only; it walks the items' commands once
@@ -739,6 +737,7 @@ class Mirror {
   bool has_pending_ppm() const { return ppm_queued_.load(std::memory_order_acquire); }
   PpmResolveCandidates take_ppm_candidates();
   std::uint64_t ppm_scans() const;
+  void set_shader_particle_program(std::uint64_t shader_rid);
   void set_shader_ppm(std::uint64_t shader_rid, const rs2::BuiltinParticleProcessMaterial &key);
 
   // --- meshes (render-stream.md "Meshes") ------------
@@ -950,12 +949,11 @@ class Mirror {
   // canvas2d: publish_globals() on its own, for the frame callback to call before it reads the
   // epoch. snapshot() publishes too, so this changes only when the epoch moves.
   void service_globals();
-  // canvas2d: the shaders that publish_globals() has judged again, each change handed out once, with
+  // Shaders judged again after globals or process material resolution, handed out once with
   // the shader's verdict as it is now. The caller holds the order of the mirror's and the log's
   // calls, so that the verdict is also the one of the log's entry.
   std::vector<GlobalShaderVerdict> take_global_shader_verdicts();
-  // canvas2d: replaces the scan's `shader-global-uniform` in `copy`, the code just given for `rid`,
-  // by the verdict the mirror reached with the globals it knows.
+  // Apply the mirror's current verdict to the hook's copy of the code just given for rid.
   void judge_shader_copy(std::uint64_t rid, ShaderCopy *copy);
   // The RenderingServer textures that known sampler globals draw, for adoption.
   std::vector<std::uint64_t> global_sampler_textures();
@@ -1599,7 +1597,9 @@ class Mirror {
     // named an unknown texture RID.
     std::map<std::pair<std::string, std::int32_t>, std::uint32_t> default_textures;
     std::map<std::pair<std::string, std::int32_t>, std::uint64_t> unresolvable_defaults;
-    // PM5: the particle_process_material key the node map resolved (has_ppm), /12 only.
+    // The process material class survives code changes. A converted ShaderMaterial can
+    // have exactly the same source as an engine-generated ParticleProcessMaterial.
+    bool particle_program = false;
     bool has_ppm = false;
     rs2::BuiltinParticleProcessMaterial ppm;
   };
@@ -1952,8 +1952,8 @@ class Mirror {
   void rejudge_global_readers(const std::set<std::string> &names);
   // The engine has freed the texture `rid` (GlobalsTable::texture_freed).
   void global_texture_gone(std::uint64_t rid);
-  // The shader's refusal, empty when it is ok: the hook's, except that one for global uniforms
-  // alone lifts under canvas2d once every global it reads is known.
+  void shader_verdict_changed(Shader &shader);
+  // The scan's refusal after resolving globals and the process material class.
   std::string shader_reason(const Shader &shader) const;
   // Records `code` into `shader` (classification and payload, perturb-shader applied at `frame`).
   void take_shader_code(Shader *shader, const ShaderCodeInput &code, std::uint64_t frame) const;

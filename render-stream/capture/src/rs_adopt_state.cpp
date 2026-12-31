@@ -39,6 +39,7 @@ bool g_binds_resolved = false;
 GDExtensionMethodBindPtr g_vp_bind[kVpBindCount] = {};
 bool g_vp_binds_resolved = false;
 std::atomic<bool> g_vp_live{false};
+std::atomic<bool> g_node_route_live{false};
 std::thread::id g_vp_main;
 // Render-target texture RID -> its adopted viewport, learned at arm through the hooked
 // viewport_get_texture (rendered host; the registry has no record of a viewport created before the

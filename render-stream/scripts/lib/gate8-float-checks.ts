@@ -6,7 +6,7 @@
 //                                      recording.rs24 (+ patch), store, evidence/, textures.jsonl
 //                                      (the fixture's independent expected payloads)
 //   g8f/workers/capture/               the same with every copy on a texture worker (G8kw)
-//   g8f/capture-default/               /24, decode engine, default formats: floats stay refused
+//   g8f/capture-default/               /24, decode engine, explicit byte formats: floats stay refused
 //   g8f/refused-v6/                    a /6 sink asking for floats: policy-needs-v8
 //   g8f/sabotage-perturb-decode/{capture,receiver}/
 //   g8f/reference/                     rendered: shots/step-<k>.png
@@ -537,7 +537,7 @@ export async function runG8f(
     );
   }
 
-  // --- the default-formats control and the /6 refusal ----------------------------------------
+  // --- the byte-only control and the /6 refusal ----------------------------------------
   {
     const dir = join(root, "capture-default");
     const h = await hookTextureLines(dir);

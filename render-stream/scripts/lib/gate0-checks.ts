@@ -357,6 +357,7 @@ export const FILE_RESOURCES = {
     "RGB8",
     "RGBA8",
     "RGBAF",
+    "RGBAH",
     "RGBF",
     "RGF",
   ],

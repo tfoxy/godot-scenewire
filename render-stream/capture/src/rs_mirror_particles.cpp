@@ -618,8 +618,8 @@ bool Mirror::ppm_needs_locked(const Particles &p) const {
     return false;
   }
   const Shader *shader = shaders_.find(material->shader);
-  return shader != nullptr && !shader->has_ppm && shader->has_code &&
-         shader->copy.mode == "particles";
+  return shader != nullptr && !shader->has_ppm && !shader->particle_program &&
+         shader->has_code && shader->copy.mode == "particles";
 }
 
 void Mirror::set_ppm_queue(bool on) {
@@ -710,7 +710,8 @@ Mirror::PpmResolveCandidates Mirror::ppm_resolve_candidates_locked(
       continue;
     }
     const auto shader = shaders_.all().find(material->second.shader);
-    if (shader != shaders_.all().end() && !shader->second.has_ppm && shader->second.has_code &&
+    if (shader != shaders_.all().end() && !shader->second.has_ppm &&
+        !shader->second.particle_program && shader->second.has_code &&
         shader->second.copy.mode == "particles") {
       needs.emplace_back(&p, Need::Builtin);
     }
@@ -814,6 +815,18 @@ std::vector<std::pair<std::uint64_t, std::uint64_t>> Mirror::ppm_unknown_candida
 
 std::vector<Mirror::PpmUnknownMaterialCandidate> Mirror::ppm_unknown_material_candidates() const {
   return ppm_resolve_candidates().unknown_material;
+}
+
+void Mirror::set_shader_particle_program(std::uint64_t shader_rid) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  Shader *shader = find_shader(shader_rid);
+  if (!pt_options_.enabled || shader == nullptr || shader->has_ppm || shader->particle_program ||
+      !shader->has_code || shader->copy.mode != "particles") {
+    return;
+  }
+  const auto before = shader_reason(*shader);
+  shader->particle_program = true;
+  if (shader_reason(*shader) != before) shader_verdict_changed(*shader);
 }
 
 void Mirror::set_shader_ppm(std::uint64_t shader_rid,

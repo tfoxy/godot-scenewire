@@ -19,8 +19,8 @@ raw RenderingServer calls by default, so a capture change can be timed without t
 | --------------------------------------------------------------------------------------- | ------------------------------------- |
 | canvas items, in parent chains of 10                                                    | 4,200                                 |
 | resident RGBA8 textures, 640x512, distinct contents                                     | 700 (0.9 GB decoded)                  |
-| resident RGBF textures, 64x8 (unsupported format)                                       | 800                                   |
-| textures an item draws                                                                  | 170, plus an RGBF one every 50th item |
+| resident RGBH textures, 64x8 (unsupported format)                                       | 800                                   |
+| textures an item draws                                                                  | 170, plus an RGBH one every 50th item |
 | meshes, 24 vertices, each drawn by one item over a texture                              | 187                                   |
 | meshes updated per frame: vertex region, attribute region, custom AABB, material re-set | 76                                    |
 | shaders / ShaderMaterials                                                               | 32 / 560                              |

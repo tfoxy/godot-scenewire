@@ -138,7 +138,7 @@ bool parse_gate8_policy(const char *stream_version, const char *adopt, const cha
   } else {
     parsed.decode_engine = true;
   }
-  parsed.float_formats = formats_name_float(resource_formats);
+  parsed.float_formats = !present(resource_formats) || formats_name_float(resource_formats);
   *out = parsed;
   return true;
 }

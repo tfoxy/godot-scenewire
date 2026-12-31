@@ -56,11 +56,13 @@ for leg in headless rendered; do
 	dir="$OUT/$leg"
 	mkdir -p "$dir/evidence" "$dir/pictures"
 	record_home "$leg"
+	# Preserve the RGBAF alpha in the reference image while testing refusal at step 13.
 	LEG_ENV=("${RECORD_ENV[@]}" GRC_EXTENSION="$EXTENSION" GRC_CALIBRATION="$CALIBRATION"
 		GRC_MODE=arm GRC_EVIDENCE_DIR="$dir/evidence" GRC_STREAM_VERSION=24
 		GRC_STREAM_PATCH_OUT="$dir/patch.rs24" GRC_STREAM_OUT="$dir/full.rs24"
 		GRC_ADOPT=arm GRC_UNKNOWN_ITEM=skip GRC_ROOT_SIZE=enforce-min-size GRC_CANVAS2D=3
 		GRC_RESOURCE_STORE_DIR="$dir/store" GRC_VALIDATION_LOG=on GRC_TEXTURE_DECODE=off
+		GRC_RESOURCE_FORMATS=L8,LA8,R8,RG8,RGB8,RGBA8
 		GRC_LIGHT_PICTURES="$dir/pictures")
 	if [[ "$leg" == headless ]]; then
 		LEG_ENV+=(GRC_PREDRAW_PUMP=1)

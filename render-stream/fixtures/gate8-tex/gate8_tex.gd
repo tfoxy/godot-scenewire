@@ -10,8 +10,8 @@ extends Node
 ##
 ## Step 0 (`_ready`, frame 1) draws the desktop family (S3TC/BPTC imports); step 1 (frame S+N)
 ## swaps every drawer to the mobile family (ETC2/ASTC imports), so both families are created after
-## arm, as in the STS2 census. `hdr` (BPTC_RGBFU / ASTC_4x4_HDR) is created
-## in both steps and never drawn: G8t refuses it. A step is settled at its frame + 7.
+## arm. Both steps create `hdr` without drawing it. Only the mobile decode (RGBAH) is
+## carried by default. A step is settled at its frame + 7.
 ##
 ## Environment (all optional):
 ##   RS_FIXTURE_SOURCE       ctex (default): load the imported .ctex, so the RenderingServer gets
