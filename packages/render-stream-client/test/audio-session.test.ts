@@ -1,5 +1,6 @@
 // @vitest-environment node
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { openAudioTrack as openPublicTrack } from "../src/audio";
 import { AudioClockEstimator, RenderAheadMonitor } from "../src/audio/clock";
 import {
   type AudioContextLike,
@@ -11,6 +12,7 @@ import {
   openAudioTrack,
 } from "../src/audio/session";
 import { TakeStore } from "../src/audio/takeStore";
+import * as unlock from "../src/audio/unlock";
 import {
   type BlockHeader,
   decodeAudioText,
@@ -22,6 +24,7 @@ import type {
   RenderStreamTransportEvents,
   RenderStreamTransportFactory,
 } from "../src/transport";
+import * as transportModule from "../src/transport";
 
 class Clock {
   t = 0;
@@ -52,8 +55,18 @@ class Clock {
   }
 }
 class Node {
-  connections: unknown[] = [];
+  connections: Node[] = [];
+  activeConnections = new Set<Node>();
+  calls: (readonly ["connect", Node, ...number[]] | readonly ["disconnect"])[] =
+    [];
   disconnected = false;
+  numberOfInputs = 1;
+  constructor(
+    readonly context: Context,
+    readonly kind: string,
+  ) {
+    context.nodes.push(this);
+  }
   gain = {
     value: 1,
     setTargetAtTime: (value: number) => {
@@ -66,12 +79,16 @@ class Node {
       this.gain.value = value;
     },
   };
-  connect(node: unknown) {
+  connect(node: Node, ...indices: number[]) {
     this.connections.push(node);
+    this.activeConnections.add(node);
+    this.calls.push(["connect", node, ...indices]);
     return node;
   }
   disconnect() {
     this.disconnected = true;
+    this.activeConnections.clear();
+    this.calls.push(["disconnect"]);
   }
 }
 class Source extends Node {
@@ -98,28 +115,33 @@ class Source extends Node {
 }
 class Context {
   currentTime = 0;
-  destination = new Node();
+  sampleRate = 48000;
+  state = "running";
+  nodes: Node[] = [];
+  destination = new Node(this, "destination");
   sources: Source[] = [];
   constants: Source[] = [];
   gains: Node[] = [];
-  createChannelSplitter = () => new Node();
-  createChannelMerger = () => new Node();
+  createChannelSplitter = () => new Node(this, "splitter");
+  createChannelMerger = () => new Node(this, "merger");
   decodeAudioData = vi.fn(
     async (_bytes: ArrayBuffer) =>
       this.createBuffer(2, 4800, 48000) as unknown as AudioBuffer,
   );
   createGain = () => {
-    const n = new Node();
+    const n = new Node(this, "gain");
     this.gains.push(n);
     return n;
   };
   createBufferSource = () => {
-    const s = new Source();
+    const s = new Source(this, "source");
+    s.numberOfInputs = 0;
     this.sources.push(s);
     return s;
   };
   createConstantSource = () => {
-    const s = new Source();
+    const s = new Source(this, "constant");
+    s.numberOfInputs = 0;
     this.constants.push(s);
     return s;
   };
@@ -141,7 +163,10 @@ class Context {
     contextTime: this.currentTime,
     performanceTime: this.currentTime * 1000,
   });
-  resume = async () => {};
+  resume = vi.fn(async () => {});
+  audioWorklet = { addModule: vi.fn(async () => {}) };
+  addEventListener = vi.fn();
+  removeEventListener = vi.fn();
 }
 const BANK = "00".repeat(16),
   KEY = keyId("event:/test"),
@@ -201,12 +226,7 @@ function pcm(values: number[]): Uint8Array {
   });
   return b;
 }
-async function setup(
-  extra: Partial<OpenAudioTrackOptions> = {},
-  carrier: "websocket" | "webtransport" = "websocket",
-) {
-  const clock = new Clock(),
-    context = new Context();
+function fakeTransport(carrier: "websocket" | "webtransport" = "websocket") {
   const links: {
     on: RenderStreamTransportEvents;
     sent: string[];
@@ -232,6 +252,15 @@ async function setup(
       },
     };
   };
+  return { links, transport };
+}
+async function setup(
+  extra: Partial<OpenAudioTrackOptions> = {},
+  carrier: "websocket" | "webtransport" = "websocket",
+) {
+  const clock = new Clock(),
+    context = new Context();
+  const { links, transport } = fakeTransport(carrier);
   const track = openAudioTrack({
     url: "ws://localhost/render-stream",
     credential: "ab".repeat(32),
@@ -836,6 +865,481 @@ describe("audio session", () => {
     }
     expect(s.track.state).toBe("open");
     s.track.close();
+  });
+});
+
+describe("audio track output", () => {
+  const paths = [
+    "main",
+    "worker",
+    "worklet",
+    "worker-fallback",
+    "worklet-fallback",
+  ] as const;
+  // Recorded with the original destination routing, including close and fallback cleanup.
+  const defaultCallCounts = {
+    main: { nodes: 41, connects: 51, disconnects: 46 },
+    worker: { nodes: 32, connects: 42, disconnects: 37 },
+    worklet: { nodes: 25, connects: 35, disconnects: 28 },
+    "worker-fallback": { nodes: 49, connects: 59, disconnects: 54 },
+    "worklet-fallback": { nodes: 48, connects: 58, disconnects: 53 },
+  };
+  const tracks: ReturnType<typeof openPublicTrack>[] = [];
+
+  class FakeWorker {
+    static instances: FakeWorker[] = [];
+    onerror: (() => void) | null = null;
+    onmessage: ((event: { data: unknown }) => void) | null = null;
+    postMessage = vi.fn();
+    terminate = vi.fn();
+    constructor() {
+      FakeWorker.instances.push(this);
+    }
+    receive(data: unknown) {
+      this.onmessage?.({ data });
+    }
+  }
+  class FakeWorklet extends Node {
+    port = {
+      onmessage: null as ((event: { data: unknown }) => void) | null,
+      close: vi.fn(),
+      postMessage: vi.fn((message: { kind: string }) => {
+        if (message.kind === "port")
+          queueMicrotask(() =>
+            this.port.onmessage?.({ data: { kind: "ready" } }),
+          );
+      }),
+    };
+    constructor(context: Context) {
+      super(context, "worklet");
+    }
+  }
+  function environment() {
+    FakeWorker.instances = [];
+    vi.spyOn(performance, "now").mockReturnValue(0);
+    vi.stubGlobal("isSecureContext", true);
+    vi.stubGlobal("Worker", FakeWorker);
+    vi.stubGlobal("AudioWorkletNode", FakeWorklet);
+    const prelude = vi.spyOn(unlock, "playAudioPrelude");
+    const { links, transport } = fakeTransport();
+    const factory = vi
+      .spyOn(transportModule, "carrierTransport")
+      .mockReturnValue(transport);
+    return { links, factory, prelude };
+  }
+  afterEach(async () => {
+    for (const track of tracks.splice(0)) {
+      track.close();
+      await track.finished;
+    }
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+  const settle = async () => {
+    for (let i = 0; i < 12; i++) await Promise.resolve();
+  };
+  const asContext = (context: Context) =>
+    context as unknown as AudioContextLike;
+  const asOutput = (node: Node) => node as unknown as AudioNode;
+  const sample = {
+    type: "sample",
+    id: 1,
+    variants: [{ codec: "wav", hash: HASH, bytes: 44 }],
+    channels: 2,
+    rate: 48000,
+    length_ms: 100,
+    loop: { mode: "disabled", begin: 0, end: 0 },
+    store: true,
+    t: 0,
+    s: 0,
+  };
+  const start = {
+    type: "start",
+    voice: 1,
+    sample: 1,
+    bus: 1,
+    offset_s: 0,
+    pitch: 1,
+    volumes: Array(8).fill(1),
+    t: 0,
+    s: 0,
+  };
+  const master = {
+    name: "Master",
+    send: -1,
+    volume_db: 0,
+    mute: false,
+    solo: false,
+  };
+  const snapshot = {
+    type: "audio-state",
+    t: 0,
+    s: 0,
+    godot: { buses: [master, { ...master, name: "SFX", send: 0 }], voices: [] },
+    fmod: { bankset: BANK, groups: { SFX: 1, Music: 1 }, lanes: [LANE] },
+  };
+  const reroute = { type: "bus", bus: 1, op: "send", value: -1, t: 0, s: 0 };
+  const laneHeader = header({ kind: 2, lane: 1, frames: 512, flags: 4 });
+
+  async function playTrack(
+    env: ReturnType<typeof environment>,
+    context: Context,
+    path: (typeof paths)[number],
+    output?: Node,
+    open = openPublicTrack,
+  ) {
+    const from = context.nodes.length;
+    const track = open({
+      url: "ws://localhost/render-stream",
+      credential: "token",
+      context: asContext(context),
+      path: path.startsWith("worker")
+        ? "worker"
+        : path === "main"
+          ? "main"
+          : "worklet",
+      reconnect: false,
+      fetchAsset: async () => new ArrayBuffer(44),
+      ...(output ? { output: asOutput(output) } : {}),
+    });
+    tracks.push(track);
+    await settle();
+    if (path.endsWith("fallback")) {
+      const worker = FakeWorker.instances.at(-1)!;
+      worker.onerror!();
+      await settle();
+      expect(worker.terminate).toHaveBeenCalledTimes(1);
+      expect(
+        context.nodes
+          .slice(from)
+          .every(
+            (node) =>
+              node.kind !== "worklet" || node.activeConnections.size === 0,
+          ),
+      ).toBe(true);
+    }
+    if (path === "main" || path.endsWith("fallback")) {
+      const link = env.links.at(-1)!;
+      const send = (event: object) =>
+        link.on.message(JSON.stringify({ t: 0, s: 0, ...event }));
+      link.on.open();
+      link.on.message(JSON.stringify(readyMessage()));
+      send(snapshot);
+      send(cue());
+      send({
+        type: "take-start",
+        key_id: KEY,
+        stream: 1,
+        frames: 2,
+        bankset: BANK,
+      });
+      link.on.message(
+        encodeBlock(header(), pcm([1, 2, 3, 4])).buffer as ArrayBuffer,
+      );
+      send({ type: "take-ready", key_id: KEY, stream: 1, hash: HASH });
+      link.on.message(
+        encodeBlock(laneHeader, new Uint8Array()).buffer as ArrayBuffer,
+      );
+      send(sample);
+      send(start);
+      await settle();
+      send(reroute);
+    } else {
+      const worker = FakeWorker.instances.at(-1)!;
+      const send = (...items: unknown[]) => {
+        if (path === "worker")
+          worker.receive({ kind: "batch", postedMs: 0, items });
+        else for (const item of items) worker.receive(item);
+      };
+      send(
+        { kind: "state", data: "open" },
+        { kind: "open", data: readyMessage().audio },
+        { kind: "sample-snapshot", data: { mapped: 0, snapshot } },
+      );
+      if (path === "worker") {
+        send(
+          {
+            kind: "take",
+            data: {
+              bankset: BANK,
+              keyId: KEY,
+              hash: HASH,
+              frames: 2,
+              pcm: [new Float32Array(2), new Float32Array(2)],
+            },
+          },
+          {
+            epoch: 0,
+            command: {
+              kind: "play",
+              key: `${BANK}/${KEY}`,
+              cue: cue({ t: 0, s: 0 }),
+              handledMs: 0,
+            },
+          },
+          {
+            epoch: 0,
+            command: {
+              kind: "lane-block",
+              block: { header: laneHeader },
+              lane: LANE,
+              due: 0,
+            },
+          },
+        );
+      } else {
+        expect(worker.postMessage).toHaveBeenCalledWith(
+          expect.objectContaining({
+            kind: "init",
+            port: expect.any(MessagePort),
+          }),
+          [expect.any(MessagePort)],
+        );
+      }
+      send(
+        { kind: "sample", data: { mapped: 0, event: sample } },
+        { kind: "sample", data: { mapped: 0, event: start } },
+      );
+      await settle();
+      send({ kind: "sample", data: { mapped: 0, event: reroute } });
+    }
+    expect(track.state).toBe("open");
+    return { track, nodes: context.nodes.slice(from) };
+  }
+
+  function assertRouting(
+    nodes: Node[],
+    output: Node,
+    context: Context,
+    path: (typeof paths)[number],
+  ) {
+    const keepAliveGains = new Set(
+      context.constants.flatMap((source) => source.connections),
+    );
+    const audible = nodes.filter(
+      (node) =>
+        node.kind === "source" ||
+        (node.kind === "worklet" && node.activeConnections.size),
+    );
+    expect(audible).toHaveLength(path === "worklet" ? 2 : 3);
+    for (const node of nodes) {
+      for (const target of node.connections) {
+        if (keepAliveGains.has(node)) expect(target).toBe(context.destination);
+        else expect(target === output || nodes.includes(target)).toBe(true);
+      }
+    }
+    const terminals = (node: Node): Node[] => {
+      if (node === output || node === context.destination) return [node];
+      return [...node.activeConnections].flatMap(terminals);
+    };
+    for (const node of audible) {
+      expect(new Set(terminals(node))).toEqual(new Set([output]));
+    }
+    if (path === "worklet") {
+      const mixer = audible.find((node) => node.kind === "worklet")!;
+      expect([...mixer.activeConnections]).toEqual([output]);
+      expect(
+        nodes.filter((node) => node.activeConnections.has(output)),
+      ).toEqual([mixer]);
+      expect((mixer as FakeWorklet).port.postMessage).toHaveBeenCalledWith({
+        kind: "sample-active",
+        count: 1,
+      });
+    }
+  }
+  function trace(nodes: Node[], output: Node, context: Context) {
+    const keepAliveGains = new Set(
+      context.constants.flatMap((source) => source.connections),
+    );
+    return nodes.map((node) => ({
+      kind: node.kind,
+      calls: node.calls.map((call) =>
+        call[0] === "disconnect"
+          ? call
+          : [
+              "connect",
+              keepAliveGains.has(node) && call[1] === context.destination
+                ? "keepalive"
+                : call[1] === output
+                  ? "output"
+                  : nodes.indexOf(call[1]),
+              ...call.slice(2),
+            ],
+      ),
+      ...(node instanceof Source
+        ? { starts: [...node.starts], stops: [...node.stops] }
+        : {}),
+    }));
+  }
+
+  it.each(paths)("uses the destination by default on %s", async (path) => {
+    const env = environment(),
+      context = new Context();
+    const playing = await playTrack(env, context, path);
+    assertRouting(playing.nodes, context.destination, context, path);
+    expect(env.prelude).toHaveBeenCalledTimes(1);
+    playing.track.close();
+    await playing.track.finished;
+    const nodes = context.nodes.slice(1);
+    const calls = nodes.flatMap((node) => node.calls);
+    expect({
+      nodes: nodes.length,
+      connects: calls.filter(([kind]) => kind === "connect").length,
+      disconnects: calls.filter(([kind]) => kind === "disconnect").length,
+    }).toEqual(defaultCallCounts[path]);
+    expect(
+      context.nodes.slice(1).every((node) => node.activeConnections.size === 0),
+    ).toBe(true);
+  });
+  it.each(
+    paths,
+  )("isolates two caller outputs and preserves the graph on %s", async (path) => {
+    const env = environment(),
+      baseline = new Context();
+    const defaultTrack = await playTrack(env, baseline, path);
+    defaultTrack.track.close();
+    await defaultTrack.track.finished;
+    const defaultTrace = trace(
+      baseline.nodes.slice(1),
+      baseline.destination,
+      baseline,
+    );
+
+    const context = new Context();
+    const first = context.createGain(),
+      second = context.createGain();
+    const downstream = context.createGain();
+    first.gain.value = 0.3;
+    second.gain.value = 0.7;
+    first.connect(downstream);
+    second.connect(downstream);
+    downstream.connect(context.destination);
+    const before = context.nodes.length;
+    const a = await playTrack(env, context, path, first);
+    const b = await playTrack(env, context, path, second);
+    assertRouting(a.nodes, first, context, path);
+    assertRouting(b.nodes, second, context, path);
+    expect(first.gain.value).toBe(0.3);
+    expect(second.gain.value).toBe(0.7);
+    first.gain.value = 0.1;
+    second.gain.value = 0.9;
+    const secondTrace = trace(b.nodes, second, context);
+    const closingAt = context.nodes.length;
+    a.track.close();
+    await a.track.finished;
+    const aNodes = [...a.nodes, ...context.nodes.slice(closingAt)];
+    expect(aNodes.every((node) => node.activeConnections.size === 0)).toBe(
+      true,
+    );
+    expect(trace(aNodes, first, context)).toEqual(defaultTrace);
+    expect(b.track.state).toBe("open");
+    expect(trace(b.nodes, second, context)).toEqual(secondTrace);
+    assertRouting(b.nodes, second, context, path);
+    b.track.close();
+    await b.track.finished;
+    expect(
+      context.nodes
+        .slice(before)
+        .every((node) => node.activeConnections.size === 0),
+    ).toBe(true);
+    expect(first.calls).toEqual([["connect", downstream]]);
+    expect(second.calls).toEqual([["connect", downstream]]);
+    expect(downstream.calls).toEqual([["connect", context.destination]]);
+    expect(first.gain.value).toBe(0.1);
+    expect(second.gain.value).toBe(0.9);
+  });
+
+  it("keeps separate worklet outputs when reusing an options object", async () => {
+    environment();
+    const context = new Context();
+    const first = context.createGain(),
+      second = context.createGain();
+    const options: OpenAudioTrackOptions = {
+      url: "ws://localhost/render-stream",
+      credential: "token",
+      context: asContext(context),
+      path: "worklet",
+      reconnect: false,
+      output: asOutput(first),
+    };
+    tracks.push(openPublicTrack(options));
+    options.output = asOutput(second);
+    tracks.push(openPublicTrack(options));
+    await settle();
+    const mixers = context.nodes.filter((node) => node.kind === "worklet");
+    expect(mixers).toHaveLength(2);
+    expect([...mixers[0].activeConnections]).toHaveLength(1);
+    expect(mixers[0].activeConnections.has(first)).toBe(true);
+    expect([...mixers[1].activeConnections]).toHaveLength(1);
+    expect(mixers[1].activeConnections.has(second)).toBe(true);
+  });
+
+  it.each([
+    "worker-fallback",
+    "worklet-fallback",
+  ] as const)("retains the original output after options reassignment on %s", async (path) => {
+    const env = environment(),
+      context = new Context();
+    const first = context.createGain(),
+      second = context.createGain();
+    const playing = await playTrack(env, context, path, first, (options) => {
+      const track = openPublicTrack(options);
+      options.output = asOutput(second);
+      return track;
+    });
+    assertRouting(playing.nodes, first, context, path);
+  });
+
+  it("preserves an inherited output getter across worker fallback", async () => {
+    const env = environment(),
+      context = new Context();
+    const output = context.createGain();
+    class OptionsWithOutput {
+      get output() {
+        return asOutput(output);
+      }
+    }
+    const playing = await playTrack(
+      env,
+      context,
+      "worker-fallback",
+      undefined,
+      (options) =>
+        openPublicTrack(Object.assign(new OptionsWithOutput(), options)),
+    );
+    assertRouting(playing.nodes, output, context, "worker-fallback");
+  });
+
+  it.each([
+    "main",
+    "worker",
+    "worklet",
+  ] as const)("rejects invalid outputs before opening the %s path", (path) => {
+    const env = environment(),
+      context = new Context();
+    const foreign = new Context().createGain(),
+      noInput = context.createConstantSource();
+    const initialNodes = context.nodes.length;
+    for (const output of [foreign, noInput]) {
+      expect(() => {
+        tracks.push(
+          openPublicTrack({
+            url: "ws://localhost/render-stream",
+            credential: "token",
+            context: asContext(context),
+            path,
+            output: asOutput(output),
+          }),
+        );
+      }).toThrow(TypeError);
+    }
+    expect(env.prelude).not.toHaveBeenCalled();
+    expect(context.resume).not.toHaveBeenCalled();
+    expect(context.audioWorklet.addModule).not.toHaveBeenCalled();
+    expect(env.factory).not.toHaveBeenCalled();
+    expect(env.links).toHaveLength(0);
+    expect(FakeWorker.instances).toHaveLength(0);
+    expect(context.nodes).toHaveLength(initialNodes);
   });
 });
 

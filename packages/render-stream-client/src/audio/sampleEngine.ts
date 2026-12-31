@@ -101,8 +101,9 @@ export class GodotSampleEngine {
     private failure: () => void,
     private stage?: (row: Omit<AudioStage, "handledMs">) => void,
     private cache = new SampleCache(),
+    output?: AudioNode,
   ) {
-    this.buses = new SampleBuses(context);
+    this.buses = new SampleBuses(context, output);
   }
   snapshot(state: AudioSnapshot): void {
     this.buses.snapshot(state.godot?.buses ?? []);

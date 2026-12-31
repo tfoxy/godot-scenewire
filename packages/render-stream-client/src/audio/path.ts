@@ -3,7 +3,11 @@
 import { webSocketUrl } from "../endpoint";
 import type { TrackCloseInfo, TrackState } from "../track";
 import { RenderAheadMonitor } from "./clock";
-import { type AudioStage, MainAudioEngine } from "./mainEngine";
+import {
+  type AudioStage,
+  MainAudioEngine,
+  validateAudioOutput,
+} from "./mainEngine";
 import { MainSinkReceiver } from "./mainSink";
 import { GodotSampleEngine } from "./sampleEngine";
 import {
@@ -46,6 +50,8 @@ function reportPath(options: MainOptions, path: "main" | "worker" | "worklet") {
 }
 /** Open inside a user gesture. The caller owns the context, including visibility/resume policy. */
 export function openAudioTrack(options: OpenAudioTrackOptions): AudioTrack {
+  const output = options.output;
+  validateAudioOutput(options.context, output);
   const disposePrelude = playAudioPrelude();
   void options.context.resume().catch(() => {});
   if (
@@ -191,7 +197,7 @@ export function openAudioTrack(options: OpenAudioTrackOptions): AudioTrack {
     cleanup();
     try {
       reportPath(options, "main");
-      fallback = openMainTrack({ ...options, store });
+      fallback = openMainTrack({ ...options, output, store });
       void fallback.finished.then(complete);
     } catch (error) {
       const info = {
@@ -224,7 +230,7 @@ export function openAudioTrack(options: OpenAudioTrackOptions): AudioTrack {
         outputChannelCount: [2],
         processorOptions: { diag: !!options.onStage },
       });
-      node.connect(context.destination);
+      node.connect(output ?? context.destination);
       node.onprocessorerror = fail;
       channel = new MessageChannel();
       await new Promise<void>((resolve, reject) => {
@@ -279,30 +285,12 @@ export function openAudioTrack(options: OpenAudioTrackOptions): AudioTrack {
         options.onStage
           ? (row) => stage({ ...row, handledMs: performance.now() })
           : undefined,
-        { laneLead: "adaptive" },
+        { laneLead: "adaptive", output },
       );
       receiver = new MainSinkReceiver(mainEngine, store);
     }
     sampleEngine = new GodotSampleEngine(
-      useMainSink
-        ? context
-        : {
-            // Preserve native AudioContext method receivers while routing samples into the mixer input.
-            get currentTime() {
-              return context.currentTime;
-            },
-            sampleRate: context.sampleRate,
-            destination: node as unknown as AudioDestinationNode,
-            createGain: context.createGain.bind(context),
-            createBuffer: context.createBuffer.bind(context),
-            createBufferSource: context.createBufferSource.bind(context),
-            createConstantSource: context.createConstantSource.bind(context),
-            createChannelMerger: context.createChannelMerger.bind(context),
-            createChannelSplitter: context.createChannelSplitter.bind(context),
-            decodeAudioData: context.decodeAudioData.bind(context),
-            resume: context.resume.bind(context),
-            getOutputTimestamp: context.getOutputTimestamp.bind(context),
-          },
+      context,
       options.codecs ?? ["wav"],
       options.fetchAsset,
       (t) => mapped + (t - mappedT) / 1e6,
@@ -315,6 +303,7 @@ export function openAudioTrack(options: OpenAudioTrackOptions): AudioTrack {
         ? (row) => stage({ ...row, handledMs: performance.now() })
         : undefined,
       store.sampleCache,
+      useMainSink ? output : node,
     );
     const handleMessage = async (message: MessageEvent["data"]) => {
       try {

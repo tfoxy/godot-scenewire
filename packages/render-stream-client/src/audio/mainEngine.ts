@@ -24,6 +24,20 @@ export type AudioContextLike = Pick<
   | "createChannelSplitter"
   | "createChannelMerger"
 >;
+
+export function validateAudioOutput(
+  context: AudioContextLike,
+  output?: AudioNode,
+): void {
+  if (
+    output &&
+    (output.context !== (context as AudioContext) ||
+      output.numberOfInputs === 0)
+  )
+    throw new TypeError(
+      "Audio output must belong to the track's context and have an input",
+    );
+}
 export { LANE_LEAD_MARGIN_S, LANE_LEAD_MIN_S } from "./laneJitterBuffer";
 export const LANE_LEAD_MAX_S = 0.25;
 
@@ -96,7 +110,7 @@ export class MainAudioEngine {
   constructor(
     readonly context: AudioContextLike,
     private stage?: (row: Omit<AudioStage, "handledMs">) => void,
-    private options: { laneLead?: "adaptive" } = {},
+    private options: { laneLead?: "adaptive"; output?: AudioNode } = {},
   ) {
     this.keepAlive = createKeepAlive(context as AudioContext, () => {
       if (this.sampleActive !== 0) return false;
@@ -132,7 +146,7 @@ export class MainAudioEngine {
   ): Voice {
     const gain = this.context.createGain();
     gain.gain.value = volume * this.groupGain(group);
-    gain.connect(this.context.destination);
+    gain.connect(this.options.output ?? this.context.destination);
     const voice = {
       gain,
       group,

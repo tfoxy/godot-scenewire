@@ -14,6 +14,7 @@ import {
   type AudioContextLike,
   type AudioStage,
   MainAudioEngine,
+  validateAudioOutput,
 } from "./mainEngine";
 import { type FetchAudioAsset, GodotSampleEngine } from "./sampleEngine";
 import { TakeStore } from "./takeStore";
@@ -69,6 +70,8 @@ export interface OpenAudioTrackOptions
   };
   carrier?: RenderStreamCarrier;
   context: AudioContextLike;
+  /** Caller-owned playback output in the same context, with at least one input. Defaults to context.destination. */
+  output?: AudioNode;
   /** Sample asset codecs in preference order; PCM16 blocks and WAV assets are always accepted. */
   codecs?: readonly ("ogg-vorbis" | "mp3" | "wav")[];
   /** Acknowledge handled take bytes on WebSocket to bound queued take data. Default: false. */
@@ -129,6 +132,7 @@ export function openAudioTrack(
   options: OpenAudioTrackOptions,
   runtime?: AudioSessionRuntime,
 ): AudioTrack {
+  validateAudioOutput(options.context, options.output);
   const codecs = options.codecs ?? ["wav"];
   if (
     codecs.length > 8 ||
@@ -665,6 +669,7 @@ export function openAudioTrack(
     new MainAudioEngine(
       options.context,
       stage ? (row) => stage({ ...row, handledMs: now() }) : undefined,
+      { output: options.output },
     );
   sampleEngine =
     runtime?.sampleEngine((t) =>
@@ -679,6 +684,7 @@ export function openAudioTrack(
       () => failAudio(),
       stage ? (row) => stage({ ...row, handledMs: now() }) : undefined,
       store.sampleCache,
+      options.output,
     );
   return {
     get state() {

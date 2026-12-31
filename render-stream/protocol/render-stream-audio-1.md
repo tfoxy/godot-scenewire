@@ -89,7 +89,9 @@ never FMOD banks, engine code, or client-side event/parameter replay.
   Before the first FMOD subscriber the host module remains unloaded.
 - A viewer's Audio toggle opens/closes this connection. The client
   `@scenewire/render-stream-client/audio` subpath exports `openAudioTrack`
-  independently of the main entry and tracks subpath. Secure contexts default to Worker transport
+  independently of the main entry and tracks subpath. Its optional `output` accepts a caller-owned
+  AudioNode in the track's context for playback volume control, defaulting to `context.destination`.
+  Secure contexts default to Worker transport
   and AudioWorklet mixing. Elsewhere, when Workers exist, the Worker still owns sockets, decoding,
   clocks and take assembly and posts pre-timed command batches to main-thread WebAudio nodes; only
   without a Worker does the session run on the main thread. All implement the same scheduling. Godot
@@ -314,6 +316,7 @@ or an end.
   alongside its WS `url`. The product passes the loaded net module's feature bitmap. Audio uses
   WT when bit 1 is set and the carrier is available, otherwise WS; `carrier` selects `auto`,
   `websocket` or `webtransport`. The descriptor and carrier are forwarded to the audio Worker.
+  The caller may also supply `output` to route playback through its own AudioNode on the page.
   Header keys identify take streams independently of `take-start`; control and media may arrive
   in either order. Stale lane and abandoned take resets keep the audio session open; other take
   failures do not.

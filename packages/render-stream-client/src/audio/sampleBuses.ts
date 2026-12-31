@@ -51,7 +51,10 @@ export class SampleBuses {
   private buses: SampleBus[] = [];
   private routes = new Set<SampleRoute>();
   private solo: SampleBus | null = null;
-  constructor(private context: AudioContextLike) {
+  constructor(
+    private context: AudioContextLike,
+    private output: AudioNode = context.destination,
+  ) {
     this.snapshot([]);
   }
   private get(index: number): SampleBus {
@@ -70,13 +73,13 @@ export class SampleBuses {
       solo = this.context.createGain(),
       output = this.context.createGain();
     input.connect(solo).connect(output);
-    output.connect(this.context.destination);
+    output.connect(this.output);
     return { input, solo, output, target: null };
   }
   private send(bus: SampleBus, target: SampleBus | null): void {
     bus.output.disconnect();
     bus.target = target;
-    bus.output.connect(target?.input ?? this.context.destination);
+    bus.output.connect(target?.input ?? this.output);
   }
   snapshot(states: AudioBusState[]): void {
     this.dispose();
