@@ -200,8 +200,9 @@ export interface CarrierDeps {
  * and the WebTransport cache live in it). `auto` uses WebTransport when the descriptor offers it
  * and the page can open one, and WebSocket otherwise (always WebSocket on Android); if the WebTransport attempt closes before
  * `open` (or takes `openTimeoutMs`, or its chunk fails to load), the same connect attempt is
- * retried over WebSocket and every later connect of this factory stays on WebSocket. A failure
- * after `open` is an ordinary close, except that `auto` also sticks to WebSocket after a session
+ * retried over WebSocket and every later connect of this factory stays on WebSocket. A track's
+ * `track-connect-timeout` before `open` ends the attempt and makes later connects stick to WebSocket.
+ * A failure after `open` is an ordinary close, except that `auto` also sticks to WebSocket after a session
  * that closed `uplink-stalled`. `webtransport` never falls back: a failure is a close
  * without `open`. */
 export function carrierTransport(
@@ -308,6 +309,8 @@ export function carrierTransport(
       },
       send: (t) => current?.send(t),
       close(code, reason) {
+        if (auto && !opened && !abandoned && reason === "track-connect-timeout")
+          sticky = true;
         userClosed = true;
         clear();
         if (current) current.close(code, reason);

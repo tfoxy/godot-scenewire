@@ -1,7 +1,11 @@
 // Adapted from sts2-couch-coop audioPath.ts/workletSink.ts; copyright 2026 Tomás Fox, Apache-2.0.
 
 import { webSocketUrl } from "../endpoint";
-import type { TrackCloseInfo, TrackState } from "../track";
+import {
+  type TrackCloseInfo,
+  type TrackState,
+  validateConnectTimeoutMs,
+} from "../track";
 import { RenderAheadMonitor } from "./clock";
 import {
   type AudioStage,
@@ -51,6 +55,8 @@ function reportPath(options: MainOptions, path: "main" | "worker" | "worklet") {
 /** Open inside a user gesture. The caller owns the context, including visibility/resume policy. */
 export function openAudioTrack(options: OpenAudioTrackOptions): AudioTrack {
   const output = options.output;
+  const connectTimeoutMs = options.connectTimeoutMs;
+  validateConnectTimeoutMs(connectTimeoutMs);
   validateAudioOutput(options.context, output);
   const disposePrelude = playAudioPrelude();
   void options.context.resume().catch(() => {});
@@ -61,7 +67,7 @@ export function openAudioTrack(options: OpenAudioTrackOptions): AudioTrack {
     options.clock
   ) {
     reportPath(options, "main");
-    const track = openMainTrack(options);
+    const track = openMainTrack(options, undefined, { connectTimeoutMs });
     void track.finished.then(disposePrelude);
     return track;
   }
@@ -197,7 +203,7 @@ export function openAudioTrack(options: OpenAudioTrackOptions): AudioTrack {
     cleanup();
     try {
       reportPath(options, "main");
-      fallback = openMainTrack({ ...options, output, store });
+      fallback = openMainTrack({ ...options, output, store, connectTimeoutMs });
       void fallback.finished.then(complete);
     } catch (error) {
       const info = {
@@ -444,6 +450,7 @@ export function openAudioTrack(options: OpenAudioTrackOptions): AudioTrack {
             codecs: options.codecs,
             ...(options.credit === undefined ? {} : { credit: options.credit }),
             reconnect: options.reconnect,
+            ...(connectTimeoutMs === undefined ? {} : { connectTimeoutMs }),
             readyTimeoutMs: options.readyTimeoutMs,
             credentialTimeoutMs: options.credentialTimeoutMs,
           },
@@ -470,6 +477,7 @@ export function openAudioTrack(options: OpenAudioTrackOptions): AudioTrack {
             codecs: options.codecs,
             ...(options.credit === undefined ? {} : { credit: options.credit }),
             reconnect: options.reconnect,
+            ...(connectTimeoutMs === undefined ? {} : { connectTimeoutMs }),
             readyTimeoutMs: options.readyTimeoutMs,
             credentialTimeoutMs: options.credentialTimeoutMs,
           },

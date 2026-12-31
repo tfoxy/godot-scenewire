@@ -131,6 +131,7 @@ The hello is a `track-hello` (the track/1 handshake rules below) with these valu
 - `track-ready` adds
   `audio: {clock_us, rate: 48000, lane_block_frames: 512, codec: "pcm16", godot: bool, fmod: bool, lanes: [{id, name, group}]}`.
   `clock_us` is the capture clock when the ready was sent.
+- The browser client's optional `connectTimeoutMs` limits each attempt from transport creation to open and uses the usual reconnect policy on expiry, separately from `readyTimeoutMs`.
 - The inherited refusals and closes are listed below. New close reasons:
 
 | Reason | Code | When | Client reconnects |

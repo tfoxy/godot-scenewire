@@ -56,6 +56,7 @@ export interface OpenAudioTrackOptions
     | "client"
     | "reconnect"
     | "clock"
+    | "connectTimeoutMs"
     | "readyTimeoutMs"
     | "credentialTimeoutMs"
     | "onClose"
@@ -131,6 +132,7 @@ export interface AudioSessionRuntime {
 export function openAudioTrack(
   options: OpenAudioTrackOptions,
   runtime?: AudioSessionRuntime,
+  connection: Pick<OpenTrackOptions, "connectTimeoutMs"> = options,
 ): AudioTrack {
   validateAudioOutput(options.context, options.output);
   const codecs = options.codecs ?? ["wav"];
@@ -624,6 +626,7 @@ export function openAudioTrack(
     },
     {
       ...options,
+      connectTimeoutMs: connection.connectTimeoutMs,
       credential:
         typeof options.credential === "function"
           ? (context) =>

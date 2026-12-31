@@ -308,6 +308,50 @@ async function setup(
 }
 
 describe("audio session", () => {
+  it("starts the connection deadline after the credential provider resolves", async () => {
+    let provide!: (credential: string) => void;
+    const session = await setup({
+      credential: () =>
+        new Promise<string>((resolve) => {
+          provide = resolve;
+        }),
+      connectTimeoutMs: 100,
+    });
+    session.clock.advance(500);
+    expect(session.links).toHaveLength(0);
+    expect(session.track.state).toBe("connecting");
+    provide("token");
+    await Promise.resolve();
+    expect(session.links).toHaveLength(1);
+    session.clock.advance(99);
+    expect(session.track.state).toBe("connecting");
+    session.clock.advance(1);
+    expect(session.track.state).toBe("closed");
+    expect(await session.track.finished).toMatchObject({
+      reason: "track-connect-timeout",
+      by: "client",
+      willReconnect: false,
+    });
+    expect(session.links[0].closes).toEqual([[1000, "track-connect-timeout"]]);
+    expect(session.clock.timers.size).toBe(0);
+  });
+
+  it("supports connection limits beyond the maximum browser timer delay", async () => {
+    const session = await setup({ connectTimeoutMs: 0x80000000 });
+    expect([...session.clock.timers.values()].map((timer) => timer.at)).toEqual(
+      [0x7fffffff],
+    );
+    session.clock.advance(0x7fffffff);
+    expect(session.track.state).toBe("connecting");
+    expect(session.link.closes).toEqual([]);
+    session.clock.advance(1);
+    expect(session.track.state).toBe("closed");
+    expect(await session.track.finished).toMatchObject({
+      reason: "track-connect-timeout",
+      willReconnect: false,
+    });
+  });
+
   it("forwards additive sample load timing and cold flags to onStage", async () => {
     const stages: AudioStage[] = [];
     const fetchAsset = vi.fn(async () => new ArrayBuffer(44));
@@ -932,8 +976,10 @@ describe("audio track output", () => {
       track.close();
       await track.finished;
     }
+    await settle();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+    vi.useRealTimers();
   });
   const settle = async () => {
     for (let i = 0; i < 12; i++) await Promise.resolve();
@@ -941,6 +987,186 @@ describe("audio track output", () => {
   const asContext = (context: Context) =>
     context as unknown as AudioContextLike;
   const asOutput = (node: Node) => node as unknown as AudioNode;
+
+  // Connect the page's Worker stub to the actual worker entry, keeping the
+  // carrier and timers under test control for both worker sink modes.
+  let workerMessage: ((event: MessageEvent) => void) | undefined;
+  async function connectWorker(worker: FakeWorker) {
+    vi.stubGlobal("onmessage", null);
+    let terminated = false;
+    vi.stubGlobal("postMessage", (data: unknown) => {
+      queueMicrotask(() => {
+        if (!terminated) worker.receive(data);
+      });
+    });
+    if (!workerMessage) {
+      await import("../src/audio/transport.worker");
+      workerMessage = globalThis.onmessage!;
+    }
+    const receive = (data: unknown) =>
+      workerMessage!(new MessageEvent("message", { data }));
+    worker.postMessage.mockImplementation(receive);
+    worker.terminate.mockImplementation(() => {
+      terminated = true;
+      receive({ kind: "close" });
+    });
+    receive(worker.postMessage.mock.calls[0][0]);
+    await settle();
+  }
+
+  async function connectingTrack(
+    path: (typeof paths)[number],
+    connectTimeoutMs?: number,
+  ) {
+    vi.useFakeTimers();
+    vi.spyOn(Math, "random").mockReturnValue(0.5);
+    const env = environment();
+    const onClose = vi.fn();
+    const options = {
+      url: "ws://localhost/render-stream",
+      credential: "token",
+      context: asContext(new Context()),
+      path: path.startsWith("worker")
+        ? ("worker" as const)
+        : path === "main"
+          ? ("main" as const)
+          : ("worklet" as const),
+      reconnect: { initialMs: 10, maxMs: 20 },
+      readyTimeoutMs: 40,
+      connectTimeoutMs,
+      onClose,
+    };
+    const track = openPublicTrack(options);
+    tracks.push(track);
+    // Asynchronous worklet setup and fallback must use the original value.
+    options.connectTimeoutMs = 1;
+    await settle();
+    if (path !== "main") {
+      const worker = FakeWorker.instances.at(-1)!;
+      if (path.endsWith("fallback")) worker.onerror!();
+      else await connectWorker(worker);
+    }
+    await settle();
+    expect(env.links).toHaveLength(1);
+    return { track, links: env.links, onClose };
+  }
+
+  it.each(
+    paths,
+  )("bounds each connection attempt on the %s path", async (path) => {
+    const { track, links, onClose } = await connectingTrack(path, 100);
+    await vi.advanceTimersByTimeAsync(99);
+    expect(track.state).toBe("connecting");
+    expect(onClose).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(track.state).toBe("reconnecting");
+    expect(links[0].closes).toEqual([[1000, "track-connect-timeout"]]);
+    expect(onClose).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        reason: "track-connect-timeout",
+        opened: false,
+        willReconnect: true,
+        reconnectInMs: 10,
+      }),
+    );
+    await vi.advanceTimersByTimeAsync(10);
+    expect(links).toHaveLength(2);
+    links[0].on.open();
+    expect(links[0].sent).toEqual([]);
+    await vi.advanceTimersByTimeAsync(99);
+    expect(track.state).toBe("connecting");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(track.state).toBe("reconnecting");
+    expect(links[1].closes).toEqual([[1000, "track-connect-timeout"]]);
+    expect(onClose).toHaveBeenLastCalledWith(
+      expect.objectContaining({ reconnectInMs: 20 }),
+    );
+    await vi.advanceTimersByTimeAsync(20);
+    expect(links).toHaveLength(3);
+    await vi.advanceTimersByTimeAsync(99);
+    links[2].on.open();
+    expect(links[2].sent).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(39);
+    expect(track.state).toBe("connecting");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(onClose).toHaveBeenLastCalledWith(
+      expect.objectContaining({ reason: "track-ready-timeout" }),
+    );
+    await vi.advanceTimersByTimeAsync(20);
+    expect(links).toHaveLength(4);
+    links[3].on.open();
+    links[3].on.message(JSON.stringify(readyMessage()));
+    await settle();
+    expect(track.state).toBe("open");
+    links[3].on.close(1006, "");
+    await settle();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(links).toHaveLength(5);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(links[4].closes).toEqual([[1000, "track-connect-timeout"]]);
+  });
+
+  it.each(
+    paths,
+  )("clears the connection timer on close on the %s path", async (path) => {
+    const { track, links, onClose } = await connectingTrack(path, 100);
+    await vi.advanceTimersByTimeAsync(99);
+    track.close();
+    await track.finished;
+    links[0].on.open();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(track.state).toBe("closed");
+    expect(links[0].closes).toEqual([[1000, "client-close"]]);
+    expect(links[0].sent).toEqual([]);
+    expect(links).toHaveLength(1);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each(
+    paths,
+  )("waits indefinitely without a connection timeout on the %s path", async (path) => {
+    const { track, links, onClose } = await connectingTrack(path);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(track.state).toBe("connecting");
+    expect(links).toHaveLength(1);
+    expect(links[0].closes).toEqual([]);
+    expect(onClose).not.toHaveBeenCalled();
+    links[0].on.open();
+    await vi.advanceTimersByTimeAsync(40);
+    expect(onClose).toHaveBeenLastCalledWith(
+      expect.objectContaining({ reason: "track-ready-timeout" }),
+    );
+  });
+
+  it.each([
+    0,
+    -1,
+    Infinity,
+    NaN,
+    null,
+    "100",
+  ])("refuses invalid connectTimeoutMs %s at the call", (value) => {
+    const env = environment();
+    for (const path of ["main", "worker", "worklet"] as const) {
+      const context = new Context();
+      expect(() =>
+        tracks.push(
+          openPublicTrack({
+            url: "ws://localhost/render-stream",
+            credential: "token",
+            context: asContext(context),
+            path,
+            connectTimeoutMs: value as number,
+          }),
+        ),
+      ).toThrow("connectTimeoutMs");
+      expect(context.resume).not.toHaveBeenCalled();
+    }
+    expect(env.factory).not.toHaveBeenCalled();
+    expect(FakeWorker.instances).toHaveLength(0);
+  });
+
   const sample = {
     type: "sample",
     id: 1,

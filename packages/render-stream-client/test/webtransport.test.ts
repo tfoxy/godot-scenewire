@@ -2,6 +2,7 @@ import { DecompressionStream as NodeDecompressionStream } from "node:stream/web"
 import { gzipSync } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type RenderStreamEndpoint, validateEndpoint } from "../src/endpoint";
+import { openTrack } from "../src/track";
 import {
   carrierTransport,
   isAndroidPage,
@@ -803,6 +804,84 @@ describe("carrierTransport", () => {
     expect(r.events).toEqual([]);
   });
 
+  function setupTrack(connectTimeoutMs: number) {
+    const { factory, wsMade } = setup("auto", 300);
+    const onClose = vi.fn();
+    const track = openTrack(EP, {
+      kind: "audio",
+      formats: ["gsw-audio/1"],
+      credential: "audio-token",
+      transport: factory,
+      connectTimeoutMs,
+      reconnect: { initialMs: 10, maxMs: 20 },
+      clock: { random: () => 0.5 },
+      onClose,
+    });
+    return { track, wsMade, onClose };
+  }
+
+  it.each([
+    200, 300,
+  ])("auto retries a track over WebSocket when its %i ms limit ends the WebTransport attempt", async (connectTimeoutMs) => {
+    vi.useFakeTimers();
+    const { track, wsMade, onClose } = setupTrack(connectTimeoutMs);
+    try {
+      await vi.advanceTimersByTimeAsync(connectTimeoutMs - 1);
+      expect(FakeWebTransport.instances).toHaveLength(1);
+      expect(wsMade).toHaveLength(0);
+      expect(onClose).not.toHaveBeenCalled();
+      expect(track.state).toBe("connecting");
+      await vi.advanceTimersByTimeAsync(1);
+      expect(wtOf().closeCalls).toEqual([
+        { closeCode: 1000, reason: "track-connect-timeout" },
+      ]);
+      expect(onClose).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          reason: "track-connect-timeout",
+          opened: false,
+          willReconnect: true,
+          reconnectInMs: 10,
+        }),
+      );
+      expect(track.state).toBe("reconnecting");
+      expect(wsMade).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(10);
+      expect(track.stats().connections).toBe(2);
+      expect(FakeWebTransport.instances).toHaveLength(1);
+      expect(wsMade).toHaveLength(1);
+      wsMade[0].on.open();
+      expect(wsMade[0].sent).toEqual([
+        expect.objectContaining({ type: "track-hello", kind: "audio" }),
+      ]);
+    } finally {
+      track.close();
+    }
+  });
+
+  it("auto falls back within the first track attempt when its limit exceeds the carrier limit", async () => {
+    vi.useFakeTimers();
+    const { track, wsMade, onClose } = setupTrack(500);
+    try {
+      await vi.advanceTimersByTimeAsync(299);
+      expect(wsMade).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(wtOf().closeCalls).toEqual([
+        { closeCode: 1000, reason: "fallback" },
+      ]);
+      expect(wsMade).toHaveLength(1);
+      expect(track.stats().connections).toBe(1);
+      expect(onClose).not.toHaveBeenCalled();
+      wsMade[0].on.open();
+      expect(wsMade[0].sent).toEqual([
+        expect.objectContaining({ type: "track-hello", kind: "audio" }),
+      ]);
+      await vi.advanceTimersByTimeAsync(200);
+      expect(onClose).not.toHaveBeenCalled();
+    } finally {
+      track.close();
+    }
+  });
+
   it("auto does not fall back after open: the failure is an ordinary close", async () => {
     const { factory, wsMade } = setup("auto");
     const r = rec();
@@ -829,6 +908,23 @@ describe("carrierTransport", () => {
     await flush();
     expect(wsMade).toHaveLength(0);
     expect(r.closes).toEqual([{ code: 1000, reason: "dispose" }]);
+  });
+
+  it("a client close before open does not make auto stick to WebSocket", async () => {
+    vi.useFakeTimers();
+    const { factory, wsMade } = setup("auto", 300);
+    const t = factory(EP, SUB, rec().on);
+    await vi.advanceTimersByTimeAsync(0);
+    t.close(1000, "client-close");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(wtOf().closeCalls).toEqual([
+      { closeCode: 1000, reason: "client-close" },
+    ]);
+    const next = factory(EP, SUB, rec().on);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(FakeWebTransport.instances).toHaveLength(2);
+    expect(wsMade).toHaveLength(0);
+    next.close(1000, "client-close");
   });
 
   it("a WebTransport constructor that throws falls back to WebSocket", async () => {

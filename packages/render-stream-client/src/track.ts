@@ -77,7 +77,7 @@ export type TrackState = "connecting" | "open" | "reconnecting" | "closed";
 
 /** Why a connection ended, typed. `reason` is the host's close reason when `by` is `host`,
  * the client's own token when `by` is `client` (`client-close`, `track-idle`, `track-protocol`,
- * `track-binary`, `track-ready-timeout`, and the provider's `track-credential-failed` and
+ * `track-binary`, `track-connect-timeout`, `track-ready-timeout`, and the provider's `track-credential-failed` and
  * `track-credential-invalid`, which end an attempt that never connected) and the transport's text
  * (or "") when `by` is `transport`. */
 export interface TrackCloseInfo {
@@ -141,6 +141,9 @@ export interface OpenTrackOptions {
   transport?: RenderStreamTransportFactory;
   /** `false`: never reconnect. Default `{ initialMs: 250, maxMs: 5000 }`, doubling, with jitter. */
   reconnect?: false | { initialMs?: number; maxMs?: number };
+  /** Optional per-attempt limit from transport creation to open, then close
+   * `track-connect-timeout`. Omit to leave the transport's own limit in effect. */
+  connectTimeoutMs?: number;
   /** Local limit on waiting for `track-ready` after the hello (default 10 s), then close
    * `track-ready-timeout`. */
   readyTimeoutMs?: number;
@@ -288,6 +291,11 @@ const wireCode = (code: number): number =>
 const invalid = (why: string): never => {
   throw new RenderStreamTrackError("track-options-invalid", why);
 };
+
+export function validateConnectTimeoutMs(timeout: number | undefined): void {
+  if (timeout !== undefined && !(Number.isFinite(timeout) && timeout > 0))
+    invalid("connectTimeoutMs must be a positive finite number");
+}
 
 function checkFormats(
   name: string,
@@ -456,6 +464,7 @@ function parseReady(
 interface Attempt {
   transport: RenderStreamTransport | null;
   opened: boolean;
+  connectTimer: unknown;
   readyTimer: unknown;
   keepaliveTimer: unknown;
   idleTimer: unknown;
@@ -479,6 +488,8 @@ export function openTrack(
   endpoint: TrackEndpoint,
   options: OpenTrackOptions,
 ): TrackSink {
+  const connectTimeoutMs = options.connectTimeoutMs;
+  validateConnectTimeoutMs(connectTimeoutMs);
   const {
     endpoint: ep,
     hello,
@@ -544,6 +555,7 @@ export function openTrack(
   };
   const clearTimers = (a: Attempt): void => {
     for (const k of [
+      "connectTimer",
       "readyTimer",
       "keepaliveTimer",
       "idleTimer",
@@ -693,12 +705,26 @@ export function openTrack(
     call(options.onMessage, text);
   };
 
+  const armConnectTimeout = (a: Attempt, remaining: number): void => {
+    // Browser timers take a signed 32-bit delay. Longer limits use several timers.
+    const delay = Math.min(remaining, 0x7fffffff);
+    a.connectTimer = clock.setTimeout(() => {
+      if (a.done) return;
+      if (remaining > delay) armConnectTimeout(a, remaining - delay);
+      else abort(a, 1001, "track-connect-timeout");
+    }, delay);
+  };
+
   /** Creates the attempt's transport; the hello goes out when it opens. */
   const startTransport = (a: Attempt, helloText: string): void => {
     try {
+      if (connectTimeoutMs !== undefined)
+        armConnectTimeout(a, connectTimeoutMs);
       a.transport = factory(ep, TRACK_SUBPROTOCOL, {
         open() {
           if (a.done) return;
+          if (a.connectTimer !== null) clock.clearTimeout(a.connectTimer);
+          a.connectTimer = null;
           a.lastRecv = clock.now();
           a.readyTimer = clock.setTimeout(() => {
             if (a.done) return;
@@ -789,8 +815,8 @@ export function openTrack(
     );
   };
 
-  /** Calls the provider for `a`. Nothing is connected while it works, so neither the host's hello
-   * timer nor `readyTimeoutMs` runs; a `close()` meanwhile finishes `a` and the answer is dropped. */
+  /** Calls the provider for `a`. Nothing is connected while it works, so the host's hello timer
+   * and the connect and ready timeouts have yet to start. A `close()` finishes `a` and the answer is dropped. */
   const fetchCredential = (a: Attempt, p: TrackCredentialProvider): void => {
     let result: string | Promise<string>;
     try {
@@ -829,6 +855,7 @@ export function openTrack(
     const a: Attempt = {
       transport: null,
       opened: false,
+      connectTimer: null,
       readyTimer: null,
       keepaliveTimer: null,
       idleTimer: null,
