@@ -56,6 +56,7 @@ pub mod static_cache;
 mod static_cache_tests;
 mod static_render;
 pub mod surfaces;
+mod late_inputs;
 mod table_view;
 mod texture_sync;
 pub mod time;
@@ -1131,8 +1132,7 @@ pub struct Applier {
     opaque_shader_items: IntegerIdSet,
     opaque_shader_items_changed: bool,
     opaque_shader_rects: IdMap<Rect>,
-    /// A payload reached the store after an apply that went without it (deferred, restored): the
-    /// next apply rebuilds every surface applier (they keep no deferred set of their own).
+    /// A change to receiver options or lost residency invalidated all surface appliers.
     surfaces_rebuild: bool,
 }
 
@@ -1758,6 +1758,8 @@ mod size_override_tests;
 mod release_tests;
 #[cfg(test)]
 mod surface_tests;
+#[cfg(test)]
+mod once_late_tests;
 
 #[cfg(test)]
 mod tween_tests;

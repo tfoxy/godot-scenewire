@@ -3,10 +3,22 @@
 use super::*;
 use gsw_canvas_draw_list::{Draw, DRAW_LIGHT_ONLY};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Variant {
     Builtin(bool),
     Custom(Hash),
+}
+
+impl Registry {
+    pub fn linked(&self, variant: Variant) -> Option<bool> {
+        match variant {
+            Variant::Builtin(only) => self.builtin[only as usize].map(|id| id != 0),
+            Variant::Custom(hash) => self
+                .entries
+                .get(&hash)
+                .map(|entry| matches!(entry, ProgramEntry::Ready(_))),
+        }
+    }
 }
 
 #[derive(Clone, Default)]
@@ -30,6 +42,7 @@ pub(super) struct Usage {
 /// from the ordinary shader's inputs, so keep their texture indirections as well.
 #[derive(Default)]
 pub(super) struct OnceLighting {
+    held: bool,
     builtins: [bool; 2],
     slots: Vec<u32>,
     inputs: Option<Box<ResolvedState>>,
@@ -37,7 +50,10 @@ pub(super) struct OnceLighting {
 
 impl OnceLighting {
     pub fn capture(a: &Applier, state: &ResolvedState) -> Self {
-        let mut pending = Self::default();
+        let mut pending = Self {
+            held: true,
+            ..Default::default()
+        };
         for (draw, facts) in a.list.draws.iter().zip(&a.list.draw_lighting) {
             if facts.is_none() {
                 continue;
@@ -58,14 +74,21 @@ impl OnceLighting {
             let mut inputs = Box::new(ResolvedState::empty(state.version));
             for p in &a.globals {
                 if let crate::state::ParamValue::Tex(id) = p.value {
-                    if let Some(texture) = state.textures.get(&id) {
-                        inputs.textures.insert(id, texture.clone());
+                    for tex in [Some(id)].into_iter().chain(texture_links(state, id)).flatten() {
+                        if let Some(texture) = state.textures.get(&tex) {
+                            inputs.textures.insert(tex, texture.clone());
+                        }
                     }
                 }
             }
             pending.inputs = Some(inputs);
         }
         pending
+    }
+
+    /// Whether `settle` completes the held list, or already did in a display tick.
+    pub fn held(&self) -> bool {
+        self.held
     }
 
     pub fn settle(&mut self, a: &mut Applier, root: &Applier, payloads: &PayloadStore) -> bool {

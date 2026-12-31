@@ -8,6 +8,9 @@
 //     [--token-file <evidence>/live-token] [--protocol 24] [--viewports on|off] [--window 1..8] [--credit-stage submitted|applied] [--apply-on frame|message] [--canvas2d 1|2|3] [--core <build-web.sh out>] \
 //     [--mounts 5] [--first-s 20] [--cycle-s 8] [--rss-tolerance 0.15]
 //
+// --once-late <rendered leg> supplies the live stream and bodies in place of --ws and --http.
+// Keep the client's default resource hold so the first apply can omit delayed shaders.
+//
 // Run it as bench-live-scale.sh's host-only receiver (`--receiver host-only --rx-cmd ...`), which
 // judges connection 1 from the host's own tap (update-rate, credit-rtt). Mount 1 streams for
 // --first-s, with a WebGL context loss and restore halfway; mounts 2..N stream for --cycle-s each.
@@ -61,6 +64,7 @@ import {
   runClientLifecycle,
 } from "./lib/client-lifecycle";
 import { unexpectedClientPageInputs } from "./lib/client-page-inputs";
+import { lateViewer } from "./once-late/browser";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, "..", "..");
@@ -74,7 +78,9 @@ function args(): Record<string, string> {
       throw new Error(`client-live-check: bad argument ${a[i]}`);
     out[a[i].slice(2)] = a[i + 1];
   }
-  for (const k of ["dir", "port", "ws", "http"])
+  for (const k of out["once-late"]
+    ? ["dir", "port"]
+    : ["dir", "port", "ws", "http"])
     if (!out[k]) throw new Error(`client-live-check: --${k} is required`);
   return out;
 }
@@ -139,7 +145,8 @@ interface Stats {
 async function main(): Promise<number> {
   const a = args();
   const dir = resolve(a.dir);
-  const finalShot = a["final-shot"];
+  const lateHost = a["once-late"];
+  const finalShot = lateHost ? "640x360" : a["final-shot"];
   const sabotages = a.sabotage?.split(",").filter(Boolean) ?? [];
   const residency = a.residency === "on";
   for (const name of sabotages)
@@ -350,6 +357,10 @@ export default function () {
     allowedLegNonces: [],
   });
   const { origin } = await server.start(Number(a.port));
+  if (lateHost) {
+    a.http = origin;
+    a.ws = `${origin.replace(/^http:/, "ws:")}/render-stream`;
+  }
   const launchArgs = [...BROWSER_LAUNCH_ARGS, ...BACKGROUND_THROTTLING_ARGS];
   const launched = await launchHarnessBrowser();
   const report: Record<string, unknown> = {
@@ -376,6 +387,10 @@ export default function () {
     page.on("console", (m) => {
       if (m.type() === "error") console.log(`[page] ${m.text()}`);
     });
+    // Playwright installs the WebSocket route when the page loads.
+    const replay = lateHost
+      ? await lateViewer(page, a.ws, lateHost, dir)
+      : undefined;
     await page.goto(`${origin}/index.html`);
     await page.waitForFunction(
       () => (window as unknown as { __rsc?: unknown }).__rsc !== undefined,
@@ -485,9 +500,10 @@ export default function () {
           applyOn,
           ...(viewports === "off" ? { viewports: false } : {}),
           // Measure the apply that owns the textures, as in a blocking replay.
-          ...(residency ? { resourceHoldMs: 5000 } : {}),
+          ...(residency && !lateHost ? { resourceHoldMs: 5000 } : {}),
         },
       );
+      await replay?.();
       await page.waitForFunction(
         () =>
           (window as unknown as { __rsc: ClientCheckPage }).__rsc.statuses.some(
@@ -504,7 +520,7 @@ export default function () {
       const firstFrame = statuses.some(
         (s) => s.kind === "streaming" && s.firstFrame,
       );
-      if (firstFrame)
+      if (firstFrame && !replay)
         await page
           .locator("canvas")
           .screenshot({ path: join(dir, "final.png") });
@@ -529,7 +545,8 @@ export default function () {
         firstFrame &&
         ended &&
         !statuses.some(({ kind }) => kind === "failed") &&
-        subprotocol === `render-stream.${protocol}`
+        // A routed WebSocket has no network handshake for CDP to inspect.
+        (replay !== undefined || subprotocol === `render-stream.${protocol}`)
         ? 0
         : 1;
     }

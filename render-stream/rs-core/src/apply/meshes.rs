@@ -62,7 +62,7 @@ const BUFFERS: [&str; 4] = ["vertex", "attribute", "skin", "index"];
 pub struct MeshResidency {
     resident: super::IdMap<Resident>,
     /// Mesh ids each item's commands name (`_named_mesh_ids`, kept per item).
-    named_by: super::IdMap<Vec<Id>>,
+    pub(super) named_by: super::IdMap<Vec<Id>>,
     pub sabotage: MeshSabotage,
     /// This transaction's rows.
     pub uploads: Vec<MeshUpload>,

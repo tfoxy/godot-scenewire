@@ -211,5 +211,30 @@ def verify_leg(checker, directory, budget_drop=False):
     print(f"{directory.name}: {counters['once_held_bytes_max']} retained resource bytes (maximum)")
 
 
+def verify_browser(directory):
+    from PIL import Image
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib/pixel-replay"))
+    from compare import compare
+
+    # The first picture tests a late join, the second replaces it on the same connection.
+    results = {}
+    for step in (1, 2):
+        name = f"step-{step:02}.png"
+        reference = Image.open(directory / "pictures" / name)
+        actual = Image.open(directory / "browser" / name)
+        results[step] = compare(reference, actual, size=(640, 360), tolerance=1, lights=True)
+        print(f"browser step {step}: {results[step]}")
+    (directory / "browser" / "results.json").write_text(json.dumps(results, indent=2))
+    if not all(row["passed"] for row in results.values()):
+        raise SystemExit("one-shot browser comparison failed")
+    # Both programs of each picture must actually miss a frame, even on a fast machine.
+    report = json.loads((directory / "browser" / "client-check.json").read_text())
+    cold = report["stats"]["coldPayloadLog"]
+    assert len({p["hash"] for p in cold if p["kind"] == 2 and p["coldFrames"] > 0}) == 4, cold
+
+
 if __name__ == "__main__":
-    verify_leg(sys.argv[1], Path(sys.argv[2]).resolve(), len(sys.argv) > 3 and sys.argv[3] == "1")
+    if sys.argv[1] == "--browser":
+        verify_browser(Path(sys.argv[2]).resolve())
+    else:
+        verify_leg(sys.argv[1], Path(sys.argv[2]).resolve(), len(sys.argv) > 3 and sys.argv[3] == "1")

@@ -19,11 +19,18 @@
 //!   set `disabled` again before the snapshot drew is indistinguishable from one that did not)
 //!   when `once_seq` advanced; `when_parent_visible` when its parent renders this frame. Not
 //!   active, or 1 px or less on a side: not rendered.
+//!   A clear-on-render picture missing a payload or program, directly or through a
+//!   sampled picture, is due again when that input arrives or an incomplete picture
+//!   switches canvas rows to retained inputs. It draws from current state.
+//!   Visible items can name inputs even if clipped or off screen. On a host that does
+//!   not keep the last drawing's inputs, such a redraw shows the state at arrival,
+//!   just as a rebuild does. An accumulating picture cannot be replayed in place.
 //! - **Order** (D11): Godot's `_sort_active_viewports` over the active viewports in activation
 //!   order (`active_seq`), children first, siblings in activation order; the root last. A surface
 //!   sampling one later in the order samples its previous contents, as in Godot; one sampling
 //!   itself samples transparent. Both are typed `viewport-feedback`. Neither loops: the closure is
-//!   a visited set and the order a sort.
+//!   a visited set and the order a sort. A once picture repaired before a picture it samples
+//!   in the same frame keeps that source's pre-repair contents until it draws again.
 //! - **Skip.** A due surface whose clear mode is `always` (idempotent) is not re-rendered when its
 //!   list, size, sampled textures and surfaces, and (for programs reading `TIME`) shader time are
 //!   unchanged since its last render. Clear `never` / `next_frame` surfaces render every due frame
@@ -119,6 +126,7 @@ struct Pass {
     stale: bool,
     /// Its renders add to the earlier ones (a clear mode other than `Always`).
     accumulates: bool,
+    late: super::late_inputs::LateInputs,
     once_lighting: super::lit_programs::OnceLighting,
 }
 
@@ -133,6 +141,8 @@ pub enum PassKey {
 #[derive(Default)]
 pub struct SurfaceSet {
     passes: BTreeMap<Id, Pass>,
+    /// Cache the host's pending-variant flag across pictures with unchanged textures.
+    pending_variants: Option<bool>,
     /// The surface passes to execute at the next draw, in order: (viewport id, clear first).
     /// Several applies before one draw accumulate here (a pass ordered by an earlier apply is
     /// carried until `consumed`, its clear ORed with later ones).
@@ -465,6 +475,7 @@ impl SurfaceSet {
                 self.stats.freed += 1;
             }
             p.rendered = false;
+            p.late = Default::default();
             p.applier.list.dirty.all = true;
             p.applier.list.dirty.draws = true;
         }
@@ -959,6 +970,42 @@ impl Applier {
 }
 
 impl SurfaceSet {
+    /// Record what pass `v` lacks now. `sampled` holds the pictures its list reads.
+    fn record_late(
+        &mut self,
+        v: Id,
+        root: &Applier,
+        state: &ResolvedState,
+        sampled: &mut Vec<Id>,
+        waiting: bool,
+        store: &PayloadStore,
+    ) {
+        let a = &self.passes[&v].applier;
+        let late =
+            super::late_inputs::LateInputs::capture(a, root, state, sampled, waiting);
+        sampled.sort_unstable();
+        sampled.dedup();
+        self.inherit_late(v, late, sampled, root, state, store);
+    }
+
+    fn inherit_late(
+        &mut self,
+        v: Id,
+        mut late: super::late_inputs::LateInputs,
+        sampled: &[Id],
+        root: &Applier,
+        state: &ResolvedState,
+        store: &PayloadStore,
+    ) {
+        for child in sampled.iter().filter(|&&id| id != v) {
+            if let Some(source) = self.passes.get(child).filter(|s| s.rendered) {
+                late.sample(&source.late, root, state, store);
+            }
+        }
+        late.finish(&state.viewports[&v]);
+        self.passes.get_mut(&v).unwrap().late = late;
+    }
+
     fn run(
         &mut self,
         root: &mut Applier,
@@ -982,8 +1029,7 @@ impl SurfaceSet {
             .collect();
         let max_side = root.max_texture_side;
         let rebuild = std::mem::take(&mut root.surfaces_rebuild);
-        // Passes whose viewport is gone or inactive free their target and applier; a rebuild
-        // (a payload that reached the store late) starts every applier afresh.
+        // Passes whose viewport is gone or inactive free their target and applier.
         let gone: Vec<Id> = self
             .passes
             .keys()
@@ -1050,6 +1096,8 @@ impl SurfaceSet {
             visited.insert(v);
             self.stats.reached += 1;
             if !e.active || e.size[0] <= 1 || e.size[1] <= 1 {
+                self.free(v);
+                carried.remove(&v);
                 continue;
             }
             if !root.viewports_enabled {
@@ -1063,27 +1111,42 @@ impl SurfaceSet {
                 carried.remove(&v);
                 continue;
             }
-            let honoured_once = self.passes.get(&v).map_or(0, |p| p.once_seq);
-            let is_due = match e.update {
+            let mut is_due = match e.update {
                 ViewportUpdate::Always | ViewportUpdate::WhenVisible => true,
-                ViewportUpdate::Once | ViewportUpdate::Disabled => e.once_seq > honoured_once,
+                ViewportUpdate::Once | ViewportUpdate::Disabled => {
+                    e.once_seq > self.passes.get(&v).map_or(0, |p| p.once_seq)
+                }
                 ViewportUpdate::WhenParentVisible => match e.parent {
                     Some(0) => true,
                     Some(p) => due_set.contains(&p),
                     None => false,
                 },
             };
+            if !is_due && !tween_tick && e.clear == ViewportClear::Always {
+                if let Some(pass) = self.passes.get_mut(&v).filter(|p| p.rendered) {
+                    let patches_light = pass.once_lighting.held();
+                    is_due = pass.late.arrived(v, root, state, payloads, patches_light);
+                    pass.stale |= is_due;
+                }
+            }
             if !is_due {
-                // Replay only the held list, without consuming pending host changes or
-                // advancing either sequence. Accumulation cannot be replayed in place.
+                // A newly linked light can bind a global viewport for the first time.
+                // Otherwise only follow incomplete sources of the held list: the next
+                // request may run before its source in Godot's order.
                 if let Some(pass) = self.passes.get_mut(&v) {
-                    if pass.rendered
+                    let linked = pass.rendered
                         && !pass.accumulates
                         && e.clear == ViewportClear::Always
                         && pass.allocated == Some([w, h])
-                        && pass.once_lighting.settle(&mut pass.applier, root, payloads)
-                    {
+                        && pass.once_lighting.settle(&mut pass.applier, root, payloads);
+                    if linked {
                         carried.insert(v, true);
+                    }
+                    if linked || !tween_tick {
+                        sampled(&pass.applier.list, &pass.applier.surface_aliases, &mut scratch);
+                        queue.extend(scratch.iter().copied().filter(|id| {
+                            linked || self.passes.get(id).is_some_and(|p| !p.late.is_empty())
+                        }));
                     }
                 }
                 continue;
@@ -1100,6 +1163,7 @@ impl SurfaceSet {
                 time: 0,
                 stale: false,
                 accumulates: false,
+                late: Default::default(),
                 once_lighting: Default::default(),
             });
             pass.applier.inherit_options(root);
@@ -1126,8 +1190,13 @@ impl SurfaceSet {
             } else {
                 pass.applier.inherit_image_residency(root);
                 pass.applier.inherit_flipbook_display(root);
+                // A surface omits deferred shader draws and superseded mesh
+                // geometry just as the root does, even before linking begins.
+                // Lend the set for the apply so it isn't copied into every pass.
+                pass.applier.deferred = std::mem::take(&mut root.deferred);
                 let d = pass.pending.take().unwrap_or_else(|| delta.clone());
                 pass.applier.apply(state, &d, payloads);
+                root.deferred = std::mem::take(&mut pass.applier.deferred);
             }
             if root.lighting_enabled {
                 root.lit_usage.merge(&mut pass.applier.lit_usage);
@@ -1174,6 +1243,19 @@ impl SurfaceSet {
             .iter()
             .map(|op| op.id() as Id)
             .collect();
+        // An in-progress light link or a variant the host is still preparing
+        // need not have a queued request or deferred hash.
+        if delta.full || !delta.textures_upserted.is_empty() || !delta.textures_removed.is_empty() {
+            self.pending_variants = None;
+        }
+        let waiting = !due.is_empty()
+            && (!root.deferred.is_empty()
+                || !root.linking.is_empty()
+                || self.passes.values().any(|p| !p.late.is_empty())
+                || (root.delivery.has_family("astc")
+                    && *self.pending_variants.get_or_insert_with(|| {
+                        state.textures.values().any(|t| t.pending.any())
+                    })));
         let mut executed: IdSet = IdSet::default();
         for (k, &v) in order.iter().enumerate() {
             let e = &state.viewports[&v];
@@ -1185,6 +1267,13 @@ impl SurfaceSet {
                 // Carried from an earlier apply and not due now: rendered as that apply ordered.
                 executed.insert(v);
                 pass.stale = false;
+                if !pass.accumulates && !tween_tick {
+                    sampled(&pass.applier.list, &pass.applier.surface_aliases, &mut scratch);
+                    if !scratch.is_empty() {
+                        let late = std::mem::take(&mut pass.late);
+                        self.inherit_late(v, late, &scratch, root, state, payloads);
+                    }
+                }
                 self.order
                     .push((PassKey::Viewport(v), carried_clear.unwrap_or(true)));
                 continue;
@@ -1215,16 +1304,21 @@ impl SurfaceSet {
                     .any(|b| b.samplers.iter().any(|s| changed_textures.contains(&(s.texture as Id))));
             let unchanged = carried_clear.is_none()
                 && !pass.stale
-                && (tween_tick || e.clear == ViewportClear::Always)
+                && (tween_tick || (!pass.accumulates && e.clear == ViewportClear::Always))
                 && pass.rendered
                 && pass.allocated == Some(size)
                 && a.list.dirty.is_clean()
                 && !inputs_changed
                 && (tween_tick || pass.time == time || !a.reads_time());
+            let requested = e.once_seq > pass.once_seq;
             pass.once_seq = pass.once_seq.max(e.once_seq);
             pass.clear_seq = pass.clear_seq.max(e.clear_seq);
             pass.accumulates = e.clear != ViewportClear::Always;
             if unchanged {
+                // The same list can now stand for other missing inputs.
+                if !pass.accumulates && !tween_tick && (requested || waiting) {
+                    self.record_late(v, root, state, &mut scratch, waiting, payloads);
+                }
                 self.stats.unchanged += 1;
                 continue;
             }
@@ -1244,6 +1338,11 @@ impl SurfaceSet {
             pass.rendered = true;
             pass.time = time;
             pass.stale = false;
+            if pass.accumulates {
+                pass.late = Default::default();
+            } else {
+                self.record_late(v, root, state, &mut scratch, waiting, payloads);
+            }
             executed.insert(v);
             self.order.push((
                 PassKey::Viewport(v),

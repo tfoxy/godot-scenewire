@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # One-shot viewport drawings survive the removal of their inputs, including a late hello.
+# Pass --core <build-web.sh output> to reuse a browser build.
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 EXPERIMENT_DIR="$(dirname "$SCRIPT_DIR")"
 REPO_ROOT="$(dirname "$EXPERIMENT_DIR")"
 EXTENSION="$EXPERIMENT_DIR/capture/build/render_stream_capture.gdextension"
 CHECKER="$EXPERIMENT_DIR/rs-core/target/release/rs-core-check"
+CORE_ARGS=()
 ONLY_HEADLESS=0
 BUDGET_DROP=0
 while (($#)); do
@@ -15,6 +17,7 @@ while (($#)); do
 	--out) OUT=$(realpath -m "$2"); shift ;;
 	--extension) EXTENSION=$(realpath "$2"); shift ;;
 	--rs-core-check) CHECKER=$(realpath "$2"); shift ;;
+	--core) CORE_ARGS=(--core "$(realpath "$2")"); shift ;;
 	--only-headless) ONLY_HEADLESS=1 ;;
 	--budget-drop) ONLY_HEADLESS=1; BUDGET_DROP=1 ;;
 	*) echo "unknown flag $1" >&2; exit 2 ;;
@@ -63,7 +66,7 @@ gs_launch_godot() {
 	GS_LAST_GODOT_PID=$!
 }
 legs=(headless)
-if [[ "$ONLY_HEADLESS" == 0 ]]; then legs+=(rendered headless-late-only); fi
+if [[ "$ONLY_HEADLESS" == 0 ]]; then legs=(rendered headless headless-late-only); fi
 for leg in "${legs[@]}"; do
 	dir="$OUT/$leg"
 	mkdir -p "$dir/evidence" "$dir/pictures"
@@ -102,6 +105,14 @@ for leg in "${legs[@]}"; do
 	[[ $(cat "$dir/exit-code.txt") == 0 ]] || { tail -30 "$dir/stdout.log"; exit 1; }
 	wait "$viewer_pid" || { tail -30 "$dir/viewers.log"; exit 1; }
 	viewer_pid=""
+	if [[ "$leg" == rendered ]]; then
+		(cd "$REPO_ROOT" && mise exec -- pnpm exec tsx --conditions=development \
+			"$SCRIPT_DIR/client-live-check.ts" --once-late "$dir" --dir "$dir/browser" \
+			--port 0 --window 1 --canvas2d 3 "${CORE_ARGS[@]}") >"$dir/browser.log" 2>&1 || {
+			tail -30 "$dir/browser.log"; exit 1
+		}
+		python3 "$SCRIPT_DIR/once-late/check.py" --browser "$dir"
+	fi
 	python3 "$SCRIPT_DIR/once-late/check.py" "$CHECKER" "$dir" "$BUDGET_DROP"
 done
 rm "$BINARY"

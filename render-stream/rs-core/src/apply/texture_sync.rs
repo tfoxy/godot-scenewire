@@ -685,7 +685,6 @@ impl Applier {
                 books.deferred.remove(hash);
             }
         }
-        self.surfaces_rebuild = true;
         for (id, t) in &state.textures {
             if self
                 .delivery

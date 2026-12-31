@@ -89,7 +89,7 @@ pub struct TextureAccount {
 /// with a reference count per texture; plus the set the named materials contribute.
 #[derive(Default)]
 pub struct Names {
-    per_item: super::IdMap<Vec<Id>>,
+    pub(super) per_item: super::IdMap<Vec<Id>>,
     per_item_material: super::IdMap<Id>,
     refs: super::IdMap<u32>,
     material_refs: super::IdMap<u32>,
@@ -102,7 +102,7 @@ pub struct Names {
     /// PH2: each material `from_materials` was last built from, with what it named then
     /// ([`material_textures`]), so a transaction that only upserts materials re-builds it only
     /// when one of them names other textures.
-    from_material: super::IdMap<Vec<Id>>,
+    pub(super) from_material: super::IdMap<Vec<Id>>,
     /// PH2 diagnostics: always re-build `from_materials` (the oracle of the fast path).
     pub always_rebuild_materials: bool,
     /// PH2 sabotage `ph2-skip-material-textures`: the fast path never re-builds, so a named
