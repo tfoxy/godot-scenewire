@@ -392,6 +392,17 @@ impl Applier {
     /// listed have no override. The changed ids are recorded and composed at the next apply or
     /// [`Applier::refresh_overrides`], whichever comes first.
     pub fn set_overrides(&mut self, ids: &[u32], vals: &[f32]) -> Result<(), String> {
+        self.set_background_overrides(ids, vals, &[])
+    }
+
+    /// Install a composed table. Only the built-in background rows keep a complete
+    /// picture on screen while their replacements wait for resources.
+    pub fn set_background_overrides(
+        &mut self,
+        ids: &[u32],
+        vals: &[f32],
+        backgrounds: &[Id],
+    ) -> Result<(), String> {
         if vals.len() != ids.len() * OVERRIDE_FLOATS {
             return Err(format!(
                 "override-table: {} ids need {} floats, got {}",
@@ -470,13 +481,21 @@ impl Applier {
         let released: Vec<Id> = self
             .overrides
             .iter()
-            .filter(|(id, old)| old.cached && !next.get(id).is_some_and(|o| o.cached))
+            .filter(|(id, old)| {
+                old.cached
+                    && (!next.get(id).is_some_and(|o| o.cached)
+                        || self.static_render.backgrounds.contains(id) != backgrounds.contains(id))
+            })
             .map(|(id, _)| *id)
             .collect();
         for id in released {
             self.static_cache.release(id);
             self.release_static(id);
         }
+        self.static_render.backgrounds.clear();
+        self.static_render
+            .backgrounds
+            .extend(backgrounds.iter().copied());
         for (id, o) in &next {
             if o.cached {
                 self.static_cache.register(*id);
@@ -602,7 +621,7 @@ impl Applier {
         };
         if static_active
             && (std::mem::take(&mut self.static_render.environment_invalidated)
-                || self.static_range_invalidated())
+                || self.static_range_invalidated(state))
         {
             let reentry = self.static_render.reentry;
             self.static_render.reentry = true;
@@ -658,6 +677,7 @@ impl Applier {
     pub fn inherit_overrides(&mut self, old: &mut Applier) {
         self.overrides = std::mem::take(&mut old.overrides);
         self.static_cache = std::mem::take(&mut old.static_cache);
+        self.static_render.backgrounds = std::mem::take(&mut old.static_render.backgrounds);
         if !self.static_cache.is_empty() {
             self.invalidate_all_static(super::static_cache::InvalidationReason::ExecutorRebuilt);
         }

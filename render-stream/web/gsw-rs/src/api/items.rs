@@ -21,7 +21,7 @@ impl GswRs {
         };
         let reply = m.request(json);
         if reply == "true" {
-            if let Err(error) = m.install(a) {
+            if let Err(error) = static_background::install_movement(self.static_background.as_ref(), self.validator.as_ref(), m, a) {
                 self.error = error;
                 return "false".into();
             }
@@ -244,7 +244,7 @@ impl GswRs {
             scaled = backing_overrides(vals, ratio);
             &scaled
         };
-        match a.set_overrides(ids, values) {
+        match static_background::install(self.static_background.as_ref(), self.validator.as_ref(), a, ids, values) {
             Ok(()) => {
                 self.presentation_overrides = (ids.to_vec(), vals.to_vec());
                 0
@@ -269,7 +269,7 @@ impl GswRs {
 
     /// Cached-subtree diagnostics, off the frame path, in rs-core-check's report shape.
     pub fn static_cache_json(&self) -> String {
-        static_stats::json(self.applier.as_ref())
+        static_background::stats(self.static_background.as_ref(), self.validator.as_ref(), self.applier.as_ref())
     }
 
     /// TAG2 redraw path: compose a changed table now, with no transaction. 0 clean, 1 deferred

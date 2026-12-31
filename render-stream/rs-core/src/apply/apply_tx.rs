@@ -962,7 +962,7 @@ impl Applier {
         self.kept = kept;
         if static_active {
             if std::mem::take(&mut self.static_render.environment_invalidated)
-                || self.static_range_invalidated()
+                || self.static_range_invalidated(state)
             {
                 self.static_render.reentry = true;
                 self.apply(state, &TxDelta::default(), payloads);

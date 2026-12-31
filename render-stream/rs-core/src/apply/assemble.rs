@@ -240,9 +240,16 @@ impl Applier {
         // of emissions (which attach entry draws, how) with the back-buffer operations before
         // each, then as draws.
         let static_active = !self.static_cache.is_empty();
+        // Only generic cache requests depend on which copy a draw reads.
+        let track_sources = static_active
+            && self
+                .static_cache
+                .roots()
+                .any(|id| !self.static_render.backgrounds.contains(&id));
         if static_active {
             self.static_render.draw_owners.clear();
             self.static_render.uses.clear();
+            self.static_render.cached_copies.clear();
             self.static_render.op_before.clear();
             self.static_render.op_owners.clear();
         }
@@ -373,10 +380,20 @@ impl Applier {
                     backbuffer_copy = false;
                     cached = true;
                     cached_source = Some(ops.len() - 1);
+                    if track_sources {
+                        // With a cached copy a reader keeps its own rectangle. Without
+                        // one it gets a whole-target copy, even for a partial request.
+                        let explicit_whole = a
+                            .copy
+                            .is_some_and(|c| back_buffer_region(&c, vw, vh) == whole);
+                        self.static_render
+                            .cached_copies
+                            .push((ops.len() - 1, explicit_whole));
+                    }
                     mips_cached = gen_mipmaps;
                     gen_mipmaps = false;
                 }
-                if static_active && gen_mipmaps {
+                if track_sources && gen_mipmaps {
                     if let Some(source) = cached_source {
                         self.static_render.uses.push((a.item, source));
                     }
@@ -387,7 +404,7 @@ impl Applier {
                     gen_mipmaps = false;
                     mips_cached = true;
                 }
-                if static_active && a.emit && !skip {
+                if track_sources && a.emit && !skip {
                     let source = if closes_group || open.is_some() {
                         group_source
                     } else if a.program != BUILTIN_PROGRAM && rec.screen.is_some() {
@@ -434,6 +451,11 @@ impl Applier {
                                     mips_cached = o.mipmaps;
                                     bb_rect = Some(o.region);
                                     cached_source = Some(ops.len() - 1);
+                                    if track_sources {
+                                        self.static_render
+                                            .cached_copies
+                                            .push((ops.len() - 1, o.region == whole));
+                                    }
                                 }
                                 ScreenOpKind::Mipmaps => {
                                     mips_cached = true;

@@ -3,13 +3,45 @@
 //! decisions require the adapter to release its target and reconcile the held members.
 
 use super::IdMap;
-use crate::state::Id;
+use crate::state::{Id, ResolvedState};
 use std::collections::VecDeque;
 
 pub const STATIC_DEFER_FRAMES: u64 = 60;
 pub const STATIC_THRASH_WINDOW: u64 = 60;
 pub const STATIC_MAX_REBAKES: usize = 3;
 pub const STATIC_RETRY_FRAMES: u64 = 60;
+
+/// A marked background that writes the back buffer must stay live if a
+/// visible item outside it can read that buffer. All attached canvases share
+/// the target. No intervening copy is assumed to replace its contents.
+pub fn background_has_reader(st: &ResolvedState, root: Id, cull_mask: u32) -> bool {
+    let mut stack = Vec::new();
+    let mut remaining = st.items.len();
+    for canvas in st.canvases.values().filter(|c| c.attached) {
+        stack.extend(canvas.items.iter().copied());
+        while let Some(id) = stack.pop() {
+            if id == root {
+                continue;
+            }
+            let Some(item) = st.items.get(&id) else {
+                return true;
+            };
+            if remaining == 0 {
+                return true;
+            }
+            remaining -= 1;
+            if !item.visible || item.visibility_layer & cull_mask == 0 {
+                continue;
+            }
+            // A frozen reader can still draw after its host commands are cleared.
+            if item.canvas_group.is_some() || super::occlusion::screen_reader(st, id) {
+                return true;
+            }
+            stack.extend(item.children.iter().copied());
+        }
+    }
+    false
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StaticState {
@@ -243,6 +275,18 @@ impl StaticCache {
     /// Check guards only when a bake is needed. A baked root is invalidated by its adapter
     /// before supplying changed target/eligibility facts. A live root retries when eligible.
     pub fn prepare(&mut self, root: Id, inputs: BakeInputs) -> Option<BakeDecision> {
+        self.prepare_with_wait(root, inputs, false)
+    }
+
+    /// Wait without a deadline for draws that cannot be recovered from a frozen bake,
+    /// or while a complete image is still displayed during refresh.
+    /// Still check eligibility on every attempt, even when the wait has no deadline.
+    pub fn prepare_with_wait(
+        &mut self,
+        root: Id,
+        inputs: BakeInputs,
+        wait_for_complete: bool,
+    ) -> Option<BakeDecision> {
         let entry = self.roots.get_mut(&root)?;
         if entry.stats.state == StaticState::Baked {
             return Some(BakeDecision::Reuse);
@@ -298,7 +342,7 @@ impl StaticCache {
         entry.stats.reason = None;
         if inputs.payloads_pending {
             let since = *entry.defer_since.get_or_insert(self.frame);
-            if self.frame - since < STATIC_DEFER_FRAMES {
+            if wait_for_complete || self.frame - since < STATIC_DEFER_FRAMES {
                 return Some(BakeDecision::Defer);
             }
         }

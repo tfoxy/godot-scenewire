@@ -270,6 +270,115 @@ fn a_deferred_shader_omits_its_material_users_but_not_independent_descendants() 
 }
 
 #[test]
+fn static_cache_waits_for_linking_shader() {
+    static_shader_wait(false);
+}
+
+#[test]
+fn static_cache_waits_for_deferred_shader() {
+    static_shader_wait(true);
+}
+
+fn static_shader_wait(deferred: bool) {
+    let mut s = material_scene(Vec::new());
+    // The material owner lies outside the cache. Only C1 inherits it and C2 draws plain.
+    s.items.get_mut(&G).unwrap().commands.list.clear();
+    s.items.get_mut(&G).unwrap().material = Some(MAT);
+    let p = s.items.get_mut(&P).unwrap();
+    p.commands.list.clear();
+    p.material = None;
+    p.use_parent_material = true;
+    let mut a = applier();
+    a.cover_walk = false;
+    super::static_cache_tests::cache(&mut a, &[P]);
+    let mut store = code_store();
+    if deferred {
+        store.shaders.clear();
+        a.defer(CODE);
+    } else {
+        a.mark_linking(CODE);
+    }
+    a.apply(&s, &material_delta(&s), &store);
+    for _ in 0..=super::static_cache::STATIC_DEFER_FRAMES + 1 {
+        assert_eq!(a.static_cache.stats(P).unwrap().bakes, 0);
+        assert!(a.surfaces.is_none());
+        assert_eq!(a.list.draws.len(), 2);
+        a.list.consumed();
+        a.apply(&s, &TxDelta::default(), &store);
+    }
+    a.list.consumed();
+    a.set_program(CODE, ready());
+    assert!(a.revisit(&s, &code_store()));
+    assert_eq!(a.static_cache.stats(P).unwrap().bakes, 1);
+    let side = a.surfaces.as_ref().unwrap().passes().next().unwrap().0;
+    assert_eq!(side.draws.len(), 2);
+    assert_ne!(side.draws[0].program, 0);
+    assert_eq!(side.draws[1].program, 0);
+}
+
+#[test]
+fn static_cache_background_refresh_waits_for_link_or_releases_when_ineligible() {
+    for stop in ["settle", "off", "order", "removed", "collision", "target"] {
+        let mut s = material_scene(Vec::new());
+        s.items.get_mut(&G).unwrap().commands.list.clear();
+        let mut a = applier();
+        a.cover_walk = false;
+        super::static_cache_tests::background(&mut a);
+        let store = code_store();
+        // Add the material on refresh so the first picture needs no program.
+        s.items.get_mut(&P).unwrap().material = None;
+        a.apply(&s, &material_delta(&s), &store);
+        let old = a.list.draws[0].texture;
+        a.list.consumed();
+        a.surfaces.as_mut().unwrap().consumed();
+        s.items.get_mut(&P).unwrap().material = Some(MAT);
+        a.mark_linking(CODE);
+        assert!(a.invalidate_static(P));
+        a.apply(&s, &material_delta(&s), &store);
+        assert_eq!(a.static_copy_textures().next(), Some(old));
+        assert_eq!(a.list.draws[0].texture, old);
+        assert_eq!(a.static_cache.stats(P).unwrap().bakes, 1);
+        a.list.consumed();
+        let mut d = TxDelta::default();
+        match stop {
+            "settle" => {
+                a.set_program(CODE, ready());
+                assert!(a.revisit(&s, &store));
+                assert_eq!(a.static_cache.stats(P).unwrap().bakes, 2);
+                let side = a.surfaces.as_ref().unwrap().passes().next().unwrap().0;
+                assert_eq!(side.draws.len(), 3);
+                assert_ne!(side.draws[0].program, 0);
+                continue;
+            }
+            "off" => a.set_overrides(&[], &[]).unwrap(),
+            "order" => {
+                s.items.get_mut(&Q).unwrap().z_index = -1;
+                d.items_upserted.push(Q);
+            }
+            "removed" => {
+                s.items.get_mut(&G).unwrap().children.clear();
+                d.items_upserted.push(G);
+                d.items_removed = vec![P, C1, C2];
+                for id in &d.items_removed {
+                    s.items.remove(id);
+                }
+            }
+            "collision" => {
+                let mut it = s.items[&Q].clone();
+                it.id = old;
+                s.items.insert(old, it);
+                d.items_upserted.push(old);
+            }
+            "target" => a.list.target.width += 1,
+            _ => unreachable!(),
+        }
+        a.apply(&s, &d, &store);
+        assert_eq!(a.static_copy_textures().next(), None, "{stop}");
+        assert_eq!(a.surfaces.as_ref().unwrap().freed().len(), 1, "{stop}");
+    }
+}
+
+#[test]
 fn a_linking_program_omits_its_users_until_it_settles() {
     // J1: the adapter linked the program without reading its status. Until the link settles
     // nothing waits for it (it is not pending), its material's users are omitted like deferred

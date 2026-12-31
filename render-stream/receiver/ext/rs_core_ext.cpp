@@ -74,6 +74,7 @@ struct Gd {
   GDExtensionInterfaceStringNameNewWithUtf8CharsAndLen string_name_utf8 = nullptr;
   GDExtensionInterfaceStringNewWithUtf8CharsAndLen2 string_utf8 = nullptr;
   GDExtensionInterfaceStringToUtf8Chars string_to_utf8 = nullptr;
+  GDExtensionInterfaceVariantCall variant_call = nullptr;
   GDExtensionInterfaceVariantNewNil variant_new_nil = nullptr;
   GDExtensionInterfaceVariantNewCopy variant_new_copy = nullptr;
   GDExtensionInterfaceVariantDestroy variant_destroy = nullptr;
@@ -654,6 +655,10 @@ struct Instance {
   std::unique_ptr<ShaderCodeLedger> shader_ledger;  // with ct_ledger
   uint64_t viewport = 0;
   uint64_t root_canvas = 0;
+  // Only present for an opted-in receiver. It owns the draw callback and the
+  // presentation RIDs. The core still owns the private canvas and its subtree.
+  std::unique_ptr<Variant> background;
+  uint64_t failed_bake = 0;
   std::vector<uint64_t> rids[6];
   // RIDs created/freed through the shim (diagnostics only).
   int64_t executed = 0;
@@ -1165,6 +1170,58 @@ void variant_from_bytes(Instance *inst, std::pair<const uint8_t *, size_t> b, Va
   v.read(out);
 }
 
+// These calls must run in op order, in particular Release before FreeRid.
+// Never re-enter the planner from a callback while its buffer is being read.
+bool background_call(Instance *inst, const char *method, const GDExtensionConstVariantPtr *args = nullptr,
+                     int count = 0) {
+  StringName name(method);
+  Variant result;
+  GDExtensionCallError error{};
+  gd.variant_call(inst->background.get(), name.ptr(), args, count, &result, &error);
+  bool ok = error.error == GDEXTENSION_CALL_OK;
+  if (!ok) {
+    gd.print_error(method, __func__, __FILE__, __LINE__, false);
+  } else if (count != 0) {
+    // Bake must explicitly accept the request, including when script
+    // execution stops before it can install the draw callback.
+    GDExtensionBool success = 0;
+    if (gd.variant_get_type(&result) == GDEXTENSION_VARIANT_TYPE_BOOL) {
+      gd.to[GDEXTENSION_VARIANT_TYPE_BOOL](&success, &result);
+    }
+    ok = success != 0;
+  }
+  gd.variant_destroy(&result);
+  return ok;
+}
+
+void background_bake(Instance *inst, OpReader &r) {
+  uint64_t canvas = r.rid();
+  int32_t size[] = {static_cast<int32_t>(r.u()), static_cast<int32_t>(r.u())};
+  float stretch[6], xform[6], clear[4];
+  r.fs(stretch, 6);
+  r.fs(xform, 6);
+  r.fs(clear, 4);
+  int64_t mask = r.u();
+  int64_t transforms = r.u(), vertices = r.u();
+  int64_t filter = r.u(), repeat = r.u(), ticket = r.i64();
+  Variant values[11];
+  gd.from[GDEXTENSION_VARIANT_TYPE_RID](&values[0], &canvas);
+  gd.from[GDEXTENSION_VARIANT_TYPE_VECTOR2I](&values[1], size);
+  gd.from[GDEXTENSION_VARIANT_TYPE_TRANSFORM2D](&values[2], stretch);
+  gd.from[GDEXTENSION_VARIANT_TYPE_TRANSFORM2D](&values[3], xform);
+  gd.from[GDEXTENSION_VARIANT_TYPE_COLOR](&values[4], clear);
+  gd.from[GDEXTENSION_VARIANT_TYPE_INT](&values[5], &mask);
+  gd.from[GDEXTENSION_VARIANT_TYPE_INT](&values[6], &transforms);
+  gd.from[GDEXTENSION_VARIANT_TYPE_INT](&values[7], &vertices);
+  gd.from[GDEXTENSION_VARIANT_TYPE_INT](&values[8], &filter);
+  gd.from[GDEXTENSION_VARIANT_TYPE_INT](&values[9], &repeat);
+  gd.from[GDEXTENSION_VARIANT_TYPE_INT](&values[10], &ticket);
+  GDExtensionConstVariantPtr args[11];
+  for (int i = 0; i < 11; ++i) args[i] = &values[i];
+  inst->failed_bake = background_call(inst, "bake", args, 11) ? 0 : ticket;
+  for (auto &v : values) gd.variant_destroy(&v);
+}
+
 // Executes the core's current op stream. Returns the number of ops.
 int64_t execute(Instance *inst) {
   size_t nw = 0, na = 0;
@@ -1176,6 +1233,18 @@ int64_t execute(Instance *inst) {
     uint32_t op = r.u();
     ops++;
     switch (op) {
+      case rsc::BackgroundBake:
+        background_bake(inst, r);
+        break;
+      case rsc::BackgroundShow:
+        background_call(inst, "show");
+        break;
+      case rsc::BackgroundCancel:
+        background_call(inst, "cancel_pending");
+        break;
+      case rsc::BackgroundRelease:
+        background_call(inst, "release");
+        break;
       case rsc::SetDefaultClearColor: {
         float c[4];
         r.fs(c, 4);
@@ -2140,6 +2209,9 @@ enum Method : int {
   M_ENABLE_PARAMETERS_ONLY,
   M_SET_STATIC_SHADERS,
   M_SET_STATIC_PARTICLES,
+  M_SET_STATIC_BACKGROUND,
+  M_BACKGROUND_DRAWN,
+  M_STATIC_BACKGROUND_STATS,
   M_SET_DIGEST_POLICY,
   M_SET_SUMMARY_UPLOADS,
   M_RECORD_DIGEST,
@@ -2210,6 +2282,9 @@ constexpr MethodSpec METHODS[M_COUNT] = {
     {"enable_parameters_only", 0},
     {"set_static_shaders", 1}, // (on: bool) -> bool (pin material TIME)
     {"set_static_particles", 1}, // (on: bool) -> bool
+    {"set_static_background", 2}, // (on: bool, executor: Object) -> bool
+    {"background_drawn", 2}, // (ticket: int, success: bool) -> bool
+    {"static_background_stats", 0}, // JSON or empty when absent
     {"set_digest_policy", 1}, // (policy: int) -> bool (0 inline, 1 deferred, 2 never)
     {"set_summary_uploads", 1}, // (on: bool) -> void (counts instead of evidence rows)
     {"record_digest", 2},    // (data: PackedByteArray, offset: int) -> String (sha256 hex, "" on error)
@@ -2373,6 +2448,11 @@ void method_call(void *userdata, GDExtensionClassInstancePtr instance, const GDE
           inst->refused_uploads.append(reinterpret_cast<const char *>(refused), n);
           execute(inst);
         }
+        // Failed uploads can already have cancelled the pending ticket.
+        if (inst->failed_bake != 0) {
+          if (rsc_background_drawn(inst->core, inst->failed_bake, 0)) execute(inst);
+          inst->failed_bake = 0;
+        }
         clock::time_point t2 = clock::now();
         vt_variant(inst, static_cast<Variant *>(ret));
         clock::time_point t3 = clock::now();
@@ -2512,6 +2592,29 @@ void method_call(void *userdata, GDExtensionClassInstancePtr instance, const GDE
     }
     case M_SET_STATIC_PARTICLES:
       ret_bool(ret, rsc_set_static_particles(inst->core, arg_bool(args[0]) ? 1 : 0) == 1);
+      return;
+    case M_SET_STATIC_BACKGROUND: {
+      bool ok = arg_is(args[1], GDEXTENSION_VARIANT_TYPE_OBJECT) &&
+                rsc_set_static_background(inst->core, arg_bool(args[0]) ? 1 : 0) == 1;
+      if (ok) {
+        if (!inst->background) {
+          inst->background = std::make_unique<Variant>();
+          gd.variant_new_copy(inst->background.get(), args[1]);
+        }
+        execute(inst);
+      }
+      ret_bool(ret, ok);
+      return;
+    }
+    case M_BACKGROUND_DRAWN: {
+      bool current = rsc_background_drawn(inst->core, arg_int(args[0]), arg_bool(args[1]) ? 1 : 0) == 1;
+      if (current) execute(inst);
+      ret_bool(ret, current);
+      return;
+    }
+    case M_STATIC_BACKGROUND_STATS:
+      if (rsc_static_background_stats(inst->core)) text_string(inst, static_cast<Variant *>(ret));
+      else ret_string(ret, "");
       return;
     case M_ENABLE_RIGID3D:
       ret_bool(ret, rsc_enable_rigid3d(inst->core) == 1);
@@ -3287,6 +3390,11 @@ void free_instance(void *, GDExtensionClassInstancePtr instance) {
   release_pretranscoded(static_cast<Instance *>(instance));
   auto *inst = static_cast<Instance *>(instance);
   if (inst->coding != nullptr) rsc_coding_free(inst->coding);
+  if (inst->background) {
+    rsc_dispose(inst->core);
+    execute(inst);
+    gd.variant_destroy(inst->background.get());
+  }
   rsc_free(inst->core);
   delete inst;
 }
@@ -3384,6 +3492,7 @@ bool load(GDExtensionInterfaceGetProcAddress get, GDExtensionClassLibraryPtr lib
   ok &= bind(get, "string_new_with_utf8_chars_and_len2", &gd.string_utf8);
   ok &= bind(get, "string_to_utf8_chars", &gd.string_to_utf8);
   ok &= bind(get, "variant_new_nil", &gd.variant_new_nil);
+  ok &= bind(get, "variant_call", &gd.variant_call);
   ok &= bind(get, "variant_new_copy", &gd.variant_new_copy);
   ok &= bind(get, "variant_destroy", &gd.variant_destroy);
   ok &= bind(get, "print_error", &gd.print_error);

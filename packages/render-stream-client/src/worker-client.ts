@@ -522,6 +522,11 @@ class WorkerClient<I> implements WorkerRenderStreamClient {
   setStaticShaders(value: boolean): void {
     this.setBoolean("staticShaders", "setStaticShaders", value);
   }
+  setStaticBackground(value: boolean): void {
+    checkBooleanSetting("staticBackground", value);
+    if (this.plain.staticBackground === undefined) return;
+    this.setBoolean("staticBackground", "setStaticBackground", value);
+  }
   setDamageRedraw(value: boolean): void {
     this.setBoolean("damageRedraw", "setDamageRedraw", value);
   }
@@ -537,12 +542,14 @@ class WorkerClient<I> implements WorkerRenderStreamClient {
     key:
       | "staticParticles"
       | "staticShaders"
+      | "staticBackground"
       | "damageRedraw"
       | "coverTiles"
       | "lowLatencyGate",
     method:
       | "setStaticParticles"
       | "setStaticShaders"
+      | "setStaticBackground"
       | "setDamageRedraw"
       | "setCoverTiles"
       | "setLowLatencyGate",

@@ -24,6 +24,8 @@ pub mod plan;
 pub mod skip_readers;
 pub mod vt;
 mod world;
+#[cfg(test)]
+mod static_background_tests;
 pub mod wt;
 
 use crate::core::Core;
@@ -86,7 +88,7 @@ pub unsafe extern "C" fn rsc_free(h: *mut RsCore) {
     }
 }
 
-/// The opcode count (ops.rs `OP_COUNT`), checked against the shim's at load.
+/// The base opcode count (ops.rs `OP_COUNT`), checked against the shim's at load.
 #[no_mangle]
 pub extern "C" fn rsc_op_count() -> u32 {
     ops::OP_COUNT
@@ -119,6 +121,29 @@ pub extern "C" fn rsc_set_full_scan(h: *mut RsCore, on: i32) {
 pub extern "C" fn rsc_set_static_particles(h: *mut RsCore, on: i32) -> i32 {
     guard(h, 0, |c| {
         c.planner.static_particles = on != 0;
+        1
+    })
+}
+
+/// Opt in before the session. Execute the returned operations even when switching off.
+#[no_mangle]
+pub extern "C" fn rsc_set_static_background(h: *mut RsCore, on: i32) -> i32 {
+    guard(h, 0, |c| i32::from(c.set_static_background(on != 0)))
+}
+
+/// Report the most recent BackgroundBake after drawing. Only a matching
+/// ticket replaces the operation buffer, including on failure (restore live).
+#[no_mangle]
+pub extern "C" fn rsc_background_drawn(h: *mut RsCore, ticket: u64, success: i32) -> i32 {
+    guard(h, 0, |c| i32::from(c.planner.report_background(ticket, success != 0, &mut c.ops)))
+}
+
+/// Off the apply path. Returns the cache diagnostics in rsc_text.
+#[no_mangle]
+pub extern "C" fn rsc_static_background_stats(h: *mut RsCore) -> i32 {
+    guard(h, 0, |c| {
+        let Some(bg) = &c.planner.background else { return 0 };
+        c.text = bg.stats().into_bytes();
         1
     })
 }

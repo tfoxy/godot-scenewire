@@ -21,6 +21,15 @@ int32_t rsc_set_hsr(RsCore *h, const uint8_t *name, size_t len);
 void rsc_set_sabotage(RsCore *h, const uint8_t *name, size_t len);
 void rsc_set_full_scan(RsCore *h, int32_t on);
 int32_t rsc_set_static_particles(RsCore *h, int32_t on);
+// Call before the session even for an initial false. On success (1), execute
+// rsc_ops_words immediately. A late first opt-in returns 0.
+int32_t rsc_set_static_background(RsCore *h, int32_t on);
+// After consuming the buffer and completing the draw, report its ticket
+// (success = 1, failure = 0). On 1 execute rsc_ops_words immediately, even
+// for failure. On 0 the ticket is stale or already consumed. Ignore it.
+int32_t rsc_background_drawn(RsCore *h, uint64_t ticket, int32_t success);
+// 1 with JSON in rsc_text, 0 when the option was absent.
+int32_t rsc_static_background_stats(RsCore *h);
 // Size-versioned policy: incomplete/missing fields read as zero; trailing bytes ignored.
 // shader_time: 0 Live, 1 Pinned, 2 Quantised (hz=0 means Live).
 // damage: 0 Off, 1 Static, 2 Stepped. Unsupported executor features emit no annotations.
@@ -365,6 +374,23 @@ enum Op : uint32_t {
   Texture2dUpload = 98,
   Texture2dAdopt = 99,
   OP_COUNT = 100,
+};
+
+// Optional commands in rsc_ops_words, enabled by rsc_set_static_background.
+// Keep the base opcode table and its load-time check independent of opt-in.
+enum BackgroundOp : uint32_t {
+  // Reuse one viewport. Render its canvas once before sampling on the root.
+  // rid canvas, u32 width/height, stretch6, canvas xform6, clear4, u32 mask,
+  // u32 snap transforms/vertices (0 off, 1 on, 2 inherit owner), u32 filter/repeat, u64 ticket (low word first).
+  // Keep the prefix live on first draw or show the previous complete image
+  // on refresh. A new Bake supersedes any unreported ticket.
+  BackgroundBake = 256,
+  // No operands. Replace the prefix with the completed viewport image at 1:1.
+  BackgroundShow = 257,
+  // No operands. Release the viewport and display before the canvas is freed.
+  BackgroundRelease = 258,
+  // No operands. Cancel the pending update and keep the displayed image.
+  BackgroundCancel = 259,
 };
 
 // PM6a: the `which` operand of the generic particles setters (ops.rs PT_*).

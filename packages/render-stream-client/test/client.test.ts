@@ -10,6 +10,7 @@ import {
 } from "../src/index";
 import type { LoaderEnv } from "../src/loader";
 import { type RenderStreamStatus, StreamLoop } from "../src/loop";
+import { MovementReceiver } from "../src/movement";
 import type {
   RenderStreamTransportEvents,
   RenderStreamTransportFactory,
@@ -527,6 +528,7 @@ describe("endpoint changes and rendering options", () => {
     damageLimits?: RenderStreamDamageLimits | null,
     shaderMode?: "parametersOnly",
     supportsShaderMode = true,
+    staticBackground?: boolean,
   ) {
     vi.useFakeTimers();
     const memory = new WebAssembly.Memory({ initial: 1 });
@@ -567,6 +569,9 @@ describe("endpoint changes and rendering options", () => {
         });
       }
       set_static_shaders: ((on: boolean) => void) | undefined = vi.fn();
+      readonly set_static_background = vi.fn();
+      readonly enable_movement = vi.fn();
+      readonly movement_request = vi.fn(() => "null");
       set_draw_batching: ((mask: number) => void) | undefined = vi.fn();
       readonly reapply = vi.fn(() => 1);
       readonly payloads = new Set<string>();
@@ -651,6 +656,7 @@ describe("endpoint changes and rendering options", () => {
       ...(resourceHints !== undefined ? { resourceHints } : {}),
       ...(staticParticles !== undefined ? { staticParticles } : {}),
       ...(staticShaders !== undefined ? { staticShaders } : {}),
+      ...(staticBackground !== undefined ? { staticBackground } : {}),
       ...(damageRedraw !== undefined ? { damageRedraw } : {}),
       ...(shaderMode !== undefined ? { shaderMode } : {}),
       ...(damageLimits !== undefined ? { damageLimits } : {}),
@@ -1010,6 +1016,63 @@ describe("endpoint changes and rendering options", () => {
       h.c.dispose();
     } finally {
       set.mockRestore();
+    }
+  });
+
+  it("negotiates the background mark only for a named option, including when initially off", async () => {
+    for (const withMovement of [false, true]) {
+      for (const on of [undefined, false, true]) {
+        const extensions = withMovement ? [new MovementReceiver(() => {})] : [];
+        const h = mount(
+          extensions,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          true,
+          on,
+        );
+        h.c.connect();
+        await vi.advanceTimersByTimeAsync(0);
+        const conn = h.open();
+        const hello = JSON.parse(conn.send.mock.calls[0][0]);
+        if (on === undefined && !withMovement) {
+          expect(hello).not.toHaveProperty("item_meta");
+        } else {
+          expect(hello.item_meta).toEqual({
+            fields: withMovement ? ["instance_id", "mouse_filter"] : [],
+            groups: on === undefined ? [] : ["scenewire_background_root"],
+            meta_keys: [],
+          });
+        }
+        const g = h.instances[0];
+        expect(g.enable_movement).toHaveBeenCalledTimes(withMovement ? 1 : 0);
+        if (on === undefined) {
+          expect(g.set_static_background).not.toHaveBeenCalled();
+          h.c.setStaticBackground?.(true);
+          expect(g.set_static_background).not.toHaveBeenCalled();
+        } else {
+          expect(g.set_static_background).toHaveBeenLastCalledWith(on);
+          h.c.setStaticBackground?.(!on);
+          expect(g.set_static_background).toHaveBeenLastCalledWith(!on);
+          h.c.setStaticBackground?.(on);
+          expect(g.set_static_background).toHaveBeenLastCalledWith(on);
+          expect(h.connections).toHaveLength(1);
+        }
+        expect(() => h.c.setStaticBackground?.("yes" as never)).toThrow(
+          /staticBackground must be a boolean/,
+        );
+        h.c.dispose();
+      }
     }
   });
 

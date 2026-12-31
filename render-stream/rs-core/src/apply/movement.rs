@@ -897,6 +897,12 @@ impl Movement {
     pub fn install(&self, applier: &mut Applier) -> Result<(), String> {
         let (ids, values) = self.packed();
         applier.set_overrides(&ids, &values)?;
+        self.install_order(applier);
+        Ok(())
+    }
+
+    /// Install the retained movement order alongside a composed override table.
+    pub fn install_order(&self, applier: &mut Applier) {
         let order: IdMap<i64> = self
             .native()
             .filter_map(|(id, _, z, _)| z.map(|z| (id, z)))
@@ -905,7 +911,6 @@ impl Movement {
             applier.movement_order = order;
             applier.ov_walk = true;
         }
-        Ok(())
     }
 }
 

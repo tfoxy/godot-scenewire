@@ -526,13 +526,13 @@ fn is_draw(c: &Command) -> bool {
 pub fn effective_material(state: &ResolvedState, mut id: Id) -> Option<Id> {
     for _ in 0..=state.items.len() {
         let item = state.items.get(&id)?;
-        if !item.use_parent_material {
+        // A direct child of the canvas has no parent material owner to inherit from.
+        let Some(parent) = item
+            .parent
+            .filter(|p| item.use_parent_material && p.kind == ParentKind::Item)
+        else {
             return item.material;
-        }
-        let parent = item.parent?;
-        if parent.kind != ParentKind::Item {
-            return None;
-        }
+        };
         id = parent.id;
     }
     None

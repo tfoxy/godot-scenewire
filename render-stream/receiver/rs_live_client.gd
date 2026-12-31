@@ -13,6 +13,7 @@ signal input_echo_ended
 const WT_CONNECT_OUTCOMES: Array[String] = ["", "open", "no_answer", "failed"]
 
 var movement_active: bool = false
+var request_background: bool = false
 
 ## Input echo: the receiver sets this while its statistics run is positive. Off, taps keep no
 ## echo state and take_tap_echo() does nothing.
@@ -286,6 +287,14 @@ func close_reason() -> String:
 	return peer.get_close_reason() if peer != null else ""
 
 
+static func item_meta_request(movement: bool, background: bool) -> Dictionary:
+	return {
+		"fields": ["instance_id", "mouse_filter"] if movement else ["mouse_filter"],
+		"groups": ["scenewire_background_root"] if background else [],
+		"meta_keys": [],
+	}
+
+
 static func encode(message: Dictionary) -> String:
 	return JSON.stringify(message, "", false)
 
@@ -353,7 +362,7 @@ func connect_descriptor(d: Dictionary) -> Error:
 	_descriptor_hello = protocol_call("client_hello", JSON.stringify({
 		"protocol": RsWire.VERSION, "creditWindow": 2, "token": descriptor["token"],
 		"backing": presentation, "css": presentation, "dprMilli": 1000, "gpuFormats": "none",
-		"itemMeta": {"fields": ["instance_id", "mouse_filter"] if movement_active else ["mouse_filter"], "groups": [], "meta_keys": []},
+		"itemMeta": item_meta_request(movement_active, request_background),
 		"inputEcho": descriptor.get("inputEcho") == true,
 	}))
 	last_error = ""

@@ -83,6 +83,7 @@ const names = [
   "protocol21_preview_grant_checks_run_before_gl",
   "protocol21_preview_request_requires_grant_and_retains_record",
   "cover_tiles_option_defaults_on_and_either_disable_wins",
+  "background_structure_and_override_lifecycle",
   "sc2_cached_prefix_two_frames",
   "sc2_copy_is_batch_boundary",
   "sc2_invalidation_triggers_and_release",

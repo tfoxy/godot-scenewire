@@ -148,6 +148,11 @@ and rs-core-ext. It captures `gate8-pt` and compares screenshots half a second a
 and Compatibility. Both renderers must hold a visible repeating emitter, resume motion when
 switched to live playback, and show a one-shot disappear and return on restart.
 
+With the same builds, `render-stream/scripts/test/run-static-background.sh [--out DIR]`
+compares a live frame with the held background, checks foreground motion and one-shot
+particles, then checks refresh, live playback and removal on both renderers. Set
+`RS_LEG_SHARDS=2` to replay Mobile and Compatibility in parallel for either check.
+
 The numbered native runners share one shape:
 
 ```bash

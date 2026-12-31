@@ -115,6 +115,11 @@ export interface HintSelection {
 
 /** Cached-subtree diagnostics in the core's report shape. Read only by stats(), never per frame. */
 export interface StaticCacheStats {
+  /** Present when the built-in hold was requested. An empty markedRoots list means no hold is available. */
+  readonly background?: {
+    readonly enabled: boolean;
+    readonly markedRoots: readonly number[];
+  };
   readonly roots: readonly {
     readonly root: number;
     readonly state: "pending" | "baked" | "live";
@@ -324,6 +329,7 @@ export interface StreamCore {
   setStaticParticles?(on: boolean): void;
   /** Pin material TIME while particle simulation keeps the carried clock. */
   setStaticShaders?(on: boolean): void;
+  setStaticBackground?(on: boolean): void;
   setDrawBatching?(mask: number): void;
   setDamageRedraw?(on: boolean): void;
   /** QA override of the damage planner's limits (null: the preset's own). */
@@ -636,6 +642,8 @@ export class WasmStreamCore implements StreamCore, ExtensionCore {
   private drawBatchingDirty = false;
   private staticShaders = false;
   private staticShadersDirty = false;
+  private staticBackground: boolean | undefined;
+  private staticBackgroundDirty = false;
   private damageRedraw = false;
   private damageLimits: CoreDamageLimits | null = null;
   private respecifyItems = false;
@@ -782,6 +790,8 @@ export class WasmStreamCore implements StreamCore, ExtensionCore {
         next.set_backing_scale?.(this.backingScale);
         next.set_async_programs?.(true);
         next.set_static_shaders?.(this.staticShaders);
+        if (this.staticBackground !== undefined)
+          next.set_static_background?.(this.staticBackground);
         if (this.drawBatching !== undefined)
           next.set_draw_batching?.(this.drawBatching);
       } catch (e) {
@@ -1307,6 +1317,12 @@ export class WasmStreamCore implements StreamCore, ExtensionCore {
     this.instance?.set_static_shaders?.(on);
   }
 
+  setStaticBackground(on: boolean): void {
+    if (this.staticBackground !== on) this.staticBackgroundDirty = true;
+    this.staticBackground = on;
+    this.instance?.set_static_background?.(on);
+  }
+
   setBackingScale(scale: number): void {
     checkBackingScale(scale);
     if (this.disposed || this.backingScale === scale) return;
@@ -1389,6 +1405,7 @@ export class WasmStreamCore implements StreamCore, ExtensionCore {
       !uploaded &&
       !this.particleUploadReady &&
       !this.staticShadersDirty &&
+      !this.staticBackgroundDirty &&
       !this.drawBatchingDirty
     )
       return false;
@@ -1396,6 +1413,7 @@ export class WasmStreamCore implements StreamCore, ExtensionCore {
     const applied = g.reapply() > 0;
     if (applied) {
       this.staticShadersDirty = false;
+      this.staticBackgroundDirty = false;
       this.drawBatchingDirty = false;
     }
     return applied;
@@ -1405,6 +1423,7 @@ export class WasmStreamCore implements StreamCore, ExtensionCore {
     this.transactionPending = false;
     if (this.g.apply() < 0) throw failWith(seq, this.g.error());
     this.staticShadersDirty = false;
+    this.staticBackgroundDirty = false;
     this.drawBatchingDirty = false;
     this.backingScaleDirty = false;
   }

@@ -23,6 +23,7 @@ import {
   ExtensionHost,
   IDENTITY,
   type ItemQuery,
+  mergeWants,
   type Point,
   type Rect,
   type RenderStreamExtension,
@@ -325,6 +326,9 @@ export interface RenderStreamClientOptions {
   /** Pin material TIME to the first carried shader time after enabling. Default false.
    * Particle simulation keeps its carried clock. Change with `setStaticShaders`. */
   staticShaders?: boolean;
+  /** Hold the host-marked decorative background. Name this option (even false) to
+   * request its group at connection time and enable runtime switching. Defaults to off. */
+  staticBackground?: boolean;
   /** Texture-slot batching: true = bit 1; false = 0; or a u32 mask.
    * Omitted: retain the executor default (currently off). */
   drawBatching?: boolean | number;
@@ -427,6 +431,8 @@ export interface RenderStreamClient {
   setStaticParticles?(on: boolean): void;
   /** Switch the material TIME pin at runtime. */
   setStaticShaders?(on: boolean): void;
+  /** Switch the background hold when staticBackground was supplied at creation. */
+  setStaticBackground?(on: boolean): void;
   setDrawBatching?(value: boolean | number): void;
   setDamageRedraw?(on: boolean): void;
   /** QA: replace the damage limits override (null or `{}` clears it); a change redraws the next
@@ -589,7 +595,10 @@ export function validateClientOptions(options: ClientOptions) {
       );
     ids.add(e.id);
   }
-  const ext = exts.length > 0 ? new ExtensionHost(exts) : null;
+  const ext =
+    exts.length > 0
+      ? new ExtensionHost(exts, options.staticBackground !== undefined)
+      : null;
   const resourceHints = options.resourceHints ?? false;
   if (typeof resourceHints !== "boolean")
     throw new TypeError(
@@ -641,6 +650,8 @@ export function validateClientOptions(options: ClientOptions) {
     );
   if (typeof (options.damageRedraw ?? false) !== "boolean")
     throw new TypeError("render-stream client: damageRedraw must be a boolean");
+  if (options.staticBackground !== undefined)
+    checkBooleanSetting("staticBackground", options.staticBackground);
   checkDamageLimits(options.damageLimits);
   if (typeof (options.staticParticles ?? false) !== "boolean")
     throw new TypeError(
@@ -793,6 +804,7 @@ class Client implements RenderStreamClient {
   private staticParticles: boolean;
   private drawBatching: number | undefined;
   private staticShaders: boolean;
+  private staticBackground: boolean | undefined;
   private damageRedraw: boolean;
   private damageLimits: CoreDamageLimits | null;
   private coverTiles: boolean;
@@ -865,6 +877,7 @@ class Client implements RenderStreamClient {
         ? undefined
         : drawBatchingMask(o.drawBatching);
     this.staticShaders = o.staticShaders ?? false;
+    this.staticBackground = o.staticBackground;
     this.damageRedraw = o.damageRedraw ?? false;
     this.damageLimits = checkDamageLimits(o.damageLimits);
     this.coverTiles = o.coverTiles ?? true;
@@ -907,6 +920,19 @@ class Client implements RenderStreamClient {
     if (this.disposed || this.staticShaders === on) return;
     this.staticShaders = on;
     this.core?.setStaticShaders(on);
+    this.loop?.wake();
+  }
+
+  setStaticBackground(on: boolean): void {
+    checkBooleanSetting("staticBackground", on);
+    if (
+      this.disposed ||
+      this.staticBackground === undefined ||
+      this.staticBackground === on
+    )
+      return;
+    this.staticBackground = on;
+    this.core?.setStaticBackground(on);
     this.loop?.wake();
   }
 
@@ -1347,6 +1373,10 @@ class Client implements RenderStreamClient {
             );
           g.enable_movement();
         }
+        if (this.staticBackground !== undefined && !g.set_static_background)
+          throw new CoreLoadError(
+            "staticBackground requires a compatible wasm core",
+          );
         if (this.o.shaderMode === "parametersOnly" && !g.parameters_only?.())
           throw new CoreLoadError(
             "parametersOnly requires a compatible wasm core",
@@ -1399,6 +1429,8 @@ class Client implements RenderStreamClient {
     );
     this.core.setStaticParticles(this.staticParticles);
     this.core.setStaticShaders(this.staticShaders);
+    if (this.staticBackground !== undefined)
+      this.core.setStaticBackground(this.staticBackground);
     if (this.drawBatching !== undefined)
       this.core.setDrawBatching(this.drawBatching);
     this.core.setDamageRedraw(this.damageRedraw);
@@ -1450,6 +1482,10 @@ class Client implements RenderStreamClient {
       applyOn: this.o.applyOn,
       resourceHoldMs: this.o.resourceHoldMs,
       ext: this.ext,
+      itemMeta:
+        this.ext === null && this.staticBackground !== undefined
+          ? mergeWants([], true)
+          : undefined,
       recorder: this.recorder,
       resourceHints: this.o.resourceHints === true,
       onHintsChanged: this.scope.onHintsChanged,

@@ -44,6 +44,36 @@ empty subtrees are omitted. The receiver also omits the whole row when any inclu
 has unsupported commands, a mesh, multimesh, particles, an active flipbook or a viewport
 or proxy texture. Check that all required rows are present before using the results.
 
+## Static background
+
+The background draws live by default. To hold the
+[host-marked decorative background](../protocol/streaming-host.md#marking-a-decorative-background)
+on this device, set `receiver.static_background = true` before connecting. Set the property
+to `false` **before connecting** to start live and allow switching later.
+Either assignment requests the `scenewire_background_root` group in the hello.
+Leaving the property unset omits the request and disables the switch for that session.
+After opting in, change the same property during play.
+
+The receiver draws the marked subtree into one extra viewport at the picture's own size
+and scale. It shows the result only after the draw finishes and keeps the previous complete
+picture during a refresh. Animations, shaders and particles inside the root stand still
+regardless of `static_shaders` and `static_particles`. Items outside keep their normal settings.
+Changes to the subtree structure, inherited drawing state, target or resource availability
+can refresh the picture. Turning the option off or losing the root restores live drawing
+and releases the extra viewport. Disconnecting also releases it.
+
+Drawing stays live if the host declines groups, the root is missing or movement overrides
+the subtree. The background must draw first after the clear, with nothing interleaved.
+An enclosing canvas group, a screen read that depends on pixels across that boundary,
+frequent refreshes or a texture or memory limit can also force live drawing.
+The receiver falls back to live drawing in headless mode, with HDR 2D or 2D multisample
+anti-aliasing (MSAA), for targets smaller than two pixels on either axis, or if setup or
+drawing fails. The viewport must match the picture's transform, size and clear colour.
+
+`receiver.static_background_stats()` returns an empty dictionary without an opted-in
+applier. Otherwise check `background.markedRoots` for the marked item IDs, `roots` for
+each tracked root's state and fallback reason, and `background.failedDraws` for draw failures.
+
 ## Canvas 2D
 
 A live receiver offers `canvas2d` in its hello when `RS_RECEIVER_CANVAS2D=1` or the `canvas2d`

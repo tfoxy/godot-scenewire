@@ -75,6 +75,8 @@ var _viewport: RID
 var _root_canvas: RID
 
 var _core: Object = null
+const Background = preload("rs_static_background.gd")
+var _background: Background
 var _rigid3d_enabled: bool = false
 ## rigid3d version 2 was offered: a refused record advances no counter.
 var _rigid3d_materials: bool = false
@@ -124,6 +126,21 @@ func movement(request: Dictionary) -> Variant:
 
 func enable_parameters_only() -> bool:
 	return _core.has_method("enable_parameters_only") and _core.call("enable_parameters_only") == true
+
+
+func set_static_background(on: bool, owner: Viewport) -> bool:
+	if not _core.has_method("set_static_background") or owner.get_viewport_rid() != _viewport:
+		return false
+	if _background == null:
+		_background = Background.new(_core, owner)
+	return _core.call("set_static_background", on, _background) == true
+
+
+func static_background_stats() -> Dictionary:
+	if _background == null:
+		return {}
+	var text: String = _core.call("static_background_stats")
+	return JSON.parse_string(text) if not text.is_empty() else {}
 
 
 func set_static_shaders(on: bool) -> bool:
@@ -433,6 +450,8 @@ func apply_state(cache: RsResourceCache) -> Dictionary:
 		var body: String = got["code"] if ok else got["detail"]
 		_core.call("provide_library", library_hash, ok, body)
 	last_provide_us = Time.get_ticks_usec() - provide_t0
+	if _background != null:
+		_background.before_apply()
 	var result: Variant = _core.call("apply")
 	var timing: int = _core.call("apply_timing")
 	last_plan_us = timing & 0x1FFFFF

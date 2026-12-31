@@ -119,6 +119,36 @@ mod awaited_astc {
         pub fn scene(cmds: Commands) -> ResolvedState {
             state_with(vec![item(10, ON_ROOT, cmds)])
         }
+
+        pub fn background() -> ResolvedState {
+            let rect = rect_cmds([0., 0., 8., 8.], [1.; 4]);
+            let mut parent = item(5, ON_ROOT, Commands::default());
+            parent.children = vec![10];
+            let child = |id, parent| {
+                item(
+                    id,
+                    Parent {
+                        kind: ParentKind::Item,
+                        id: parent,
+                    },
+                    rect.clone(),
+                )
+            };
+            let mut root = child(10, 5);
+            root.behind = true;
+            root.children = vec![11];
+            let mut st = state_with(vec![parent, root, child(11, 10), item(20, ON_ROOT, rect)]);
+            let (materials, _, _) = synthetic();
+            st.shaders = materials.shaders;
+            // Keep shader payloads distinct from the mock image variants.
+            for id in [1, 2] {
+                let shader = st.shaders.get_mut(&id).unwrap();
+                shader.hash = None;
+                shader.source = None;
+            }
+            st.materials = materials.materials;
+            st
+        }
     }
 
     const DECODED: Hash = Hash([1; 32]);
@@ -259,6 +289,294 @@ mod awaited_astc {
         p.apply(st, &payloads, &mut ops, &mut stats).unwrap();
         let reported = |s: &str| stats.out.windows(s.len()).any(|w| w == s.as_bytes());
         (needed, ops, reported("unsupported-texture") || reported(TEXTURE_AWAITED))
+    }
+
+    #[test]
+    fn static_background_waits_for_a_channel_and_refreshes_on_late_arrival() {
+        use render_stream_core::apply::static_cache::STATIC_DEFER_FRAMES;
+        for through_canvas in [false, true] {
+            let mut st = scene(through_canvas);
+            st.textures.get_mut(&5).unwrap().pending = PendingVariants::ASTC;
+            let mut p = planner(false);
+            p.enable_test_background();
+            let mut ops = OpBuf::default();
+            assert_eq!(apply(&mut p, &st), (vec![], 0, false));
+            for _ in 0..STATIC_DEFER_FRAMES {
+                p.plan_background(&st, &mut ops);
+                assert!(ops.words.is_empty());
+            }
+            p.plan_background(&st, &mut ops);
+            let first = p.pending_ticket().unwrap();
+            assert!(p.report_background(first, true, &mut ops));
+            assert_eq!(ops.words, [ops::BackgroundOp::Show as u32]);
+
+            // Only the texture changed. Its first drawable payload must
+            // refresh the image even after the defer limit expired.
+            settle(&mut st);
+            assert_eq!(apply(&mut p, &st), (vec![ASTC], 1, false));
+            ops.clear();
+            p.plan_background(&st, &mut ops);
+            let refresh = p.pending_ticket().expect("late payload must start a refresh");
+            assert!(!ops.words.contains(&(ops::BackgroundOp::Release as u32)));
+            let stats: serde_json::Value =
+                serde_json::from_str(&p.background.as_ref().unwrap().stats()).unwrap();
+            assert_eq!(stats["roots"][0]["last_invalidation"]["reason"], "Payload");
+            let handle = p.textures[&5].handle;
+            ops.clear();
+            assert_eq!(p.uploads_failed(&st, &[(handle, true)], &mut ops), [ASTC]);
+            assert_eq!(ops.words.first(), Some(&(ops::BackgroundOp::Cancel as u32)));
+            assert!(!p.report_background(refresh, true, &mut ops));
+            assert_eq!(apply(&mut p, &st), (vec![DECODED], 1, false));
+            ops.clear();
+            p.plan_background(&st, &mut ops);
+            let fallback = p.pending_ticket().unwrap();
+            assert!(p.report_background(fallback, true, &mut ops));
+            ops.clear();
+            p.plan_background(&st, &mut ops);
+            assert!(ops.words.is_empty());
+        }
+    }
+
+    #[test]
+    fn static_background_refused_refresh_waits_for_decoded_fallback() {
+        use ops::BackgroundOp;
+        for gone in [true, false] {
+            let mut st = scene(false);
+            let mut p = planner(true);
+            p.enable_test_background();
+            let mut ops = OpBuf::default();
+            assert_eq!(apply(&mut p, &st), (vec![DECODED], 1, false));
+            p.plan_background(&st, &mut ops);
+            assert!(p.report_background(p.pending_ticket().unwrap(), true, &mut ops));
+            assert_eq!(ops.words, [BackgroundOp::Show as u32]);
+
+            st.textures.get_mut(&5).unwrap().version += 1;
+            settle(&mut st);
+            assert_eq!(apply(&mut p, &st).0, [ASTC]);
+            ops.clear();
+            p.plan_background(&st, &mut ops);
+            let refresh = p.pending_ticket().unwrap();
+            assert!(!ops.words.contains(&(BackgroundOp::Release as u32)));
+            let handle = p.textures[&5].handle;
+            ops.clear();
+            assert_eq!(p.uploads_failed(&st, &[(handle, gone)], &mut ops), [ASTC]);
+            assert!(!ops.words.contains(&(BackgroundOp::Release as u32)));
+            assert!(!ops.words.contains(&(BackgroundOp::Show as u32)));
+            assert_eq!(ops.words.first(), Some(&(BackgroundOp::Cancel as u32)));
+            assert_eq!(p.private_root(), Some(10));
+            assert_eq!(p.pending_ticket(), None);
+            assert!(!p.report_background(refresh, true, &mut ops));
+            if gone {
+                ops.clear();
+                p.plan_background(&st, &mut ops);
+                assert!(ops.words.is_empty());
+            }
+
+            assert_eq!(apply(&mut p, &st).0, [DECODED]);
+            ops.clear();
+            p.plan_background(&st, &mut ops);
+            let bakes = ops
+                .words
+                .iter()
+                .filter(|&&w| w == BackgroundOp::Bake as u32);
+            assert_eq!(bakes.count(), 1);
+            assert!(!ops.words.contains(&(BackgroundOp::Release as u32)));
+            let fallback = p.pending_ticket().unwrap();
+            assert_ne!(fallback, refresh);
+            assert!(p.report_background(fallback, true, &mut ops));
+            assert_eq!(ops.words, [BackgroundOp::Show as u32]);
+            ops.clear();
+            p.plan_background(&st, &mut ops);
+            assert!(ops.words.is_empty());
+        }
+    }
+
+    #[test]
+    fn static_background_refused_first_upload_releases_to_live() {
+        let mut st = scene(false);
+        settle(&mut st);
+        let mut p = planner(false);
+        p.enable_test_background();
+        apply(&mut p, &st);
+        let mut ops = OpBuf::default();
+        p.plan_background(&st, &mut ops);
+        let first = p.pending_ticket().unwrap();
+        let handle = p.textures[&5].handle;
+        ops.clear();
+        assert_eq!(p.uploads_failed(&st, &[(handle, true)], &mut ops), [ASTC]);
+        assert!(ops.words.contains(&(ops::BackgroundOp::Release as u32)));
+        assert_eq!(p.private_root(), None);
+        assert!(!p.report_background(first, true, &mut ops));
+    }
+
+    #[test]
+    fn static_background_deferred_refresh_keeps_the_previous_image() {
+        let mut st = scene(false);
+        let mut p = planner(false);
+        p.enable_test_background();
+        let mut ops = OpBuf::default();
+        assert_eq!(apply(&mut p, &st), (vec![DECODED], 1, false));
+        p.plan_background(&st, &mut ops);
+        let first = p.pending_ticket().unwrap();
+        assert!(p.report_background(first, true, &mut ops));
+        let t = st.textures.get_mut(&5).unwrap();
+        (t.version, t.hash, t.pending) = (2, Some(Hash([3; 32])), PendingVariants::ASTC);
+        assert_eq!(apply(&mut p, &st), (vec![], 0, false));
+        // An inherited edit requires a refresh even while a payload is absent.
+        st.canvases.get_mut(&1).unwrap().modulate[0] = 0.5;
+        p.touched.canvases.insert(1);
+        apply(&mut p, &st);
+        ops.clear();
+        for _ in 0..=render_stream_core::apply::static_cache::STATIC_DEFER_FRAMES {
+            p.plan_background(&st, &mut ops);
+            assert!(ops.words.is_empty());
+            assert!(p.pending_ticket().is_none());
+        }
+        settle(&mut st);
+        assert_eq!(apply(&mut p, &st), (vec![ASTC], 1, false));
+        p.plan_background(&st, &mut ops);
+        let refresh = p.pending_ticket().unwrap();
+        assert!(!ops.words.contains(&(ops::BackgroundOp::Release as u32)));
+        assert!(p.report_background(refresh, true, &mut ops));
+        assert_eq!(ops.words, [ops::BackgroundOp::Show as u32]);
+        ops.clear();
+        p.plan_background(&st, &mut ops);
+        assert!(ops.words.is_empty());
+    }
+
+    fn check_shown_boundary(refused: bool, copy: bool) {
+        use ops::BackgroundOp;
+        let mut st = fixture::background();
+        let mut p = planner(true);
+        p.enable_test_background();
+        let old = st.items.get_mut(&11).unwrap();
+        old.z_index = 2;
+        if copy {
+            old.copy_to_backbuffer = Some([0.; 4]);
+        }
+        st.items.get_mut(&20).unwrap().z_index = 3;
+        let mut ops = OpBuf::default();
+        apply(&mut p, &st);
+        p.plan_background(&st, &mut ops);
+        assert!(p.report_background(p.pending_ticket().unwrap(), true, &mut ops));
+
+        let mut child = st.items.remove(&11).unwrap();
+        child.id = 12;
+        child.z_index = 0;
+        child.copy_to_backbuffer = None;
+        child.commands = scene(false).items.remove(&10).unwrap().commands;
+        st.items.insert(12, child);
+        st.items.get_mut(&10).unwrap().children = vec![12];
+        st.textures.insert(5, texture(5));
+        if refused {
+            settle(&mut st);
+        } else {
+            st.textures.get_mut(&5).unwrap().pending = PendingVariants::ASTC;
+        }
+        p.full_scan = true;
+        apply(&mut p, &st);
+        ops.clear();
+        p.plan_background(&st, &mut ops);
+        if refused {
+            assert!(p.pending_ticket().is_some());
+            let handle = p.textures[&5].handle;
+            ops.clear();
+            assert_eq!(p.uploads_failed(&st, &[(handle, true)], &mut ops), [ASTC]);
+            assert_eq!(ops.words.first(), Some(&(BackgroundOp::Cancel as u32)));
+        }
+        assert_eq!(p.pending_ticket(), None);
+        assert_eq!(p.private_root(), Some(10));
+        let foreground = st.items.get_mut(&20).unwrap();
+        if copy {
+            foreground.material = Some(2);
+        } else {
+            foreground.z_index = 1;
+        }
+        ops.clear();
+        p.plan_background(&st, &mut ops);
+        assert!(ops.words.contains(&(BackgroundOp::Release as u32)));
+        assert_eq!(p.private_root(), None);
+    }
+
+    #[test]
+    fn static_background_wait_keeps_shown_z_boundary() {
+        check_shown_boundary(false, false);
+    }
+
+    #[test]
+    fn static_background_refused_upload_keeps_shown_z_boundary() {
+        check_shown_boundary(true, false);
+    }
+
+    #[test]
+    fn static_background_wait_keeps_shown_copy_boundary() {
+        check_shown_boundary(false, true);
+    }
+
+    fn ancestor_texture(inherit: bool, parent_inherits: bool) -> ResolvedState {
+        let mut st = fixture::background();
+        st.textures.insert(5, texture(5));
+        if inherit {
+            let parent = st.items.get_mut(&5).unwrap();
+            parent.material = Some(1);
+            parent.use_parent_material = parent_inherits;
+            st.items.get_mut(&10).unwrap().use_parent_material = true;
+            st.materials.get_mut(&1).unwrap().params.push(Param {
+                name: "transitionTex".into(),
+                ty: VariantType::Rid,
+                value: ParamValue::Tex(5),
+            });
+        } else {
+            st.items.get_mut(&5).unwrap().commands =
+                scene(false).items.remove(&10).unwrap().commands;
+        }
+        st
+    }
+
+    fn check_ancestor_texture(inherit: bool, parent_inherits: bool) {
+        let mut st = ancestor_texture(inherit, parent_inherits);
+        let mut p = planner(true);
+        p.enable_test_background();
+        let mut ops = OpBuf::default();
+        assert_eq!(apply(&mut p, &st).0, [DECODED]);
+        p.plan_background(&st, &mut ops);
+        assert!(p.report_background(p.pending_ticket().unwrap(), true, &mut ops));
+        st.textures.get_mut(&5).unwrap().version += 1;
+        settle(&mut st);
+        assert_eq!(apply(&mut p, &st).0, [ASTC]);
+        ops.clear();
+        p.plan_background(&st, &mut ops);
+        assert_eq!(p.pending_ticket().is_some(), inherit);
+        assert_eq!(p.private_root(), Some(10));
+    }
+
+    #[test]
+    fn static_background_ignores_ancestor_draw_texture() {
+        check_ancestor_texture(false, false);
+    }
+
+    #[test]
+    fn static_background_tracks_inherited_material_texture_without_canvas2d() {
+        check_ancestor_texture(true, false);
+        check_ancestor_texture(true, true);
+    }
+
+    #[test]
+    fn static_background_waits_for_inherited_material_at_canvas() {
+        let mut st = ancestor_texture(true, true);
+        st.textures.get_mut(&5).unwrap().pending = PendingVariants::ASTC;
+        let mut p = planner(false);
+        p.enable_test_background();
+        let mut ops = OpBuf::default();
+        assert!(apply(&mut p, &st).0.is_empty());
+        p.plan_background(&st, &mut ops);
+        assert!(p.pending_ticket().is_none());
+        assert!(ops.words.is_empty());
+
+        settle(&mut st);
+        assert_eq!(apply(&mut p, &st).0, [ASTC]);
+        p.plan_background(&st, &mut ops);
+        assert!(p.pending_ticket().is_some());
     }
 
     #[test]

@@ -468,6 +468,108 @@ fn float_body(name: &str) -> String {
     body(&format!("float {name}"), name)
 }
 
+fn background_receiver(code: &str) -> Receiver {
+    let mut r = Receiver::new();
+    r.p.enable_test_background();
+    r.draw(10, code);
+    r.st.items
+        .get_mut(&10)
+        .unwrap()
+        .commands
+        .list
+        .push(Command::Rect {
+            aa: false,
+            rect: [0., 0., 64., 32.],
+            color: WHITE,
+        });
+    r
+}
+
+fn background_draw(r: &mut Receiver, refresh: bool) {
+    r.apply_ops();
+    let mut ops = OpBuf::default();
+    r.p.plan_background(&r.st, &mut ops);
+    let ticket =
+        r.p.pending_ticket()
+            .unwrap_or_else(|| panic!("missing draw, refresh={refresh}"));
+    if refresh {
+        assert!(!ops.words.contains(&(ops::BackgroundOp::Release as u32)));
+        let stats: serde_json::Value =
+            serde_json::from_str(&r.p.background.as_ref().unwrap().stats()).unwrap();
+        assert_eq!(stats["roots"][0]["last_invalidation"]["reason"], "Payload");
+    }
+    assert!(r.p.report_background(ticket, true, &mut ops));
+    assert_eq!(ops.words, [ops::BackgroundOp::Show as u32]);
+}
+
+fn background_reused(r: &mut Receiver) {
+    r.apply_ops();
+    let mut ops = OpBuf::default();
+    r.p.plan_background(&r.st, &mut ops);
+    assert!(ops.words.is_empty());
+    assert_eq!(r.p.private_root(), Some(10));
+}
+
+#[test]
+fn static_background_refreshes_on_global_value_and_removal() {
+    let mut r = background_receiver(&float_body("g"));
+    r.float("g", 1.0);
+    background_draw(&mut r, false);
+    r.float("g", 0.75);
+    background_draw(&mut r, true);
+    background_reused(&mut r);
+    r.unlist("g");
+    background_draw(&mut r, true);
+    assert!(r.p.globals.is_blocked(10));
+}
+
+#[test]
+fn static_background_refreshes_when_missing_global_arrives() {
+    let mut r = background_receiver(&float_body("g"));
+    background_draw(&mut r, false);
+    assert!(r.p.globals.is_blocked(10));
+    r.float("g", 1.0);
+    background_draw(&mut r, true);
+    assert!(!r.p.globals.is_blocked(10));
+    background_reused(&mut r);
+}
+
+#[test]
+fn static_background_refreshes_on_sampler_rebinding() {
+    let mut r = background_receiver(&body("sampler2D t", "texture(t, UV).r"));
+    r.image(5, 4);
+    r.image(6, 8);
+    r.global("t", VariantType::Rid, ParamValue::Tex(5));
+    background_draw(&mut r, false);
+    r.global("t", VariantType::Rid, ParamValue::Tex(6));
+    background_draw(&mut r, true);
+    background_reused(&mut r);
+}
+
+#[test]
+fn static_background_only_watches_the_inherited_shader_globals() {
+    let mut r = background_receiver(&float_body("own"));
+    r.draw(5, &float_body("parent"));
+    r.draw(20, &float_body("outside"));
+    r.st.canvases.get_mut(&1).unwrap().items = vec![5, 20];
+    r.st.items.get_mut(&5).unwrap().children.push(10);
+    let item = r.st.items.get_mut(&10).unwrap();
+    item.parent = Some(Parent {
+        kind: ParentKind::Item,
+        id: 5,
+    });
+    item.use_parent_material = true;
+    r.float("own", 1.0);
+    r.float("parent", 1.0);
+    r.float("outside", 1.0);
+    background_draw(&mut r, false);
+    r.float("outside", 0.5);
+    r.float("own", 0.5);
+    background_reused(&mut r);
+    r.float("parent", 0.5);
+    background_draw(&mut r, true);
+}
+
 #[test]
 fn every_declared_type_reaches_godot_with_the_value_its_setter_takes() {
     use ParamValue::{Flat, Nil, Scalar};

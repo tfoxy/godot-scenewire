@@ -702,6 +702,9 @@ export function startRenderStreamWorker<I>(
           case "setStaticShaders":
             client.setStaticShaders?.(...data.value);
             break;
+          case "setStaticBackground":
+            client.setStaticBackground?.(...data.value);
+            break;
           case "setDrawBatching":
             client.setDrawBatching?.(...data.value);
             break;

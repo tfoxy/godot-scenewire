@@ -25,6 +25,8 @@ class Canvas extends EventTarget {
 }
 
 const tests = require(process.argv[2]);
+tests.background_negotiated_session(new Canvas());
+console.log("PASS background_negotiated_session");
 tests.item_respecification_reaches_executor(new Canvas());
 console.log("PASS item_respecification_reaches_executor");
 tests.damage_limits_reach_executor(new Canvas());

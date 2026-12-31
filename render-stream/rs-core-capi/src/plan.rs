@@ -37,6 +37,7 @@ mod image;
 mod materials;
 mod items;
 mod root_view;
+mod static_background;
 mod static_particles;
 mod stats;
 pub use root_view::FoundRootView;
@@ -955,6 +956,7 @@ pub struct Planner {
     pub policy: render_stream_core::apply::RenderPolicy,
     pub pinned_shader_time: Option<f64>,
     pub static_particles: bool,
+    pub(crate) background: Option<Box<static_background::Background>>,
     /// Monotonic seconds at apply, supplied by the receiver.
     pub particle_time: f64,
     /// Turns every delta shortcut off (rs_applier.gd's O(state) walk), for the equivalence tests.
@@ -1125,6 +1127,9 @@ impl Planner {
                 emit(ops, item, &item.xform, None, raised, true);
             }
         }
+        if self.background.is_some() {
+            self.release_moving_background(ops);
+        }
     }
 
     pub fn configure_hsr(&mut self, name: &str) -> bool {
@@ -1190,7 +1195,7 @@ impl Planner {
         self.root_xform.map(|x| x.to_vec()).unwrap_or_default()
     }
     pub fn owned_rids(&self) -> i64 {
-        (self.items.len()
+        self.background.as_ref().map_or(0, |bg| bg.owned_rids()) + (self.items.len()
             + self.textures.len()
             + self.meshes.len()
             + self.shaders.len()

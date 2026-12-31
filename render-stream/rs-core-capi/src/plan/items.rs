@@ -662,6 +662,9 @@ impl Planner {
     pub fn dispose(&mut self, ops: &mut OpBuf) -> i64 {
         let mut n = 0i64;
         let ops_before = ops.rs_calls;
+        if self.background.is_some() {
+            n += self.dispose_background(ops);
+        }
         self.withheld_fills = Default::default();
         let items = std::mem::take(&mut self.items);
         for m in items.values() {

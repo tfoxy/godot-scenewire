@@ -299,7 +299,7 @@ development builds, diagnostic evidence; files are mode 0600 where they hold a s
 | `GRC_OPACITY_MAPS` | `on` enables GOM1 opacity maps for block, UASTC and ASTC variants. UASTC maps prove opacity for the ASTC 4x4 transcode, and ASTC maps for the delivered blocks. Default `off`. |
 | `GRC_RESOURCE_FORMATS` | Float texture formats a stream may carry. Default `off`. |
 | `GRC_SHADER_POLICY` | `source` (default) serves game shader code. `params` and `exclude` can still serve engine templates. `parametersOnly` withholds all source, including canvas and particle templates, and retains parameter data. On /24 it uses the existing `params` wire spelling. |
-| `GRC_ITEM_META` | Opt-in per-item metadata, as comma-separated grants (`groups`, `meta`, or column names, including identity columns). |
+| `GRC_ITEM_META` | Opt-in per-item metadata, as comma-separated grants (`groups`, `meta`, or column names, including identity columns). See [Marking a decorative background](#marking-a-decorative-background). |
 | `GRC_PERF_TIMELINE_MAX_BYTES` | Development builds only. Bounds the perf timeline evidence file by rotating it (unbounded when unset). Set it on a long-running host. |
 
 Integrator mode hints eligible listed textures that already exist when the stream arms, using the
@@ -358,6 +358,27 @@ the viewport is inactive. A drawing made while a `set_presentation` change is
 pending keeps the inputs of the first callback after the change. The
 host gives up all retained inputs if they exceed the stream's resource
 budget, then continues with the current inputs if the snapshot fits.
+
+### Marking a decorative background
+
+Choose one `CanvasItem` whose entire subtree is decorative. Its draws must come first after
+the clear, with no other draws interleaved. Keep characters, controls and effects that convey
+game state outside that subtree. In the Godot editor, add the root to the group
+`scenewire_background_root`, or do it when building the scene in GDScript.
+
+```gdscript
+background.add_to_group("scenewire_background_root")
+```
+
+Set `GRC_ITEM_META=groups` or append `groups` to the existing comma-separated grants.
+This permits the receiver's full list of requested groups. Keep any field grants needed for
+movement. A host can grant those fields independently while declining groups.
+
+The host keeps streaming the scene normally. Each receiver can hold the marked subtree as
+one picture, including its animations, shaders and particles. With no grant or no matching
+root, drawing stays live. See the [web client](../../packages/render-stream-client/README.md#static-background)
+and [native receiver](../receiver/README.md#static-background) for the connection options
+and other reasons a receiver may keep drawing live.
 
 ### Canvas 2D capture
 

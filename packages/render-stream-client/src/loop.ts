@@ -81,7 +81,7 @@ import {
   StreamFailure,
 } from "./core";
 import { type RenderStreamEndpoint, sameEndpoint } from "./endpoint";
-import type { ExtensionHost } from "./extensions";
+import type { ExtensionHost, ItemMetaRequestJson } from "./extensions";
 import { type FetchResult, LiveFetcher } from "./fetcher";
 import {
   FrameCap,
@@ -471,6 +471,8 @@ export interface LoopOptions {
   resourceHoldMs?: number;
   /** The extension list's runtime; null (the pure client) costs one branch per frame. */
   ext?: ExtensionHost | null;
+  /** Metadata requested by extensions and built-in features. */
+  itemMeta?: ItemMetaRequestJson | null;
   /** The session arrived. `keepStreaming` means the current picture stays on screen. */
   onSession?: (
     keepStreaming: boolean,
@@ -1417,7 +1419,7 @@ export class StreamLoop {
           textureTranscoderReady: this.o.textureTranscoder !== undefined,
           directAstc: this.o.directAstc,
           maxTextureSide: c.maxTextureSide,
-          itemMeta: this.ext?.request ?? null,
+          itemMeta: this.o.itemMeta ?? this.ext?.request ?? null,
           clientTweens: this.o.clientTweens,
           clientFlipbooks: this.o.clientFlipbooks,
           inputEcho: this.endpoint.inputEcho === true,

@@ -377,6 +377,16 @@ impl Applier {
             }
             _ => 0,
         };
+        // A missing payload or linking material can omit the entire replacement.
+        // Reserve its position for the prefix check without emitting a placeholder.
+        let reserve_order = static_active
+            && (!draws_something || skip)
+            && has_commands
+            && self
+                .static_render
+                .previous
+                .keys()
+                .any(|&root| self.static_under(state, id, root));
         if let Some(rec) = self.items.get_mut(&id) {
             rec.walked = self.walk_serial;
             rec.scissor = own_clip;
@@ -443,7 +453,8 @@ impl Applier {
                 }
             });
             // PH2: parked (see `Attach::parked`); with parking on there is no group or copy.
-            let parked = self.parking && would_emit && !rec.on_screen;
+            let parked = (self.parking && would_emit && !rec.on_screen)
+                || (reserve_order && !emit && copy.is_none() && !ranged);
             if emit || parked || copy.is_some() || (ranged && rec.on_screen) {
                 let scissor =
                     own_clip.map(|r| [r[0] as i32, r[1] as i32, r[2] as i32, r[3] as i32]);

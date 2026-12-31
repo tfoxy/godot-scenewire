@@ -26,6 +26,7 @@ use opts::*;
 mod damage_oracle;
 mod program_hold;
 mod prefix_memo;
+mod static_background;
 mod static_stats;
 #[cfg(test)]
 mod static_tests;
@@ -821,6 +822,7 @@ pub struct GswRs {
     spans: Vec<RecordSpan>,
     validator: Option<Validator>,
     movement: Option<Box<render_stream_core::apply::movement::Movement>>,
+    static_background: Option<static_background::Background>,
     applier: Option<Applier>,
     /// The executor still owns these textures while the next session handshakes.
     previous_applier: Option<Applier>,
@@ -1190,10 +1192,11 @@ impl GswRs {
         self.presentation.target = [viewport.width, viewport.height];
         if let Some(presentation) = self.presentation_viewport {
             let ratio = backing_ratio(&viewport, &presentation);
-            a.set_overrides(
-                &self.presentation_overrides.0,
-                &backing_overrides(&self.presentation_overrides.1, ratio),
-            ).expect("validated presentation overrides");
+            if self.static_background.is_some() {
+                static_background::install_current(self.static_background.as_ref(), self.validator.as_ref(), self.movement.as_deref(), a, &self.presentation_overrides, ratio)
+            } else {
+                a.set_overrides(&self.presentation_overrides.0, &backing_overrides(&self.presentation_overrides.1, ratio))
+            }.expect("validated presentation overrides");
         }
         if let Some(v) = &self.validator {
             a.reapply(v.state(), &self.payloads);
@@ -1225,6 +1228,7 @@ impl GswRs {
             spans: Vec::new(),
             validator: None,
             movement: None,
+            static_background: None,
             applier: None,
             previous_applier: None,
             retired_textures: BTreeSet::new(),
@@ -1462,10 +1466,11 @@ impl GswRs {
         let ratio = self.backing_ratio();
         if let Some(a) = self.applier.as_mut() {
             a.set_viewport(viewport);
-            a.set_overrides(
-                &self.presentation_overrides.0,
-                &backing_overrides(&self.presentation_overrides.1, ratio),
-            )
+            if self.static_background.is_some() {
+                static_background::install_current(self.static_background.as_ref(), self.validator.as_ref(), self.movement.as_deref(), a, &self.presentation_overrides, ratio)
+            } else {
+                a.set_overrides(&self.presentation_overrides.0, &backing_overrides(&self.presentation_overrides.1, ratio))
+            }
             .map_err(|e| JsValue::from_str(&e))?;
         }
         // Prepared transactions absorb the invalidation in their own apply. Otherwise refresh

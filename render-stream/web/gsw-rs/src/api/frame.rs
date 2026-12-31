@@ -22,7 +22,14 @@ impl GswRs {
         };
         if let Some(m) = self.movement.as_mut() {
             m.applied();
-            if let Err(error) = m.install(a) {
+            if let Err(error) = static_background::install_movement(self.static_background.as_ref(), Some(v), m, a) {
+                self.error = error;
+                return -1;
+            }
+        }
+        if self.movement.is_none() && self.static_background.as_ref().is_some_and(|b| b.enabled) {
+            let ratio = self.presentation_viewport.map_or([1., 1.], |p| backing_ratio(a.viewport(), &p));
+            if let Err(error) = static_background::install_current(self.static_background.as_ref(), Some(v), None, a, &self.presentation_overrides, ratio) {
                 self.error = error;
                 return -1;
             }

@@ -146,7 +146,12 @@ impl Applier {
             verts.extend_from_slice(&[Vertex::default(); 4]);
             self.group_quads.insert(id, start);
         }
-        for bake in self.static_render.bakes.values_mut() {
+        for bake in self
+            .static_render
+            .bakes
+            .values_mut()
+            .chain(self.static_render.previous.values_mut())
+        {
             let start = verts.len() as u32;
             verts.extend_from_slice(
                 &self.list.vertices[bake.vstart as usize..bake.vstart as usize + 4],

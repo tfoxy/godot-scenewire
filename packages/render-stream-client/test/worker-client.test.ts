@@ -587,6 +587,28 @@ it("posts absolute core and endpoint URLs from the owning document", async () =>
   expect(client.receiverThread()).toBe("worker");
 });
 
+it("forwards a background toggle after sending the off option to the worker", async () => {
+  const { client, fake } = launch({ staticBackground: false });
+  client.connect();
+  expect(fake.commands[0]).toMatchObject({
+    k: "init",
+    options: { staticBackground: false },
+  });
+  client.setStaticBackground?.(true);
+  await fake.event(ready());
+  expect(fake.commands).toContainEqual({
+    k: "set",
+    key: "setStaticBackground",
+    value: [true],
+  });
+  client.setStaticBackground?.(false);
+  expect(fake.commands).toContainEqual({
+    k: "set",
+    key: "setStaticBackground",
+    value: [false],
+  });
+});
+
 it("validates setters locally and forwards layout, DPR, visibility and coalesced wake", async () => {
   const { client, fake, canvas } = launch();
   expect(() => client.setPacing?.("invalid" as "saver")).toThrow(TypeError);

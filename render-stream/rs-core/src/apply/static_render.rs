@@ -1,16 +1,23 @@
 //! Draw-list adapter for the shared static-cache lifecycle. Bakes reuse the root's records.
 use super::static_cache::{
-    BakeDecision, BakeInputs, InheritedEnvironment, InvalidationReason, StaticState,
+    background_has_reader, BakeDecision, BakeInputs, InheritedEnvironment, InvalidationReason,
+    StaticState,
 };
 use super::{overrides::Override, *};
 use std::collections::HashSet;
 
 #[derive(Default)]
 pub(super) struct StaticRender {
+    pub backgrounds: IntegerIdSet,
+    /// Detached pictures during reconciliation. The live walk must see the new members,
+    /// even when the last complete quad will be presented again at the end of the apply.
+    pub previous: IdMap<BakedRoot>,
     pub bakes: IdMap<BakedRoot>,
     pub draw_owners: Vec<Id>,
     /// (consumer, source) from assembly's cached-copy and open-group bookkeeping.
     pub uses: Vec<(Id, usize)>,
+    /// (source, explicitly covers target) in execution order, excluding group operations.
+    pub cached_copies: Vec<(usize, bool)>,
     pub op_before: Vec<Option<usize>>,
     pub op_owners: Vec<Id>,
     pub order_offset: u32,
@@ -42,6 +49,8 @@ pub(super) struct BakedRoot {
     row: u32,
     pub vstart: u32,
     pub tail_ops: Vec<ScreenOp>,
+    writes_backbuffer: bool,
+    complete: bool,
 }
 
 impl Applier {
@@ -83,7 +92,7 @@ impl Applier {
     }
 
     /// Re-bake from current host state at the next apply. Until that apply, the old target
-    /// remains usable by redraws; begin_static releases it before frozen filtering runs.
+    /// remains usable by redraws. Reconciliation detaches it before frozen filtering runs.
     pub fn invalidate_static(&mut self, root: Id) -> bool {
         self.static_cache
             .invalidate(root, InvalidationReason::Explicit)
@@ -119,15 +128,30 @@ impl Applier {
             let Some(bake) = self.static_render.bakes.get(&root) else {
                 continue;
             };
-            if self.static_cache.stats(root).unwrap().state != StaticState::Baked {
-                self.release_static(root);
-                continue;
-            }
             let collision = [bake.texture, bake.surface].iter().any(|id| {
                 state.items.contains_key(id)
                     || state.viewports.contains_key(id)
                     || state.textures.contains_key(id)
             });
+            let stats = self.static_cache.stats(root).unwrap();
+            if stats.state != StaticState::Baked {
+                if !collision
+                    && stats.last_invalidation.is_some_and(|i| {
+                        matches!(
+                            i.reason,
+                            InvalidationReason::Structure
+                                | InvalidationReason::Payload
+                                | InvalidationReason::Explicit
+                                | InvalidationReason::AncestorEnvironment
+                        )
+                    })
+                {
+                    self.refresh_static(root);
+                } else {
+                    self.release_static(root);
+                }
+                continue;
+            }
             // Inspect the unfiltered transaction: frozen upserts/removals disappear later.
             let structure = delta
                 .items_removed
@@ -183,7 +207,11 @@ impl Applier {
             };
             if let Some(reason) = reason {
                 self.static_cache.invalidate(root, reason);
-                self.release_static(root);
+                if collision {
+                    self.release_static(root);
+                } else {
+                    self.refresh_static(root);
+                }
             }
         }
         self.check_static_environments(state);
@@ -216,7 +244,7 @@ impl Applier {
                 if bake.environment != environment {
                     self.static_cache
                         .invalidate(root, InvalidationReason::AncestorEnvironment);
-                    self.release_static(root);
+                    self.refresh_static(root);
                 } else if !bake.attached {
                     self.force_walk = true;
                 }
@@ -378,15 +406,15 @@ impl Applier {
         out
     }
 
-    /// The programs with globals that `members`' effective materials name, drawn or refused.
-    fn static_global_programs(
-        &self,
-        members: &IntegerIdSet,
-        state: &ResolvedState,
-    ) -> Vec<Hash> {
+    /// Track globals and unsettled code even for inherited materials and omitted draws.
+    fn static_programs(&self, members: &IntegerIdSet, state: &ResolvedState) -> (Vec<Hash>, bool) {
         let mut out = Vec::new();
-        if self.global_programs.is_empty() && self.lit_registry.globals.is_empty() {
-            return out;
+        if self.global_programs.is_empty()
+            && self.lit_registry.globals.is_empty()
+            && self.linking.is_empty()
+            && self.deferred.is_empty()
+        {
+            return (out, false);
         }
         for &id in members {
             let hash = state
@@ -396,6 +424,9 @@ impl Applier {
                 .and_then(|it| state.materials.get(&it.material?))
                 .and_then(|m| state.shaders.get(&m.shader?))
                 .and_then(|s| s.hash);
+            if hash.is_some_and(|h| self.linking.contains(&h) || self.deferred.contains(&h)) {
+                return (out, true);
+            }
             if let Some(hash) = hash.filter(|h| {
                 self.global_programs.contains_key(h) || self.lit_registry.globals.contains_key(h)
             }) {
@@ -404,7 +435,7 @@ impl Applier {
                 }
             }
         }
-        out
+        (out, false)
     }
 
     pub(super) fn static_holds(&self, id: Id) -> bool {
@@ -425,7 +456,26 @@ impl Applier {
     }
 
     pub(super) fn release_static(&mut self, root: Id) {
-        if let Some(bake) = self.static_render.bakes.remove(&root) {
+        self.detach_static(root, false);
+    }
+
+    fn refresh_static(&mut self, root: Id) {
+        let keep = self.static_render.backgrounds.contains(&root)
+            && self
+                .static_render
+                .bakes
+                .get(&root)
+                .is_some_and(|b| b.complete && b.target == self.list.target);
+        self.detach_static(root, keep);
+    }
+
+    fn detach_static(&mut self, root: Id, keep: bool) {
+        if let Some(mut bake) = self.static_render.bakes.remove(&root) {
+            // A pending picture already surrendered its members to live reconciliation.
+            if keep && bake.members.is_empty() {
+                self.static_render.previous.insert(root, bake);
+                return;
+            }
             if self.lighting_enabled {
                 for id in &bake.members {
                     if let Some(rec) = self.items.get_mut(id) {
@@ -459,15 +509,27 @@ impl Applier {
                 self.static_cache.invalidate(id, reason);
                 self.release_static(id);
             }
-            self.list.free_texture(bake.texture);
-            self.free_rows.push(bake.row);
-            self.vertex_holes += 4;
-            if let Some(set) = self.surfaces.as_mut() {
-                set.release_static(root);
+            if keep {
+                bake.members.clear();
+                bake.resources.clear();
+                bake.lighting.clear();
+                bake.variants.clear();
+                self.static_render.previous.insert(root, bake);
+            } else {
+                self.free_static_image(root, bake);
             }
             self.force_walk = true;
             self.frozen_dirty = true;
             self.unfrozen.push(root);
+        }
+    }
+
+    fn free_static_image(&mut self, root: Id, bake: BakedRoot) {
+        self.list.free_texture(bake.texture);
+        self.free_rows.push(bake.row);
+        self.vertex_holes += 4;
+        if let Some(set) = self.surfaces.as_mut() {
+            set.release_static(root);
         }
     }
 
@@ -500,13 +562,80 @@ impl Applier {
         true
     }
 
-    pub(super) fn static_range_invalidated(&mut self) -> bool {
+    /// Generic cache requests can remain eligible after a whole copy.
+    /// A partial copy preserves earlier pixels, even across canvases. Check every
+    /// cached source up to the first whole-target replacement outside the picture.
+    fn reads_hidden_copy(
+        &self,
+        members: &IntegerIdSet,
+        draws: usize,
+        held: Option<&BakedRoot>,
+    ) -> bool {
+        let render = &self.static_render;
+        let target = self.list.target;
+        let whole = [0, 0, target.width as i32, target.height as i32];
+        let mut hidden = false;
+        if let Some(bake) = held {
+            if !bake.writes_backbuffer
+                || bake
+                    .tail_ops
+                    .iter()
+                    .any(|o| o.kind == ScreenOpKind::Copy && o.region == whole)
+            {
+                return false;
+            }
+            hidden = true;
+        }
+        let mut replacement = usize::MAX;
+        for &(source, explicit_whole) in &render.cached_copies {
+            if let Some(bake) = held {
+                let owner = render.op_owners[source];
+                // In its canvas a hidden copy also suppresses the reader's implicit copy.
+                if members.contains(&owner)
+                    || (!explicit_whole && self.items[&owner].canvas == bake.canvas)
+                {
+                    continue;
+                }
+            } else if render.op_before[source].is_some_and(|before| before < draws) {
+                hidden = true;
+                continue;
+            }
+            if self.spare_ops[source].region == whole {
+                replacement = source;
+                break;
+            }
+        }
+        render.uses.iter().any(|&(id, source)| {
+            if members.contains(&id) {
+                return false;
+            }
+            // Direct dependencies include group operations. Only cached copies
+            // can also depend on a source preceding the most recent rectangle.
+            render.op_before[source].is_some_and(|before| before < draws)
+                || (hidden
+                    && source < replacement
+                    && render
+                        .cached_copies
+                        .binary_search_by_key(&source, |c| c.0)
+                        .is_ok())
+        })
+    }
+
+    pub(super) fn static_range_invalidated(&mut self, state: &ResolvedState) -> bool {
         let broken: Vec<Id> = self
             .static_render
             .bakes
             .iter()
             .filter_map(|(&root, bake)| {
                 let at = self.attach.iter().position(|a| a.item == root && a.synth)?;
+                let crossing = if self.static_render.backgrounds.contains(&root) {
+                    bake.writes_backbuffer && self.outside_reader(state, root, &bake.members)
+                } else {
+                    self.reads_hidden_copy(&bake.members, 0, Some(bake))
+                };
+                if crossing {
+                    return Some(root);
+                }
                 self.attach
                     .iter()
                     .enumerate()
@@ -532,6 +661,26 @@ impl Applier {
         !broken.is_empty()
     }
 
+    fn outside_reader(&self, state: &ResolvedState, root: Id, members: &IntegerIdSet) -> bool {
+        background_has_reader(state, root, self.viewport.cull_mask)
+            || self.attach.iter().any(|a| {
+                a.item != root
+                    && !members.contains(&a.item)
+                    && (a.canvas_group.is_some()
+                        || self.items.get(&a.item).is_some_and(|r| r.screen.is_some()))
+            })
+    }
+
+    fn previous_is_prefix(&self, previous: &BakedRoot, n: usize) -> bool {
+        // The shown picture keeps its last z, but the replacement subtree can
+        // have a different number of entries. Break ties in current tree order.
+        let last_order = self.attach[..n].iter().map(|a| a.order).max().unwrap();
+        self.attach[n..].iter().all(|a| {
+            (a.z, a.order) > (previous.last.0, last_order)
+                || self.items[&a.item].canvas != self.items[&self.attach[0].item].canvas
+        })
+    }
+
     pub(super) fn static_id(&self, state: &ResolvedState, texture: bool) -> u32 {
         (1..=u32::MAX)
             .rev()
@@ -550,6 +699,11 @@ impl Applier {
                         && !self.resident.contains_key(&id)
                         && !self.preview_gpu.values().any(|p| p.id == id)
                         && !self.static_render.bakes.values().any(|b| b.texture == id)
+                        && !self
+                            .static_render
+                            .previous
+                            .values()
+                            .any(|b| b.texture == id)
                 } else {
                     !self
                         .surfaces
@@ -563,6 +717,20 @@ impl Applier {
     }
 
     /// Called after live rows, bindings and instances are final, before the root cover walk.
+    fn present_static(
+        &mut self,
+        n: usize,
+        first: Attach,
+        state: &ResolvedState,
+        store: &PayloadStore,
+    ) {
+        self.attach.splice(..n, [first]);
+        self.record_attach_positions();
+        self.assemble(state, store);
+        // Assembly compacts instance slots, including those a later bake will clone.
+        self.write_instances(state, store);
+    }
+
     pub(super) fn bake_static(&mut self, state: &ResolvedState, store: &PayloadStore) -> bool {
         let mut roots: Vec<Id> = self
             .static_cache
@@ -609,19 +777,67 @@ impl Applier {
                     .group_ranges
                     .iter()
                     .any(|g| g.first < draws && g.composite.end > draws);
-            let crossing = self.static_render.uses.iter().any(|(consumer, source)| {
-                !members.contains(consumer)
-                    && self.static_render.op_before[*source].is_some_and(|before| before < draws)
+            let background = self.static_render.backgrounds.contains(&root);
+            let writes_backbuffer = if background {
+                self.attach[..n].iter().any(|a| {
+                    a.copy.is_some()
+                        || a.canvas_group.is_some()
+                        || a.group_start.is_some()
+                        || self
+                            .items
+                            .get(&a.item)
+                            .is_some_and(|item| item.screen.is_some())
+                })
+            } else {
+                self.static_render.cached_copies.iter().any(|&(source, _)| {
+                    self.static_render.op_before[source].is_some_and(|before| before < draws)
+                })
+            } || self.attach[..n].iter().any(|a| {
+                a.synth
+                    && self
+                        .static_render
+                        .bakes
+                        .get(&a.item)
+                        .is_some_and(|b| b.writes_backbuffer)
             });
             let resources = self.static_resources(&members, state, store);
-            let global_programs = self.static_global_programs(&members, state);
-            let payloads_pending = resources.iter().any(|r| r.pending(self));
+            let (global_programs, shader_pending) = self.static_programs(&members, state);
+            let previous = self.static_render.previous.get(&root);
+            let refreshing = previous.is_some();
+            let preview = self.loading_placeholder == super::LoadingPlaceholder::Preview
+                && resources.iter().any(|r| {
+                    matches!(
+                        r,
+                        ResourceWatch::Texture {
+                            hash: Some(_),
+                            pixels: None,
+                            ..
+                        } | ResourceWatch::Texture { awaiting: true, .. }
+                    )
+                });
+            if preview && !refreshing {
+                continue;
+            }
+            let payloads_pending =
+                shader_pending || preview || resources.iter().any(|r| r.pending(self));
             let inputs = BakeInputs {
                 target_size: [self.list.target.width, self.list.target.height],
                 root_size: [self.list.target.width, self.list.target.height],
                 max_texture_side: self.max_texture_side,
-                is_prefix,
-                backbuffer_crossing: crossing,
+                // An order reservation for an omitted draw only counts while waiting.
+                is_prefix: is_prefix
+                    && (!payloads_pending
+                        || previous.is_none_or(|b| self.previous_is_prefix(b, n)))
+                    && (!refreshing
+                        || payloads_pending
+                        || self.attach[..n].iter().any(|a| !a.parked || a.would_emit)),
+                backbuffer_crossing: if background {
+                    (writes_backbuffer
+                        || (payloads_pending && previous.is_some_and(|b| b.writes_backbuffer)))
+                        && self.outside_reader(state, root, &members)
+                } else {
+                    self.reads_hidden_copy(&members, draws, None)
+                },
                 enclosing_group: self
                     .static_render
                     .environments
@@ -629,16 +845,20 @@ impl Applier {
                     .is_some_and(|e| e.enclosing_group),
                 payloads_pending,
             };
-            // A preview is presentation-only: even the normal missing-payload defer cap must
-            // never freeze its advisory pixels into a static subtree.
-            if self.loading_placeholder == super::LoadingPlaceholder::Preview
-                && resources.iter().any(|r| matches!(r,
-                    ResourceWatch::Texture { hash: Some(_), pixels: None, .. }
-                    | ResourceWatch::Texture { awaiting: true, .. }))
-            {
-                continue;
-            }
-            if self.static_cache.prepare(root, inputs) != Some(BakeDecision::Bake) {
+            let decision =
+                self.static_cache
+                    .prepare_with_wait(root, inputs, shader_pending || refreshing);
+            if decision != Some(BakeDecision::Bake) {
+                if let Some(previous) = self.static_render.previous.remove(&root) {
+                    if decision == Some(BakeDecision::Defer) {
+                        let first = previous.first;
+                        self.static_render.bakes.insert(root, previous);
+                        self.present_static(n, first, state, store);
+                        changed = true;
+                    } else {
+                        self.free_static_image(root, previous);
+                    }
+                }
                 continue;
             }
             let mut side = self.list.clone();
@@ -706,6 +926,9 @@ impl Applier {
             side.group_cells.clear();
             let surface = self.static_id(state, false);
             let texture = self.static_id(state, true);
+            if let Some(previous) = self.static_render.previous.remove(&root) {
+                self.free_static_image(root, previous);
+            }
             side.target.surface = surface;
             side.dirty.all = true;
             side.dirty.draws = true;
@@ -791,6 +1014,8 @@ impl Applier {
                     row,
                     vstart,
                     tail_ops,
+                    writes_backbuffer,
+                    complete: !payloads_pending,
                 },
             );
             self.list.alias_surface(texture, surface);
@@ -802,11 +1027,7 @@ impl Applier {
             self.static_cache.complete_bake(root);
             self.frozen_dirty = true;
             self.sync_frozen(state);
-            self.attach.splice(..n, [first]);
-            self.record_attach_positions();
-            self.assemble(state, store);
-            // Assembly compacts instance slots, including those a later bake will clone.
-            self.write_instances(state, store);
+            self.present_static(n, first, state, store);
             changed = true;
         }
         changed

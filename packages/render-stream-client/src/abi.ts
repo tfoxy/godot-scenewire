@@ -151,6 +151,7 @@ export interface GswRs {
   set_canvas2d_offer?(offered: 0 | 1 | 2 | 3): void;
   /** Pin material TIME; optional so older glue ignores the client option. */
   set_static_shaders?(on: boolean): void;
+  set_static_background?(on: boolean): void;
   set_draw_batching?(mask: number): void;
   /** J1: an apply of no change over the same state, taking emitter buffers set since the last
    * (1: applied). Optional: a core built before it. */

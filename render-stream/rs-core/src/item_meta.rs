@@ -58,6 +58,9 @@ const KEYS: &[&str] = &[
 ];
 const GRANT_KEYS: &[&str] = &["fields", "groups", "meta_keys"];
 
+/// Host-marked decorative subtree eligible for the receiver background hold.
+pub const STATIC_BACKGROUND_GROUP: &str = "scenewire_background_root";
+
 /// A viewer's `item_meta` hello request, and (same shape) a host's grant.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct ItemMetaRequest {

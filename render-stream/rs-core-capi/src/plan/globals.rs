@@ -157,6 +157,30 @@ impl Globals {
         Some(d.code.clone())
     }
 
+    /// Keep declarations even for blocked shaders. A missing value becoming
+    /// available can make the shader drawable without changing the material.
+    pub(super) fn snapshot(
+        &self,
+        st: &ResolvedState,
+        shaders: &BTreeSet<Id>,
+    ) -> BTreeMap<String, Option<Param>> {
+        let mut values = BTreeMap::new();
+        for id in shaders {
+            if let Some(Body {
+                globals: Some(Ok(d)),
+                ..
+            }) = self.bodies.get(id)
+            {
+                for decl in &d.declarations {
+                    values
+                        .entry(decl.name.clone())
+                        .or_insert_with(|| global(st, &decl.name).cloned());
+                }
+            }
+        }
+        values
+    }
+
     /// The textures the sampler globals of `shaders` name. A body that is not read yet may declare
     /// any of them.
     pub(super) fn textures(&self, st: &ResolvedState, shaders: &BTreeSet<Id>) -> BTreeSet<Id> {
@@ -290,7 +314,7 @@ impl Globals {
 }
 
 /// The stream's global of this name.
-fn global<'a>(st: &'a ResolvedState, name: &str) -> Option<&'a Param> {
+pub(super) fn global<'a>(st: &'a ResolvedState, name: &str) -> Option<&'a Param> {
     st.globals.iter().find(|p| &*p.name == name)
 }
 

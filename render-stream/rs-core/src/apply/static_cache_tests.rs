@@ -304,6 +304,358 @@ fn static_cache_backbuffer_crossing_refuses_but_own_copy_is_eligible() {
 }
 
 #[test]
+fn static_cache_rechecks_backbuffer_when_reader_becomes_visible() {
+    for cover in [false, true] {
+        for own_copy in [true, false] {
+            let mut s = screen_fixture(own_copy, false);
+            s.items.get_mut(&Q).unwrap().visible = false;
+            let mut a = screen_run(&s, true, cover);
+            assert_eq!(a.static_cache.stats(P).unwrap().state, StaticState::Baked);
+            consume(&mut a);
+            s.items.get_mut(&Q).unwrap().visible = true;
+            let delta = TxDelta {
+                items_upserted: vec![Q],
+                ..Default::default()
+            };
+            a.apply(&s, &delta, &PayloadStore::default());
+            let stats = a.static_cache.stats(P).unwrap();
+            assert_eq!(stats.bakes, 1);
+            let live = screen_run(&s, false, cover);
+            if own_copy {
+                assert_eq!(stats.state, StaticState::Baked);
+                same_draws(&a.list, 1..2, &live.list, 2..3);
+            } else {
+                assert_eq!(stats.reason, Some(StaticReason::BackbufferCrossing));
+                assert_eq!(stats.state, StaticState::Live);
+                assert!(a.static_render.bakes.is_empty());
+                same_draws(&a.list, 0..3, &live.list, 0..3);
+                assert_eq!(a.list.screen_ops, live.list.screen_ops);
+            }
+        }
+    }
+}
+
+#[test]
+fn static_cache_partial_copy_before_reader() {
+    check_partial_copy(false, false, false);
+}
+
+#[test]
+fn static_cache_partial_copy_before_late_reader() {
+    check_partial_copy(false, true, false);
+}
+
+#[test]
+fn static_cache_partial_copy_on_reader() {
+    check_partial_copy(true, false, false);
+}
+
+#[test]
+fn static_cache_partial_copy_on_late_reader() {
+    check_partial_copy(true, true, false);
+}
+
+#[test]
+fn static_cache_partial_copy_in_later_canvas() {
+    for late in [false, true] {
+        check_partial_copy(false, late, true);
+    }
+}
+
+fn add_reader_copy(s: &mut ResolvedState, own: bool, later_canvas: bool, rect: [f32; 4]) {
+    use super::override_tests::{item, CANVAS};
+    let mut parent = s.items[&Q].parent.unwrap();
+    if later_canvas {
+        let mut canvas = s.canvases[&CANVAS].clone();
+        canvas.id = 2;
+        canvas.layer = 1;
+        canvas.items = vec![Q];
+        s.canvases.get_mut(&CANVAS).unwrap().items = vec![G];
+        parent.id = canvas.id;
+        s.items.get_mut(&Q).unwrap().parent = Some(parent);
+        s.canvases.insert(canvas.id, canvas);
+    }
+    if own {
+        s.items.get_mut(&Q).unwrap().copy_to_backbuffer = Some(rect);
+    } else {
+        let mut copy = item(16, parent, vec![], None);
+        copy.draw_index = Q as i64 - 1;
+        copy.copy_to_backbuffer = Some(rect);
+        let items = &mut s.canvases.get_mut(&parent.id).unwrap().items;
+        items.insert(items.len() - 1, copy.id);
+        s.items.insert(copy.id, copy);
+    }
+}
+
+fn check_partial_copy(own: bool, late: bool, later_canvas: bool) {
+    for rect in [[0., 0., 8., 4.], [650., 0., 8., 4.]] {
+        for cover in [false, true] {
+            let mut s = screen_fixture(false, false);
+            add_reader_copy(&mut s, own, later_canvas, rect);
+            s.items.get_mut(&Q).unwrap().visible = !late;
+            let mut a = screen_run(&s, true, cover);
+            if late {
+                assert_eq!(a.static_cache.stats(P).unwrap().state, StaticState::Baked);
+                consume(&mut a);
+                s.items.get_mut(&Q).unwrap().visible = true;
+                a.apply(
+                    &s,
+                    &TxDelta {
+                        items_upserted: vec![Q],
+                        ..Default::default()
+                    },
+                    &PayloadStore::default(),
+                );
+            }
+            let live = screen_run(&s, false, cover);
+            assert_eq!(live.list.screen_ops.len(), 2);
+            assert_eq!(live.list.screen_ops[0].region, [0, 0, 640, 360]);
+            assert_eq!(
+                live.list.screen_ops[1].region,
+                if rect[0] == 0. { [0, 0, 8, 4] } else { [0; 4] }
+            );
+            assert_live_crossing(&a, &live);
+        }
+    }
+}
+
+fn assert_live_crossing(a: &Applier, live: &Applier) {
+    let stats = a.static_cache.stats(P).unwrap();
+    assert_eq!(
+        (stats.state, stats.reason),
+        (StaticState::Live, Some(StaticReason::BackbufferCrossing))
+    );
+    assert!(a.static_render.bakes.is_empty());
+    assert_eq!(executed(&a.list, None), executed(&live.list, None));
+}
+
+fn frozen_reader(s: &ResolvedState, frozen: Id) -> (Applier, Applier) {
+    let mut a = screen_run(s, false, false);
+    let mut live = screen_run(s, false, false);
+    let freeze = [
+        1., 0., 0., 1., 0., 0., 1., 1., 1., 1., 1., 1., 0., 0., 0., 0.,
+    ];
+    let mut overrides = [freeze, freeze];
+    overrides[0][11] = 2.;
+    a.set_background_overrides(&[P, frozen], overrides.as_flattened(), &[P])
+        .unwrap();
+    live.set_overrides(&[frozen], &freeze).unwrap();
+    let store = PayloadStore::default();
+    a.apply(s, &TxDelta::default(), &store);
+    live.apply(s, &TxDelta::default(), &store);
+    assert_live_crossing(&a, &live);
+    (a, live)
+}
+
+#[test]
+fn static_cache_background_frozen_reader_keeps_cleared_draws() {
+    let mut s = screen_fixture(false, false);
+    let (mut a, mut live) = frozen_reader(&s, Q);
+    let store = PayloadStore::default();
+    let frozen = executed(&live.list, None);
+    consume(&mut a);
+    consume(&mut live);
+
+    let q = s.items.get_mut(&Q).unwrap();
+    q.commands.list.clear();
+    q.content_version += 1;
+    let delta = TxDelta {
+        items_upserted: vec![Q],
+        items_commands: vec![Q],
+        ..Default::default()
+    };
+    a.apply(&s, &delta, &store);
+    live.apply(&s, &delta, &store);
+    assert_eq!(executed(&live.list, None), frozen);
+    assert_live_crossing(&a, &live);
+}
+
+#[test]
+fn static_cache_background_removed_reader_under_frozen_parent() {
+    use super::override_tests::{in_item, item, CANVAS};
+    const R: Id = 16;
+    let mut s = screen_fixture(false, false);
+    let parent = s.items[&Q].parent.unwrap();
+    s.items.insert(R, item(R, parent, vec![Q], None));
+    s.items.get_mut(&Q).unwrap().parent = Some(in_item(R));
+    s.canvases.get_mut(&CANVAS).unwrap().items = vec![G, R];
+    let (mut a, mut live) = frozen_reader(&s, R);
+    let frozen = executed(&live.list, None);
+    assert_eq!(live.list.draws.len(), 3);
+
+    s.items.remove(&Q);
+    s.items.get_mut(&R).unwrap().children.clear();
+    let mut delta = TxDelta {
+        items_upserted: vec![R],
+        items_removed: vec![Q],
+        ..Default::default()
+    };
+    let store = PayloadStore::default();
+    for _ in 0..70 {
+        for receiver in [&mut a, &mut live] {
+            consume(receiver);
+            receiver.apply(&s, &delta, &store);
+        }
+        assert_eq!(executed(&live.list, None), frozen);
+        assert_live_crossing(&a, &live);
+        delta = TxDelta::default();
+    }
+}
+
+#[test]
+fn static_cache_partial_copy_at_tail_does_not_replace_hidden_copy() {
+    let mut s = screen_fixture(false, false);
+    let mut tail = super::override_tests::item(16, super::override_tests::in_item(P), vec![], None);
+    tail.draw_index = 30;
+    tail.copy_to_backbuffer = Some([0., 0., 8., 4.]);
+    s.items.get_mut(&P).unwrap().children.push(tail.id);
+    s.items.insert(tail.id, tail);
+    s.items.get_mut(&Q).unwrap().material = None;
+    let mut a = screen_run(&s, true, false);
+    assert_eq!(a.static_render.bakes[&P].tail_ops.len(), 1);
+    consume(&mut a);
+    s.items.get_mut(&Q).unwrap().material = Some(40);
+    a.apply(
+        &s,
+        &TxDelta {
+            items_upserted: vec![Q],
+            ..Default::default()
+        },
+        &PayloadStore::default(),
+    );
+    assert_live_crossing(&a, &screen_run(&s, false, false));
+}
+
+fn grouped_screen_fixture() -> ResolvedState {
+    let mut s = screen_fixture(false, false);
+    s.items.remove(&15);
+    let root = s.items.get_mut(&P).unwrap();
+    root.children = vec![C1, C2];
+    root.canvas_group = Some(CanvasGroup {
+        mode: CanvasGroupMode::Transparent,
+        clear_margin: 0.,
+        fit_empty: true,
+        fit_margin: 0.,
+        blur_mipmaps: false,
+    });
+    s
+}
+
+fn check_group_copy(later_canvas: bool, shrink: bool) {
+    let mut s = grouped_screen_fixture();
+    let partial = [0., 0., 8., 4.];
+    let initial = if shrink { [0.; 4] } else { partial };
+    add_reader_copy(&mut s, false, later_canvas, initial);
+    s.items.get_mut(&Q).unwrap().visible = !shrink;
+    let mut a = screen_run(&s, false, false);
+    background(&mut a);
+    let store = PayloadStore::default();
+    a.apply(&s, &TxDelta::default(), &store);
+    if shrink {
+        assert_eq!(a.static_cache.stats(P).unwrap().state, StaticState::Baked);
+        consume(&mut a);
+        s.items.get_mut(&16).unwrap().copy_to_backbuffer = Some(partial);
+        s.items.get_mut(&Q).unwrap().visible = true;
+        a.apply(
+            &s,
+            &TxDelta {
+                items_upserted: vec![16, Q],
+                ..Default::default()
+            },
+            &store,
+        );
+    }
+    let live = screen_run(&s, false, false);
+    assert_eq!(live.list.screen_ops[0].kind, ScreenOpKind::Clear);
+    assert_eq!(live.list.screen_ops[1].region, [0, 0, 8, 4]);
+    assert_live_crossing(&a, &live);
+}
+
+#[test]
+fn static_cache_background_group_before_partial_copy() {
+    check_group_copy(false, false);
+}
+
+#[test]
+fn static_cache_background_group_before_shrinking_copy() {
+    check_group_copy(false, true);
+}
+
+#[test]
+fn static_cache_background_group_before_later_canvas_copy() {
+    check_group_copy(true, false);
+}
+
+#[test]
+fn static_cache_background_refuses_even_a_readers_own_whole_copy() {
+    let s = screen_fixture(true, false);
+    let mut a = screen_run(&s, false, false);
+    background(&mut a);
+    a.apply(&s, &TxDelta::default(), &PayloadStore::default());
+    assert_live_crossing(&a, &screen_run(&s, false, false));
+}
+
+#[test]
+fn static_cache_partial_copy_during_waiting_refresh() {
+    check_waiting_copy(screen_fixture(false, false));
+}
+
+#[test]
+fn static_cache_background_group_during_waiting_refresh() {
+    check_waiting_copy(grouped_screen_fixture());
+}
+
+fn check_waiting_copy(mut s: ResolvedState) {
+    let q = s.items.get_mut(&Q).unwrap();
+    q.visible = false;
+    q.copy_to_backbuffer = Some([0., 0., 8., 4.]);
+    let mut a = screen_run(&s, false, false);
+    let mut live = screen_run(&s, false, false);
+    background(&mut a);
+    a.apply(&s, &TxDelta::default(), &PayloadStore::default());
+    assert_eq!(a.static_cache.stats(P).unwrap().state, StaticState::Baked);
+    consume(&mut a);
+
+    // Only the previous picture contains a copy. The replacement needs a texture.
+    let (mut textured, _, hash) = payload_fixture(false);
+    s.textures = textured.textures;
+    let mut child = textured.items.remove(&C1).unwrap();
+    child.id = 16;
+    s.items.insert(child.id, child);
+    s.items.remove(&C1);
+    let root = s.items.get_mut(&P).unwrap();
+    root.canvas_group = None;
+    root.children = vec![16, C2];
+    let mut removed = vec![C1];
+    if s.items.remove(&15).is_some() {
+        removed.push(15);
+    }
+    a.defer(hash);
+    live.defer(hash);
+    let delta = TxDelta {
+        items_upserted: vec![P, 16],
+        items_commands: vec![16],
+        items_removed: removed,
+        textures_upserted: vec![5],
+        ..Default::default()
+    };
+    let store = PayloadStore::default();
+    a.apply(&s, &delta, &store);
+    live.apply(&s, &delta, &store);
+    assert_eq!(a.static_cache.stats(P).unwrap().state, StaticState::Pending);
+    assert!(a.static_render.bakes.contains_key(&P));
+    consume(&mut a);
+    s.items.get_mut(&Q).unwrap().visible = true;
+    let show = TxDelta {
+        items_upserted: vec![Q],
+        ..Default::default()
+    };
+    a.apply(&s, &show, &store);
+    live.apply(&s, &show, &store);
+    assert_live_crossing(&a, &live);
+}
+
+#[test]
 fn static_cache_drawless_copy_at_boundary_stays_after_quad() {
     let s = screen_fixture(false, true);
     let mut a = screen_run(&s, true, false);
@@ -901,6 +1253,203 @@ fn payload_fixture(mesh: bool) -> (ResolvedState, PayloadStore, Hash) {
     };
     s.items.get_mut(&G).unwrap().commands.list.clear();
     (s, store, hash)
+}
+
+pub(super) fn background(a: &mut Applier) {
+    a.set_background_overrides(
+        &[P],
+        &[
+            1., 0., 0., 1., 0., 0., 1., 1., 1., 1., 1., 2., 0., 0., 0., 0.,
+        ],
+        &[P],
+    )
+    .unwrap();
+}
+
+#[test]
+fn static_cache_background_wait_checks_shown_draw_order() {
+    check_waiting_order(1, false);
+}
+
+#[test]
+fn static_cache_background_wait_checks_shown_tree_order_at_equal_z() {
+    check_waiting_order(2, true);
+}
+
+fn waiting_picture(mut s: ResolvedState, earlier: bool) -> (ResolvedState, Applier, Applier) {
+    s.items.get_mut(&C2).unwrap().z_index = 2;
+    s.items.get_mut(&Q).unwrap().z_index = 3;
+    if earlier {
+        s.items.get_mut(&Q).unwrap().draw_index = -1;
+        s.canvases
+            .get_mut(&super::override_tests::CANVAS)
+            .unwrap()
+            .items
+            .reverse();
+    }
+    let mut a = applier();
+    let mut live = applier();
+    background(&mut a);
+    let store = PayloadStore::default();
+    let mut initial = full_delta(&s);
+    initial.canvases_upserted = s.canvases.keys().copied().collect();
+    for receiver in [&mut a, &mut live] {
+        receiver.cover_walk = false;
+        receiver.apply(&s, &initial, &store);
+        consume(receiver);
+    }
+    assert_eq!(a.static_cache.stats(P).unwrap().state, StaticState::Baked);
+
+    // Replace the high draw with a low one whose texture is still missing.
+    let (mut textured, _, hash) = payload_fixture(false);
+    s.textures = textured.textures;
+    let mut child = textured.items.remove(&C1).unwrap();
+    child.id = 16;
+    s.items.insert(child.id, child);
+    s.items.remove(&C2);
+    s.items.get_mut(&P).unwrap().children[1] = 16;
+    let delta = TxDelta {
+        items_upserted: vec![P, 16],
+        items_commands: vec![16],
+        items_removed: vec![C2],
+        textures_upserted: vec![5],
+        ..Default::default()
+    };
+    for receiver in [&mut a, &mut live] {
+        receiver.defer(hash);
+        receiver.apply(&s, &delta, &store);
+        consume(receiver);
+    }
+    assert_eq!(a.static_cache.stats(P).unwrap().state, StaticState::Pending);
+    assert!(a.static_render.bakes.contains_key(&P));
+    (s, a, live)
+}
+
+fn check_waiting_order(z: i64, earlier: bool) {
+    let (mut s, mut a, mut live) = waiting_picture(prefix(), earlier);
+    let store = PayloadStore::default();
+    s.items.get_mut(&Q).unwrap().z_index = z;
+    let moved = TxDelta {
+        items_upserted: vec![Q],
+        ..Default::default()
+    };
+    a.apply(&s, &moved, &store);
+    live.apply(&s, &moved, &store);
+    let stats = a.static_cache.stats(P).unwrap();
+    assert_eq!(
+        (stats.state, stats.reason),
+        (StaticState::Live, Some(StaticReason::NotPrefix))
+    );
+    assert!(a.static_render.bakes.is_empty());
+    assert_eq!(executed(&a.list, None), executed(&live.list, None));
+}
+
+#[test]
+fn static_cache_background_wait_checks_order_after_canvas_move() {
+    use super::override_tests::CANVAS;
+    const LOWER: Id = 2;
+    for z in [3, 1] {
+        let mut s = prefix();
+        let mut lower = s.canvases[&CANVAS].clone();
+        lower.id = LOWER;
+        lower.layer = -1;
+        lower.items.clear();
+        s.canvases.insert(LOWER, lower);
+        let (mut s, mut a, mut live) = waiting_picture(s, false);
+        let old = a.static_render.bakes[&P].texture;
+        s.canvases.get_mut(&CANVAS).unwrap().items.clear();
+        s.canvases.get_mut(&LOWER).unwrap().items = vec![G, Q];
+        for id in [G, Q] {
+            s.items.get_mut(&id).unwrap().parent.as_mut().unwrap().id = LOWER;
+        }
+        s.items.get_mut(&Q).unwrap().z_index = z;
+        let moved = TxDelta {
+            canvases_upserted: vec![CANVAS, LOWER],
+            items_upserted: vec![G, Q],
+            ..Default::default()
+        };
+        let store = PayloadStore::default();
+        a.apply(&s, &moved, &store);
+        live.apply(&s, &moved, &store);
+        let stats = a.static_cache.stats(P).unwrap();
+        if z == 3 {
+            assert_eq!((stats.state, stats.reason), (StaticState::Pending, None));
+            assert_eq!(a.list.draws[0].texture, old);
+        } else {
+            assert_eq!(
+                (stats.state, stats.reason),
+                (StaticState::Live, Some(StaticReason::NotPrefix))
+            );
+            assert!(a.static_render.bakes.is_empty());
+            assert_eq!(executed(&a.list, None), executed(&live.list, None));
+        }
+    }
+}
+
+#[test]
+fn static_cache_background_keeps_complete_quad_until_replacement_arrives() {
+    let (mut s, mut store, hash) = payload_fixture(false);
+    s.items.get_mut(&C2).unwrap().commands.list.clear();
+    let mut a = applier();
+    a.cover_walk = false;
+    background(&mut a);
+    let mut d = full_delta(&s);
+    d.textures_upserted.push(5);
+    a.apply(&s, &d, &store);
+    let old = a.static_render.bakes[&P].texture;
+    let surface = a.static_render.bakes[&P].surface;
+    let quad = a.list.draws[0];
+    assert_eq!(quad.texture, old);
+    consume(&mut a);
+
+    let new = 100;
+    let mut child = s.items.remove(&C1).unwrap();
+    child.id = new;
+    s.items.insert(new, child);
+    s.items.get_mut(&P).unwrap().children[0] = new;
+    let next_hash = Hash([10; 32]);
+    let t = s.textures.get_mut(&5).unwrap();
+    t.version += 1;
+    t.hash = Some(next_hash);
+    a.defer(next_hash);
+    let mut d = TxDelta {
+        items_removed: vec![C1],
+        items_upserted: vec![P, new],
+        textures_upserted: vec![5],
+        ..Default::default()
+    };
+    let frees = |a: &Applier| {
+        a.list
+            .texture_ops
+            .iter()
+            .filter(|op| matches!(op, TextureOp::Free { id } if *id == old))
+            .count()
+    };
+    for _ in 0..=super::static_cache::STATIC_DEFER_FRAMES + 2 {
+        a.apply(&s, &d, &store);
+        d = TxDelta::default();
+        assert_eq!(a.static_cache.stats(P).unwrap().state, StaticState::Pending);
+        assert_eq!(a.static_cache.stats(P).unwrap().bakes, 1);
+        assert_eq!(a.static_copy_textures().collect::<Vec<_>>(), [old]);
+        assert_eq!(a.list.draws[0], quad);
+        assert_eq!(a.list.draws.len(), 2);
+        assert_eq!(frees(&a), 0);
+        assert!(a.surfaces.as_ref().unwrap().freed().is_empty());
+        consume(&mut a);
+    }
+    store
+        .textures
+        .insert(next_hash, store.textures[&hash].clone());
+    assert!(a.revisit(&s, &store));
+    assert_eq!(a.static_cache.stats(P).unwrap().bakes, 2);
+    assert_eq!(frees(&a), 1);
+    let set = a.surfaces.as_ref().unwrap();
+    assert_eq!(set.freed(), &[surface]);
+    assert_eq!(set.passes().next().unwrap().0.draws[0].texture, 5);
+    consume(&mut a);
+    a.apply(&s, &TxDelta::default(), &store);
+    assert_eq!(a.static_cache.stats(P).unwrap().bakes, 2);
+    assert_eq!(frees(&a), 0);
 }
 
 #[test]

@@ -38,6 +38,9 @@ impl GswRs {
         self.prefix_memo.reset_hits();
         if let Some(ablation) = self.opts.ablation.as_mut() { ablation.reset_totals(); }
         self.validator = None;
+        if let Some(background) = self.static_background.as_mut() {
+            background.roots.clear();
+        }
         if let Some(m) = self.movement.as_mut() { m.invalidate(); }
         self.pick_snapshot = PickSnapshotCache::default();
         self.deferred_frees.clear();
@@ -128,7 +131,9 @@ impl GswRs {
                 use render_stream_core::item_meta::{ItemMetaAsk, ItemMetaRequest, V2_FIELDS};
                 ItemMetaAsk::Asked(ItemMetaRequest {
                     fields: V2_FIELDS.iter().map(|name| name.to_string()).collect(),
-                    groups: Vec::new(),
+                    groups: if self.static_background.is_some() {
+                        vec![render_stream_core::item_meta::STATIC_BACKGROUND_GROUP.into()]
+                    } else { Vec::new() },
                     meta_keys: Vec::new(),
                 })
             } else {
@@ -439,6 +444,7 @@ impl GswRs {
         } else {
             &self.data[a..b]
         };
+        let item_meta_changed = v.item_meta_pending().is_some();
         let item_meta_pending = v.item_meta_pending().map(|record| {
             (!record.full).then(|| record.items.iter().map(|(id, _)| *id).collect::<Vec<_>>())
         });
@@ -498,6 +504,12 @@ impl GswRs {
             Accepted::ResourceUnhint { .. } => ACCEPT_RESOURCE_UNHINT,
             Accepted::LoadingPreview { .. } => ACCEPT_LOADING_PREVIEW,
             Accepted::Transaction => {
+                if let Some(background) = self.static_background.as_mut() {
+                    if background.enabled {
+                        if item_meta_changed { background.observe(v.item_meta()); }
+                        background.roots.retain(|id| v.state().items.contains_key(id));
+                    }
+                }
                 // Observe intermediate identity breaks even when this picture is folded away.
                 if let Some(m) = self.movement.as_mut() {
                     m.observe(v.state(), v.item_meta(), v.session());
@@ -843,7 +855,7 @@ impl GswRs {
         if let Some(m) = self.movement.as_mut() {
             m.invalidate();
             if let Some(a) = self.applier.as_mut() {
-                if let Err(error) = m.install(a) {
+                if let Err(error) = static_background::install_movement(self.static_background.as_ref(), self.validator.as_ref(), m, a) {
                     self.error = error;
                 }
                 self.refresh_overrides();
@@ -974,6 +986,9 @@ impl GswRs {
         self.flipbook_picture = false;
         self.needed_flipbook_count = 0;
         self.validator = None;
+        if let Some(background) = self.static_background.as_mut() {
+            background.roots.clear();
+        }
         if let Some(m) = self.movement.as_mut() { m.invalidate(); }
         self.pick_snapshot = PickSnapshotCache::default();
         self.query.gen += 1;

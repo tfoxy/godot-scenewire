@@ -1559,6 +1559,12 @@ row and replaces it in full. Remove rows when their items leave the
 resolved state. A metadata record is immediately adjacent to its
 transaction, which must contain every referenced item in resolved state.
 
+The group name [`scenewire_background_root`](streaming-host.md#marking-a-decorative-background)
+marks the root of a decorative subtree that a receiver may hold still. Receivers that offer
+this switch request the name in `item_meta.groups` at hello, even when starting with the
+switch off. Membership uses the ordinary group mask. A missing grant or mark leaves the
+background live. Switching during play is local and sends no new request.
+
 ## Tween record
 
 ```text

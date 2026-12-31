@@ -334,6 +334,37 @@ host's clear colour and blending unchanged. The executor uses an alpha-enabled, 
 WebGL2 context and an RGBA8 root target for 8-bit alpha coverage. Only the root canvas changes; non-root viewport surfaces keep their host clears.
 The option does not change the wire or require a host restart.
 
+## Static background
+
+The background draws live by default. Pass `staticBackground: true` to
+`createRenderStreamClient` or `createRenderStreamWorkerClient` to hold it on this device.
+To start live and allow switching later, pass `staticBackground: false`.
+Both values request the `scenewire_background_root` group in the connection hello. Omitting
+the option leaves the feature off and makes `client.setStaticBackground(on)` a no-op.
+An older Wasm core without this feature refuses to start with either value. Update the core
+with the client or omit the option.
+
+The host marks the background's root `CanvasItem` with that Godot group and grants `groups`
+in `GRC_ITEM_META`. Call `client.setStaticBackground(true)` to hold the subtree as a single
+texture. Animations, shader effects and particles inside it stand still regardless of
+`staticShaders` and `staticParticles`. Everything outside keeps its own settings. Call
+`client.setStaticBackground(false)` to resume live drawing from current scene state. The
+method is optional on the `RenderStreamClient` interface for test doubles.
+
+The receiver refreshes the picture when the subtree structure, inherited drawing state,
+target or resource availability changes. If the target stays the same and the subtree
+remains eligible, the last complete picture stays visible while the replacement waits
+for resources or shader programs. The subtree must draw first after the clear, with
+nothing interleaved. Drawing stays live if a screen read depends on pixels across that
+boundary, a canvas group encloses the subtree, refreshes are too frequent or the texture
+exceeds size or memory limits.
+`MovementReceiver` works alongside this option. While it overrides an item in the subtree,
+the background draws live.
+
+Check `client.stats().staticCache`. An empty `background.markedRoots` means the host granted
+no matching group or supplied no marked root. The `roots` entries report `pending`, `baked`
+or `live`, with a fallback `reason` when available.
+
 ## Static GPU particles
 
 `staticParticles: true` warms each GPU emitter to a representative frame, uploads it once, and

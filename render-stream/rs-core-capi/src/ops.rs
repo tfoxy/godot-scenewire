@@ -5,7 +5,8 @@
 //! is two words (low, high), a bool is 0 or 1, a byte string is (offset, length) into the op
 //! buffer's arena, and a RID is a [`RidRef`]. Variable-length float and int arrays are a count
 //! word then the values. The opcode numbers and operand layouts are mirrored by hand in
-//! `receiver/ext/rs_core_capi.h`; `OP_COUNT` is checked at session start on both sides.
+//! `receiver/ext/rs_core_capi.h`. Both sides check the base `OP_COUNT` at session start.
+//! The optional background operations require explicit opt-in before the session.
 //!
 //! Resources are never named by RID here: every RID the shim creates goes into a per-kind table at
 //! the handle the planner chose, so the planner never needs a RID value back.
@@ -131,6 +132,11 @@ macro_rules! opcodes {
 
 #[cfg(test)]
 fn compare_cpp_opcodes(header: &str, expected: &[(&str, u32)]) -> Result<(), String> {
+    compare_cpp_table(header, "Op", expected)
+}
+
+#[cfg(test)]
+fn compare_cpp_table(header: &str, table: &str, expected: &[(&str, u32)]) -> Result<(), String> {
     let mut code = header
         .lines()
         .map(|line| line.split_once("//").map_or(line, |(code, _)| code))
@@ -157,18 +163,18 @@ fn compare_cpp_opcodes(header: &str, expected: &[(&str, u32)]) -> Result<(), Str
         code = code.replace(mark, &format!(" {mark} "));
     }
     let tokens: Vec<_> = code.split_ascii_whitespace().collect();
-    let opening = ["enum", "Op", ":", "uint32_t", "{"];
+    let opening = ["enum", table, ":", "uint32_t", "{"];
     let mut openings = tokens
         .windows(opening.len())
         .enumerate()
         .filter_map(|(index, window)| (window == opening).then_some(index));
     let start = openings
         .next()
-        .ok_or("missing `enum Op : uint32_t {` in rs_core_capi.h")?;
+        .ok_or_else(|| format!("missing `enum {table} : uint32_t {{` in rs_core_capi.h"))?;
     let count = 1 + openings.count();
     if count != 1 {
         return Err(format!(
-            "found {count} `enum Op : uint32_t {{` declarations in rs_core_capi.h. Expected exactly one."
+            "found {count} `enum {table} : uint32_t {{` declarations in rs_core_capi.h. Expected exactly one."
         ));
     }
     let body = &tokens[start + opening.len()..];
@@ -176,7 +182,7 @@ fn compare_cpp_opcodes(header: &str, expected: &[(&str, u32)]) -> Result<(), Str
         .iter()
         .position(|token| matches!(*token, "{" | "}" | ";"))
         .filter(|&end| body[end..].starts_with(&["}", ";"]))
-        .ok_or("missing `};` after enum Op in rs_core_capi.h")?;
+        .ok_or_else(|| format!("missing `}};` after enum {table} in rs_core_capi.h"))?;
     let body = &body[..end];
     let body = body.strip_suffix(&[","]).unwrap_or(body);
     let mut entries = body.split(|&token| token == ",");
@@ -191,14 +197,14 @@ fn compare_cpp_opcodes(header: &str, expected: &[(&str, u32)]) -> Result<(), Str
                 entry.join(" ")
             };
             return Err(format!(
-                "C++ enum Op entry {}: expected {name} = {value}, found {actual}",
+                "C++ enum {table} entry {}: expected {name} = {value}, found {actual}",
                 index + 1
             ));
         }
     }
     if let Some(extra) = entries.next() {
         return Err(format!(
-            "C++ enum Op entry {}: expected end of enum, found {:?}",
+            "C++ enum {table} entry {}: expected end of enum, found {:?}",
             expected.len() + 1,
             extra.join(" ")
         ));
@@ -417,6 +423,39 @@ opcodes! {
     Texture2dUpload = 98,
     // texture handle, u32 slot: the slot's texture becomes this handle's
     Texture2dAdopt = 99,
+}
+
+/// Opt-in extension to the base shim. Only a caller that requests static
+/// backgrounds can receive these commands in its ordinary operation buffer.
+#[repr(u32)]
+pub enum BackgroundOp {
+    // Private canvas, backing width/height, stretch6, canvas xform6, clear4,
+    // cull mask, snap transforms/vertices (0 off, 1 on, 2 inherit owner), default filter/repeat, u64 ticket.
+    // Draw once. Keep the live prefix or previous image until BackgroundShow.
+    Bake = 256,
+    // Present the completed update as an unfiltered, unblended prefix.
+    Show = 257,
+    // Drop the display and its viewport. The planner owns the private canvas.
+    Release = 258,
+    // Withdraw an update before drawing, preserving the displayed image.
+    Cancel = 259,
+}
+
+const _: () = assert!(OP_COUNT <= BackgroundOp::Bake as u32);
+
+#[test]
+fn static_background_opcodes_match_cpp_header() {
+    compare_cpp_table(
+        include_str!("../../receiver/ext/rs_core_capi.h"),
+        "BackgroundOp",
+        &[
+            ("BackgroundBake", BackgroundOp::Bake as u32),
+            ("BackgroundShow", BackgroundOp::Show as u32),
+            ("BackgroundRelease", BackgroundOp::Release as u32),
+            ("BackgroundCancel", BackgroundOp::Cancel as u32),
+        ],
+    )
+    .unwrap();
 }
 
 // PM6a: the `which` operand of the generic particles setters (mirrored in rs_core_capi.h).

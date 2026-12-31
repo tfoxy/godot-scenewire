@@ -400,7 +400,8 @@ pub(super) const WHITE: [f32; 4] = [1.0; 4];
 pub(super) const Z_MIN: i64 = -4096;
 pub(super) const Z_MAX: i64 = 4096;
 
-pub(super) fn absolute_z(parent_z: i64, it: &Item) -> i64 {
+/// Resolve the item's z in its canvas, including Godot's per-level clamp.
+pub fn absolute_z(parent_z: i64, it: &Item) -> i64 {
     if it.z_relative {
         (parent_z + it.z_index).clamp(Z_MIN, Z_MAX)
     } else {

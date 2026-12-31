@@ -405,6 +405,17 @@ var static_particles: bool = false:
 		static_particles = value
 		if _applier != null:
 			_applier.set_static_particles(value)
+## Assign before connecting, even when starting off, to request the background group.
+## Leave unset to omit it. A first assignment after negotiation cannot change that session.
+var _background_requested: bool = false
+var static_background: bool = false:
+	set(value):
+		if _applier != null and not _applier.set_static_background(value, get_viewport()):
+			return
+		_background_requested = true
+		static_background = value
+		if _client != null:
+			_client.request_background = true
 ## Offer `canvas2d` to the host (also RS_RECEIVER_CANVAS2D=1): global shader parameters, canvas
 ## texture maps and the root view. Set before adding the receiver to the tree. A file replay takes
 ## the grant from its session record whatever this says.
@@ -2887,8 +2898,7 @@ func _receive_binary(message: PackedByteArray) -> void:
 					RenderingServer.set_render_loop_enabled(true)
 			_log("end record after %d transactions" % _applier.transactions)
 		"item_meta":
-			# TAG1: this receiver never asks for item_meta (no hello key); a record is still
-			# validated and held by the core for its transaction. Nothing to apply, no ack.
+			# The core validates and holds metadata for its transaction. No separate ack.
 			pass
 		"input_echo":
 			# Input echo: the core's matcher took the ready or echo record. Nothing to apply, no ack.
@@ -4043,6 +4053,8 @@ func _new_applier() -> void:
 		_applier.set_static_shaders(true)
 	if static_particles:
 		_applier.set_static_particles(true)
+	if _background_requested:
+		_applier.set_static_background(static_background, get_viewport())
 	_applier.set_digest_policy(2 if _digest_none else 0)
 	_applier.set_summary_uploads(_log_mode == "summary")
 	_apply_delivery()
@@ -4576,6 +4588,10 @@ func movement_pick(point: Vector2, handle: String = "") -> Dictionary:
 	return result if result is Dictionary else {}
 
 
+func static_background_stats() -> Dictionary:
+	return _applier.static_background_stats() if _applier != null and _background_requested else {}
+
+
 func movement_clear() -> void:
 	_movement({"op": "clear"})
 
@@ -4583,6 +4599,7 @@ func movement_clear() -> void:
 func _make_live_client() -> RsLiveClient:
 	var client := RsLiveClient.new()
 	client.movement_active = _movement_active
+	client.request_background = _background_requested
 	client.input_echo_active = _echo_run > 0
 	client.input_echo_ended.connect(_echo_end_session)
 	return client
@@ -4744,7 +4761,7 @@ func _native_hello_facts() -> Dictionary:
 		"textureEncodings": _hello_texture_encodings(), "gpuFormats": _gpu_formats,
 		"receiver": "godot-receiver", "receiverKind": "native", "inboundBufferBytes": _inbound_bytes,
 		"manifestSha256": null if _manifest_sha256 == "" else _manifest_sha256, "liveCoding": _live_coding,
-		"itemMeta": {"fields": ["instance_id", "mouse_filter"] if _movement_active else ["mouse_filter"], "groups": [], "meta_keys": []},
+		"itemMeta": RsLiveClient.item_meta_request(_movement_active, _background_requested),
 		"inputEcho": _client != null and _client.descriptor.get("inputEcho") == true,
 	}
 	if _rigid3d != null:

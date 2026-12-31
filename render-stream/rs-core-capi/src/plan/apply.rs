@@ -100,7 +100,7 @@ impl Planner {
     /// CanvasTexture, when the host is preparing the ASTC variant this receiver takes, or Godot
     /// refused the upload and its fallback has not arrived, and nothing is resident. A draw waits
     /// for the maps too: a map bound after the first draw would change what that draw sampled.
-    fn awaited_image(&self, st: &ResolvedState, id: Id) -> Option<Id> {
+    pub(super) fn awaited_image(&self, st: &ResolvedState, id: Id) -> Option<Id> {
         let e = st.textures.get(&id)?;
         match (e.kind, e.status) {
             (TextureKind::Canvas, EntryStatus::Ok) => canvas_channels(e.canvas.as_ref()?)
@@ -176,6 +176,7 @@ impl Planner {
         failed: &[(u32, bool)],
         ops: &mut OpBuf,
     ) -> Vec<Hash> {
+        self.cancel_failed_bake(failed, ops);
         let ops_before = ops.rs_calls;
         let mut refused = Vec::new();
         let mut lost: BTreeSet<Id> = BTreeSet::new();
@@ -281,7 +282,7 @@ impl Planner {
         (true, RidRef::Texture(t.handle), "")
     }
 
-    fn container_rid(&self, c: Option<Container>) -> RidRef {
+    pub(super) fn container_rid(&self, c: Option<Container>) -> RidRef {
         match c {
             None => RidRef::None,
             Some(Container::Canvas(id)) => self.canvases[&id].rid,
@@ -1072,12 +1073,14 @@ impl Planner {
             if wire == current {
                 continue;
             }
-            let rid = RidRef::Item(self.items[&id].handle);
-            let parent_rid = self.container_rid(wire);
-            ops.op(Op::ItemSetParent, 1);
-            ops.rid(rid);
-            ops.rid(parent_rid);
-            c.reparented += 1;
+            if self.private_root() != Some(id) {
+                let rid = RidRef::Item(self.items[&id].handle);
+                let parent_rid = self.container_rid(wire);
+                ops.op(Op::ItemSetParent, 1);
+                ops.rid(rid);
+                ops.rid(parent_rid);
+                c.reparented += 1;
+            }
             if let Some(old) = current {
                 if let Some(list) = self.children_of(old) {
                     if let Some(at) = list.iter().position(|x| *x == id) {
@@ -1124,11 +1127,15 @@ impl Planner {
             let Some(first) = first else { continue };
             let container_rid = self.container_rid(Some(key));
             for &child in &wire[first..] {
-                let child_rid = RidRef::Item(self.items[&child].handle);
-                ops.op(Op::ItemSetParent, 1);
-                ops.rid(child_rid);
-                ops.rid(container_rid);
-                c.reparented += 1;
+                // The private canvas owns the held root until release restores
+                // this logical order, including every sibling following it.
+                if self.private_root() != Some(child) {
+                    let child_rid = RidRef::Item(self.items[&child].handle);
+                    ops.op(Op::ItemSetParent, 1);
+                    ops.rid(child_rid);
+                    ops.rid(container_rid);
+                    c.reparented += 1;
+                }
                 let current = self.children_of(key).unwrap();
                 if let Some(at) = current.iter().position(|x| *x == child) {
                     current.remove(at);

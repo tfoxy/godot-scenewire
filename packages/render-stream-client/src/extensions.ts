@@ -465,8 +465,11 @@ export function invertAffine(t: Affine2D): Affine2D {
 }
 
 /** The union of the extensions' wants, or null when none asks. */
+export const STATIC_BACKGROUND_GROUP = "scenewire_background_root";
+
 export function mergeWants(
   exts: readonly RenderStreamExtension[],
+  staticBackground = false,
 ): ItemMetaRequestJson | null {
   let asked = false;
   const fields = new Set<ItemMetaField>();
@@ -480,7 +483,9 @@ export function mergeWants(
     for (const g of w.groups ?? []) if (!groups.includes(g)) groups.push(g);
     for (const k of w.metaKeys ?? []) if (!keys.includes(k)) keys.push(k);
   }
-  if (!asked) return null;
+  if (staticBackground && !groups.includes(STATIC_BACKGROUND_GROUP))
+    groups.push(STATIC_BACKGROUND_GROUP);
+  if (!asked && !staticBackground) return null;
   return {
     fields: FIELDS.filter((f) => fields.has(f)),
     groups,
@@ -877,8 +882,11 @@ export class ExtensionHost {
   redraws = 0;
   copies = 0;
 
-  constructor(private readonly exts: readonly RenderStreamExtension[]) {
-    this.request = mergeWants(exts);
+  constructor(
+    private readonly exts: readonly RenderStreamExtension[],
+    staticBackground = false,
+  ) {
+    this.request = mergeWants(exts, staticBackground);
     this.listensRemoved = exts.some((e) => e.onItemsRemoved !== undefined);
     this.drawers = exts.filter((e) => e.beforeDraw !== undefined);
     const query: ItemQuery & RawItemQuery & BatchItemQuery = {

@@ -455,6 +455,24 @@ impl Core {
         v.str(&kind);
     }
 
+    /// Naming the option before the session opts into metadata even when starting off.
+    pub fn set_static_background(&mut self, enabled: bool) -> bool {
+        if self.validator.is_some() && self.planner.background.is_none() {
+            return false;
+        }
+        self.ops.clear();
+        let background = self.planner.background.get_or_insert_with(Default::default);
+        background.enabled = enabled;
+        if enabled {
+            if let Some(v) = &self.validator {
+                background.observe(v.item_meta());
+            }
+        } else {
+            self.planner.release_background(&mut self.ops);
+        }
+        true
+    }
+
     /// The session record at `offset` of `data` (a new stream: the validator restarts), of a
     /// render-stream/24 stream, whose magic the caller has checked. Writes
     /// `{record: {offset, byte_length, sha256, meta_json, blocks}, errors, kind}`.
@@ -506,10 +524,19 @@ impl Core {
             early_prune: false,
             no_predict_reset: self.w11_sab.no_predict_reset,
             canvas2d: Some(u8::from(self.canvas2d_enabled)),
+            // Recordings may include unrelated grants. Only movement requires a
+            // specific request shape. Background discovery looks up its group by name.
             item_meta: if self.movement.is_some() {
-                use render_stream_core::item_meta::{ItemMetaAsk, ItemMetaRequest, V2_FIELDS};
+                use render_stream_core::item_meta::{
+                    ItemMetaAsk, ItemMetaRequest, STATIC_BACKGROUND_GROUP, V2_FIELDS,
+                };
                 ItemMetaAsk::Asked(ItemMetaRequest {
                     fields: V2_FIELDS.iter().map(|name| name.to_string()).collect(),
+                    groups: if self.planner.background.is_some() {
+                        vec![STATIC_BACKGROUND_GROUP.into()]
+                    } else {
+                        vec![]
+                    },
                     ..Default::default()
                 })
             } else {
@@ -592,6 +619,18 @@ impl Core {
         self.ops.clear();
         let v = self.validator.as_ref().expect("a session");
         let s = v.session();
+        if self.planner.background.is_some() {
+            self.planner.release_background(&mut self.ops);
+            let size = s.viewport.presentation_size.unwrap_or(s.viewport.logical_size);
+            let view = RootView {
+                canvas_cull_mask: s.viewport.canvas_cull_mask as u32,
+                snap_2d: s.viewport.snap_2d.unwrap_or_default().into(),
+                clear_color: s.clear_color,
+            };
+            self.planner.background.as_mut().unwrap().begin(
+                size.map(|n| n.max(1) as u32), s.host_final_xform, view,
+            );
+        }
         if let Some(ablation) = self.planner.ablation.as_mut() {
             let size = s
                 .viewport
@@ -775,8 +814,14 @@ impl Core {
             }
             for id in &validator.delta().items_removed {
                 self.hit_filters.remove(id);
+                if let Some(bg) = self.planner.background.as_mut() {
+                    bg.removed(*id);
+                }
             }
             if let Some((full, ids)) = meta_change {
+                if let Some(bg) = self.planner.background.as_mut().filter(|bg| bg.enabled) {
+                    bg.observe(validator.item_meta());
+                }
                 if full {
                     self.hit_filters.clear();
                 }
@@ -1407,6 +1452,9 @@ impl Core {
                     self.planner.movement_texture_available(v.state(), id)
                 });
                 self.planner.redraw_movement(movement, &mut self.ops);
+            }
+            if self.planner.background.as_ref().is_some_and(|bg| bg.enabled) {
+                self.planner.plan_background(v.state(), &mut self.ops);
             }
         }
         self.particle_emits.clear();

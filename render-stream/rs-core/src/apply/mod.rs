@@ -58,6 +58,7 @@ mod static_render;
 pub mod surfaces;
 mod late_inputs;
 mod table_view;
+pub use table_view::absolute_z;
 mod texture_sync;
 pub mod time;
 mod walk;
