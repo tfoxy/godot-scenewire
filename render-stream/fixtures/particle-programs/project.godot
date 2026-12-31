@@ -1,0 +1,13 @@
+config_version=5
+
+[application]
+config/name="Particle programs against the engine's picture"
+run/main_scene="res://programs.tscn"
+
+[display]
+window/size/viewport_width=640
+window/size/viewport_height=360
+
+[rendering]
+renderer/rendering_method="mobile"
+textures/default_filters/use_nearest_mipmap_filter=false

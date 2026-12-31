@@ -204,7 +204,11 @@ before checking screen copies in the client.
 ### Other runners
 
 `run-hc1.sh` (capture-scale quiet-path legs), `run-repeated-layers.sh` (a scrolling `Parallax2D` and a mirrored
-`ParallaxLayer`, the host's picture against the browser's), `run-client-carrier-check.sh` (the client package
+`ParallaxLayer`, the host's picture against the browser's), `run-particle-programs.sh` (particle shaders of a
+game's own, frozen after their preprocess: the engine's picture against the browser's, square by square, for early
+and late viewers, after a lost WebGL context and a live restart, with a changed-constant control, and against the
+native receiver's replay; needs `build-rs-core-ext.sh`; flags as `run-once-late.sh`, plus `--core` and `--vulkan`
+for a Vulkan Mobile host), `run-client-carrier-check.sh` (the client package
 over the `ws` and `wt` carriers; needs `build-rs-net.sh`), `run-g7x-*.sh` (the GSW Rust arm's desktop
 correctness checks, page-level sabotages and native reference shots), and the benches `bench-capture-scale.sh`, `bench-instr.sh` and
 `bench-live-scale.sh`, each with its header usage.

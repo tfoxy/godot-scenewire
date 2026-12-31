@@ -10,6 +10,7 @@
 //
 // --once-late <rendered leg> supplies the live stream and bodies in place of --ws and --http.
 // --repeated-layers <rendered leg> --viewer early|late does the same for run-repeated-layers.sh.
+// --particle-programs <rendered leg> --viewer early|late|control, for run-particle-programs.sh.
 // Keep the client's default resource hold so the first apply can omit delayed shaders.
 //
 // Run it as bench-live-scale.sh's host-only receiver (`--receiver host-only --rx-cmd ...`), which
@@ -66,6 +67,7 @@ import {
 } from "./lib/client-lifecycle";
 import { unexpectedClientPageInputs } from "./lib/client-page-inputs";
 import { lateViewer } from "./once-late/browser";
+import { programViewer } from "./particle-programs/browser";
 import { repeatedViewer } from "./repeated-layers/browser";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -80,7 +82,9 @@ function args(): Record<string, string> {
       throw new Error(`client-live-check: bad argument ${a[i]}`);
     out[a[i].slice(2)] = a[i + 1];
   }
-  for (const k of out["once-late"] || out["repeated-layers"]
+  for (const k of out["once-late"] ||
+  out["repeated-layers"] ||
+  out["particle-programs"]
     ? ["dir", "port"]
     : ["dir", "port", "ws", "http"])
     if (!out[k]) throw new Error(`client-live-check: --${k} is required`);
@@ -149,8 +153,9 @@ async function main(): Promise<number> {
   const dir = resolve(a.dir);
   const lateHost = a["once-late"];
   const repeatHost = a["repeated-layers"];
+  const programHost = a["particle-programs"];
   // A leg whose stream and bodies are replayed from its viewers' recordings.
-  const replayHost = lateHost ?? repeatHost;
+  const replayHost = lateHost ?? repeatHost ?? programHost;
   const finalShot = replayHost ? "640x360" : a["final-shot"];
   const sabotages = a.sabotage?.split(",").filter(Boolean) ?? [];
   const residency = a.residency === "on";
@@ -397,7 +402,9 @@ export default function () {
       ? await lateViewer(page, a.ws, lateHost, dir)
       : repeatHost
         ? await repeatedViewer(page, a.ws, repeatHost, a.viewer, dir)
-        : undefined;
+        : programHost
+          ? await programViewer(page, a.ws, programHost, a.viewer, dir)
+          : undefined;
     await page.goto(`${origin}/index.html`);
     await page.waitForFunction(
       () => (window as unknown as { __rsc?: unknown }).__rsc !== undefined,
@@ -507,7 +514,7 @@ export default function () {
           applyOn,
           ...(viewports === "off" ? { viewports: false } : {}),
           // Measure the apply that owns the textures, as in a blocking replay.
-          ...((residency && !lateHost) || repeatHost
+          ...((residency && !lateHost) || repeatHost || programHost
             ? { resourceHoldMs: 5000 }
             : {}),
         },
