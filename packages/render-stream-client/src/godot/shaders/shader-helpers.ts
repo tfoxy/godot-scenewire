@@ -124,6 +124,7 @@ export function unsetValue(
     element = declaredDefault;
   } else if (
     (type === "vec3" || type === "vec4") &&
+    arrayLength === undefined &&
     hints.includes("source_color")
   ) {
     element = type === "vec4" ? [0, 0, 0, 1] : [0, 0, 0];
@@ -138,13 +139,6 @@ export function unsetValue(
   return out;
 }
 
-/** The text after `<name>` in its uniform declaration, up to the `;`. */
-export function declarationTail(src: string, name: string): string {
-  const m = new RegExp(`uniform\\s+[A-Za-z0-9_]+\\s+${name}\\b([^;]*);`).exec(
-    src,
-  );
-  return m ? m[1] : "";
-}
 export function samplerHints(
   hints: string[],
 ): Omit<ItemShaderSampler, "name" | "glslName" | "global"> {

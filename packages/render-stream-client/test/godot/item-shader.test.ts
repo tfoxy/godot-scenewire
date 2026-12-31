@@ -3,6 +3,7 @@
 import { describe, expect, it } from "vitest";
 import {
   ITEM_SHADER_PRELUDE_NAMES,
+  parseShader,
   stripIncludeMarkers,
   transpileGodotItemShader,
   transpileGodotShader,
@@ -303,6 +304,15 @@ describe("transpileGodotItemShader (item-space module)", () => {
     const burn = transpileGodotItemShader(BURN).glsl;
     expect(burn).toContain("for (int i = 0; i < iterations; i++)");
     expect(burn).toContain("step(1e9, acc)");
+  });
+
+  it("keeps the signed exponent of a float, but not a name that ends like one", () => {
+    const { glsl } = transpileGodotItemShader(`shader_type canvas_item;
+void fragment() {
+  float a1e = 2.0;
+  COLOR.a = max(UV.x, 1e-7) + 2.5E+3 + .5e-1 + (a1e-7);
+}`);
+    expect(glsl).toContain("max(UV.x, 1e-7) + 2.5E+3 + .5e-1 + (a1e-7.0)");
   });
 
   it("keeps the integers of texel functions, remainders and int arrays", () => {
@@ -1353,9 +1363,9 @@ void vertex() { VERTEX.x += in_vertex + texture(map_in_vertex, UV).r; }`,
     expect(t.glsl).toContain(`) ${op} 2)`);
   });
 
-  it("leaves bit operations without a global, and logical ones, as they were", () => {
+  it("keeps a bit operand without a global too, and logical ones as they were", () => {
     const plain = item("uniform int flag;", "COLOR.r = float(flag >> 1);");
-    expect(plain.glsl).toContain("flag >> 1.0");
+    expect(plain.glsl).toContain("flag >> 1)");
     const logical = item(
       "global uniform bool on;",
       "if (on && 1 > COLOR.r || COLOR.g < 1) COLOR.b = 1;",
@@ -1398,24 +1408,27 @@ describe("shared parser additions", () => {
     expect(t.fragmentGlsl).toContain("uniform sampler2D pal;");
   });
 
-  it("refuses a global whose name it would rename", () => {
-    for (const decl of [
-      "global uniform float input;",
-      "global uniform highp vec2 input;",
-      "global uniform sampler2D input : filter_nearest;",
-    ]) {
-      expect(() =>
-        transpileGodotItemShader(
-          `shader_type canvas_item;\n${decl}\nvoid fragment() {}`,
-        ),
-      ).toThrow(/global uniform "input"/);
+  it("reports a uniform named input under that name", () => {
+    for (const [decl, list] of [
+      ["global uniform float input;", "uniforms"],
+      ["global uniform highp vec2 input;", "uniforms"],
+      ["global uniform sampler2D input : filter_nearest;", "samplers"],
+    ] as const) {
+      const shader = canvas(decl, "COLOR.a = input.x;");
+      expect(shader[list]).toEqual([
+        expect.objectContaining({ name: "input", glslName: "inputValue" }),
+      ]);
     }
-    // A material's `input` is renamed as before, and so is a global that only holds the word.
-    expect(
-      transpileGodotItemShader(
-        "shader_type canvas_item;\nuniform float input;\nglobal uniform float input_scale;\nvoid fragment() { COLOR.a = input * input_scale; }",
-      ).uniforms.map((u) => u.name),
-    ).toEqual(["inputValue", "input_scale"]);
+    const shader = canvas(
+      "uniform float input;\nglobal uniform float input_scale;",
+      "COLOR.a = input * input_scale;",
+    );
+    expect(shader.uniforms.map((u) => [u.name, u.glslName])).toEqual([
+      ["input", "inputValue"],
+      ["input_scale", undefined],
+    ]);
+    expect(shader.glsl).toContain("uniform float inputValue;");
+    expect(shader.glsl).toContain("COLOR.a = inputValue * input_scale;");
   });
 
   describe("SPECULAR_SHININESS with canvas textures' maps", () => {
@@ -1459,5 +1472,524 @@ describe("shared parser additions", () => {
       const body = "NORMAL = vec3(0.0);\n\tCOLOR.a = 0.5;";
       expect(withMaps(body)).toEqual(transpileGodotItemShader(code(body)));
     });
+  });
+});
+
+const canvas = (declarations: string, fragment = "", extra = "") =>
+  transpileGodotItemShader(
+    `shader_type canvas_item;\n${declarations}\nvoid fragment() { ${fragment} }\n${extra}`,
+  );
+
+describe("uniform array bounds", () => {
+  it.each([
+    ["", "2U", 2],
+    ["", "3/2", 1],
+    ["", "0x3", 3],
+    ["", "010", 10],
+    ["", "(1 << 2) - 1", 3],
+    ["const int n = 2;", "n * n", 4],
+    ["const highp int a = 2, b = a * 3;", "b", 6],
+  ])("computes %s [%s] as an integer constant", (constants, bound, length) => {
+    const shader = canvas(
+      `${constants}\nuniform float w[${bound}];`,
+      "COLOR.a = w[0];",
+    );
+    expect(shader.uniforms[0]).toMatchObject({
+      name: "w",
+      arrayLength: length,
+    });
+    expect(shader.glsl).toContain(`uniform float w[${length}];`);
+  });
+
+  it("computes a bound from const uint (the item translator refuses uint code itself)", () => {
+    const parsed = parseShader(
+      "shader_type canvas_item; const uint n = 3u; uniform float w[n + 1u]; void fragment() {}",
+    );
+    expect(parsed.uniforms[0].arrayLength).toBe(4);
+  });
+
+  it.each([
+    "",
+    "instance ",
+  ])("reads a bound after the type of a %suniform as one after the name", (qualifier) => {
+    const translate = (declaration: string) =>
+      canvas(
+        `const int n = 2;\n${qualifier}uniform ${declaration};`,
+        "COLOR.rgb = tint[1];",
+      );
+    const after = translate("vec3 tint[n] : source_color");
+    expect(translate("vec3[n] tint : source_color")).toEqual(after);
+    expect(translate("vec3[2]tint:source_color")).toEqual(after);
+    expect(after.uniforms[0]).toMatchObject({
+      name: "tint",
+      arrayLength: 2,
+      instance: qualifier === "instance ",
+    });
+  });
+
+  it("refuses a global array in both spellings instead of dropping it", () => {
+    for (const declaration of ["float rates[2]", "float[2] rates"])
+      expect(() =>
+        canvas(`global uniform ${declaration};`, "COLOR.a = rates[0];"),
+      ).toThrow('global uniform "rates": arrays are not supported');
+  });
+
+  it("shows either spelling to the renaming and integer passes", () => {
+    const translate = (declaration: string) =>
+      canvas(`uniform ${declaration};`, "COLOR.a = float(gsw_k[1] % 2);");
+    const shader = translate("int[2] gsw_k");
+    expect(shader).toEqual(translate("int gsw_k[2]"));
+    expect(shader.uniforms[0]).toMatchObject({
+      name: "gsw_k",
+      glslName: "GSW_UNIFORM_gsw_k",
+      arrayLength: 2,
+    });
+  });
+
+  it.each([
+    ["uniform float w[m];", 'uniform "w": array bound'],
+    ["uniform float w[];", 'uniform "w": array bound'],
+    ["uniform float w[int(2.0)];", 'uniform "w": array bound'],
+    ["uniform float w[1 - 1];", 'uniform "w": array bound'],
+    ["uniform float w[1 - 2];", 'uniform "w": array bound'],
+    ["uniform float[m] w;", 'uniform "w": array bound'],
+    ["global uniform float w[1 / 0];", 'uniform "w": array bound'],
+    ["uniform sampler2D sky[2];", 'sampler "sky": sampler arrays'],
+    ["uniform sampler2D[2] sky;", 'sampler "sky": sampler arrays'],
+    ["uniform samplerCube[2] sky;", 'sampler "sky": sampler arrays'],
+    ["uniform float a, b;", 'uniform declaration "uniform float a, b;"'],
+    ["uniform float[2] a[2];", "uniform declaration"],
+    ["uniform vec4;", 'uniform declaration "uniform vec4;"'],
+  ])("refuses %s, also when nothing reads it", (declaration, message) => {
+    expect(() => canvas(declaration)).toThrow(UnsupportedShaderError);
+    expect(() => canvas(declaration)).toThrow(message);
+  });
+
+  it("makes an unset source_color array all zeros, a single vec4 opaque black", () => {
+    const [many, one] = canvas(
+      `uniform vec4[2] many : source_color;
+      uniform vec4 one : source_color;`,
+      "COLOR = many[1] + one;",
+    ).uniforms;
+    expect(many.unset).toEqual([0, 0, 0, 0, 0, 0, 0, 0]);
+    expect(one.unset).toEqual([0, 0, 0, 1]);
+  });
+
+  it("evaluates no code from text", () => {
+    const original = globalThis.Function;
+    let shader: ReturnType<typeof canvas> | undefined;
+    globalThis.Function = (() => {
+      throw new EvalError("code from text");
+    }) as unknown as FunctionConstructor;
+    try {
+      shader = canvas(
+        "const int n = 2;\nuniform float w[n + 1];",
+        "COLOR.a = w[2];",
+      );
+    } finally {
+      globalThis.Function = original;
+    }
+    expect(shader?.uniforms[0].arrayLength).toBe(3);
+  });
+
+  it.each([
+    "uniform_scale",
+    "varying_scale",
+    "render_mode_x",
+    "my_uniform",
+  ])("keeps a helper named %s", (name) => {
+    const shader = canvas(
+      `float ${name}(float s) { return s; }`,
+      `COLOR.a = ${name}(1.0);`,
+    );
+    expect(shader.glsl).toContain(`float ${name}(float s)`);
+    expect(shader.glsl).toContain(`COLOR.a = ${name}(1.0);`);
+  });
+});
+
+describe("names GLSL does not take", () => {
+  it("renames a uniform and reports its Godot name", () => {
+    const shader = canvas(
+      "uniform float sample = 0.5;\nuniform sampler2D filter;",
+      "COLOR = texture(filter, UV) * sample;",
+    );
+    expect(shader.uniforms[0]).toMatchObject({
+      name: "sample",
+      glslName: "gd_sample",
+      unset: [0.5],
+    });
+    expect(shader.samplers[0]).toMatchObject({
+      name: "filter",
+      glslName: "gd_filter",
+    });
+    expect(shader.glsl).toContain("uniform float gd_sample;");
+    expect(shader.glsl).toContain("uniform sampler2D gd_filter;");
+    expect(shader.glsl).toContain(
+      "COLOR = texture(gd_filter, UV) * gd_sample;",
+    );
+  });
+
+  it("renames locals, parameters and functions", () => {
+    const shader = canvas(
+      "vec4 sample(in float output, const vec2 filter) { float a = 1.0, mat2x2 = output; return vec4(a * mat2x2 * filter.x); }",
+      "float sampler2DShadow = 0.5; COLOR = sample(sampler2DShadow, UV);",
+    );
+    expect(shader.glsl).toContain(
+      "vec4 gd_sample(in float gd_output, const vec2 gd_filter) { float a = 1.0, gd_mat2x2 = gd_output; return vec4(a * gd_mat2x2 * gd_filter.x); }",
+    );
+    expect(shader.glsl).toContain(
+      "float gd_sampler2DShadow = 0.5; COLOR = gd_sample(gd_sampler2DShadow, UV);",
+    );
+  });
+
+  it("renames struct names and fields", () => {
+    const shader = canvas(
+      "struct common { float sample; };",
+      "common active = common(0.5); COLOR.a = active.sample;",
+    );
+    expect(shader.glsl).toContain("struct gd_common { float gd_sample; };");
+    expect(shader.glsl).toContain(
+      "gd_common gd_active = gd_common(0.5); COLOR.a = gd_active.gd_sample;",
+    );
+  });
+
+  it("renames a varying in both stages", () => {
+    const shader = canvas(
+      "varying vec2 sample;",
+      "COLOR.rg = sample;",
+      "void vertex() { sample = UV; }",
+    );
+    expect(shader.varyings).toEqual([
+      expect.objectContaining({ name: "gd_sample", fromVertex: true }),
+    ]);
+    expect(shader.vertexGlsl).toContain("out vec2 gd_sample;");
+    expect(shader.vertexGlsl).toContain("gd_sample = UV;");
+    expect(shader.glsl).toContain("in vec2 gd_sample;");
+    expect(shader.glsl).toContain("COLOR.rg = gd_sample;");
+  });
+
+  it("renames in light() and in a helper that both stages call", () => {
+    const shader = transpileGodotItemShader(
+      "shader_type canvas_item;\nfloat g(float sample) { return sample; }\nvoid fragment() { COLOR.a = g(0.5); }\nvoid light() { float output = g(1.0); LIGHT = vec4(output); }",
+      { lit: true },
+    );
+    expect(shader.glsl).toContain(
+      "float g(float gd_sample) { return gd_sample; }",
+    );
+    expect(shader.glsl).toContain("float gd_output = g(1.0);");
+    expect(shader.glsl).toContain("LIGHT = vec4(gd_output);");
+  });
+
+  it("takes a new name that the source does not have", () => {
+    const shader = canvas(
+      "uniform float sample;\nuniform float gd_sample;\nuniform float c__d;\nuniform float c_d;\nuniform float gl_x;",
+      "float gd_c_d = c__d; COLOR.a = sample * gd_sample * gd_c_d * c_d * gl_x;",
+    );
+    expect(shader.uniforms.map((u) => [u.name, u.glslName])).toEqual([
+      ["sample", "gd1_sample"],
+      ["gd_sample", undefined],
+      ["c__d", "gd1_c_d"],
+      ["c_d", undefined],
+      ["gl_x", "gd_gl_x"],
+    ]);
+  });
+
+  it("gives input another name where inputValue is declared beside it", () => {
+    const shader = canvas(
+      "uniform float input;\nuniform float inputValue;",
+      "COLOR.a = input * inputValue;",
+    );
+    expect(shader.uniforms.map((u) => [u.name, u.glslName])).toEqual([
+      ["input", "gd_input"],
+      ["inputValue", undefined],
+    ]);
+    expect(shader.glsl).toContain("COLOR.a = gd_input * inputValue;");
+  });
+
+  it.each([
+    [
+      "a parameter",
+      "vec4 g(sampler2D texture, vec2 u) { return texture(texture, u); }",
+      "COLOR = g(TEXTURE, UV);",
+      "vec4 g(sampler2D gd_texture, vec2 u) { return texture(gd_texture, u); }",
+    ],
+    [
+      "a local",
+      "",
+      "float mix = 0.5; COLOR.a = mix(mix, 1.0, mix);",
+      "float gd_mix = 0.5; COLOR.a = mix(gd_mix, 1.0, gd_mix);",
+    ],
+    [
+      "a loop counter",
+      "",
+      "for (float abs = 0.0; abs < 1.0; abs += 0.5) { COLOR.a += abs(abs); } COLOR.r = abs(-1.0);",
+      "for (float gd_abs = 0.0; gd_abs < 1.0; gd_abs += 0.5) { COLOR.a += abs(gd_abs); } COLOR.r = abs(-1.0);",
+    ],
+    [
+      "a uniform beside a field",
+      "struct S { float mix; };\nuniform float mix;",
+      "S s; s.mix = mix; COLOR.a = mix(s.mix, 1.0, mix);",
+      "S s; s.mix = gd_mix; COLOR.a = mix(s.mix, 1.0, gd_mix);",
+    ],
+    [
+      "a constant",
+      "float h() { return pow(2.0, 2.0); }\nconst float pow = 2.0;",
+      "COLOR.a = h() + pow(pow, 2.0);",
+      "COLOR.a = h() + pow(gd_pow, 2.0);",
+    ],
+  ])("renames %s that hides a function the shader calls", (_name, declarations, fragment, expected) => {
+    expect(canvas(declarations, fragment).glsl).toContain(expected);
+  });
+
+  it.each([
+    [
+      "a local hides a global",
+      "global uniform float input;",
+      "float inputValue = 0.25; COLOR.a = input + inputValue;",
+      "COLOR.a = gd_input + inputValue;",
+    ],
+    [
+      "a parameter hides a global",
+      "global uniform float input;\nfloat f(float inputValue) { return input + inputValue; }",
+      "COLOR.a = f(0.5);",
+      "return gd_input + inputValue;",
+    ],
+    [
+      "a local hides a function",
+      "float input(float x) { return x; }",
+      "float inputValue = 0.25; COLOR.a = input(0.5) + inputValue;",
+      "COLOR.a = gd_input(0.5) + inputValue;",
+    ],
+    [
+      "a function has the same parameters",
+      "float inputValue(float x) { return x + 1.0; }\nfloat input(float x) { return x; }",
+      "COLOR.a = input(0.5);",
+      "COLOR.a = gd_input(0.5);",
+    ],
+    [
+      "a function would take the literal",
+      "float inputValue(int x) { return 0.0; }\nfloat input(float x) { return x; }",
+      "COLOR.a = input(1);",
+      "COLOR.a = gd_input(1.0);",
+    ],
+  ])("gives input another name where, as inputValue, %s", (_name, declarations, fragment, expected) => {
+    const shader = canvas(declarations, fragment);
+    expect(shader.glsl).toContain(expected);
+    if (shader.uniforms.length)
+      expect(shader.uniforms).toEqual([
+        expect.objectContaining({ name: "input", glslName: "gd_input" }),
+      ]);
+  });
+
+  it("ends the scope of a for variable with a switch or do body without braces", () => {
+    const kept =
+      "float t = 0.0; for (int sign = 0; sign < 3; sign++) switch (int(UV.x)) { case 0: t += float(sign); break; } t = sign(t); COLOR.a = t;";
+    expect(canvas("", kept).glsl).toContain(kept);
+    expect(
+      canvas(
+        "",
+        "float t = 0.0; for (int sign = 0; sign < 2; sign++) switch (sign) { case 0: t += sign(1.0); break; } float sign = 0.25; COLOR.a = sign + t;",
+      ).glsl,
+    ).toContain(
+      "for (int gd_sign = 0; gd_sign < 2; gd_sign++) switch (gd_sign) { case 0: t += sign(1.0); break; } float sign = 0.25; COLOR.a = sign + t;",
+    );
+    expect(
+      canvas(
+        "",
+        "float x = 0.0; for (int sign = 0; sign < 2; sign++) do x += sign(1.0); while (x < float(sign)); COLOR.a = x;",
+      ).glsl,
+    ).toContain("do x += sign(1.0); while (x < float(gd_sign)); COLOR.a = x;");
+  });
+
+  it("renames a screen sampler that hides a function it is read with", () => {
+    const shader = canvas(
+      "uniform sampler2D texture : hint_screen_texture;",
+      "COLOR = texture(texture, SCREEN_UV);",
+    );
+    expect(shader.screenTexture?.names).toEqual(["texture"]);
+    expect(shader.glsl).toContain("#define gd_texture SCREEN_TEXTURE");
+    expect(shader.glsl).toContain("COLOR = texture(gd_texture, SCREEN_UV);");
+  });
+
+  it.each([
+    [
+      "no such name",
+      "varying vec2 at;\nuniform float amount;",
+      "COLOR.a = amount * mix(at.x, 1.0, 0.5);",
+    ],
+    [
+      "a function name that is not called",
+      "",
+      "float mix = 0.5; COLOR.a = mix;",
+    ],
+    [
+      "a call outside the variable's scope",
+      "float g() { float length = 2.0; return length; }",
+      "{ float step = 0.5; COLOR.a = step * g(); } COLOR.r = step(0.5, length(UV));",
+    ],
+    [
+      "a call in the variable's own initializer",
+      "",
+      "float length = length(UV); COLOR.a = length;",
+    ],
+    [
+      "a screen sampler, which is only a #define",
+      "uniform sampler2D filter : hint_screen_texture;",
+      "COLOR = texture(filter, SCREEN_UV);",
+    ],
+    [
+      "input and inputValue in separate scopes",
+      "uniform float input;",
+      "float inputValue = input * 2.0; COLOR.a = inputValue;",
+    ],
+  ])("keeps the text of a shader with %s", (_name, declarations, fragment) => {
+    const shader = canvas(declarations, fragment);
+    expect(shader.glsl).not.toContain("gd_");
+    expect(shader.glsl).toContain(fragment.replace(/\binput\b/g, "inputValue"));
+  });
+});
+
+describe("integer literals", () => {
+  const item = (code: string) =>
+    transpileGodotItemShader(`shader_type canvas_item;\n${code}`, {
+      lit: true,
+      canvasMaps: true,
+    });
+
+  // Each line needs an integer, and is emitted as it is written.
+  const lines = [
+    "v = f(20);",
+    "int i = int(v); i = clamp(i, 0, 3);",
+    "i = max(i, 1);",
+    "int j; j = 4;",
+    "ivec2 p = ivec2(int(v)); p.x = 3;",
+    "j = v > 0.5 ? 1 : 0;",
+    "p = max(p, -1) * 2;",
+    "S s = S(2, 0.5); s.n = 7;",
+    "int a[2]; a[0] = 5;",
+    "switch (j) { case 1: j = -2; break; }",
+    "j = two() + (~3);",
+  ];
+  const body = `float v = UV.x;\n${lines.join("\n")}`;
+  const decls = `struct S { int n; float w; };
+    float f(int k) { return float(k); }
+    int two() { return 2; }`;
+  it.each([
+    ["fragment()", `void fragment() { ${body} COLOR.a = v; }`, "glsl"],
+    [
+      "a helper",
+      `float g(vec2 UV) { ${body} return v; }
+      void fragment() { COLOR.a = g(UV); }`,
+      "glsl",
+    ],
+    ["vertex()", `void vertex() { ${body} VERTEX.x += v; }`, "vertexGlsl"],
+    ["light()", `void light() { ${body} LIGHT.a = v; }`, "glsl"],
+  ] as const)("stay integers in %s", (_place, code, stage) => {
+    const emitted = item(`${decls}\n${code}`)[stage];
+    for (const line of lines) expect(emitted).toContain(line);
+    expect(emitted).toContain("return 2;");
+  });
+
+  it("pick the integer overload, as Godot does", () => {
+    const shader = item(`float f(int k) { return float(k); }
+      float f(float k) { return k; }
+      void fragment() { COLOR.a = f(2) + f(2.0); }`);
+    expect(shader.glsl).toContain("COLOR.a = f(2) + f(2.0);");
+  });
+
+  it.each([
+    ["clamp(TIME, 0, 1)", "clamp(TIME, 0.0, 1.0)"],
+    ["h(2) + h(1 + 1)", "h(2.0) + h(1.0 + 1.0)"],
+    ["min(1, 2)", "min(1.0, 2.0)"],
+    ["vec2(1, 0).x", "vec2(1.0, 0.0).x"],
+    ["float(j > 0 ? 1 : 0)", "float(j > 0 ? 1.0 : 0.0)"],
+  ])("leave %s a float beside an integer one", (written, emitted) => {
+    const shader = item(`float h(float x) { return x; }
+      void fragment() { int j; j = 4; COLOR.a = ${written}; }`);
+    expect(shader.glsl).toContain("j = 4;");
+    expect(shader.glsl).toContain(`COLOR.a = ${emitted};`);
+  });
+
+  // A form the walk could not type would leave `j = 4.0`.
+  it.each([
+    ["a flat varying", "varying flat int kind;", "j = kind + 1;"],
+    ["an instance uniform", "instance uniform int slot = 2;", "j = slot + 1;"],
+    [
+      "a global uniform and group_uniforms",
+      "group_uniforms a.b;\nglobal uniform int level;",
+      "j = level + 1;",
+    ],
+    [
+      "a hint and a default",
+      "uniform float k : hint_range(0, 4, 1) = 2;",
+      "COLOR.a = k;",
+    ],
+    [
+      "a sampler argument",
+      "vec4 g(sampler2D t, vec2 at) { return texture(t, at); }",
+      "COLOR = g(TEXTURE, UV);",
+    ],
+    [
+      "a screen sampler",
+      "uniform sampler2D SCREEN_TEXTURE : hint_screen_texture;",
+      "COLOR = textureLod(SCREEN_TEXTURE, SCREEN_UV, 0.0);",
+    ],
+    ["discard", "", "if (UV.x > 0.5) discard;"],
+    [
+      "derivatives and a bias",
+      "",
+      "COLOR = texture(TEXTURE, UV, fwidth(UV.x) + dFdx(UV.y) + dFdy(UV.x));",
+    ],
+    ["an integer built-in", "", "j = textureSize(TEXTURE, 0).x / 2;"],
+    [
+      "a const integer array",
+      "const int N[2] = { 1, 2 };",
+      "j = N[1] * N.length();",
+    ],
+  ])("types a shader with %s", (_name, declarations, statement) => {
+    const shader = item(`${declarations}
+      void fragment() {
+        int j; j = 4;
+        ${statement}
+      }`);
+    expect(shader.glsl).toContain("j = 4;");
+    expect(shader.glsl).toContain(statement);
+  });
+
+  it("types each stage function with its own built-ins", () => {
+    const vertex = "int j; j = INSTANCE_ID + 1; VERTEX.x += float(j);";
+    const fragment = "int j; j = 2; LIGHT_VERTEX.z = NORMAL.z * float(j);";
+    const light =
+      "int j; j = 3; LIGHT = LIGHT_COLOR * LIGHT_ENERGY * float(j);";
+    const shader = item(`void vertex() { ${vertex} }
+      void fragment() { ${fragment} }
+      void light() { ${light} }`);
+    expect(shader.vertexGlsl).toContain(vertex);
+    expect(shader.glsl).toContain(fragment);
+    expect(shader.glsl).toContain(light);
+  });
+
+  it("strips the zeros after a name that ends like an exponent", () => {
+    const { glsl } = item(`struct S { int e; };
+      void fragment() { int a1e = 10; S s = S(10); int j = a1e-08; j = a1e-010; j = s.e-08; COLOR.a = float(j) + 1e+05 + .5e-02; }`);
+    expect(glsl).toContain("int j = a1e-8; j = a1e-10; j = s.e-8;");
+    expect(glsl).toContain("1e+05 + .5e-02");
+  });
+
+  it("lose their leading zeros where they stay integers", () => {
+    const shader = item(`const int N = 010;
+      void fragment() { int j; j = 007; int k = int(1e+05); COLOR.a = float(j + k + N) + float(010); }`);
+    expect(shader.glsl).toContain("const int N = 10;");
+    expect(shader.glsl).toContain("j = 7;");
+    expect(shader.glsl).toContain("int k = int(1e+05);");
+    expect(shader.glsl).toContain("float(010.0);");
+  });
+
+  it("are left as before in a shader that cannot be typed", () => {
+    const shader = item(`void fragment() {
+        int j; j = 4;
+        bool b = UV.x > 0.5 ^^ UV.y > 0.5;
+      }`);
+    expect(shader.glsl).toContain("j = 4.0;");
   });
 });

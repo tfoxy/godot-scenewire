@@ -16,14 +16,18 @@ import {
 } from "./particle-tokens";
 import { COMPONENTS } from "./shader-helpers";
 
-interface Expression {
+export interface Expression {
   type: string;
   start: number;
   end: number;
   integer?: IntegerConstant;
+  /** The bare decimal literals that make up this value, while only its context says whether they
+   *  are integers or floats. */
+  open?: number[];
 }
 
 interface FunctionDeclaration {
+  name: string;
   signature: ParticleSignature;
   arguments: string[];
   body: number;
@@ -75,6 +79,8 @@ function vectorType(scalar: string, width: number): string {
   return `${scalar === "float" ? "vec" : `${scalar[0]}vec`}${width}`;
 }
 
+const INTEGER_OPERATORS = new Set(["%", "<<", ">>", "&", "|", "^"]);
+
 function unsupported(name: string, reason: string): never {
   throw new UnsupportedShaderError(`particle shader "${name}": ${reason}`);
 }
@@ -89,12 +95,17 @@ export function convertParticleLiterals(
   uniforms: ReadonlyMap<string, string>,
   renameField: (name: string) => string = (name) => name,
 ): string {
-  return new LiteralConverter(source, uniforms, renameField).convert();
+  const globals = [...Object.entries(PARTICLE_TYPES), ...uniforms];
+  return new TypedWalk(source, globals, renameField).convert();
 }
 
-class LiteralConverter {
-  private readonly tokens: ShaderToken[];
-  private readonly scopes: Map<string, string>[];
+/** The typed walk. As it stands it is the particle translator's; the canvas translator overrides
+ *  the protected methods and reads `integerLiterals`. */
+export class TypedWalk {
+  /** The tokens of the bare literals that a context needs as integers. */
+  readonly integerLiterals = new Set<number>();
+  protected readonly tokens: ShaderToken[];
+  protected readonly scopes: Map<string, string>[];
   private readonly functions = new Map<string, ParticleSignature[]>();
   private readonly declarations = new Map<number, FunctionDeclaration>();
   private readonly structs = new Map<string, Map<string, string>>();
@@ -103,16 +114,16 @@ class LiteralConverter {
     end: number;
     text: string;
   }[] = [];
-  private next = 0;
+  protected next = 0;
   private returnType = "void";
 
   constructor(
     private readonly source: string,
-    uniforms: ReadonlyMap<string, string>,
-    private readonly renameField: (name: string) => string,
+    globals: Iterable<readonly [string, string]>,
+    private readonly renameField: (name: string) => string = (name) => name,
   ) {
     this.tokens = particleTokens(source);
-    this.scopes = [new Map([...Object.entries(PARTICLE_TYPES), ...uniforms])];
+    this.scopes = [new Map(globals)];
     this.collectFunctions();
   }
 
@@ -123,15 +134,16 @@ class LiteralConverter {
         this.next = declaration.body;
         this.returnType = declaration.signature.result;
         this.scopes.push(
-          new Map(
-            declaration.arguments.map((name, i) => [
-              name,
-              declaration.signature.parameters[i],
-            ]),
-          ),
+          new Map([
+            ...this.functionBuiltins(declaration.name),
+            ...declaration.arguments.map(
+              (name, i) => [name, declaration.signature.parameters[i]] as const,
+            ),
+          ]),
         );
         this.block();
         this.scopes.pop();
+      } else if (this.otherDeclaration()) {
       } else if (this.peek() === "struct") {
         this.structDeclaration();
       } else if (this.isDeclaration()) {
@@ -148,7 +160,53 @@ class LiteralConverter {
     return output;
   }
 
-  private peek(offset = 0): string {
+  /** Reads a top-level declaration that only this dialect has. */
+  protected otherDeclaration(): boolean {
+    return false;
+  }
+
+  /** The built-ins that only the stage function `name` sees. */
+  protected functionBuiltins(_name: string): [string, string][] {
+    return [];
+  }
+
+  protected builtinSignatures(
+    name: string,
+  ): readonly ParticleSignature[] | undefined {
+    return particleBuiltinSignatures(name);
+  }
+
+  /** Whether an argument with no single known value still converts to `type`. */
+  protected folds(_argument: Expression, _type: string): boolean {
+    return false;
+  }
+
+  private keepInteger(type: string, value: Expression): void {
+    if (scalarType(type) !== "int") return;
+    for (const token of value.open ?? []) this.integerLiterals.add(token);
+  }
+
+  /** The literals still open in `left op right`; keeps those that `op` or the other side needs. */
+  private openIn(
+    op: string,
+    left: Expression,
+    right: Expression,
+  ): number[] | undefined {
+    if (OPERATOR_PRECEDENCE[op] === 1) this.keepInteger(left.type, right);
+    else if (INTEGER_OPERATORS.has(op)) {
+      this.keepInteger("int", left);
+      this.keepInteger("int", right);
+    } else if (left.open && right.open) {
+      // A comparison of literals alone reads the same either way.
+      if (/^[-+*/?]$/.test(op)) return [...left.open, ...right.open];
+    } else {
+      this.keepInteger(right.type, left);
+      this.keepInteger(left.type, right);
+    }
+    return undefined;
+  }
+
+  protected peek(offset = 0): string {
     return tokenText(this.tokens, this.next + offset);
   }
 
@@ -163,7 +221,7 @@ class LiteralConverter {
       unsupported(this.peek() || "end of source", `expected "${text}"`);
   }
 
-  private identifier(): string {
+  protected identifier(): string {
     const name = this.peek();
     if (!isIdentifier(name)) unsupported(name, "expected identifier");
     this.next++;
@@ -245,6 +303,7 @@ class LiteralConverter {
             if (this.next < close) this.expect(",");
           }
           this.declarations.set(declarationStart, {
+            name,
             signature,
             arguments: args,
             body: close + 1,
@@ -262,7 +321,7 @@ class LiteralConverter {
     this.next = 0;
   }
 
-  private arrayType(type: string): string {
+  protected arrayType(type: string): string {
     if (this.peek() !== "[") return type;
     this.next = closingToken(this.tokens, this.next) + 1;
     return `${type}[]`;
@@ -297,6 +356,7 @@ class LiteralConverter {
       if (this.take("=")) {
         const expression = this.expression();
         this.requireType(name, declared, expression.type);
+        this.keepInteger(declared, expression);
       }
       scope.set(name, declared);
       if (!this.take(",")) break;
@@ -357,17 +417,19 @@ class LiteralConverter {
       this.scopes.pop();
     } else if (this.take("switch")) {
       this.expect("(");
-      this.expression();
+      this.keepInteger("int", this.expression());
       this.expect(")");
       this.block();
     } else if (this.take("case")) {
-      this.expression();
+      this.keepInteger("int", this.expression());
       this.expect(":");
     } else if (this.take("default")) {
       this.expect(":");
     } else if (this.take("return")) {
       if (!this.take(";")) {
-        this.requireType("return", this.returnType, this.expression().type);
+        const value = this.expression();
+        this.requireType("return", this.returnType, value.type);
+        this.keepInteger(this.returnType, value);
         this.expect(";");
       }
     } else if (
@@ -419,13 +481,15 @@ class LiteralConverter {
         this.expect(":");
         const no = this.expression(precedence);
         this.requireType("?:", yes.type, no.type);
-        left = { type: yes.type, start: left.start, end: no.end };
+        const open = this.openIn(op, yes, no);
+        left = { type: yes.type, start: left.start, end: no.end, open };
       } else {
         const right = this.expression(precedence === 1 ? 1 : precedence + 1);
         left = {
           type: this.binaryType(op, left.type, right.type),
           start: left.start,
           end: right.end,
+          open: this.openIn(op, left, right),
         };
       }
     }
@@ -439,8 +503,12 @@ class LiteralConverter {
     if (["-", "+", "~", "!", "++", "--"].includes(text)) {
       const value = this.operand();
       expression = { type: value.type, start, end: value.end };
-      if (value.integer && (text === "-" || text === "+"))
-        expression.integer = integerUnary(text, value.integer);
+      if (text === "-" || text === "+") {
+        expression.open = value.open;
+        if (value.integer)
+          expression.integer = integerUnary(text, value.integer);
+      }
+      if (text === "~") this.keepInteger("int", value);
       if (text === "!") this.requireType("!", "bool", value.type);
     } else if (text === "(") {
       expression = this.expression();
@@ -448,9 +516,10 @@ class LiteralConverter {
       expression = { ...expression, start, end: this.next };
     } else {
       const integer = integerLiteral(text);
-      if (integer)
+      if (integer) {
         expression = { type: integer.type, integer, start, end: this.next };
-      else if (
+        if (/^\d+$/.test(text)) expression.open = [start];
+      } else if (
         /[.eEfF]/.test(text) &&
         /^(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?[fF]?$/.test(text)
       )
@@ -476,6 +545,7 @@ class LiteralConverter {
         const index = this.expression();
         if (index.type !== "int" && index.type !== "uint")
           unsupported("[]", "expected integer index");
+        this.keepInteger("int", index);
         this.expect("]");
         if (type.endsWith("[]")) type = type.slice(0, -2);
         else if (/^mat[234]$/.test(type)) type = `vec${type.at(-1)}`;
@@ -568,6 +638,14 @@ class LiteralConverter {
     if (this.isType(name)) {
       if (args.some((arg) => !arg.type))
         unsupported(name, "unknown constructor argument type");
+      // An array or a struct takes its elements as they are.
+      const fields = [...(this.structs.get(name)?.values() ?? [])];
+      args.forEach((arg, i) => {
+        const element = constructorType.endsWith("[]")
+          ? constructorType.slice(0, -2)
+          : fields[i];
+        this.keepInteger(element ?? "", arg);
+      });
       const argument = args[0]?.integer;
       // Godot also reduces scalar constructors of convertible constants.
       const integer =
@@ -585,7 +663,7 @@ class LiteralConverter {
       };
     }
     const local = this.functions.get(name);
-    const signatures = local ?? particleBuiltinSignatures(name);
+    const signatures = local ?? this.builtinSignatures(name);
     const convert = local ? local.length === 1 : name !== "emit_subparticle";
     const matches = signatures?.filter(
       (candidate) =>
@@ -594,12 +672,11 @@ class LiteralConverter {
           const arg = args[i];
           if (candidate.outputParameters?.includes(i))
             return arg.type === expected && !arg.integer;
-          return (
-            arg.type === expected ||
-            (convert &&
-              arg.integer !== undefined &&
-              this.canConvertInteger(arg.integer, expected))
-          );
+          if (arg.type === expected) return true;
+          if (!convert) return false;
+          return arg.integer !== undefined
+            ? this.canConvertInteger(arg.integer, expected)
+            : this.folds(arg, expected);
         }),
     );
     const signature = matches?.[0];
@@ -608,8 +685,9 @@ class LiteralConverter {
     for (let i = 0; i < args.length; i++) {
       const arg = args[i];
       const target = signature.parameters[i];
-      if (arg.type === target) continue;
-      const value = arg.integer!.value;
+      this.keepInteger(target, arg);
+      if (arg.type === target || !arg.integer) continue;
+      const value = arg.integer.value;
       this.replacements.push({
         start: this.tokens[arg.start].start,
         end: this.tokens[arg.end - 1].end,

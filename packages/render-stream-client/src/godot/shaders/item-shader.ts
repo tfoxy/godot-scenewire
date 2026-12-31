@@ -69,13 +69,15 @@
 import {
   arrayConstructors,
   hasToken,
+  KEPT_INTEGER,
   matchBrace,
   parseShader,
   promoteIntLiterals,
-  sanitizeReservedIdentifiers,
   stripComments,
   UnsupportedShaderError,
 } from "./godot-shader";
+import { markIntegerLiterals } from "./item-literals";
+import { glslUsableNames } from "./item-names";
 import {
   checkLightingOutputs,
   type ItemLightingOutput,
@@ -85,7 +87,6 @@ import {
   ALLOWED_SAMPLER_HINTS,
   ALLOWED_UNIFORM_HINTS,
   COMPONENTS,
-  declarationTail,
   expandDefault,
   MIPMAP_HINT,
   renameIdentifier,
@@ -94,6 +95,7 @@ import {
   unsetValue,
   userDeclarations,
 } from "./shader-helpers";
+import { normalizeUniformDeclarations } from "./uniform-declarations";
 
 export type { ItemLightingOutput } from "./lighting-outputs";
 
@@ -196,8 +198,8 @@ export interface ItemShaderUniform {
   /** Whether the GL values are integers (bool, int, ivec, bvec, uint, uvec) rather than floats. */
   integer: boolean;
   /** The value when nothing sets the parameter, flattened (components × max(1, arrayLength)):
-   *  the declared default, else Godot's unset value ((0,0,0,1) for a `source_color` vec4, zero
-   *  otherwise; drivers/gles3/storage/material_storage.cpp:768-794). */
+   *  the declared default, else Godot's unset value ((0,0,0,1) for a `source_color` vec4 that is
+   *  not an array, zero otherwise; drivers/gles3/storage/material_storage.cpp:768-794). */
   unset: number[];
 }
 
@@ -291,9 +293,6 @@ export interface ItemShaderVarying {
 
 /** Types refused for a material or instance uniform, admitted for a global. */
 const GLOBAL_ONLY = /^(bvec[234]|uint|uvec[234]|mat[234])$/;
-/** A `global uniform` named by the word `sanitizeReservedIdentifiers` renames. */
-const RENAMED_GLOBAL =
-  /\bglobal\s+uniform\s+(?:(?:lowp|mediump|highp)\s+)?\w+\s+input\b/;
 /** A uniform declaration: its `global`, its name, and the array length, hints and default. */
 const UNIFORM_DECLARATION =
   /(?:\b(global)\s+)?\buniform\s+(?:(?:lowp|mediump|highp)\s+)?\w+\s+([A-Za-z_]\w*)([^;]*)/g;
@@ -385,6 +384,18 @@ export function stripIncludeMarkers(code: string): string {
   return code.replace(/^@@[<>][^\n]*\n?/gm, "");
 }
 
+/** An integer literal that still has the leading zeros that GLSL reads as octal. */
+const LEADING_ZEROS =
+  /(?<![\w.])(?<!(?<![\w.])(?:\d+\.?\d*|\.\d+)[eE][+-])0+(?=\d+[uU]?(?![\w.]))/g;
+
+/** The body of `void <name>() { … }`, or null. */
+function functionBody(src: string, name: string): string | null {
+  const head = new RegExp(`void\\s+${name}\\s*\\(\\s*\\)\\s*\\{`).exec(src);
+  if (!head) return null;
+  const open = head.index + head[0].length - 1;
+  return src.slice(open + 1, matchBrace(src, open));
+}
+
 /** Remove `void <name>() { … }` (top level). */
 function dropFunction(src: string, name: string): string {
   const head = new RegExp(`void\\s+${name}\\s*\\(\\s*\\)\\s*\\{`).exec(src);
@@ -404,7 +415,7 @@ function parseRenderModes(src: string): {
   let lightMode: ItemShaderLightMode = "normal";
   let skipVertexTransform = false;
   let worldVertexCoords = false;
-  for (const match of src.matchAll(/render_mode\s+([^;]+);/g)) {
+  for (const match of src.matchAll(/\brender_mode\s+([^;]+);/g)) {
     for (const raw of match[1].split(",")) {
       const mode = raw.trim();
       if (mode.startsWith("blend_")) {
@@ -566,23 +577,18 @@ export function transpileGodotItemShader(
   } = {},
 ): TranspiledItemShader {
   const stripped = stripComments(stripIncludeMarkers(code));
-  // A global is looked up by name in the stream's table, which may hold the renamed spelling
-  // as a different parameter, so a renamed global has no value.
-  if (RENAMED_GLOBAL.test(stripped)) {
-    throw new UnsupportedShaderError(
-      'global uniform "input": the name is a GLSL reserved word',
-    );
-  }
-  const cleaned = sanitizeReservedIdentifiers(stripped);
-  if (/^\s*#/m.test(cleaned)) {
+  if (/^\s*#/m.test(stripped)) {
     throw new UnsupportedShaderError(
       "preprocessor directives are not supported (pass the preprocessed code)",
     );
   }
+  // Before anything here reads a declaration by pattern.
+  const cleaned = normalizeUniformDeclarations(stripped);
   // light() runs per light only; an item-space renderer has none, so it never runs.
-  let withoutLight = arrayConstructors(
-    options.lit ? cleaned : dropFunction(cleaned, "light"),
+  const usable = glslUsableNames(
+    arrayConstructors(options.lit ? cleaned : dropFunction(cleaned, "light")),
   );
+  let withoutLight = usable.source;
   // Varyings: a name the renderer's stages use for themselves is renamed throughout.
   const declaredVaryings = parseItemVaryings(withoutLight);
   const rendererName = (name: string) =>
@@ -600,7 +606,7 @@ export function transpileGodotItemShader(
   // Uniforms: the executor leaves those named like the renderer's own alone, so one so named is
   // declared under another name. Its values still go by the shader's name (`glslName`). A screen
   // sampler is no uniform of the module: every use of it becomes SCREEN_TEXTURE.
-  const sourceNames = new Map<string, string>();
+  const sourceNames = new Map(usable.uniforms);
   let hasGlobal = false;
   for (const m of [...withoutLight.matchAll(UNIFORM_DECLARATION)]) {
     const [, global, name, rest] = m;
@@ -626,16 +632,10 @@ export function transpileGodotItemShader(
   if (!/void\s+fragment\s*\(\s*\)\s*\{/.test(withoutLight))
     withoutLight = `${withoutLight}\nvoid fragment() {}\n`;
   // Extract after renaming declarations, so light() sees the same uniforms and varyings.
-  const lightHead = options.lit
-    ? /void\s+light\s*\(\s*\)\s*\{/.exec(withoutLight)
-    : null;
-  const lightOpen = lightHead ? lightHead.index + lightHead[0].length - 1 : -1;
-  const lightBody = lightHead
-    ? withoutLight.slice(lightOpen + 1, matchBrace(withoutLight, lightOpen))
-    : null;
-  const parsed = parseShader(
-    options.lit ? dropFunction(withoutLight, "light") : withoutLight,
-  );
+  const lightBody = options.lit ? functionBody(withoutLight, "light") : null;
+  const parse = (src: string) =>
+    parseShader(options.lit ? dropFunction(src, "light") : src);
+  const parsed = parse(withoutLight);
   const modes = parseRenderModes(withoutLight);
   // GLES3 skips the model matrix under skip_vertex_transform whether or not there is a vertex().
   const vertexStage = parsed.vertexBody !== null || modes.skipVertexTransform;
@@ -827,11 +827,6 @@ export function transpileGodotItemShader(
         );
       }
     }
-    if (/^\s*\[/.test(declarationTail(withoutLight, s.name))) {
-      throw new UnsupportedShaderError(
-        `sampler "${sourceName(s.name)}": sampler arrays are not supported`,
-      );
-    }
     if (d.qualifier === "global" && unread(s.name)) continue;
     samplers.push({
       ...named(s.name),
@@ -850,11 +845,6 @@ export function transpileGodotItemShader(
       if (d.qualifier !== null) {
         throw new UnsupportedShaderError(
           `${d.qualifier} sampler "${name}" is not supported`,
-        );
-      }
-      if (/^\s*\[/.test(declarationTail(withoutLight, name))) {
-        throw new UnsupportedShaderError(
-          `sampler "${name}": sampler arrays are not supported`,
         );
       }
       for (const hint of d.hints) {
@@ -891,10 +881,18 @@ export function transpileGodotItemShader(
   }
   for (const u of uniforms)
     if (u.integer && u.type !== "bool") intNames.add(u.glslName ?? u.name);
-  // Without a global the output stays as it was.
+  // Without a global, a bit operand is left to the marks below.
   const bitwise = hasGlobal;
   const promote = (text: string) =>
-    promoteIntLiterals(text, intNames, { arithmetic: true, bitwise });
+    promoteIntLiterals(text, intNames, { arithmetic: true, bitwise })
+      .replaceAll(KEPT_INTEGER, "")
+      .replace(LEADING_ZEROS, "");
+  // The code that is emitted comes from a copy with the integer literals marked. Everything that
+  // analyses the shader reads it without marks.
+  const marked = markIntegerLiterals(withoutLight);
+  const emitted = parse(marked);
+  const emittedLight =
+    lightBody === null ? null : functionBody(marked, "light");
 
   // Declarations both stages share: the constants a stage's text uses, the user uniforms and
   // samplers (GLSL ES links a uniform both stages declare as one).
@@ -981,7 +979,7 @@ export function transpileGodotItemShader(
       .map((line) => (line.trim() ? `  ${line.trim()}` : ""))
       .filter((line) => line !== "")
       .join("\n");
-  const helpers = promote(parsed.helpers).trim();
+  const helpers = promote(emitted.helpers).trim();
   const body = [
     ...lighting.locals.map((line) => `  ${line}`),
     // canvas.glsl:670-673 samples it before the fragment code, at the UV the code starts from.
@@ -990,16 +988,16 @@ export function transpileGodotItemShader(
           `  vec4 SPECULAR_SHININESS = texture(${ITEM_SHADER_PRELUDE_NAMES.specularMap}, UV) * ${ITEM_SHADER_PRELUDE_NAMES.specularShininess};`,
         ]
       : []),
-    indentBody(promote(parsed.fragmentBody)),
+    indentBody(promote(emitted.fragmentBody)),
   ].join("\n");
   const fragmentArgs = options.lit
     ? ", inout vec3 NORMAL, inout vec3 NORMAL_MAP, inout float NORMAL_MAP_DEPTH, inout vec3 LIGHT_VERTEX, inout vec2 SHADOW_VERTEX, in vec4 SPECULAR_SHININESS"
     : "";
   const lightEntry =
-    lightBody === null
+    emittedLight === null
       ? ""
       : `void godot_item_light(inout vec4 LIGHT, in vec3 NORMAL, in vec3 LIGHT_VERTEX, in vec3 LIGHT_POSITION, in vec3 LIGHT_DIRECTION, in vec4 LIGHT_COLOR, in float LIGHT_ENERGY, in bool LIGHT_IS_DIRECTIONAL, in vec4 COLOR, in vec2 UV, in vec4 SPECULAR_SHININESS, inout vec4 SHADOW_MODULATE) {
-${indentBody(promote(lightBody))}
+${indentBody(promote(emittedLight))}
 }
 `;
   const glsl = `${decls.join("\n")}
@@ -1023,10 +1021,13 @@ ${lightEntry}`;
     if (vertexTime) vdecls.push(timeDecl);
     for (const v of varyings)
       if (v.fromVertex) vdecls.push(varyingDecl(v, "out"));
-    const vhelpers = promote(vertexHelperText).trim();
+    const emittedVertex = emitted.vertexBody ?? "";
+    const vhelpers = promote(
+      vertexHelpers(emitted.helpers, emittedVertex),
+    ).trim();
     vertexGlsl = `${vdecls.join("\n")}
 ${vhelpers ? `${vhelpers}\n` : ""}void ${ITEM_SHADER_PRELUDE_NAMES.vertexEntry}(inout vec2 VERTEX, inout vec2 UV, inout vec4 COLOR, inout float POINT_SIZE, in mat4 MODEL_MATRIX, in mat4 CANVAS_MATRIX, in mat4 SCREEN_MATRIX) {
-${indentBody(promote(vertexBody))}
+${indentBody(promote(emittedVertex))}
 }
 `;
   }

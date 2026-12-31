@@ -16,6 +16,8 @@
 // SCREEN_TEXTURE/SCREEN_PIXEL_SIZE transpile, but a renderer must explicitly provide
 // a painter-ordered accumulated target before executing them.
 
+import { normalizeUniformDeclarations } from "./uniform-declarations";
+
 export class UnsupportedShaderError extends Error {
   constructor(message: string) {
     super(message);
@@ -486,9 +488,10 @@ function buildVaryingHoists(parsed: ParsedShader): ShaderVaryingHoist[] {
 /** Parse cleaned Godot source (run `stripComments` + `sanitizeReservedIdentifiers`
  *  first) into the emitter-neutral `ParsedShader`. Throws `UnsupportedShaderError`. */
 export function parseShader(
-  src: string,
+  source: string,
   kind: "canvas_item" | "particles" = "canvas_item",
 ): ParsedShader {
+  const src = normalizeUniformDeclarations(source);
   const shaderType = /shader_type\s+([a-z_]+)\s*;/.exec(src);
   if (!shaderType) {
     throw new UnsupportedShaderError("missing shader_type declaration");
@@ -515,12 +518,12 @@ export function parseShader(
   // Whatever remains after removing the directives / uniforms / varyings /
   // vertex / fragment is top-level helper functions and consts.
   let helpers = src
-    .replace(/shader_type\s+[a-z_]+\s*;/g, "")
-    .replace(/render_mode[^;]*;/g, "")
+    .replace(/\bshader_type\s+[a-z_]+\s*;/g, "")
+    .replace(/\brender_mode\b[^;]*;/g, "")
     .replace(/\bgroup_uniforms\b[^;]*;/g, "")
     // `instance uniform` / `global uniform` leave with their declaration, qualifier included.
-    .replace(/(?:\b(?:instance|global)\s+)?uniform[^;]*;/g, "")
-    .replace(/varying[^;]*;/g, "");
+    .replace(/(?:\b(?:instance|global)\s+)?\buniform\b[^;]*;/g, "")
+    .replace(/\bvarying\b[^;]*;/g, "");
   helpers = removeFunction(helpers, secondStage);
   helpers = removeFunction(helpers, firstStage);
 
@@ -556,7 +559,7 @@ export function parseShader(
 }
 
 function parseBlendMode(src: string): GodotBlendMode {
-  const match = /render_mode\s+([^;]+);/.exec(src);
+  const match = /\brender_mode\s+([^;]+);/.exec(src);
   if (!match) {
     return "mix";
   }
@@ -583,7 +586,7 @@ function parseUniforms(src: string): {
   const screenTextureNames: string[] = [];
   const declarations = new Map<string, ShaderUniformDeclaration>();
   const re =
-    /(?:\b(instance|global)\s+)?uniform\s+(?:(lowp|mediump|highp)\s+)?([a-zA-Z0-9_]+)\s+([a-zA-Z_][a-zA-Z0-9_]*)\s*([^;]*);/g;
+    /(?:\b(instance|global)\s+)?\buniform\s+(?:(lowp|mediump|highp)\s+)?([a-zA-Z0-9_]+)\s+([a-zA-Z_][a-zA-Z0-9_]*)\s*([^;]*);/g;
   for (const match of src.matchAll(re)) {
     // A precision is admitted on a `global uniform` only.
     if (match[2] !== undefined && match[1] !== "global") {
@@ -594,7 +597,7 @@ function parseUniforms(src: string): {
     const type = match[3];
     const name = match[4];
     const rest = match[5].trim(); // array length, hints, and/or `= default`
-    const arrayLength = parseArrayLength(rest, src);
+    const arrayLength = parseArrayLength(rest);
     const eq = rest.indexOf("=");
     declarations.set(name, {
       qualifier: (match[1] as "instance" | "global" | undefined) ?? null,
@@ -641,33 +644,10 @@ export function parseHints(rest: string): string[] {
   );
 }
 
-function parseArrayLength(rest: string, src: string): number | undefined {
-  const match = /^\[\s*([^\]]+)\s*\]/.exec(rest);
-  if (!match) {
-    return undefined;
-  }
-  const constants = parseConstInts(src);
-  const expr = match[1].replace(/[A-Za-z_][A-Za-z0-9_]*/g, (name) =>
-    constants.has(name) ? String(constants.get(name)) : "NaN",
-  );
-  if (!/^[0-9+\-*/ ().NaN]+$/.test(expr)) {
-    return undefined;
-  }
-  try {
-    const value = Function(`"use strict"; return (${expr});`)();
-    return Number.isFinite(value) && value > 0 ? Math.round(value) : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-function parseConstInts(src: string): Map<string, number> {
-  const out = new Map<string, number>();
-  const re = /\bconst\s+int\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(-?\d+)\s*;/g;
-  for (const match of src.matchAll(re)) {
-    out.set(match[1], Number.parseInt(match[2], 10));
-  }
-  return out;
+// `normalizeUniformDeclarations` has written every bound as a plain number.
+function parseArrayLength(rest: string): number | undefined {
+  const match = /^\[(\d+)\]/.exec(rest);
+  return match ? Number(match[1]) : undefined;
 }
 
 function parseIntIdentifiers(
@@ -713,7 +693,7 @@ function scalarLiteral(value: string): number | undefined {
 
 function parseVaryings(src: string): ShaderVarying[] {
   const out: ShaderVarying[] = [];
-  const re = /varying\s+([a-zA-Z0-9_]+)\s+([a-zA-Z_][a-zA-Z0-9_]*)\s*;/g;
+  const re = /\bvarying\s+([a-zA-Z0-9_]+)\s+([a-zA-Z_][a-zA-Z0-9_]*)\s*;/g;
   for (const match of src.matchAll(re)) {
     out.push({ type: match[1], name: match[2] });
   }
@@ -863,6 +843,9 @@ export function removeFunction(src: string, name: string): string {
   return src.slice(0, head.index) + src.slice(end + 1);
 }
 
+/** Written before a literal that `promoteIntLiterals` leaves an integer. */
+export const KEPT_INTEGER = "\u0001";
+
 /** Index of the `}` closing the `{` at `openIndex`. Brace depth only — enough for the
  *  supported subset, which has no braces inside strings (Godot shaders have none). */
 export function matchBrace(src: string, openIndex: number): number {
@@ -876,6 +859,10 @@ export function matchBrace(src: string, openIndex: number): number {
   }
   throw new UnsupportedShaderError("unbalanced braces");
 }
+
+/** Digits that are a literal of their own, not the signed exponent of a float (`1e-7`). */
+const BARE_INTEGER =
+  /(?<![\w.])(?<!(?<![\w.])(?:\d+\.?\d*|\.\d+)[eE][+-])(\d+)(?![\w.])/g;
 
 // Promote bare integer literals to float (`0` -> `0.0`), skipping anything that
 // is part of an identifier (`vec3`, `mat3`) or already a float (`6.28`, `.5`).
@@ -894,7 +881,8 @@ export function promoteIntLiterals(
 ): string {
   const ranges = [...skipRanges(src), ...integerArguments(src)];
   const intNames = [...intIdentifiers];
-  return src.replace(/(?<![\w.])(\d+)(?![\w.])/g, (match, _digits, offset) => {
+  return src.replace(BARE_INTEGER, (match, _digits, offset) => {
+    if (src[offset - 1] === KEPT_INTEGER) return match;
     if (ranges.some(([start, end]) => offset >= start && offset < end)) {
       return match;
     }

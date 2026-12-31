@@ -40,6 +40,19 @@ export function closingToken(tokens: ShaderToken[], open: number): number {
   throw new UnsupportedShaderError(`unbalanced "${first}"`);
 }
 
+/** The `;` that ends the declaration starting at `start`. */
+export function declarationEnd(tokens: ShaderToken[], start: number): number {
+  for (let i = start; i < tokens.length; i++) {
+    const text = tokens[i].text;
+    if (text === ";") return i;
+    if (text === "[" || text === "(" || text === "{")
+      i = closingToken(tokens, i);
+  }
+  throw new UnsupportedShaderError(
+    `unterminated declaration "${tokens[start].text}"`,
+  );
+}
+
 export interface IntegerConstant {
   type: "int" | "uint";
   value: bigint;
