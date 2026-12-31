@@ -32,6 +32,17 @@
 // Bursts retain every emitter clock step but may skip particle lives overwritten by a restart.
 // Clock planning and particle shading both honor the caller's cooperative yield predicate.
 
+import type { ParticleFrameValues } from "../shaders/particle-shader";
+import {
+  type GodotGpuStats,
+  IDENTITY,
+  type ParticleBurst,
+  ParticleClock,
+  type ParticleClockConfig,
+} from "./particle-clock";
+
+export type { GodotGpuStats } from "./particle-clock";
+
 /** A sampled curve or gradient texture: `width` x `height` texels of RGBA floats, row-major. */
 export interface GodotCurveTexture {
   width: number;
@@ -63,29 +74,10 @@ export interface GodotProcessMaterial {
   curves: Readonly<Record<string, GodotCurveTexture>>;
 }
 
-/** The emitter's RenderingServer state (`particles_set_*`). */
-export interface GodotGpuEmitterConfig {
-  /** `particles_set_emitting` at creation (later changes go through `setEmitting`). */
-  emitting: boolean;
-  amount: number;
-  amountRatio: number;
-  lifetime: number;
-  oneShot: boolean;
-  preProcessTime: number;
-  explosiveness: number;
-  randomness: number;
-  speedScale: number;
-  /** 0: one process step per frame of the frame's delta. */
-  fixedFps: number;
+/** The emitter's clock, material and instance-copy configuration. */
+export interface GodotGpuEmitterConfig extends ParticleClockConfig {
   interpolate: boolean;
-  fractionalDelta: boolean;
-  localCoords: boolean;
   drawOrder: "index" | "lifetime" | "reverse_lifetime" | "view_depth";
-  interpToEnd: number;
-  /** `Transform3D` in memory order: `basis.rows[0..2]` (xyz each), then the origin. */
-  emissionTransform: readonly number[];
-  emitterVelocity: readonly number[];
-  seed: number;
   material: GodotProcessMaterial;
 }
 
@@ -903,8 +895,6 @@ function xf(
   out[2] = t[6] * x + t[7] * y + t[8] * z + t[11] * w;
 }
 
-const IDENTITY: readonly number[] = [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0];
-
 /** `affine_inverse` of a `Transform3D` (memory order) into `out`. */
 function affineInverse(t: readonly number[], out: Float64Array): void {
   const a = t[0];
@@ -936,17 +926,6 @@ function affineInverse(t: readonly number[], out: Float64Array): void {
   out[9] = -(out[0] * o0 + out[1] * o1 + out[2] * o2);
   out[10] = -(out[3] * o0 + out[4] * o1 + out[5] * o2);
   out[11] = -(out[6] * o0 + out[7] * o1 + out[8] * o2);
-}
-
-/** Evidence of what one emitter did (counters since it was made). */
-export interface GodotGpuStats {
-  /** `_particles_process` calls (fixed steps, pre-process and request steps included). */
-  steps: number;
-  restarts: number;
-  processRequests: number;
-  /** Shader particle-passes still planned for this burst; null while planning or on the
-   * full fallback path, zero when settled. Clock-only planning also obeys the yield budget. */
-  burstParticlePassesRemaining: number | null;
 }
 
 /** Features the material or emitter uses that this port does not model (see the file header). */
@@ -1013,65 +992,25 @@ const INIT_FLOATS = 21;
  * The caller draws the emitter only after it settles.
  */
 export class GodotGpuEmitter {
-  config: GodotGpuEmitterConfig;
   private mat: Material;
   /** Moves with `mat`: a particle's cached spawn values are valid for one material. */
   private matEpoch = 0;
   private particles: GpuParticle[] = [];
-  emitting = false;
-  private phase = 0;
-  private cycle = 0;
-  private clear = true;
-  private inactive = true;
-  private inactiveTime = 0;
-  private frameRemainder = 0;
-  private restartRequest = false;
-  private requestTime = 0;
-  /** The shader's `TIME` (the renderer's total time) during this frame's process steps. */
-  private time = 0;
-  /** The burst in progress: its stage (`pre_process_time`, or a process request), the passes'
-   * time left and step, and the delta of the `update` that started it (its main step follows
-   * the preprocess). */
-  private burst: {
-    stage: "pre" | "request";
-    todo: number;
-    ft: number;
-    frameDelta: number;
-  } | null = null;
-  /** The calls made while a burst settles, replayed in order once it is done. */
-  private replaying = false;
-  private queued: (
-    | { op: "update"; frameDelta: number; time: number | undefined }
-    | {
-        op: "slices";
-        next: number;
-        n: number;
-        sliceDelta: number;
-        startTime: number;
-        endTime: number;
-      }
-    | { op: "configure"; config: GodotGpuEmitterConfig }
-    | { op: "emitting"; on: boolean }
-    | { op: "restart" }
-    | { op: "request"; time: number }
-  )[] = [];
-  /** The current `update` call's yield predicate. */
-  private yieldNow: (() => boolean) | undefined = undefined;
+  private readonly clock: ParticleClock<GodotGpuEmitterConfig>;
   private skip: {
     from: Float64Array;
     scanTodo: number;
     pass: number;
+    firstPass: number;
     index: number;
     prevPhase: number;
     scanning: boolean;
+    frame: ParticleFrameValues | null;
     restoreClock: () => void;
   } | null = null;
-  readonly stats: GodotGpuStats = {
-    steps: 0,
-    restarts: 0,
-    processRequests: 0,
-    burstParticlePassesRemaining: 0,
-  };
+  get stats(): GodotGpuStats {
+    return this.clock.stats;
+  }
 
   // Per-pass and per-particle scratch.
   private readonly seed = { v: 0 };
@@ -1106,73 +1045,64 @@ export class GodotGpuEmitter {
   private readonly inv = new Float64Array(12);
 
   constructor(config: GodotGpuEmitterConfig) {
-    this.config = config;
     this.mat = new Material(config.material);
-    this.emitting = config.emitting;
+    this.clock = new ParticleClock(config, {
+      step: (frame) => this.process(frame),
+      configure: (next, previous) => {
+        if (next.amount !== previous.amount) this.resize(next.amount);
+        if (next.material !== previous.material) {
+          this.mat = new Material(next.material);
+          this.matEpoch++;
+        }
+      },
+      burst: (burst, yieldNow) => this.trySkipBurst(burst, yieldNow),
+    });
     this.resize(config.amount);
   }
 
-  /** Apply a new configuration (the setters that changed). `emitting` is set only when the
-   * caller's value changed (`setEmitting`), as a RenderingServer setter is. An amount change
-   * clears the emitter, as `particles_set_amount` does. A material is read once, when its object
-   * changes: pass a new object to change one. */
+  get config(): GodotGpuEmitterConfig {
+    return this.clock.config;
+  }
+
+  set config(config: GodotGpuEmitterConfig) {
+    this.clock.config = config;
+  }
+
+  get emitting(): boolean {
+    return this.clock.emitting;
+  }
+
+  set emitting(on: boolean) {
+    this.clock.emitting = on;
+  }
+
+  /** Apply the RenderingServer setters in call order. */
   configure(config: GodotGpuEmitterConfig): void {
-    if (this.burst !== null || (!this.replaying && this.queued.length > 0)) {
-      this.queued.push({ op: "configure", config });
-      return;
-    }
-    if (config.amount !== this.config.amount) {
-      this.resize(config.amount);
-      this.phase = 0;
-      this.clear = true;
-    }
-    if (config.material !== this.config.material) {
-      this.mat = new Material(config.material);
-      this.matEpoch++;
-    }
-    this.config = config;
+    this.clock.configure(config);
   }
 
   setEmitting(on: boolean): void {
-    if (this.burst !== null || (!this.replaying && this.queued.length > 0)) {
-      this.queued.push({ op: "emitting", on });
-      return;
-    }
-    this.emitting = on;
+    this.clock.setEmitting(on);
   }
 
-  /** `particles_restart`. */
   restart(): void {
-    if (this.burst !== null || (!this.replaying && this.queued.length > 0)) {
-      this.queued.push({ op: "restart" });
-      return;
-    }
-    this.restartRequest = true;
-    this.stats.restarts++;
+    this.clock.restart();
   }
 
-  /** `particles_request_process_time`. */
   requestProcess(time: number): void {
-    if (this.burst !== null || (!this.replaying && this.queued.length > 0)) {
-      this.queued.push({ op: "request", time });
-      return;
-    }
-    this.requestTime = time;
-    this.stats.processRequests++;
+    this.clock.requestProcess(time);
   }
 
-  /** A burst is in progress (see the class note): its particles are not to be drawn. */
   get settling(): boolean {
-    return this.burst !== null || this.queued.length > 0;
+    return this.clock.settling;
   }
 
   get shaderTime(): number {
-    return this.time;
+    return this.clock.shaderTime;
   }
 
-  /** gl_compatibility's `particles_is_inactive`: nothing is drawn. */
   get isInactive(): boolean {
-    return !this.emitting && this.inactive;
+    return this.clock.isInactive;
   }
 
   private resize(amount: number): void {
@@ -1192,21 +1122,10 @@ export class GodotGpuEmitter {
       });
   }
 
-  /** `update_particles` for this emitter, given the renderer's frame delta (seconds) and its
-   * total time (the shader's `TIME`; turbulence reads it), by default advanced by the delta.
-   * `yieldNow` (see the class note) may stop planning or shading at a work-unit boundary; without it a burst runs
-   * to its end in this call. */
   update(frameDelta: number, time?: number, yieldNow?: () => boolean): void {
-    const replayOnly = this.burst === null && this.queued.length > 0;
-    this.yieldNow = yieldNow;
-    if (this.settling) {
-      this.queued.push({ op: "update", frameDelta, time });
-      if (this.burst !== null) this.resumeBurst();
-    } else this.runUpdate(frameDelta, time ?? this.time + frameDelta);
-    this.replay(replayOnly);
+    this.clock.update(frameDelta, time, yieldNow);
   }
 
-  /** Catch up one apply. Ordinary slices run together, while bursts and replay share the deadline. */
   updateSlices(
     n: number,
     sliceDelta: number,
@@ -1214,173 +1133,18 @@ export class GodotGpuEmitter {
     endTime: number,
     yieldNow?: () => boolean,
   ): void {
-    const settling = this.settling;
-    const replayOnly = settling && this.burst === null;
-    this.yieldNow = yieldNow;
-    let next = 1;
-    if (!settling) {
-      while (next <= n && this.burst === null) {
-        this.runSlice(next, n, sliceDelta, startTime, endTime);
-        next++;
-      }
-    }
-    if (next <= n)
-      this.queued.push({
-        op: "slices",
-        next,
-        n,
-        sliceDelta,
-        startTime,
-        endTime,
-      });
-    if (settling && this.burst !== null) this.resumeBurst();
-    this.replay(replayOnly);
+    this.clock.updateSlices(n, sliceDelta, startTime, endTime, yieldNow);
   }
 
-  private runSlice(
-    i: number,
-    n: number,
-    sliceDelta: number,
-    startTime: number,
-    endTime: number,
-  ): void {
-    this.runUpdate(sliceDelta, i === n ? endTime : startTime + i * sliceDelta);
-  }
-
-  /** Continue a burst in progress with no new step (no time passed: a frame with no update to
-   * give), then replay what was queued once it is done. Nothing happens unless `settling`. */
   advance(yieldNow?: () => boolean): void {
-    if (!this.settling) return;
-    const replayOnly = this.burst === null;
-    this.yieldNow = yieldNow;
-    if (this.burst !== null) this.resumeBurst();
-    this.replay(replayOnly);
-  }
-
-  /** The calls made while settling, in order, once the burst is done (one may start another). */
-  private replay(allowOne = false): void {
-    while (this.burst === null && this.queued.length > 0) {
-      if (!allowOne && this.yieldNow?.() === true) break;
-      allowOne = false;
-      const q = this.queued[0];
-      if (q.op === "slices") {
-        this.runSlice(q.next, q.n, q.sliceDelta, q.startTime, q.endTime);
-        q.next++;
-        if (q.next > q.n) this.queued.shift();
-        continue;
-      }
-      this.queued.shift();
-      this.replaying = true;
-      try {
-        if (q.op === "update")
-          this.runUpdate(q.frameDelta, q.time ?? this.time + q.frameDelta);
-        else if (q.op === "configure") this.configure(q.config);
-        else if (q.op === "emitting") this.setEmitting(q.on);
-        else if (q.op === "restart") this.restart();
-        else this.requestProcess(q.time);
-      } finally {
-        this.replaying = false;
-      }
-    }
-    this.yieldNow = undefined;
-  }
-
-  private runUpdate(frameDelta: number, time: number): void {
-    const c = this.config;
-    this.time = time;
-    if (this.restartRequest) {
-      this.phase = 0;
-      this.clear = true;
-      this.restartRequest = false;
-    }
-    if (this.inactive && !this.emitting) return;
-    if (this.emitting) {
-      if (this.inactive) {
-        this.phase = 0;
-        this.clear = true;
-      }
-      this.inactive = false;
-      this.inactiveTime = 0;
-    } else {
-      this.inactiveTime += c.speedScale * frameDelta;
-      if (this.inactiveTime > c.lifetime * 1.2) {
-        this.inactive = true;
-        return;
-      }
-    }
-    const fixed = c.fixedFps > 0 ? c.fixedFps : 0;
-    if (this.clear && c.preProcessTime > 0) {
-      this.stats.burstParticlePassesRemaining = null;
-      this.burst = {
-        stage: "pre",
-        todo: c.preProcessTime,
-        ft: 1 / (fixed > 0 ? fixed : 30),
-        frameDelta,
-      };
-      this.resumeBurst();
-      return;
-    }
-    this.mainStep(frameDelta);
-  }
-
-  /** The frame's own step after any preprocess, then a requested process burst. */
-  private mainStep(frameDelta: number): void {
-    const c = this.config;
-    const fixed = c.fixedFps > 0 ? c.fixedFps : 0;
-    const timeScale = Math.max(c.speedScale, 0);
-    if (fixed > 0) {
-      const ft = 1 / fixed;
-      let delta = frameDelta;
-      if (delta > 0.1) delta = 0.1;
-      else if (delta <= 0) delta = 0.001;
-      let todo = this.frameRemainder + delta * timeScale;
-      while (todo >= ft) {
-        this.process(ft);
-        todo -= ft;
-      }
-      this.frameRemainder = todo;
-    } else {
-      this.process(frameDelta * timeScale);
-    }
-    if (this.requestTime > 0) {
-      this.stats.burstParticlePassesRemaining = null;
-      this.burst = {
-        stage: "request",
-        todo: this.requestTime,
-        ft: 1 / (fixed > 0 ? fixed : 30),
-        frameDelta,
-      };
-      this.resumeBurst();
-    }
-  }
-
-  /** The burst's passes (`while (todo >= 0)`), until it ends or `yieldNow` stops it (never
-   * before this call's first pass). */
-  private resumeBurst(): void {
-    const b = this.burst as NonNullable<typeof this.burst>;
-    if (!this.trySkipBurst()) {
-      let passes = 0;
-      while (b.todo >= 0) {
-        if (passes > 0 && this.yieldNow?.() === true) return;
-        this.process(b.ft);
-        b.todo -= b.ft;
-        passes++;
-      }
-    }
-    if (b.todo >= 0) return;
-    this.skip = null;
-    this.stats.burstParticlePassesRemaining = 0;
-    this.burst = null;
-    if (b.stage === "pre") this.mainStep(b.frameDelta);
-    else this.requestTime = 0;
+    this.clock.advance(yieldNow);
   }
 
   /** The proof needs a restart phase in [0, 1) and a pass shorter than one life. START
    * replaces every particle attribute in all modeled materials; there are no inter-particle
    * inputs. Unmodeled interactions are ignored by both paths, as by gl_compatibility. */
-  private canSkipBurst(): boolean {
-    const b = this.burst as NonNullable<typeof this.burst>;
-    const c = this.config;
+  private canSkipBurst(b: ParticleBurst): boolean {
+    const c = this.clock.config;
     return (
       Number.isFinite(b.todo) &&
       Number.isFinite(b.ft) &&
@@ -1388,13 +1152,13 @@ export class GodotGpuEmitter {
       b.todo - b.ft < b.todo &&
       Number.isFinite(c.lifetime) &&
       c.lifetime > b.ft &&
-      this.phase + b.ft / c.lifetime > this.phase &&
-      this.phase >= 0 &&
-      this.phase < 1 &&
-      Number.isSafeInteger(this.cycle) &&
-      this.cycle >= 0 &&
+      this.clock.phase + b.ft / c.lifetime > this.clock.phase &&
+      this.clock.phase >= 0 &&
+      this.clock.phase < 1 &&
+      Number.isSafeInteger(this.clock.cycle) &&
+      this.clock.cycle >= 0 &&
       Number.isSafeInteger(
-        this.cycle + Math.ceil((b.todo + b.ft) / c.lifetime) + 2,
+        this.clock.cycle + Math.ceil((b.todo + b.ft) / c.lifetime) + 2,
       ) &&
       c.randomness >= 0 &&
       c.randomness <= 1 &&
@@ -1408,47 +1172,39 @@ export class GodotGpuEmitter {
    * interval of that pass. The shader predicate still decides the exact restart, including its
    * cycle-dependent randomness. Scratch is one pass index per particle, independent of burst
    * duration; one-shot and already-dead particles retain their final life's state too. */
-  private trySkipBurst(): boolean {
-    const b = this.burst as NonNullable<typeof this.burst>;
+  private trySkipBurst(b: ParticleBurst, yieldNow?: () => boolean): boolean {
+    const clock = this.clock;
+    const stats = clock.stats;
     if (this.skip === null) {
-      if (!this.canSkipBurst()) return false;
-      const phase = this.phase;
-      const cycle = this.cycle;
-      const clear = this.clear;
-      const emitting = this.emitting;
-      const steps = this.stats.steps;
+      if (!this.canSkipBurst(b)) return false;
       this.skip = {
         // Zero means simulate from the start if the particle never restarts in this burst.
         from: new Float64Array(this.particles.length),
         scanTodo: b.todo,
         pass: 0,
+        firstPass: 0,
         index: -1,
-        prevPhase: phase,
+        prevPhase: clock.phase,
         scanning: true,
-        restoreClock: () => {
-          this.phase = phase;
-          this.cycle = cycle;
-          this.clear = clear;
-          this.emitting = emitting;
-          this.stats.steps = steps;
-        },
+        frame: null,
+        restoreClock: clock.saveProgress(),
       };
     }
     const s = this.skip;
-    const c = this.config;
+    const c = clock.config;
     const total = this.particles.length;
     const from = s.from;
     let worked = false;
-    const shouldYield = () => worked && this.yieldNow?.() === true;
+    const shouldYield = () => worked && yieldNow?.() === true;
     const spread = 1 - c.explosiveness;
     const record = (first: number, last: number) => {
-      const systemPhase = this.phase;
+      const systemPhase = clock.phase;
       for (let index = first; index <= last; index++) {
         // The shade restart predicate, in the same operand order. Fractional delta is
         // evaluated by shade itself when the selected restart is actually simulated.
         let restartPhase = index / total;
         if (c.randomness > 0) {
-          let seed = this.cycle >>> 0;
+          let seed = clock.cycle >>> 0;
           if (restartPhase >= systemPhase) seed = (seed - 1) >>> 0;
           seed = Math.imul(seed, total) >>> 0;
           seed = (seed + index) >>> 0;
@@ -1473,11 +1229,9 @@ export class GodotGpuEmitter {
     };
     while (s.scanning && s.scanTodo >= 0) {
       if (shouldYield()) return true;
-      s.prevPhase = this.processClock(b.ft);
-      // Planning is not a simulated pass; keep the public counter monotonic across yields.
-      this.stats.steps--;
-      const systemPhase = this.phase;
-      if (this.emitting) {
+      s.prevPhase = clock.previewStep(b.ft);
+      const systemPhase = clock.phase;
+      if (clock.emitting) {
         if (spread === 0) {
           if (systemPhase <= s.prevPhase || s.prevPhase === 0)
             record(0, total - 1);
@@ -1488,16 +1242,22 @@ export class GodotGpuEmitter {
           interval(0, systemPhase);
         }
       }
-      this.clear = false;
+      clock.finishStep();
       s.scanTodo -= b.ft;
       s.pass++;
       worked = true;
     }
     if (s.scanning) {
-      this.stats.burstParticlePassesRemaining = from.reduce(
-        (sum, first) => sum + s.pass - first,
-        0,
-      );
+      // Before the earliest selected restart, every slot is skipped. Still
+      // invoke the step callback and finish the clock pass in order.
+      let firstPass = s.pass;
+      let remaining = 0;
+      for (const first of from) {
+        firstPass = Math.min(firstPass, first);
+        remaining += s.pass - first;
+      }
+      s.firstPass = firstPass;
+      stats.burstParticlePassesRemaining = remaining;
       s.restoreClock();
       s.scanning = false;
       s.pass = 0;
@@ -1505,11 +1265,8 @@ export class GodotGpuEmitter {
     while (b.todo >= 0) {
       if (s.index === -1) {
         if (shouldYield()) return true;
-        s.prevPhase = this.processClock(b.ft);
-        const emission = c.localCoords ? IDENTITY : c.emissionTransform;
-        const vp = this.mat.velocityPivot;
-        xf(emission, vp[0], vp[1], vp[2], 1, this.pivot);
-        s.index = 0;
+        clock.beginStep(b.ft);
+        s.index = s.pass < s.firstPass ? total : 0;
         worked = true;
       }
       while (s.index < total) {
@@ -1522,66 +1279,34 @@ export class GodotGpuEmitter {
           this.particles[s.index],
           s.index,
           total,
-          b.ft,
-          this.phase,
-          s.prevPhase,
-          c.localCoords ? IDENTITY : c.emissionTransform,
-          c.lifetime > 0 ? c.lifetime : 1,
+          s.frame as ParticleFrameValues,
         );
-        this.stats.burstParticlePassesRemaining =
-          (this.stats.burstParticlePassesRemaining as number) - 1;
+        stats.burstParticlePassesRemaining =
+          (stats.burstParticlePassesRemaining as number) - 1;
         s.index++;
         worked = true;
       }
-      this.clear = false;
-      b.todo -= b.ft;
+      clock.finishBurstStep(b);
       s.pass++;
       s.index = -1;
     }
+    this.skip = null;
     return true;
   }
 
-  /** The emitter-only part of `_particles_process`, shared by full and clock-only passes. */
-  private processClock(delta: number): number {
-    const c = this.config;
-    this.stats.steps++;
-    const lifetime = c.lifetime > 0 ? c.lifetime : 1;
-    const newPhase = (this.phase + delta / lifetime) % 1;
-    if (this.clear) this.cycle = 0;
-    else if (newPhase < this.phase) {
-      if (c.oneShot) this.emitting = false;
-      this.cycle++;
-    }
-    const prevPhase = this.phase;
-    this.phase = newPhase;
-    return prevPhase;
-  }
-
-  /** `_particles_process(delta)`: one pass of the process shader over selected particles. */
-  private process(delta: number, from?: Float64Array, pass = 0): void {
-    const c = this.config;
-    const prevPhase = this.processClock(delta);
-    const systemPhase = this.phase;
-    const lifetime = c.lifetime > 0 ? c.lifetime : 1;
-    const emission = c.localCoords ? IDENTITY : c.emissionTransform;
+  /** One real pass. For an optimized burst, the callback prepares the pass
+   * once and the CPU material completes its selected slots across yields. */
+  private process(frame: ParticleFrameValues): void {
     const vp = this.mat.velocityPivot;
-    xf(emission, vp[0], vp[1], vp[2], 1, this.pivot);
+    xf(frame.emission_transform, vp[0], vp[1], vp[2], 1, this.pivot);
+    if (this.skip !== null && !this.skip.scanning) {
+      this.skip.frame = frame;
+      return;
+    }
     const particles = this.particles;
     const total = particles.length;
-    for (let index = 0; index < total; index++) {
-      if (from && pass < from[index]) continue;
-      this.shade(
-        particles[index],
-        index,
-        total,
-        delta,
-        systemPhase,
-        prevPhase,
-        emission,
-        lifetime,
-      );
-    }
-    this.clear = false;
+    for (let index = 0; index < total; index++)
+      this.shade(particles[index], index, total, frame);
   }
 
   /** The generated shader's `generate_display_param`, `generate_dynamics_param` and
@@ -1655,15 +1380,15 @@ export class GodotGpuEmitter {
     p: GpuParticle,
     index: number,
     total: number,
-    delta: number,
-    systemPhase: number,
-    prevPhase: number,
-    emission: readonly number[],
-    lifetime: number,
+    frame: ParticleFrameValues,
   ): void {
-    const c = this.config;
     const m = this.mat;
-    if (this.clear) {
+    const delta = frame.delta;
+    const systemPhase = frame.system_phase;
+    const prevPhase = frame.prev_system_phase;
+    const emission = frame.emission_transform;
+    const lifetime = frame.lifetime;
+    if (frame.clear) {
       p.color.fill(1);
       p.custom.fill(0);
       p.velocity.fill(0);
@@ -1673,44 +1398,46 @@ export class GodotGpuEmitter {
     }
     let localDelta = delta;
     let restart = false;
-    if (this.emitting) {
+    if (frame.emitting) {
       let restartPhase = index / total;
-      if (c.randomness > 0) {
-        let seed = this.cycle >>> 0;
+      if (frame.randomness > 0) {
+        let seed = frame.cycle >>> 0;
         if (restartPhase >= systemPhase) seed = (seed - 1) >>> 0;
         seed = Math.imul(seed, total) >>> 0;
         seed = (seed + index) >>> 0;
         const random = (godotParticleHash(seed) % 65536) / 65536;
-        restartPhase += (c.randomness * random * 1) / total;
+        restartPhase += (frame.randomness * random * 1) / total;
       }
-      restartPhase *= 1 - c.explosiveness;
+      restartPhase *= 1 - frame.explosiveness;
       if (systemPhase > prevPhase) {
         if (restartPhase >= prevPhase && restartPhase < systemPhase) {
           restart = true;
-          if (c.fractionalDelta)
+          if (frame.use_fractional_delta)
             localDelta = (systemPhase - restartPhase) * lifetime;
         }
       } else if (delta > 0) {
         if (restartPhase >= prevPhase) {
           restart = true;
-          if (c.fractionalDelta)
+          if (frame.use_fractional_delta)
             localDelta = (1 - restartPhase + systemPhase) * lifetime;
         } else if (restartPhase < systemPhase) {
           restart = true;
-          if (c.fractionalDelta)
+          if (frame.use_fractional_delta)
             localDelta = (systemPhase - restartPhase) * lifetime;
         }
       }
       if (restart) {
         p.active = true;
-        p.cycle = this.cycle & FRAME_MASK;
+        p.cycle = frame.cycle & FRAME_MASK;
       }
     }
     if (!p.active) return;
     const number = (Math.imul(p.cycle, total) + index) >>> 0;
-    const hash = godotParticleHash((number + 1 + (c.seed >>> 0)) >>> 0);
+    const hash = godotParticleHash(
+      (number + 1 + (frame.random_seed >>> 0)) >>> 0,
+    );
     const DELTA = localDelta;
-    const ev = c.emitterVelocity;
+    const ev = frame.emitter_velocity;
     const v3 = this.v3;
     const v3b = this.v3b;
     const seed = this.seed;
@@ -1723,7 +1450,7 @@ export class GodotGpuEmitter {
       // START
       this.initial(p, hash);
       processDisplay(m, d, 0);
-      if (godotRandFromSeed(seed) > c.amountRatio) p.active = false;
+      if (godotRandFromSeed(seed) > frame.amount_ratio) p.active = false;
       p.custom.fill(0);
       p.custom[3] = d.lifetime;
       p.custom[0] = dy.angle;
@@ -1736,7 +1463,7 @@ export class GodotGpuEmitter {
           m.turbDisplacementMax,
           godotRandFromSeed(seed),
         );
-        m.noiseDirection(v3[0], v3[1], v3[2], this.time, v3b);
+        m.noiseDirection(v3[0], v3[1], v3[2], frame.time, v3b);
         v3[0] += v3b[0] * disp;
         v3[1] += v3b[1] * disp;
         v3[2] += v3b[2] * disp;
@@ -1774,7 +1501,7 @@ export class GodotGpuEmitter {
     this.initial(p, hash);
     const LIFETIME = lifetime;
     p.custom[1] += DELTA / LIFETIME;
-    p.custom[1] = mix(p.custom[1], 1, c.interpToEnd);
+    p.custom[1] = mix(p.custom[1], 1, frame.interp_to_end);
     const lp = p.custom[1] / d.lifetime;
     if (p.custom[1] > p.custom[3]) p.active = false;
     const pos0 = x[9];
@@ -1930,7 +1657,7 @@ export class GodotGpuEmitter {
         ? tex(m.turbInfluenceOverLife, lp)
         : 1;
       const nd = v3b;
-      m.noiseDirection(x[9], x[10], x[11], this.time, nd);
+      m.noiseDirection(x[9], x[10], x[11], frame.time, nd);
       const nl = Math.hypot(nd[0], nd[1], nd[2]) || 1;
       const infl =
         Math.min(Math.max(dy.turbInfluence * influence, 0), 1) *
@@ -2069,20 +1796,20 @@ export class GodotGpuEmitter {
    * particle is all zeros (no area). Returns the instance count (the emitter's amount).
    */
   pack(out: Float32Array): number {
-    const c = this.config;
+    const c = this.clock.config;
     const n = this.particles.length;
     let inv: Float64Array | null = null;
     if (!c.localCoords) {
       inv = this.inv;
       affineInverse(c.emissionTransform, inv);
     }
-    const rem = c.interpolate ? this.frameRemainder : 0;
+    const rem = c.interpolate ? this.clock.frameRemainder : 0;
     let split = 0;
     if (
       (c.drawOrder === "lifetime" || c.drawOrder === "reverse_lifetime") &&
       n > 0
     ) {
-      split = (Math.min(Math.floor(n * this.phase), n - 1) + 1) % n;
+      split = (Math.min(Math.floor(n * this.clock.phase), n - 1) + 1) % n;
     }
     const col = this.v3;
     for (let k = 0; k < n; k++) {

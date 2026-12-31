@@ -67,7 +67,7 @@ export function packedBytes(e: GodotGpuEmitter): Uint8Array {
 }
 
 export function clockState(e: GodotGpuEmitter): unknown {
-  const state = e as unknown as Record<string, unknown>;
+  const state = Reflect.get(e, "clock") as Record<string, unknown>;
   return Object.fromEntries(
     [
       "phase",

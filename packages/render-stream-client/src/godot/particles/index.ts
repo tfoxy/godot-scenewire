@@ -27,6 +27,11 @@ export type {
   ParticleInstanceTransform,
 } from "./pack-instances";
 export { frameGridFor, packParticleInstances } from "./pack-instances";
+export {
+  ParticleClock,
+  type ParticleClockConfig,
+  type ParticleClockHooks,
+} from "./particle-clock";
 export type { ParticleCurvePoint, ParticleGradientStop } from "./sampling";
 export {
   normalizeParticleCurve,

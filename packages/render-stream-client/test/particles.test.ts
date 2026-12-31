@@ -480,7 +480,9 @@ describe("GswParticles host-frame slices", () => {
     h.step(0);
     const sim = h.sim();
     const runUpdate = vi.spyOn(
-      sim as unknown as { runUpdate(delta: number, time: number): void },
+      Reflect.get(sim, "clock") as {
+        runUpdate(delta: number, time: number): void;
+      },
       "runUpdate",
     );
     const reference = new GodotGpuEmitter(sim.config);
@@ -603,7 +605,7 @@ describe("GswParticles host-frame slices", () => {
     );
     h.p.syncOnly(h.g);
     const sim = h.sim();
-    const methods = sim as unknown as {
+    const methods = Reflect.get(sim, "clock") as {
       resumeBurst(): void;
       runUpdate(delta: number, time: number): void;
     };
@@ -830,19 +832,19 @@ describe("GswParticles off-frame chunks", () => {
     paced.syncOnly(a.g);
     const held = Reflect.get(paced, "held") as Map<number, { sim: object }>;
     const sim = held.get(1)!.sim;
-    const methods = sim as {
+    const methods = sim as { shade(...args: unknown[]): void };
+    const timing = Reflect.get(sim, "clock") as {
       processClock(delta: number): number;
-      shade(...args: unknown[]): void;
     };
-    const clockStep = methods.processClock.bind(sim);
-    vi.spyOn(methods, "processClock").mockImplementation((dt) => {
+    const clockStep = timing.processClock.bind(timing);
+    vi.spyOn(timing, "processClock").mockImplementation((dt) => {
       clock++;
       return clockStep(dt);
     });
     const shade = methods.shade.bind(sim);
     vi.spyOn(methods, "shade").mockImplementation((...args) => {
       // Burst shaders cost one unit; ordinary frame passes are charged by processClock.
-      if (Reflect.get(sim, "burst") !== null) clock++;
+      if (Reflect.get(timing, "burst") !== null) clock++;
       shade(...args);
     });
     const update = vi.spyOn(

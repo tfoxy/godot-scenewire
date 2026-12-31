@@ -2,3 +2,5 @@
 // re-export: render-stream-client only needs the GLSL item-shader path.
 export * from "./godot-shader";
 export * from "./item-shader";
+
+export * from "./particle-shader";

@@ -485,14 +485,17 @@ function buildVaryingHoists(parsed: ParsedShader): ShaderVaryingHoist[] {
 
 /** Parse cleaned Godot source (run `stripComments` + `sanitizeReservedIdentifiers`
  *  first) into the emitter-neutral `ParsedShader`. Throws `UnsupportedShaderError`. */
-export function parseShader(src: string): ParsedShader {
+export function parseShader(
+  src: string,
+  kind: "canvas_item" | "particles" = "canvas_item",
+): ParsedShader {
   const shaderType = /shader_type\s+([a-z_]+)\s*;/.exec(src);
   if (!shaderType) {
     throw new UnsupportedShaderError("missing shader_type declaration");
   }
-  if (shaderType[1] !== "canvas_item") {
+  if (shaderType[1] !== kind) {
     throw new UnsupportedShaderError(
-      `unsupported shader_type "${shaderType[1]}" (only canvas_item)`,
+      `unsupported shader_type "${shaderType[1]}" (only ${kind})`,
     );
   }
 
@@ -501,11 +504,13 @@ export function parseShader(src: string): ParsedShader {
     parseUniforms(src);
   const varyings = parseVaryings(src);
 
-  const fragment = extractFunction(src, "fragment");
-  if (fragment === null) {
+  const firstStage = kind === "particles" ? "start" : "vertex";
+  const secondStage = kind === "particles" ? "process" : "fragment";
+  const fragment = extractFunction(src, secondStage);
+  if (fragment === null && kind === "canvas_item") {
     throw new UnsupportedShaderError("missing fragment() function");
   }
-  const vertex = extractFunction(src, "vertex");
+  const vertex = extractFunction(src, firstStage);
 
   // Whatever remains after removing the directives / uniforms / varyings /
   // vertex / fragment is top-level helper functions and consts.
@@ -516,8 +521,8 @@ export function parseShader(src: string): ParsedShader {
     // `instance uniform` / `global uniform` leave with their declaration, qualifier included.
     .replace(/(?:\b(?:instance|global)\s+)?uniform[^;]*;/g, "")
     .replace(/varying[^;]*;/g, "");
-  helpers = removeFunction(helpers, "fragment");
-  helpers = removeFunction(helpers, "vertex");
+  helpers = removeFunction(helpers, secondStage);
+  helpers = removeFunction(helpers, firstStage);
 
   // THE RESIDUAL IS EMITTED VERBATIM, so it has to be shader source and not "whatever was
   // left over". `helpers` is computed by SUBTRACTION — everything the parser recognised,
@@ -544,7 +549,7 @@ export function parseShader(src: string): ParsedShader {
     declarations,
     varyings,
     vertexBody: vertex,
-    fragmentBody: fragment,
+    fragmentBody: fragment ?? "",
     helpers: helpers.trim(),
     intIdentifiers: parseIntIdentifiers(src, uniforms),
   };
@@ -626,7 +631,7 @@ function parseUniforms(src: string): {
 }
 
 /** The hint tokens of a uniform declaration's tail (`: a, b(1, 2) = …` -> `["a", "b(1, 2)"]`). */
-function parseHints(rest: string): string[] {
+export function parseHints(rest: string): string[] {
   const colon = rest.indexOf(":");
   if (colon < 0) return [];
   const eq = rest.indexOf("=", colon);
@@ -848,7 +853,7 @@ export function extractFunction(src: string, name: string): string | null {
   return src.slice(open + 1, end);
 }
 
-function removeFunction(src: string, name: string): string {
+export function removeFunction(src: string, name: string): string {
   const head = new RegExp(`void\\s+${name}\\s*\\(\\s*\\)\\s*\\{`).exec(src);
   if (!head) {
     return src;
