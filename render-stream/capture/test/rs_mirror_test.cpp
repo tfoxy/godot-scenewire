@@ -17,6 +17,8 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
+#include <map>
 #include <limits>
 #include <optional>
 #include <memory>
@@ -25,6 +27,7 @@
 #include <thread>
 #include <vector>
 
+#include "rs13_predict.h"
 #include "rs2_codec.h"
 #include "rs2_diff.h"
 #include "rs_flipbooks.h"
@@ -3480,15 +3483,15 @@ void test_skip_unknown_parent() {
   check(s.failures.empty(), "skip: no failure");
 
   // A tie between two *published* siblings is still declared.
-  m.set_parent(100, kRootCanvas, 2);  // item 1 (never published: keeps its id) joins item 3 at 0
+  m.set_parent(100, kRootCanvas, 2);  // item 5 joins item 3 at 0
   s = m.snapshot(2, 2).state;
-  check(item_ids(s) == (std::vector<uint32_t>{1, 2, 3, 4}), "skip: reparented out, published");
-  check(canvas(s, 1)->items == ids({3, 1}) && item(s, 1)->children == ids({2, 4}),
+  check(item_ids(s) == (std::vector<uint32_t>{3, 5, 6, 7}), "skip: reparented out, published");
+  check(canvas(s, 1)->items == ids({3, 5}) && item(s, 5)->children == ids({6, 7}),
         "skip: the subtree keeps its child order");
   check(unknown_counts(s, 1, 0, 0, 1), "skip: the unknown RID stays unknown until freed");
-  check(ties(s) == (std::vector<Entry>{tie(1), tie(2)}) && item_entries(s).size() == 3,
+  check(ties(s) == (std::vector<Entry>{tie(3), tie(6)}) && item_entries(s).size() == 3,
         "skip: published items get their entries back (two ties + the particles op)");
-  check(m.stats().rekeyed_items == 0, "skip: nothing published was withheld, nothing re-keyed");
+  check(m.stats().rekeyed_items == 3, "skip: the returning subtree gets three fresh IDs");
 }
 
 void test_skip_reparent_into_and_out_of_withheld() {
@@ -3514,22 +3517,22 @@ void test_skip_reparent_into_and_out_of_withheld() {
   // Out again: published under fresh ids, never the old ones (id-reused).
   m.set_parent(100, kRootCanvas, 3);
   Snapshot s3 = m.snapshot(3, 3).state;
-  check(item_ids(s3) == (std::vector<uint32_t>{4, 5}), "skip: ids 4 and 5 replace 1 and 2");
-  check(canvas(s3, 1)->items == ids({4}) && item(s3, 4)->children == ids({5}) &&
-            item(s3, 5)->parent.kind == ParentKind::Item && item(s3, 5)->parent.id == 4,
+  check(item_ids(s3) == (std::vector<uint32_t>{6, 7}), "skip: ids 6 and 7 replace withheld 4 and 5");
+  check(canvas(s3, 1)->items == ids({6}) && item(s3, 6)->children == ids({7}) &&
+            item(s3, 7)->parent.kind == ParentKind::Item && item(s3, 7)->parent.id == 6,
         "skip: the re-keyed subtree is internally consistent");
-  check(item(s3, 5)->commands.size() == 1, "skip: its commands survived the stay");
+  check(item(s3, 7)->commands.size() == 1, "skip: its commands survived the stay");
   check(unknown_counts(s3, 1, 1, 0, 1), "skip: item 3 alone still withheld");
   // A RID keeps addressing its item after the re-key.
   m.set_visible(101, false, 4);
   Snapshot s4 = m.snapshot(4, 4).state;
-  check(!item(s4, 5)->visible, "skip: the RID follows the new id");
+  check(!item(s4, 7)->visible, "skip: the RID follows the new id");
 
   // Directly into an unknown parent, after being published: re-keyed again.
   m.set_parent(100, kUnknownParent, 5);
   m.set_parent(100, kRootCanvas, 5);  // and back within the same frame
   Snapshot s5 = m.snapshot(5, 5).state;
-  check(item_ids(s5) == (std::vector<uint32_t>{6, 7}), "skip: a round trip still re-keys");
+  check(item_ids(s5) == (std::vector<uint32_t>{8, 9}), "skip: a round trip still re-keys");
 }
 
 void test_skip_free_unknown() {
@@ -3546,7 +3549,7 @@ void test_skip_free_unknown() {
   s = m.snapshot(2, 2).state;
   check(m.stats().free_unknown == 0, "skip: a freed unknown RID is not free_unknown");
   check(unknown_counts(s, 0, 0, 0, 1), "skip: nothing withheld any more");
-  check(item_ids(s) == std::vector<uint32_t>{1} && item(s, 1)->parent.kind == ParentKind::None,
+  check(item_ids(s) == std::vector<uint32_t>{2} && item(s, 2)->parent.kind == ParentKind::None,
         "skip: the orphan is published with no parent");
   check(s.failures.empty(), "skip: no failure");
   // Now an unknown RID again only if named again; a second free is an ordinary unknown free.
@@ -3568,8 +3571,18 @@ void test_skip_free_unknown() {
   m.canvas_item_create(kUnknownItem, 6);
   m.set_parent(kUnknownItem, kRootCanvas, 6);
   s = m.snapshot(5, 6).state;
-  check(unknown_counts(s, 0, 0, 0, 3) && item_ids(s) == (std::vector<uint32_t>{1, 2}),
+  check(unknown_counts(s, 0, 0, 0, 3) && item_ids(s) == (std::vector<uint32_t>{2, 3}),
         "skip: a created RID is known");
+}
+
+// A first appearance below the high-water mark fails just like an ID that disappeared.
+void check_new_ids(const Snapshot &previous, const Snapshot &current, uint32_t &highest) {
+  const auto before = highest;
+  for (const auto &row : current.items) {
+    check(row.id > before || item(previous, row.id),
+          "skip: id-reused item " + std::to_string(row.id) + " after " + std::to_string(before));
+    highest = std::max(highest, row.id);
+  }
 }
 
 void test_skip_patch_full_equivalence() {
@@ -3609,8 +3622,8 @@ void test_skip_patch_full_equivalence() {
 
   Snapshot resolved = grc::rs2::resolve(Snapshot(), grc::rs2::make_full(states[0]));
   check(same_state(resolved, states[0]), "skip: full of state 1 resolves to it");
-  std::vector<uint32_t> ever;  // every id ever published
-  for (uint32_t id : item_ids(states[0])) ever.push_back(id);
+  uint32_t highest = 0;
+  check_new_ids({}, states[0], highest);
   for (std::size_t i = 1; i < states.size(); ++i) {
     const grc::rs2::Transaction patch = grc::rs2::make_patch(states[i - 1], states[i]);
     const grc::rs2::Transaction full = grc::rs2::make_full(states[i]);
@@ -3623,15 +3636,7 @@ void test_skip_patch_full_equivalence() {
           "skip: patch chain resolves to the full state " + std::to_string(i + 1));
     check(same_state(grc::rs2::resolve(Snapshot(), full), states[i]),
           "skip: full resolves to state " + std::to_string(i + 1));
-    // `id-reused`: an id absent from the previous state never comes back.
-    const std::vector<uint32_t> prev = item_ids(states[i - 1]);
-    for (uint32_t id : item_ids(states[i])) {
-      const bool in_prev = std::find(prev.begin(), prev.end(), id) != prev.end();
-      const bool seen = std::find(ever.begin(), ever.end(), id) != ever.end();
-      check(in_prev || !seen, "skip: id " + std::to_string(id) + " never reappears (state " +
-                                  std::to_string(i + 1) + ")");
-      if (!seen) ever.push_back(id);
-    }
+    check_new_ids(states[i - 1], states[i], highest);
   }
   check(unknown_counts(states[0], 2, 1, 1, 2), "state 1 account");
   check(unknown_counts(states[1], 2, 3, 3, 2), "state 2 account");
@@ -6406,6 +6411,289 @@ void test_recover_index_notes() {
   check(m.stats().recover_index == 0, "reset disables recovery notes");
 }
 
+// Replay the same Skip session through the receiver's full and patch paths.
+void write_skip_wire(const std::string &prefix, const std::vector<Snapshot> &states) {
+  using namespace grc::rs2;
+  for (bool patch : {false, true}) {
+    Session session;
+    session.session_id = std::string(32, '1');
+    session.stream.stream_id = std::string(32, '2');
+    session.stream.encoding = patch ? Encoding::Patch : Encoding::Full;
+    session.unknown_item_policy = UnknownItemPolicy::Skip;
+    session.adoption.present = true;  // the pending texture is adopted at the end
+    session.viewport.logical_size = session.viewport.presentation_size =
+        session.viewport.host_window_size = {96, 64};
+    session.host_visible_rect = kRect;
+    std::ofstream file(prefix + (patch ? "-patch.rs24" : "-full.rs24"), std::ios::binary);
+    End end;
+    const auto write = [&](const auto &bytes) {
+      file.write(reinterpret_cast<const char *>(bytes.data()), bytes.size());
+      end.stats.bytes_total += bytes.size();
+      end.stats.max_record_bytes = std::max<uint64_t>(end.stats.max_record_bytes, bytes.size());
+    };
+    write(magic(session.version));
+    write(encode_session(session));
+    grc::rs13::Predictor predictor;
+    TxMeta meta;
+    meta.version = session.version;
+    for (std::size_t i = 0; i < states.size(); ++i) {
+      meta.seq = meta.frame = i + 1;
+      meta.base_seq = patch ? i : 0;
+      const auto tx = patch && i ? make_patch(states[i - 1], states[i], meta)
+                                 : make_full(states[i], meta);
+      write(grc::rs13::encode_transaction(tx, &predictor));
+    }
+    end.transactions = states.size();
+    end.stats.full_transactions = patch ? 1 : states.size();
+    end.stats.patch_transactions = states.size() - end.stats.full_transactions;
+    write(encode_end(end));
+    file.close();
+    check(file.good(), "skip: write recording");
+  }
+}
+
+// The model uses only RIDs. Each attachment appends, including a move to the same parent.
+struct SkipModel {
+  struct Node {
+    uint64_t parent = 0;
+    std::vector<uint64_t> children;
+    std::vector<Color4> draws;
+  };
+  Mirror mirror;
+  std::map<uint64_t, Node> nodes;
+  std::vector<uint64_t> roots;
+  Snapshot resolved;
+  uint32_t highest = 0;
+  uint64_t frame = 1;
+
+  SkipModel() { skip_root(&mirror); }
+
+  void create(uint64_t rid) {
+    mirror.canvas_item_create(rid, frame);
+    orphan(rid);  // an unknown parent RID may have been recycled
+    nodes.emplace(rid, Node{});
+  }
+
+  void orphan(uint64_t rid) {
+    for (auto &entry : nodes)
+      if (entry.second.parent == rid) entry.second.parent = 0;
+  }
+
+  void detach(uint64_t rid) {
+    const auto p = nodes.at(rid).parent;
+    if (p != kRootCanvas && !nodes.count(p)) return;
+    auto &list = p == kRootCanvas ? roots : nodes.at(p).children;
+    list.erase(std::remove(list.begin(), list.end(), rid), list.end());
+  }
+
+  void release(uint64_t rid) {
+    mirror.free_rid(rid, frame);
+    if (nodes.count(rid)) detach(rid);
+    nodes.erase(rid);
+    orphan(rid);
+  }
+
+  void parent(uint64_t rid, uint64_t p) {
+    for (auto a = p; nodes.count(a); a = nodes.at(a).parent)
+      if (a == rid) return;  // generate only forests
+    mirror.set_parent(rid, p, frame);
+    detach(rid);
+    nodes.at(rid).parent = p;
+    if (p == kRootCanvas) roots.push_back(rid);
+    if (nodes.count(p)) nodes.at(p).children.push_back(rid);
+  }
+
+  void draw(uint64_t rid) {
+    auto &draws = nodes.at(rid).draws;
+    draws.push_back(draws.size() % 2 ? kGreen : kRed);
+    mirror.add_rect(rid, kRect, draws.back(), false, frame);
+  }
+
+  uint32_t id(uint64_t rid) const { return mirror.published_item_id(rid); }
+
+  std::vector<uint32_t> translate(const std::vector<uint64_t> &rids) const {
+    std::vector<uint32_t> result;
+    for (const auto rid : rids) result.push_back(id(rid));
+    return result;
+  }
+
+  // A draw and an instance parameter in the focused recording await the same texture.
+  uint64_t pending_draw = 0, pending_param = 0;
+  bool delivered = false;
+
+  bool matches(const Snapshot &s) const {
+    if (!s.failures.empty() || s.canvases.size() != 1 || s.canvases[0].items != translate(roots))
+      return false;
+    std::size_t count = 0;
+    for (const auto &[rid, node] : nodes) {
+      auto top = node.parent;
+      while (nodes.count(top)) top = nodes.at(top).parent;
+      if (top != 0 && top != kRootCanvas) {
+        if (id(rid)) return false;
+        continue;
+      }
+      ++count;
+      const auto *row = item(s, id(rid));
+      const auto p = node.parent;
+      const auto kind = !p ? ParentKind::None : p == kRootCanvas ? ParentKind::Canvas : ParentKind::Item;
+      if (!row || row->parent.kind != kind || row->parent.id != (p == kRootCanvas ? 1 : id(p)) ||
+          row->children != translate(node.children) ||
+          row->commands.size() != node.draws.size() + (rid == pending_draw)) return false;
+      for (std::size_t i = 0; i < node.draws.size(); ++i) {
+        const auto &cmd = row->commands[i];
+        if (cmd.kind != CommandKind::AddRect || cmd.rect != kRect || cmd.color != node.draws[i])
+          return false;
+      }
+      if (rid == pending_draw) {
+        const auto &cmd = row->commands[node.draws.size()];
+        if (delivered ? (cmd.kind != CommandKind::AddTextureRect || !cmd.has_tex || cmd.tex != 1)
+                      : cmd.kind != CommandKind::Unsupported) return false;
+      }
+      if (rid == pending_param && delivered) {
+        const auto &params = row->instance_params;
+        if (params.size() != 1 || params[0].name != "paint" || !params[0].has_tex ||
+            params[0].tex != 1) return false;
+      }
+    }
+    return count == s.items.size() && nodes.size() - count == s.unknown_items.withheld_items;
+  }
+
+  Snapshot snap() {
+    using namespace grc::rs2;
+    auto s = mirror.snapshot(frame, frame).state;
+    check_new_ids(resolved, s, highest);
+    const auto full = resolve(Snapshot(), make_full(s));
+    resolved = frame == 1 ? full : resolve(resolved, make_patch(resolved, s));
+    check(same_state(full, s) && same_state(resolved, s) && matches(full) && matches(resolved),
+          "skip: model, full and patch agree at frame " + std::to_string(frame));
+    ++frame;
+    return s;
+  }
+};
+
+void test_skip_returns(const char *prefix) {
+  SkipModel m;
+  m.mirror.set_recover(true, true, true);
+  std::vector<Snapshot> states;
+  const auto snap = [&] { states.push_back(m.snap()); };
+  const auto hide = [&](uint64_t rid) {
+    m.create(rid);
+    m.parent(rid, kUnknownParent);
+    m.draw(rid);
+  };
+  uint64_t next = 500;
+  const auto younger = [&] {
+    m.create(next);
+    m.parent(next++, kRootCanvas);
+    snap();
+  };
+
+  hide(100);
+  younger();
+  m.parent(100, kRootCanvas);
+  snap();
+
+  hide(101);
+  m.create(102);
+  m.parent(102, 101);
+  m.draw(102);
+  younger();
+  // Only part of the tree returns under fresh IDs. A new child keeps its creation ID.
+  m.create(103);
+  m.parent(103, 101);
+  m.parent(101, 100);
+  snap();
+  check(m.id(103) < m.id(101) && m.id(101) < m.id(102), "skip: return in old ID order");
+
+  hide(104);
+  younger();
+  m.release(kUnknownParent);
+  snap();
+  hide(105);
+  younger();
+  m.create(kUnknownParent);
+  snap();
+  m.release(kUnknownParent);
+
+  hide(106);
+  hide(107);
+  younger();
+  m.parent(107, kRootCanvas);
+  snap();
+  m.parent(106, kRootCanvas);
+  hide(108);  // same withheld count, different set
+  snap();
+
+  const auto before = m.mirror.stats().rekeyed_items;
+  m.parent(100, 108);  // enter with a published subtree
+  younger();
+  m.parent(100, kRootCanvas);
+  snap();
+  check(m.mirror.stats().rekeyed_items == before + 8, "skip: four rekeys on entry and on return");
+
+  const auto orphan_id = m.mirror.next_item_id();
+  m.release(kUnknownParent);
+  snap();
+  check(m.id(108) == orphan_id, "skip: fresh ID even without an intervening publication");
+  const auto first = m.mirror.next_item_id();
+  hide(109);
+  m.parent(109, kRootCanvas);
+  snap();
+  check(m.id(109) == first, "skip: released before first snapshot keeps creation ID");
+
+  // A published item and a new item need their pending owners updated on entry and return.
+  m.pending_draw = 109;
+  m.pending_param = 110;
+  m.mirror.texture_stage_pending(0x900);
+  m.mirror.add_texture_rect(109, kRect, 0x900, false, kRed, false, m.frame);
+  hide(110);
+  grc::rs::DecodedParam pending;
+  pending.type = "rid";
+  pending.tex_rid = 0x900;
+  m.mirror.set_instance_shader_parameter(110, "paint", pending, m.frame);
+  m.mirror.texture_stage_finished(0x900);  // refused, so the draw also has a diagnostic note
+  m.parent(109, kUnknownParent);
+  younger();
+  m.release(kUnknownParent);
+  snap();
+  const auto deps = m.mirror.recover_dependents(0x900, 1);
+  check(deps.items.size() == 1 && deps.items[0].id == m.id(109),
+        "skip: recovery diagnostic follows the draw through both renames");
+  grc::rs::PayloadPtr bytes;
+  const auto copy = rgba8_copy(4, 4, fill(4, 4, 3), &bytes);
+  m.mirror.texture_adopt(0x900, copy, bytes, grc::rs2::AdoptedContent::Current, m.frame);
+  m.delivered = true;
+  snap();
+  if (prefix) write_skip_wire(prefix, states);
+}
+
+void test_skip_random() {
+  std::mt19937 rng(7821);
+  for (int run = 0; run < 300; ++run) {
+    SkipModel m;
+    uint64_t next = 100;
+    for (int step = 0; step < 50; ++step) {
+      if (m.nodes.empty()) {
+        m.create(next++);
+        continue;
+      }
+      const auto pick = [&] { return std::next(m.nodes.begin(), rng() % m.nodes.size())->first; };
+      const auto rid = pick();
+      switch (rng() % 10) {
+        case 0: case 1: m.create(next++); break;
+        case 2: m.parent(rid, kUnknownParent); break;
+        case 3: m.parent(rid, kRootCanvas); break;
+        case 4: m.parent(rid, pick()); break;
+        case 5: m.release(rid); break;
+        case 6: m.release(kUnknownParent); break;
+        case 7: m.draw(rid); break;
+        default: m.snap(); break;
+      }
+    }
+    m.snap();
+  }
+}
+
 void test_recover_command_builders() {
   Mirror m;
   bind_root(&m);
@@ -7221,7 +7509,7 @@ void test_reference_counts_randomized() {
   }
 }
 
-int main() {
+int main(int argc, char **argv) {
   // HC4a: RS_MIRROR_TEST_SHADOW=1 (the rs_mirror_shadow ctest) runs every case with the shadow
   // oracle on: every snapshot of every Mirror is also built by the full walk and compared.
   const char *shadow = std::getenv("RS_MIRROR_TEST_SHADOW");
@@ -7333,6 +7621,8 @@ int main() {
   test_mesh_add_mesh_and_tombstones();
   test_mesh_unsupported_and_unknown();
   test_mesh_omit_op_and_perturb_vertex();
+  test_skip_returns(argc == 3 && std::string(argv[1]) == "--write-skip" ? argv[2] : nullptr);
+  test_skip_random();
   test_skip_strict_default_unchanged();
   test_skip_unknown_target();
   test_skip_unknown_parent();

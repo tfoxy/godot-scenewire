@@ -42,9 +42,13 @@
 // item RID the mirror never saw created is gate 0's sticky `pre-existing-object` failure. Under
 // Skip (GRC_UNKNOWN_ITEM=skip) the call is counted and not applied, the RID is remembered as
 // unknown until it is freed, and every known item whose parent chain reaches an unknown RID is
-// kept (its state and commands are still recorded) but withheld from every snapshot. An item
-// that enters a withheld subtree after it was published gets a fresh wire id first, so a later
-// return to publication is a new id, never a reappearing one.
+// kept (its state and commands are still recorded) but withheld from every snapshot until its
+// parent chain is clear. A published item gets a fresh wire ID on entering a withheld subtree.
+// Every item withheld in the previous snapshot gets a fresh ID on return, in ascending order
+// of the old IDs. Even an unused ID may be below the highest ID a receiver has seen. An item
+// created and released from withholding between snapshots keeps its creation ID.
+// A flipbook begun between the last withheld snapshot and the item's return retires on return,
+// and the item draws its ordinary frames.
 #ifndef GRC_RS_MIRROR_H
 #define GRC_RS_MIRROR_H
 
@@ -136,7 +140,7 @@ struct MirrorStats {
   std::uint64_t unknown_rids_named = 0;  // distinct unknown RIDs ever named (freed ones included)
   std::uint64_t unknown_rids = 0;        // unknown RIDs named and not freed, now
   std::uint64_t withheld_items = 0;      // known items withheld from publication, now
-  std::uint64_t rekeyed_items = 0;       // published items given a fresh id on entering a withheld subtree
+  std::uint64_t rekeyed_items = 0;       // fresh item IDs assigned on entry to a withheld subtree or return
   // Persistent item and canvas tables: items a snapshot visited
   // because something marked them (dirty, gone, or entering or leaving a withheld subtree), the
   // entries it replaced because their published state really changed, the snapshots that rebuilt
@@ -1699,6 +1703,7 @@ class Mirror {
   bool is_withheld(const Item &item) const;
   // Skip: gives every published item of the subtree rooted at `id` a fresh wire id.
   void rekey_subtree(std::uint32_t id);
+  void rekey_items(const std::map<std::uint32_t, std::uint32_t> &renamed);
   // Skip: `rid` stops being unknown (freed, or a recycled RID value created anew); the items
   // parented to it are orphaned, as the engine orphans the children of a freed item.
   bool forget_unknown(std::uint64_t rid);

@@ -509,48 +509,57 @@ void Mirror::rekey_subtree(std::uint32_t root_id) {
       stack.push_back(*child);
     }
   }
-  // Only an id a receiver has seen needs replacing; the others keep theirs.
+  // On entry, retire IDs already seen by a receiver.
   std::map<std::uint32_t, std::uint32_t> renamed;
   for (std::uint32_t id : order) {
     if (items_.find(id)->published) {
       renamed[id] = next_item_id_++;
     }
   }
-  if (renamed.empty()) {
-    return;
-  }
+  rekey_items(renamed);
+}
+
+void Mirror::rekey_items(const std::map<std::uint32_t, std::uint32_t> &renamed) {
+  if (renamed.empty()) return;
   const auto rename = [&renamed](std::uint32_t id) {
     const auto it = renamed.find(id);
     return it == renamed.end() ? id : it->second;
   };
-  // The subtree root's own container lies outside the subtree.
-  const Item &root = *items_.find(root_id);
-  if (renamed.count(root_id) != 0 &&
-      !(root.state.parent.kind == ParentKind::Item && seen.count(root.state.parent.id) != 0)) {
-    if (std::vector<std::uint32_t> *list = children_of(root.state.parent.kind, root.state.parent.id)) {
-      std::replace(list->begin(), list->end(), root_id, renamed.at(root_id));
+
+  // Update both ends of each link, including neighbors keeping their IDs. Rewrite each
+  // container once, in place, so siblings keep their drawing order.
+  std::set<std::pair<ParentKind, std::uint32_t>> parents;
+  for (const auto &[id, fresh] : renamed) {
+    const auto &state = items_.find(id)->state;
+    parents.emplace(state.parent.kind, state.parent.id);
+    for (const auto child : state.children) {
+      if (!renamed.count(child)) items_.mut(child)->state.parent.id = fresh;
     }
   }
-  std::vector<Item> staged;
-  staged.reserve(order.size());
-  for (std::uint32_t id : order) {
-    // HC4a: the old id leaves the table (gone), the new one is emplaced (dirty).
+  for (const auto &[kind, id] : parents) {
+    if (auto *list = children_of(kind, id)) {
+      for (auto &child : *list) child = rename(child);
+    }
+  }
+
+  for (auto *index : {&recover_index_, &staged_recover_index_}) {
+    index->for_each([&](const auto &entry) {
+      for (auto &dep : index->find(entry.first)->second) {
+        // Only draws and instance parameters have item owners.
+        if (dep.kind == 1 || dep.kind == 3) dep.owner = rename(dep.owner);
+      }
+    });
+  }
+
+  for (const auto &[id, fresh] : renamed) {
     Item item = std::move(*items_.mut(id));
     items_.erase(id);
-    item.state.id = rename(id);
+    item.state.id = fresh;
     item.published = false;
-    for (std::uint32_t &child : item.state.children) {
-      child = rename(child);
-    }
-    if (item.state.parent.kind == ParentKind::Item) {
+    if (item.state.parent.kind == ParentKind::Item)
       item.state.parent.id = rename(item.state.parent.id);
-    }
-    staged.push_back(std::move(item));
-  }
-  for (Item &item : staged) {
-    const std::uint32_t id = item.state.id;
-    Item &placed = items_.emplace(id, std::move(item));
-    item_by_rid_[placed.rid] = {id, &placed};  // HC6: the new node
+    Item &placed = items_.emplace(fresh, std::move(item));
+    item_by_rid_[placed.rid] = {fresh, &placed};
   }
   stats_.rekeyed_items += renamed.size();
 }

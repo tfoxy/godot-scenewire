@@ -288,7 +288,7 @@ development builds, diagnostic evidence; files are mode 0600 where they hold a s
 | `GRC_STREAM_OUT`, `GRC_STREAM_PATCH_OUT` | File sinks: a recording with full transactions, and one with patches. |
 | `GRC_RESOURCE_STORE_DIR` | The out-of-band payload store a file sink's resources are written to. |
 | `GRC_ADOPT` | `arm`: at arm, walk the scene tree and adopt existing canvases, layers, items, textures, meshes, glyph atlases, materials and shaders, so a running game can be captured mid-session. Must arm on the main thread. |
-| `GRC_UNKNOWN_ITEM` | `strict` (default) or `skip`. An opt-in diagnostic: under `skip`, canvas items the mirror never saw created are withheld and counted instead of ending the stream. |
+| `GRC_UNKNOWN_ITEM` | `strict` (default) or `skip`. Under `skip`, capture counts and ignores calls on unknown canvases or items. It withholds known items with an unknown ancestor while continuing to record their state and draws. Each item withheld in the previous snapshot gets a fresh wire ID when it returns. |
 | `GRC_ROOT_SIZE` | Root window policy: `observe` (the windowed-host recipe below), `enforce-min-size`, or `presentation:<W>x<H>` (the headless root takes the game's logical size at arm, so the scene relays out under the hooks). |
 | `GRC_MIRROR_MAX_ITEMS`, `GRC_MIRROR_MAX_COMMANDS` | Mirror caps (items; commands per item). A scene over a cap ends the stream with a typed reason, so raise them for a large game. |
 | `GRC_RESOURCE_MAX_PAYLOAD_BYTES`, `GRC_RESOURCE_BUDGET_BYTES` | Per-payload ceiling and the host resource store's budget. |

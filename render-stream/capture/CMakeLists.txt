@@ -414,7 +414,7 @@ grc_add_test(NAME abi_decode COMMAND abi_decode_test)
 # sabotage, the texture table (ids, versions, tombstones, replace, derived unsupported entries)
 # and the clip reset of canvas_item_clear (diffed against the previous snapshot).
 add_executable(rs_mirror_test test/rs_mirror_test.cpp src/rs_flipbooks.cpp src/rs_static_textures.cpp ${GRC_MIRROR_SOURCES} src/rs_texture_delivery.cpp src/rs_shader_payload.cpp
-  src/rs_texture_payload.cpp src/rs_mesh_payload.cpp src/rs_surface_reader.cpp src/rs_sha256.cpp src/rs2_diff.cpp src/rs2_codec.cpp)
+  src/rs_texture_payload.cpp src/rs_mesh_payload.cpp src/rs_surface_reader.cpp src/rs_sha256.cpp src/rs2_diff.cpp src/rs2_codec.cpp src/rs13_predict.cpp)
 target_include_directories(rs_mirror_test PRIVATE src)
 target_link_libraries(rs_mirror_test PRIVATE grc_warnings grc_codecs Threads::Threads)
 grc_add_test(NAME rs_mirror COMMAND rs_mirror_test)

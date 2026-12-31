@@ -473,6 +473,28 @@ void Mirror::publish_items(const std::set<std::uint32_t> &withheld, ItemsPublish
   // 1. The items to visit: those marked since the last snapshot, those erased, and those entering
   // or leaving a withheld subtree; every item when the whole table moved.
   std::vector<std::uint32_t> visit;
+  if (withheld != withheld_prev_) {
+    // Merge the two sets once. A returning item may have fallen below the receiver's
+    // high-water mark even if its ID has never been sent. Allocate in old ID order,
+    // before collecting dirty marks (including parents outside the returning set).
+    std::map<std::uint32_t, std::uint32_t> renamed;
+    auto now = withheld.begin();
+    for (const auto id : withheld_prev_) {
+      while (now != withheld.end() && *now < id) {
+        if (!full) visit.push_back(*now);
+        ++now;
+      }
+      if (now != withheld.end() && *now == id) {
+        ++now;
+        continue;
+      }
+      const Item *item = items_.find(id);
+      if (item && !item->published) renamed.emplace(id, next_item_id_++);
+    }
+    if (!full) visit.insert(visit.end(), now, withheld.end());
+    rekey_items(renamed);  // old IDs are gone, new IDs dirty
+    withheld_prev_ = withheld;
+  }
   if (full) {
     ++stats_.hc_full_rebuilds;
     pub_items_.clear();
@@ -505,10 +527,6 @@ void Mirror::publish_items(const std::set<std::uint32_t> &withheld, ItemsPublish
       visit.push_back(id);
     }
     visit.insert(visit.end(), items_.gone_.begin(), items_.gone_.end());
-    if (withheld != withheld_prev_) {
-      std::set_symmetric_difference(withheld.begin(), withheld.end(), withheld_prev_.begin(),
-                                    withheld_prev_.end(), std::back_inserter(visit));
-    }
     std::sort(visit.begin(), visit.end());
     visit.erase(std::unique(visit.begin(), visit.end()), visit.end());
   }
@@ -517,9 +535,6 @@ void Mirror::publish_items(const std::set<std::uint32_t> &withheld, ItemsPublish
   items_.gone_.clear();
   items_.all_dirty_ = false;
   pub_valid_ = true;
-  if (withheld != withheld_prev_) {
-    withheld_prev_ = withheld;
-  }
   stats_.hc_items_visited += visit.size();
 
   const auto live = [&map, &withheld](std::uint32_t id) -> Item * {

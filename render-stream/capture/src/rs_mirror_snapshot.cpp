@@ -578,10 +578,7 @@ Captured Mirror::snapshot(std::uint64_t seq, std::uint64_t frame, bool retain_on
       }
     }
     for (std::uint32_t id : items_.gone_) {
-      // Entering a withheld subtree moves an unpublished item under the id it had: gone and back.
-      if (items_.find(id) == nullptr) {
-        unknown_parent_ids_.erase(id);
-      }
+      unknown_parent_ids_.erase(id);
     }
   }
   const std::set<std::uint32_t> withheld =
