@@ -253,28 +253,28 @@ static func _matches(text: String, pattern: int) -> bool:
 		_PAT_SOURCE:
 			if n < 1 or n > 64:
 				return false
-			for i: int in n:
+			for i in n:
 				if not _char_in(text.unicode_at(i), true, true, true, "._:-"):
 					return false
 			return true
 		_PAT_KIND:
 			if n < 1 or n > 32 or not _char_in(text.unicode_at(0), true, false, false, ""):
 				return false
-			for i: int in range(1, n):
+			for i in range(1, n):
 				if not _char_in(text.unicode_at(i), true, false, true, "_"):
 					return false
 			return true
 		_PAT_CODE:
 			if n < 1 or n > 32:
 				return false
-			for i: int in n:
+			for i in n:
 				if not _char_in(text.unicode_at(i), true, true, true, ""):
 					return false
 			return true
 		_PAT_CLASS:
 			if n < 1 or n > 64 or not _char_in(text.unicode_at(0), true, true, false, "_"):
 				return false
-			for i: int in range(1, n):
+			for i in range(1, n):
 				if not _char_in(text.unicode_at(i), true, true, true, "_"):
 					return false
 			return true
@@ -293,7 +293,7 @@ static func _pattern_source(pattern: int) -> String:
 
 
 static func _has_control(text: String) -> bool:
-	for i: int in text.length():
+	for i in text.length():
 		var c: int = text.unicode_at(i)
 		if c < 0x20 or c == 0x7F:
 			return true
@@ -307,7 +307,7 @@ static func _is_instance_id(value: Variant) -> bool:
 	var n: int = text.length()
 	if n < 1 or n > 20 or text.unicode_at(0) == 0x30:
 		return false
-	for i: int in n:
+	for i in n:
 		var c: int = text.unicode_at(i)
 		if c < 0x30 or c > 0x39:
 			return false
@@ -380,7 +380,8 @@ func _check_field(value: Variant, field: Array, path: String) -> Variant:
 
 ## Check `fields` of `source` in table order, copying the present ones into `into`.
 func _check_fields(source: Dictionary, fields: Array, prefix: String, into: Dictionary) -> void:
-	for item: Variant in fields:
+	for item_index in fields.size():
+		var item: Variant = fields[item_index]
 		var field: Array = item
 		var name: String = field[0]
 		var path: String = prefix + name
@@ -476,7 +477,7 @@ func _check_records(value: Variant, path: String, min_count: int, scope: String,
 	if items.size() > MAX_EVENTS:
 		_reject("too-many-events", path, "at most %d records" % MAX_EVENTS)
 		return records
-	for index: int in items.size():
+	for index in items.size():
 		var item_path: String = "%s[%d]" % [path, index]
 		var checked: Variant = _check_record(items[index], item_path)
 		if _code != "":
@@ -533,7 +534,7 @@ func _check_message(value: Variant) -> Dictionary:
 			_bad("kinds", "array of at most %d kinds expected" % MAX_KINDS)
 			return out
 		var names: Array[String] = []
-		for index: int in kinds.size():
+		for index in kinds.size():
 			var name: Variant = kinds[index]
 			var name_ok: bool = typeof(name) == TYPE_STRING
 			if name_ok:

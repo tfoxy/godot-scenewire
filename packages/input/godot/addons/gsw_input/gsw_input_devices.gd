@@ -99,7 +99,8 @@ func release(source: String) -> void:
 	var slots: Dictionary = _slots.get(source, {})
 	var order: Array = slots.keys()
 	order.sort()
-	for item: Variant in order:
+	for item_index in order.size():
+		var item: Variant = order[item_index]
 		var slot: int = item
 		var device: int = slots[slot]
 		var users: Array = _users.get(device, [])
@@ -118,7 +119,9 @@ func release(source: String) -> void:
 ## `Input.get_connected_joypads()`.
 func attached_devices() -> Array[int]:
 	var out: Array[int] = []
-	for item: Variant in _users.keys():
+	var users_keys: Array = _users.keys()
+	for item_index in users_keys.size():
+		var item: Variant = users_keys[item_index]
 		var device: int = item
 		out.append(device)
 	out.sort()
@@ -130,7 +133,7 @@ func attached_devices() -> Array[int]:
 func virtual_devices(sources: int = 1) -> Array[int]:
 	var out: Array[int] = []
 	var count: int = devices_per_source if share_devices else sources * devices_per_source
-	for i: int in count:
+	for i in count:
 		var device: int = device_base + i
 		if device >= 0 and device <= MAX_DEVICE:
 			out.append(device)

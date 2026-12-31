@@ -127,7 +127,7 @@ func _isolation() -> void:
 
 func _joypad_devices(action: StringName) -> Array[int]:
 	var out: Array[int] = []
-	for event: InputEvent in InputMap.action_get_events(action):
+	for event in InputMap.action_get_events(action):
 		if event is InputEventJoypadButton or event is InputEventJoypadMotion:
 			out.append(event.device)
 	return out
@@ -135,7 +135,7 @@ func _joypad_devices(action: StringName) -> Array[int]:
 
 func _key_devices(action: StringName) -> Array[int]:
 	var out: Array[int] = []
-	for event: InputEvent in InputMap.action_get_events(action):
+	for event in InputMap.action_get_events(action):
 		if event is InputEventKey:
 			out.append(event.device)
 	return out

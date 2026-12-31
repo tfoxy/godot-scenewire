@@ -68,7 +68,8 @@ func _focus() -> void:
 	Input.flush_buffered_events()
 	_check("injected key is pressed", Input.is_physical_key_pressed(KEY_W))
 
-	for via: String in ["window", "application"]:
+	const FOCUS_PATHS: Array[String] = ["window", "application"]
+	for via in FOCUS_PATHS:
 		_godot_release()
 		if via == "window":
 			root.focus_exited.emit()

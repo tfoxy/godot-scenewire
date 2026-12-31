@@ -99,7 +99,7 @@ func sync(source: String, device: int, touch_base: int, held: Array[Dictionary],
 	var buttons: Dictionary = {}
 	var motion: Dictionary = {}
 	var touches: Dictionary = {}
-	for record: Dictionary in held:
+	for record in held:
 		match record["event"]:
 			"mouse_button":
 				var button: int = record["button_index"]
@@ -113,21 +113,25 @@ func sync(source: String, device: int, touch_base: int, held: Array[Dictionary],
 	if listed > 0 and not _take(source, device, not buttons.is_empty()):
 		_count.call("mouse-not-owner", listed)
 	elif _owner == source:
-		for button: int in range(1, _BUTTONS + 1):
+		for button in range(1, _BUTTONS + 1):
 			if (_held & _bit(button)) != 0 and not buttons.has(button):
 				_release_button(button)
 		if not motion.is_empty():
 			_mouse_motion(device, motion, source, handles, resolved)
-		for button: int in range(1, _BUTTONS + 1):
+		for button in range(1, _BUTTONS + 1):
 			if buttons.has(button) and (_held & _bit(button)) == 0:
 				var record: Dictionary = buttons[button]
 				_mouse_button(device, record, source, handles, resolved)
 	var held_touches: Dictionary = _touches.get(source, {})
-	for index: Variant in held_touches.keys():
+	var held_indices: Array = held_touches.keys()
+	for i in held_indices.size():
+		var index: Variant = held_indices[i]
 		if not touches.has(index):
 			var host_index: int = index
 			_cancel_touch(source, host_index)
-	for index: Variant in touches:
+	var indices: Array = touches.keys()
+	for i in indices.size():
+		var index: Variant = indices[i]
 		if not held_touches.has(index):
 			var record: Dictionary = touches[index]
 			_screen_touch(source, device, touch_base, record, handles, resolved)
@@ -139,7 +143,9 @@ func release(source: String) -> void:
 	if _owner == source:
 		_release_held()
 	var held_touches: Dictionary = _touches.get(source, {})
-	for index: Variant in held_touches.keys():
+	var held_indices: Array = held_touches.keys()
+	for i in held_indices.size():
+		var index: Variant = held_indices[i]
 		var host_index: int = index
 		_cancel_touch(source, host_index)
 	_touches.erase(source)
@@ -262,9 +268,11 @@ func _mouse_motion(device: int, record: Dictionary, source: String = "", handles
 	event.position = _position
 	event.global_position = _position
 	event.relative = relative
-	event.screen_relative = relative
+	if "screen_relative" in event:
+		event.set("screen_relative", relative)
 	event.velocity = Input.get_last_mouse_velocity()
-	event.screen_velocity = Input.get_last_mouse_screen_velocity()
+	if "screen_velocity" in event and Input.has_method("get_last_mouse_screen_velocity"):
+		event.set("screen_velocity", Input.call("get_last_mouse_screen_velocity"))
 	event.button_mask = _held as MouseButtonMask
 	var pressure: float = record.get("pressure", 0.0)
 	event.pressure = pressure
@@ -277,7 +285,7 @@ func _mouse_motion(device: int, record: Dictionary, source: String = "", handles
 
 ## Every held button up at the last position, `canceled`.
 func _release_held() -> void:
-	for button: int in range(1, _BUTTONS + 1):
+	for button in range(1, _BUTTONS + 1):
 		if (_held & _bit(button)) != 0:
 			_release_button(button)
 
@@ -355,7 +363,8 @@ func _screen_drag(source: String, device: int, touch_base: int, record: Dictiona
 	event.index = index
 	event.position = position
 	event.relative = relative
-	event.screen_relative = relative
+	if "screen_relative" in event:
+		event.set("screen_relative", relative)
 	var pressure: float = record.get("pressure", 0.0)
 	event.pressure = pressure
 	event.tilt = _vec(record.get("tilt"))

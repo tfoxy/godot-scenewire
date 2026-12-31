@@ -38,18 +38,18 @@ static func isolate(devices: Array[int]) -> Dictionary:
 	if devices.is_empty():
 		push_error("GswJoypadIsolation.isolate: no devices")
 		return saved
-	for device: int in devices:
+	for device in devices:
 		if device < 0 or device > GswInputDevices.MAX_DEVICE:
 			push_error("GswJoypadIsolation.isolate: device %d out of range" % device)
 			return saved
-	for action: StringName in InputMap.get_actions():
+	for action in InputMap.get_actions():
 		var events: Array[InputEvent] = InputMap.action_get_events(action)
 		var rewritten: Array[InputEvent] = []
 		var changed: bool = false
-		for event: InputEvent in events:
+		for event in events:
 			if _is_joypad(event) and event.device == ALL_DEVICES:
 				changed = true
-				for device: int in devices:
+				for device in devices:
 					var copy: InputEvent = event.duplicate()
 					copy.device = device
 					rewritten.append(copy)
@@ -63,7 +63,9 @@ static func isolate(devices: Array[int]) -> Dictionary:
 
 ## Put back the bindings `isolate()` replaced. Actions erased since are skipped.
 static func restore(saved: Dictionary) -> void:
-	for key: Variant in saved:
+	var saved_keys: Array = saved.keys()
+	for key_index in saved_keys.size():
+		var key: Variant = saved_keys[key_index]
 		var action: StringName = key
 		if not InputMap.has_action(action):
 			continue
@@ -79,5 +81,5 @@ static func _is_joypad(event: InputEvent) -> bool:
 
 static func _replace(action: StringName, events: Array[InputEvent]) -> void:
 	InputMap.action_erase_events(action)
-	for event: InputEvent in events:
+	for event in events:
 		InputMap.action_add_event(action, event)

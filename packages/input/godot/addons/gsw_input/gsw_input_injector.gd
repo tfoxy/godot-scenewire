@@ -199,24 +199,47 @@ var _axis_emitted: Dictionary = {}
 var _action_refs: Dictionary = {}
 var _pointer: GswInputPointer
 var _targets: GswInputTargets = GswInputTargets.new(
-	pointer_target.emit, target_missing.emit, target_mismatch.emit, _count
+	_emit_pointer_target, _emit_target_missing, _emit_target_mismatch, _count
 )
 var _stats: Dictionary = {}
 
 
 func _init() -> void:
-	_devices.attached.connect(joypad_attached.emit)
-	_devices.detached.connect(joypad_detached.emit)
+	_devices.attached.connect(_emit_joypad_attached)
+	_devices.detached.connect(_emit_joypad_detached)
 	_pointer = GswInputPointer.new(_emit, _count)
 	_pointer.mouse_owner = mouse_owner
 	_pointer.targets = _targets
+
+
+# Godot 4.1 cannot pass Signal.emit as a Callable.
+func _emit_pointer_target(source: String, event: InputEvent, node: Node, local: Vector2) -> void:
+	pointer_target.emit(source, event, node, local)
+
+
+func _emit_target_missing(source: String, identity: Dictionary) -> void:
+	target_missing.emit(source, identity)
+
+
+func _emit_target_mismatch(source: String, identity: Dictionary, hovered: Control) -> void:
+	target_mismatch.emit(source, identity, hovered)
+
+
+func _emit_joypad_attached(device: int, source: String, slot: int) -> void:
+	joypad_attached.emit(device, source, slot)
+
+
+func _emit_joypad_detached(device: int, source: String, slot: int) -> void:
+	joypad_detached.emit(device, source, slot)
 
 
 ## Apply settings from a Dictionary (JSON numbers welcome). Returns false on an unknown key or a
 ## wrong type, applying nothing for that key.
 func configure(config: Dictionary) -> bool:
 	var ok: bool = true
-	for key: Variant in config:
+	var config_keys: Array = config.keys()
+	for key_index in config_keys.size():
+		var key: Variant = config_keys[key_index]
 		var value: Variant = config[key]
 		var is_number: bool = typeof(value) == TYPE_INT or typeof(value) == TYPE_FLOAT
 		match key:
@@ -226,7 +249,8 @@ func configure(config: Dictionary) -> bool:
 					continue
 				var list: Array = value
 				var names: Array[String] = []
-				for item: Variant in list:
+				for item_index in list.size():
+					var item: Variant = list[item_index]
 					names.append(str(item))
 				if key == "accept_kinds":
 					accept_kinds = names
@@ -310,7 +334,9 @@ func touch_index_base(source: String) -> int:
 
 func _free_touch_range() -> int:
 	var used: Dictionary = {}
-	for state: Variant in _sources.values():
+	var states: Array = _sources.values()
+	for state_index in states.size():
+		var state: Variant = states[state_index]
 		var other: _Source = state
 		used[other.touch_range] = true
 	var range_index: int = 0
@@ -391,7 +417,9 @@ func close_channel(channel: Variant, now_msec: int = -1) -> void:
 
 ## Release everything every source holds; sessions stay open (their next `sync` restores state).
 func release_all() -> void:
-	for state: Variant in _sources.values():
+	var states: Array = _sources.values()
+	for state_index in states.size():
+		var state: Variant = states[state_index]
 		var source: _Source = state
 		_release_source(source)
 
@@ -406,7 +434,9 @@ func tick(now_msec: int = -1) -> void:
 		_targets.verify(tree.root if tree != null else null)
 	if stale_timeout_ms <= 0:
 		return
-	for state: Variant in _sources.values():
+	var states: Array = _sources.values()
+	for state_index in states.size():
+		var state: Variant = states[state_index]
 		var source: _Source = state
 		if source.open and not source.stale and now_msec - source.last_msec >= stale_timeout_ms:
 			source.stale = true
@@ -485,11 +515,13 @@ func _close_source(source: _Source, now_msec: int) -> void:
 ## hello starts it afresh).
 func _expire_leases(now_msec: int) -> void:
 	var ended: Array[_Source] = []
-	for state: Variant in _sources.values():
+	var states: Array = _sources.values()
+	for state_index in states.size():
+		var state: Variant = states[state_index]
 		var source: _Source = state
 		if not source.open and source.lease_until >= 0 and now_msec >= source.lease_until:
 			ended.append(source)
-	for source: _Source in ended:
+	for source in ended:
 		_forget(source)
 
 
@@ -515,14 +547,16 @@ func _apply_events(source: _Source, records: Array, now_msec: int) -> String:
 		if source.rate_count + records.size() > max_events_per_second:
 			_count("rate")
 			# Never lose a release to the cap.
-			for item: Variant in records:
+			for item_index in records.size():
+				var item: Variant = records[item_index]
 				var record: Dictionary = item
 				if _is_release(record):
 					_apply_record(source, record)
 			rejected.emit(source.channel, "rate", "over %d records per second" % max_events_per_second)
 			return "rate"
 		source.rate_count += records.size()
-	for item: Variant in records:
+	for item_index in records.size():
+		var item: Variant = records[item_index]
 		var record: Dictionary = item
 		_apply_record(source, record)
 	return ""
@@ -674,7 +708,8 @@ func _emit_key(record: Dictionary, physical: int, keycode: int, label: int, pres
 	var unicode: int = record.get("unicode", 0)
 	event.unicode = unicode
 	var location: int = record.get("location", 0)
-	event.location = location as KeyLocation
+	if "location" in event:
+		event.set("location", location)
 	event.pressed = pressed
 	event.echo = echo
 	event.shift_pressed = record.get("shift_pressed", false)
@@ -807,7 +842,9 @@ func _set_axis(source: _Source, key: int, value: float) -> void:
 	else:
 		source.axes.erase(key)
 		holders.erase(source.id)
-		for held: Variant in holders.values():
+		var held_values: Array = holders.values()
+		for held_index in held_values.size():
+			var held: Variant = held_values[held_index]
 			var other: float = held
 			if absf(other) > absf(target):
 				target = other
@@ -839,7 +876,9 @@ func _set_axis(source: _Source, key: int, value: float) -> void:
 ## press presses again, a `sync` replaces them and `reassert()` presses them again. Pointer state
 ## is untouched (release_pressed_events keeps the mouse button mask).
 func on_focus_lost() -> void:
-	for state: Variant in _sources.values():
+	var states: Array = _sources.values()
+	for state_index in states.size():
+		var state: Variant = states[state_index]
 		var source: _Source = state
 		source.lost_keys.merge(source.keys)
 		source.lost_buttons.merge(source.buttons)
@@ -860,23 +899,38 @@ func on_focus_lost() -> void:
 ## (press order, at their strength), buttons, axes, source by source in hello order. GswInputInjectorNode calls it on focus-in when
 ## `reassert_on_focus_in` is set.
 func reassert() -> void:
-	for state: Variant in _sources.values():
+	# A handler of an emitted event can close the source, which empties its lost sets.
+	var states: Array = _sources.values()
+	for state_index in states.size():
+		var state: Variant = states[state_index]
 		var source: _Source = state
-		for id: Variant in source.lost_keys:
-			if not source.keys.has(id):
+		var lost_key_ids: Array = source.lost_keys.keys()
+		for id_index in lost_key_ids.size():
+			var id: Variant = lost_key_ids[id_index]
+			if source.lost_keys.has(id) and not source.keys.has(id):
 				var record: Dictionary = source.lost_keys[id]
 				source.keys[id] = record
 				_press_key(record)
-		for action: Variant in source.lost_actions:
+		var lost_action_names: Array = source.lost_actions.keys()
+		for action_index in lost_action_names.size():
+			var action: Variant = lost_action_names[action_index]
+			if not source.lost_actions.has(action):
+				continue
 			var name: String = action
 			var strength: float = source.lost_actions[action]
 			if not source.actions.has(name):
 				_press_action(source, name, strength)
-		for key: Variant in source.lost_buttons:
+		var lost_button_keys: Array = source.lost_buttons.keys()
+		for key_index in lost_button_keys.size():
+			var key: Variant = lost_button_keys[key_index]
 			var button_key: int = key
-			if not source.buttons.has(button_key):
+			if source.lost_buttons.has(button_key) and not source.buttons.has(button_key):
 				_press_button(source, button_key)
-		for key: Variant in source.lost_axes:
+		var lost_axis_keys: Array = source.lost_axes.keys()
+		for key_index in lost_axis_keys.size():
+			var key: Variant = lost_axis_keys[key_index]
+			if not source.lost_axes.has(key):
+				continue
 			var axis_key: int = key
 			var value: float = source.lost_axes[key]
 			_set_axis(source, axis_key, value)
@@ -896,11 +950,15 @@ static func _take_lost(lost: Dictionary, id: int, pressed: bool) -> bool:
 
 ## A joypad sync for `device` supersedes what focus loss dropped on it.
 static func _drop_lost_device(source: _Source, device: int) -> void:
-	for key: Variant in source.lost_buttons.keys():
+	var lost_button_keys: Array = source.lost_buttons.keys()
+	for key_index in lost_button_keys.size():
+		var key: Variant = lost_button_keys[key_index]
 		var button_key: int = key
 		if button_key >> _BUTTON_BITS == device:
 			source.lost_buttons.erase(button_key)
-	for key: Variant in source.lost_axes.keys():
+	var lost_axis_keys: Array = source.lost_axes.keys()
+	for key_index in lost_axis_keys.size():
+		var key: Variant = lost_axis_keys[key_index]
 		var axis_key: int = key
 		if axis_key >> _AXIS_BITS == device:
 			source.lost_axes.erase(axis_key)
@@ -915,16 +973,21 @@ func _apply_sync(source: _Source, message: Dictionary) -> void:
 			# A sync is the sender's whole held state: it supersedes what focus loss dropped.
 			source.lost_keys.clear()
 			var listed: Dictionary = {}
-			for item: Variant in held:
+			for item_index in held.size():
+				var item: Variant = held[item_index]
 				var record: Dictionary = item
 				if _admit(source, record):
 					listed[_key_identity(record)] = record
-			for id: Variant in source.keys.keys():
+			var key_ids: Array = source.keys.keys()
+			for id_index in key_ids.size():
+				var id: Variant = key_ids[id_index]
 				if not listed.has(id):
 					var press: Dictionary = source.keys[id]
 					source.keys.erase(id)
 					_release_key(press)
-			for id: Variant in listed:
+			var listed_keys: Array = listed.keys()
+			for id_index in listed_keys.size():
+				var id: Variant = listed_keys[id_index]
 				if not source.keys.has(id):
 					var record: Dictionary = listed[id]
 					source.keys[id] = record
@@ -938,7 +1001,8 @@ func _apply_sync(source: _Source, message: Dictionary) -> void:
 			_drop_lost_device(source, device)
 			var buttons: Dictionary = {}
 			var axes: Dictionary = {}
-			for item: Variant in held:
+			for item_index in held.size():
+				var item: Variant = held[item_index]
 				var record: Dictionary = item
 				if not _admit(source, record):
 					continue
@@ -952,25 +1016,34 @@ func _apply_sync(source: _Source, message: Dictionary) -> void:
 					axes.erase(key)
 					if value != 0.0:
 						axes[key] = value + 0.0
-			for key: Variant in source.buttons.keys():
+			var button_keys: Array = source.buttons.keys()
+			for key_index in button_keys.size():
+				var key: Variant = button_keys[key_index]
 				var button_key: int = key
 				if button_key >> _BUTTON_BITS == device and not buttons.has(button_key):
 					_release_button(source, button_key)
-			for key: Variant in source.axes.keys():
+			var axis_keys: Array = source.axes.keys()
+			for key_index in axis_keys.size():
+				var key: Variant = axis_keys[key_index]
 				var axis_key: int = key
 				if axis_key >> _AXIS_BITS == device and not axes.has(axis_key):
 					_set_axis(source, axis_key, 0.0)
-			for key: Variant in buttons:
+			var listed_buttons: Array = buttons.keys()
+			for key_index in listed_buttons.size():
+				var key: Variant = listed_buttons[key_index]
 				var button_key: int = key
 				if not source.buttons.has(button_key):
 					_press_button(source, button_key)
-			for key: Variant in axes:
+			var listed_axes: Array = axes.keys()
+			for key_index in listed_axes.size():
+				var key: Variant = listed_axes[key_index]
 				var axis_key: int = key
 				var value: float = axes[key]
 				_set_axis(source, axis_key, value)
 		"pointer":
 			var records: Array[Dictionary] = []
-			for item: Variant in held:
+			for item_index in held.size():
+				var item: Variant = held[item_index]
 				var record: Dictionary = item
 				if _admit(source, record):
 					records.append(record)
@@ -987,17 +1060,25 @@ func _release_source(source: _Source) -> void:
 	source.lost_buttons.clear()
 	source.lost_axes.clear()
 	source.lost_actions.clear()
-	for id: Variant in source.keys.keys():
+	var key_ids: Array = source.keys.keys()
+	for id_index in key_ids.size():
+		var id: Variant = key_ids[id_index]
 		var press: Dictionary = source.keys[id]
 		_release_key(press)
 	source.keys.clear()
-	for action: Variant in source.actions.keys():
+	var action_names: Array = source.actions.keys()
+	for action_index in action_names.size():
+		var action: Variant = action_names[action_index]
 		var name: String = action
 		_release_action(source, name)
-	for key: Variant in source.buttons.keys():
+	var button_keys: Array = source.buttons.keys()
+	for key_index in button_keys.size():
+		var key: Variant = button_keys[key_index]
 		var button_key: int = key
 		_release_button(source, button_key)
-	for key: Variant in source.axes.keys():
+	var axis_keys: Array = source.axes.keys()
+	for key_index in axis_keys.size():
+		var key: Variant = axis_keys[key_index]
 		var axis_key: int = key
 		_set_axis(source, axis_key, 0.0)
 	_pointer.release(source.id)

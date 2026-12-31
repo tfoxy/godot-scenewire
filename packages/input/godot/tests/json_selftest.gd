@@ -54,7 +54,7 @@ func _initialize() -> void:
 		"{'a':1}", "tru", "nul", "[1]x", "%s1" % String.chr(0xA0), "%s1" % String.chr(0x0C), '"\\x"',
 		'"\\u12"', "", '{"a" 1}', "[1 2]", "NaN", "Infinity", '{"a":1', '"abc',
 	]
-	for text: String in invalid:
+	for text in invalid:
 		var parsed: Array = GswInputJson.parse(text)
 		_expect("rejects: %s" % text.c_escape(), not parsed[0])
 

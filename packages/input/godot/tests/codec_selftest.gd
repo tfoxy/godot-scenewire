@@ -20,11 +20,11 @@ func _initialize() -> void:
 	var total: int = 0
 	var failures: int = 0
 	var sorted: Array[String] = []
-	for file: String in files:
+	for file in files:
 		if file.ends_with(".json"):
 			sorted.append(file)
 	sorted.sort()
-	for file: String in sorted:
+	for file in sorted:
 		# The vector files are ours, so Godot's own JSON reads them; only `text` goes through the
 		# validator under test.
 		var suite_value: Variant = JSON.parse_string(FileAccess.get_file_as_string(dir.path_join(file)))
@@ -34,7 +34,8 @@ func _initialize() -> void:
 			continue
 		var suite: Dictionary = suite_value
 		var vectors: Array = suite["vectors"]
-		for item: Variant in vectors:
+		for item_index in vectors.size():
+			var item: Variant = vectors[item_index]
 			var vector: Dictionary = item
 			total += 1
 			var problem: String = _check(vector)

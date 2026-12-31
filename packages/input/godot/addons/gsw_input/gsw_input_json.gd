@@ -227,7 +227,7 @@ func _read_hex4() -> int:
 	if _pos + 4 > _len:
 		return -1
 	var unit: int = 0
-	for i: int in 4:
+	for i in 4:
 		var digit: int = _hex(_text.unicode_at(_pos + i))
 		if digit < 0:
 			return -1

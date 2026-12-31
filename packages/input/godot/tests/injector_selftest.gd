@@ -29,12 +29,14 @@ extends SceneTree
 ## `stats` means no counter; `dispatched` lists the events `_input` received since the previous
 ## entry; `mouse_position` is checked only where an entry lists it (Input keeps the position across
 ## vectors). `Input.get_mouse_position()` is not bound for scripts in 4.5.1: the root viewport's
-## `get_mouse_position()` reads it on headless (no FEATURE_MOUSE, viewport.cpp:1462-1464).
+## `get_mouse_position()` reads it on headless (no FEATURE_MOUSE, viewport.cpp:1462-1464). On a real
+## display it is the physical pointer, so it is not compared there.
 ## Events run from the first `_process` frame: `_input` delivery is not wired during
 ## `_initialize`. Joypad events from physical devices (ids < 16) are ignored, and physical pads
 ## are never inspected.
 ##
 ## Prints "[injector-selftest] ok N/N vectors" and quits 0, or prints each failure and quits 1.
+## After the vectors, `reassert()` runs with a sink that closes the source it is restoring.
 ## A dispatched event tagged with `gsw_target` meta ends with ` meta=<handle>`.
 
 const TAG: String = "[injector-selftest]"
@@ -192,9 +194,15 @@ var _instance_ids: Dictionary = {}
 var _gui: Array[String] = []
 ## The vector's top-level scene nodes (freed after it).
 var _scene: Array[Node] = []
+var _copies_meta: bool = _event_copies_meta()
+var _joins_holders: bool = true
+## Whether an input bound to gsw_test_jump was released since the last press of one.
+var _jump_released: bool = false
 
 
 func _initialize() -> void:
+	if not _copies_meta:
+		print("%s this engine drops event metadata: gsw_target not compared on delivered events" % TAG)
 	_probe = Probe.new()
 	root.add_child(_probe)
 
@@ -203,14 +211,15 @@ func _process(_delta: float) -> bool:
 	if _ran:
 		return true
 	_ran = true
+	_joins_holders = _action_joins_holders()
 	var dir: String = ProjectSettings.globalize_path("res://").path_join("../conformance/v1/injector").simplify_path()
 	var files: Array[String] = []
-	for file: String in DirAccess.get_files_at(dir):
+	for file in DirAccess.get_files_at(dir):
 		if file.ends_with(".json"):
 			files.append(file)
 	files.sort()
 	var failed_vectors: int = 0
-	for file: String in files:
+	for file in files:
 		# GswInputJson, not JSON: the vectors' numbers must read as the TypeScript model reads them.
 		var parsed: Array = GswInputJson.parse(FileAccess.get_file_as_string(dir.path_join(file)))
 		var before: int = _failures
@@ -223,6 +232,7 @@ func _process(_delta: float) -> bool:
 			failed_vectors += 1
 	if files.is_empty():
 		_fail(dir, "no vectors")
+	_reassert_closed_source()
 	if _failures == 0:
 		print("%s ok %d/%d vectors" % [TAG, files.size(), files.size()])
 	else:
@@ -255,17 +265,92 @@ func _run(file: String, vector: Dictionary) -> void:
 		_fail(file, "bad config")
 		return
 	var scene: Array = vector.get("scene", [])
-	for item: Variant in scene:
+	for item_index in scene.size():
+		var item: Variant = scene[item_index]
 		var spec: Dictionary = item
 		if not _add_node(spec):
 			_fail(file, "bad scene node %s" % JSON.stringify(spec))
 	var isolation: Dictionary = {}
 	_steps(file, vector, injector, isolation)
 	GswJoypadIsolation.restore(isolation)
-	for node: Node in _scene:
+	for node in _scene:
 		if is_instance_valid(node):
 			node.free()
 	_scene.clear()
+
+
+## A synchronous `event_sink` that closes a source on its first event of `reassert()`: the source's
+## other controls stay released and the next source is still restored.
+func _reassert_closed_source() -> void:
+	var down: Dictionary = {"pressed": true, "keycode": 0, "key_label": 0}
+	var cases: Dictionary = {
+		"key": [
+			{"physical_keycode": 87}, {"physical_keycode": 68}, {"physical_keycode": 69},
+			"key 87/0/0 down", "key 87/0/0 up", "key 69/0/0 down", "key 69/0/0 up",
+		],
+		"action": [
+			{"action": ACTIONS[0]}, {"action": ACTIONS[1]}, {"action": ACTIONS[1]},
+			"action gsw_test_jump down 1.00", "action gsw_test_jump up 0.00",
+			"action gsw_test_right down 1.00", "action gsw_test_right up 0.00",
+		],
+		"joypad_button": [
+			{"button_index": 0}, {"button_index": 1}, {"button_index": 2},
+			"joy_button 64 0 down", "joy_button 64 0 up", "joy_button 68 2 down", "joy_button 68 2 up",
+		],
+		"joypad_motion": [
+			{"axis": 0, "axis_value": 0.75}, {"axis": 1, "axis_value": 0.75}, {"axis": 2, "axis_value": 0.75},
+			"joy_motion 64 0 0.7500", "joy_motion 64 0 0.0000", "joy_motion 68 2 0.7500", "joy_motion 68 2 0.0000",
+		],
+	}
+	var kinds: Array = cases.keys()
+	for kind_index in kinds.size():
+		var kind: String = kinds[kind_index]
+		var values: Array = cases[kind]
+		var where: String = "reassert with a closed source, %s" % kind
+		var injector := GswInputInjector.new()
+		var got: Array[String] = []
+		if not injector.configure({"accept_kinds": kinds, "allowed_actions": ACTIONS}):
+			_fail(where, "bad config")
+			return
+		injector.event_sink = func(event: InputEvent) -> void: got.append(Probe.describe(event))
+		var channels: Array[String] = ["a", "b"]
+		for channel_index in channels.size():
+			var channel: String = channels[channel_index]
+			var records: Array = []
+			var held: Array = values.slice(0, 2) if channel == "a" else values.slice(2, 3)
+			for held_index in held.size():
+				var record: Dictionary = held[held_index]
+				record = record.duplicate()
+				record["event"] = kind
+				if kind != "action" and kind != "key":
+					record["device"] = 0
+				if kind == "key":
+					record.merge(down)
+				elif kind != "joypad_motion":
+					record["pressed"] = true
+				records.append(record)
+			var epoch: int = channel_index + 1
+			var hello: Dictionary = {"type": "hello", "format": "gsw-input/1", "source": channel, "epoch": epoch}
+			var message: Dictionary = {"type": "events", "epoch": epoch, "seq": 1, "events": records}
+			var refused: String = injector.receive(channel, JSON.stringify(hello), 0)
+			refused += injector.receive(channel, JSON.stringify(message), 0)
+			if refused != "":
+				_fail(where, "receive returned '%s'" % refused)
+		# Both sources hold one of the two test actions, which counts as one press.
+		if got.size() != (2 if kind == "action" else 3):
+			_fail(where, "holds %s" % str(got))
+		injector.on_focus_lost()
+		got.clear()
+		injector.event_sink = func(event: InputEvent) -> void:
+			got.append(Probe.describe(event))
+			if got.size() == 1:
+				injector.close_channel("a", 0)
+		injector.reassert()
+		injector.release_all()
+		injector.event_sink = Callable()
+		var want: Array = values.slice(3)
+		if str(got) != str(want):
+			_fail(where, "sent %s, expected %s" % [str(got), str(want)])
 
 
 func _on_pointer_target(source: String, _event: InputEvent, node: Node, local: Vector2) -> void:
@@ -339,7 +424,8 @@ func _on_joypad(device: int, source: String, slot: int, what: String) -> void:
 func _with_instance_ids(message: Dictionary) -> Dictionary:
 	var out: Dictionary = message.duplicate(true)
 	var records: Array = out.get("events", out.get("held", []))
-	for value: Variant in records:
+	for value_index in records.size():
+		var value: Variant = records[value_index]
 		var record: Dictionary = value
 		if record.get("event") == "target" and typeof(record.get("instance_id")) == TYPE_STRING:
 			var synthetic: String = record["instance_id"]
@@ -354,7 +440,8 @@ func _steps(file: String, vector: Dictionary, injector: GswInputInjector, isolat
 	var universe: Dictionary = _universe(vector)
 	var now: int = 0
 	var next_expect: int = 0
-	for index: int in steps.size():
+	_jump_released = false
+	for index in steps.size():
 		var step: Dictionary = steps[index]
 		var where: String = "%s step %d" % [file, index]
 		if step.has("at"):
@@ -446,7 +533,8 @@ func _steps(file: String, vector: Dictionary, injector: GswInputInjector, isolat
 func _release_pressed_events(universe: Dictionary) -> void:
 	_probe.muted = true
 	var keys: Array = universe["keys"]
-	for item: Variant in keys:
+	for item_index in keys.size():
+		var item: Variant = keys[item_index]
 		var code: int = item
 		var event := InputEventKey.new()
 		if Input.is_physical_key_pressed(code as Key):
@@ -458,22 +546,23 @@ func _release_pressed_events(universe: Dictionary) -> void:
 		if event.physical_keycode != KEY_NONE or event.keycode != KEY_NONE or event.key_label != KEY_NONE:
 			Input.parse_input_event(event)
 	var buttons: Array = universe["buttons"]
-	for device: int in range(FIRST_VIRTUAL, GswInputInjector.MAX_DEVICE + 1):
-		for item: Variant in buttons:
+	for device in range(FIRST_VIRTUAL, GswInputInjector.MAX_DEVICE + 1):
+		for item_index in buttons.size():
+			var item: Variant = buttons[item_index]
 			var button: int = item
 			if Input.is_joy_button_pressed(device, button as JoyButton):
 				var release := InputEventJoypadButton.new()
 				release.device = device
 				release.button_index = button as JoyButton
 				Input.parse_input_event(release)
-		for axis: int in AXIS_COUNT:
+		for axis in AXIS_COUNT:
 			if Input.get_joy_axis(device, axis as JoyAxis) != 0.0:
 				var rest := InputEventJoypadMotion.new()
 				rest.device = device
 				rest.axis = axis as JoyAxis
 				Input.parse_input_event(rest)
 	Input.flush_buffered_events()
-	for action: StringName in InputMap.get_actions():
+	for action in InputMap.get_actions():
 		if Input.is_action_pressed(action):
 			Input.action_release(action)
 	_probe.muted = false
@@ -498,16 +587,19 @@ func _universe(vector: Dictionary) -> Dictionary:
 			stack.append_array(list)
 		elif typeof(node) == TYPE_DICTIONARY:
 			var object: Dictionary = node
-			for field: String in ["physical_keycode", "keycode", "key_label"]:
+			const KEY_FIELDS: Array[String] = ["physical_keycode", "keycode", "key_label"]
+			for field in KEY_FIELDS:
 				if _is_number(object.get(field)):
 					var code: float = object[field]
 					keys[int(code)] = true
 			if _is_number(object.get("button_index")):
 				var button: float = object["button_index"]
 				buttons[int(button)] = true
-			for field: String in ["physical_keys", "keys", "labels"]:
+			const LIST_FIELDS: Array[String] = ["physical_keys", "keys", "labels"]
+			for field in LIST_FIELDS:
 				var listed: Array = object.get(field, [])
-				for item: Variant in listed:
+				for item_index in listed.size():
+					var item: Variant = listed[item_index]
 					if _is_number(item):
 						var code: float = item
 						keys[int(code)] = true
@@ -523,7 +615,8 @@ static func _ints(value: Variant) -> Array[int]:
 	var out: Array[int] = []
 	if typeof(value) == TYPE_ARRAY:
 		var list: Array = value
-		for item: Variant in list:
+		for item_index in list.size():
+			var item: Variant = list[item_index]
 			var number: float = item
 			out.append(int(number))
 	out.sort()
@@ -535,7 +628,8 @@ func _compare(where: String, expect: Dictionary, injector: GswInputInjector, uni
 	var physical: Array[int] = []
 	var keycodes: Array[int] = []
 	var labels: Array[int] = []
-	for item: Variant in keys:
+	for item_index in keys.size():
+		var item: Variant = keys[item_index]
 		var code: int = item
 		if Input.is_physical_key_pressed(code as Key):
 			physical.append(code)
@@ -554,19 +648,21 @@ func _compare(where: String, expect: Dictionary, injector: GswInputInjector, uni
 	var got_buttons: Array[String] = []
 	var got_axes: Array[String] = []
 	var got_values: Array[float] = []
-	for device: int in range(FIRST_VIRTUAL, GswInputInjector.MAX_DEVICE + 1):
-		for item: Variant in buttons:
+	for device in range(FIRST_VIRTUAL, GswInputInjector.MAX_DEVICE + 1):
+		for item_index in buttons.size():
+			var item: Variant = buttons[item_index]
 			var button: int = item
 			if Input.is_joy_button_pressed(device, button as JoyButton):
 				got_buttons.append("%d:%d" % [device, button])
-		for axis: int in AXIS_COUNT:
+		for axis in AXIS_COUNT:
 			var value: float = Input.get_joy_axis(device, axis as JoyAxis)
 			if value != 0.0:
 				got_axes.append("%d:%d" % [device, axis])
 				got_values.append(value)
 	var want_buttons: Array[String] = []
 	var expected_buttons: Array = expect.get("joy_buttons", [])
-	for item: Variant in expected_buttons:
+	for item_index in expected_buttons.size():
+		var item: Variant = expected_buttons[item_index]
 		var entry: Array = item
 		var device: float = entry[0]
 		var button: float = entry[1]
@@ -577,7 +673,8 @@ func _compare(where: String, expect: Dictionary, injector: GswInputInjector, uni
 	var want_axes: Array[String] = []
 	var want_values: Dictionary = {}
 	var expected_axes: Array = expect.get("joy_axes", [])
-	for item: Variant in expected_axes:
+	for item_index in expected_axes.size():
+		var item: Variant = expected_axes[item_index]
 		var entry: Array = item
 		var device: float = entry[0]
 		var axis: float = entry[1]
@@ -591,25 +688,34 @@ func _compare(where: String, expect: Dictionary, injector: GswInputInjector, uni
 	if sorted_axes != want_axes:
 		_fail(where, "joy_axes %s, expected %s" % [sorted_axes, want_axes])
 	else:
-		for i: int in got_axes.size():
+		for i in got_axes.size():
 			var want_value: float = want_values[got_axes[i]]
 			if absf(got_values[i] - want_value) > AXIS_TOLERANCE:
 				_fail(where, "joy axis %s is %f, expected %f" % [got_axes[i], got_values[i], want_value])
 
 	var actions: Array[String] = []
-	for action: String in ACTIONS:
+	for action in ACTIONS:
 		if Input.is_action_pressed(action):
 			actions.append(action)
 	var want_actions: Array[String] = []
 	var listed_actions: Array = expect.get("actions", [])
 	want_actions.assign(listed_actions)
 	want_actions.sort()
+	var sent: Array = expect.get("dispatched", [])
+	for index in sent.size():
+		var line: String = sent[index]
+		if line.begins_with("key 87/") or (line.begins_with("joy_button ") and line.get_slice(" ", 2) == "0"):
+			_jump_released = line.ends_with(" up")
+	if not _joins_holders and _jump_released and want_actions.has("gsw_test_jump"):
+		# The key and the button it is bound to are still compared above.
+		print("%s %s: gsw_test_jump ended with its first release, not compared" % [TAG, where])
+		want_actions.erase("gsw_test_jump")
 	_same(where, "actions", actions, want_actions)
 
 	var mask: int = Input.get_mouse_button_mask()
 	var want_mask: float = expect.get("mouse_mask", 0)
 	_same(where, "mouse_mask", mask, int(want_mask))
-	if expect.has("mouse_position"):
+	if expect.has("mouse_position") and not DisplayServer.has_feature(DisplayServer.FEATURE_MOUSE):
 		var listed_position: Array = expect["mouse_position"]
 		var want_x: float = listed_position[0]
 		var want_y: float = listed_position[1]
@@ -617,7 +723,7 @@ func _compare(where: String, expect: Dictionary, injector: GswInputInjector, uni
 
 	var want_dispatched: Array[String] = []
 	var listed_dispatched: Array = expect.get("dispatched", [])
-	want_dispatched.assign(listed_dispatched)
+	want_dispatched.assign(_carried(listed_dispatched))
 	_same(where, "dispatched", _probe.got, want_dispatched)
 	_probe.got.clear()
 
@@ -630,27 +736,89 @@ func _compare(where: String, expect: Dictionary, injector: GswInputInjector, uni
 
 	var want_gui: Array[String] = []
 	var listed_gui: Array = expect.get("gui", [])
-	want_gui.assign(listed_gui)
+	want_gui.assign(_carried(listed_gui))
 	_same(where, "gui", _gui, want_gui)
 	_gui.clear()
 	var want_targets: Array[String] = []
 	var listed_targets: Array = expect.get("target_signals", [])
 	want_targets.assign(listed_targets)
+	if not root.has_method("gui_get_hovered_control"):
+		for i in range(want_targets.size() - 1, -1, -1):
+			var signal_line: String = want_targets[i]
+			if signal_line.begins_with("target_mismatch "):
+				print("%s %s: gui_get_hovered_control unavailable, omitting %s" % [TAG, where, signal_line])
+				want_targets.remove_at(i)
 	_same(where, "target_signals", _target_signals, want_targets)
 	_target_signals.clear()
 
 	var stats: Dictionary = injector.stats()
 	var want_stats: Dictionary = expect.get("stats", {})
 	var names: Dictionary = {}
-	for name: Variant in stats:
+	var stats_keys: Array = stats.keys()
+	for name_index in stats_keys.size():
+		var name: Variant = stats_keys[name_index]
 		names[name] = true
-	for name: Variant in want_stats:
+	var want_stats_keys: Array = want_stats.keys()
+	for name_index in want_stats_keys.size():
+		var name: Variant = want_stats_keys[name_index]
 		names[name] = true
-	for name: Variant in names:
+	var stat_names: Array = names.keys()
+	for name_index in stat_names.size():
+		var name: Variant = stat_names[name_index]
 		var got_count: int = stats.get(name, 0)
 		var want_count: float = want_stats.get(name, 0)
 		if got_count != int(want_count):
 			_fail(where, "stats[%s] %d, expected %d" % [name, got_count, int(want_count)])
+
+
+## The expected lines as this engine can show them. Godot 4.1 delivers copies of a mouse
+## or touch event that lack its metadata (InputEventMouseButton::xformed_by), so a node cannot read
+## `gsw_target`; the `pointer_target` signal still names the target and is compared everywhere.
+func _carried(lines: Array) -> Array:
+	if _copies_meta:
+		return lines
+	var tagged: RegEx = RegEx.create_from_string(" meta=\\S+")
+	var out: Array = []
+	for index in lines.size():
+		var line: String = lines[index]
+		out.append(tagged.sub(line, "", true))
+	return out
+
+
+## Whether an action held by two different inputs stays pressed when one of them is released. Godot 4.1
+## keeps one state per action, so the last event decides (Input::_parse_input_event_impl). That holds for
+## any two inputs bound to it, two controllers included when it accepts all devices; the injector itself
+## counts only the same key, or the same button on one virtual device.
+func _action_joins_holders() -> bool:
+	var button := InputEventJoypadButton.new()
+	button.button_index = JOY_BUTTON_A
+	button.pressed = true
+	var key := InputEventKey.new()
+	key.physical_keycode = KEY_W
+	key.pressed = true
+	_probe.muted = true
+	Input.parse_input_event(button)
+	Input.parse_input_event(key)
+	Input.flush_buffered_events()
+	if not Input.is_action_pressed("gsw_test_jump"):
+		_fail("probe", "two held inputs do not press gsw_test_jump")
+	key = key.duplicate()
+	key.pressed = false
+	Input.parse_input_event(key)
+	Input.flush_buffered_events()
+	var held: bool = Input.is_action_pressed("gsw_test_jump")
+	button = button.duplicate()
+	button.pressed = false
+	Input.parse_input_event(button)
+	Input.flush_buffered_events()
+	_probe.muted = false
+	return held
+
+
+static func _event_copies_meta() -> bool:
+	var event := InputEventMouseButton.new()
+	event.set_meta(GswInputTargets.META, {})
+	return event.xformed_by(Transform2D()).has_meta(GswInputTargets.META)
 
 
 func _same(where: String, what: String, got: Variant, want: Variant) -> void:

@@ -99,6 +99,12 @@ func _process(_delta: float) -> bool:
 	return true
 
 
+## On a real display the viewport reports the physical pointer, which injected events do not move.
+func _check_mouse(what: String, want: Vector2) -> void:
+	if not DisplayServer.has_feature(DisplayServer.FEATURE_MOUSE):
+		_check(what, root.get_mouse_position(), want)
+
+
 func _check(what: String, got: Variant, want: Variant) -> void:
 	_checks += 1
 	if got != want:
@@ -132,12 +138,12 @@ func _test_press_release(injector: GswInputInjector) -> void:
 	_pad.got.clear()
 	_events(injector, [_button(1, true, Vector2(150, 160), 1)])
 	_check("press: Input mask", Input.get_mouse_button_mask(), MOUSE_BUTTON_MASK_LEFT)
-	_check("press: mouse position", root.get_mouse_position(), Vector2(150, 160))
+	_check_mouse("press: mouse position", Vector2(150, 160))
 	_events(injector, [{"event": "mouse_motion", "position": [170, 165], "button_mask": 1}])
-	_check("drag: mouse position", root.get_mouse_position(), Vector2(170, 165))
+	_check_mouse("drag: mouse position", Vector2(170, 165))
 	_events(injector, [_button(1, false, Vector2(172, 165), 0)])
 	_check("release: Input mask", Input.get_mouse_button_mask(), 0)
-	_check("release: mouse position", root.get_mouse_position(), Vector2(172, 165))
+	_check_mouse("release: mouse position", Vector2(172, 165))
 	var want: Array[String] = [
 		"mouse_button 64 1 down 50.00,60.00 mask=1",
 		"mouse_motion 64 70.00,65.00 mask=1",
@@ -150,7 +156,8 @@ func _test_buttons(injector: GswInputInjector) -> void:
 	var at := Vector2(120, 130)
 	# [button_index, factor]: right, middle, X1, X2, then the wheel up/down/left/right.
 	var cases: Array = [[2, 1.0], [3, 1.0], [8, 1.0], [9, 1.0], [4, 2.5], [5, 0.5], [6, 1.5], [7, 3.0]]
-	for item: Variant in cases:
+	for item_index in cases.size():
+		var item: Variant = cases[item_index]
 		var entry: Array = item
 		var index: int = entry[0]
 		var factor: float = entry[1]

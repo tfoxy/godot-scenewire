@@ -1258,6 +1258,18 @@ Porting notes (C++ module, C# / .NET hosts):
   vocabulary and session rules, and keep their own injection; the release-all and held-button
   rules still apply.
 
+### Godot 4.1
+
+The addon runs on Godot 4.1.1 too. Three limits come from that engine:
+
+- **No target on the event.** Godot 4.1 delivers copies of mouse and touch events without their
+  metadata, so a node cannot read `gsw_target` from the event it receives. The injector's
+  `pointer_target` signal still names the node.
+- **Actions end early.** An action held by two different inputs, for example two players' pads
+  that are both bound to it, ends when the first of them is released.
+- **No `target_mismatch`.** Godot 4.1 cannot name the hovered control, so `verify_targets` does not
+  check anything and the signal never fires.
+
 ## Conformance
 
 `packages/input/conformance/v1/`:

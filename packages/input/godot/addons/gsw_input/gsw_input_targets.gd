@@ -124,9 +124,10 @@ func verify(root: Viewport) -> void:
 	var ref: WeakRef = pending[2]
 	var live: Object = ref.get_ref() if ref != null else null
 	var target: Control = live as Control
-	if target == null or root == null:
+	if target == null or root == null or not root.has_method("gui_get_hovered_control"):
 		return
-	var hovered: Control = root.gui_get_hovered_control()
+	var found: Variant = root.call("gui_get_hovered_control")
+	var hovered: Control = found
 	if hovered == target or (hovered != null and target.is_ancestor_of(hovered)):
 		return
 	var source: String = pending[0]
@@ -169,7 +170,8 @@ func _resolve(handles: Dictionary, resolved: Dictionary, handle: int, position: 
 	var candidates: Array[Node] = []
 	var cached: Array = resolved.get(handle, [])
 	var stale: bool = cached.is_empty()
-	for item: Variant in cached:
+	for item_index in cached.size():
+		var item: Variant = cached[item_index]
 		var ref: WeakRef = item
 		var live: Object = ref.get_ref()
 		var node: Node = live as Node
@@ -181,7 +183,7 @@ func _resolve(handles: Dictionary, resolved: Dictionary, handle: int, position: 
 		var declaration: Dictionary = handles[handle]
 		candidates = _find(declaration)
 		var refs: Array = []
-		for node: Node in candidates:
+		for node in candidates:
 			refs.append(weakref(node))
 		resolved[handle] = refs
 		if candidates.is_empty():
@@ -192,7 +194,7 @@ func _resolve(handles: Dictionary, resolved: Dictionary, handle: int, position: 
 	if candidates.is_empty():
 		return null
 	var landed: Node = null
-	for node: Node in candidates:
+	for node in candidates:
 		var item: CanvasItem = node as CanvasItem
 		if item != null and item.is_visible_in_tree() and _lands(item, item.get_screen_transform(), position, local, tolerance):
 			if landed != null:
@@ -224,7 +226,7 @@ static func _find(declaration: Dictionary) -> Array[Node]:
 	var path := NodePath(path_text)
 	if declaration.has("scene"):
 		var scene: String = declaration["scene"]
-		for root: Node in _instances(tree, scene):
+		for root in _instances(tree, scene):
 			var node: Node = root.get_node_or_null(path)
 			if node != null:
 				out.append(node)
