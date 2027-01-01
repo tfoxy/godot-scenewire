@@ -35,17 +35,28 @@ heading_for() { # heading_for <type>
   esac
 }
 
+# Print each `Changelog:` entry of a commit on one line. An entry ends at a blank line or the next
+# trailer. This reads the message itself because git only sees trailers in the last paragraph, and
+# many commits have a blank line between `Changelog:` and `Co-Authored-By:`.
+changelog_entries() { # changelog_entries <sha>
+  git log -1 --format=%B "$1" | awk '
+    function flush() { $0 = entry; $1 = $1; if ($0 != "") print; entry = ""; open = 0 }
+    { line = $0 }
+    open && /^([[:space:]]*$|[A-Za-z0-9-]+: |BREAKING CHANGE: )/ { flush() }
+    line ~ /^Changelog:/ { open = 1; sub(/^Changelog:/, "", line) }
+    open { entry = entry " " line }
+    END { flush() }'
+}
+
 emitted=0
 for want in feat fix perf; do
   section=""
   while IFS=$'\t' read -r sha subject; do
     [ -n "$sha" ] || continue
     printf '%s' "$subject" | grep -Eq "^$want(\(|!|:)" || continue
-    # `unfold` joins a wrapped trailer into one line, so each line here is one whole trailer.
     while IFS= read -r entry; do
       section+="- $entry"$'\n'
-    done < <(git log -1 --format='%(trailers:key=Changelog,valueonly,unfold)' "$sha" \
-             | sed -e 's/[[:space:]]\{1,\}/ /g' -e 's/^ //' -e 's/ $//' | grep -vx -e '' -e 'none')
+    done < <(changelog_entries "$sha" | grep -vx none)
   done < <(git log --no-merges --reverse --format='%H%x09%s' "$range")
 
   if [ -n "$section" ]; then
@@ -62,7 +73,7 @@ missing=""
 while IFS=$'\t' read -r sha subject; do
   [ -n "$sha" ] || continue
   printf '%s' "$subject" | grep -Eq '^(feat|fix|perf)(\(|!|:)' || continue
-  git log -1 --format='%(trailers:key=Changelog,valueonly)' "$sha" | grep -q '[^[:space:]]' && continue
+  [ -n "$(changelog_entries "$sha")" ] && continue
   missing+="  ${sha:0:9}  $subject"$'\n'
 done < <(git log --no-merges --reverse --format='%H%x09%s' "$range")
 

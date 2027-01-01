@@ -32,6 +32,12 @@ commit 'fix: two trailers
 Changelog: The first of two entries
   is wrapped.
 Changelog: The second is kept too.'
+commit 'fix: blank line before the co-author
+
+Changelog: An entry cut off from the last paragraph
+still counts, indented or not.
+
+Co-Authored-By: Fixture <fixture@example.invalid>'
 commit 'fix: nothing to report
 
 Changelog: none'
@@ -48,6 +54,7 @@ cat > expected <<EOF
 ### Fixed
 - The first of two entries is wrapped.
 - The second is kept too.
+- An entry cut off from the last paragraph still counts, indented or not.
 
 
 # NO Changelog trailer — decide whether each of these belongs in the notes:
