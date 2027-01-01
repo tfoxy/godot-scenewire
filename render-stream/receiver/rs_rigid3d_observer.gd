@@ -89,6 +89,7 @@ func current() -> Dictionary:
 	return _ready.duplicate(true)
 
 
+## Saves what `viewport` shows, at the size it draws: backing_scale makes a SubViewport smaller.
 func readback(viewport: Viewport, picture: Dictionary, stem: String = "draw") -> String:
 	if not records():
 		return ""
@@ -96,7 +97,7 @@ func readback(viewport: Viewport, picture: Dictionary, stem: String = "draw") ->
 	var seq: int = picture["seq"]
 	var path: String = _directory.path_join("%s-%d-%d.png" % [stem, generation, seq])
 	var image: Image = viewport.get_texture().get_image()
-	if image == null or image.is_empty() or image.get_size() != RsRigid3DView.SIZE:
+	if image == null or image.is_empty():
 		return ""
 	var encoded: PackedByteArray = image.save_png_to_buffer()
 	if encoded.is_empty():

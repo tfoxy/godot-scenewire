@@ -325,18 +325,27 @@ async function unsettled(name: string) {
   }
 }
 
-/** A viewport that does not have the stream's size never gets it by connecting again. */
+/**
+ * A scaled viewport is recorded at the size it draws. At full scale it does not have the stream's
+ * size, and never gets it by connecting again.
+ */
 async function wrongSize(name: string) {
   const player = new Player(name);
   const { server } = player;
   try {
     const socket = await player.start({
       RS_RECEIVER_SUBVIEWPORT_SCALE: "0.5",
+      RS_RECEIVER_RIGID3D_OBSERVATIONS: join(out, name, "journal"),
+      RS_RECEIVER_RECONNECT_ON_LOSS: "1",
     });
     socket.send(Buffer.concat([magic, omit]));
     const drawn = server.wait("drawn 1");
     socket.send(replay[0]);
     await drawn;
+    const recorded = await decodePngRgba(
+      join(out, name, "journal/draw-1-1.png"),
+    );
+    assert.deepEqual([recorded?.width, recorded?.height], [320, 180]);
     const exit = player.exitCode();
     const again = server.wait("hello");
     socket.close();
