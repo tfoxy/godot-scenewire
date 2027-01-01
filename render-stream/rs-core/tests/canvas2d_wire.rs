@@ -150,7 +150,7 @@ fn a_consumer_that_does_not_take_the_grant_refuses_the_session() {
             Some("canvas2d-grant")
         );
         assert_eq!(
-            code(Validator::new_rigid3d_materials(
+            code(Validator::new_rigid3d_browser(
                 session,
                 first.offset,
                 options()

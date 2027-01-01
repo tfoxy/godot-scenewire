@@ -370,7 +370,7 @@ std::optional<rigid3d::View> read_rigid3d(GDExtensionConstVariantPtr value) {
   return view;
 }
 
-// The version 2 dictionary. Types and lengths are checked here, before values are read; the
+// The version 3 dictionary. Types and lengths are checked here, before values are read; the
 // rules between the lists, and the payload rules, are rigid3d::materials::register_world's.
 bool read_int(Variant &arg, GDExtensionVariantType type, std::int64_t &out) {
   if (type != kInt) return false;
@@ -670,7 +670,7 @@ bool gd_capture_register(Invoke invoke, bool singleton, std::string *why,
     f.to[kTransform3D] = g_iface.get_variant_to_type_constructor(kTransform3D);
     if (!f.to[kTransform3D]) { *why = "capture-class-unavailable: Transform3D"; return false; }
   }
-  if (set_rigid3d && rigid3d_version >= 2) {  // Version 1's dictionary holds no pixel bytes.
+  if (set_rigid3d && rigid3d_version == 3) {  // Version 1's dictionary holds no pixel bytes.
     f.to[kPackedByteArray] = g_iface.get_variant_to_type_constructor(kPackedByteArray);
     f.destroy[kPackedByteArray] = g_iface.variant_get_ptr_destructor(kPackedByteArray);
     resolve("packed_byte_array_operator_index_const", &f.bytes_at, &missing);

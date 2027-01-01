@@ -24,9 +24,9 @@ EOF
 cp "$here/../../fixtures/rigid3d-adapter/adapter.gd" "$work/"
 cp "$here/../../fixtures/rigid3d-adapter/adapter_v2.gd" "$work/"
 cp "$here/../../rs-core/test/rigid3d/hello.txt" "$work/"
-cp "$here/../../rs-core/test/rigid3d/v2/hello.txt" "$work/hello_v2.txt"
-cp "$here/../../rs-core/test/rigid3d/v2/plate.grg1" "$work/"
-cp "$here/../../rs-core/test/rigid3d/v2/texture.grt1" "$work/"
+cp "$here/../../rs-core/test/rigid3d/v3/hello.txt" "$work/hello_v3.txt"
+cp "$here/../../rs-core/test/rigid3d/v3/plate.grg1" "$work/"
+cp "$here/../../rs-core/test/rigid3d/v3/texture.grt1" "$work/"
 cp "$here/rs_rigid3d_godot_test.gd" "$work/"
 cp "$here/rs_rigid3d_adapter_v2_test.gd" "$work/"
 cp "$here/rs_rigid3d_fixture_order_test.gd" "$work/"
@@ -59,32 +59,30 @@ run() {
 SCRIPT=rs_detach_in_draw_godot_test.gd run detach-in-draw
 grep -Fxq 'verified detach in draw' "$work/detach-in-draw/godot.log"
 
-run invalid-mode GRC_RIGID3D=4
+run invalid-mode GRC_RIGID3D=2
 grep -Fxq 'verified invalid mode stays refused' "$work/invalid-mode/godot.log"
 run invalid-delay GRC_RIGID3D=1 GRC_RIGID3D_DELAY_FRAMES=invalid
 grep -Fxq 'verified invalid delay stays refused' "$work/invalid-delay/godot.log"
 
-for version in 2 3; do
-	run "v$version-no-token" GRC_RIGID3D="$version"
-	grep -Fxq "verified version $version without token auth stays refused" "$work/v$version-no-token/godot.log"
-	run "v$version-inline" GRC_RIGID3D="$version" GRC_LIVE_AUTH=token GRC_RESOURCE_INLINE_MAX_BYTES=1
-	grep -Fxq "verified version $version with inline payloads stays refused" "$work/v$version-inline/godot.log"
-	run "v$version-views" GRC_RIGID3D="$version" GRC_LIVE_AUTH=token GRC_RESOURCE_INLINE_MAX_BYTES=0 \
-		RIGID3D_TEST_CASE=views
-	for property in \
-		'valid version 2 views' \
-		'version 1 view refused by version 2' \
-		'registrations views'; do
-		grep -Fxq "verified $property" "$work/v$version-views/godot.log"
-	done
-	grep -Eq '^verified version 2 view rules: [0-9]+$' "$work/v$version-views/godot.log"
+run "v3-no-token" GRC_RIGID3D=3
+grep -Fxq "verified version 3 without token auth stays refused" "$work/v3-no-token/godot.log"
+run "v3-inline" GRC_RIGID3D=3 GRC_LIVE_AUTH=token GRC_RESOURCE_INLINE_MAX_BYTES=1
+grep -Fxq "verified version 3 with inline payloads stays refused" "$work/v3-inline/godot.log"
+run "v3-views" GRC_RIGID3D=3 GRC_LIVE_AUTH=token GRC_RESOURCE_INLINE_MAX_BYTES=0 \
+	RIGID3D_TEST_CASE=views
+for property in \
+	'valid version 3 views' \
+	'version 1 view refused by version 3' \
+	'registrations views'; do
+	grep -Fxq "verified $property" "$work/v3-views/godot.log"
 done
-run v2-limit GRC_RIGID3D=2 GRC_LIVE_AUTH=token GRC_RESOURCE_MAX_PAYLOAD_BYTES=4096 RIGID3D_TEST_CASE=limit
-grep -Fxq 'verified payload limit at registration' "$work/v2-limit/godot.log"
-run v2-formats GRC_RIGID3D=2 GRC_LIVE_AUTH=token GRC_RESOURCE_INLINE_MAX_BYTES=0 \
+grep -Eq '^verified version 3 view rules: [0-9]+$' "$work/v3-views/godot.log"
+run v3-limit GRC_RIGID3D=3 GRC_LIVE_AUTH=token GRC_RESOURCE_MAX_PAYLOAD_BYTES=4096 RIGID3D_TEST_CASE=limit
+grep -Fxq 'verified payload limit at registration' "$work/v3-limit/godot.log"
+run v3-formats GRC_RIGID3D=3 GRC_LIVE_AUTH=token GRC_RESOURCE_INLINE_MAX_BYTES=0 \
 	GRC_RESOURCE_FORMATS=RGB8 RIGID3D_TEST_CASE=formats
-grep -Fxq 'verified texture format at registration' "$work/v2-formats/godot.log"
-SCRIPT=rs_rigid3d_adapter_v2_test.gd run v2-adapter GRC_RIGID3D=2 GRC_LIVE_AUTH=token \
+grep -Fxq 'verified texture format at registration' "$work/v3-formats/godot.log"
+SCRIPT=rs_rigid3d_adapter_v2_test.gd run v3-adapter GRC_RIGID3D=3 GRC_LIVE_AUTH=token \
 	GRC_RESOURCE_INLINE_MAX_BYTES=0
 for property in \
 	'own and override materials' \
@@ -95,11 +93,11 @@ for property in \
 	'changed signals from another thread' \
 	'adapter v2 list rules' \
 	'adapter v2'; do
-	grep -Fxq "verified $property" "$work/v2-adapter/godot.log"
+	grep -Fxq "verified $property" "$work/v3-adapter/godot.log"
 done
-grep -Eq '^verified adapter v2 refusals: [0-9]+$' "$work/v2-adapter/godot.log"
-if grep -qE 'nonexistent connection|already connected' "$work/v2-adapter/godot.log"; then
-	echo 'rigid3d: the version 2 adapter lost track of a signal connection'
+grep -Eq '^verified adapter v2 refusals: [0-9]+$' "$work/v3-adapter/godot.log"
+if grep -qE 'nonexistent connection|already connected' "$work/v3-adapter/godot.log"; then
+	echo 'rigid3d: the version 3 adapter lost track of a signal connection'
 	exit 1
 fi
 # A scene built before arming, under the rigid3d runner's arm options: GRC_ADOPT=arm
@@ -111,7 +109,7 @@ fi
 order() {
 	local name="$1" verified="$2"
 	shift 2
-	SCRIPT=rs_rigid3d_fixture_order_test.gd run "order-$name" GRC_RIGID3D=2 GRC_LIVE_AUTH=token \
+	SCRIPT=rs_rigid3d_fixture_order_test.gd run "order-$name" GRC_RIGID3D=3 GRC_LIVE_AUTH=token \
 		GRC_RESOURCE_INLINE_MAX_BYTES=0 GRC_RESOURCE_HINTS=off GRC_LIVE_TRACKS=input \
 		GRC_LIVE_TRACK_INPUT_INJECT=reference GRC_LIVE_CREDIT_WINDOW_MAX=1 \
 		GRC_LIVE_TAP_DIR="$work/order-$name/tap" RIGID3D_ORDER_CASE="$name" "$@"
@@ -132,7 +130,7 @@ order unrealized 'materials without a server object before arming put the textur
 run v1-registrations GRC_RIGID3D=1 RIGID3D_TEST_CASE=version-1
 grep -Fxq 'verified registrations version-1' "$work/v1-registrations/godot.log"
 
-# Version 2's stream settings, changed by the game after load. Each leg serves a fixed port, so a
+# Version 3's stream settings, changed by the game after load. Each leg serves a fixed port, so a
 # refused arm can be checked for a listener. Version 1 arms with the same changes.
 settings() {
 	local version="$1" setting="$2" text="$3" name="settings-v$1-$2" port turn outcome
@@ -140,20 +138,20 @@ settings() {
 	run "$name" GRC_RIGID3D="$version" GRC_LIVE_LISTEN="127.0.0.1:$port" GRC_LIVE_AUTH=token \
 		GRC_RESOURCE_INLINE_MAX_BYTES=0 RIGID3D_TEST_CASE=settings RIGID3D_SETTING="$setting"
 	for turn in 'first arm' 're-arm'; do
-		for outcome in armed $([[ "$version" == 2 ]] && echo refused); do
+		for outcome in armed $([[ "$version" == 3 ]] && echo refused); do
 			grep -Fxq "verified $setting $turn $outcome" "$work/$name/godot.log"
 		done
 	done
-	if [[ "$version" == 2 ]]; then
+	if [[ "$version" == 3 ]]; then
 		[[ "$(grep -F '[grc] live: refused' "$work/$name/godot.log" | grep -Fc "($text)")" == 2 ]]
 	fi
 }
-for version in 2 1; do
-	settings "$version" GRC_LIVE_AUTH 'GRC_RIGID3D=2 requires GRC_LIVE_AUTH=token'
+for version in 3 1; do
+	settings "$version" GRC_LIVE_AUTH 'GRC_RIGID3D=3 requires GRC_LIVE_AUTH=token'
 	settings "$version" GRC_RESOURCE_INLINE_MAX_BYTES \
-		'GRC_RIGID3D=2 requires GRC_RESOURCE_INLINE_MAX_BYTES unset or 0'
+		'GRC_RIGID3D=3 requires GRC_RESOURCE_INLINE_MAX_BYTES unset or 0'
 done
-# Publishing unfinished textures is refused for version 2 alone, and an arm that sets `hold`
+# Publishing unfinished textures is refused for version 3 alone, and an arm that sets `hold`
 # starts in the same process. A stream without rigid3d (no GRC_RIGID3D) starts with `publish`.
 settings_pending() {
 	local version="$1" name="settings-v$1-GRC_TEXTURE_PENDING" turn outcome mode=()
@@ -164,31 +162,31 @@ settings_pending() {
 		GRC_RESOURCE_INLINE_MAX_BYTES=0 GRC_TEXTURE_WORKERS=2 GRC_TEXTURE_PENDING=publish \
 		RIGID3D_TEST_CASE=settings RIGID3D_SETTING=GRC_TEXTURE_PENDING
 	for turn in 'first arm' 're-arm'; do
-		for outcome in armed $([[ "$version" == 2 ]] && echo refused); do
+		for outcome in armed $([[ "$version" == 3 ]] && echo refused); do
 			grep -Fxq "verified GRC_TEXTURE_PENDING $turn $outcome" "$work/$name/godot.log"
 		done
 	done
-	if [[ "$version" == 2 ]]; then
+	if [[ "$version" == 3 ]]; then
 		[[ "$(grep -F '[grc] live: refused' "$work/$name/godot.log" |
-			grep -Fc '(GRC_RIGID3D=2 requires GRC_TEXTURE_PENDING unset or hold)')" == 2 ]]
+			grep -Fc '(GRC_RIGID3D=3 requires GRC_TEXTURE_PENDING unset or hold)')" == 2 ]]
 	fi
 }
-for version in 2 1 off; do
+for version in 3 1 off; do
 	settings_pending "$version"
 done
 # The same value as an option of one arm, in a process that loaded without it: that arm is refused
 # with the reason, and the next one, without options, starts.
 port="$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
-run settings-v2-arm-option GRC_RIGID3D=2 GRC_LIVE_LISTEN="127.0.0.1:$port" GRC_LIVE_AUTH=token \
+run settings-v3-arm-option GRC_RIGID3D=3 GRC_LIVE_LISTEN="127.0.0.1:$port" GRC_LIVE_AUTH=token \
 	GRC_RESOURCE_INLINE_MAX_BYTES=0 GRC_TEXTURE_WORKERS=2 RIGID3D_TEST_CASE=settings \
 	RIGID3D_SETTING=GRC_TEXTURE_PENDING RIGID3D_AS_ARM_OPTION=1
 for turn in 'first arm' 're-arm'; do
 	for outcome in refused armed; do
-		grep -Fxq "verified GRC_TEXTURE_PENDING $turn $outcome" "$work/settings-v2-arm-option/godot.log"
+		grep -Fxq "verified GRC_TEXTURE_PENDING $turn $outcome" "$work/settings-v3-arm-option/godot.log"
 	done
 done
-[[ "$(grep -F '[grc] live: refused' "$work/settings-v2-arm-option/godot.log" |
-	grep -Fc '(GRC_RIGID3D=2 requires GRC_TEXTURE_PENDING unset or hold)')" == 2 ]]
+[[ "$(grep -F '[grc] live: refused' "$work/settings-v3-arm-option/godot.log" |
+	grep -Fc '(GRC_RIGID3D=3 requires GRC_TEXTURE_PENDING unset or hold)')" == 2 ]]
 
 # An adapter freed without teardown(), a view touched inside a capture_sample handler or from a
 # resource loading thread, and whose view teardown() and a refusal clear, one run per case. A release
@@ -196,14 +194,14 @@ done
 lifetime() {
 	local version="$1" which="$2" name="lifetime-v$1-$2"
 	local options=(GRC_RIGID3D="$version" RIGID3D_LIFETIME_CASE="$which")
-	if [[ "$version" == 2 ]]; then
+	if [[ "$version" == 3 ]]; then
 		options+=(GRC_LIVE_AUTH=token GRC_RESOURCE_INLINE_MAX_BYTES=0)
 	fi
 	SCRIPT=rs_rigid3d_adapter_lifetime_test.gd run "$name" "${options[@]}"
 	grep -Fxq "verified adapter lifetime $which" "$work/$name/godot.log"
 	if grep -q 'Error calling deferred method' "$work/$name/godot.log"; then exit 1; fi
 }
-for version in 1 2; do
+for version in 1 3; do
 	for which in capture-first capture-gone freed replaced thread-freed thread-replaced sample-freed \
 		sample-notify sample-refused register-after reregister two-handles loader-freed loader-replaced \
 		old-teardown old-refused new-refused sample-old-teardown direct-view torn-direct-teardown \
@@ -214,7 +212,7 @@ done
 # Version 1 watches no resource.
 for which in old-changed thread-changed sample-mesh sample-texture register-after-mesh \
 	register-after-texture loader-changed loader-reload-mesh loader-reload-texture capture-gone-changed; do
-	lifetime 2 "$which"
+	lifetime 3 "$which"
 done
 
 run disabled

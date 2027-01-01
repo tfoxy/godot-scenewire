@@ -7,7 +7,7 @@ extends SceneTree
 # A release template reports no script error, so every claim is read from these
 # signals and from the adapters' own answers.
 #
-# RIGID3D_LIFETIME_CASE picks one run. Versions 1 and 2:
+# RIGID3D_LIFETIME_CASE picks one run. Versions 1 and 3:
 #   capture-first    the capture is freed before the adapter (a stand-in: the
 #                    real one is the extension's, which this run still needs)
 #   capture-gone     the capture is freed and the adapter stays (the stand-in):
@@ -48,7 +48,7 @@ extends SceneTree
 #                    the capture refuses a notify, with 44 inside the handler or
 #                    with 31 for its fov; then a view is set directly and the
 #                    adapter is freed: the direct view stays
-# Version 2 only, since version 1 watches no resource:
+# Version 3 only, since version 1 watches no resource:
 #   capture-gone-changed
 #                    the capture is freed, then the surviving adapter hears a
 #                    watched mesh's `changed`, from a load or the main thread
@@ -99,7 +99,7 @@ var quad: ArrayMesh  # The mesh of `b`.
 var a: MeshInstance3D
 var b: MeshInstance3D
 var image: Image
-var texture: ImageTexture  # Version 2 only: drawn by `b`.
+var texture: ImageTexture  # Version 3 only: drawn by `b`.
 # Holds the only reference to the first adapter, so that clearing it frees it.
 var holder := []
 var newer: RefCounted
@@ -209,8 +209,8 @@ func _refused(info: Dictionary) -> void:
 
 
 func _connect_peer() -> bool:
-	var hello := FileAccess.get_file_as_string("res://hello_v2.txt" if version == 2 else "res://hello.txt")
-	if version == 2:
+	var hello := FileAccess.get_file_as_string("res://hello_v3.txt" if version == 3 else "res://hello.txt")
+	if version == 3:
 		hello = hello.replace('"token":null', '"token":"%s"' % armed.token)
 	peer = WebSocketPeer.new()
 	peer.supported_protocols = PackedStringArray(["render-stream.24"])
@@ -240,7 +240,7 @@ func _make_scene() -> void:
 	quad = _quad(0.5)
 	a = _instance(plate, _flat(Color.RED), Vector3(-1, 0, 0))
 	var second := _flat(Color.BLUE)
-	if version == 2:
+	if version == 3:
 		second.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA_SCISSOR
 		second.alpha_scissor_threshold = 0.5
 		second.albedo_texture = texture
@@ -281,7 +281,7 @@ func _instance(mesh: ArrayMesh, material: StandardMaterial3D, at: Vector3) -> Me
 
 
 func _new_adapter() -> RefCounted:
-	if version == 2:
+	if version == 3:
 		return AdapterV2.new(capture)
 	return AdapterV1.new(capture)
 
@@ -449,7 +449,7 @@ func _refused_after_load(refusal: String, what: String) -> bool:
 
 
 # A replacement on a second object of the capture's class. The first adapter is on
-# the singleton, and in version 2 it alone watches the plate.
+# the singleton, and in version 3 it alone watches the plate.
 func _two_handles() -> bool:
 	var second: Object = ClassDB.instantiate("RenderStreamCapture")
 	if second == null or second == capture:
@@ -460,7 +460,7 @@ func _two_handles() -> bool:
 	capture = singleton
 	if not _register(newer, [b]):
 		return false
-	if version == 2:
+	if version == 3:
 		_edit_mesh()
 		if _first_refusal() != "mesh changed":
 			return _fail("old adapter kept its list: '%s'" % _first_refusal())
@@ -589,7 +589,7 @@ func _set_direct_view() -> bool:
 		"fov": camera.fov, "near": camera.near, "far": camera.far,
 		"meshes": [],
 	}
-	if version == 2:
+	if version == 3:
 		view.merge({"textures": [], "objects": []})
 	var result: int = capture.call("set_rigid3d_view", view)
 	if result != OK:

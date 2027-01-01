@@ -1773,51 +1773,21 @@ def check_lost_end(leg, rows, peer_rows, report):
             "no end record on the replacement")
 
 
-def check_row_pictures(rows, version=1):
+def check_row_pictures(rows):
     """A consumer holds one picture, from its `accepted` row to its `invalidated` row. The receiver
     revokes it before it accepts the next one or writes a session, no row names a picture it does
-    not hold, and it is ready at most once, after its sent `submitted`.
-
-    Version 2 also reads back one frame after a connection's picture ends (`ended_frame`), while it
-    holds a complete picture. The receiver can write that frame for a replacement that closes before
-    its session, over the lost connection's picture and with no revocation of the replacement's own
-    generation. No leg does that, so that row is refused here rather than followed."""
+    not hold, and it is ready at most once, after its sent `submitted`."""
     held, may_ready, read, ended, opened = None, False, set(), set(), 0
-    complete, framed = False, False
     for at, row in enumerate(rows):
         kind, picture = row["event"], (row.get("generation"), row.get("seq"))
         if kind == "session":
             require(picture[0] > opened, f"a second or late session row of generation {picture[0]}")
             opened = picture[0]
-            complete, framed = False, False  # receiver.gd: _begin_session forgets the picture.
         elif picture[0] is not None:
             # Connections only count up, and only a revocation of nothing precedes its session.
-            # The frame after a failure that ends a connection still without its session
-            # (receiver.gd: _fail, _rigid3d_session_key) is the last row.
-            drawn = (kind == "ended_frame" and at == len(rows) - 1
-                     and "detail" in rows[at - 1] and "seq" not in rows[at - 1])
             require(picture[0] == opened
-                    or picture[0] > opened and (kind == "invalidated" and "seq" not in row or drawn),
+                    or picture[0] > opened and kind == "invalidated" and "seq" not in row,
                     f"{kind} row of generation {picture[0]} without its session")
-        if kind == "ended_frame":
-            # receiver.gd: _watch_rigid3d_end, called at CLOSING and by _fail, once until the next
-            # session. Its frame follows the revocation, or the resync request that a prediction
-            # revocation writes. A row can follow only a frame read back while the receiver runs on:
-            # at CLOSING, whose `disconnect` has no `detail`, or after a resync request. It is a new
-            # session or a revocation of nothing. A failure and the end record are the last of their
-            # session: _fail quits, and nothing reconnects past the end (_end_rigid3d_stream).
-            before = rows[at - 1]
-            after = rows[at + 1] if at + 1 < len(rows) else None
-            require(version == 2 and complete and not framed
-                    and before.get("generation") == picture[0]
-                    and (before["event"] == "resync_sent" or before["event"] == "invalidated"
-                         and before["reason"] not in ("replacement", "quit-after", "prediction"))
-                    and (after is None or (before["event"] == "resync_sent" or before["reason"] == "disconnect")
-                         and "detail" not in before
-                         and (after["event"] == "session"
-                              or after["event"] == "invalidated" and "seq" not in after)),
-                    "no right run writes this ended_frame row")
-            framed = True
         if kind == "accepted":
             require(held is None, f"picture {picture} was accepted before {held} was revoked")
             held, may_ready = picture, False
@@ -1833,12 +1803,7 @@ def check_row_pictures(rows, version=1):
                 after = rows[at + 1] if at + 1 < len(rows) else {}
                 if "detail" in row or reason == "quit-after":
                     # The end read with nothing held revokes at once, so no `end` has a `detail`.
-                    # Version 2 reads back the frame drawn after a failure (receiver.gd: _fail),
-                    # so that one row, which version 1 never writes, may follow a failure.
-                    drawn = (version == 2 and "detail" in row and at == len(rows) - 2
-                             and rows[-1]["event"] == "ended_frame"
-                             and rows[-1]["generation"] == row.get("generation"))
-                    written = (at == len(rows) - 1 or drawn) and reason != "end"
+                    written = at == len(rows) - 1 and reason != "end"
                 elif reason == "prediction":
                     written = "detail" in after or (after.get("event") == "resync_sent"
                                                     and after["failed_seq"] == row["failed_seq"])
@@ -1862,7 +1827,7 @@ def check_row_pictures(rows, version=1):
                 require(may_ready, f"ready row of {picture} without one unused submitted ACK")
                 may_ready = False
             elif kind == "ack_sent" and row["stage"] == "submitted":
-                may_ready = complete = True
+                may_ready = True
             elif kind == "backlog":
                 # A replay control queues it at once: on receipt, or else once the picture is ready.
                 follows = "accepted" if rows[0].get("replay_control") == "received-backlog" else "ready"

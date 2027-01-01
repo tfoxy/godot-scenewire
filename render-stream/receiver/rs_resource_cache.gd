@@ -19,7 +19,7 @@ extends RefCounted
 ## Errors are render-stream "<code>: <detail>" strings with the gate 2 replay-failure codes:
 ## resource-unavailable, resource-hash-mismatch, resource-invalid, cache-not-fresh.
 ##
-## rigid3d version 2 keeps its world meshes, render-stream-mesh3d/1 (GRG1) payloads, as
+## rigid3d version 3 keeps its world meshes, render-stream-mesh3d/1 (GRG1) payloads, as
 ## `sha256/<hash>.grg` (`mesh3d`); its world textures are ordinary `.grt` payloads.
 ##
 ## Since G5e (render-stream.md "Mesh payload") the same cache holds render-stream-mesh/1 (GRM1)
@@ -49,7 +49,7 @@ extends RefCounted
 ## those evicted from both caches are fetched again each time they return.
 ## `no_evict` (RS_RECEIVER_SABOTAGE=no-evict)
 ## disables both budgets so a soak's residency-bounded check can fail on purpose.
-## A rigid3d version 2 receiver also holds (hold()) every hash its incoming and drawn pictures
+## A rigid3d version 3 receiver also holds (hold()) every hash its incoming and drawn pictures
 ## name, until the retention rule releases it: neither budget evicts those, so both budgets may
 ## be exceeded by exactly these payloads.
 ## Inline payloads the core forbids fetching are also protected from memory eviction, including
@@ -144,7 +144,7 @@ var _counted: Dictionary[String, bool] = {}
 var _needed: Dictionary[String, bool] = {}
 ## The newest accepted picture's needs until set_needed() takes over. Empty without budgets.
 var _incoming: Dictionary[String, bool] = {}
-## rigid3d version 2 only (hold()): hashes neither budget evicts until release(). Empty in every
+## rigid3d version 3 only (hold()): hashes neither budget evicts until release(). Empty in every
 ## other receiver.
 var _held: Dictionary[String, bool] = {}
 ## Every hash ever evicted from memory or disk, so a later re-fetch from the origin can be
@@ -264,7 +264,7 @@ func set_needed(hashes: Array) -> void:
 		_needed[value] = true
 
 
-## rigid3d version 2: adds `hashes` to those neither budget evicts. The receiver calls it with
+## rigid3d version 3: adds `hashes` to those neither budget evicts. The receiver calls it with
 ## what a picture needs before the first of those payloads is inserted; release() and
 ## clear_held() let them go.
 func hold(hashes: Array) -> void:
@@ -272,7 +272,7 @@ func hold(hashes: Array) -> void:
 		_held[value] = true
 
 
-## A new session drops incoming needs and any version 2 holds.
+## A new session drops incoming needs and any version 3 holds.
 func clear_held() -> void:
 	_incoming.clear()
 	_held.clear()
@@ -421,7 +421,7 @@ static func is_ktx2_payload(payload: PackedByteArray) -> bool:
 	return payload.size() >= 12 and payload.slice(0, 12).hex_encode() == KTX2_IDENTIFIER_HEX
 
 
-## True when `payload` starts with the GRG1 magic (a rigid3d version 2 world mesh).
+## True when `payload` starts with the GRG1 magic (a rigid3d version 3 world mesh).
 static func is_mesh3d_payload(payload: PackedByteArray) -> bool:
 	return payload.size() >= 8 and payload.slice(0, 8).hex_encode() == GRG1_MAGIC_HEX
 
@@ -733,7 +733,7 @@ static func _kept(payload: PackedByteArray) -> Dictionary:
 ## A cache hit is a read of the cache; a miss (or ignore_cache) is a fetch from the store
 ## directory, verified, decoded and written to the cache. `mesh`: the hash names a mesh surface
 ## (G5e), whose files are `<hash>.grm`; `shader`: GRP1 shader code (G55d), `<hash>.grp`.
-func obtain(hash: String, mesh: bool = false, shader: bool = false, ktx2: bool = false, mesh3d: bool = false) -> Dictionary:
+func obtain(hash: String, mesh: bool = false, shader: bool = false, ktx2: bool = false) -> Dictionary:
 	if parameters_only and shader:
 		return {"error": RsWire.err("resource-invalid", "unexpected shader lookup"), "verified": false, "source": "none", "bytes": 0, "start_us": 0, "end_us": 0}
 	var out: Dictionary = {"error": "", "source": "memory", "bytes": 0, "verified": true, "start_us": 0, "end_us": 0}
@@ -741,7 +741,7 @@ func obtain(hash: String, mesh: bool = false, shader: bool = false, ktx2: bool =
 		out["bytes"] = _lengths[hash]
 		_touch(_memory_order, hash)
 		return out
-	var cached: String = dir.path_join(CACHE_SUBDIR).path_join(file_name(hash, mesh, shader, ktx2, mesh3d)) if dir != "" else ""
+	var cached: String = dir.path_join(CACHE_SUBDIR).path_join(file_name(hash, mesh, shader, ktx2)) if dir != "" else ""
 	if cached != "" and not ignore_cache and (_writing.has(hash) or FileAccess.file_exists(cached)):
 		var cache_bytes: PackedByteArray = _writing[hash] if _writing.has(hash) else FileAccess.get_file_as_bytes(cached)
 		out["source"] = "cache"
@@ -762,7 +762,7 @@ func obtain(hash: String, mesh: bool = false, shader: bool = false, ktx2: bool =
 		out["verified"] = false
 		out["error"] = RsWire.err("resource-unavailable", "payload %s is not in memory or the cache, and RS_RECEIVER_STORE_DIR is unset" % hash)
 		return out
-	var origin: String = store_dir.path_join(CACHE_SUBDIR).path_join(file_name(hash, mesh, shader, ktx2, mesh3d))
+	var origin: String = store_dir.path_join(CACHE_SUBDIR).path_join(file_name(hash, mesh, shader, ktx2))
 	if not FileAccess.file_exists(origin):
 		out["end_us"] = Time.get_ticks_usec()
 		out["verified"] = false

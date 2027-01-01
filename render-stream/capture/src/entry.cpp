@@ -536,7 +536,7 @@ void initialize(void * /*userdata*/, GDExtensionInitializationLevel level) {
            " stream=" + (g_stream.path.empty() ? std::string("<off>") : g_stream.path) +
            " live=" + (g_live.listen.empty() ? std::string("<off>") : g_live.listen));
   if (!rigid3d.empty() && !g_rearm.rigid3d) {
-    g_rearm.rigid3d_config_error = "invalid GRC_RIGID3D (expected 1, 2 or 3)";
+    g_rearm.rigid3d_config_error = "invalid GRC_RIGID3D (expected 1 or 3)";
   }
   const std::string rigid3d_missing = env_string("GRC_RIGID3D_MISSING");
   g_rearm.rigid3d_missing_solid = rigid3d_missing == "solid";
@@ -544,7 +544,7 @@ void initialize(void * /*userdata*/, GDExtensionInitializationLevel level) {
       why && !g_rearm.rigid3d_config_error) {
     g_rearm.rigid3d_config_error = why;
   }
-  // The stream settings of versions 2 and 3 are checked here, per load, before any stream or picture exists.
+  // The stream settings of version 3 are checked here, per load, before any stream or picture exists.
   // stream_start reads them again at every arm and applies the same rule.
   if (rigid3d_named_world(g_rearm.rigid3d)) {
     uint64_t inline_max = 0;

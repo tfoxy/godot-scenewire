@@ -1,11 +1,11 @@
 [
   {
-    "name": "version-3",
+    "name": "version-2",
     "kind": "session",
     "code": "rigid3d-grant"
   },
   {
-    "name": "version-1-at-a-version-2-receiver",
+    "name": "version-1-at-a-version-3-receiver",
     "kind": "session",
     "code": "rigid3d-grant"
   },

@@ -1,5 +1,5 @@
-//! rigid3d version 2 payload bodies, names and the refusal of in-stream resources, against the
-//! vectors of `test/rigid3d/make_vectors_v2.py`.
+//! rigid3d version 3 payload bodies, names and the refusal of in-stream resources, against the
+//! vectors of `test/rigid3d/make_vectors_v3.py`.
 
 use std::collections::HashSet;
 
@@ -12,16 +12,16 @@ use render_stream_core::{
 };
 use serde_json::Value;
 
-const REPLAY: &[u8] = include_bytes!("../test/rigid3d/v2/replay.rs24");
-const RETIRE: &[u8] = include_bytes!("../test/rigid3d/v2/retire.rs24");
-const LATE: &[u8] = include_bytes!("../test/rigid3d/v2/late.rs24");
-const BOUNDS: &[u8] = include_bytes!("../test/rigid3d/v2/bounds.rs24");
-const INLINE: &[u8] = include_bytes!("../test/rigid3d/v2/inline.rs24");
-const SHARED: &[u8] = include_bytes!("../test/rigid3d/v2/shared.rs24");
-const BODIES: &[u8] = include_bytes!("../test/rigid3d/v2/bodies.bin");
-const BODY_LIST: &str = include_str!("../test/rigid3d/v2/bodies.json");
-const PLATE: &[u8] = include_bytes!("../test/rigid3d/v2/plate.grg1");
-const TEXTURE: &[u8] = include_bytes!("../test/rigid3d/v2/texture.grt1");
+const REPLAY: &[u8] = include_bytes!("../test/rigid3d/v3/replay.rs24");
+const RETIRE: &[u8] = include_bytes!("../test/rigid3d/v3/retire.rs24");
+const LATE: &[u8] = include_bytes!("../test/rigid3d/v3/late.rs24");
+const BOUNDS: &[u8] = include_bytes!("../test/rigid3d/v3/bounds.rs24");
+const INLINE: &[u8] = include_bytes!("../test/rigid3d/v3/inline.rs24");
+const SHARED: &[u8] = include_bytes!("../test/rigid3d/v3/shared.rs24");
+const BODIES: &[u8] = include_bytes!("../test/rigid3d/v3/bodies.bin");
+const BODY_LIST: &str = include_str!("../test/rigid3d/v3/bodies.json");
+const PLATE: &[u8] = include_bytes!("../test/rigid3d/v3/plate.grg1");
+const TEXTURE: &[u8] = include_bytes!("../test/rigid3d/v3/texture.grt1");
 const VERSION_1: &[u8] = include_bytes!("../test/rigid3d/replay.rs24");
 
 fn records(data: &[u8]) -> Vec<&[u8]> {
@@ -33,7 +33,7 @@ fn records(data: &[u8]) -> Vec<&[u8]> {
 }
 
 fn native(session: &[u8]) -> Validator {
-    Validator::new_rigid3d_materials(session, 0, Options::new(wire::LATEST)).unwrap()
+    Validator::new_rigid3d_browser(session, 0, Options::new(wire::LATEST)).unwrap()
 }
 
 fn accept(v: &mut Validator, record: &[u8]) {
@@ -260,7 +260,7 @@ fn every_body_case_is_checked_against_its_world_entry() {
 }
 
 #[test]
-fn no_resource_travels_inside_a_version_2_stream() {
+fn no_resource_travels_inside_a_version_3_stream() {
     let inline = records(INLINE);
     let [granted, ordinary, valid, wrong_hash, mesh] = inline[..] else {
         panic!("inline.rs24 holds two sessions and three resource records");

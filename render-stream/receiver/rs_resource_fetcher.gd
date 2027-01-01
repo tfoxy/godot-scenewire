@@ -6,7 +6,7 @@ extends RefCounted
 ## run concurrently, each with its own deadline and retry state. Each HTTP slot has its own
 ## keep-alive HTTPClient (read chunk 65536) and each WebTransport GET uses its own stream.
 ## The receiver polls from _process so the rendered loop keeps presenting the previous state
-## while fetches run. With start(), `delay_ms` greater than zero or `no_second_try` selects one slot.
+## while fetches run. With start(), `delay_ms` greater than zero selects one slot.
 ##
 ## start(hashes) queues one transaction's misses; poll() advances them; done() is true once every
 ## needed hash has a result or one failed. Results are delivered in the order requested, even
@@ -21,11 +21,7 @@ extends RefCounted
 ## discards superseded requests and bodies. Verification, payload decoding and the cache are
 ## RsResourceCache's (add_fetched), never this class's.
 ##
-## `no_second_try` (off by default; a rigid3d version 2 receiver sets it): a stale keep-alive gets
-## no fresh connection, so the first timeout or lost connection stops the queue, HTTP 408 and 429
-## are failures, and the backoff after a 503 keeps the deadline of the hash's first request.
-##
-## `max_body_bytes` (0: off; a rigid3d version 2 receiver sets the session's max_payload_bytes):
+## `max_body_bytes` (0: off; a rigid3d version 3 receiver sets the session's max_payload_bytes):
 ## no body in any slot may be longer, whether as declared by Content-Length, as received (a coded body too)
 ## or as decoded. The first two stop the read before the bytes are kept. A 200 over the limit is
 ## `resource-invalid`. A chunked response is checked per HTTP chunk, which HTTPClient holds whole
@@ -72,7 +68,7 @@ extends RefCounted
 ##   the hash was left out of a want() and named again.
 ## - `refused`: the host sent a body that breaks a rule (size, coding, decoding). Never asked again
 ##   while wanted. Alone among the failures it is an error of the stream.
-## `error` stays "", no_second_try has no effect and done() says that nothing is left to ask for.
+## `error` stays "" and done() says that nothing is left to ask for.
 ## The retries are the browser's (fetcher.ts, loop.ts), except that a 429 or 503 also holds back
 ## every new GET for THROTTLE_MS, while the running ones go on. `timeout_ms` counts from the last
 ## bytes. Over WebTransport the session counts it, because it hands over whole bodies only.
@@ -108,7 +104,6 @@ var timeout_ms: int = 10000
 var delay_ms: int = 0
 ## HTTPClient never follows Location. Strict callers reject at headers, before reading a body.
 var reject_redirects: bool = false
-var no_second_try: bool = false
 var max_body_bytes: int = 0
 var auth_token: String = ""
 ## G8kz: the Accept-Encoding value sent by the native HTTPClient path ("" = none).
@@ -160,7 +155,7 @@ func session_lost() -> bool:
 
 ## Queues `hashes` (results are delivered in this order). Clears the previous results.
 func start(hashes: Array[String]) -> void:
-	_slot_limit = 1 if delay_ms > 0 or no_second_try else MAX_SLOTS
+	_slot_limit = 1 if delay_ms > 0 else MAX_SLOTS
 	for i: int in _slots.size():
 		_slots[i].reset(i >= _slot_limit)
 	while _slots.size() < _slot_limit:
@@ -573,7 +568,6 @@ class FetchSlot extends RefCounted:
 	var delay_ms: int = 0
 	## HTTPClient never follows Location. Strict callers reject at headers, before reading a body.
 	var reject_redirects: bool = false
-	var no_second_try: bool = false
 	var max_body_bytes: int = 0
 	var auth_token: String = ""
 	## G8kz: the Accept-Encoding value sent by the native HTTPClient path ("" = none).
@@ -611,7 +605,6 @@ class FetchSlot extends RefCounted:
 		delay_ms = fetcher.delay_ms
 		reject_redirects = fetcher.reject_redirects
 		settles_alone = fetcher._settles_alone
-		no_second_try = fetcher.no_second_try and not settles_alone
 		max_body_bytes = fetcher.max_body_bytes
 		auth_token = fetcher.auth_token
 		accept_encoding = fetcher.accept_encoding
@@ -683,8 +676,7 @@ class FetchSlot extends RefCounted:
 		_backoff_code = 0
 		_reused = false
 		_http_poll_error = OK
-		if first or not no_second_try:
-			_deadline_msec = Time.get_ticks_msec() + timeout_ms
+		_deadline_msec = Time.get_ticks_msec() + timeout_ms
 		if _wt != null:
 			_wt_id = _wt.call("request_resource", path_prefix + str(_current["hash"]), auth_token, accept_encoding,
 					timeout_ms if settles_alone else 0)
@@ -714,7 +706,7 @@ class FetchSlot extends RefCounted:
 	## HTTPClient hides partial headers. A GET on a reused socket is safe to repeat
 	## until the header block is complete. The new socket cannot take this path again.
 	func _request_failed(detail: String) -> void:
-		if not _reused or no_second_try:
+		if not _reused:
 			_fail(detail)
 			return
 		_client.close()
@@ -763,9 +755,7 @@ class FetchSlot extends RefCounted:
 		if _phase == "idle":
 			return true
 		if _phase == "delay" or _phase == "retry":
-			if no_second_try and _phase == "retry" and Time.get_ticks_msec() > _deadline_msec:
-				_fail("GET %s%s: no complete response within %d ms (RS_RECEIVER_FETCH_TIMEOUT_MS)" % [path_prefix, _current["hash"], timeout_ms])
-			elif Time.get_ticks_msec() >= _delay_until_msec:
+			if Time.get_ticks_msec() >= _delay_until_msec:
 				_issue()
 			return done()
 		if Time.get_ticks_msec() > _deadline_msec and not settles_alone:
@@ -796,7 +786,7 @@ class FetchSlot extends RefCounted:
 			"requesting":
 				if status == HTTPClient.STATUS_BODY or status == HTTPClient.STATUS_CONNECTED:
 					var code: int = _client.get_response_code()
-					if code == 503 or (code in [408, 429] and not no_second_try):
+					if code in [408, 429, 503]:
 						_backoff(code)
 						return done()
 					_headers_ready()

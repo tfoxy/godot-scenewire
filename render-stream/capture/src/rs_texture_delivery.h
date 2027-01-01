@@ -347,7 +347,7 @@ struct VariantRequest {
 std::vector<rs2::TextureVariant> texture_variants(const VariantRequest &request);
 
 // Largest body a variant may name, its opacity map included; 0, the default: no limit. Set at arm,
-// for rigid3d versions 2 and 3 alone, whose receivers refuse a picture that names a larger body. A variant
+// for rigid3d version 3 alone, whose receivers refuse a picture that names a larger body. A variant
 // above the limit is left out of the entry, so its body is not served; an opacity map above it is
 // left off its variant. The entry and its decoded body stay.
 void texture_delivery_set_payload_limit(std::uint64_t max_bytes);

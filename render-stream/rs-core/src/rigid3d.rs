@@ -1,6 +1,5 @@
-//! The bounded rigid3d transaction block. Version 1 carries its quads inline; version 2
-//! ([`materials`]) names meshes and textures that are fetched by hash. Version 3 has version 2's
-//! block and may also go to a browser.
+//! The bounded rigid3d transaction block. Version 1 carries its quads inline; version 3
+//! ([`materials`]) names meshes and textures that are fetched by hash, and may also go to a browser.
 
 use crate::wire::{Error, F32s};
 
@@ -8,7 +7,6 @@ pub mod materials;
 pub mod resources;
 
 pub(crate) const VERSION: u32 = 1;
-pub(crate) const MATERIALS_VERSION: u32 = 2;
 pub(crate) const BROWSER_VERSION: u32 = 3;
 pub(crate) const SIZE: [i64; 2] = [640, 360];
 const CAMERA_BYTES: usize = 61;

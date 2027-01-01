@@ -311,15 +311,13 @@ func _backoff_overlap() -> void:
 
 
 func _single_slot() -> void:
-	for strict: bool in [false, true]:
-		_reset()
-		var fetcher := _fetcher()
-		fetcher.no_second_try = strict
-		fetcher.delay_ms = 0 if strict else 1
-		fetcher.start(["a", "b", "c", "d"])
-		await _finish(fetcher)
-		_check("single-slot mode (no_second_try=%s)" % strict, _peak == 1 and _result_hashes(fetcher) == ["a", "b", "c", "d"] and fetcher.error == "")
-		fetcher.cancel()
+	_reset()
+	var fetcher := _fetcher()
+	fetcher.delay_ms = 1
+	fetcher.start(["a", "b", "c", "d"])
+	await _finish(fetcher)
+	_check("single-slot mode", _peak == 1 and _result_hashes(fetcher) == ["a", "b", "c", "d"] and fetcher.error == "")
+	fetcher.cancel()
 
 
 func _backoff_interrupts_running_retry() -> void:

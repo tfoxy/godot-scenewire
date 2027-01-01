@@ -1,5 +1,5 @@
-//! rigid3d version 2 through the C API's core, against the vectors of
-//! `rs-core/test/rigid3d/make_vectors_v2.py`: what `needed` lists, the once-only decoded arrays and
+//! rigid3d version 3 through the C API's core, against the vectors of
+//! `rs-core/test/rigid3d/make_vectors_v3.py`: what `needed` lists, the once-only decoded arrays and
 //! the retention of what the newest and the drawn picture name.
 
 use render_stream_core::state::Hash;
@@ -13,19 +13,17 @@ macro_rules! vector {
     };
 }
 
-const REPLAY: &[u8] = vector!("v2/replay.rs24");
-const RETIRE: &[u8] = vector!("v2/retire.rs24");
-const BOUNDS: &[u8] = vector!("v2/bounds.rs24");
-const DRAWN: &[u8] = vector!("v2/drawn.rs24");
-const PLATE: &[u8] = vector!("v2/plate.grg1");
-const TEXTURE: &[u8] = vector!("v2/texture.grt1");
-const SMALL: &[u8] = vector!("v2/small.grt1");
-const BAD_INDEX: &[u8] = vector!("v2/bad-index.rs24");
-const BAD_INDEX_MESH: &[u8] = vector!("v2/bad-index.grg1");
-const SIZE: &[u8] = vector!("v2/size.rs24");
-const SHARED: &[u8] = vector!("v2/shared.rs24");
-const V3: &[u8] = vector!("v2/v3-grants.rs24");
-const LIMIT: &[u8] = vector!("v2/limit.rs24");
+const REPLAY: &[u8] = vector!("v3/replay.rs24");
+const RETIRE: &[u8] = vector!("v3/retire.rs24");
+const DRAWN: &[u8] = vector!("v3/drawn.rs24");
+const PLATE: &[u8] = vector!("v3/plate.grg1");
+const TEXTURE: &[u8] = vector!("v3/texture.grt1");
+const SMALL: &[u8] = vector!("v3/small.grt1");
+const BAD_INDEX: &[u8] = vector!("v3/bad-index.rs24");
+const BAD_INDEX_MESH: &[u8] = vector!("v3/bad-index.grg1");
+const SIZE: &[u8] = vector!("v3/size.rs24");
+const SHARED: &[u8] = vector!("v3/shared.rs24");
+const LIMIT: &[u8] = vector!("v3/limit.rs24");
 const VERSION_1: &[u8] = vector!("replay.rs24");
 
 #[derive(Debug, PartialEq)]
@@ -180,11 +178,11 @@ fn t() -> String {
     wire::sha256(TEXTURE).to_hex()
 }
 
-/// A native receiver that offered version 2, with `session` accepted.
+/// A native receiver that offered version 3, with `session` accepted.
 fn native(session: &[u8]) -> Core {
     let mut core = Core::new();
-    assert!(core.enable_parameters_only());
-    assert!(core.enable_rigid3d_materials());
+    assert!(core.enable_parameters_only() && core.enable_omit_missing());
+    assert!(core.enable_rigid3d_missing());
     assert_eq!(core.session(session, 0, 24), KIND_SESSION);
     core.begin_session();
     core
@@ -232,26 +230,26 @@ fn read(core: &mut Core, hash: &str) -> Value {
 
 #[test]
 fn a_version_is_offered_once_and_refuses_the_other() {
-    let v2 = messages(REPLAY);
+    let v3 = messages(REPLAY);
     let v1 = messages(VERSION_1);
 
     let mut ordinary = Core::new();
-    assert!(!ordinary.enable_rigid3d_materials());
-    assert_eq!(ordinary.session(&v2[0], 0, 24), KIND_ERROR);
+    assert!(!ordinary.enable_rigid3d_missing());
+    assert_eq!(ordinary.session(&v3[0], 0, 24), KIND_ERROR);
 
     let mut quads = Core::new();
     assert!(quads.enable_parameters_only());
     assert!(quads.enable_rigid3d());
-    assert!(!quads.enable_rigid3d_materials());
-    assert_eq!(quads.session(&v2[0], 0, 24), KIND_ERROR);
+    assert!(!quads.enable_rigid3d_missing());
+    assert_eq!(quads.session(&v3[0], 0, 24), KIND_ERROR);
     assert_eq!(quads.session(&v1[0], 0, 24), KIND_SESSION);
 
     let mut materials = Core::new();
     assert!(materials.enable_parameters_only());
-    assert!(materials.enable_rigid3d_materials());
+    assert!(materials.enable_rigid3d_missing());
     assert!(!materials.enable_rigid3d());
     assert_eq!(materials.session(&v1[0], 0, 24), KIND_ERROR);
-    assert_eq!(materials.session(&v2[0], 0, 24), KIND_SESSION);
+    assert_eq!(materials.session(&v3[0], 0, 24), KIND_SESSION);
 }
 
 #[test]
@@ -354,19 +352,6 @@ fn resources_are_listed_until_decoded_and_read_once() {
 }
 
 #[test]
-fn a_picture_with_a_missing_resource_is_not_applied() {
-    let replay = messages(REPLAY);
-    let mut core = native(&replay[0]);
-    accept(&mut core, &replay[1]);
-    apply(&mut core);
-    accept(&mut core, &replay[2]);
-    let refused = core.apply().unwrap_err();
-    assert!(refused.starts_with("resource-unavailable: "), "{refused}");
-    assert!(refused.contains(&t()), "{refused}");
-    assert!(core.ops.words.is_empty(), "the HUD must not change");
-}
-
-#[test]
 fn a_refused_body_names_its_code_and_detail() {
     let replay = messages(REPLAY);
     let mut core = native(&replay[0]);
@@ -402,11 +387,7 @@ fn patch_entry(picture: &mut [u8], payload: &[u8], at: usize, bytes: &[u8]) {
 /// failure there would leave it without any.
 #[test]
 fn version_3_omits_an_image_whose_held_body_is_a_mesh() {
-    let mut core = Core::new();
-    assert!(core.enable_parameters_only() && core.enable_omit_missing());
-    assert!(core.enable_rigid3d_missing());
-    assert_eq!(core.session(&messages(V3)[0], 0, 24), KIND_SESSION);
-    core.begin_session();
+    let mut core = native(&messages(REPLAY)[0]);
     // The HUD's image entry names the plate, which the world names as its mesh.
     let mut picture = messages(DRAWN)[1].clone();
     let at = picture
@@ -442,7 +423,7 @@ fn the_drawn_picture_keeps_its_names_until_the_next_is_applied() {
     let mut core = native(&retire[0]);
     accept(&mut core, &retire[1]);
     apply(&mut core);
-    // State 1 waits for T.
+    // State 1 names T too.
     accept(&mut core, &retire[2]);
     assert_eq!(released(&mut core), Vec::<String>::new());
     apply(&mut core);
@@ -452,40 +433,6 @@ fn the_drawn_picture_keeps_its_names_until_the_next_is_applied() {
     assert_eq!(needed(&mut core), [Vec::<String>::new(), vec![], vec![]]);
     apply(&mut core);
     assert_eq!(released(&mut core), [t()]);
-}
-
-#[test]
-fn a_waiting_picture_releases_nothing_the_drawn_one_names() {
-    let bounds = messages(BOUNDS);
-    let replay = messages(REPLAY);
-    let mut core = native(&replay[0]);
-    for picture in &replay[1..3] {
-        accept(&mut core, picture);
-        apply(&mut core);
-    }
-    // The next picture names neither P nor T and two payloads nobody has, so it waits.
-    let mut picture = bounds[1].clone();
-    let (seq, frame) = (b"\"seq\":1,\"frame\":10,", b"\"seq\":3,\"frame\":30,");
-    let at = picture.windows(seq.len()).position(|w| w == seq).unwrap();
-    picture[at..at + seq.len()].copy_from_slice(frame);
-    patch_hash(&mut picture, PLATE);
-    patch_hash(&mut picture, TEXTURE);
-    accept(&mut core, &picture);
-    let [hashes, meshes, textures] = needed(&mut core);
-    assert_eq!((hashes.len(), meshes.len(), textures.len()), (4, 2, 2));
-    assert!(core.apply().is_err());
-    assert_eq!(released(&mut core), Vec::<String>::new());
-    let held = core.planner.displayed_hashes();
-    for hash in [p(), t()] {
-        assert!(held.contains(&Hash::from_hex(&hash).unwrap()));
-    }
-}
-
-/// Renames `payload` in the picture's world tables to a hash nobody can provide.
-fn patch_hash(picture: &mut [u8], payload: &[u8]) {
-    let hash = wire::sha256(payload).0;
-    let found = picture.windows(32).rposition(|w| w == hash).unwrap();
-    picture[found] ^= 0xff;
 }
 
 #[test]
@@ -508,10 +455,9 @@ fn a_hash_named_by_2d_and_3d_is_fetched_once_and_kept_while_either_draws_it() {
     assert!(matches!(read(&mut core, &t()), Value::Dict(d) if !d.is_empty()));
     core.apply().unwrap();
     core.rigid3d_submitted();
-    // Neither names T in the next picture, which waits for another texture.
+    // Neither names T in the next picture, which names another texture.
     accept(&mut core, &drawn[4]);
     assert_eq!(needed(&mut core), [vec![small], vec![], vec![]]);
-    assert!(core.apply().is_err());
     assert_eq!(released(&mut core), Vec::<String>::new());
     apply(&mut core);
     assert_eq!(released(&mut core), [t()]);
@@ -528,18 +474,6 @@ fn a_picture_names_an_image_that_nothing_draws() {
         assert_eq!((core.names(&p()), core.names(&t())), (true, named));
         apply(&mut core);
     }
-}
-
-#[test]
-fn a_new_session_holds_nothing() {
-    let replay = messages(REPLAY);
-    let mut core = native(&replay[0]);
-    accept(&mut core, &replay[1]);
-    apply(&mut core);
-    assert_eq!(core.session(&replay[0], 0, 24), KIND_SESSION);
-    assert!(core.planner.displayed_hashes().is_empty());
-    accept(&mut core, &replay[1]);
-    assert_eq!(needed(&mut core), [vec![p()], vec![p()], vec![]]);
 }
 
 #[test]
@@ -568,8 +502,7 @@ fn bytes_staged_before_the_world_named_them_are_decoded_when_provided() {
     core.apply().unwrap();
 }
 
-/// The replay's failure legs require these codes: both streams are accepted, and only the named
-/// body is refused when it arrives.
+/// Both streams are accepted, and only the named body is refused when it arrives.
 #[test]
 fn a_replayed_failure_is_refused_by_its_body_alone() {
     let longer = [TEXTURE, &[0]].concat();
@@ -634,7 +567,7 @@ fn other(session: &[u8], version_1: bool) -> Core {
 }
 
 #[test]
-fn a_2d_texture_declared_above_the_limit_refuses_the_picture_under_version_2_only() {
+fn a_2d_texture_declared_above_the_limit_refuses_the_picture_under_version_3_only() {
     let limit = messages(LIMIT);
     // The limit is the texture's own length.
     let mut core = native(&limit[0]);
@@ -773,7 +706,7 @@ fn a_refused_record_keeps_its_kind_and_changes_nothing() {
     accept(&mut core, &replay[1]);
     let state = core.state().unwrap().clone();
     let names = needed(&mut core);
-    // State 1, before the credit of state 0: its world block is version 2's.
+    // State 1, before the credit of state 0: its world block is version 3's.
     assert_eq!(core.accept(&replay[2], 0), KIND_ERROR);
     let (error, kind) = failure(&core);
     assert!(error.starts_with("rigid3d-credit-overrun: "), "{error}");

@@ -9,7 +9,7 @@ use render_stream_core::{
 use serde_json::{json, Value};
 
 const REPLAY: &[u8] = include_bytes!("../test/rigid3d/replay.rs24");
-const REPLAY_V2: &[u8] = include_bytes!("../test/rigid3d/v2/replay.rs24");
+const REPLAY_V3: &[u8] = include_bytes!("../test/rigid3d/v3/replay.rs24");
 const RECONNECT: &[u8] = include_bytes!("../test/rigid3d/reconnect.rs24");
 const YAW: &[u8] = include_bytes!("../test/rigid3d/yaw.rs24");
 const HELLO: &str = include_str!("../test/rigid3d/hello.txt");
@@ -392,14 +392,14 @@ fn grant_accepts_the_session_a_real_host_sends() {
 }
 
 /// Every change to the window or the clear color that the tests above refuse under the version 1
-/// grant is refused under the version 2 grant too. The unchanged session is a valid grant, so
+/// grant is refused under the version 3 grant too. The unchanged session is a valid grant, so
 /// each refusal is the change's own.
 #[test]
-fn version_2_grant_requires_the_same_window() {
-    let session = records(REPLAY_V2)[0];
-    let grant = |session: &[u8]| Validator::new_rigid3d_materials(session, 0, opts());
+fn version_3_grant_requires_the_same_window() {
+    let session = records(REPLAY_V3)[0];
+    let grant = |session: &[u8]| Validator::new_rigid3d_browser(session, 0, opts());
     let valid = grant(session).unwrap();
-    assert!(valid.session().rigid3d && valid.session().rigid3d_materials);
+    assert!(valid.session().rigid3d && valid.session().rigid3d_missing.is_some());
     let real = edit(session, |meta, _| {
         meta["viewport"]["stretch"]["aspect"] = json!("keep");
         meta["viewport"]["root_size_policy"] = json!("presentation");

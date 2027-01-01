@@ -1653,7 +1653,7 @@ int api_set_rigid3d_view(const cap::ReadRigid3d &read) {
   if (rigid3d_named_world(g_rearm.rigid3d)) {
     // The limit and the formats every session of this arm announces (the template's resources_info
     // of the same policy): a world checked against another limit would be dropped without a word.
-    if (const auto view = read.v2()) {
+    if (const auto view = read.v3()) {
       world = rs::rigid3d::materials::register_world(*view, generation,
                                                      g_stream.policy.max_payload_bytes,
                                                      g_stream.policy.permitted_formats,

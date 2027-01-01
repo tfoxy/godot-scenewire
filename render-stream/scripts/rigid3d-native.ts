@@ -270,6 +270,30 @@ async function lost(name: string) {
   }
 }
 
+/** A body that is not what its name says is never drawn and ends the connection. */
+async function spoiled(name: string) {
+  const player = new Player(name);
+  const { server } = player;
+  const [, state2] = records("late.rs24");
+  server.how = "held";
+  server.spoils = true;
+  try {
+    let socket = await player.start();
+    socket.send(Buffer.concat([magic, omit]));
+    socket.send(state2);
+    await player.shows(view("2", "omit"));
+    const again = server.wait("hello");
+    await server.release();
+    socket = await again;
+    server.spoils = false;
+    socket.send(Buffer.concat([magic, omit]));
+    socket.send(state2);
+    await player.shows(view("2"), NONE, [view("2", "omit")]);
+  } finally {
+    await player.stop();
+  }
+}
+
 /** A test run that lost a picture with its connection, and never got another, has to fail. */
 async function unsettled(name: string) {
   const player = new Player(name);
@@ -300,7 +324,7 @@ async function unsettled(name: string) {
   }
 }
 
-// Two batches: a small machine starts six receivers at once too slowly.
+// Two batches: a small machine starts all receivers at once too slowly.
 const results = await Promise.allSettled([
   states("ready", "omit", "ready").then(() => fromDisk("disk", "ready")),
   states("omit-gone", "omit", "gone"),
@@ -311,6 +335,7 @@ results.push(
     late("late"),
     lost("lost"),
     unsettled("unsettled"),
+    spoiled("spoiled"),
   ])),
 );
 for (const result of results)

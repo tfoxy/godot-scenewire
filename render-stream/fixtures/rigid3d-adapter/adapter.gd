@@ -36,7 +36,7 @@ extends RefCounted
 ## checks its values first, because it leaves some exact values to the capture:
 ## in both versions fov, near and far, and a camera or mesh instance that is
 ## scaled, mirrored or too far from the origin; in version 1 also the shape,
-## size and index order of a quad and which color it has; in version 2 also the
+## size and index order of a quad and which color it has; in version 3 also the
 ## session's payload size limit and texture formats.
 
 # The capture's metadata holding the number of the last accepted registration.

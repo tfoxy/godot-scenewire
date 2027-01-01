@@ -48,7 +48,7 @@ class Core extends RefCounted:
 
 	func needed() -> Dictionary:
 		var hashes := picture.filter(func(h: String) -> bool: return not drawn.has(h))
-		return {"hashes": hashes, "mesh_hashes": [], "shader_hashes": [], "library": [],
+		return {"hashes": hashes, "mesh_hashes": [], "shader_hashes": [], "rigid3d_meshes": [], "library": [],
 			"ktx2_hashes": hashes if not variants.is_empty() else []}
 
 	var transcodes := 0

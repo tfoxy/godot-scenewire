@@ -1,4 +1,4 @@
-//! The payloads a [`World`] names, for a receiver of version 2 or 3. Each is checked against its world
+//! The payloads a [`World`] names, for a receiver of version 3. Each is checked against its world
 //! entry and decoded once, when it arrives, and held while a world that the receiver names to
 //! [`Resources::retain`] names it.
 
@@ -76,10 +76,6 @@ impl Resources {
         self.held.get_mut(hash)?.body.take()
     }
 
-    pub fn clear(&mut self) {
-        self.held.clear();
-    }
-
     /// Drops every payload whose hash is not in `named`.
     pub fn retain(&mut self, named: &HashSet<Hash>) {
         self.held.retain(|hash, _| named.contains(hash));
@@ -119,17 +115,8 @@ impl Resources {
         Ok(true)
     }
 
-    /// Whether every entry of `world` is held as the world names it.
-    pub fn check(&self, world: &World) -> Result<(), Error> {
-        self.check_entries(world, true)
-    }
-
     /// Whether what is held of `world` was checked against the entries it has.
     pub fn check_held(&self, world: &World) -> Result<(), Error> {
-        self.check_entries(world, false)
-    }
-
-    fn check_entries(&self, world: &World, complete: bool) -> Result<(), Error> {
         let meshes = world.meshes.iter().map(|m| Entry::Mesh(*m));
         let textures = world.textures.iter().map(|t| Entry::Texture(*t));
         for (hash, entry) in world.hashes().zip(meshes.chain(textures)) {
@@ -144,13 +131,7 @@ impl Resources {
                     ),
                     ));
                 }
-                None if !complete => {}
-                None => {
-                    return Err(Error::new(
-                        "resource-unavailable",
-                        format!("payload {} is needed and was not provided", hash.to_hex()),
-                    ));
-                }
+                None => {}
             }
         }
         Ok(())

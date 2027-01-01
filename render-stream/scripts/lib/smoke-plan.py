@@ -466,7 +466,7 @@ def self_test(m):
                  "capture/src/rs_audio_hub.cpp"):
         check(f"{path} reaches the WebTransport receiver run",
               "receiver-wt" in P("render-stream/" + path)["targets"])
-    for path in ("receiver/receiver.gd", "receiver/tests/rigid3d/replay-materials-peer.py",
+    for path in ("receiver/receiver.gd", "receiver/tests/rigid3d/run-materials-replay.sh",
                  "rs-core/src/rigid3d.rs", "rs-core/test/rigid3d/replay.rs24", "rs-core-capi/src/lib.rs",
                  "capture/src/rs_rigid3d.h", "fixtures/rigid3d/rigid3d.gd", "fixtures/rigid3d-adapter/adapter.gd",
                  "scripts/lib/rigid3d-stall-probe.py", "scripts/lib/gamescope.sh"):

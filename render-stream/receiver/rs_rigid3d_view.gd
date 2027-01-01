@@ -3,7 +3,7 @@ extends RefCounted
 ## Stages detached 3D nodes from the accepted native transaction. The receiver attaches
 ## them in the same main-loop iteration as the canvas apply, before the viewport draws.
 ##
-## Version 1 (stage, replace) builds a world's inline meshes anew for every picture. Version 2
+## Version 1 (stage, replace) builds a world's inline meshes anew for every picture. Version 3
 ## (add_mesh, add_texture, stage_materials, replace_materials, retain) keeps one Godot mesh per
 ## mesh hash and one texture per texture hash, shared by the objects and kept across pictures
 ## while the drawn one names them. Its materials are new per object and picture.
@@ -141,7 +141,7 @@ func add_texture(hash_name: String, body: Dictionary) -> bool:
 	return true
 
 
-## The detached nodes of a version 2 world whose meshes and textures are all held, else null.
+## The detached nodes of a version 3 world whose meshes and textures are all held, else null.
 ## The objects are the scene's children after the camera, in the world's order.
 func stage_materials(world: Dictionary) -> Node3D:
 	var scene := Node3D.new()
@@ -196,7 +196,7 @@ func _material(color: Color, texture_hash: String) -> StandardMaterial3D:
 	return material
 
 
-## replace() for version 2: the held meshes and textures stay.
+## replace() for version 3: the held meshes and textures stay.
 func replace_materials(parent: Node, scene: Node3D) -> void:
 	if _active != null:
 		_active.free()

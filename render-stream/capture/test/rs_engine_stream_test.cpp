@@ -400,7 +400,7 @@ bool fake_decode_texel(void *, rs::DecodedImage *out) {
 }
 
 // A 1x1 DXT5 image is 110 bytes decoded and 122 as its own block: `limit` 0 is any stream but
-// rigid3d version 2.
+// rigid3d version 3.
 void block_variant_under_a_limit(Server &s, std::uint64_t limit) {
   select_engine_profile(kGodot451);
   rs::texture_decode_set_backend(&fake_decode_texel);
@@ -416,7 +416,7 @@ void block_variant_under_a_limit(Server &s, std::uint64_t limit) {
   g_images[&object].width = g_images[&object].height = 1;
   s.draw(s.create_item({2}), s.create_texture(object, 19, 1));
   const rs::Captured captured = rs::mirror_instance().snapshot(1, 1);
-  const std::string what = limit != 0 ? " (version 2)" : " (other streams)";
+  const std::string what = limit != 0 ? " (version 3)" : " (other streams)";
   check(captured.state.textures.size() == 1, "the 1x1 DXT5 texture is listed" + what);
   for (const auto &entry : captured.state.textures) {
     check(entry.status == rs2::TextureStatus::Ok && entry.payload_bytes == 110,

@@ -363,16 +363,15 @@ run_one() {
 		;;
 	rigid3d-replay)
 		# The replays play recorded streams, so they need the receiver's adapter but no capture build.
-		# The project is imported once, then the two sets and the self-tests of their checkers run side
-		# by side. Each leg takes the quiet lock, and a part that fails does not stop the others.
+		# The project is imported once, then the two sets and the self-test of the first one's checker run
+		# side by side. Each leg takes the quiet lock, and a part that fails does not stop the others.
 		launch "$dir" -- bash -c 'bash "$1/build-rs-core-ext.sh" --no-test && source "$1/lib/receiver-engine.sh" &&
 			receiver_prepare "$2" && receiver_import && mkdir -p "$3" || exit
 			bash "$2/tests/rigid3d/run-rigid3d-replay.sh" "$3/v1" >"$3/v1.log" 2>&1 & v1=$!
-			bash "$2/tests/rigid3d/run-materials-replay.sh" "$3/v2" >"$3/v2.log" 2>&1 & v2=$!
-			(cd "$2/tests/rigid3d" && python3 replay-rigid3d-peer.py --self-test &&
-				python3 replay-materials-peer.py self-test) >"$3/self-test.log" 2>&1 & checks=$!
-			rc=0; wait $v1 || rc=1; wait $v2 || rc=1; wait $checks || rc=1
-			tail -n 5 "$3/v1.log" "$3/v2.log" "$3/self-test.log"; exit $rc' _ \
+			bash "$2/tests/rigid3d/run-materials-replay.sh" "$3/v3" >"$3/v3.log" 2>&1 & v3=$!
+			(cd "$2/tests/rigid3d" && python3 replay-rigid3d-peer.py --self-test) >"$3/self-test.log" 2>&1 & checks=$!
+			rc=0; wait $v1 || rc=1; wait $v3 || rc=1; wait $checks || rc=1
+			tail -n 5 "$3/v1.log" "$3/v3.log" "$3/self-test.log"; exit $rc' _ \
 			"$SCRIPT_DIR" "$EXPERIMENT_DIR/receiver" "$dir/run" >"$dir/run.log" 2>&1 || rc=$?
 		;;
 	rigid3d-live)

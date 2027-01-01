@@ -263,12 +263,12 @@ impl Validator {
         offset: usize,
         r: ResourceMeta,
     ) -> Result<Accepted, Error> {
-        if self.session.rigid3d_materials {
+        if self.session.rigid3d_missing.is_some() {
             // Every payload of this session is fetched, whatever the record holds.
             return Err(Error::new(
                 "rigid3d-resource",
                 format!(
-                    "record at offset {offset}: a rigid3d 2 or 3 session takes no resource inside the stream"
+                    "record at offset {offset}: a rigid3d 3 session takes no resource inside the stream"
                 ),
             ));
         }

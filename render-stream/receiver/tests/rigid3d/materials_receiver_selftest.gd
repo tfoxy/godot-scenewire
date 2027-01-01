@@ -1,6 +1,6 @@
 extends SceneTree
-## All versions protect incoming payloads. Version 2 also holds named payloads until release,
-## drops completed fetch bodies, counts only accepted records and keeps readback images.
+## All versions protect incoming payloads. Version 3 also holds named payloads until release,
+## drops completed fetch bodies and counts only accepted records.
 ## Needs the built Rust adapter. Run:
 ##   godot --headless --path receiver --script res://tests/rigid3d/materials_receiver_selftest.gd
 
@@ -26,18 +26,13 @@ class FakeCore extends RefCounted:
 	func enable_rigid3d() -> bool:
 		return true
 
-	func enable_rigid3d_materials() -> bool:
+	func enable_rigid3d_missing() -> bool:
 		return true
 
 
 class View extends "res://receiver.gd":
 	func _begin_apply(_entry: Dictionary, _meta: Dictionary, _resources: Dictionary) -> void:
 		pass
-
-
-class Observer extends RsRigid3DObserver:
-	func _frame_of(_viewport: Viewport) -> Image:
-		return Image.create(RsRigid3DView.SIZE.x, RsRigid3DView.SIZE.y, false, Image.FORMAT_RGBA8)
 
 
 var _checks: int = 0
@@ -69,6 +64,14 @@ func _applier() -> RsRustApplier:
 	return applier
 
 
+## What `view` asks the host for.
+func _misses(view: FetchTest.Receiver) -> Array:
+	if view._rigid3d_version != 3:
+		return view._http_misses()
+	view._ask_missing()
+	return view._fetcher._wanted.keys()
+
+
 ## The mesh and texture sizes of the replay, under budgets one picture alone does not fit.
 func _check_budgets(version: int, budget: int) -> void:
 	var label: String = "version %d, budgets %d" % [version, budget]
@@ -87,22 +90,22 @@ func _check_budgets(version: int, budget: int) -> void:
 	var fourth: PackedByteArray = _payload(101, 4)
 	var mesh_hash: String = RsWire.sha256_hex(mesh)
 	var texture_hash: String = RsWire.sha256_hex(texture)
-	core.need = {"hashes": [mesh_hash, texture_hash], "mesh_hashes": [], "shader_hashes": []}
-	var misses: Array[String] = view._http_misses()
+	core.need = {"hashes": [mesh_hash, texture_hash], "mesh_hashes": [], "shader_hashes": [], "rigid3d_meshes": []}
+	var misses: Array = _misses(view)
 	_check(label + " misses both", misses.size() == 2)
 	_check(label + " adds the mesh", view._cache.add_fetched(mesh_hash, mesh, "selftest") == "")
 	_check(label + " adds the texture", view._cache.add_fetched(texture_hash, texture, "selftest") == "")
 	for hash_name: String in [mesh_hash, texture_hash]:
 		_check(label + " keeps in memory", view._cache.has_in_memory(hash_name))
 		_check(label + " keeps on disk", view._cache.cache_has(hash_name))
-	_check(label + " asks for neither again", view._http_misses().is_empty())
-	if version == 2:
+	_check(label + " asks for neither again", _misses(view).is_empty())
+	if version == 3:
 		# The core's release frees the mesh for the budgets; the texture stays held.
 		core.released = PackedStringArray([mesh_hash])
 		view._take_released()
-		core.need = {"hashes": [RsWire.sha256_hex(third)], "mesh_hashes": [], "shader_hashes": []}
+		core.need = {"hashes": [RsWire.sha256_hex(third)], "mesh_hashes": [], "shader_hashes": [], "rigid3d_meshes": []}
 		view._applier._need = {}
-		view._http_misses()
+		_misses(view)
 		view._cache.add_fetched(RsWire.sha256_hex(third), third, "selftest")
 		_check(label + " evicts a released payload", not view._cache.cache_has(mesh_hash) and not view._cache.has_in_memory(mesh_hash))
 		_check(label + " still keeps the named one", view._cache.cache_has(texture_hash) and view._cache.has_in_memory(texture_hash))
@@ -208,6 +211,11 @@ func _warm_view(label: String, version: int, bodies: Array, budget: int) -> Fetc
 
 
 func _apply(view: FetchTest.ApplyView, seq: int, label: String) -> void:
+	if view._rigid3d_version == 3:
+		# Its apply reads no file: a worker has read what was asked for.
+		view._ask_missing()
+		view._cache._reads.flush()
+		_check(label + " reads", view._cache.collect_files(Time.get_ticks_usec() + 1_000_000) == "")
 	var ok: bool = view._fetch_and_apply(1, seq)["ok"]
 	_check(label + " applies %d" % seq, ok)
 
@@ -237,11 +245,11 @@ func _check_replacement() -> void:
 	var second := _payload(64, 2)
 	var a := RsWire.sha256_hex(first)
 	var b := RsWire.sha256_hex(second)
-	var view := _warm_view("replacement", 2, [first], 1)
+	var view := _warm_view("replacement", 3, [first], 1)
 	view.accept_picture(1, [a])
 	_apply(view, 1, "replacement")
 	view.accept_picture(2, [b])
-	_check("replacement misses B", view._http_misses() == [b])
+	_check("replacement misses B", _misses(view) == [b])
 	_check("replacement fetched B", view._cache.add_fetched(b, second, "test") == "")
 	_check("drawn A and incoming B held", view._cache.cache_has(a) and view._cache.cache_has(b))
 	view.core.released = PackedStringArray([a])
@@ -249,7 +257,7 @@ func _check_replacement() -> void:
 	_check("replacement apply removes released A only", view._cache.cache_hashes() == [b])
 	view.close()
 
-	view = _warm_view("other-held", 2, [first, second], 1)
+	view = _warm_view("other-held", 3, [first, second], 1)
 	view._cache.hold([a])
 	view.accept_picture(1, [b])
 	_apply(view, 1, "other-held")
@@ -314,12 +322,12 @@ func _check_bodies(version: int) -> void:
 	_check(label + " cached the body", view._cache.raw(RsWire.sha256_hex(body)) == body)
 	_check(label + " fetch row", view._fetches.size() == 1 and _is(view._fetches.at(0)["bytes"], body.size()))
 	_check(label + " result keeps its metadata", _is(view._fetcher.results[0]["bytes"], body.size()))
-	_check(label + (" drops" if version == 2 else " keeps") + " the consumed body", left.is_empty() == (version == 2))
+	_check(label + (" drops" if version == 3 else " keeps") + " the consumed body", left.is_empty() == (version == 3))
 	# A body the queue finished and nothing consumed, at teardown.
 	view._fetcher.results[0]["data"] = body
 	view._drop_rigid3d_bodies()
 	var after: PackedByteArray = view._fetcher.results[0]["data"]
-	_check(label + " teardown", after.is_empty() == (version == 2))
+	_check(label + " teardown", after.is_empty() == (version == 3))
 	view.free()
 
 
@@ -328,30 +336,18 @@ func _check_counters(version: int) -> void:
 	var applier: RsRustApplier = _applier()
 	var core: FakeCore = applier._core
 	if version > 0:
-		_check(label + " enables", applier.enable_rigid3d_materials() if version == 2 else applier.enable_rigid3d())
+		_check(label + " enables", applier.enable_rigid3d_version(version))
 	var before_seq: int = applier.last_seq
 	var before: int = applier.transactions
 	core.reply = {"kind": "transaction", "errors": PackedStringArray(["rigid3d-credit-overrun: x"]), "record": {"meta": {"seq": 7}}}
 	applier.accept(PackedByteArray(), 0)
 	var moved: bool = applier.last_seq == 7 and applier.transactions == before + 1
 	var still: bool = applier.last_seq == before_seq and applier.transactions == before
-	_check(label + " refused record", still if version == 2 else moved)
+	_check(label + " refused record", still if version == 3 else moved)
 	core.reply = {"kind": "transaction", "errors": PackedStringArray(), "record": {"meta": {"seq": 8}}}
 	var count: int = applier.transactions
 	applier.accept(PackedByteArray(), 0)
 	_check(label + " accepted record", applier.last_seq == 8 and applier.transactions == count + 1)
-
-
-func _check_images(keeps: bool) -> void:
-	var label: String = "keeps_pictures %s" % keeps
-	var observer := Observer.new()
-	_check(label + " opens", observer.open(_base.path_join("observations-%s" % keeps)) == OK)
-	_check(label + " is off by default", not observer.keeps_pictures)
-	observer.keeps_pictures = keeps
-	_check(label + " reads back", observer.readback(null, {"generation": 1, "seq": 1}) != "")
-	_check(label + " read image", (observer._read != null) == keeps)
-	observer.complete()
-	_check(label + " complete image", (observer._complete != null) == keeps)
 
 
 func _run() -> void:
@@ -362,7 +358,7 @@ func _run() -> void:
 		return
 	_base = ProjectSettings.globalize_path("res://../../.local/materials-receiver-%d" % OS.get_process_id())
 	DirAccess.make_dir_recursive_absolute(_base)
-	for version: int in [0, 2]:
+	for version: int in [0, 3]:
 		_check_release(version, 96)
 		_check_release(version, 0)
 	_check_replacement()
@@ -373,14 +369,12 @@ func _run() -> void:
 		_check_incoming(version, false)
 		_check_sessions(version)
 	for budget: int in [16384, 1]:
-		for version: int in [0, 1, 2]:
+		for version: int in [0, 1, 3]:
 			_check_budgets(version, budget)
-	for version: int in [0, 1, 2]:
+	for version: int in [0, 1, 3]:
 		_check_bodies(version)
-	for version: int in [0, 1, 2]:
+	for version: int in [0, 1, 3]:
 		_check_counters(version)
-	_check_images(false)
-	_check_images(true)
 	_remove(_base)
 	print("[materials-receiver-selftest] %d checks, %d failed" % [_checks, _failed])
 	quit(0 if _failed == 0 else 1)

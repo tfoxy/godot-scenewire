@@ -4101,7 +4101,7 @@
     },
     {
       "file": "canvas2d/invalid/both-grants-materials.rs24",
-      "sha256": "0f18501d227b66c98885e79ff8b8f0d6c10062896d229d371197a4ee69014c98",
+      "sha256": "0974d4b15d537d2677194dd206aec858e8d6146492a5177556cb9218b3292dc1",
       "version": 24,
       "error": "rigid3d-grant"
     },

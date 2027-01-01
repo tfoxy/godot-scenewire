@@ -23,7 +23,7 @@ host_profile() {
 			host_extension="$build/render_stream_capture.gdextension"
 			host_import=(--import)
 			host_fps=(--max-fps 60)
-			host_runs=(1 2 2m 3 3g 4 5)
+			host_runs=(1 2m 3 3g 4 5)
 			;;
 		4.1.1)
 			host_editor="$cache/editors/4.1.1-stable/godot"
@@ -97,8 +97,7 @@ if [[ ${1:-} == --run ]]; then
 	trap 'echo "run $run setup failed at line $LINENO" >&2; exit 2' ERR
 	mkdir -p "$dir"/{host,receiver,late} "$stage"/{host,receiver,control,evidence}
 	fixture=rigid3d
-	if [[ $run == [24] ]]; then fixture=rigid3d-materials; version=2; fi
-	if [[ $run == 2m || $run == b* ]]; then fixture=rigid3d-materials; version=3; fi
+	if [[ $run == 2m || $run == 4 || $run == b* ]]; then fixture=rigid3d-materials; version=3; fi
 	for project in host receiver; do
 		src=render-stream/receiver
 		if [[ $project == host ]]; then src="render-stream/fixtures/$fixture"; fi
@@ -167,9 +166,9 @@ if [[ ${1:-} != --batch ]]; then
 	if (( $# == 0 )); then set -- "${host_runs[@]}"; fi
 	for run in "$@"; do
 		if [[ $host_engine == 4.5.1 && $run =~ ^bx?$ ]]; then continue; fi
-		[[ $run == [123456] || $run == 2m || $run == 3g || $run == 6l ]] || { echo "unknown run $run" >&2; exit 2; }
+		[[ $run == [13456] || $run == 2m || $run == 3g || $run == 6l ]] || { echo "unknown run $run" >&2; exit 2; }
 		if [[ " ${host_runs[*]} " != *" $run "* ]]; then
-			echo "run $run: not for Godot $host_engine (2, 2m and 4 need rigid3d version 2 or 3, 6 and 6l test 4.1.1)" >&2
+			echo "run $run: not for Godot $host_engine (2m and 4 need rigid3d version 3, 6 and 6l test 4.1.1)" >&2
 			exit 2
 		fi
 	done

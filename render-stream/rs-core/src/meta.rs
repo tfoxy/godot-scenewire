@@ -536,9 +536,8 @@ pub struct Session {
     pub canvas2d: Option<Canvas2dGrant>,
     /// Explicit rigid3d grant, of any version.
     pub rigid3d: bool,
-    /// The grant is version 2 or 3, whose world block names meshes and textures.
-    pub rigid3d_materials: bool,
-    /// Version 3's `missing_resources`; `None` in every other session.
+    /// Version 3's `missing_resources`; `None` in every other session. That version's world block
+    /// names meshes and textures.
     pub rigid3d_missing: Option<crate::rigid3d::MissingResources>,
     /// /21: opt-in advisory loading previews.
     pub loading_previews: Option<PreviewGrant>,
@@ -1074,7 +1073,7 @@ impl TxMeta {
         self.rigid3d_named = None;
     }
 
-    /// Read the `rigid3d` block of later transactions as version 2. The block carries no version
+    /// Read the `rigid3d` block of later transactions as version 3. The block carries no version
     /// of its own, so whoever read the session states it. Off reads version 1.
     pub fn expect_rigid3d_materials(&mut self, on: bool) {
         self.rigid3d_materials = on;

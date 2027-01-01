@@ -1,5 +1,5 @@
 extends SceneTree
-# Version 2's adapter on a real scene and capture. A recorder stands between them,
+# Version 3's adapter on a real scene and capture. A recorder stands between them,
 # so each view is read as it was handed over and is still judged by the capture.
 
 const Adapter = preload("res://adapter_v2.gd")

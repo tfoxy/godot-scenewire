@@ -20,7 +20,7 @@ using FlipbookCancel = std::function<void(std::optional<std::int64_t>)>;
 // other version's is an invalid view.
 struct ReadRigid3d {
   std::function<std::optional<rigid3d::View>()> v1;
-  std::function<std::optional<rigid3d::materials::ViewData>()> v2;
+  std::function<std::optional<rigid3d::materials::ViewData>()> v3;
 };
 using SetRigid3d = int (*)(const ReadRigid3d &);
 bool gd_capture_register(Invoke invoke, bool singleton, std::string *why,

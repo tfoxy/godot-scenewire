@@ -1,4 +1,4 @@
-// The rigid3d version 2 world (render-stream.md "Rigid3D world", "3D mesh payload"):
+// The rigid3d version 3 world (render-stream.md "Rigid3D world", "3D mesh payload"):
 // a block that names meshes and textures, and the payload bodies those names address.
 // Engine-free. Version 1's World, which carries its quads inline, is in rs_rigid3d.h.
 //
@@ -219,7 +219,7 @@ class World : public WorldBlock {
   }
 
  private:
-  World(std::uint64_t gen, std::uint64_t max_bytes) : WorldBlock(2, gen, max_bytes) {}
+  World(std::uint64_t gen, std::uint64_t max_bytes) : WorldBlock(3, gen, max_bytes) {}
 };
 
 // A registration as the host hands it over, before any body is built.

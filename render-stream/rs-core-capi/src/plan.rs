@@ -938,7 +938,7 @@ struct DefaultMap {
 
 #[derive(Default)]
 pub struct Planner {
-    /// rigid3d 2: the meshes and textures of the drawn picture's world, set by its apply.
+    /// rigid3d 3: the meshes and textures of the drawn picture's world, set by its apply.
     pub drawn_world: Vec<Hash>,
     /// Fixed before the first session. Neither regular nor process shaders get a RID.
     pub(crate) parameters_only: bool,

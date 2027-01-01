@@ -1,4 +1,4 @@
-//! rigid3d version 2 against the vectors of `test/rigid3d/make_vectors_v2.py`, which writes them
+//! rigid3d version 3 against the vectors of `test/rigid3d/make_vectors_v3.py`, which writes them
 //! without the host encoder.
 
 use render_stream_core::{
@@ -12,18 +12,18 @@ use render_stream_core::{
 };
 use serde_json::{json, Value};
 
-const REPLAY: &[u8] = include_bytes!("../test/rigid3d/v2/replay.rs24");
-const RETIRE: &[u8] = include_bytes!("../test/rigid3d/v2/retire.rs24");
-const LATE: &[u8] = include_bytes!("../test/rigid3d/v2/late.rs24");
-const YAW: &[u8] = include_bytes!("../test/rigid3d/v2/yaw.rs24");
-const BOUNDS: &[u8] = include_bytes!("../test/rigid3d/v2/bounds.rs24");
-const BAD: &[u8] = include_bytes!("../test/rigid3d/v2/bad.rs24");
-const BAD_LIST: &str = include_str!("../test/rigid3d/v2/bad.json");
-const EXPECTED: &str = include_str!("../test/rigid3d/v2/expected.json");
-const HELLO: &str = include_str!("../test/rigid3d/v2/hello.txt");
-const V3: &[u8] = include_bytes!("../test/rigid3d/v2/v3-grants.rs24");
-const PLATE: &[u8] = include_bytes!("../test/rigid3d/v2/plate.grg1");
-const TEXTURE: &[u8] = include_bytes!("../test/rigid3d/v2/texture.grt1");
+const REPLAY: &[u8] = include_bytes!("../test/rigid3d/v3/replay.rs24");
+const RETIRE: &[u8] = include_bytes!("../test/rigid3d/v3/retire.rs24");
+const LATE: &[u8] = include_bytes!("../test/rigid3d/v3/late.rs24");
+const YAW: &[u8] = include_bytes!("../test/rigid3d/v3/yaw.rs24");
+const BOUNDS: &[u8] = include_bytes!("../test/rigid3d/v3/bounds.rs24");
+const BAD: &[u8] = include_bytes!("../test/rigid3d/v3/bad.rs24");
+const BAD_LIST: &str = include_str!("../test/rigid3d/v3/bad.json");
+const EXPECTED: &str = include_str!("../test/rigid3d/v3/expected.json");
+const HELLO: &str = include_str!("../test/rigid3d/v3/hello.txt");
+const V3: &[u8] = include_bytes!("../test/rigid3d/v3/v3-grants.rs24");
+const PLATE: &[u8] = include_bytes!("../test/rigid3d/v3/plate.grg1");
+const TEXTURE: &[u8] = include_bytes!("../test/rigid3d/v3/texture.grt1");
 const VERSION_1: &[u8] = include_bytes!("../test/rigid3d/replay.rs24");
 
 const MAX_PAYLOAD: u32 = 16_777_216;
@@ -59,7 +59,7 @@ fn opts() -> Options {
 }
 
 fn native(session: &[u8]) -> Validator {
-    Validator::new_rigid3d_materials(session, 0, opts()).unwrap()
+    Validator::new_rigid3d_browser(session, 0, opts()).unwrap()
 }
 
 fn accept(v: &mut Validator, record: &[u8]) {
@@ -201,7 +201,7 @@ fn hashes(value: &Value) -> Vec<[u8; 32]> {
 fn assert_picture(v: &Validator, expected: &Value, state: &str, yaw: f64) {
     assert!(
         v.rigid3d_world().is_none(),
-        "version 1 world under version 2"
+        "version 1 world under version 3"
     );
     let world = v.rigid3d_materials_world().unwrap();
     let (objects, color) = scene(state);
@@ -263,12 +263,12 @@ fn hello_facts() -> Value {
         "creditStage": "submitted", "creditWindow": 1, "inboundBufferBytes": 16777216,
         "token": null, "manifestSha256": null, "backing": [640, 360], "css": [640, 360],
         "dprMilli": 1000, "textureEncodings": "decoded", "gpuFormats": "none",
-        "liveCoding": "", "rigid3d": 2,
+        "liveCoding": "", "rigid3d": 3,
     })
 }
 
 #[test]
-fn hello_exact_bytes_for_version_2() {
+fn hello_exact_bytes_for_version_3() {
     let facts = hello_facts();
     assert_eq!(
         HelloParams {
@@ -281,10 +281,10 @@ fn hello_exact_bytes_for_version_2() {
     );
     for (key, value) in [
         ("rigid3d", json!(true)),
-        ("rigid3d", json!("2")),
+        ("rigid3d", json!("3")),
+        ("rigid3d", json!(2)),
         ("rigid3d", json!(0)),
         ("rigid3d", json!(4)),
-        ("receiverKind", json!("gsw-canvas")),
         ("creditStage", json!("applied")),
         ("creditWindow", json!(2)),
         ("itemMeta", json!({"fields":["mouse_filter"]})),
@@ -310,11 +310,7 @@ fn version_3_takes_both_receivers_and_states_the_mode() {
     for kind in ["native", "gsw-canvas", "web-export"] {
         let mut facts = hello_facts();
         facts["receiverKind"] = json!(kind);
-        facts["rigid3d"] = json!(3);
-        let expected = HELLO
-            .trim_end()
-            .replace(r#""rigid3d":2"#, r#""rigid3d":3"#)
-            .replace("native", kind);
+        let expected = HELLO.trim_end().replace("native", kind);
         let got = HelloParams { facts }.encode();
         assert_eq!(got.ok(), (kind != "web-export").then_some(expected), "{kind}");
     }
@@ -329,11 +325,10 @@ fn version_3_takes_both_receivers_and_states_the_mode() {
             accept(&mut v, record);
         }
         assert!(v.rigid3d_materials_world().is_some() && v.rigid3d_payload_limit().is_some());
-        for other in [Validator::new, Validator::new_rigid3d, Validator::new_rigid3d_materials] {
+        for other in [Validator::new, Validator::new_rigid3d] {
             assert_refused(other(grant, 0, opts()), "rigid3d-grant", "", "another offer");
         }
     }
-    assert_refused(browser(r[0]), "rigid3d-grant", "another version", "version 2");
 
     let moved = |meta: &mut Value| {
         let mode = meta.as_object_mut().unwrap().shift_remove("missing_resources");
@@ -345,7 +340,7 @@ fn version_3_takes_both_receivers_and_states_the_mode() {
         }),
         ("unknown mode", "rigid3d-grant", &|m| m["missing_resources"] = json!("black")),
         ("mode type", "rigid3d-grant", &|m| m["missing_resources"] = json!(1)),
-        ("mode with version 2", "rigid3d-grant", &|m| m["rigid3d"] = json!(2)),
+        ("mode with version 1", "rigid3d-grant", &|m| m["rigid3d"] = json!(1)),
         ("mode without rigid3d", "meta-schema", &|m| {
             m.as_object_mut().unwrap().shift_remove("rigid3d");
         }),
@@ -377,7 +372,7 @@ fn every_picture_matches_the_scene() {
         assert_eq!(r.len(), states.len() + 1, "{name}");
         assert_eq!(listed.len(), states.len(), "{name}");
         let mut v = native(r[0]);
-        assert!(v.session().rigid3d && v.session().rigid3d_materials);
+        assert!(v.session().rigid3d && v.session().rigid3d_missing.is_some());
         assert!(v.rigid3d_materials_world().is_none());
         assert_eq!(v.session().resources.payloads, FOUR_PAYLOADS);
         assert!(!streams.contains(&v.session().stream.stream_id));
@@ -483,22 +478,22 @@ fn limits_are_inclusive() {
 
 #[test]
 fn neither_end_takes_the_other_version() {
-    let v2 = records(REPLAY)[0];
+    let v3 = records(REPLAY)[0];
     let v1 = records(VERSION_1)[0];
     let other = "rigid3d grant has another version than the offer";
     assert_refused(
-        Validator::new_rigid3d(v2, 0, opts()),
+        Validator::new_rigid3d(v3, 0, opts()),
         "rigid3d-grant",
         other,
-        "version 2 at a version 1 receiver",
+        "version 3 at a version 1 receiver",
     );
     assert_refused(
-        Validator::new_rigid3d_materials(v1, 0, opts()),
+        Validator::new_rigid3d_browser(v1, 0, opts()),
         "rigid3d-grant",
         other,
-        "version 1 at a version 2 receiver",
+        "version 1 at a version 3 receiver",
     );
-    for session in [v1, v2] {
+    for session in [v1, v3] {
         assert_refused(
             Validator::new(session, 0, opts()),
             "rigid3d-grant",
@@ -506,21 +501,23 @@ fn neither_end_takes_the_other_version() {
             "a receiver that offered nothing",
         );
     }
-    let ungranted = edit(v2, |meta, _| {
-        meta.as_object_mut().unwrap().shift_remove("rigid3d");
+    let ungranted = edit(v3, |meta, _| {
+        for key in ["rigid3d", "missing_resources"] {
+            meta.as_object_mut().unwrap().shift_remove(key);
+        }
     });
     assert_refused(
-        Validator::new_rigid3d_materials(&ungranted, 0, opts()),
+        Validator::new_rigid3d_browser(&ungranted, 0, opts()),
         "rigid3d-grant",
         "required rigid3d grant is missing",
         "no grant",
     );
     // Each session is accepted by the receiver that offered its version.
-    native(v2);
+    native(v3);
     Validator::new_rigid3d(v1, 0, opts()).unwrap();
 }
 
-/// Sessions without version 2 are held to the checks they had before it: the list is a sorted
+/// Sessions without version 3 are held to the checks they had before it: the list is a sorted
 /// array of strings, and this decoder does not compare the names.
 #[test]
 fn other_sessions_keep_their_payload_check() {
@@ -542,7 +539,7 @@ fn other_sessions_keep_their_payload_check() {
         let session = with_list(v1, list);
         let v = Validator::new_rigid3d(&session, 0, opts()).unwrap();
         assert_eq!(v.session().resources.payloads, list);
-        assert!(!v.session().rigid3d_materials);
+        assert!(v.session().rigid3d_missing.is_none());
         let session = with_list(&ordinary, list);
         let v = Validator::new(&session, 0, opts()).unwrap();
         assert_eq!(v.session().resources.payloads, list);
@@ -563,9 +560,9 @@ fn other_sessions_keep_their_payload_check() {
 
 /// The rule that each `bad.json` case breaks, as the detail text of its refusal.
 const BAD_DETAILS: &[(&str, &str)] = &[
-    ("version-3", "invalid or incompatible rigid3d grant"),
+    ("version-2", "invalid or incompatible rigid3d grant"),
     (
-        "version-1-at-a-version-2-receiver",
+        "version-1-at-a-version-3-receiver",
         "another version than the offer",
     ),
     ("payload-missing", "exactly its four resources.payloads"),
@@ -659,14 +656,14 @@ fn every_bad_record_is_refused_for_its_rule() {
         match case["kind"].as_str().unwrap() {
             "session" => {
                 assert_refused(
-                    Validator::new_rigid3d_materials(record, 0, opts()),
+                    Validator::new_rigid3d_browser(record, 0, opts()),
                     code,
                     detail,
                     name,
                 );
                 // Its detail names more than the version, so show that only the version differs.
-                if name == "version-3" {
-                    native(&edit(record, |meta, _| meta["rigid3d"] = json!(2)));
+                if name == "version-2" {
+                    native(&edit(record, |meta, _| meta["rigid3d"] = json!(3)));
                 }
             }
             "transaction" => {

@@ -47,8 +47,7 @@ void Hub::set_rigid3d_generation(std::uint64_t generation) {
 
 bool Hub::eligible_world(const Conn &c, const rs::Captured &snapshot) const {
   const auto &world = snapshot.rigid3d;
-  // Version 3 sends version 2's world.
-  if (!world || world->version != std::min(c.rigid3d, 2) || world->generation != rigid3d_generation_ ||
+  if (!world || world->version != c.rigid3d || world->generation != rigid3d_generation_ ||
       snapshot.state.frame < c.hello_frame || !snapshot.state.failures.empty()) return false;
   // A world that names its bodies was checked against one payload limit, which must be the session's.
   const Session &session = c.state == State::AwaitHello ? template_ : c.session;
@@ -203,9 +202,9 @@ void Hub::on_frame_shared(std::uint64_t frame, std::uint64_t now_ns,
                        now_ns);
         continue;
       }
-      // Versions 2 and 3 send every body out of band. With an inline threshold above 0 the session
+      // Version 3 sends every body out of band. With an inline threshold above 0 the session
       // would carry resource records, which its receiver refuses.
-      if (c.state == State::AwaitHello && c.rigid3d >= 2 &&
+      if (c.state == State::AwaitHello && c.rigid3d == 3 &&
           (template_.resources.fetch != Fetch::Http || template_.resources.auth != Auth::Bearer ||
            template_.resources.inline_max_bytes != 0)) {
         protocol_error(c, "rigid3d " + std::to_string(c.rigid3d) +

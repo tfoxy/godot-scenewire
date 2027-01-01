@@ -291,9 +291,9 @@ bash render-stream/scripts/validate-increment.sh [--base main] [--out DIR] \
   It is local only: no hosted job sets up Godot, the capture build and the adapter for it.
 - `rigid3d-replay` builds the native receiver's adapter and plays recorded rigid 3D streams to the receiver:
   `receiver/tests/rigid3d/run-rigid3d-replay.sh` and `run-materials-replay.sh`, side by side
-  with the self-tests of their checkers. The second also plays version 3, with `rigid3d-native.ts`, and always
+  with the self-test of the first one's checker. The second plays version 3, with `rigid3d-native.ts`, and always
   draws with llvmpipe. It needs no capture build. Hosted runs draw on Xvfb with llvmpipe.
-- `rigid3d-live` runs the checker self-tests and all seven native live cases in `run-rigid3d-live.sh`.
+- `rigid3d-live` runs the checker self-tests and all six native live cases in `run-rigid3d-live.sh`.
   It compares the native receiver's pictures with the host's through clicks, late joins,
   a return to a host that all players had left, refusal and recovery, and camera rotation. The logs must not
   hold a connection token. Build capture first for a local `--only rigid3d-live` run.
@@ -302,7 +302,7 @@ bash render-stream/scripts/validate-increment.sh [--base main] [--out DIR] \
   Godot 4.1.1 editor and release template with the same 4.8 receiver. It defaults to cases
   `1`, `3`, `3g`, `5`, `6` and `6l`. In `6` and `6l`, for 4.1.1 only, the host stops drawing before the
   player joins, by the render loop switch and in low-processor mode. Case `5` checks the initial boxes and HUD with a turned camera and no
-  clicks. Cases `2` and `4` require rigid3d version 2. Case `2m` is `2` under version 3. All three require the
+  clicks. Cases `2m` and `4` use rigid3d version 3 and require the
   4.5.1 host.
   Outside hosted CI the check then runs `b`: the browser client in the pinned Chromium, with real mouse
   clicks while a texture is late, the picture's connection is cut or the graphics context is lost, and after

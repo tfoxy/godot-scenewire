@@ -6,8 +6,8 @@ use super::*;
 /// that the world names and the HUD draws.
 fn receiver(limit: &str) -> (GswRs, Vec<Vec<u8>>) {
     std::panic::set_hook(Box::new(|p| web_sys::console::error_1(&p.to_string().into())));
-    let grants = include_bytes!("../../../rs-core/test/rigid3d/v2/v3-grants.rs24").as_slice();
-    let drawn = include_bytes!("../../../rs-core/test/rigid3d/v2/drawn.rs24").as_slice();
+    let grants = include_bytes!("../../../rs-core/test/rigid3d/v3/v3-grants.rs24").as_slice();
+    let drawn = include_bytes!("../../../rs-core/test/rigid3d/v3/drawn.rs24").as_slice();
     let records = |data: &[u8]| -> Vec<Vec<u8>> {
         let spans = wire::split_records(data, 24).unwrap();
         spans.iter().map(|s| s.bytes(data).to_vec()).collect()
@@ -49,8 +49,8 @@ fn stream(g: &mut GswRs, body: &[u8]) -> (i32, String) {
 #[test]
 #[wasm_bindgen]
 pub fn world3d_credit_limit_and_applied_world() {
-    let plate = include_bytes!("../../../rs-core/test/rigid3d/v2/plate.grg1").as_slice();
-    let texture = include_bytes!("../../../rs-core/test/rigid3d/v2/texture.grt1").as_slice();
+    let plate = include_bytes!("../../../rs-core/test/rigid3d/v3/plate.grg1").as_slice();
+    let texture = include_bytes!("../../../rs-core/test/rigid3d/v3/texture.grt1").as_slice();
     let (mut g, pictures) = receiver("16777216");
     assert_eq!(accept(&mut g, &pictures[0]), ACCEPT_NEEDS_PAYLOADS, "{}", g.error());
     assert_eq!(g.needed_kinds, [0, 5], "the texture once, then the mesh");
@@ -94,8 +94,8 @@ pub fn world3d_credit_limit_and_applied_world() {
 #[test]
 #[wasm_bindgen]
 pub fn world3d_a_texture_lost_with_the_context_returns_to_hud_and_world() {
-    let plate = include_bytes!("../../../rs-core/test/rigid3d/v2/plate.grg1").as_slice();
-    let texture = include_bytes!("../../../rs-core/test/rigid3d/v2/texture.grt1").as_slice();
+    let plate = include_bytes!("../../../rs-core/test/rigid3d/v3/plate.grg1").as_slice();
+    let texture = include_bytes!("../../../rs-core/test/rigid3d/v3/texture.grt1").as_slice();
     let hash = wire::sha256(texture);
     let (mut g, pictures) = receiver("16777216");
     assert_eq!(accept(&mut g, &pictures[0]), ACCEPT_NEEDS_PAYLOADS, "{}", g.error());

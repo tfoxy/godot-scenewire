@@ -1,4 +1,4 @@
-//! The rigid3d version 2 world block. It names each mesh and texture by the SHA-256 and length of
+//! The rigid3d version 3 world block. It names each mesh and texture by the SHA-256 and length of
 //! its payload, and the objects refer to those two tables by index.
 
 use super::{pose, Pose};
@@ -6,7 +6,7 @@ use crate::payload::{self, Mesh3dPayload, TexturePayload};
 use crate::state::Hash;
 use crate::wire::{self, Error, F32s};
 
-/// `resources.payloads` of a session that grants version 2, in order.
+/// `resources.payloads` of a session that grants version 3, in order.
 pub(crate) const PAYLOADS: [&str; 4] = [
     "render-stream-mesh/1",
     "render-stream-mesh3d/1",

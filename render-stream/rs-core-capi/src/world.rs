@@ -1,4 +1,4 @@
-//! rigid3d versions 2 and 3 (render-stream.md "Rigid3D world"): the meshes and textures
+//! rigid3d version 3 (render-stream.md "Rigid3D world"): the meshes and textures
 //! the world names, and the world itself, as the receiver reads them.
 
 use render_stream_core::rigid3d::materials::{Material, Object, World};
@@ -45,7 +45,7 @@ fn widen(values: &[f32]) -> Vec<f64> {
     values.iter().map(|&x| f64::from(x)).collect()
 }
 
-/// The `rigid3d` Dictionary of an accepted version 2 or 3 picture: the camera, and per object its
+/// The `rigid3d` Dictionary of an accepted version 3 picture: the camera, and per object its
 /// pose, mesh hash, material kind (1 flat, 2 cutout), color and texture hash ("" for flat).
 /// `material` tells what each object is drawn with; `None` leaves it out.
 pub(crate) fn write_picture(

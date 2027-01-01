@@ -37,17 +37,17 @@ func _run() -> void:
 		return
 	capture = Engine.get_singleton("RenderStreamCapture")
 	var version := OS.get_environment("GRC_RIGID3D")
-	if version == "4":
+	if version == "2":
 		if _refused_load("GRC_RIGID3D"):
 			print("verified invalid mode stays refused")
 			quit()
 		return
-	if version in ["2", "3"] and OS.get_environment("GRC_LIVE_AUTH") != "token":
+	if version == "3" and OS.get_environment("GRC_LIVE_AUTH") != "token":
 		if _refused_load("GRC_LIVE_AUTH"):
 			print("verified version %s without token auth stays refused" % version)
 			quit()
 		return
-	if (version in ["2", "3"]
+	if (version == "3"
 			and OS.get_environment("GRC_RESOURCE_INLINE_MAX_BYTES").to_int() > 0):
 		if _refused_load("GRC_RESOURCE_INLINE_MAX_BYTES"):
 			print("verified version %s with inline payloads stays refused" % version)
@@ -171,7 +171,7 @@ func _disarm() -> bool:
 	return _fail("disarm timeout")
 
 
-# Version 2's stream settings are read again at every arm. RIGID3D_SETTING names the one
+# Version 3's stream settings are read again at every arm. RIGID3D_SETTING names the one
 # changed after load: before the first arm, and between a disarm and the next arm. Version 1 and a
 # stream without rigid3d arm with any change. GRC_TEXTURE_PENDING=publish is also set at load,
 # which refuses nothing by itself: an arm may still set `hold`. With RIGID3D_AS_ARM_OPTION the game
@@ -194,7 +194,7 @@ func _settings() -> void:
 			refused_options[setting] = changed
 		else:
 			OS.set_environment(setting, changed)
-		if OS.get_environment("GRC_RIGID3D") == "2":
+		if OS.get_environment("GRC_RIGID3D") == "3":
 			var refusal: String = await _arm_outcome(refused_options)
 			if refusal != "listen-refused" or capture.call("state").state != "standby":
 				_fail("%s with %s=%s: expected a refused arm, got %s, state %s" % [
@@ -208,7 +208,7 @@ func _settings() -> void:
 				OS.set_environment(setting, loaded)
 		var options := {}
 		if (not as_option and setting == "GRC_TEXTURE_PENDING"
-				and OS.get_environment("GRC_RIGID3D") == "2"):
+				and OS.get_environment("GRC_RIGID3D") == "3"):
 			options[setting] = "hold"
 		var outcome: String = await _arm_outcome(options)
 		if outcome != "armed" or capture.call("state").state != "armed":
@@ -791,21 +791,21 @@ func _ordinary() -> bool:
 	return await _disarm()
 
 
-# Version 2's dictionary, given to set_rigid3d_view directly: no adapter, scene or peer.
+# Version 3's dictionary, given to set_rigid3d_view directly: no adapter, scene or peer.
 func _registrations(kind: String) -> void:
 	if not await _arm():
 		return
 	var ok := false
 	match kind:
 		"views":
-			ok = _version_2_views()
+			ok = _version_3_views()
 		"limit":
-			ok = _version_2_limit()
+			ok = _version_3_limit()
 		"formats":
-			ok = _version_2_formats()
+			ok = _version_3_formats()
 		"version-1":
 			ok = (_accepts("version 1 view", _view_1())
-					and _refuses("version 2 view on a version 1 host", _view_2())
+					and _refuses("version 3 view on a version 1 host", _view_3())
 					and _accepts("version 1 view after the refusal", _view_1()))
 		_:
 			_fail("unknown case " + kind)
@@ -873,7 +873,7 @@ func _object_2(x: float, z: float, color: Color, texture: int) -> Dictionary:
 
 
 # One mesh, a flat object and a textured one.
-func _view_2() -> Dictionary:
+func _view_3() -> Dictionary:
 	return {
 		"camera": Transform3D(), "fov": 90.0, "near": 0.1, "far": 20.0,
 		"meshes": [_mesh_2()],
@@ -882,15 +882,15 @@ func _view_2() -> Dictionary:
 	}
 
 
-func _flat_view_2() -> Dictionary:
-	var view := _view_2()
+func _flat_view_3() -> Dictionary:
+	var view := _view_3()
 	view.textures = []
 	view.objects[1].texture = -1
 	return view
 
 
-func _full_view_2() -> Dictionary:
-	var view := _view_2()
+func _full_view_3() -> Dictionary:
+	var view := _view_3()
 	view.meshes.append(_mesh_2())
 	view.textures.append(_texture_2(1, 0))
 	view.objects.append(_object_2(-2, -5, Color.WHITE, 1))
@@ -961,16 +961,16 @@ func _pixel_count(view: Dictionary, count: int) -> void:
 	view.textures[0].data = pixels
 
 
-func _version_2_views() -> bool:
+func _version_3_views() -> bool:
 	for row in [
-		["a valid view", _view_2()], ["the same view again", _view_2()],
-		["flat objects only", _flat_view_2()], ["two of each and four objects", _full_view_2()],
+		["a valid view", _view_3()], ["the same view again", _view_3()],
+		["flat objects only", _flat_view_3()], ["two of each and four objects", _full_view_3()],
 		["an empty view", {"camera": Transform3D(), "fov": 90.0, "near": 0.1, "far": 20.0,
 				"meshes": [], "textures": [], "objects": []}],
 	]:
 		if not _accepts(row[0], row[1]):
 			return false
-	print("verified valid version 2 views")
+	print("verified valid version 3 views")
 
 	# One wrong view per rule, each a single change to a valid one.
 	var cases := [
@@ -1022,33 +1022,33 @@ func _version_2_views() -> bool:
 		["unused texture", _put.bind(["objects", 1, "texture"], -1)],
 	]
 	for row in cases:
-		var view := _view_2()
+		var view := _view_3()
 		row[1].call(view)
-		if not _refuses(row[0], view) or not _accepts("after " + row[0], _view_2()):
+		if not _refuses(row[0], view) or not _accepts("after " + row[0], _view_3()):
 			return false
-	print("verified version 2 view rules: ", cases.size())
-	if (not _refuses("version 1 view on a version 2 host", _view_1())
-			or not _accepts("after the version 1 view", _view_2())):
+	print("verified version 3 view rules: ", cases.size())
+	if (not _refuses("version 1 view on a version 3 host", _view_1())
+			or not _accepts("after the version 1 view", _view_3())):
 		return false
-	print("verified version 1 view refused by version 2")
+	print("verified version 1 view refused by version 3")
 	return true
 
 
 # GRC_RESOURCE_MAX_PAYLOAD_BYTES=4096: the mesh fits, the 64x64 texture does not.
-func _version_2_limit() -> bool:
-	if (not _accepts("bodies within the limit", _flat_view_2())
-			or not _refuses("a texture above the limit", _view_2())
-			or not _accepts("after the limit refusal", _flat_view_2())):
+func _version_3_limit() -> bool:
+	if (not _accepts("bodies within the limit", _flat_view_3())
+			or not _refuses("a texture above the limit", _view_3())
+			or not _accepts("after the limit refusal", _flat_view_3())):
 		return false
 	print("verified payload limit at registration")
 	return true
 
 
 # GRC_RESOURCE_FORMATS=RGB8: world textures are RGBA8, which the session does not permit.
-func _version_2_formats() -> bool:
-	if (not _accepts("flat objects without RGBA8", _flat_view_2())
-			or not _refuses("a texture without RGBA8", _view_2())
-			or not _accepts("after the format refusal", _flat_view_2())):
+func _version_3_formats() -> bool:
+	if (not _accepts("flat objects without RGBA8", _flat_view_3())
+			or not _refuses("a texture without RGBA8", _view_3())
+			or not _accepts("after the format refusal", _flat_view_3())):
 		return false
 	print("verified texture format at registration")
 	return true

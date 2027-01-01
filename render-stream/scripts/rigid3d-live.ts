@@ -77,8 +77,7 @@ const plans = {
     clicks: [["A", 440, 170], ...plates.slice(1)] as Click[],
   },
   "1": { states: "P0123", expected: "P0123", clicks: boxes, late: "3" },
-  "2": { states: "01234", expected: "01234", clicks: plates, late: "234" },
-  // Run 2 under version 3, where a picture is first drawn without its resources.
+  // Version 3, where a picture is first drawn without its resources.
   "2m": { states: "01234", expected: "01234", clicks: plates, late: "234" },
   "3": refusal,
   // The last change happens while no player is connected.
@@ -96,8 +95,8 @@ const emptyHost = run === "3g";
 const undrawn = run?.startsWith("6");
 const turned = run === "4" || run === "5";
 const browser = run?.startsWith("b");
-const missing = run === "2m";
-const materials = run === "2" || run === "4" || missing || browser;
+const missing = run === "2m" || run === "4";
+const materials = missing || browser;
 // Another renderer than the host's draws the browser's picture.
 const tolerance = browser ? 8 : 0;
 
@@ -665,12 +664,6 @@ async function play() {
           );
         }
       }
-      if (materials && !missing)
-        assert.equal(
-          of(events, "live").length,
-          of(events, "draw").length,
-          "live resource count",
-        );
       children.delete(p.name);
       await until(
         "last selected frame and PNG",

@@ -142,9 +142,9 @@ struct EngineProfile {
   }
 };
 
-// GRC_RIGID3D as a rigid3d version, 1 to 3. 0 is off: unset, or a value that names none.
+// GRC_RIGID3D as a rigid3d version, 1 or 3. 0 is off: unset, or a value that names none.
 inline int rigid3d_version(std::string_view setting) {
-  return setting == "1" ? 1 : setting == "2" ? 2 : setting == "3" ? 3 : 0;
+  return setting == "1" ? 1 : setting == "3" ? 3 : 0;
 }
 
 // Why a capture that asks for rigid3d `version` (0: none) is refused on `profile`. Empty: it is
@@ -163,9 +163,9 @@ inline std::string canvas2d_refusal(const EngineProfile &profile, int version) {
   return "canvas2d is not supported on engine " + std::string(profile.id);
 }
 
-// Whether rigid3d `version` has version 2's world: the block names its meshes and textures, which
-// are served over HTTP. Version 3 differs in its hello and session alone.
-constexpr bool rigid3d_named_world(int version) { return version >= 2; }
+// Whether rigid3d `version` has version 3's world: the block names its meshes and textures, which
+// are served over HTTP.
+constexpr bool rigid3d_named_world(int version) { return version == 3; }
 
 // Why GRC_RIGID3D_MISSING is refused beside rigid3d `version`; nullptr when it is not. It is what a
 // version 3 receiver shows while a resource is missing. Unset is `omit`.
@@ -178,25 +178,21 @@ inline const char *rigid3d_missing_refusal(int version, std::string_view setting
   return nullptr;
 }
 
-// Why the stream settings refuse rigid3d `version`; nullptr when they do not. Versions 2 and 3 name
-// their bodies and serve them over HTTP to the token's holder, so token auth and out-of-line
-// payloads are part of them. Their receivers read whole textures alone, so no texture may be
+// Why the stream settings refuse rigid3d `version`; nullptr when they do not. Version 3 names
+// its bodies and serves them over HTTP to the token's holder, so token auth and out-of-line
+// payloads are part of it. Its receivers read whole textures alone, so no texture may be
 // published unfinished (GRC_TEXTURE_PENDING=publish).
 inline const char *rigid3d_settings_refusal(int version, std::string_view live_auth,
                                             bool inline_off, bool publish_pending) {
   if (!rigid3d_named_world(version)) return nullptr;
-  const bool v2 = version == 2;
   if (live_auth != "token") {
-    return v2 ? "GRC_RIGID3D=2 requires GRC_LIVE_AUTH=token"
-              : "GRC_RIGID3D=3 requires GRC_LIVE_AUTH=token";
+    return "GRC_RIGID3D=3 requires GRC_LIVE_AUTH=token";
   }
   if (!inline_off) {
-    return v2 ? "GRC_RIGID3D=2 requires GRC_RESOURCE_INLINE_MAX_BYTES unset or 0"
-              : "GRC_RIGID3D=3 requires GRC_RESOURCE_INLINE_MAX_BYTES unset or 0";
+    return "GRC_RIGID3D=3 requires GRC_RESOURCE_INLINE_MAX_BYTES unset or 0";
   }
   if (publish_pending) {
-    return v2 ? "GRC_RIGID3D=2 requires GRC_TEXTURE_PENDING unset or hold"
-              : "GRC_RIGID3D=3 requires GRC_TEXTURE_PENDING unset or hold";
+    return "GRC_RIGID3D=3 requires GRC_TEXTURE_PENDING unset or hold";
   }
   return nullptr;
 }

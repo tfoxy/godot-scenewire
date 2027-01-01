@@ -404,14 +404,8 @@ pub extern "C" fn rsc_enable_rigid3d(h: *mut RsCore) -> i32 {
     guard(h, 0, |c| i32::from(c.enable_rigid3d()))
 }
 
-/// [`rsc_enable_rigid3d`] for version 2, whose world names meshes and textures. One version for
-/// the receiver's life: 0 after the other was selected.
-#[no_mangle]
-pub extern "C" fn rsc_enable_rigid3d_materials(h: *mut RsCore) -> i32 {
-    guard(h, 0, |c| i32::from(c.enable_rigid3d_materials()))
-}
-
-/// [`rsc_enable_rigid3d`] for version 3, which also draws while resources are missing.
+/// [`rsc_enable_rigid3d`] for version 3, whose world names meshes and textures, and which also draws
+/// while resources are missing. One version for the receiver's life: 0 after the other was selected.
 #[no_mangle]
 pub extern "C" fn rsc_enable_rigid3d_missing(h: *mut RsCore) -> i32 {
     guard(h, 0, |c| i32::from(c.enable_rigid3d_missing()))
@@ -430,7 +424,7 @@ pub extern "C" fn rsc_rigid3d_drawn(h: *mut RsCore) -> i32 {
     })
 }
 
-/// rigid3d 2 and 3: the decoded arrays of the world resource `hash` (hex) into vt, once; an empty
+/// rigid3d 3: the decoded arrays of the world resource `hash` (hex) into vt, once; an empty
 /// Dictionary when it is not held or was already read.
 ///
 /// # Safety

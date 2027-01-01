@@ -83,5 +83,5 @@ if [[ ${2:-1} == 1 ]]; then
 else
 	[[ ! -e "$work/adopt/result.json" ]]
 fi
-run rigid "rigid3d version 2 is not supported on engine 4.1.1" GRC_RIGID3D=2 GRC_LIVE_AUTH=token
+run rigid "rigid3d version 3 is not supported on engine 4.1.1" GRC_RIGID3D=3 GRC_LIVE_AUTH=token
 run canvas "canvas2d is not supported on engine 4.1.1" GRC_CANVAS2D=1

@@ -885,7 +885,7 @@ void stream_start() {
                    g_rearm.rigid3d, auth_mode, g_stream.policy.inline_max_bytes == 0,
                    g_stream.workers.publish_pending)) {
       // The load check again, on the values that configure this arm's listener: a process that
-      // changed them after load must not serve version 2 or 3 without its token.
+      // changed them after load must not serve version 3 without its token.
       live_ok = false;
       why = refusal;
     } else if (g_stream.policy.inline_max_bytes > kLiveInlineMaxBytes) {

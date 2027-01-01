@@ -1,5 +1,5 @@
 extends SceneTree
-# Version 2 on a host that builds its whole scene before arming, with the rigid3d
+# Version 3 on a host that builds its whole scene before arming, with the rigid3d
 # runner's arm options (GRC_ADOPT=arm) and resource hints off, since a hint keeps a
 # texture served. While armed it only assigns or clears material overrides and takes
 # one object out; `textures2d` alone also draws a new 2D texture, and `failure` alone
@@ -361,7 +361,7 @@ func _apply(state: String) -> bool:
 
 
 func _connect_peer() -> bool:
-	var hello := FileAccess.get_file_as_string("res://hello_v2.txt")
+	var hello := FileAccess.get_file_as_string("res://hello_v3.txt")
 	var signed := hello.replace('"token":null', '"token":"%s"' % armed.token)
 	if signed == hello or String(armed.token).is_empty():
 		return _fail("no token for the hello")
@@ -393,7 +393,7 @@ func _record() -> Dictionary:
 	var meta: Dictionary = JSON.parse_string(text)
 	if meta.type == "session":
 		var resources: Dictionary = meta.get("resources", {})
-		if (not stream.is_empty() or meta.get("rigid3d") != 2
+		if (not stream.is_empty() or meta.get("rigid3d") != 3
 				or meta.publication.credit_window != 1 or resources.get("auth") != "bearer"
 				or resources.get("inline_max_bytes") != 0
 				or resources.get("payloads") != ["render-stream-mesh/1", "render-stream-mesh3d/1",

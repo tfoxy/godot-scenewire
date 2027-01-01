@@ -1277,9 +1277,9 @@ std::vector<std::uint8_t> encode_session(const Session &session) {
   m += ",\"resources\":{\"hash\":\"sha256\",";
   // render-stream.md "Session record": "payloads" gains "render-stream-shader/1", sorted ascending:
   // render-stream-mesh/1, render-stream-shader/1, render-stream-texture/1.
-  // A rigid3d grant of version 2 or 3 adds render-stream-mesh3d/1, in its sorted place.
+  // A rigid3d grant of version 3 adds render-stream-mesh3d/1, in its sorted place.
   m += "\"payloads\":";
-  if (session.rigid3d >= 2) {
+  if (session.rigid3d == 3) {
     append_json_string_array(m, {kMeshPayloadSchema, rs::rigid3d::materials::kMesh3dPayloadSchema,
                                  kShaderPayloadSchema, kPayloadSchema});
   } else {

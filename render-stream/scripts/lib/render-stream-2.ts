@@ -2592,7 +2592,7 @@ function checkSessionSchema(
   const hasFlipbooks = "client_flipbooks" in meta;
   const hasInputEcho = "input_echo" in meta;
   const hasCanvas2d = "canvas2d" in meta;
-  // This decoder has no rigid3d profile: the key is named only to report the two grants together.
+  // This decoder has no rigid3d profile: its keys are named only to report the two grants together.
   const bothGrants = hasCanvas2d && "rigid3d" in meta;
   expectedKeys.splice(
     expectedKeys.length - 1,
@@ -2600,6 +2600,7 @@ function checkSessionSchema(
     ...(hasInputEcho ? ["input_echo"] : []),
     ...(hasCanvas2d ? ["canvas2d"] : []),
     ...(bothGrants ? ["rigid3d"] : []),
+    ...(bothGrants && "missing_resources" in meta ? ["missing_resources"] : []),
     ...(hasPreviews ? ["loading_previews"] : []),
     ...(hasFlipbooks ? ["client_flipbooks"] : []),
   );

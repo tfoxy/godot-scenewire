@@ -2251,7 +2251,6 @@ enum Method : int {
   M_INPUT_ECHO,
   M_ENABLE_RIGID3D,
   M_RIGID3D_SUBMITTED,
-  M_ENABLE_RIGID3D_MATERIALS,
   M_RIGID3D_RESOURCE,
   M_ENABLE_RIGID3D_MISSING,
   M_RIGID3D_DRAWN,
@@ -2328,7 +2327,6 @@ constexpr MethodSpec METHODS[M_COUNT] = {
     {"input_echo", 1}, // UTF-8 JSON operation -> String (rs-core input_echo::call)
     {"enable_rigid3d", 0},
     {"rigid3d_submitted", 0},
-    {"enable_rigid3d_materials", 0}, // () -> bool
     {"rigid3d_resource", 1},         // (hash: String) -> Dictionary, once per decoded resource
     {"enable_rigid3d_missing", 0},   // () -> bool: version 3, with pictures drawn without missing resources
     {"rigid3d_drawn", 0},            // () -> Dictionary: the world as drawn now, or String: the error
@@ -2629,9 +2627,6 @@ void method_call(void *userdata, GDExtensionClassInstancePtr instance, const GDE
       return;
     case M_RIGID3D_SUBMITTED:
       rsc_rigid3d_submitted(inst->core);
-      return;
-    case M_ENABLE_RIGID3D_MATERIALS:
-      ret_bool(ret, rsc_enable_rigid3d_materials(inst->core) == 1);
       return;
     case M_RIGID3D_RESOURCE: {
       std::string hash = arg_string(args[0]);

@@ -199,8 +199,9 @@ def session(number, *, grant=SAMPLING, live=False, echo=False, viewports="on",
     if rigid3d:
         grants["rigid3d"] = rigid3d
         blocks[0] = g6.f32s([0.0, 0.0, 0.0, 1.0])
-    if rigid3d == 2:
-        # What version 2 also requires, so that only `canvas2d` is wrong with such a grant.
+    if rigid3d == 3:
+        grants["missing_resources"] = "omit"
+        # What version 3 also requires, so that only `canvas2d` is wrong with such a grant.
         meta["resources"].update(auth="bearer", payloads=[
             "render-stream-mesh/1", "render-stream-mesh3d/1",
             "render-stream-shader/1", "render-stream-texture/1",
@@ -670,7 +671,7 @@ def _session_errors(suite):
     add("grant-before-input-echo", "meta-schema", (meta, blocks))
     add("both-grants", "rigid3d-grant", session(SMALL, live=True, viewports="on", rigid3d=1))
     add("both-grants-materials", "rigid3d-grant",
-        session(SMALL, live=True, viewports="on", rigid3d=2))
+        session(SMALL, live=True, viewports="on", rigid3d=3))
 
 
 # ------------------------------------------------------------------------------- hello vectors
@@ -688,10 +689,10 @@ def _control(suite):
         "hello-canvas2d-version": hello(canvas2d=4),
         "hello-canvas2d-boolean": hello(canvas2d=True),
         "hello-canvas2d-after-preview": hello(loading_previews=preview, canvas2d=1),
-        # A whole rigid3d version 2 offer, with `canvas2d` added.
+        # A whole rigid3d version 3 offer, with `canvas2d` added.
         "hello-canvas2d-rigid3d-materials": hello(
             credit_stage="submitted", presentation_backing_h=360, presentation_css_h=360,
-            texture_encodings="decoded", gpu_formats="none", canvas2d=1, rigid3d=2,
+            texture_encodings="decoded", gpu_formats="none", canvas2d=1, rigid3d=3,
         ),
     }
     # No index lists these: the shared hello suite is also the capture's, which lacks the key.

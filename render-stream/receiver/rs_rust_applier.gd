@@ -78,7 +78,7 @@ var _core: Object = null
 const Background = preload("rs_static_background.gd")
 var _background: Background
 var _rigid3d_enabled: bool = false
-## rigid3d version 2 or 3 was offered: a refused record advances no counter.
+## rigid3d version 3 was offered: a refused record advances no counter.
 var _rigid3d_materials: bool = false
 ## apply_state() leaves out the needed payloads that are not in memory.
 var _omits_missing: bool = false
@@ -162,22 +162,11 @@ func enable_rigid3d() -> bool:
 	return _rigid3d_enabled
 
 
-## enable_rigid3d() for version 2, whose world names meshes and textures.
-func enable_rigid3d_materials() -> bool:
-	if not _rigid3d_enabled:
-		_rigid3d_enabled = _core.has_method("enable_rigid3d_materials") and _core.call("enable_rigid3d_materials") == true
-		_rigid3d_materials = _rigid3d_enabled
-	return _rigid3d_enabled
-
-
 ## Offers `version`, which a receiver keeps for its life. Version 3 also draws a picture without the
 ## resources that are not in memory.
 func enable_rigid3d_version(version: int) -> bool:
-	match version:
-		1:
-			return enable_rigid3d()
-		2:
-			return enable_rigid3d_materials()
+	if version == 1:
+		return enable_rigid3d()
 	if not _rigid3d_enabled:
 		_rigid3d_enabled = _core.has_method("enable_rigid3d_missing") and _core.call("enable_rigid3d_missing") == true
 		_rigid3d_materials = _rigid3d_enabled
@@ -199,7 +188,7 @@ func names(hash_name: String) -> bool:
 	return named
 
 
-## Versions 2 and 3: the decoded arrays of one world resource, once. {} when the core does not hold it
+## Version 3: the decoded arrays of one world resource, once. {} when the core does not hold it
 ## or it was already read.
 func rigid3d_resource(hash_name: String) -> Dictionary:
 	var out: Dictionary = _core.call("rigid3d_resource", hash_name)

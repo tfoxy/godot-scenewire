@@ -13,7 +13,7 @@ import * as model from "./rigid3d-materials-model";
 
 export const vector = (file: string) =>
   readFileSync(
-    join(import.meta.dirname, "../../rs-core/test/rigid3d/v2", file),
+    join(import.meta.dirname, "../../rs-core/test/rigid3d/v3", file),
   );
 const resource = (file: string) => {
   const hash = createHash("sha256").update(vector(file)).digest("hex");
@@ -42,6 +42,8 @@ export const magic = vector("v3-grants.rs24").subarray(0, 8);
 export class ReplayServer {
   /** What it does with the texture and the HUD's image. */
   how: "ready" | "gone" | "held" = "ready";
+  /** It clears the end of every image it sends, which is the lowest row of the texture's blocks. */
+  spoils = false;
   /** The pictures that the client acknowledged. */
   submitted: number[] = [];
   /** The answered requests for a resource, and those with a 404. */
@@ -58,10 +60,17 @@ export class ReplayServer {
     if (missing) this.gone++;
     if (path.startsWith("/resources/")) this.bodies++;
     const type = path === "/" ? "text/html" : "text/javascript";
-    const answer = () =>
+    const answer = () => {
+      let body = missing ? undefined : this.files.get(path);
+      if (body && image && this.spoils) {
+        const spoiled = Buffer.from(body);
+        spoiled.subarray(-4096).fill(0);
+        body = spoiled;
+      }
       response
         .writeHead(missing ? 404 : 200, { "Content-Type": type })
-        .end(missing ? undefined : this.files.get(path));
+        .end(body);
+    };
     if (image && this.how === "held") {
       this.events.once("release", answer);
       this.events.emit("held");

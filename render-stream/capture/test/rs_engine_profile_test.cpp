@@ -90,8 +90,8 @@ int main() {
             !grc::kGodot472.canvas_entry_mirroring && !grc::kGodot472Fork.canvas_entry_mirroring,
         "only 4.1.1 keeps the mirroring on the canvas's child entry");
   check(rigid3d_refusal(kGodot411, 1).empty(), "rigid3d v1 on 4.1.1");
-  check(rigid3d_refusal(kGodot411, 2) == "rigid3d version 2 is not supported on engine 4.1.1",
-        "rigid3d v2 on 4.1.1");
+  check(rigid3d_refusal(kGodot411, 3) == "rigid3d version 3 is not supported on engine 4.1.1",
+        "rigid3d v3 on 4.1.1");
   check(canvas2d_refusal(kGodot411, 1) == "canvas2d is not supported on engine 4.1.1" &&
             canvas2d_refusal(kGodot411, 0).empty() && canvas2d_refusal(kGodot451, 3).empty() &&
             canvas2d_refusal(kGodot472, 3).empty(), "canvas2d by engine");
@@ -105,33 +105,28 @@ int main() {
   for (const EngineProfile *profile : kEngineProfiles) {
     check(rigid3d_refusal(*profile, false).empty(), "2D is refused by no engine profile");
   }
-  // Version 2 is refused as version 1 is, from the GRC_RIGID3D value the capture reads.
-  check(rigid3d_version("1") == 1 && rigid3d_version("2") == 2 && rigid3d_version("") == 0 &&
+  // Version 3 is refused as version 1 is, from the GRC_RIGID3D value the capture reads.
+  check(rigid3d_version("1") == 1 && rigid3d_version("2") == 0 && rigid3d_version("") == 0 &&
             rigid3d_version("3") == 3 && rigid3d_version("4") == 0,
         "GRC_RIGID3D values");
-  check(rigid3d_refusal(kGodot451, rigid3d_version("2")).empty(), "rigid3d 2 on 4.5.1");
-  check(rigid3d_refusal(kGodot472, rigid3d_version("2")) ==
+  check(rigid3d_refusal(kGodot451, rigid3d_version("3")).empty(), "rigid3d 3 on 4.5.1");
+  check(rigid3d_refusal(kGodot472, rigid3d_version("3")) ==
             "rigid3d is not supported on engine 4.7.2",
-        "rigid3d 2 on 4.7.2");
-  check(fork && rigid3d_refusal(*fork, rigid3d_version("2")) ==
+        "rigid3d 3 on 4.7.2");
+  check(fork && rigid3d_refusal(*fork, rigid3d_version("3")) ==
                     "rigid3d is not supported on engine 4.7.2-e8990dcbf06a",
-        "rigid3d 2 on the fork of 4.7.2");
-  // Version 2's stream settings. Version 1 and a stream without rigid3d take any of them.
-  check(rigid3d_settings_refusal(2, "token", true, false) == nullptr, "rigid3d 2 settings");
-  const char *publish = rigid3d_settings_refusal(2, "token", true, true);
+        "rigid3d 3 on the fork of 4.7.2");
+  // Version 3's stream settings. Version 1 and a stream without rigid3d take any of them.
+  const char *publish = rigid3d_settings_refusal(3, "token", true, true);
   check(publish != nullptr &&
-            std::strcmp(publish, "GRC_RIGID3D=2 requires GRC_TEXTURE_PENDING unset or hold") == 0,
-        "rigid3d 2 refuses published unfinished textures");
-  // Version 3 keeps every rule of version 2, and alone takes a mode for missing resources.
-  check(rigid3d_refusal(kGodot451, 3).empty() && !rigid3d_refusal(kGodot411, 3).empty() &&
-            !rigid3d_refusal(kGodot451, 4).empty(),
-        "rigid3d 3 by engine");
+            std::strcmp(publish, "GRC_RIGID3D=3 requires GRC_TEXTURE_PENDING unset or hold") == 0,
+        "rigid3d 3 refuses published unfinished textures");
   check(rigid3d_settings_refusal(3, "token", true, false) == nullptr &&
             rigid3d_settings_refusal(3, "none", true, false) != nullptr &&
-            rigid3d_settings_refusal(3, "token", false, false) != nullptr &&
-            rigid3d_settings_refusal(3, "token", true, true) != nullptr,
+            rigid3d_settings_refusal(3, "token", false, false) != nullptr,
         "rigid3d 3 settings");
-  for (const int version : {0, 1, 2, 3}) {
+  // It alone takes a mode for missing resources.
+  for (const int version : {0, 1, 3}) {
     check(grc::rigid3d_missing_refusal(version, "") == nullptr, "no mode is refused by no version");
     for (const char *mode : {"omit", "solid"}) {
       check((grc::rigid3d_missing_refusal(version, mode) == nullptr) == (version == 3), mode);
@@ -140,7 +135,7 @@ int main() {
   check(grc::rigid3d_missing_refusal(3, "black") != nullptr, "an unknown mode is refused");
   for (const int version : {0, 1}) {
     check(rigid3d_settings_refusal(version, "none", false, true) == nullptr,
-          "no settings refusal below rigid3d 2");
+          "no settings refusal below rigid3d 3");
   }
 
   // The explicit list is the old range.

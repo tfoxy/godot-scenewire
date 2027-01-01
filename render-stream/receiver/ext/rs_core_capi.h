@@ -80,15 +80,13 @@ void rsc_enable_canvas2d(RsCore *h, uint32_t canvas_cull_mask, bool snap_transfo
                          bool snap_vertices, uint64_t taken_instance);
 int32_t rsc_enable_rigid3d(RsCore *h);
 void rsc_rigid3d_submitted(RsCore *h);
-// rigid3d 2: selected like rsc_enable_rigid3d, and one of the two for the receiver's life.
-int32_t rsc_enable_rigid3d_materials(RsCore *h);
-// rigid3d 3: selected likewise. With rsc_enable_omit_missing, a picture is drawn while resources are
-// missing.
+// rigid3d 3: selected like rsc_enable_rigid3d, and one of the two for the receiver's life.
+// With rsc_enable_omit_missing, a picture is drawn while resources are missing.
 int32_t rsc_enable_rigid3d_missing(RsCore *h);
 // rigid3d 3: the newest accepted world as it is drawn with what is held now, into vt. 1, or 0 with
 // the error in text.
 int32_t rsc_rigid3d_drawn(RsCore *h);
-// rigid3d 2 and 3: a world resource's decoded arrays into vt, once; an empty Dictionary otherwise.
+// rigid3d 3: a world resource's decoded arrays into vt, once; an empty Dictionary otherwise.
 void rsc_rigid3d_resource(RsCore *h, const uint8_t *hash, size_t hlen);
 // Next session: 0 inline, 1 deferred, 2 never. Returns 0 for an invalid policy.
 int32_t rsc_set_digest_policy(RsCore *h, int32_t policy);

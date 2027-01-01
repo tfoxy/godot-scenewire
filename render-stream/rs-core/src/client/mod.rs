@@ -145,8 +145,8 @@ impl HelloParams {
             }
             use crate::rigid3d::{BROWSER_VERSION, SIZE, VERSION};
             let version = json_integer(version, u64::from(BROWSER_VERSION))
-                .filter(|v| *v >= u64::from(VERSION))
-                .ok_or("render-stream client: rigid3d must be 1, 2 or 3")?;
+                .filter(|v| [VERSION, BROWSER_VERSION].map(u64::from).contains(v))
+                .ok_or("render-stream client: rigid3d must be 1 or 3")?;
             let browser =
                 version == u64::from(BROWSER_VERSION) && out["receiver_kind"] == "gsw-canvas";
             if (out["receiver_kind"] != "native" && !browser)
@@ -682,9 +682,9 @@ mod tests {
 
     #[test]
     fn hello_canvas2d_excludes_rigid3d() {
-        use crate::rigid3d::{BROWSER_VERSION, MATERIALS_VERSION, SIZE, VERSION};
+        use crate::rigid3d::{BROWSER_VERSION, SIZE, VERSION};
         let encode = |facts: &Value| HelloParams { facts: facts.clone() }.encode();
-        for version in [BROWSER_VERSION, MATERIALS_VERSION, VERSION] {
+        for version in [BROWSER_VERSION, VERSION] {
             let mut facts = json!({
                 "protocol": 24, "creditWindow": 1, "token": null, "receiverKind": "native",
                 "creditStage": "submitted", "backing": SIZE, "css": SIZE, "dprMilli": 1000,

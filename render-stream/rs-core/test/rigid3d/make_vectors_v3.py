@@ -1,4 +1,4 @@
-"""Write independent /24 rigid3d version 2 vectors into v2/, without the host encoder.
+"""Write independent /24 rigid3d version 3 vectors into v3/, without the host encoder.
 
 The scene is one plate mesh, one 64x64 texture and two objects, A and B. Each
 .rs24 file is the recording magic followed by length-prefixed WebSocket message
@@ -13,9 +13,9 @@ bad     one malformed record per rule, listed in bad.json
 bad-index, size
         state 0, then a picture naming a payload that is refused on arrival:
         a second mesh, bad-index.grg1, or small.grt1 under another size
-inline  a version 2 session, an ordinary one, then resource records
+inline  a version 3 session, an ordinary one, then resource records
 v3-grants
-        replay's session as version 3, with missing_resources omit, then solid
+        replay's session with missing_resources omit, then solid
 shared  one texture named by the 2D tables, the world or both
 limit   sessions whose max_payload_bytes is the texture's length or one less,
         a HUD-only texture, and the pictures of a recovery under the smaller limit
@@ -36,7 +36,7 @@ from pathlib import Path
 from make_vectors import IDENTITY_2D, IDENTITY_3D, floats, quad, record, words
 from make_vectors import world as quad_world
 
-OUT = Path(__file__).with_name("v2")
+OUT = Path(__file__).with_name("v3")
 MAGIC = b"GRSO\r\n\x1a\n"
 MAX_PAYLOAD = 16777216
 PAYLOADS = ["render-stream-mesh/1", "render-stream-mesh3d/1",
@@ -133,7 +133,8 @@ def session(connection, edit=None, host_rect=(0, 0, 640, 360), clear=(0, 0, 0, 1
             publication="snapshot-or-patch",
         ),
         publication=dict(mode="every-frame", target_fps=None, credit_window=1),
-        sabotage=None, adoption=None, viewports="off", rigid3d=2,
+        sabotage=None, adoption=None, viewports="off", rigid3d=3,
+        missing_resources="omit",
     )
     if edit:
         edit(meta)
@@ -312,8 +313,8 @@ def bad_cases():
     def put(**changes):
         return lambda meta: meta.update(changes)
 
-    grant("version-3", edit=put(rigid3d=3))
-    grant("version-1-at-a-version-2-receiver", edit=put(rigid3d=1))
+    grant("version-2", edit=put(rigid3d=2))
+    grant("version-1-at-a-version-3-receiver", edit=version_1)
     grant("payload-missing", edit=resources(
         payloads=[p for p in PAYLOADS if p != "render-stream-mesh3d/1"]))
     grant("payload-extra", edit=resources(payloads=PAYLOADS + ["render-stream-z/1"]))
@@ -539,8 +540,13 @@ def resource(payload, named=None):
     return record(meta, [("payload", "u8", 1, payload)])
 
 
+def version_1(meta):
+    meta["rigid3d"] = 1
+    del meta["missing_resources"]
+
+
 def ordinary(meta):
-    del meta["rigid3d"]
+    del meta["rigid3d"], meta["missing_resources"]
     meta["resources"]["payloads"] = [
         p for p in PAYLOADS if p != "render-stream-mesh3d/1"]
 
@@ -607,7 +613,7 @@ def drawn():
 
 def limit():
     """Messages 0 to 3 are sessions: the limit at the texture's length, then one
-    below it for version 2, an ordinary session and version 1. 4 to 6 are one
+    below it for version 3, an ordinary session and version 1. 4 to 6 are one
     full picture for each of the three kinds, whose 2D table alone names T. 7 to
     12 are a recovery under the smaller limit: a full picture, a patch with a
     wrong predict_check, a patch with an oversized mesh entry, one with an
@@ -620,9 +626,6 @@ def limit():
             if edit:
                 edit(meta)
         return apply
-
-    def version_1(meta):
-        meta["rigid3d"] = 1
 
     def hud_texture(meta):
         meta["textures"] = [dict(
@@ -662,7 +665,7 @@ HELLO = (
     '"inbound_buffer_bytes":16777216,"token":null,"manifest_sha256":null,'
     '"presentation_backing_w":640,"presentation_backing_h":360,'
     '"presentation_css_w":640,"presentation_css_h":360,"dpr_milli":1000,'
-    '"texture_encodings":"decoded","gpu_formats":"none","rigid3d":2}\n'
+    '"texture_encodings":"decoded","gpu_formats":"none","rigid3d":3}\n'
 )
 
 
@@ -697,10 +700,9 @@ def main():
 
     write("inline.rs24", MAGIC + session(7) + session(8, ordinary)
           + resource(TEXTURE) + resource(TEXTURE, Q[0]) + resource(PLATE))
-    # Version 3's grants: replay's session with each mode.
     write("v3-grants.rs24", MAGIC + b"".join(
-        session(1, lambda meta, mode=mode: meta.update(
-            rigid3d=3, missing_resources=mode)) for mode in ("omit", "solid")))
+        session(1, lambda meta, mode=mode: meta.update(missing_resources=mode))
+        for mode in ("omit", "solid")))
     write("shared.rs24", MAGIC + session(6) + b"".join(shared()))
     write("drawn.rs24", MAGIC + session(9) + b"".join(drawn()))
     write("limit.rs24", MAGIC + b"".join(limit()))

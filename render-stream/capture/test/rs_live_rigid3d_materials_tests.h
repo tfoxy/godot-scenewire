@@ -1,4 +1,4 @@
-// Included by rs_live_test.cpp after rs_live_rigid3d_tests.h. The version 2 encoder and session
+// Included by rs_live_test.cpp after rs_live_rigid3d_tests.h. The version 3 encoder and session
 // against the vectors in rs-core/test/rigid3d, which its make_vectors*.py write without them.
 #pragma once
 
@@ -123,10 +123,10 @@ void test_materials_vectors() {
   const MaterialAssets assets;
   check(assets.plate && assets.blocks, "plate and texture encode");
   if (!assets.plate || !assets.blocks) return;
-  check(as_string(*assets.plate->body) == rigid_vector("v2/plate.grg1"), "GRG1 body matches vector");
-  check(as_string(*assets.blocks->body) == rigid_vector("v2/texture.grt1"), "GRT1 body matches vector");
+  check(as_string(*assets.plate->body) == rigid_vector("v3/plate.grg1"), "GRG1 body matches vector");
+  check(as_string(*assets.blocks->body) == rigid_vector("v3/texture.grt1"), "GRT1 body matches vector");
   const auto small = mat::make_texture(2, 2, std::vector<std::uint8_t>(16, 255));
-  check(small && as_string(*small->body) == rigid_vector("v2/small.grt1"), "small GRT1 body");
+  check(small && as_string(*small->body) == rigid_vector("v3/small.grt1"), "small GRT1 body");
 
   auto compare = [&](const char *file, std::size_t at, char state, double yaw = 0) {
     const auto label = std::string(file) + " #" + std::to_string(at) + " state " + state;
@@ -136,14 +136,14 @@ void test_materials_vectors() {
           "block matches " + label);
   };
   const char replay[] = "01234", retire[] = "01R";
-  for (std::size_t i = 0; i < 5; ++i) compare("v2/replay.rs24", i, replay[i]);
-  for (std::size_t i = 0; i < 3; ++i) compare("v2/retire.rs24", i, retire[i]);
-  compare("v2/late.rs24", 0, '2');
-  compare("v2/yaw.rs24", 0, '1', 10);
+  for (std::size_t i = 0; i < 5; ++i) compare("v3/replay.rs24", i, replay[i]);
+  for (std::size_t i = 0; i < 3; ++i) compare("v3/retire.rs24", i, retire[i]);
+  compare("v3/late.rs24", 0, '2');
+  compare("v3/yaw.rs24", 0, '1', 10);
   auto empty_view = materials_view(assets, '4');
   empty_view.count = 0;
   const auto empty = mat::World::make(empty_view, 1, 16777216);
-  const auto bounds = materials_blocks("v2/bounds.rs24");
+  const auto bounds = materials_blocks("v3/bounds.rs24");
   check(bounds.size() == 2 && bounds[0].size() == 467 && empty && empty->bytes().size() == 63 &&
         as_string(empty->bytes()) == bounds[1] && empty->payloads().empty(), "empty world");
 }
@@ -293,7 +293,7 @@ void test_materials_refusals() {
 
 constexpr std::uint64_t kMaxPayload = 16777216;
 
-// The session the version 2 vectors announce, without the stream fields a connection fills in.
+// The session the version 3 vectors announce, without the stream fields a connection fills in.
 Session materials_session() {
   Session s;
   s.version = ProtocolVersion::V24;
@@ -324,7 +324,7 @@ Session materials_session() {
 
 LiveConfig materials_config() {
   LiveConfig cfg;
-  cfg.rigid3d = 2;
+  cfg.rigid3d = 3;
   return cfg;
 }
 
@@ -410,7 +410,7 @@ void test_materials_registration() {
   auto expected_view = materials_view(assets, '0');
   expected_view.objects[1] = materials_view(assets, '2').objects[1];
   const auto expected = mat::World::make(expected_view, 7, limit);
-  check(world && expected && world->version == 2 && world->generation == 7 &&
+  check(world && expected && world->version == 3 && world->generation == 7 &&
         world->max_payload_bytes == limit && world->bytes() == expected->bytes() &&
         world->payloads().size() == 2, "registration makes the block of its view");
   if (!world || world->payloads().size() != 2) return;
@@ -534,25 +534,25 @@ void test_materials_registration() {
 
 void test_materials_session_records() {
   const std::pair<const char *, std::uint32_t> files[] = {
-      {"v2/replay.rs24", 1}, {"v2/late.rs24", 2}, {"v2/yaw.rs24", 3}, {"v2/retire.rs24", 4}};
+      {"v3/replay.rs24", 1}, {"v3/late.rs24", 2}, {"v3/yaw.rs24", 3}, {"v3/retire.rs24", 4}};
   for (const auto &[file, connection] : files) {
     Session s = materials_session();
-    s.rigid3d = 2;
+    s.rigid3d = 3;
     s.stream = {std::string(31, '0') + std::to_string(connection), true, connection,
                 Transport::Websocket, Encoding::Patch};
     const auto records = vector_records(file);
     check(!records.empty() && as_string(encode_session(s)) == records[0],
-          std::string("whole version 2 session record matches ") + file);
+          std::string("whole version 3 session record matches ") + file);
   }
 
-  // Without the grant the same session differs by the key and the fourth payload name only.
+  // Without the grant the same session differs by the two keys and the fourth payload name only.
   Session s = materials_session();
   s.stream = {std::string(31, '0') + "1", true, 1, Transport::Websocket, Encoding::Patch};
-  const auto records = vector_records("v2/replay.rs24");
+  const auto records = vector_records("v3/replay.rs24");
   if (records.empty()) return;
   const std::vector<std::uint8_t> granted(records[0].begin(), records[0].end());
   std::string expected = meta_at(granted, 0);
-  for (const std::string removed : {R"("render-stream-mesh3d/1",)", R"(,"rigid3d":2)"}) {
+  for (const std::string removed : {R"("render-stream-mesh3d/1",)", R"(,"rigid3d":3,"missing_resources":"omit")"}) {
     const auto at = expected.find(removed);
     check(at != std::string::npos, "vector session holds " + removed);
     if (at != std::string::npos) expected.erase(at, removed.size());
@@ -591,8 +591,8 @@ void test_materials_delivery(const std::string &hello) {
     const char *states;
     double yaw;
   };
-  const File files[] = {{"v2/replay.rs24", "01234", 0}, {"v2/retire.rs24", "01R", 0},
-                        {"v2/late.rs24", "2", 0}, {"v2/yaw.rs24", "1", 10}};
+  const File files[] = {{"v3/replay.rs24", "01234", 0}, {"v3/retire.rs24", "01R", 0},
+                        {"v3/late.rs24", "2", 0}, {"v3/yaw.rs24", "1", 10}};
   for (const auto &file : files) {
     std::vector<Captured> pictures;
     for (std::size_t i = 0; file.states[i]; ++i)
@@ -607,7 +607,7 @@ void test_materials_delivery(const std::string &hello) {
     if (sent.size() != records.size() || sent.empty()) continue;
     // The session's connection number is the hub's own; test_materials_session_records
     // compares the records of the other files.
-    if (std::string(file.name) == "v2/replay.rs24") {
+    if (std::string(file.name) == "v3/replay.rs24") {
       check(first_message(hub, sent) == as_string(magic(ProtocolVersion::V24)) + records[0],
             "session message" + label);
     }
@@ -618,7 +618,7 @@ void test_materials_delivery(const std::string &hello) {
   }
 }
 
-void test_materials_negotiation(const std::string &hello_1, const std::string &hello_2) {
+void test_materials_negotiation(const std::string &hello_1, const std::string &hello_3) {
   auto refused = [](const std::string &offer, int host, const std::string &detail) {
     FakeTransport t;
     LiveConfig cfg;
@@ -640,46 +640,37 @@ void test_materials_negotiation(const std::string &hello_1, const std::string &h
     if (at != std::string::npos) offer.replace(at, from.size(), to);
     return offer;
   };
-  const std::string key_2 = R"("rigid3d":2)";
+  const std::string key_3 = R"("rigid3d":3)";
   const std::string expect_1 = "rigid3d must be integer 1 and last";
-  const std::string expect_2 = "rigid3d must be integer 2 and last";
-  refused(hello_2, 1, expect_1);
-  refused(hello_1, 2, expect_2);
-  refused(with(hello_2, key_2, R"("rigid3d":3)"), 1, expect_1);
-  for (const char *value : {"3", "0", "true", R"("2")"})
-    refused(with(hello_2, key_2, std::string(R"("rigid3d":)") + value), 2, expect_2);
-  refused(with(hello_2, key_2, key_2 + "," + key_2), 2, "");
-  refused(with(hello_2, R"("gpu_formats":"none",)" + key_2, key_2 + R"(,"gpu_formats":"none")"),
-          2, expect_2);
-  refused(with(hello_2, "," + key_2, ""), 2, "incompatible rigid3d hello");
-  refused(with(hello_2, key_2, R"("input_echo":true,)" + key_2), 2, "incompatible rigid3d hello");
-  refused(hello_2, 0, "rigid3d");
-  for (const auto &[offer, host] : {std::pair{hello_1, 1}, std::pair{hello_2, 2}})
-    refused(with(offer, R"("native")", R"("gsw-canvas")"), host, "incompatible rigid3d hello");
-  refused(hello_2, 3, "rigid3d must be integer 3 and last");
+  const std::string expect_3 = "rigid3d must be integer 3 and last";
+  refused(hello_3, 1, expect_1);
+  refused(hello_1, 3, expect_3);
+  for (const char *value : {"2", "0", "true", R"("3")"})
+    refused(with(hello_3, key_3, std::string(R"("rigid3d":)") + value), 3, expect_3);
+  refused(with(hello_3, key_3, key_3 + "," + key_3), 3, "");
+  refused(with(hello_3, R"("gpu_formats":"none",)" + key_3, key_3 + R"(,"gpu_formats":"none")"),
+          3, expect_3);
+  refused(with(hello_3, "," + key_3, ""), 3, "incompatible rigid3d hello");
+  refused(with(hello_3, key_3, R"("input_echo":true,)" + key_3), 3, "incompatible rigid3d hello");
+  refused(hello_3, 0, "rigid3d");
+  refused(with(hello_1, R"("native")", R"("gsw-canvas")"), 1, "incompatible rigid3d hello");
 
-  for (int version : {1, 2}) {
+  for (int version : {1, 3}) {
     ControlMessage message;
     std::string error;
-    check(parse_control(version == 1 ? hello_1 : hello_2, &message, &error, ProtocolVersion::V24,
+    check(parse_control(version == 1 ? hello_1 : hello_3, &message, &error, ProtocolVersion::V24,
                         false, version) && message.rigid3d == version,
           "the parsed offer is the version " + std::to_string(version) + " " + error);
   }
 }
 
-std::string hello_version_3(std::string hello_2, const std::string &kind = "native") {
-  hello_2.replace(hello_2.find(R"("rigid3d":2)"), 11, R"("rigid3d":3)");
-  hello_2.replace(hello_2.find(R"("native")"), 8, "\"" + kind + "\"");
-  return hello_2;
-}
-
-// Version 3 goes to both kinds of receiver, with version 2's pictures. Its session states what the
-// host set for missing resources.
-void test_materials_version_3(const std::string &hello_2) {
+// Version 3 goes to both kinds of receiver. Its session states what the host set for
+// missing resources.
+void test_materials_version_3(const std::string &hello_3) {
   const MaterialAssets assets;
   if (!assets.plate || !assets.blocks) return;
-  const auto grants = vector_records("v2/v3-grants.rs24");
-  const auto pictures = vector_records("v2/replay.rs24");
+  const auto grants = vector_records("v3/v3-grants.rs24");
+  const auto pictures = vector_records("v3/replay.rs24");
   if (grants.size() != 2 || pictures.size() < 3) return check(false, "version 3 vectors");
   for (const char *kind : {"native", "gsw-canvas", "web-export"}) {
     for (const bool solid : {false, true}) {
@@ -690,7 +681,9 @@ void test_materials_version_3(const std::string &hello_2) {
       session.rigid3d_missing_solid = solid;
       FakeTransport t;
       Hub hub(&t, cfg, session);
-      const auto sent = materials_run(hub, t, hello_version_3(hello_2, kind),
+      std::string hello = hello_3;
+      hello.replace(hello.find(R"("native")"), 8, "\"" + std::string(kind) + "\"");
+      const auto sent = materials_run(hub, t, hello,
                                       {materials_picture(assets, '0', 10, 1),
                                        materials_picture(assets, '1', 20, 2)});
       if (std::string(kind) == "web-export") {
@@ -706,15 +699,15 @@ void test_materials_version_3(const std::string &hello_2) {
   }
 }
 
-// A session of version 2 or 3 cannot be granted by a host whose resources would travel in the stream,
+// A session of version 3 cannot be granted by a host whose resources would travel in the stream,
 // or could not be fetched with a token. Other sessions keep their present checks.
-void test_materials_session_resources(const std::string &hello_1, const std::string &hello_2) {
+void test_materials_session_resources(const std::string &hello_1, const std::string &hello_3) {
   const std::pair<const char *, std::function<void(Session &)>> changes[] = {
       {"an inline limit of 1", [](Session &s) { s.resources.inline_max_bytes = 1; }},
       {"no bearer auth", [](Session &s) { s.resources.auth = Auth::None; }},
       {"no HTTP fetch", [](Session &s) { s.resources.fetch = Fetch::Directory; }}};
   for (const auto &[label, change] : changes) {
-    for (int version : {1, 2, 3}) {
+    for (int version : {1, 3}) {
       Session session = materials_session();
       change(session);
       FakeTransport t;
@@ -722,7 +715,7 @@ void test_materials_session_resources(const std::string &hello_1, const std::str
       cfg.rigid3d = version;
       Hub hub(&t, cfg, session);
       hub.set_rigid3d_generation(1);
-      rigid_open(hub, version == 1 ? hello_1 : version == 2 ? hello_2 : hello_version_3(hello_2));
+      rigid_open(hub, version == 1 ? hello_1 : hello_3);
       const MaterialAssets assets;
       rigid_frame(hub, version == 1 ? rigid_picture(1, 10) : materials_picture(assets, '0', 10, 1),
                   10);
@@ -742,10 +735,10 @@ void test_materials_session_resources(const std::string &hello_1, const std::str
 
 // A missing world, one of the other version and one checked against another payload limit are
 // not sent, before the session and after it.
-void test_materials_world_match(const std::string &hello_1, const std::string &hello_2) {
+void test_materials_world_match(const std::string &hello_1, const std::string &hello_3) {
   const MaterialAssets assets;
   if (!assets.plate || !assets.blocks) return;
-  for (int version : {1, 2}) {
+  for (int version : {1, 3}) {
     auto own = [&](std::uint64_t frame) {
       return version == 1 ? rigid_picture(1, frame) : materials_picture(assets, '0', frame, 1);
     };
@@ -754,7 +747,7 @@ void test_materials_world_match(const std::string &hello_1, const std::string &h
     wrong.back().second.rigid3d.reset();
     wrong.push_back({"the other version", version == 1 ? materials_picture(assets, '0', 0, 1)
                                                        : rigid_picture(1, 0)});
-    if (version == 2) {
+    if (version == 3) {
       wrong.push_back({"a lower limit", materials_picture(assets, '0', 0, 1, 0, kMaxPayload - 1)});
       wrong.push_back({"a higher limit", materials_picture(assets, '0', 0, 1, 0, kMaxPayload + 1)});
     }
@@ -763,7 +756,7 @@ void test_materials_world_match(const std::string &hello_1, const std::string &h
     cfg.rigid3d = version;
     Hub hub(&t, cfg, materials_session());
     hub.set_rigid3d_generation(1);
-    rigid_open(hub, version == 1 ? hello_1 : hello_2);
+    rigid_open(hub, version == 1 ? hello_1 : hello_3);
     std::uint64_t frame = 10;
     auto offer_wrong = [&](std::size_t expected, const char *when) {
       for (auto &[label, picture] : wrong) {
@@ -961,8 +954,8 @@ void test_materials_bodies(const std::string &hello) {
   using grc::live::Coding;
   const MaterialAssets assets;
   if (!assets.plate || !assets.blocks) return;
-  const auto vector_p = rigid_vector("v2/plate.grg1");
-  const auto vector_t = rigid_vector("v2/texture.grt1");
+  const auto vector_p = rigid_vector("v3/plate.grg1");
+  const auto vector_t = rigid_vector("v3/texture.grt1");
   check(!assets.plate->body->coded() && assets.blocks->body->coded() &&
         assets.blocks->body->size() < vector_t.size() &&
         assets.blocks->body->identity_size() == vector_t.size(),
@@ -1085,7 +1078,7 @@ void test_materials_shared(const std::string &hello) {
 void test_materials_with_2d(const std::string &hello) {
   const MaterialAssets assets;
   if (!assets.plate || !assets.blocks) return;
-  const auto vector_t = rigid_vector("v2/texture.grt1");
+  const auto vector_t = rigid_vector("v3/texture.grt1");
   const grc::rs::PayloadMap two_d = {{assets.blocks->hash, std::make_shared<grc::rs::PayloadBytes>(
       std::vector<std::uint8_t>(vector_t.begin(), vector_t.end()))}};
   MaterialServe host(assets, hello);
@@ -1130,15 +1123,15 @@ void test_rigid3d_materials() {
   test_materials_refusals();
   test_materials_registration();
   const auto hello_1 = rigid_vector("hello.txt");
-  const auto hello_2 = rigid_vector("v2/hello.txt");
-  if (hello_1.empty() || hello_2.empty()) return;
+  const auto hello_3 = rigid_vector("v3/hello.txt");
+  if (hello_1.empty() || hello_3.empty()) return;
   test_materials_session_records();
   test_materials_version_1_session(hello_1);
-  test_materials_delivery(hello_2);
-  test_materials_negotiation(hello_1, hello_2);
-  test_materials_version_3(hello_2);
-  test_materials_session_resources(hello_1, hello_2);
-  test_materials_world_match(hello_1, hello_2);
-  test_materials_serving(hello_2);
+  test_materials_delivery(hello_3);
+  test_materials_negotiation(hello_1, hello_3);
+  test_materials_version_3(hello_3);
+  test_materials_session_resources(hello_1, hello_3);
+  test_materials_world_match(hello_1, hello_3);
+  test_materials_serving(hello_3);
 }
 }  // namespace
