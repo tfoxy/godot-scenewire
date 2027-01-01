@@ -41,11 +41,11 @@ for want in feat fix perf; do
   while IFS=$'\t' read -r sha subject; do
     [ -n "$sha" ] || continue
     printf '%s' "$subject" | grep -Eq "^$want(\(|!|:)" || continue
-    entry="$(git log -1 --format='%(trailers:key=Changelog,valueonly,separator=%x0A)' "$sha" \
-             | sed -e 's/[[:space:]]\{1,\}/ /g' -e 's/^ //' -e 's/ $//' | grep -v '^$' | head -1)"
-    [ -n "$entry" ] || continue
-    [ "$entry" = "none" ] && continue
-    section+="- $entry"$'\n'
+    # `unfold` joins a wrapped trailer into one line, so each line here is one whole trailer.
+    while IFS= read -r entry; do
+      section+="- $entry"$'\n'
+    done < <(git log -1 --format='%(trailers:key=Changelog,valueonly,unfold)' "$sha" \
+             | sed -e 's/[[:space:]]\{1,\}/ /g' -e 's/^ //' -e 's/ $//' | grep -vx -e '' -e 'none')
   done < <(git log --no-merges --reverse --format='%H%x09%s' "$range")
 
   if [ -n "$section" ]; then

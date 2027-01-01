@@ -54,6 +54,8 @@ Changelog: The browser receiver resumes playback after reconnecting to its host.
   effect on consumers.
 - Describe what a host, receiver or downstream application sees. Name the affected package,
   export or protocol feature when it helps the integrator.
+- Indent the continuation lines of a wrapped trailer. Each `Changelog:` trailer becomes one entry, so
+  a commit can carry several.
 - For changes that span repositories, an optional `Refs: sts2-couch-coop@<sha>` trailer can point
   to the corresponding consumer change.
 
