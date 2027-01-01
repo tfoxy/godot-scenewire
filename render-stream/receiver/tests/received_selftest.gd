@@ -64,6 +64,8 @@ func _run() -> void:
 		view._receive_binary(session)
 		view._write_report()
 		_check_report(view, next_path, cap, session)
+		if cap != 0:
+			_check_blocked(view, base.path_join("cap-%d-3.rs24" % cap), RsWire.sha256_hex(session))
 		var file: FileAccess = view.get("_received_file")
 		if file != null:
 			file.close()
@@ -79,6 +81,22 @@ func _run() -> void:
 			OS.set_environment(key, str(saved[key]))
 	print("[received-selftest] %d checks, %d failed" % [_checks, _failed])
 	quit(0 if _failed == 0 else 1)
+
+
+## Version 3: the next connection's file cannot be written, twice. Each attempt takes its own row
+## away, and the lost connection keeps its one.
+func _check_blocked(view: View, path: String, sha256: String) -> void:
+	DirAccess.make_dir_recursive_absolute(path)
+	view._rigid3d_version = 3
+	view._reconnect_on_loss = true
+	view._rigid3d_opened_ms = 1
+	view._rigid3d_observer = RsRigid3DObserver.new()
+	for _attempt: int in 2:
+		view._start_next_connection()
+		_check("the blocked attempt is made again", view._live_phase == "reconnect-waiting")
+	var streams: Array = view._streams
+	_check("a blocked attempt keeps the lost connection's row", streams.size() == 3 and streams[1]["received_sha256"] == sha256)
+	DirAccess.remove_absolute(path)
 
 
 func _check_report(view: Node, path: String, cap: int, session: PackedByteArray) -> void:

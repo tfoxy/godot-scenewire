@@ -2724,13 +2724,26 @@ func _start_next_connection() -> void:
 	_rigid3d_opened_ms = 0
 	_received_path = "%s-%d.%s" % [_received_base.get_basename(), _conn_index, _received_base.get_extension()]
 	_received_stored = 0
+	_data_received_bytes = 0
+	# Before anything below can fail: the next attempt takes away the last row, which must be this
+	# connection's and not the lost one's.
+	_stream_report = {
+		"stream_id": null,
+		"connection": null,
+		"received_path": _received_path,
+		"received_sha256": null,
+		"received_bytes": 0,
+		"end_seen": false,
+		"closed_by": null,
+		"close_code": null,
+	}
+	_streams.append(_stream_report)
 	if _received_cap != 0:
 		_received_file = FileAccess.open(_received_path, FileAccess.WRITE)
 		if _received_file == null:
 			_fail(null, "received-unwritable", "cannot write %s: %s" % [_received_path, error_string(FileAccess.get_open_error())])
 			return
 	_data = PackedByteArray()
-	_data_received_bytes = 0
 	_inline_since_applied = 0
 	# G2c2: connection 2 owes nothing to connection 1: payloads come from its own inline records,
 	# the cache directory or a fetch, never from this process's memory. G6l (keep): the memory
@@ -2758,17 +2771,6 @@ func _start_next_connection() -> void:
 	_coalesced_drawn = []
 	_previous_unsupported = {}
 	_previous_unsupported_list = []
-	_stream_report = {
-		"stream_id": null,
-		"connection": null,
-		"received_path": _received_path,
-		"received_sha256": null,
-		"received_bytes": 0,
-		"end_seen": false,
-		"closed_by": null,
-		"close_code": null,
-	}
-	_streams.append(_stream_report)
 	_closing_by_receiver = false
 	_reconnecting = true
 	var opened: Error = _reopen_live_client()
