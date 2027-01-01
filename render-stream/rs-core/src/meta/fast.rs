@@ -423,6 +423,100 @@ fn ints(c: &mut Cur, out: &mut Vec<i64>) -> O<()> {
     })
 }
 
+/// A `viewports` entry. Every value `check_viewport` would keep as `bad` is the general path's,
+/// which reports it (`viewport-entry`).
+fn viewport(c: &mut Cur) -> O<ViewportMeta> {
+    c.lit(b"{\"id\":")?;
+    let id = c.id1()?;
+    c.lit(b",\"origin\":")?;
+    let origin = match c.one_of(&["created", "adopted"])? {
+        "adopted" => Origin::Adopted,
+        _ => Origin::Created,
+    };
+    c.lit(b",\"parent\":")?;
+    let parent = if c.null() { None } else { Some(c.id()?) };
+    c.lit(b",\"active\":")?;
+    let active = c.boolean()?;
+    c.lit(b",\"active_seq\":")?;
+    let active_seq = c.int_ge(0)?;
+    c.lit(b",\"size\":[")?;
+    let width = c.int_ge(0)?;
+    c.lit(b",")?;
+    let height = c.int_ge(0)?;
+    c.lit(b"],\"transparent\":")?;
+    let transparent = c.boolean()?;
+    c.lit(b",\"update\":")?;
+    let update = c.enum_of(ViewportUpdate::ALL, ViewportUpdate::as_str)?;
+    c.lit(b",\"once_seq\":")?;
+    let once_seq = c.int_ge(0)?;
+    c.lit(b",\"clear\":")?;
+    let clear = c.enum_of(ViewportClear::ALL, ViewportClear::as_str)?;
+    c.lit(b",\"clear_seq\":")?;
+    let clear_seq = c.int_ge(0)?;
+    c.lit(b",\"disable_2d\":")?;
+    let disable_2d = c.boolean()?;
+    c.lit(b",\"renders_3d\":")?;
+    let renders_3d = c.boolean()?;
+    c.lit(b",\"hdr_2d\":")?;
+    let hdr_2d = c.boolean()?;
+    c.lit(b",\"msaa_2d\":")?;
+    let msaa_2d = c.int_ge(0).filter(|&x| x <= 3)? as u8;
+    c.lit(b",\"canvas_cull_mask\":")?;
+    let canvas_cull_mask = u32::try_from(c.int()?).ok()?;
+    c.lit(b",\"default_texture_filter\":")?;
+    let default_texture_filter = filter(c).filter(|&x| x != Filter::Default)?;
+    c.lit(b",\"default_texture_repeat\":")?;
+    let default_texture_repeat = repeat(c).filter(|&x| x != Repeat::Default)?;
+    c.lit(b",\"snap_2d\":[")?;
+    let transforms = c.boolean()?;
+    c.lit(b",")?;
+    let vertices = c.boolean()?;
+    c.lit(b"],\"canvases\":")?;
+    let mut canvases = Vec::new();
+    c.list(|c| {
+        c.lit(b"[")?;
+        let canvas = c.id()?;
+        c.lit(b",")?;
+        let layer = c.int()?;
+        c.lit(b",")?;
+        let sublayer = c.int()?;
+        c.lit(b"]")?;
+        canvases.push(ViewportCanvas {
+            canvas,
+            layer,
+            sublayer,
+        });
+        Some(())
+    })?;
+    c.lit(b",\"f\":")?;
+    let f = c.uint()?;
+    c.lit(b"}")?;
+    Some(ViewportMeta {
+        id,
+        origin,
+        parent,
+        active,
+        active_seq,
+        size: [width, height],
+        transparent,
+        update,
+        once_seq,
+        clear,
+        clear_seq,
+        disable_2d,
+        renders_3d,
+        hdr_2d,
+        msaa_2d,
+        canvas_cull_mask,
+        default_texture_filter,
+        default_texture_repeat,
+        snap_2d: [transforms, vertices],
+        canvases,
+        f,
+        bad: None,
+    })
+}
+
 // A /24 entry, a `canvas2d` canvas texture's maps included, is the general parser's.
 fn texture(c: &mut Cur) -> O<Texture> {
     c.lit(b"{\"id\":")?;
@@ -1332,6 +1426,24 @@ pub(super) fn transaction(meta: &[u8], tx: &mut TxMeta) -> O<()> {
         tx.shader_time_f = Some(c.int_ge(0)? as u64);
         c.lit(b"}")?;
     }
+    // /16 (render-stream.md "Non-root viewports"): optional `removed_viewports` and `viewports`,
+    // each non-empty when present.
+    if c.lit(b",\"removed_viewports\":").is_some() {
+        ints(c, &mut tx.removed_viewports)?;
+        if tx.removed_viewports.is_empty() {
+            return None;
+        }
+    }
+    if c.lit(b",\"viewports\":").is_some() {
+        let viewports = &mut tx.viewports;
+        c.list(|c| {
+            viewports.push(viewport(c)?);
+            Some(())
+        })?;
+        if tx.viewports.is_empty() {
+            return None;
+        }
+    }
     // W13a: /13's `predict_check` (16 lowercase hex digits).
     {
         c.lit(b",\"predict_check\":\"")?;
@@ -1372,6 +1484,18 @@ pub(super) fn transaction(meta: &[u8], tx: &mut TxMeta) -> O<()> {
         });
         tx.has_pt_f32 = true;
     }
+    // /16: the optional `viewport_f32`, after `pt_f32` when present.
+    if c.lit(b",{\"name\":\"viewport_f32\",\"type\":\"f32\",\"count\":")
+        .is_some()
+    {
+        let count = c.uint()?;
+        c.lit(b"}")?;
+        tx.blocks.push(BlockDesc {
+            ty: BlockType::F32,
+            count,
+        });
+        tx.has_viewport_f32 = true;
+    }
     if c.lit(b",{\"name\":\"skeleton_f32\",\"type\":\"f32\",\"count\":").is_some() {
         let count = c.uint()?;
         c.lit(b"}")?;
@@ -1384,7 +1508,7 @@ pub(super) fn transaction(meta: &[u8], tx: &mut TxMeta) -> O<()> {
         tx.light_f32 = Some(tx.blocks.len());
         tx.blocks.push(BlockDesc { ty: BlockType::F32, count });
     }
-    // Viewport descriptors use the canonical parser. rigid3d is always last.
+    // rigid3d is always last.
     if c.lit(b",{\"name\":\"rigid3d\",\"type\":\"u8\",\"count\":")
         .is_some()
     {
@@ -1406,34 +1530,35 @@ mod tests {
     use crate::wire;
     use std::path::PathBuf;
 
-    fn equivalent(data: &[u8], version: u8) -> usize {
-        let mut fast_hits = 0;
-        for r in &wire::split_records(data, version).unwrap() {
-            let rec = r.bytes(data);
-            let (mut b1, mut b2) = (DecodeBufs::default(), DecodeBufs::default());
-            let (mut t1, mut t2) = (TxMeta::default(), TxMeta::default());
-            let fast = decode_record_with(rec, r.offset, version, &mut b1, &mut t1, true);
-            let slow = decode_record_with(rec, r.offset, version, &mut b2, &mut t2, false);
-            assert_eq!(fast.is_ok(), slow.is_ok());
-            if let (Ok(Decoded::Transaction), Ok(_)) = (&fast, &slow) {
-                // The fast parser reuses names from this scratch allocation.
-                t1.name_spare.clear();
-                t2.name_spare.clear();
-                assert_eq!(
-                    format!("{t1:?}"),
-                    format!("{t2:?}"),
-                    "record at {}",
-                    r.offset
-                );
-                assert_eq!(b1.blocks, b2.blocks);
-                assert_eq!(b1.descs, b2.descs);
-                fast_hits += 1;
-            }
-            if let (Err(a), Err(b)) = (&fast, &slow) {
-                assert_eq!(a.code, b.code);
-            }
+    /// One record on both paths: the same transaction or the same code. True for a transaction
+    /// that decodes.
+    fn same(rec: &[u8], offset: usize, version: u8) -> bool {
+        let (mut b1, mut b2) = (DecodeBufs::default(), DecodeBufs::default());
+        let (mut t1, mut t2) = (TxMeta::default(), TxMeta::default());
+        let fast = decode_record_with(rec, offset, version, &mut b1, &mut t1, true);
+        let slow = decode_record_with(rec, offset, version, &mut b2, &mut t2, false);
+        assert_eq!(fast.is_ok(), slow.is_ok());
+        if let (Err(a), Err(b)) = (&fast, &slow) {
+            assert_eq!(a.code, b.code);
         }
-        fast_hits
+        let transaction = matches!((&fast, &slow), (Ok(Decoded::Transaction), Ok(_)));
+        if transaction {
+            // The fast parser reuses names from this scratch allocation.
+            t1.name_spare.clear();
+            t2.name_spare.clear();
+            assert_eq!(format!("{t1:?}"), format!("{t2:?}"), "record at {offset}");
+            assert_eq!(b1.blocks, b2.blocks);
+            assert_eq!(b1.descs, b2.descs);
+        }
+        transaction
+    }
+
+    fn equivalent(data: &[u8], version: u8) -> usize {
+        wire::split_records(data, version)
+            .unwrap()
+            .iter()
+            .filter(|r| same(r.bytes(data), r.offset, version))
+            .count()
     }
 
     #[test]
@@ -1503,16 +1628,23 @@ mod tests {
             hits += equivalent(&data, 24);
         }
         assert!(hits > 50, "{hits}");
-        // The `canvas2d` invalid recordings too: the same transaction or the same code.
+        // The `canvas2d`, viewport and proxy invalid recordings too: the same transaction or the
+        // same code.
         let (mut recordings, mut hits) = (0, 0);
         for entry in index["invalid"].as_array().unwrap() {
             let file = entry["file"].as_str().unwrap();
-            if file.starts_with("canvas2d/") {
+            if ["canvas2d/", "invalid/viewport-", "invalid/proxy-"]
+                .iter()
+                .any(|p| file.starts_with(p))
+            {
                 recordings += 1;
                 hits += equivalent(&std::fs::read(dir.join(file)).unwrap(), 24);
             }
         }
-        assert!(recordings >= 62 && hits > 100, "{recordings} recordings, {hits} hits");
+        assert!(
+            recordings >= 94 && hits > 100,
+            "{recordings} recordings, {hits} hits"
+        );
         let inputs = base.join("../../artifacts/render-stream/gate7/g7x/inputs");
         for p in [
             "pace/capture/recording-patch.rs2",
@@ -1522,6 +1654,173 @@ mod tests {
             if let Ok(data) = std::fs::read(inputs.join(p)) {
                 assert!(equivalent(&data, wire::version_of_magic(&data).unwrap()) > 100);
             }
+        }
+    }
+
+    fn find(data: &[u8], what: &[u8]) -> Option<usize> {
+        data.windows(what.len()).position(|w| w == what)
+    }
+
+    /// `data` with its one `from` at or after `at` replaced by `to`.
+    fn replaced(data: &[u8], at: usize, from: &[u8], to: &[u8]) -> Vec<u8> {
+        let i = at + find(&data[at..], from).expect("the text to replace");
+        [&data[..i], to, &data[i + from.len()..]].concat()
+    }
+
+    /// The meta and body of each transaction of golden-24's `viewports.rs24` that has a
+    /// `viewports` list and no texture entry, which would make it the general path's.
+    fn viewport_messages() -> Vec<(Vec<u8>, Vec<u8>)> {
+        let path =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../protocol/golden-24/viewports.rs24");
+        let data = std::fs::read(path).unwrap();
+        wire::split_records(&data, 24).unwrap()[1..]
+            .iter()
+            .filter_map(|r| {
+                let rec = r.bytes(&data);
+                let meta = wire::frame(rec, r.offset).unwrap().meta;
+                let taken = meta.starts_with(b"{\"type\":\"transaction\",")
+                    && find(meta, b",\"viewports\":[").is_some()
+                    && find(meta, b"\"textures\":[{").is_none();
+                taken.then(|| (meta.to_vec(), rec[8 + meta.len()..].to_vec()))
+            })
+            .collect()
+    }
+
+    /// Whether the fast path read `meta`; either way both paths have the same result.
+    fn taken(meta: &[u8], body: &[u8]) -> bool {
+        let mut rec = Vec::new();
+        crate::predict::make_record(&mut rec, &[meta], body);
+        same(&rec, 0, 24);
+        super::transaction(meta, &mut TxMeta::default()).is_some()
+    }
+
+    /// /16: a message with `viewports`, or with `removed_viewports`, is the fast path's.
+    #[test]
+    fn viewport_transactions_take_the_fast_path() {
+        let mut messages = viewport_messages();
+        assert_eq!(messages.len(), 4);
+        // The last (seq 6) names a session-level `viewport-3d` call in `unsupported`, a reason
+        // the fast path leaves to the general path; without that entry it reads the rest.
+        let (meta, body) = &mut messages[3];
+        assert!(!taken(meta, body));
+        let session =
+            b"{\"op\":\"viewport_attach_camera\",\"item\":null,\"reason\":\"viewport-3d\"},";
+        *meta = replaced(meta, 0, session, b"");
+        for (meta, body) in &messages {
+            assert!(taken(meta, body));
+            let mut tx = TxMeta::default();
+            super::transaction(meta, &mut tx).unwrap();
+            assert!(!tx.viewports.is_empty() && tx.has_viewport_f32);
+        }
+        // No golden removes a viewport in a message without texture entries: make two, one that
+        // also has entries and one that only removes.
+        let (meta, body) = &messages[0];
+        let list = b",\"removed_viewports\":[7,9],\"viewports\":[";
+        let both = replaced(meta, 0, b",\"viewports\":[", list);
+        let from = find(meta, b",\"viewports\":[").unwrap();
+        let to = find(meta, b",\"predict_check\":").unwrap();
+        let only = [&meta[..from], b",\"removed_viewports\":[7,9]", &meta[to..]].concat();
+        for (meta, entries) in [(both, true), (only, false)] {
+            assert!(taken(&meta, body));
+            let mut tx = TxMeta::default();
+            super::transaction(&meta, &mut tx).unwrap();
+            assert_eq!(tx.removed_viewports, [7, 9]);
+            assert_eq!(!tx.viewports.is_empty(), entries);
+        }
+    }
+
+    /// Each value of a `viewports` entry made wrong in turn, the empty lists, and the
+    /// `viewport_f32` descriptor: the fast path leaves them to the general path, which reports.
+    #[test]
+    fn wrong_viewport_values_are_the_general_paths() {
+        let (meta, body) = viewport_messages().swap_remove(0);
+        let entries = find(&meta, b",\"viewports\":[").unwrap();
+        let wrong: &[(&str, &[&str])] = &[
+            ("id", &["0", "-1", "\"1\"", "1.5"]),
+            ("origin", &["\"made\"", "1"]),
+            ("parent", &["-1", "\"0\"", "false"]),
+            ("active", &["1", "null"]),
+            ("active_seq", &["-1", "true"]),
+            ("size", &["[1]", "[-1,1]", "[1,-1]", "[1,1,1]", "null"]),
+            ("transparent", &["0"]),
+            ("update", &["\"sometimes\"", "0"]),
+            ("once_seq", &["-1"]),
+            ("clear", &["\"sometimes\"", "0"]),
+            ("clear_seq", &["-1"]),
+            ("disable_2d", &["0"]),
+            ("renders_3d", &["0"]),
+            ("hdr_2d", &["0"]),
+            ("msaa_2d", &["4", "-1"]),
+            ("canvas_cull_mask", &["-1", "4294967296"]),
+            ("default_texture_filter", &["\"default\"", "\"soft\""]),
+            ("default_texture_repeat", &["\"default\"", "\"twice\""]),
+            (
+                "snap_2d",
+                &["[true]", "[0,false]", "[false,0]", "[false,false,false]"],
+            ),
+            (
+                "canvases",
+                &[
+                    "{}",
+                    "[[2,0]]",
+                    "[[-1,0,0]]",
+                    "[[2,0,0,0]]",
+                    "[[2,\"0\",0]]",
+                    "[[2,0,null]]",
+                ],
+            ),
+            ("f", &["-1", "1.5"]),
+        ];
+        let keys: Vec<&str> = wrong.iter().map(|w| w.0).collect();
+        assert_eq!(keys, super::super::keys::VIEWPORT_ENTRY_KEYS);
+        for &(key, values) in wrong {
+            // The first entry's value: up to the next `,` or `}` outside any brackets.
+            let name = format!("\"{key}\":");
+            let from = entries + find(&meta[entries..], name.as_bytes()).unwrap() + name.len();
+            let mut depth = 0;
+            let len = meta[from..]
+                .iter()
+                .position(|&c| {
+                    let end = depth == 0 && (c == b',' || c == b'}');
+                    depth += i32::from(c == b'[') - i32::from(c == b']');
+                    end
+                })
+                .unwrap();
+            for value in values {
+                let bad = [&meta[..from], value.as_bytes(), &meta[from + len..]].concat();
+                assert!(!taken(&bad, &body), "{key} = {value}");
+                let mut rec = Vec::new();
+                crate::predict::make_record(&mut rec, &[&bad], &body);
+                let (mut bufs, mut tx) = (DecodeBufs::default(), TxMeta::default());
+                decode_record_with(&rec, 0, 24, &mut bufs, &mut tx, false).unwrap();
+                assert!(tx.viewports[0].bad.is_some(), "{key} = {value}");
+            }
+        }
+        let from = find(&meta, b",\"predict_check\":").unwrap();
+        for lists in [
+            &b",\"viewports\":[]"[..],
+            b",\"removed_viewports\":[]",
+            b",\"removed_viewports\":[\"7\"]",
+        ] {
+            let bad = [&meta[..entries], lists, &meta[from..]].concat();
+            assert!(!taken(&bad, &body), "{}", String::from_utf8_lossy(lists));
+        }
+        let at = find(&meta, b"{\"name\":\"viewport_f32\"").unwrap();
+        for (from, to) in [
+            ("\"viewport_f32\"", "\"viewport_f64\""),
+            ("\"type\":\"f32\"", "\"type\":\"u8\""),
+            ("\"count\":", "\"count\":-"),
+            ("\"count\":", "\"size\":"),
+        ] {
+            let bad = replaced(&meta, at, from.as_bytes(), to.as_bytes());
+            assert!(!taken(&bad, &body), "{from} -> {to}");
+            let mut rec = Vec::new();
+            crate::predict::make_record(&mut rec, &[&bad], &body);
+            let (mut bufs, mut tx) = (DecodeBufs::default(), TxMeta::default());
+            assert!(
+                decode_record_with(&rec, 0, 24, &mut bufs, &mut tx, false).is_err(),
+                "{to}"
+            );
         }
     }
 }
