@@ -89,3 +89,43 @@ it("exposes only the applied picture and never reports redraw as a new one", () 
   movement.dispose();
   expect(movement.movementPick([0, 0])).toBeNull();
 });
+
+it("reads all evidence in one request, and an oversized list costs no other", () => {
+  const movement = new MovementReceiver(() => {});
+  const root = { instanceId: "1", root: "5", itemGeneration: 1 };
+  const nothing = {
+    picture: null,
+    priorPoses: [],
+    nextRoots: [],
+    recentRoots: [],
+    recentPoses: [],
+  };
+  const answer = {
+    ...nothing,
+    picture: { frame: 7, sequence: 1 },
+    recentRoots: [root],
+  };
+  const asked: unknown[] = [];
+  let sequence = 1;
+  movement[BIND_MOVEMENT]((json) => {
+    const request = JSON.parse(json);
+    if (request.op === "picture")
+      return JSON.stringify({ frame: 7, sequence: 1 });
+    asked.push(request);
+    return JSON.stringify({ ...answer, picture: { frame: 7, sequence } });
+  });
+  movement.onSession({
+    itemMeta: mergeWants([movement]),
+    requestRedraw() {},
+  } as unknown as ExtensionSession);
+  expect(movement.movementEvidence(["1"], [], [])).toEqual(nothing);
+  expect(asked).toEqual([]);
+  movement.beforeDraw({ seq: 1 } as ExtensionFrame);
+  for (const refused of [Array(65).fill("2"), ["2".repeat(129)]])
+    expect(movement.movementEvidence(["1"], refused, ["1"])).toEqual(answer);
+  const sent = { op: "evidence", prior: ["1"], next: [], recent: ["1"] };
+  expect(asked).toEqual([sent, sent]);
+  // An answer about an older picture than the drawn one is no evidence.
+  sequence = 0;
+  expect(movement.movementEvidence(["1"], [], ["1"])).toEqual(nothing);
+});

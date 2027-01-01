@@ -1403,6 +1403,14 @@ impl Movement {
             Some("roots") => self.roots(&v["ids"]),
             Some("poses") => self.poses(&v["ids"]),
             Some("bounds") => self.bounds(&v["ids"]),
+            // What a shell checks its grants against, from one displayed picture.
+            Some("evidence") => json!({
+                "picture": self.picture(),
+                "priorPoses": self.poses(&v["prior"]),
+                "nextRoots": self.roots(&v["next"]),
+                "recentRoots": self.roots(&v["recent"]),
+                "recentPoses": self.poses(&v["recent"]),
+            }),
             Some("pick") => array(&v["point"])
                 .and_then(|point| self.hit(point, name(&v["handle"])))
                 .unwrap_or_else(|| json!({})),

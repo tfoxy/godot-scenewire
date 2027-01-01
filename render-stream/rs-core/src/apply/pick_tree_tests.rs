@@ -1376,6 +1376,24 @@ fn movement_bounds_follow_applied_commands_even_under_a_hidden_root() {
     );
     assert_eq!(movement.bounds(&json!(["1", "1"])), json!([]));
     assert_eq!(movement.bounds(&json!(vec!["1"; 65])), json!([]));
+    // The combined answer equals the separate ones, and a refused list costs no other.
+    let many = json!(vec!["1"; 65]);
+    let request = json!({"op":"evidence","prior":["2","missing"],"next":many,"recent":ids});
+    let answer: serde_json::Value =
+        serde_json::from_str(&movement.request(&request.to_string())).unwrap();
+    assert_eq!(
+        answer,
+        json!({
+            "picture": movement.picture(),
+            "priorPoses": movement.poses(&json!(["2", "missing"])),
+            "nextRoots": [],
+            "recentRoots": movement.roots(&ids),
+            "recentPoses": movement.poses(&ids),
+        })
+    );
+    // Item 3 ignores its parents' pose, so it has a root and no pose.
+    assert_eq!(answer["recentRoots"].as_array().unwrap().len(), 3);
+    assert_eq!(answer["recentPoses"].as_array().unwrap().len(), 2);
     scene.seq += 1;
     scene.items.get_mut(&2).unwrap().xform[4] += 20.;
     observe(&mut movement, &scene);

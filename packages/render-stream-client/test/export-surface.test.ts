@@ -39,7 +39,7 @@ PointerTargetResolverOptions RenderStreamPointerTarget RenderStreamPointerTarget
 ColdPayload ResourceDiagnostic ResourceDiagnostics ResourceUnavailableReason
 HintEntry HintLead HintState ResourceHintRecord ResourceHintVariant
 RenderStreamFrameCap RenderStreamFrameCapBounds RenderStreamPacing StaticCacheStats TextureTranscoderOptions
-InputPresentedCallback RenderStreamTapEcho MovementBounds MovementHit MovementPicture MovementPose MovementRoot MovementRow
+InputPresentedCallback RenderStreamTapEcho MovementBounds MovementEvidence MovementHit MovementPicture MovementPose MovementRoot MovementRow
 `
   .trim()
   .split(/\s+/);

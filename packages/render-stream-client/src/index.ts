@@ -80,6 +80,7 @@ export {
 } from "./loop";
 export {
   type MovementBounds,
+  type MovementEvidence,
   type MovementHit,
   type MovementPicture,
   type MovementPose,

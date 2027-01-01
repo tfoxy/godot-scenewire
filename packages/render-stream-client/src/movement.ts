@@ -28,6 +28,15 @@ export interface MovementBounds extends MovementRoot {
   readonly bounds: readonly [number, number, number, number];
 }
 
+/** One displayed picture and what it shows of three lists of items. */
+export interface MovementEvidence {
+  readonly picture: MovementPicture | null;
+  readonly priorPoses: readonly MovementPose[];
+  readonly nextRoots: readonly MovementRoot[];
+  readonly recentRoots: readonly MovementRoot[];
+  readonly recentPoses: readonly MovementPose[];
+}
+
 export interface MovementRow extends MovementPose {
   readonly handle: string;
   readonly generation: number;
@@ -124,6 +133,38 @@ export class MovementReceiver implements RenderStreamExtension {
     if (ids.length > 64 || !this.movementPicture()) return [];
     const poses = this.call({ op: "poses", ids });
     return Array.isArray(poses) ? poses : [];
+  }
+
+  /**
+   * The picture, the poses of `prior`, the roots of `next`, and the roots and poses of
+   * `recent` in one request. Each list answers as in its own method.
+   */
+  movementEvidence(
+    prior: readonly string[],
+    next: readonly string[],
+    recent: readonly string[],
+  ): MovementEvidence {
+    // A list that Rust refuses must not make the whole request too long.
+    const bounded = (ids: readonly string[]) =>
+      ids.length > 64 || ids.some((id) => id.length > 128) ? [] : ids;
+    const found = this.shown
+      ? (this.call({
+          op: "evidence",
+          prior: bounded(prior),
+          next: bounded(next),
+          recent: bounded(recent),
+        }) as MovementEvidence | null)
+      : null;
+    const sequence = found?.picture?.sequence;
+    return found && sequence !== undefined && sequence >= this.shown!.sequence
+      ? found
+      : {
+          picture: null,
+          priorPoses: [],
+          nextRoots: [],
+          recentRoots: [],
+          recentPoses: [],
+        };
   }
 
   /** Omit empty or incomplete subtrees. Ignores local movement and hitboxes. */
