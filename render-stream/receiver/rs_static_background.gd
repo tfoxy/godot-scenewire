@@ -103,9 +103,26 @@ func _check_owner() -> void:
 func bake(source: RID, size: Vector2i, stretch: Transform2D, canvas: Transform2D,
 		clear: Color, mask: int, snap_transforms: int, snap_vertices: int,
 		texture_filter: int, texture_repeat: int, ticket: int) -> bool:
+	# Keep the full-resolution size and host-transform eligibility checks.
+	if size.x < 2 or size.y < 2 or is_zero_approx(stretch.determinant()):
+		return false
+	# The core plans at full presentation size. A receiver backing stretch applies
+	# to the whole picture, including the private canvas and its display quad.
+	var scale: float = _owner.get_meta(&"_scenewire_backing_scale", 1.0)
+	if scale < 1.0:
+		var subviewport := _owner as SubViewport
+		# The owner must cover the full host presentation (no cropped host bars).
+		if subviewport == null or subviewport.size_2d_override != size:
+			return false
+		var scaled_size := Vector2i(floori(size.x * scale), floori(size.y * scale)).maxi(2)
+		var ratio := Vector2(scaled_size) / Vector2(size)
+		stretch = Transform2D.IDENTITY.scaled(ratio) * stretch
+		size = scaled_size
+	# At a tiny backing scale, a small determinant can still be invertible.
+	var determinant := stretch.determinant()
 	# Godot skips one-pixel targets. Never acknowledge a draw it cannot perform.
-	if DisplayServer.get_name() == "headless" or size.x < 2 or size.y < 2 or not source.is_valid() \
-			or is_zero_approx(stretch.determinant()) or not _supports_owner() \
+	if DisplayServer.get_name() == "headless" or not source.is_valid() \
+			or determinant == 0.0 or not is_finite(1.0 / determinant) or not _supports_owner() \
 			or not _owner.get_final_transform().is_equal_approx(stretch) \
 			or Vector2i(_owner.get_texture().get_size()) != size:
 		return false

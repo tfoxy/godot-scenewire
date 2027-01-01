@@ -5,6 +5,8 @@ extends SceneTree
 ##   godot --headless --path receiver --script res://tests/receiver_selftest.gd
 ## For the rendered card check alone, use a private 1260 x 720 window and pass
 ## -- --movement-pixels. The other window tests require headless, synchronous resizing.
+## For a rendered SubViewport replay, pass -- --subviewport-scale=0.5 and the usual
+## RS_RECEIVER_RECORDING, RS_RECEIVER_STORE_DIR, RS_RECEIVER_OUT and RS_RECEIVER_SHOT_SEQS.
 ##
 ##   1. every glue script at res:// loads and compiles (a parse error or a typed-GDScript warning,
 ##      which project.godot levels as an error, fails the load and prints a script diagnostic the
@@ -48,6 +50,22 @@ func _init() -> void:
 
 
 func _run_checks() -> void:
+	for arg: String in OS.get_cmdline_user_args():
+		if arg.begins_with("--subviewport-scale="):
+			var scale: float = arg.get_slice("=", 1).to_float()
+			if DisplayServer.get_name() == "headless" or not is_finite(scale) or scale <= 0.0 or scale > 1.0:
+				_fail("SubViewport replay requires rendering and a backing scale in (0, 1]")
+				_report_checks()
+				return
+			var host := SubViewport.new()
+			host.size = root.size
+			host.world_2d = World2D.new()
+			host.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+			root.add_child(host)
+			var view := preload("res://receiver.gd").new()
+			view.backing_scale = scale
+			host.add_child(view)
+			return
 	if "--movement-pixels" in OS.get_cmdline_user_args():
 		if DisplayServer.get_name() == "headless":
 			_fail("movement pixels require a rendered window")
@@ -1008,6 +1026,15 @@ func _check_host_letterbox_presentation(subviewport: bool) -> void:
 	declaration["stretch"] = {"mode": "canvas_items", "aspect": "keep", "scale_mode": "fractional"}
 	session["blocks"][2] = [0, 0, 640, 360]
 	session["blocks"][3] = [1.5, 0, 0, 1.5, 0, 30]
+	var transaction: Dictionary = fixture["records"][1]
+	var items: Array = transaction["meta"]["items"]
+	var floats: Array = transaction["blocks"][0]
+	for index: int in items.size():
+		items[index]["custom_rect"] = true
+		floats[18 * index + 14] = 110 if index == 0 else 1000
+		floats[18 * index + 15] = 20
+		floats[18 * index + 16] = 20
+		floats[18 * index + 17] = 20
 	var saved_size: Vector2i = root.size
 	root.size = Vector2i(960, 600)
 	var target: Viewport = root
@@ -1022,6 +1049,9 @@ func _check_host_letterbox_presentation(subviewport: bool) -> void:
 	var applier := RsRustApplier.new(RID(), RID())
 	var accepted: Dictionary = applier.accept_session(_tap_record(session), 0)
 	var errors: PackedStringArray = accepted["errors"]
+	var applied: Dictionary = applier.accept(_tap_record(transaction), 0)
+	var apply_errors: PackedStringArray = applied["errors"]
+	errors.append_array(apply_errors)
 	_checked += 1
 	if not errors.is_empty():
 		_fail("barred host fixture rejected: %s" % errors)
@@ -1029,16 +1059,25 @@ func _check_host_letterbox_presentation(subviewport: bool) -> void:
 		view.set("_applier", applier)
 		view.set("_last_applied_frame", 1)
 		var blocks: Array = accepted["record"]["blocks"]
+		var native: Object = applier.get("_core")
+		native.call("set_hit_filters", PackedInt32Array([1, 2, 3, 4, 5]), PackedByteArray([1, 1, 1, 1, 1]))
 		var events: Array[Dictionary] = []
 		view.live_client().tapped.connect(func(screen: Vector2, item: int, game: Vector2) -> void:
 			events.append({"screen": screen, "item": item, "game": game})
 		)
 		# Re-adoption on reconnect must retain the crop and margin-free canvas transform.
-		for adoption: int in 2:
+		view._adopt_presentation(declaration, blocks)
+		for scale: float in [1.0, 0.5, 1.0]:
+			view.backing_scale = scale
+			_checked += 1
+			var expected_target := Vector2i(Vector2(960, 540) * scale) if subviewport else Vector2i(960, 600)
+			var actual_target: Vector2i = (target as SubViewport).size if subviewport else root.size
+			if actual_target != expected_target:
+				_fail("barred host target size at scale %s (SubViewport=%s): %s" % [scale, subviewport, actual_target])
 			view._adopt_presentation(declaration, blocks)
 			_checked += 1
 			if target.get_visible_rect().size != Vector2(960, 540):
-				_fail("barred host target includes host bars (SubViewport=%s, adoption=%d): %s" % [subviewport, adoption, target.get_visible_rect()])
+				_fail("barred host target includes host bars (SubViewport=%s, scale=%s): %s" % [subviewport, scale, target.get_visible_rect()])
 			var outside: Vector2 = Vector2(100, -10)
 			_checked += 1
 			if target.get_visible_rect().has_point(target.global_canvas_transform * outside):
@@ -1046,7 +1085,7 @@ func _check_host_letterbox_presentation(subviewport: bool) -> void:
 			_checked += 1
 			if not (target.global_canvas_transform * Vector2(120, 30)).is_equal_approx(Vector2(180, 45)):
 				_fail("barred host crop did not remove host margin (SubViewport=%s)" % subviewport)
-			var input_pixel: Vector2 = Vector2(180, 45) if subviewport else Vector2(180, 75)
+			var input_pixel: Vector2 = Vector2(180, 45) * scale if subviewport else Vector2(180, 75)
 			var inside: Vector2 = target.get_final_transform().affine_inverse() * input_pixel
 			_checked += 1
 			if not inside.is_equal_approx(Vector2(120, 30)):
@@ -1069,7 +1108,7 @@ func _check_host_letterbox_presentation(subviewport: bool) -> void:
 				var screen: Vector2 = tapped.get("screen", Vector2.ZERO)
 				var game: Vector2 = tapped.get("game", Vector2.ZERO)
 				_checked += 1
-				if events.size() != before + 1 or not screen.is_equal_approx(Vector2(180, 75)) or not game.is_equal_approx(Vector2(180, 75)):
+				if events.size() != before + 1 or tapped.get("item") != 1 or not screen.is_equal_approx(Vector2(180, 75)) or not game.is_equal_approx(Vector2(180, 75)):
 					_fail("barred host tap lost full presentation coordinates (SubViewport=%s): %s" % [subviewport, events])
 	view.free()
 	if subviewport:
@@ -1768,6 +1807,59 @@ func _check_subviewport_presentation() -> void:
 	_checked += 1
 	if not (host.get_final_transform() * Vector2(120, 30)).is_equal_approx(Vector2(60, 15)):
 		_fail("SubViewport receiver did not apply the host presentation transform locally")
+	# Also accept the scale before session adoption, including disabled stretch.
+	for mode: String in ["canvas_items", "disabled"]:
+		var scaled_host := SubViewport.new()
+		scaled_host.size = Vector2i(960, 540)
+		root.add_child(scaled_host)
+		var scaled_view := InputView.new()
+		scaled_view.backing_scale = 0.5
+		if mode == "disabled":
+			scaled_host.size = Vector2i(800, 450)
+			scaled_host.size_2d_override = Vector2i(960, 540)
+			scaled_host.size_2d_override_stretch = true
+			scaled_host.global_canvas_transform = Transform2D(0.0, Vector2(12, 20))
+			session["logical_size"] = [960, 540]
+			session["stretch"]["mode"] = mode
+			blocks[2] = PackedFloat32Array([0, 0, 960, 540])
+			blocks[3] = PackedFloat32Array([1, 0, 0, 1, 0, 0])
+		var unscaled_size: Vector2i = scaled_host.size
+		var unscaled_override: Vector2i = scaled_host.size_2d_override
+		var unscaled_stretch: bool = scaled_host.size_2d_override_stretch
+		scaled_host.add_child(scaled_view)
+		scaled_view._adopt_presentation(session, blocks)
+		for scale: float in [0.5, 0.333, 0.999999999, 0.001, 1.0]:
+			scaled_view.backing_scale = scale
+			var expected := unscaled_size if scale == 1.0 else Vector2i(floori(960 * scale), floori(540 * scale)).maxi(2)
+			_checked += 1
+			if scaled_host.size != expected or scaled_host.get_visible_rect().size != Vector2(960, 540):
+				_fail("SubViewport %s scale %s: incorrect target or visible rect %s / %s" % [mode, scale, scaled_host.size, scaled_host.get_visible_rect()])
+		for invalid: float in [0.0, -1.0, 1.01, INF, NAN]:
+			scaled_view.backing_scale = invalid
+			_checked += 1
+			if scaled_view.backing_scale != 1.0 or scaled_host.size != unscaled_size:
+				_fail("SubViewport %s accepted invalid scale %s" % [mode, invalid])
+		_checked += 1
+		if scaled_host.size_2d_override != unscaled_override or scaled_host.size_2d_override_stretch != unscaled_stretch:
+			_fail("SubViewport %s did not restore unscaled sizing" % mode)
+		var unscaled_transform := scaled_host.global_canvas_transform
+		var unscaled_oversampling := scaled_host.get_oversampling()
+		scaled_view.backing_scale = 0.5
+		scaled_view.free()
+		_checked += 1
+		if scaled_host.size != unscaled_size or scaled_host.size_2d_override != unscaled_override or scaled_host.size_2d_override_stretch != unscaled_stretch or scaled_host.global_canvas_transform != unscaled_transform or scaled_host.get_oversampling() != unscaled_oversampling:
+			_fail("SubViewport %s did not restore owner on scaled receiver exit" % mode)
+		for initial_scale: float in [1.0, 0.5]:
+			var replacement := InputView.new()
+			replacement.backing_scale = initial_scale
+			scaled_host.add_child(replacement)
+			replacement._adopt_presentation(session, blocks)
+			replacement.backing_scale = 1.0
+			_checked += 1
+			if scaled_host.size != unscaled_size or scaled_host.size_2d_override != unscaled_override or scaled_host.size_2d_override_stretch != unscaled_stretch or scaled_host.get_oversampling() != unscaled_oversampling:
+				_fail("SubViewport %s replacement at %s did not restore full resolution" % [mode, initial_scale])
+			replacement.free()
+		scaled_host.free()
 	root.content_scale_mode = before_mode
 	root.content_scale_size = before_size
 	host.free()

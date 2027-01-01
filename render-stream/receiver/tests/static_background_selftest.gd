@@ -9,12 +9,14 @@ class View extends "res://receiver.gd":
 	const FRAMES := [3, 4, 5, 6, 7, 9, 10, 11, 12, 13, 14, 15, 16, 17, 19]
 	var checked: Array[int] = []
 	var failures := 0
+	var checks := 0
 	var sky: PackedByteArray
 	var figure: PackedByteArray
 	var empty_burst: PackedByteArray
 	var opaque_target: RID
 
 	func _check(label: String, ok: bool) -> void:
+		checks += 1
 		if not ok:
 			printerr("[static-background] failed: ", label)
 			failures += 1
@@ -28,6 +30,26 @@ class View extends "res://receiver.gd":
 		var stats := static_background_stats()
 		var roots: Array = stats.get("roots", [])
 		return str(roots[0]["state"]) if roots.size() == 1 else ""
+
+	func _check_tiny_bake() -> void:
+		# A valid 2x2 target can have a stretch determinant below CMP_EPSILON.
+		var owner := SubViewport.new()
+		owner.size = Vector2i(2, 2)
+		owner.size_2d_override = Vector2i(960, 540)
+		owner.size_2d_override_stretch = true
+		owner.transparent_bg = true
+		owner.set_meta(&"_scenewire_backing_scale", 0.001)
+		get_tree().root.add_child(owner)
+		var canvas := RenderingServer.canvas_create()
+		var baker := RsRustApplier.Background.new(RefCounted.new(), owner)
+		var baked: bool = baker.bake(canvas, Vector2i(960, 540), Transform2D.IDENTITY, Transform2D.IDENTITY,
+			Color.TRANSPARENT, 0xffffffff, 2, 2, RenderingServer.CANVAS_ITEM_TEXTURE_FILTER_NEAREST,
+			RenderingServer.CANVAS_ITEM_TEXTURE_REPEAT_DISABLED, 1)
+		await RenderingServer.frame_post_draw
+		_check("960x540 at 0.001 bakes a 2x2 target", baked and RenderingServer.viewport_get_update_mode(baker._target) == RenderingServer.VIEWPORT_UPDATE_DISABLED)
+		baker.release()
+		RenderingServer.free_rid(canvas)
+		owner.free()
 
 	func check_hello() -> void:
 		var client := live_client()
@@ -121,6 +143,27 @@ class View extends "res://receiver.gd":
 				_check("translucent background", alpha > 0.0 and alpha < 1.0)
 				sky = current
 				_check("no draw failures", RsWire.as_int(background.get("failedDraws", -1)) == 0)
+				await _check_tiny_bake()
+				for scale: float in [0.5, 1.0]:
+					backing_scale = scale
+					_check("scale %s releases old target" % scale, _state().is_empty() and not _applier._background._target.is_valid())
+					await RenderingServer.frame_post_draw
+					var live := _picture("scale-%s-live" % scale)
+					var expected := Vector2i(Vector2(640, 360) * scale)
+					_check("scale %s target size" % scale, live.get_size() == expected)
+					var bakes: int = RsWire.as_int(static_background_stats()["totals"]["bakes"])
+					_check("scale %s apply" % scale, not _applier.apply_state(_cache).has("error"))
+					await RenderingServer.frame_post_draw
+					await RenderingServer.frame_post_draw
+					var held := _picture("scale-%s-held" % scale)
+					var region := Rect2i(Vector2i.ZERO, Vector2i(Vector2(SKY.size) * scale))
+					_check("scale %s held picture equals live" % scale, held.get_size() == expected and held.get_region(region).get_data() == live.get_region(region).get_data())
+					var scaled_stats := static_background_stats()
+					_check("scale %s fresh bake" % scale, _state() == "baked" and RsWire.as_int(scaled_stats["totals"]["bakes"]) == bakes + 1)
+					var target: RID = _applier._background._target
+					_check("scale %s cached target size" % scale, target.is_valid() and RenderingServer.texture_2d_get(RenderingServer.viewport_get_texture(target)).get_size() == expected)
+					_check("scale %s no draw failures" % scale, RsWire.as_int(scaled_stats["background"]["failedDraws"]) == 0)
+					sky = held.get_region(region).get_data()
 				get_viewport().msaa_2d = Viewport.MSAA_2X
 				_check("apply with MSAA", not _applier.apply_state(_cache).has("error"))
 				_check("MSAA releases hold", _state().is_empty())
@@ -135,7 +178,7 @@ class View extends "res://receiver.gd":
 			17:
 				_check("second hold", current == sky)
 				# Resize without another apply. The old image must disappear immediately.
-				get_window().size = Vector2i(512, 320)
+				(get_viewport() as SubViewport).size = Vector2i(512, 320)
 				await RenderingServer.frame_post_draw
 				var resized := _picture("resized")
 				_check("owner resized", resized.get_size() == Vector2i(512, 320))
@@ -155,7 +198,7 @@ class View extends "res://receiver.gd":
 		if failures:
 			_quit(1)
 			return
-		print("[static-background] passed ", RenderingServer.get_current_rendering_method())
+		print("[static-background] passed ", RenderingServer.get_current_rendering_method(), " (", checks, " checks)")
 		super()
 
 
@@ -164,8 +207,14 @@ func _initialize() -> void:
 	probe.check_hello()
 	var view := View.new()
 	view.failures = probe.failures
+	view.checks = probe.checks
 	probe.free()
 	# This session has no canvas2d grant and both host snap flags are off.
-	root.snap_2d_transforms_to_pixel = true
+	var host := SubViewport.new()
+	host.size = Vector2i(640, 360)
+	host.world_2d = World2D.new()
+	host.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+	host.snap_2d_transforms_to_pixel = true
 	view.static_background = false
-	root.add_child.call_deferred(view)
+	host.add_child(view)
+	root.add_child.call_deferred(host)

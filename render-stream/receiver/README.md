@@ -528,6 +528,18 @@ host bars; the presenter must uniformly fit this texture over a black background
 viewport under a `SubViewportContainer` with `stretch` enabled, which prevents manual sizing.
 Input forwarded to this viewport is localized by its margin-free transform and still emits full
 host presentation coordinates. It never changes an ancestor window's stretch.
+
+Set the receiver's `backing_scale` to a finite number in (0, 1] before starting or during
+play to reduce the SubViewport's render target resolution. Invalid assignments are ignored.
+For example, 0.5 allocates half of the host content width and height, rounded down to whole
+pixels (at least two per axis). The visible rect retains the unscaled content size, and canvas
+coordinates and input emitted by the receiver remain in full presentation pixels. Events
+forwarded with `SubViewport.push_input(event)` use scaled render target pixels. Use
+`push_input(event, true)` to forward events already localized to the viewport's visible rect. This also
+works with disabled host stretch; returning to the default 1.0 restores the original sizing
+behavior. Static backgrounds are baked again at the new resolution. `backing_scale` has no
+effect when the receiver draws directly into a window, including with `fit_presentation`.
+
 A pack that previously fitted a `SubViewport`
 should remove that viewport and its texture presenter, mount the receiver directly in the
 window, and enable `fit_presentation`. Keep any pack UI in the same content coordinate

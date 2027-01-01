@@ -275,6 +275,17 @@ signal input_presented(run: int, seq: int, tap_us: int, present_us: int, basis: 
 ## Fits the host content rect with letterbox, directly in the window's render target.
 @export var fit_presentation: bool = false
 
+## Render a hosted SubViewport at a fraction of the host content resolution.
+## The visible rect and emitted input remain in full presentation pixels.
+## Plain SubViewport.push_input(event) takes render target pixels.
+@export var backing_scale: float = 1.0:
+	set(value):
+		if not is_finite(value) or value <= 0.0 or value > 1.0 or value == backing_scale:
+			return
+		backing_scale = value
+		if _presentation_done and is_inside_tree():
+			_apply_subviewport_scale()
+
 const SCHEMA: String = "render-stream-receiver-applied/7"
 const EXIT_OK: int = 0
 const EXIT_USAGE: int = 2
@@ -1405,6 +1416,8 @@ var _host_content_rect: Rect2 = Rect2()
 var _host_content_size: Vector2i = Vector2i.ZERO
 var _presentation_fitted: bool = false
 var _presentation_space_viewport: bool = false
+var _subviewport_mode: String = ""
+var _unscaled_subviewport: Dictionary = {}
 
 
 func _adopt_presentation(session_viewport: Dictionary, blocks: Array) -> void:
@@ -1425,8 +1438,10 @@ func _adopt_presentation(session_viewport: Dictionary, blocks: Array) -> void:
 		# Recover the integer target from float32 stretch products on either side of it.
 		_host_content_size = Vector2i(_host_content_rect.size.round())
 	if _presentation_done:
-		if _presentation_space_viewport:
+		if _presentation_fitted:
 			_fit_host_content()
+		else:
+			_apply_subviewport_scale()
 		return
 	_presentation_done = true
 	var stretch: Dictionary = session_viewport["stretch"]
@@ -1446,9 +1461,11 @@ func _adopt_presentation(session_viewport: Dictionary, blocks: Array) -> void:
 		var visible_size: Vector2 = window.get_visible_rect().size
 		_viewport_report["size"] = [int(visible_size.x), int(visible_size.y)]
 		_viewport_report["stretch_applied"] = true
-	elif window == null and mode == "canvas_items" and _sabotage != "ignore-presentation":
-		_fit_host_content()
-		_viewport_report["stretch_applied"] = true
+	elif window == null and mode != "viewport" and _sabotage != "ignore-presentation":
+		_subviewport_mode = mode
+		_apply_subviewport_scale()
+		if mode == "canvas_items":
+			_viewport_report["stretch_applied"] = true
 	elif window != null and mode == "canvas_items" and _sabotage != "ignore-presentation":
 		var aspect_name: String = stretch["aspect"]
 		var scale_mode: String = stretch["scale_mode"]
@@ -1491,17 +1508,64 @@ func _adopt_presentation(session_viewport: Dictionary, blocks: Array) -> void:
 		_log("session: window %s, presentation_size %s: presentation-mismatch (still drawn)" % [str(window_size), str(presentation_size)])
 	# Compared as float32, the wire's own precision.
 	var declared: float = session_viewport["font_oversampling"]
-	var pair := PackedFloat32Array([oversampling, declared])
+	# Compare the unscaled oversampling. The backing stretch deliberately changes
+	# Godot's automatic font oversampling.
+	var check_oversampling: float = _unscaled_subviewport.get("oversampling", oversampling)
+	var pair := PackedFloat32Array([check_oversampling, declared])
 	if pair[0] != pair[1]:
 		mismatch = true
 		_unsupported.append({"seq": null, "item": null, "name": "viewport", "reason": "oversampling-mismatch"})
-		_log("session: oversampling %s, font_oversampling %s: oversampling-mismatch (still drawn)" % [str(oversampling), str(declared)])
+		_log("session: oversampling %s, font_oversampling %s: oversampling-mismatch (still drawn)" % [str(check_oversampling), str(declared)])
 	_viewport_report["presentation_check"] = "mismatch" if mismatch else "ok"
+
+
+## Disabled stretch normally leaves the owner's sizing alone. Restore those settings
+## when the scale returns to 1; canvas_items instead restores the fitted host content.
+func _apply_subviewport_scale() -> void:
+	if _subviewport_mode == "":
+		return
+	var subviewport: SubViewport = get_viewport() as SubViewport
+	if subviewport == null:
+		return
+	if backing_scale < 1.0:
+		if _unscaled_subviewport.is_empty():
+			if _subviewport_mode == "canvas_items":
+				# The full-resolution fit clears any owner's override.
+				subviewport.size_2d_override = Vector2i.ZERO
+			_unscaled_subviewport = {
+				"size": subviewport.size,
+				"override": subviewport.size_2d_override,
+				"stretch": subviewport.size_2d_override_stretch,
+				"transform": subviewport.global_canvas_transform,
+				"oversampling": subviewport.get_oversampling(),
+			}
+		_presentation_space_viewport = true
+		_fit_host_content(backing_scale)
+	else:
+		_restore_subviewport_scale(subviewport)
+	_viewport_report["oversampling"] = subviewport.get_oversampling()
+
+
+func _restore_subviewport_scale(subviewport: SubViewport) -> void:
+	_presentation_space_viewport = _subviewport_mode == "canvas_items"
+	if subviewport.has_meta(&"_scenewire_backing_scale"):
+		subviewport.remove_meta(&"_scenewire_backing_scale")
+	if not _unscaled_subviewport.is_empty():
+		subviewport.size_2d_override_stretch = _unscaled_subviewport["stretch"]
+		if not _presentation_space_viewport:
+			subviewport.size_2d_override = _unscaled_subviewport["override"]
+			subviewport.size = _unscaled_subviewport["size"]
+			subviewport.global_canvas_transform = _unscaled_subviewport["transform"]
+			var visible_size: Vector2 = subviewport.get_visible_rect().size
+			_viewport_report["size"] = [int(visible_size.x), int(visible_size.y)]
+		_unscaled_subviewport.clear()
+	if _presentation_space_viewport:
+		_fit_host_content()
 
 
 ## Crop at the render target, so the session clear and every canvas layer stay out of bars.
 ## A scaled presentation keeps its margin in _presentation_xform for picking.
-func _fit_host_content() -> void:
+func _fit_host_content(scale: float = 1.0) -> void:
 	var viewport: Viewport = get_viewport()
 	var window: Window = viewport as Window
 	if window != null:
@@ -1510,8 +1574,15 @@ func _fit_host_content() -> void:
 		var subviewport: SubViewport = viewport as SubViewport
 		# A SubViewport has no window attach rect: expose only the content-sized
 		# texture. Its presenter owns the uniform fit and black background.
-		subviewport.size_2d_override = Vector2i.ZERO
-		subviewport.size = _host_content_size
+		if scale < 1.0:
+			# The background baker receives the unscaled size and transform from the core.
+			subviewport.set_meta(&"_scenewire_backing_scale", scale)
+			subviewport.size_2d_override = _host_content_size
+			subviewport.size_2d_override_stretch = true
+			subviewport.size = Vector2i(floori(_host_content_size.x * scale), floori(_host_content_size.y * scale)).maxi(2)
+		else:
+			subviewport.size_2d_override = Vector2i.ZERO
+			subviewport.size = _host_content_size
 	var content_xform: Transform2D = _presentation_xform
 	content_xform.origin -= _host_content_rect.position
 	viewport.global_canvas_transform = content_xform
@@ -4464,6 +4535,9 @@ func _exit_tree() -> void:
 			_client.close(1000, "tree-exit")
 		_rigid3d.clear()
 	_dispose_applier()
+	var subviewport := get_viewport() as SubViewport
+	if subviewport != null and not _unscaled_subviewport.is_empty():
+		_restore_subviewport_scale(subviewport)
 
 
 func _dispose_applier() -> void:
