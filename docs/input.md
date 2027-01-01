@@ -718,8 +718,9 @@ record carries target fields), `"press"` or `"all"` with a `resolveTarget` (see
 - Positions are rounded to 0.01 px and clamped to the coord range; `relative` is the sum of the
   rounded position steps, so a host summing `relative` lands on `position`.
 - Every press calls `preventDefault()` and focuses the stage (`focus` option, default on; a stage
-  without a `tabindex` gets `tabindex="-1"`, removed on dispose), so a form control left focused
-  cannot keep the keyboard capture's text-entry guard engaged. `touchAction` (default on) sets
+  without a `tabindex` gets `tabindex="-1"` and the inline style `outline-style: none`, both undone
+  on dispose), so a form control left focused cannot keep the keyboard capture's text-entry guard
+  engaged. A stage the page made focusable keeps its focus outline. `touchAction` (default on) sets
   `touch-action: none`; `contextMenu` (default on) suppresses the stage's context menu.
 - A wheel event off picture or while disabled is neither forwarded nor prevented. Ctrl+wheel is
   always prevented; `pinch: "drop"` (default) forwards nothing, `pinch: "magnify"` sends

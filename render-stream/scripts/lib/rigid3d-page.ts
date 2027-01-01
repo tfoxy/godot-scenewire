@@ -5,7 +5,7 @@ import { build } from "esbuild";
 
 export const root = resolve(import.meta.dirname, "../../..");
 const html = `<!doctype html><style>body { margin: 0 } canvas { display: block;
-  width: 640px; height: 360px; outline: none }</style><canvas></canvas><script type="module" src="/page.js"></script>`;
+  width: 640px; height: 360px }</style><canvas></canvas><script type="module" src="/page.js"></script>`;
 
 /** The page's files by path. `core` is what build-web.sh --world3d built. */
 export async function pageFiles(core: string) {

@@ -441,6 +441,28 @@ describe("pointer capture: mouse buttons", () => {
   });
 });
 
+describe("pointer capture: focus outline", () => {
+  it.each([
+    ["turns it off on a stage it made focusable", {}, null, "none"],
+    ["keeps it on a stage the page made focusable", {}, "0", "dotted"],
+    ["keeps it with focus: false", { focus: false }, null, "dotted"],
+  ])("%s", (_, options, tabIndex, during) => {
+    const stage = document.createElement("canvas");
+    stage.style.outlineStyle = "dotted";
+    if (tabIndex !== null) stage.setAttribute("tabindex", tabIndex);
+    const sink = { push: () => {} };
+    const capture = createPointerCapture({
+      stage,
+      map: letterbox,
+      sink,
+      ...options,
+    });
+    expect(stage.style.outlineStyle).toBe(during);
+    capture.dispose();
+    expect(stage.style.outlineStyle).toBe("dotted");
+  });
+});
+
 describe("pointer capture: motion", () => {
   it("coalesces motion once per frame with relative summed and flushes before a press", () => {
     const h = harness();

@@ -134,7 +134,7 @@ export interface PointerStageLike {
   getAttribute?(name: string): string | null;
   setAttribute?(name: string, value: string): void;
   removeAttribute?(name: string): void;
-  style?: { touchAction: string };
+  style?: { touchAction: string; outlineStyle?: string };
 }
 
 /** Why an event was not forwarded. */
@@ -219,7 +219,8 @@ export interface PointerCaptureOptions {
    * Focus the stage on every press (default true). The press's `preventDefault` cancels the
    * browser's own focus move, and a form control left focused would keep the keyboard capture's
    * text-entry guard engaged; give the keyboard capture this element as its `stage`. A stage with
-   * no `tabindex` gets `tabindex="-1"` (removed on dispose).
+   * no `tabindex` gets `tabindex="-1"` and no focus outline until dispose: a browser can draw one
+   * after a focus by script. A stage the page made focusable keeps its outline.
    */
   focus?: boolean;
   /**
@@ -1412,7 +1413,11 @@ export function createPointerCapture(
     focusStage &&
     stage.getAttribute?.("tabindex") == null &&
     typeof stage.setAttribute === "function";
-  if (addedTabIndex) stage.setAttribute?.("tabindex", "-1");
+  const previousOutlineStyle = stage.style?.outlineStyle;
+  if (addedTabIndex) {
+    stage.setAttribute?.("tabindex", "-1");
+    if (stage.style) stage.style.outlineStyle = "none";
+  }
 
   const stageListeners: [string, Listener][] = [
     ["pointerdown", onPointerDown],
@@ -1541,7 +1546,10 @@ export function createPointerCapture(
       visibility?.removeEventListener("visibilitychange", onVisibility);
       if (setTouchAction && stage.style)
         stage.style.touchAction = previousTouchAction ?? "";
-      if (addedTabIndex) stage.removeAttribute?.("tabindex");
+      if (addedTabIndex) {
+        stage.removeAttribute?.("tabindex");
+        if (stage.style) stage.style.outlineStyle = previousOutlineStyle ?? "";
+      }
     },
     stats(): PointerCaptureStats {
       return {
