@@ -102,6 +102,7 @@ export {
   type RecordKind,
   type RenderStreamRecorder,
 } from "./recorder";
+export { ResourceMemory } from "./resource-memory";
 export {
   computeSpreadItem,
   containerHAlignFactor,

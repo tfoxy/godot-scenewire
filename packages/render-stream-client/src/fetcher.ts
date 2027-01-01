@@ -30,11 +30,25 @@
 // arriving over a shared, slow link is never cut off mid-way. Progress is the response, each
 // streamed chunk, and each `progress()` call of a request that reports its whole-body reads.
 //
+// With a `memory` (`ResourceMemory`), a file it holds is not requested: it enters the buffered
+// bodies as a worker body whose digest is its name, needing no request place, under the same byte
+// bound and staging order. A fetched body goes in once the receiver accepted it under its hash
+// (`stage_error` null). A worker body is taken over as it is; a streamed one is copied once beside
+// the staging writes. The stored bytes are only ever read.
+//
 // The request is injectable: the client passes its transport's `fetchResource`, and the harness passes
 // its own `fetch` with the token, the cache mode its sabotages need and the response headers its
 // evidence records.
 
 import type { StagingStream } from "./core";
+import {
+  fits,
+  forget,
+  holds,
+  keep,
+  type ResourceMemory,
+  recall,
+} from "./resource-memory";
 import { ResourceWorkerError } from "./resource-worker";
 import { type DigestPath, type StagingSample, stagingSample } from "./staging";
 
@@ -54,7 +68,7 @@ export interface ResourceResponse {
   workerHashMs?: number;
   /** SHA-256 of the worker-owned body, computed before ownership was transferred. */
   workerDigest?: string;
-  workerDigestPath?: Exclude<DigestPath, "wasm">;
+  workerDigestPath?: Exclude<DigestPath, "wasm" | "memory">;
 }
 
 /** `GET <path>`, aborted through `signal` (the fetcher's stall timeout, or `abort`).
@@ -92,6 +106,8 @@ export interface FetchResult {
   streamed?: boolean;
   /** The complete worker body stopped being wanted before staging and was released. */
   discarded?: boolean;
+  /** The body came from the `memory`: no request was made. */
+  fromMemory?: boolean;
 }
 
 /** A GET's structured result: `ok` (a 200 body), `missing` (the host does not hold the payload:
@@ -146,6 +162,11 @@ export interface LiveFetcherOptions {
    * whole-body GET complete unseen, as the harness's evidence expects). The client sets it, so a
    * superseded worker download stops instead of reading its whole body outside admission. */
   abortOnCancel?: boolean;
+  /** Files kept from this and earlier receivers. With it, `onBody` must not change or transfer
+   * `r.data`, which may be the stored bytes. */
+  memory?: ResourceMemory;
+  /** A file of this length is served from the `memory`. */
+  onMemoryHit?: (bytes: number) => void;
 }
 
 const us = (): number => Math.round(performance.now() * 1000);
@@ -232,6 +253,8 @@ export class LiveFetcher {
   private readonly abortOnCancel: boolean;
   private readonly stager: LiveFetcherOptions["stager"];
   private readonly wholeBody: LiveFetcherOptions["wholeBody"];
+  private readonly memory: ResourceMemory | undefined;
+  private readonly onMemoryHit: LiveFetcherOptions["onMemoryHit"];
   private readonly sliceBytes: number;
   private readonly yieldTask: () => Promise<void>;
 
@@ -260,6 +283,8 @@ export class LiveFetcher {
     this.retry = options.retry;
     this.wanted = options.wanted;
     this.wholeBody = options.wholeBody;
+    this.memory = options.memory;
+    this.onMemoryHit = options.onMemoryHit;
     this.sliceBytes = Math.max(1, options.sliceBytes ?? DEFAULT_SLICE_BYTES);
     this.yieldTask = options.yieldTask ?? yieldTask;
   }
@@ -288,7 +313,7 @@ export class LiveFetcher {
       this.failed ||
       this.queue.length > 0 ||
       this.proofQueue.length > 0 ||
-      !this.canIssue()
+      !(this.memory?.[holds](hash) ? this.roomToBuffer() : this.canIssue())
     )
       return false;
     const retry = this.retries.get(hash);
@@ -433,10 +458,18 @@ export class LiveFetcher {
   }
 
   private canIssue(): boolean {
-    return (
-      this.inFlight.size < this.maxInFlight &&
-      (this.buffered.size === 0 || this.bufferedBytes < MAX_BUFFERED_BYTES)
-    );
+    return this.inFlight.size < this.maxInFlight && this.roomToBuffer();
+  }
+
+  private roomToBuffer(): boolean {
+    return this.buffered.size === 0 || this.bufferedBytes < MAX_BUFFERED_BYTES;
+  }
+
+  /** A harness's wait before a request, started by the first one that could go out. */
+  private delayed(): boolean {
+    if (this.delayMs > 0 && this.delayUntil < 0)
+      this.delayUntil = performance.now() + this.delayMs;
+    return this.delayUntil >= 0 && performance.now() < this.delayUntil;
   }
 
   /** Worker completions refill the wire between tasks, independently of frame polling. */
@@ -463,11 +496,20 @@ export class LiveFetcher {
   }
 
   private pumpClass(queue: string[], proof: boolean): void {
-    while (!this.failed && queue.length > 0 && this.canIssue()) {
-      if (this.delayMs > 0 && this.delayUntil < 0)
-        this.delayUntil = performance.now() + this.delayMs;
-      if (this.delayUntil >= 0 && performance.now() < this.delayUntil) break;
-      const hash = queue.shift() as string;
+    let at = 0;
+    while (!this.failed && at < queue.length) {
+      const hash = queue[at];
+      const held = this.memory?.[holds](hash) === true;
+      const ready = held
+        ? this.roomToBuffer()
+        : this.canIssue() && !this.delayed();
+      if (!ready) {
+        // A held file needs no request place: look past a miss that waits for one.
+        if (held || this.memory === undefined || !this.roomToBuffer()) break;
+        at++;
+        continue;
+      }
+      queue.splice(at, 1);
       if (!this.inFlight.has(hash)) this.issue(hash, false, 0, proof);
     }
     // Hint retries are started by `prefetch`, so its idle gate and priority still apply.
@@ -494,7 +536,7 @@ export class LiveFetcher {
   ): void {
     const gen = this.generation;
     const wholeBody = this.wholeBody?.(hash) === true;
-    this.delayUntil = -1;
+    const remembered = this.memory?.[recall](hash);
     const r: FetchResult = {
       hash,
       status: null,
@@ -514,10 +556,7 @@ export class LiveFetcher {
     // The stall timeout: restarted by every sign of progress, so it fires only after
     // `timeoutMs` with none.
     let stalled = false;
-    let timer = setTimeout(() => {
-      stalled = true;
-      abort.abort();
-    }, this.timeoutMs);
+    let timer: ReturnType<typeof setTimeout> | undefined;
     let over = false;
     const progress = (): void => {
       if (stalled || over) return;
@@ -534,6 +573,30 @@ export class LiveFetcher {
         this.buffered.get(hash)?.entry === entry);
     let fromWorker = false;
     let handledBody = false;
+    /** The request function threw: the request cannot be made at all (a configuration error). */
+    let unmade = false;
+    /** The fetched body to keep, and the digest a worker computed of it. */
+    let fetched: (() => Uint8Array | null) | null = null;
+    let digest: string | undefined;
+    /** Once the receiver gave its verdict: keeps a body it checked against `hash` and accepted,
+     * or forgets a held one it refused, so that the next receiver asks the host. */
+    const account = (): void => {
+      if (this.memory === undefined || r.error !== "" || r.discarded) return;
+      const refused = r.transcodeFailure !== undefined || !!r.stage_error;
+      if (r.fromMemory) {
+        if (refused) this.memory[forget](hash);
+        return;
+      }
+      // Null is the stager's acceptance; an absent verdict means nothing checked the body.
+      if (refused || r.stage_error !== null || r.status !== 200) return;
+      if (digest !== undefined && digest !== hash) return;
+      const body = fetched?.();
+      if (!body || body.byteLength !== r.bytes) return;
+      // While opacity maps are off, wasm accepts one without reading it: only a request for a
+      // proof, or a worker's digest, vouches for such a body.
+      if (!proof && digest === undefined && isOpacityMap(body)) return;
+      this.memory[keep](hash, body);
+    };
     const settle = (error: string, outcome: FetchOutcome) => {
       over = true;
       clearTimeout(timer);
@@ -591,7 +654,9 @@ export class LiveFetcher {
           const finish = () => {
             if (gen !== this.generation) return;
             this.staging.delete(hash);
-            if (active()) this.done.push(r);
+            if (!active()) return;
+            account();
+            this.done.push(r);
           };
           void pending.then(finish, (e) => {
             r.stage_error = `resource-payload: ${String(e)}`;
@@ -600,6 +665,7 @@ export class LiveFetcher {
           return;
         }
       }
+      account();
       this.done.push(r);
       if (fromWorker) this.pump();
     };
@@ -615,9 +681,51 @@ export class LiveFetcher {
         unmade ? "fatal" : "temporary",
       );
     };
+    /** A whole local body waits its turn to be staged, holding no request place. */
+    const buffer = (
+      body: ArrayBuffer,
+      sizeHint: number,
+      workerDigest: string | undefined,
+    ): void => {
+      // Waiting or staging must never trip a wire stall.
+      over = true;
+      clearTimeout(timer);
+      fromWorker = true;
+      handledBody = true;
+      r.bytes = body.byteLength;
+      this.buffered.set(hash, {
+        entry,
+        result: r,
+        body,
+        sizeHint,
+        workerDigest,
+        wholeBody,
+        started: false,
+        current,
+        settle,
+        fail,
+      });
+      this.bufferedBytes += body.byteLength;
+      this.inFlight.delete(hash);
+    };
+    if (remembered !== undefined) {
+      r.status = 200;
+      r.fromMemory = true;
+      r.staging = stagingSample();
+      // The streaming stager takes the name as the digest; a whole body is hashed by wasm.
+      if (this.stager && !wholeBody) r.staging.digestPath = "memory";
+      this.onMemoryHit?.(remembered.byteLength);
+      // No `pump` here: a hint's caller has not yet noted what it asked for.
+      buffer(remembered, remembered.byteLength, hash);
+      this.stageBuffered();
+      return;
+    }
+    this.delayUntil = -1;
+    timer = setTimeout(() => {
+      stalled = true;
+      abort.abort();
+    }, this.timeoutMs);
     let started: Promise<ResourceResponse>;
-    /** The request function threw: the request cannot be made at all (a configuration error). */
-    let unmade = false;
     try {
       started = this.request(path, abort.signal, {
         stream: this.stager !== null,
@@ -657,39 +765,27 @@ export class LiveFetcher {
           return;
         }
         if (fromWorker) {
-          // The whole body is local now: waiting or staging must never trip a wire stall.
-          over = true;
-          clearTimeout(timer);
-          handledBody = true;
           const body = res.body ?? new ArrayBuffer(0);
-          r.bytes = body.byteLength;
-          this.buffered.set(hash, {
-            entry,
-            result: r,
-            body,
-            sizeHint: res.sizeHint ?? 0,
-            workerDigest: res.workerDigest,
-            wholeBody,
-            started: false,
-            current,
-            settle,
-            fail,
-          });
-          this.bufferedBytes += body.byteLength;
-          this.inFlight.delete(hash);
+          digest = res.workerDigest;
+          fetched = () => new Uint8Array(body);
+          buffer(body, res.sizeHint ?? 0, digest);
           this.pump();
           this.stageBuffered();
           return;
         }
         if (stream !== null && this.stager && !wholeBody) {
+          const sizeHint = res.sizeHint ?? 0;
+          const copy = this.memory ? streamCopy(sizeHint, this.memory) : null;
+          if (copy) fetched = copy.take;
           if (
             !(await this.streamInto(
               r,
               stream,
-              res.sizeHint ?? 0,
+              sizeHint,
               current,
               progress,
               abort.signal,
+              copy,
             ))
           )
             return; // cancelled meanwhile: dropped unseen
@@ -702,6 +798,7 @@ export class LiveFetcher {
             : new Uint8Array(res.body ?? new ArrayBuffer(0));
         r.bytes = body.length;
         r.data = body;
+        fetched = () => body;
         settle("", "ok");
       })
       .catch(fail);
@@ -773,6 +870,8 @@ export class LiveFetcher {
       job.fail(error);
       return;
     }
+    // Held bytes leave the memory only through `onBody`.
+    if (job.result.fromMemory) job.result.data = null;
     job.settle("", "ok");
   }
 
@@ -827,6 +926,7 @@ export class LiveFetcher {
     current: () => boolean,
     progress: () => void,
     signal: AbortSignal,
+    copy: StreamCopy | null,
   ): Promise<boolean> {
     const stager = this.stager as NonNullable<LiveFetcherOptions["stager"]>;
     const sample = r.staging ?? stagingSample();
@@ -861,6 +961,7 @@ export class LiveFetcher {
           sample.sliceMs += performance.now() - t;
           sink.write(chunk);
           t = performance.now();
+          copy?.add(chunk);
           at += n;
           sinceYield += n;
           r.bytes += n;
@@ -902,6 +1003,11 @@ async function readStream(
     stop();
     reader.releaseLock();
   }
+  return join(chunks, total);
+}
+
+/** `chunks` in one view of `total` bytes: the only chunk itself, else a copy of them all. */
+function join(chunks: Uint8Array[], total: number): Uint8Array {
   if (chunks.length === 1) return chunks[0];
   const out = new Uint8Array(total);
   let at = 0;
@@ -910,6 +1016,47 @@ async function readStream(
     at += c.length;
   }
   return out;
+}
+
+/** A streamed body's one copy for the memory, taken beside the staging writes. */
+interface StreamCopy {
+  add(chunk: Uint8Array): void;
+  /** The whole body, or null where it cannot be kept. */
+  take(): Uint8Array | null;
+}
+
+/** With an announced length, one buffer filled slice by slice (a body that disagrees with it is
+ * not kept). With none, the chunks as the stream gave them, joined once at the end. Null for a
+ * body announced over the memory's limit. */
+function streamCopy(
+  sizeHint: number,
+  memory: ResourceMemory,
+): StreamCopy | null {
+  if (!memory[fits](sizeHint)) return null;
+  const whole = sizeHint > 0 ? new Uint8Array(sizeHint) : null;
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  return {
+    add(chunk) {
+      const at = total;
+      total += chunk.length;
+      if (whole !== null) {
+        if (total <= whole.length) whole.set(chunk, at);
+      } else if (memory[fits](total)) chunks.push(chunk);
+      else chunks.length = 0;
+    },
+    take() {
+      if (whole !== null) return total === whole.length ? whole : null;
+      return memory[fits](total) ? join(chunks, total) : null;
+    },
+  };
+}
+
+/** A body starting `GOM1`, the opacity map's magic. */
+function isOpacityMap(body: Uint8Array): boolean {
+  return (
+    body[0] === 0x47 && body[1] === 0x4f && body[2] === 0x4d && body[3] === 0x31
+  );
 }
 
 /** An abort of `signal` ends `reader`'s pending read (a transport whose body ignores the signal

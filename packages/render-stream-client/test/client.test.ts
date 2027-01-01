@@ -11,13 +11,14 @@ import {
 import type { LoaderEnv } from "../src/loader";
 import { type RenderStreamStatus, StreamLoop } from "../src/loop";
 import { MovementReceiver } from "../src/movement";
+// The client's loader, on a scripted env when a test sets one (else the page's: jsdom refuses it).
+import { ResourceMemory } from "../src/resource-memory";
 import type {
   RenderStreamTransportEvents,
   RenderStreamTransportFactory,
 } from "../src/transport";
 import { after, freshCore, scriptedEnv, stall, streamOf } from "./loader-env";
 
-// The client's loader, on a scripted env when a test sets one (else the page's: jsdom refuses it).
 const loader = vi.hoisted(() => ({
   env: undefined as Partial<LoaderEnv> | undefined,
 }));
@@ -49,6 +50,38 @@ const core = {
 };
 
 describe("createRenderStreamClient", () => {
+  it("gives the resource memory to its loop and refuses anything else", async () => {
+    vi.useFakeTimers();
+    loader.env = scriptedEnv().env;
+    const client = createRenderStreamClient({
+      canvas: document.createElement("canvas"),
+      core: freshCore(),
+      endpoint,
+      transport: () => ({
+        send() {},
+        close() {},
+        fetchResource: () => stall<never>(),
+      }),
+      resourceMemory: new ResourceMemory({ maxBytes: 1 }),
+    });
+    try {
+      client.connect();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(client.stats().resourceMemoryHits).toBe(0);
+    } finally {
+      client.dispose();
+      vi.useRealTimers();
+    }
+    expect(() =>
+      createRenderStreamClient({
+        canvas: document.createElement("canvas"),
+        core,
+        endpoint,
+        resourceMemory: { maxBytes: 1 } as never,
+      }),
+    ).toThrow("resourceMemory must be a ResourceMemory");
+  });
+
   it.each([
     [undefined, null],
     [false, { desynchronized: false }],

@@ -17,6 +17,7 @@ import {
   POINTER_TARGET_SOURCE,
   pointerTargetResolver,
 } from "../src/pointer-targets";
+import { ResourceMemory } from "../src/resource-memory";
 import type { SplitExtension } from "../src/worker-client";
 import {
   createRenderStreamWorkerClient,
@@ -401,6 +402,17 @@ describe("worker fallback on an untouched canvas", () => {
     );
     expect(second.client.fallbackReason()).toBe("worker-start");
     expect(transfer).not.toHaveBeenCalled();
+  });
+
+  it("takes a resource memory for the main receiver and refuses it in worker mode", () => {
+    const resourceMemory = new ResourceMemory({ maxBytes: 1 });
+    launch({ receiverThread: "main", resourceMemory });
+    expect(createRenderStreamClient).toHaveBeenCalledWith(
+      expect.objectContaining({ resourceMemory }),
+    );
+    expect(() => launch({ resourceMemory })).toThrow(
+      "worker mode does not support resourceMemory",
+    );
   });
 
   it("honors explicit main mode and rejects page callbacks and objects in worker mode", () => {

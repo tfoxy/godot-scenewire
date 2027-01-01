@@ -273,6 +273,7 @@ class WorkerClient<I> implements WorkerRenderStreamClient {
       extensions,
       recorder,
       audio,
+      resourceMemory: plain.resourceMemory,
     })) {
       if (value !== undefined)
         throw new TypeError(

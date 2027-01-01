@@ -376,6 +376,8 @@ export function harness(
     | "pacing"
     | "ext"
     | "recorder"
+    | "resourceMemory"
+    | "textureTranscoder"
     | "resourceHoldMs"
     | "fetchTimeoutMs"
     | "resourceHints"

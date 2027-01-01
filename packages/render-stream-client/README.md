@@ -129,8 +129,9 @@ export async function mountReceiver(
 }
 ```
 
-Worker mode throws `TypeError` if you supply a `transport` function, `extensions` or `recorder`.
-Declare extensions through `setup` and select the main thread for a custom transport or recorder.
+Worker mode throws `TypeError` if you supply a `transport` function, `extensions`, `recorder` or
+`resourceMemory`. Declare extensions through `setup` and select the main thread for a custom
+transport, a recorder or a resource memory.
 
 ### Extension data on the main thread
 
@@ -555,6 +556,58 @@ On a `resourceHints` client, `stats()` includes these fields. Counters accumulat
 | `hintPrefetchBytes`                             | Payload bytes successfully prefetched, in bytes.                                                                   |
 | `hintPrefetchFailed`                            | Hint payloads whose fetching (after retries) or verification failed.                                               |
 | `getRetries`                                    | Additional fast GET attempts after temporary failures, for demand and hints.                                       |
+
+## Keeping resource files for the next receiver
+
+A page that replaces its receiver, for example when a phone turns, can keep the resource files in
+memory instead of asking the browser for them again. Make one `ResourceMemory` and give it to each
+receiver in turn:
+
+```ts
+import {
+  createRenderStreamClient,
+  ResourceMemory,
+} from "@scenewire/render-stream-client";
+
+const resourceMemory = new ResourceMemory({ maxBytes: 128 << 20 });
+let receiver = createRenderStreamClient({
+  canvas,
+  core,
+  endpoint,
+  resourceMemory,
+});
+// Later:
+receiver.dispose();
+receiver = createRenderStreamClient({
+  canvas: nextCanvas,
+  core,
+  endpoint,
+  resourceMemory,
+});
+```
+
+- **What it holds.** Whole resource files under their SHA-256, at most `maxBytes` in all. `bytes`
+  is what it holds now. Over the limit, the least recently used files go. A file larger than the
+  limit is not kept.
+- **What goes in.** A file the receiver fetched and accepted after its content was checked against
+  its hash. A refused, partial or aborted file, and any answer but 200, is not kept.
+- **A held file** is not requested and waits for no request slot. It is staged, decoded and
+  uploaded as a downloaded file is, in the same order. A held file that a receiver refuses is
+  dropped, so the next receiver asks the host for it.
+- **`clear()`** frees every file at once. A running receiver carries on, asks the host for what it
+  needs next and may keep it again.
+- **Hashing.** Held files staged as they arrive are not hashed again. A KTX2 file that is
+  transcoded, and every held file while a `recorder` is set, is hashed once more in wasm.
+- **Copies.** A file fetched by the HTTP workers is kept without a copy. A body streamed on the
+  main thread is copied once. There, one whose length differs from its `Content-Length` (behind a
+  compressing proxy) is not kept.
+- **Both carriers** use it: WebSocket and WebTransport. The WebTransport carrier also keeps its own
+  cache of up to 64 MiB for each receiver, a second copy while that receiver lives. Sound samples
+  are not kept.
+- **Main thread only.** The worker receiver refuses the option.
+
+`stats()` counts the files served from it, over every connection, as `resourceMemoryHits` and
+`resourceMemoryHitBytes`. Both are present once a receiver with a memory has connected.
 
 ## Payloads that arrive late or not at all
 

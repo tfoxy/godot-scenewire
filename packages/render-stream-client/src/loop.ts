@@ -101,6 +101,7 @@ import {
 import type { ProgramCounts } from "./programs";
 import type { RenderStreamRecorder } from "./recorder";
 import { FETCH_PARALLEL } from "./resource-limits";
+import type { ResourceMemory } from "./resource-memory";
 import { SaverPacer, type SaverSlot } from "./saver";
 import type { StagingStats } from "./staging";
 import type {
@@ -309,6 +310,11 @@ export interface RenderStreamStats {
   hintPrefetchFailed?: number;
   /** Additional fast GET attempts after temporary failures (demand and hints, over every connection). */
   getRetries?: number;
+  /** Resource files taken from the `resourceMemory` instead of requested, over every connection.
+   * This and the next are set by `stats()` only with that option. */
+  resourceMemoryHits?: number;
+  /** The total length of those files, in bytes. */
+  resourceMemoryHitBytes?: number;
   /** `resource_unhint` records received. */
   unhintsReceived?: number;
   /** Hints in effect whose payload the client neither holds nor has seen a transaction name. */
@@ -481,6 +487,8 @@ export interface LoopOptions {
   onPresentation?: (size: [number, number], sessionId: string) => void;
   /** The recorder (null: the pure client copies nothing). */
   recorder?: RenderStreamRecorder | null;
+  /** Checked resource files kept for the next receiver (`LiveFetcher`'s `memory`). */
+  resourceMemory?: ResourceMemory;
   /** Keep resource hints in a table (`hints`) and prefetch while idle. Default false. */
   resourceHints?: boolean;
   clientTweens?: boolean;
@@ -846,6 +854,8 @@ export class StreamLoop {
   private readonly resourceHoldMs: number;
   private readonly ext: ExtensionHost | null;
   private readonly recorder: RenderStreamRecorder | null;
+  private memoryHits = 0;
+  private memoryHitBytes = 0;
 
   constructor(private readonly o: LoopOptions) {
     this.endpoint = o.endpoint;
@@ -1212,6 +1222,12 @@ export class StreamLoop {
       ...this.cold.totals,
       coldPayloadLog: this.cold.log(),
       ...(this.hints !== null ? this.hintStats(this.hints) : {}),
+      ...(this.o.resourceMemory !== undefined
+        ? {
+            resourceMemoryHits: this.memoryHits,
+            resourceMemoryHitBytes: this.memoryHitBytes,
+          }
+        : {}),
       frameCap: this.cap.mode,
       frameCapEngaged: this.cap.engaged,
       cappedFrames: this.cap.cappedFrames,
@@ -1785,6 +1801,11 @@ export class StreamLoop {
             },
             failures: "settle",
             abortOnCancel: true,
+            memory: this.o.resourceMemory,
+            onMemoryHit: (bytes) => {
+              this.memoryHits++;
+              this.memoryHitBytes += bytes;
+            },
             retry: {
               now: () => this.o.clock.now(),
               mode: (hash, background) => {
@@ -2425,7 +2446,11 @@ export class StreamLoop {
     if (this.phase === "disposed" || r.data === null) return;
     // The recorder keeps the fetched body (before wasm takes ownership and it is dropped).
     const bytes = r.data;
-    this.recorder?.resource(r.hash, bytes);
+    // A recording is the application's to transfer: it never gets the memory's bytes.
+    this.recorder?.resource(
+      r.hash,
+      this.o.resourceMemory === undefined ? bytes : bytes.slice(),
+    );
     const t0 = this.o.clock.now();
     const transcoder = this.o.textureTranscoder;
     if (wholeBody && transcoder !== undefined && this.o.core.stageKtx2) {
@@ -2434,6 +2459,7 @@ export class StreamLoop {
         .stageKtx2(r.hash, bytes, transcoder, current, r.staging, restore)
         .then((result) => {
           if (!current()) return;
+          if (result.kind === "staged") r.stage_error = null;
           if (result.kind === "invalid") r.stage_error = result.error;
           if (result.kind === "failed")
             r.transcodeFailure = `delivery-transcode-failed: ${result.error}`;

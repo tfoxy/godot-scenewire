@@ -1,7 +1,8 @@
 /** Staging work, in milliseconds; maxima are per payload, excluding yielded time.
  * bytesOut counts decoded residency bytes, using the core's payload-store accounting. */
 export interface StagingSample {
-  /** The hash implementation that supplied this payload's digest. */
+  /** The hash implementation that supplied this payload's digest; `memory`: none ran, the file
+   * was kept from an earlier check (`ResourceMemory`). */
   digestPath?: DigestPath;
   copyMs: number;
   commitMs: number;
@@ -13,7 +14,7 @@ export interface StagingSample {
   bytesIn: number;
   bytesOut: number;
 }
-export type DigestPath = "native" | "js-incremental" | "wasm";
+export type DigestPath = "native" | "js-incremental" | "wasm" | "memory";
 const metrics = [
   "copyMs",
   "commitMs",
@@ -89,7 +90,7 @@ export class StagingCounters {
     if (sample.digestPath === "native") row.nativePayloads++;
     else if (sample.digestPath === "js-incremental")
       row.jsIncrementalPayloads++;
-    else row.wasmPayloads++;
+    else if (sample.digestPath !== "memory") row.wasmPayloads++;
     const path =
       sample.digestPath === "native"
         ? "native"

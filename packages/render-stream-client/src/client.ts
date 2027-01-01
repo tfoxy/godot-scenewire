@@ -85,6 +85,7 @@ import {
   type Recording,
   type RenderStreamRecorder,
 } from "./recorder";
+import { ResourceMemory } from "./resource-memory";
 import {
   startTextureTranscoder,
   type TextureTranscoderOptions,
@@ -267,6 +268,10 @@ export interface RenderStreamClientOptions {
    * payloads, exported by `RenderStreamClient.recording()`. Absent: the pure client (no ring, no
    * copies). */
   recorder?: RecorderOptions;
+  /** Resource files kept, after their content was checked, for the receiver that replaces this
+   * one: make one `ResourceMemory` and give it to each in turn. A file it holds is not requested.
+   * For the main thread receiver only. Absent: nothing is kept. */
+  resourceMemory?: ResourceMemory;
   /** The deadline of the whole core load (build.json to the glue's init), in ms; default 30000.
    * A load that has not finished is `failed` `core-load-failed`, detail `timeout after <ms> ms in
    * <steps>` (the steps still pending: `build fetch`, `wasm fetch`, `wasm hash`, `wasm compile`,
@@ -599,6 +604,13 @@ export function validateClientOptions(options: ClientOptions) {
     exts.length > 0
       ? new ExtensionHost(exts, options.staticBackground !== undefined)
       : null;
+  if (
+    options.resourceMemory !== undefined &&
+    !(options.resourceMemory instanceof ResourceMemory)
+  )
+    throw new TypeError(
+      "render-stream client: resourceMemory must be a ResourceMemory",
+    );
   const resourceHints = options.resourceHints ?? false;
   if (typeof resourceHints !== "boolean")
     throw new TypeError(
@@ -1487,6 +1499,7 @@ class Client implements RenderStreamClient {
           ? mergeWants([], true)
           : undefined,
       recorder: this.recorder,
+      resourceMemory: this.o.resourceMemory,
       resourceHints: this.o.resourceHints === true,
       onHintsChanged: this.scope.onHintsChanged,
       clientTweens: this.o.clientTweens === true,
