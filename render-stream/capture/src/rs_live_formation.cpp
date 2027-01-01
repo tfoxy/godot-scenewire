@@ -375,17 +375,18 @@ void Hub::send_transaction(Conn &c, const std::shared_ptr<const rs::Captured> &t
     }
     // One slot per send, retained up to the grant even when a sabotage exceeds w_eff.
     // Past the grant, ignore-credit and window-overrun evict the oldest slot; its late ack is stale.
+    const bool isolated_patch = !full && c.window.empty();
     c.window.push_back(seq);
     while (c.window.size() > c.window_slots) {
       c.window_payloads.erase(c.window.front());
       c.window.pop_front();
     }
-    c.credit = c.window.size() < c.effective_window();
+    c.credit = c.has_credit();
     c.uncredited.insert(seq);
 #if SCENEWIRE_DEV_PATHS
-    c.sent_at[seq] = Conn::Sent{now_ns, frame, 0, capture_ns};
+    c.sent_at[seq] = Conn::Sent{now_ns, frame, 0, !full, isolated_patch, capture_ns};
 #else
-    c.sent_at[seq] = Conn::Sent{now_ns, frame};
+    c.sent_at[seq] = Conn::Sent{now_ns, frame, 0, !full, isolated_patch};
 #endif
     c.s.max_in_flight = std::max<std::uint64_t>(c.s.max_in_flight, c.uncredited.size());
   }

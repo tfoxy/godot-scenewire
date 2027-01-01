@@ -239,7 +239,7 @@ void Hub::on_frame_shared(std::uint64_t frame, std::uint64_t now_ns,
     c.callback_seen = true;
     c.callback_ns = now_ns;
     if (c.state == State::Streaming && c.window_slots > 2) {
-      c.credit = c.window.size() < c.effective_window();
+      c.credit = c.has_credit();
     }
 #if SCENEWIRE_DEV_PATHS
     const bool credit_before = c.credit;
@@ -340,6 +340,10 @@ void Hub::on_frame_shared(std::uint64_t frame, std::uint64_t now_ns,
       // bypasses pacing too, not only credit. With no explicit period,
       // tick_due() is always true and the rate counters below stay 0.
       const bool due = ignore_credit || tick_due(c, now_ns);
+      // Remember a due publication blocked with new content until the next window change.
+      if (c.window_slots > 2 && !c.credit && due && epoch != c.epoch_sent) {
+        c.credit_limited = true;
+      }
       if (c.credit && c.stale != nullptr) {
         // stale-coalesce: the first missed target goes out instead of the newest state.
         if (due) {
@@ -561,7 +565,7 @@ Hub::HoldView Hub::hold_view(std::uint64_t from, std::uint64_t now_ns) const {
     }
     ++v.lagging;
     const bool blocked = now_ns != 0 && c.window_slots > 2
-                             ? c.window.size() >= c.effective_window(c.next_period(now_ns))
+                             ? !c.has_credit()
                              : !c.credit;
     if (blocked) {
       ++v.blocked;

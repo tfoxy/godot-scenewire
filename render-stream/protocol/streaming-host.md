@@ -711,7 +711,8 @@ that version activated if it lives outside `~/.cache/godot-render-stream/emsdk`.
 ## Receivers
 
 The adaptive effective window `w_eff` bounds transactions in flight at the negotiated credit
-stage. Credit at `applied` counts only transactions the viewer has yet to apply. A slow viewer can
+stage, adapting to the smoothed patch round trip above the measured minimum and to missed
+publications with new content. Credit at `applied` counts only transactions the viewer has yet to apply. A slow viewer can
 fold several applied transactions into one draw. Use `GRC_PUBLISH_FPS` to cap host publication.
 
 A receiver connecting to the host uses `render-stream.24` and sends `render-stream/24` in its hello.

@@ -17,6 +17,7 @@
 #include <cstring>
 #include <deque>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <thread>
 #include <unordered_map>
@@ -231,8 +232,59 @@ struct Hub::Conn {
   // Adaptation is independent of the grant and of the declared publication rate. Use the
   // frame callback's clock, including callbacks that cannot send, rather than send intervals.
   bool has_rtt = false;
-  double srtt_ns = 0;
+  double srtt_ns = 0;  // telemetry; includes time queued at the receiver
   double period_ns = 0;
+  // Estimate outstanding receiver work from patch RTT above the lowest measured RTT.
+  // Drain once at startup, and again after a sustained rise in patch RTT.
+  std::optional<double> min_rtt_ns;
+  std::optional<double> recent_min_rtt_ns;
+  std::uint64_t high_rtt_since_ns = 0;
+  std::uint64_t adaptive_window = 2;
+  std::uint64_t credits_since_change = 0;
+  double queue_delay_ns = 0;
+  bool probe_rtt = false;
+  bool credit_limited = false;
+
+  void update_window_estimates(bool patch, bool isolated_patch, std::uint64_t now_ns, double rtt) {
+    if (window_slots <= 2 || !patch) return;
+    constexpr std::uint64_t high_rtt_duration_ns = 10000000000ULL;
+    if (probe_rtt && isolated_patch) {
+      min_rtt_ns = std::min(rtt, recent_min_rtt_ns.value_or(rtt));
+      recent_min_rtt_ns.reset();
+      probe_rtt = false;
+      queue_delay_ns = 0;
+      credits_since_change = 0;
+      return;
+    }
+    if (!min_rtt_ns) {
+      probe_rtt = true;
+      return;
+    }
+    min_rtt_ns = std::min(*min_rtt_ns, rtt);
+    queue_delay_ns += (rtt - *min_rtt_ns - queue_delay_ns) / 8;
+    credits_since_change = std::min(credits_since_change + 1, adaptive_window);
+    if (credits_since_change >= adaptive_window) {
+      if (queue_delay_ns > 3 * period_ns && adaptive_window > 2) {
+        --adaptive_window;
+        credits_since_change = 0;
+      } else if (queue_delay_ns < 1.5 * period_ns && credit_limited && adaptive_window < window_slots) {
+        ++adaptive_window;
+        credits_since_change = 0;
+      }
+      if (credits_since_change == 0) credit_limited = false;
+    }
+    if (probe_rtt) {
+      // Preserve the lowest sample while the outstanding patches drain.
+      recent_min_rtt_ns = std::min(recent_min_rtt_ns.value_or(rtt), rtt);
+    } else if (rtt > 1.25 * *min_rtt_ns && rtt - *min_rtt_ns > period_ns) {
+      if (!recent_min_rtt_ns) high_rtt_since_ns = now_ns;
+      recent_min_rtt_ns = std::min(recent_min_rtt_ns.value_or(rtt), rtt);
+      if (now_ns >= high_rtt_since_ns + high_rtt_duration_ns) probe_rtt = true;
+    } else {
+      recent_min_rtt_ns.reset();
+    }
+  }
+
   bool callback_seen = false;
   std::uint64_t callback_ns = 0;
   double next_period(std::uint64_t now_ns) const {
@@ -242,16 +294,10 @@ struct Hub::Conn {
     const double sample = static_cast<double>(now_ns - callback_ns);
     return period_ns == 0 ? sample : period_ns + (sample - period_ns) / 8;
   }
-  std::uint64_t effective_window(double period) const {
-    const std::uint64_t floor = std::min<std::uint64_t>(2, window_slots);
-    if (window_slots <= 2 || !has_rtt || period <= 0) {
-      return floor;
-    }
-    const double target =
-        std::min(static_cast<double>(window_slots), std::ceil(srtt_ns / period) + 1);
-    return std::max(floor, static_cast<std::uint64_t>(target));
+  std::uint64_t effective_window() const { return std::min(window_slots, adaptive_window); }
+  bool has_credit() const {
+    return probe_rtt ? window.empty() : window.size() < effective_window();
   }
-  std::uint64_t effective_window() const { return effective_window(period_ns); }
   // Window >= 2 only: the snapshot of every in-window seq other than the last one sent (that one
   // is `base`), so every in-flight transaction's payloads stay pinned (D7, Q2).
   std::map<std::uint64_t, std::shared_ptr<const rs::Captured>> window_payloads;
@@ -300,6 +346,8 @@ struct Hub::Conn {
     std::uint64_t ns = 0;
     std::uint64_t frame = 0;
     unsigned acked = 0;  // bit per stage already timed
+    bool patch = false;
+    bool isolated_patch = false;
 #if SCENEWIRE_DEV_PATHS
     // G6r Q3c "Staleness": the frame callback's time the sent snapshot was captured at (equal to
     // `ns` except for a stale-coalesce send, which carries an earlier capture).

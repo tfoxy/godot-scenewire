@@ -169,9 +169,8 @@ the carried resource set to the hashes named by its complete resolved state. The
 receiver's locally folded sequences still get their own acknowledgements in order.
 The host pins resources for every in-flight transaction.
 
-The host may send below the granted window. Its effective window starts at
-`min(2, grant)` and adapts within that floor and the grant using the measured credit
-round trip and host frame period. Publication pacing limits sends without catch-up bursts.
+The host's effective window adapts between its floor and the grant based on patch round trips
+above the lowest measured one. Publication pacing limits sends without catch-up bursts.
 Oversized messages cause `message-too-large` and close 1009. Protocol errors and hello
 timeouts use `protocol` or `hello-timeout` and close 1002. The host's hello
 timeout defaults to 5000 ms. Queue safety limits use 1008.

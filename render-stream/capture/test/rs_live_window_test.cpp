@@ -1135,19 +1135,29 @@ void test_current_window_hellos() {
     hub.on_event(text(1, ack(initial.stream_id, 1, "submitted", 0), frame * kHostPeriodNs), frame);
     step(++frame);
     check(hub.summaries().at(0).sent == initial.sent, name + ": submitted does not release applied credit");
-    // This sample is long enough for the effective window to reach the full grant.
+    // A full transaction's RTT does not expand the initial window.
     hub.on_event(text(1, ack(initial.stream_id, 1, "applied", 0), frame * kHostPeriodNs), frame);
     const int stop = frame + window + 1;
     while (frame < stop) {
       step(++frame);
     }
     const auto full = hub.summaries().at(0);
-    check(full.max_in_flight == grant && full.sent == grant + 1 && full.sent_without_credit == 0,
-          name + ": applied-credit window fills and stops publication");
+    const auto floor = std::min(grant, std::uint64_t{2});
+    check(full.max_in_flight == floor && full.sent == floor + 1 && full.sent_without_credit == 0,
+          name + ": applied credit fills the initial window without expanding it from a full RTT");
     hub.on_event(text(1, ack(initial.stream_id, 2, "applied", 0), frame * kHostPeriodNs), frame);
     step(++frame);
     step(++frame);
-    check(hub.summaries().at(0).sent == full.sent + 1, name + ": one applied credit releases one send");
+    if (window > 2) {
+      check(hub.summaries().at(0).sent == full.sent,
+            name + ": first patch credit starts a startup drain");
+      hub.on_event(text(1, ack(initial.stream_id, 3, "applied", 0), frame * kHostPeriodNs), frame);
+      step(++frame);
+      check(hub.summaries().at(0).sent == full.sent + 1,
+            name + ": drained window permits an isolated patch");
+    } else {
+      check(hub.summaries().at(0).sent == full.sent + 1, name + ": one applied credit releases one send");
+    }
   }
 }
 
@@ -1157,6 +1167,7 @@ struct WideRig {
   Hub hub;
   std::uint64_t frame = 0;
   std::uint64_t now = 0;
+  std::uint64_t idle_epoch = 0;
   std::string sid;
   explicit WideRig(int window, LiveConfig config = LiveConfig(),
                    const char *stage = "submitted")
@@ -1165,132 +1176,257 @@ struct WideRig {
     hub.on_event(text(1, hello(stage, window), 0), 0);
     sid = hub.summaries().at(0).stream_id;
   }
-  void step(std::uint64_t interval = kHostPeriodNs) {
+  void step(std::uint64_t interval = kHostPeriodNs, bool busy = true) {
     now += interval;
     ++frame;
     const Captured snapshot = state_at(1 + static_cast<int>(frame % 8), false);
-    hub.on_frame(frame, now, hub.wants_snapshot(frame, now) ? &snapshot : nullptr, frame, 0);
+    hub.on_frame(frame, now, busy && hub.wants_snapshot(frame, now) ? &snapshot : nullptr,
+                 busy ? frame : idle_epoch, 0);
+    if (busy) idle_epoch = frame;
   }
   void credit(std::uint64_t seq, std::uint64_t at) {
     hub.on_event(text(1, ack(sid, seq, "submitted", at / 1000), at), frame);
   }
   ConnectionSummary summary() const { return hub.summaries().at(0); }
+
+  // Prime with regular credits at a fixed RTT, then leave one transaction in flight.
+  std::uint64_t prime_with_one_outstanding(std::uint64_t rtt, std::uint64_t period = kHostPeriodNs) {
+    std::map<std::uint64_t, std::uint64_t> due;
+    for (int n = 0; n < 120 || !due.empty(); ++n) {
+      const auto end = due.upper_bound(now + period);
+      for (auto it = due.begin(); it != end; ++it) credit(it->second, it->first);
+      due.erase(due.begin(), end);
+      const auto before = summary().sent;
+      step(period, n < 120);
+      if (summary().sent > before) due.emplace(now + rtt, before + 1);
+    }
+    step(period);
+    return summary().sent;
+  }
 };
 
-void test_wide_window_adapts_and_sustains() {
-  for (int grant : {4, 8}) {
-    WideRig rig(grant);
-    rig.step();
-    rig.step();
-    rig.step();
-    check(rig.summary().credit_window == static_cast<std::uint64_t>(grant), "wide: requested grant");
-    check(rig.summary().sent == 2, "wide: before the first RTT only two in flight");
-    // seq 1 returns 48 ms after sending, between callbacks 3 and 4.
-    rig.credit(1, kHostPeriodNs + 48000000);
-    rig.step();
-    check(rig.summary().sent == 3, "wide: 48 ms credit opens a third send");
-    // Deliver exact 48 ms RTTs, always before the next callback, for two host seconds.
-    std::map<std::uint64_t, std::uint64_t> due;
-    due.emplace(2 * kHostPeriodNs + 48000000, 2);
-    due.emplace(4 * kHostPeriodNs + 48000000, 3);
-    std::uint64_t last_sent = 3;
-    const std::uint64_t before = rig.summary().sent;
-    for (int n = 0; n < 120; ++n) {
-      const auto end = due.upper_bound(rig.now + kHostPeriodNs);
-      for (auto it = due.begin(); it != end; ++it) rig.credit(it->second, it->first);
-      due.erase(due.begin(), end);
-      rig.step();
-      const auto sent = rig.summary().sent;
-      if (sent > last_sent) due.emplace(rig.now + 48000000, sent);
-      last_sent = sent;
+// FIFO receiver, with real Hub publication and exact credit timestamps. The epoch
+// advances independently of the callback, including callbacks without a free slot.
+struct RateRig {
+  WideRig rig{8};
+  std::uint64_t path_ns;
+  std::uint64_t work_ns;
+  std::uint64_t alternate_work_ns;
+  std::uint64_t first_work_ns = 0;
+  std::uint64_t work_done = 0;
+  std::multimap<std::uint64_t, std::uint64_t> credits;
+  std::uint64_t sent = 0;
+  std::uint64_t last_send = 0;
+  std::uint64_t max_gap = 0;
+  std::uint64_t peak = 0;
+  std::uint64_t epoch = 0;
+  std::uint64_t next_empty_stall_ns = 0;
+  std::uint64_t stall_frame = 0;
+  std::uint64_t stall_ns = 0;
+
+  RateRig(unsigned path_ms, unsigned work_ms, unsigned alternate_ms = 0)
+      : path_ns(path_ms * 1000000ULL), work_ns(work_ms * 1000000ULL),
+        alternate_work_ns(alternate_ms * 1000000ULL) {}
+
+  void step(bool publish = true, bool new_content = true) {
+    const auto end = credits.upper_bound(rig.now + kHostPeriodNs);
+    for (auto it = credits.begin(); it != end; ++it) rig.credit(it->second, it->first);
+    credits.erase(credits.begin(), end);
+    rig.now += kHostPeriodNs;
+    ++rig.frame;
+    if (new_content) ++epoch;
+    const Captured snapshot = state_at(1 + static_cast<int>(epoch % 8), false);
+    rig.hub.on_frame(rig.frame, rig.now,
+                     publish && rig.hub.wants_snapshot(rig.frame, rig.now) ? &snapshot : nullptr,
+                     epoch, 0);
+    const auto sum = rig.hub.summaries(false).at(0);
+    if (sum.sent != sent) {
+      std::uint64_t work = sent == 0 && first_work_ns ? first_work_ns
+                            : sent % 2 == 0 ? work_ns : alternate_work_ns;
+      if (sent >= 2 && credits.empty()) {
+        work += next_empty_stall_ns;
+        next_empty_stall_ns = 0;
+      }
+      if (stall_ns && rig.frame > stall_frame) {
+        work += stall_ns;
+        stall_ns = 0;
+      }
+      work_done = std::max(work_done, rig.now + path_ns / 2) + work;
+      credits.emplace(work_done + path_ns - path_ns / 2, sum.sent);
+      sent = sum.sent;
+      if (last_send) max_gap = std::max(max_gap, rig.frame - last_send);
+      last_send = rig.frame;
     }
-    const auto s = rig.summary();
-    check(s.sent - before == 120, "wide: sustained one send per host callback at RTT 48 ms");
-    check(s.max_in_flight == 3 && s.sent_without_credit == 0,
-          "wide: three outstanding at sampled 48 ms RTT, no send without credit");
-    const auto json = rig.hub.summary_json();
-    check(has(json, "\"w_eff\": 4") && has(json, "\"srtt_us\": 48000"),
-          "wide: effective window 4 and measured srtt in summary");
+    peak = std::max<std::uint64_t>(peak, credits.size());
   }
+  void run(int seconds, bool publish = true, unsigned epoch_period = 1) {
+    for (int i = 0; i < seconds * 60; ++i) step(publish, publish && i % epoch_period == 0);
+  }
+  void reset_measurement() { max_gap = peak = 0; last_send = 0; }
+  std::uint64_t window() const { return rig.hub.summaries(false).at(0).w_eff; }
+};
+
+void test_adaptive_window_cases() {
+  // Baseline sends and gaps from the original host window, over the same measurement
+  // intervals. Sparse content repeats the same snapshot on every eligible callback.
+  struct Case {
+    const char *name;
+    unsigned path, work, alternate, first_work, drain_stall, stall, measure_from;
+    unsigned epoch_period, baseline_sends, baseline_gap, max_in_flight;
+  };
+  for (const Case &c : {
+           Case{"slow 60 ms: queued RTT must not drive window to grant", 1, 60, 60, 0, 0, 0, 2, 1, 416, 4, 3},
+           Case{"slow 70/50 ms: variable work must not inflate the queue", 1, 70, 50, 0, 0, 0, 2, 1, 417, 5, 3},
+           Case{"slow first 400 ms: full RTT must not inflate patch window", 1, 60, 60, 400, 0, 0, 2, 1, 417, 4, 3},
+           Case{"slow drain stall: one bad isolated sample must recover", 1, 60, 60, 0, 400, 0, 2, 1, 416, 4, 3},
+           Case{"slow sparse content: repeated publications must not drive growth", 1, 60, 60, 0, 0, 0, 2, 5, 416, 4, 3},
+           Case{"far 100 ms: retain full host rate", 100, 0, 0, 0, 0, 0, 2, 1, 1500, 1, 8},
+           Case{"far 134 ms: credit grant limits rate", 134, 0, 0, 0, 0, 0, 2, 1, 1333, 2, 8},
+           Case{"far 200 ms: credit grant limits rate", 200, 0, 0, 0, 0, 0, 2, 1, 1000, 5, 8},
+           Case{"far 80 ms 28/2 work: uneven returns must not starve receiver", 80, 28, 2, 0, 0, 0, 2, 1, 1500, 1, 8},
+           Case{"far 100 ms 30/0 work: uneven returns must not starve receiver", 100, 30, 0, 0, 0, 0, 2, 1, 1500, 1, 8},
+           Case{"far 100 ms stall: throughput recovers within four seconds", 100, 0, 0, 0, 0, 50, 8, 1, 1140, 1, 8},
+       }) {
+    RateRig model(c.path, c.work, c.alternate);
+    model.first_work_ns = c.first_work * 1000000ULL;
+    model.next_empty_stall_ns = c.drain_stall * 1000000ULL;
+    model.stall_ns = c.stall * 1000000ULL;
+    model.stall_frame = 4 * 60;
+    model.run(c.measure_from, true, c.epoch_period);
+    const auto before = model.sent;
+    model.reset_measurement();
+    model.run(27 - c.measure_from, true, c.epoch_period);
+    const auto sends = model.sent - before;
+    std::printf("%s: sends %llu, gap %llu frames, peak %llu, window %llu (baseline %u, gap %u)\n",
+                c.name, static_cast<unsigned long long>(sends),
+                static_cast<unsigned long long>(model.max_gap), static_cast<unsigned long long>(model.peak),
+                static_cast<unsigned long long>(model.window()), c.baseline_sends, c.baseline_gap);
+    check(model.peak <= c.max_in_flight && model.next_empty_stall_ns == 0 && model.stall_ns == 0 &&
+              sends * 100 >= c.baseline_sends * 95 &&
+              (c.max_in_flight == 3 || model.max_gap <= c.baseline_gap + 2), c.name);
+  }
+
+  for (const auto return_at : {21, 25, 26}) {
+    RateRig path(100, 0);
+    path.run(10);
+    path.path_ns = 5000000;
+    path.run(return_at - 11);
+    const auto short_before = path.sent;
+    path.reset_measurement();
+    path.run(1);
+    check(path.sent - short_before == 60 && path.peak <= 2,
+          "shorter path: settles to full rate with at most two in flight within 15 s");
+    path.path_ns = 100000000;
+    path.run(15);
+    const auto long_before = path.sent;
+    path.reset_measurement();
+    path.run(1);
+    std::printf("path return at %d s: sends %llu/s, gap %llu frames, window %llu\n", return_at,
+                static_cast<unsigned long long>(path.sent - long_before),
+                static_cast<unsigned long long>(path.max_gap), static_cast<unsigned long long>(path.window()));
+    check(path.sent - long_before >= 57 && path.max_gap <= 3,
+          "longer path: throughput recovers within 15 s after return at " + std::to_string(return_at) + " s");
+  }
+
+  RateRig idle(100, 0);
+  idle.run(2);
+  const auto before = idle.sent;
+  idle.run(2);
+  const auto busy = idle.sent - before;
+  idle.run(5, false);
+  const auto resumed = idle.sent;
+  idle.next_empty_stall_ns = 1000000;
+  idle.run(2);
+  const auto transient = idle.sent - resumed;
+  const auto recovered = idle.sent;
+  idle.run(2);
+  std::printf("idle return: before %llu/2 s, first interval %llu/2 s, recovered %llu/2 s\n",
+              static_cast<unsigned long long>(busy), static_cast<unsigned long long>(transient),
+              static_cast<unsigned long long>(idle.sent - recovered));
+  check(idle.next_empty_stall_ns == 0 && transient + 1 >= busy && idle.sent - recovered >= busy,
+        "idle content: 1 ms RTT jitter after 5 s without updates must not lower sustained send rate");
 }
 
 void test_wide_window_measures_callback_period() {
   for (const auto period : {33333333ULL, 8333333ULL}) {
     WideRig rig(8);
-    rig.step(period);
-    rig.step(period);
-    const auto ack_at = period + 48000000;
-    while (rig.now + period < ack_at) rig.step(period);
-    rig.credit(1, ack_at);
-    rig.step(period);
-    check(rig.summary().w_eff == (period == 33333333ULL ? 3 : 7),
-          "wide: window uses measured 30/120 Hz callbacks rather than assuming 60 Hz");
+    const auto seq = rig.prime_with_one_outstanding(48000000, period);
+    check(rig.summary().w_eff == (period == 33333333ULL ? 3 : 6),
+          "wide: window follows the measured 30/120 Hz cadence with 48 ms RTT");
     check(rig.hub.summaries(false).at(0).w_eff == rig.summary().w_eff,
           "wide: the timeline reads the same effective window");
-    rig.credit(2, 2 * period + 96000000);
+    rig.credit(seq, rig.now + 96000000);
     check(rig.summary().srtt_us == 54000, "wide: RTT EWMA weights the next sample by 1/8");
   }
 }
 
 void test_wide_stale_coalesce_repeats() {
   LiveConfig config;
-  config.stale_coalesce_frame = 1;
-  WideRig rig(8, config);
-  rig.step();
-  rig.step();
-  rig.step();  // first missed snapshot: frame 3
-  rig.credit(1, kHostPeriodNs + 48000000);
-  rig.step();  // stale seq 3
-  rig.credit(2, 2 * kHostPeriodNs + 48000000);
-  rig.step();  // repeats while seq 3 holds its slot
-  rig.step();
-  rig.step();
+  config.stale_coalesce_frame = 120;
+  WideRig rig(4, config);
+  const auto first = rig.prime_with_one_outstanding(64000000);
+  for (int i = 0; i < 3; ++i) rig.step();  // four outstanding
+  rig.step(kHostPeriodNs, false);  // an idle callback adds no pending target
+  rig.step();  // first missed snapshot
+  const auto first_stale = rig.summary().sent + 1;
+  for (std::uint64_t seq = first; seq < first_stale; ++seq) {
+    rig.credit(seq, rig.now + 1);
+    rig.step();  // repeat while the first stale patch holds its slot
+  }
   check(rig.summary().stale_sent == 4, "wide stale: every send repeats the held stale snapshot");
-  rig.credit(3, rig.now + 1);
+  rig.credit(first_stale, rig.now + 1);
   rig.step();
   check(rig.summary().stale_sent == 4, "wide stale: after its credit the newest snapshot is sent");
 }
 
 void test_wide_window_caps_and_shrinks() {
   WideRig rig(8);
-  for (int i = 0; i < 8; ++i) rig.step();
-  rig.credit(1, rig.now);  // 7 host periods -> clamp to granted 8
+  const auto first = rig.prime_with_one_outstanding(150000000);  // clamp to grant 8
   for (int i = 0; i < 7; ++i) rig.step();
-  check(rig.summary().sent == 9 && rig.summary().max_in_flight == 8,
+  const auto filled = rig.summary().sent;
+  check(filled == first + 7 && rig.summary().max_in_flight == 8,
         "wide: high RTT fills all eight slots and then stops");
   rig.step();
-  check(rig.summary().sent == 9, "wide: ninth outstanding waits");
-  // Slow host callback intervals lower w_eff beneath the outstanding count.
-  rig.step(1000000000);
+  check(rig.summary().sent == filled, "wide: ninth outstanding waits");
+  // Keep the window full while returning queued credits, until the adaptive cap shrinks.
+  for (int n = 0; n < 60; ++n) rig.step();
+  auto seq = first;
+  while (rig.summary().w_eff == 8 && seq < first + 16) {
+    const auto before = rig.summary().sent;
+    rig.credit(seq++, rig.now);
+    rig.step();
+    if (rig.summary().w_eff < 8) {
+      check(rig.summary().sent == before, "wide: shrinking to the outstanding count does not reopen a slot");
+      break;
+    }
+  }
+  check(rig.summary().w_eff < 8, "wide: sustained queue delay reduces the cap");
   const auto before = rig.summary().sent;
-  rig.credit(2, rig.now);  // still seven outstanding after this credit
-  rig.step(1000000000);
-  check(rig.summary().sent == before, "wide: shrinking below in-flight does not reopen a slot");
-  for (std::uint64_t seq = 3; seq <= 9; ++seq) rig.credit(seq, rig.now);
-  rig.step(1000000000);
+  for (; seq <= before; ++seq) rig.credit(seq, rig.now);
+  rig.step();
   check(rig.summary().sent == before + 1, "wide: sending resumes after the shrunken window drains");
 }
 
 void test_wide_window_hold_and_sabotages() {
   WideRig held(8);
-  for (int n = 0; n < 8; ++n) held.step();
-  held.credit(1, held.now);
+  const auto first = held.prime_with_one_outstanding(150000000);
   for (int n = 0; n < 7; ++n) held.step();
-  held.credit(2, held.now);  // seven outstanding; the cached window still has a free slot
+  const auto filled = held.summary().sent;
+  held.credit(first, held.now);  // seven outstanding; the cached window still has a free slot
   const auto after_hold = held.now + 1000000000;
   check(held.hub.hold_view(held.frame + 1).blocked == 0,
         "wide hold: cached window has credit before the long hold");
-  check(!held.hub.wants_snapshot(held.frame + 1, after_hold),
-        "wide hold: long interval would shrink the next callback window");
-  check(held.hub.hold_view(held.frame + 1, after_hold).blocked == 1,
-        "wide hold: phase 1 previews the shrunken callback window");
-  for (std::uint64_t seq = 3; seq <= 9; ++seq) held.credit(seq, after_hold);
+  check(held.hub.wants_snapshot(held.frame + 1, after_hold),
+        "wide hold: a long interval does not change the window without returned patch credits");
+  check(held.hub.hold_view(held.frame + 1, after_hold).blocked == 0,
+        "wide hold: phase 1 uses the same credit decision as publication");
+  for (std::uint64_t seq = first + 1; seq <= filled; ++seq) held.credit(seq, after_hold);
   check(held.hub.hold_view(held.frame + 1, after_hold).blocked == 0,
         "wide hold: draining the window permits the held callback");
   held.step(1000000000);
   check(held.hub.hold_view(held.frame).lagging == 1,
         "wide hold: after publishing, phase 2 still waits for the held frame");
-  held.credit(10, held.now + 1);
+  held.credit(filled + 1, held.now + 1);
   check(held.hub.hold_view(held.frame).lagging == 0,
         "wide hold: the held callback's own ack releases phase 2");
 
@@ -1436,8 +1572,8 @@ int main(int argc, char **argv) {
   }
   grc::make_directories(std::string(GRC_TEST_TMP_DIR) + "/window");
   grc::make_directories(std::string(GRC_TEST_TMP_DIR) + "/w2");
+  test_adaptive_window_cases();
   test_slow_draws_bound_in_flight_and_host_sends();
-  test_wide_window_adapts_and_sustains();
   test_wide_window_measures_callback_period();
   test_wide_stale_coalesce_repeats();
   test_wide_window_caps_and_shrinks();

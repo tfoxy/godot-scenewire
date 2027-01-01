@@ -626,6 +626,8 @@ void Hub::handle_text(Conn &c, const LiveEvent &event, std::uint64_t frame) {
                   static_cast<double>(event.t_ns - std::min(event.t_ns, sent->second.ns));
               c.srtt_ns = c.has_rtt ? c.srtt_ns + (sample - c.srtt_ns) / 8 : sample;
               c.has_rtt = true;
+              c.update_window_estimates(is_ack && sent->second.patch, sent->second.isolated_patch,
+                                        event.t_ns, sample);
               c.credit_rtt.push_back(rtt_us);
 #if SCENEWIRE_DEV_PATHS
               c.credit_frames.push_back(frame - std::min(frame, sent->second.frame));
@@ -634,7 +636,7 @@ void Hub::handle_text(Conn &c, const LiveEvent &event, std::uint64_t frame) {
               credit_rtt_hist_[stage_index(c.credit_stage)].add(rtt_us);
 #endif
             }
-            c.credit = c.window.size() < c.effective_window();
+            c.credit = c.has_credit();
           } else {
             ignored = "stale";
           }
@@ -795,10 +797,9 @@ bool Hub::wants_snapshot(std::uint64_t frame, std::uint64_t now_ns) const {
     // G6r: under rate control, credit alone is not enough -- a tick must also be due. The
     // stale-coalesce clause is unaffected by pacing: it needs a snapshot to keep as the pending
     // target the moment one is missing, independent of whether a send would currently be due.
-    // Preview the same callback-period update on_frame_shared will make, so a newly opened
-    // effective slot also requests the snapshot it needs on this callback.
+    // Use the same credit decision as publication, including an active RTT drain.
     const bool credit = c.window_slots > 2
-                            ? c.window.size() < c.effective_window(c.next_period(now_ns))
+                            ? c.has_credit()
                             : c.credit;
     if ((credit || ignore_credit || overrun) && (ignore_credit || tick_due(c, now_ns))) {
       return true;
