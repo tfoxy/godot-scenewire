@@ -567,6 +567,25 @@ pub unsafe extern "C" fn rsc_unstage(h: *mut RsCore, hash: *const u8, hlen: usiz
     guard(h, (), |c| c.unstage(&hash));
 }
 
+/// Before the first session and after `rsc_enable_parameters_only`: draw a picture at once, without
+/// what needs a missing image or mesh. Excludes `rsc_set_static_background`. 1 when it is on.
+#[no_mangle]
+pub extern "C" fn rsc_enable_omit_missing(h: *mut RsCore) -> i32 {
+    guard(h, 0, |c| i32::from(c.enable_omit_missing()))
+}
+
+/// Instead of `rsc_provide`, for a hash `rsc_needed` named and the receiver does not have: the next
+/// applies leave out what needs it. When it arrives, `rsc_needed`, `rsc_provide` and `rsc_apply`
+/// draw the same state again with it. 0 when the option is off or the hash is malformed.
+///
+/// # Safety
+/// `hash` points to `hlen` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn rsc_mark_missing(h: *mut RsCore, hash: *const u8, hlen: usize) -> i32 {
+    let hash = text(hash, hlen).to_string();
+    guard(h, 0, |c| i32::from(c.mark_missing(&hash)))
+}
+
 /// A `withheld` shader's library answer: `ok` with its code, or not with the detail.
 ///
 /// # Safety

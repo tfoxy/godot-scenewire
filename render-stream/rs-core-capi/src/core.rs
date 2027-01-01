@@ -398,7 +398,34 @@ impl Core {
     pub fn refuse_variant(&mut self, hash_hex: &str) -> bool {
         match Hash::from_hex(hash_hex) {
             Some(h) => {
-                self.planner.delivery.refuse(h);
+                let st = self.validator.as_ref().map(|v| v.state());
+                self.planner.refuse_variant(st, h);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Draw a picture at once, without what needs a missing image or mesh. Chosen before the first
+    /// session, after `enable_parameters_only`: an image that a shader samples would not be waited
+    /// for. Refused with a static background, which keeps its old picture while content is missing.
+    pub fn enable_omit_missing(&mut self) -> bool {
+        if self.validator.is_none()
+            && self.planner.parameters_only
+            && self.planner.background.is_none()
+        {
+            self.planner.omit_missing = true;
+        }
+        self.planner.omit_missing
+    }
+
+    /// The receiver does not have `hash_hex`, which `needed` named: applies leave out the images and
+    /// meshes that need it, and `needed` keeps naming it while the state does. Providing it ends
+    /// that. False without `enable_omit_missing` or for a malformed hash.
+    pub fn mark_missing(&mut self, hash_hex: &str) -> bool {
+        match Hash::from_hex(hash_hex).filter(|_| self.planner.omit_missing) {
+            Some(h) => {
+                self.planner.missing.insert(h);
                 true
             }
             None => false,
@@ -459,7 +486,9 @@ impl Core {
 
     /// Naming the option before the session opts into metadata even when starting off.
     pub fn set_static_background(&mut self, enabled: bool) -> bool {
-        if self.validator.is_some() && self.planner.background.is_none() {
+        if (self.validator.is_some() && self.planner.background.is_none())
+            || self.planner.omit_missing
+        {
             return false;
         }
         self.ops.clear();

@@ -187,6 +187,21 @@ fn static_background_c_api_requires_pre_session_opt_in() {
         assert_eq!(rsc_set_static_background(h, 1), 0);
         rsc_free(h);
 
+        // Omitting needs parameters-only playback, and neither option joins the other.
+        let h = rsc_new();
+        assert_eq!(rsc_enable_omit_missing(h), 0);
+        assert_eq!(rsc_enable_parameters_only(h), 1);
+        assert_eq!(rsc_enable_omit_missing(h), 1);
+        assert_eq!(rsc_set_static_background(h, 1), 0);
+        assert_eq!(rsc_mark_missing(h, b"nohash".as_ptr(), 6), 0);
+        rsc_free(h);
+
+        let h = rsc_new();
+        assert_eq!(rsc_set_static_background(h, 0), 1);
+        assert_eq!(rsc_enable_parameters_only(h), 1);
+        assert_eq!(rsc_enable_omit_missing(h), 0);
+        rsc_free(h);
+
         let h = rsc_new();
         assert_eq!(rsc_set_static_background(h, 0), 1);
         assert_eq!(rsc_static_background_stats(h), 1);

@@ -120,6 +120,18 @@ mod awaited_astc {
             state_with(vec![item(10, ON_ROOT, cmds)])
         }
 
+        /// Item 1 draws mesh 1 through a multimesh and item 2 draws it directly.
+        pub fn meshes() -> ResolvedState {
+            let mut st = clipped_multimesh().0;
+            st.items.get_mut(&2).unwrap().commands.list = vec![Command::Mesh {
+                mesh: 1,
+                tex: None,
+                transform: [1., 0., 0., 1., 0., 0.],
+                modulate: [1.; 4],
+            }];
+            st
+        }
+
         pub fn background() -> ResolvedState {
             let rect = rect_cmds([0., 0., 8., 8.], [1.; 4]);
             let mut parent = item(5, ON_ROOT, Commands::default());
@@ -1070,5 +1082,229 @@ mod awaited_astc {
         let mut ops = OpBuf::default();
         assert!(p.uploads_failed(&st, &[(handle, true)], &mut ops).is_empty());
         assert_eq!(apply(&mut p, &st), (vec![], 0, false));
+    }
+
+    /// An apply of an unchanged or `touched` state by a receiver that holds only `have` and marks
+    /// the rest missing. Returns what was needed and the calls.
+    fn apply_with(
+        p: &mut Planner,
+        st: &ResolvedState,
+        have: &[(Hash, Vec<u8>)],
+    ) -> (Vec<Hash>, OpBuf) {
+        p.omit_missing = true;
+        if p.items.is_empty() {
+            p.touched.items.extend(st.items.keys());
+            p.touched.canvases.insert(1);
+            p.touched.textures.extend(st.textures.keys());
+            p.touched.meshes.extend(st.meshes.keys());
+            p.touched.multimeshes.extend(st.multimeshes.keys());
+        }
+        let needed = p.needed(st).hashes;
+        let provided: HashMap<_, _> = have
+            .iter()
+            .filter(|(h, _)| needed.contains(h))
+            .cloned()
+            .collect();
+        p.missing
+            .extend(needed.iter().filter(|h| !provided.contains_key(h)));
+        let payloads = Payloads {
+            provided: &provided,
+            library: &HashMap::new(),
+            dynamic: &DynamicMeshes::default(),
+            multimeshes: &MmStore::default(),
+            particle_emits: &[],
+        };
+        let (mut ops, mut stats) = (OpBuf::default(), Vt::default());
+        p.apply(st, &payloads, &mut ops, &mut stats).unwrap();
+        let reported = ["unsupported-texture", "not-resident"]
+            .iter()
+            .any(|s| stats.out.windows(s.len()).any(|w| w == s.as_bytes()));
+        assert!(!reported, "loading is not unsupported");
+        (needed, ops)
+    }
+
+    fn called(ops: &OpBuf, op: Op, rid: RidRef) -> bool {
+        ops.words.windows(2).any(|w| w == [op as u32, rid.word()])
+    }
+
+    #[test]
+    fn a_missing_image_is_asked_for_again_and_drawn_on_arrival() {
+        const NEXT: Hash = Hash([3; 32]);
+        for through_canvas in [false, true] {
+            let mut st = scene(through_canvas);
+            let mut p = Planner::new();
+            for (version, hash) in [(1, DECODED), (2, NEXT)] {
+                let t = st.textures.get_mut(&5).unwrap();
+                (t.version, t.hash) = (version, Some(hash));
+                p.touched.textures.insert(5);
+                // Twice: with the changed entry, then with nothing touched.
+                for _ in 0..2 {
+                    let (needed, ops) = apply_with(&mut p, &st, &[]);
+                    assert_eq!((needed, draws(&p, &ops)), (vec![hash], 0));
+                    assert!(
+                        !p.textures.contains_key(&5),
+                        "version {version} draws no old body"
+                    );
+                    assert_eq!(p.items[&10].skipped_tex, [5]);
+                }
+                let (needed, ops) = apply_with(&mut p, &st, &[(hash, grt1("RGBA8", &[255; 256]))]);
+                assert_eq!(
+                    (needed, draws(&p, &ops)),
+                    (vec![hash], 1),
+                    "canvas {through_canvas}"
+                );
+                assert!(p.missing.is_empty());
+                let (needed, ops) = apply_with(&mut p, &st, &[]);
+                assert_eq!((needed, ops.words.len()), (vec![], 0));
+            }
+        }
+    }
+
+    #[test]
+    fn an_image_changed_while_undrawn_is_not_drawn_from_its_old_body() {
+        let mut st = scene(false);
+        let mut p = Planner::new();
+        apply_with(&mut p, &st, &[(DECODED, grt1("RGBA8", &[255; 256]))]);
+        let drawn = std::mem::take(&mut st.items.get_mut(&10).unwrap().commands);
+        st.items.get_mut(&10).unwrap().content_version += 1;
+        let t = st.textures.get_mut(&5).unwrap();
+        (t.version, t.hash) = (2, Some(ASTC));
+        p.touched.items.insert(10);
+        p.touched.textures.insert(5);
+        assert!(apply_with(&mut p, &st, &[]).0.is_empty());
+        let item = st.items.get_mut(&10).unwrap();
+        item.commands = drawn;
+        item.content_version += 1;
+        p.touched.items.insert(10);
+        let (needed, ops) = apply_with(&mut p, &st, &[]);
+        assert_eq!((needed, draws(&p, &ops)), (vec![ASTC], 0));
+    }
+
+    #[test]
+    fn a_missing_better_encoding_keeps_the_resident_body() {
+        let mut st = scene(false);
+        let mut p = planner(true);
+        apply_with(&mut p, &st, &[(DECODED, grt1("RGBA8", &[255; 256]))]);
+        settle(&mut st);
+        p.touched.textures.insert(5);
+        let (needed, ops) = apply_with(&mut p, &st, &[]);
+        assert_eq!((needed, ops.words.len()), (vec![ASTC], 0));
+        apply_with(&mut p, &st, &[(ASTC, grt1("ASTC_4x4", &[0; 64]))]);
+        assert_eq!(p.textures[&5].hash, Some(ASTC));
+    }
+
+    #[test]
+    fn a_missing_variant_refused_later_asks_for_its_fallback() {
+        let mut st = scene(false);
+        settle(&mut st);
+        let mut p = planner(true);
+        assert_eq!(apply_with(&mut p, &st, &[]).0, [ASTC]);
+        p.refuse_variant(Some(&st), ASTC);
+        let (needed, ops) = apply_with(&mut p, &st, &[(DECODED, grt1("RGBA8", &[255; 256]))]);
+        assert_eq!((needed, draws(&p, &ops)), (vec![DECODED], 1));
+    }
+
+    #[test]
+    fn a_missing_mesh_is_drawn_on_arrival_directly_and_through_a_multimesh() {
+        let body = |x: f32| {
+            let meta = r#"{"type":"mesh-surface","primitive":"triangles","format":1,"vertex_count":3,"index_count":0,"vertex_bytes":24,"attribute_bytes":0,"skin_bytes":0,"index_bytes":0}"#;
+            let mut out = payload::GRM1_MAGIC.to_vec();
+            out.extend((meta.len() as u32).to_le_bytes());
+            out.extend(meta.as_bytes());
+            out.extend(
+                [0.0f32, 0.0, 0.0, 8.0, 8.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+                    .map(f32::to_le_bytes)
+                    .as_flattened(),
+            );
+            out.extend(
+                [0.0, 0.0, x, 0.0, 0.0, 8.0]
+                    .map(f32::to_le_bytes)
+                    .as_flattened(),
+            );
+            out
+        };
+        let mut st = fixture::meshes();
+        let mut p = Planner::new();
+        for (version, hash) in [(1, Hash([42; 32])), (2, Hash([43; 32]))] {
+            let m = st.meshes.get_mut(&1).unwrap();
+            (m.version, m.surfaces[0].hash) = (version, Some(hash));
+            p.touched.meshes.insert(1);
+            for _ in 0..2 {
+                let (needed, ops) = apply_with(&mut p, &st, &[]);
+                assert_eq!(needed, [hash]);
+                assert!(
+                    !p.meshes.contains_key(&1),
+                    "version {version} keeps no old surface"
+                );
+                let drawn = [(1, Op::AddMultimesh), (2, Op::AddMesh)]
+                    .map(|(id, op)| called(&ops, op, RidRef::Item(p.items[&id].handle)));
+                assert_eq!(drawn, [false; 2]);
+            }
+            // Unsupported and back while it is missing: the arrival still replays the draws.
+            st.meshes.get_mut(&1).unwrap().status = EntryStatus::Unsupported;
+            p.touched.meshes.insert(1);
+            apply_with(&mut p, &st, &[]);
+            st.meshes.get_mut(&1).unwrap().status = EntryStatus::Ok;
+            p.touched.meshes.insert(1);
+            let (_, ops) = apply_with(&mut p, &st, &[(hash, body(version as f32))]);
+            let mesh = RidRef::Mesh(p.meshes[&1].handle).word();
+            let mm = RidRef::Multimesh(p.multimeshes[&1].handle).word();
+            assert!(ops
+                .words
+                .windows(3)
+                .any(|w| w == [Op::MultimeshSetMesh as u32, mm, mesh]));
+            for (id, op, rid) in [(1, Op::AddMultimesh, mm), (2, Op::AddMesh, mesh)] {
+                let item = RidRef::Item(p.items[&id].handle);
+                assert!(
+                    called(&ops, Op::ItemClear, item),
+                    "version {version}, item {id}"
+                );
+                assert!(ops
+                    .words
+                    .windows(3)
+                    .any(|w| w == [op as u32, item.word(), rid]));
+            }
+            assert!(apply_with(&mut p, &st, &[]).0.is_empty());
+        }
+        // The multimesh alone changes: to a missing mesh, and back to the resident one.
+        let mut other = st.meshes[&1].clone();
+        (other.id, other.surfaces[0].hash) = (2, Some(Hash([44; 32])));
+        st.meshes.insert(2, other);
+        for (mesh, drawn) in [(2, false), (1, true)] {
+            st.multimeshes.get_mut(&1).unwrap().mesh = Some(mesh);
+            p.touched.multimeshes.insert(1);
+            let (_, ops) = apply_with(&mut p, &st, &[]);
+            let item = RidRef::Item(p.items[&1].handle);
+            assert!(called(&ops, Op::ItemClear, item), "mesh {mesh}");
+            assert_eq!(called(&ops, Op::AddMultimesh, item), drawn, "mesh {mesh}");
+        }
+    }
+
+    #[test]
+    fn a_clip_owner_without_its_image_keeps_its_children_behind_an_empty_mask() {
+        let mut st = scene(false);
+        let mut p = Planner::new();
+        let owner = |p: &Planner| RidRef::Item(p.items[&10].handle);
+        let (_, ops) = apply_with(&mut p, &st, &[]);
+        assert!(
+            called(&ops, Op::AddSetTransform, owner(&p)),
+            "Godot needs a command to clip"
+        );
+        // Clipping that starts now replays nothing: the command is there already.
+        st.items.get_mut(&10).unwrap().canvas_group = Some(CanvasGroup {
+            mode: CanvasGroupMode::ClipOnly,
+            clear_margin: 0.0,
+            fit_empty: false,
+            fit_margin: 0.0,
+            blur_mipmaps: false,
+        });
+        p.touched.items.insert(10);
+        let (_, ops) = apply_with(&mut p, &st, &[]);
+        assert!(called(&ops, Op::ItemSetCanvasGroupMode, owner(&p)));
+        assert!(!called(&ops, Op::ItemClear, owner(&p)));
+        let (_, ops) = apply_with(&mut p, &st, &[(DECODED, grt1("RGBA8", &[255; 256]))]);
+        assert!(called(&ops, Op::ItemClear, owner(&p)));
+        assert!(!called(&ops, Op::AddSetTransform, owner(&p)));
+        assert_eq!(draws(&p, &ops), 1);
     }
 }

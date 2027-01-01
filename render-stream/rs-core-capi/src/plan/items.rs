@@ -295,7 +295,16 @@ impl Planner {
             }
             self.tex_skips.borrow_mut().clear();
             if !screen_skip {
+                let before = ops.rs_calls;
                 self.replay(st, id, rid, &wire.commands, ops, c, unsupported);
+                // Godot drops the canvas group of an owner without commands and draws its children
+                // unmasked. A command that draws nothing keeps them behind an empty mask. Every
+                // item gets it: a group may come later, with no replay.
+                if self.omit_missing && ops.rs_calls == before && self.omits_a_draw(st, wire) {
+                    ops.op(Op::AddSetTransform, 1);
+                    ops.rid(rid);
+                    ops.fs(&IDENTITY);
+                }
             }
             let mut skipped: Vec<Id> = std::mem::take(&mut *self.tex_skips.borrow_mut());
             skipped.sort_unstable();
@@ -493,6 +502,7 @@ impl Planner {
                         None => "unknown-mesh",
                         Some(m) if m.status == EntryStatus::Freed => "mesh-freed",
                         Some(m) if m.status != EntryStatus::Ok => "unsupported-mesh",
+                        Some(_) if self.mesh_omitted(*mesh) => continue,
                         Some(_) if !self.meshes.contains_key(mesh) => "mesh-not-resident",
                         Some(_) => "",
                     };
@@ -582,6 +592,10 @@ impl Planner {
                             name: "canvas_item_add_multimesh".into(),
                             reason: "multimesh-undrawn",
                         });
+                        continue;
+                    }
+                    let mesh = st.multimeshes.get(multimesh).and_then(|m| m.mesh);
+                    if mesh.is_some_and(|m| self.mesh_omitted(m)) {
                         continue;
                     }
                     let reason = match st.multimeshes.get(multimesh) {
@@ -759,6 +773,9 @@ impl Planner {
         self.canvas_channel_users.clear();
         self.awaited_channels.clear();
         self.failed_uploads.clear();
+        self.missing.clear();
+        self.omitted_meshes.clear();
+        self.omitted_multimeshes.clear();
         self.skipped_items.clear();
         self.tex_skips.borrow_mut().clear();
         self.touched.clear();

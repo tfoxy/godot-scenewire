@@ -32,6 +32,9 @@ impl Planner {
             if kept || stale {
                 continue;
             }
+            if self.waits_for(&chosen.hash, payloads) {
+                continue;
+            }
             let decoded = if chosen.encoding == "uastc" {
                 payloads.ktx2(&chosen.hash, e)?
             } else {
@@ -44,6 +47,12 @@ impl Planner {
                 continue;
             };
             if e.status != EntryStatus::Ok || e.is_dynamic() {
+                continue;
+            }
+            if self
+                .missing_surfaces(*id, e)
+                .any(|h| self.waits_for(&h, payloads))
+            {
                 continue;
             }
             for (k, h) in e.surfaces.iter().filter_map(|s| s.hash).enumerate() {
@@ -68,6 +77,127 @@ impl Planner {
             }
         }
         Ok(out)
+    }
+
+    /// Whether an apply with `payloads` leaves out what needs `h`.
+    fn waits_for(&self, h: &Hash, payloads: &Payloads) -> bool {
+        self.missing.contains(h) && !payloads.provided.contains_key(h)
+    }
+
+    /// Whether image `id` selects a missing payload that its resident texture does not hold.
+    pub(super) fn image_missing(&self, st: &ResolvedState, id: Id) -> bool {
+        if self.missing.is_empty() {
+            return false;
+        }
+        let Some(e) = st.textures.get(&id) else {
+            return false;
+        };
+        self.delivery.select(e).is_some_and(|s| {
+            self.missing.contains(&s.hash)
+                && !self
+                    .textures
+                    .get(&id)
+                    .is_some_and(|t| t.holds(&self.delivery, e, s.hash))
+        })
+    }
+
+    /// The missing payloads of mesh `id`'s surfaces, apart from those it is built from.
+    fn missing_surfaces<'a>(&'a self, id: Id, e: &'a Mesh) -> impl Iterator<Item = Hash> + 'a {
+        let held = self.meshes.get(&id).map_or(&[][..], |m| &m.hashes);
+        let ok = e.status == EntryStatus::Ok && !e.is_dynamic();
+        let hashes = e.surfaces.iter().filter_map(|s| s.hash).enumerate();
+        hashes
+            .filter(move |(k, h)| ok && self.missing.contains(h) && held.get(*k) != Some(h))
+            .map(|(_, h)| h)
+    }
+
+    pub(super) fn mesh_missing(&self, st: &ResolvedState, id: Id) -> bool {
+        st.meshes
+            .get(&id)
+            .is_some_and(|e| self.missing_surfaces(id, e).next().is_some())
+    }
+
+    /// Whether resident texture `id` shows content that its entry no longer has, while the new
+    /// content is missing. A better encoding of the same content does not supersede it.
+    fn superseded_by_missing(&self, st: &ResolvedState, id: Id) -> bool {
+        self.image_missing(st, id) && {
+            let (e, t) = (&st.textures[&id], &self.textures[&id]);
+            !(t.kind == TexKind::Image
+                && t.version == e.version
+                && t.logical == e.logical_size()
+                && t.hash
+                    .is_some_and(|h| e.hash == Some(h) || e.variants.iter().any(|v| v.hash == h)))
+        }
+    }
+
+    /// Whether mesh `id` is left out because a payload of it is missing.
+    pub(super) fn mesh_omitted(&self, id: Id) -> bool {
+        self.omitted_meshes.contains(&id)
+    }
+
+    /// Whether a command of `item` is left out while its image or mesh is on its way.
+    pub(super) fn omits_a_draw(&self, st: &ResolvedState, item: &Item) -> bool {
+        item.commands.list.iter().any(|cmd| {
+            cmd.tex()
+                .is_some_and(|t| self.awaited_image(st, t).is_some())
+                || match cmd {
+                    Command::Mesh { mesh, .. } => self.mesh_omitted(*mesh),
+                    Command::Multimesh { multimesh, .. } => st
+                        .multimeshes
+                        .get(multimesh)
+                        .and_then(|m| m.mesh)
+                        .is_some_and(|m| self.mesh_omitted(m)),
+                    _ => false,
+                }
+        })
+    }
+
+    /// Frees the meshes whose new content is missing and updates `omitted_meshes`. Runs after
+    /// `apply_meshes` and returns the meshes whose RID went away or arrived: their draws replay.
+    fn omit_meshes(
+        &mut self,
+        st: &ResolvedState,
+        cands: &[Id],
+        ops: &mut OpBuf,
+        c: &mut Counters,
+        uploads: &mut MeshUploadRows,
+    ) -> BTreeSet<Id> {
+        let meshes = &self.meshes;
+        let mut moved: BTreeSet<Id> = self
+            .omitted_meshes
+            .iter()
+            .copied()
+            .filter(|id| meshes.contains_key(id))
+            .collect();
+        self.omitted_meshes.retain(|id| {
+            !moved.contains(id)
+                && st
+                    .meshes
+                    .get(id)
+                    .is_some_and(|m| m.status != EntryStatus::Freed)
+        });
+        for &id in cands {
+            if !self.mesh_missing(st, id) {
+                continue;
+            }
+            self.omitted_meshes.insert(id);
+            let Some(m) = self.meshes.remove(&id) else {
+                continue;
+            };
+            ops.op(Op::FreeRid, 1);
+            ops.rid(RidRef::Mesh(m.handle));
+            self.freed_by_apply += 1;
+            c.meshes_freed += 1;
+            uploads.push(|| MeshUpload {
+                id,
+                op: "free",
+                surfaces: vec![],
+                buffers: vec![],
+                bytes: 0,
+            });
+            moved.insert(id);
+        }
+        moved
     }
 
     pub(super) fn texture_rid(&self, st: &ResolvedState, id: Id) -> (RidRef, u64) {
@@ -118,7 +248,8 @@ impl Planner {
         let failed = self.failed_uploads.contains(&image)
             && t.kind == TextureKind::Image
             && t.status == EntryStatus::Ok;
-        !self.textures.contains_key(&image) && (failed || self.delivery.awaits(t))
+        !self.textures.contains_key(&image)
+            && (failed || self.delivery.awaits(t) || self.image_missing(st, image))
     }
 
     /// Whether `bytes` can be uploaded as the compressed variant `h` of `st`: a whole body with the
@@ -163,6 +294,19 @@ impl Planner {
             }
         }
         selected
+    }
+
+    /// Stops choosing variant `h`. What was left out for it has no changed entry, so its textures
+    /// are looked at again for their next payload.
+    pub(crate) fn refuse_variant(&mut self, st: Option<&ResolvedState>, h: Hash) {
+        self.delivery.refuse(h);
+        if let Some(st) = st.filter(|_| self.missing.contains(&h)) {
+            let of_variant = st
+                .textures
+                .iter()
+                .filter(|(_, t)| t.variants.iter().any(|v| v.hash == h));
+            self.touched.textures.extend(of_variant.map(|(id, _)| *id));
+        }
     }
 
     /// Godot refused these uploads of the last apply: each texture handle, and whether it was left
@@ -422,6 +566,8 @@ impl Planner {
         // A failed plan is never executed. Leave both RID ownership and dirty tracking intact
         // on error, including frees/creates that would otherwise precede a later payload read.
         let mut prepared = self.prepare(st, payloads, &tex_cands, &mesh_cands, &shaders_now)?;
+        // From here `missing` holds what this apply leaves out.
+        self.missing.retain(|h| !payloads.provided.contains_key(h));
         self.apply_root_view(st, ops);
         // PM2: every multimesh to look at: touched, newly (un)named, or resident (a handful; a
         // resident one's mesh RID may have changed with no multimesh entry moving).
@@ -461,7 +607,7 @@ impl Planner {
             self.full_scan || !tex_cands.is_empty() || !touched.textures.is_empty();
 
         // Textures: free what left the table or became a tombstone, then the named ones.
-        let free_tex: Vec<Id> = if self.full_scan {
+        let mut free_tex: Vec<Id> = if self.full_scan {
             self.textures.keys().copied().collect()
         } else {
             touched
@@ -471,6 +617,15 @@ impl Planner {
                 .filter(|id| self.textures.contains_key(id))
                 .collect()
         };
+        // An entry that changed while nothing drew it is missed only once something does.
+        for &id in &tex_cands {
+            if self.textures.contains_key(&id)
+                && self.superseded_by_missing(st, id)
+                && !free_tex.contains(&id)
+            {
+                free_tex.push(id);
+            }
+        }
         for id in free_tex {
             let gone = st
                 .textures
@@ -501,7 +656,7 @@ impl Planner {
                 self.delivery.awaits(e)
                     && !(t.kind == TexKind::Image
                         && t.hash.is_some_and(|r| self.delivery.keeps(e, r, t.version)))
-            });
+            }) || self.superseded_by_missing(st, id);
             if !gone && !cross_kind && !superseded {
                 continue;
             }
@@ -643,6 +798,9 @@ impl Planner {
                         && resident
                             .is_some_and(|t| t.kind == TexKind::Image && &*t.format == "RGBA8")
                     {
+                        continue;
+                    }
+                    if self.missing.contains(&hash) {
                         continue;
                     }
                     let mut reduced = Vec::new();
@@ -832,6 +990,7 @@ impl Planner {
         if textures_moved
             && (self.delivery.has_family("astc")
                 || !self.failed_uploads.is_empty()
+                || !self.missing.is_empty()
                 || !self.awaited_channels.is_empty())
         {
             texture_rid_lost.extend(self.changed_awaited_channels(st));
@@ -848,6 +1007,7 @@ impl Planner {
             &touched,
             &mesh_cands,
         );
+        let meshes_moved = self.omit_meshes(st, &mesh_cands, ops, &mut c, &mut mesh_uploads);
         // PM2: multimeshes, once their meshes are resident.
         let mm_rid_changed = self.apply_multimeshes(st, payloads, ops, &mut c, &mm_cands);
         // PM6a: emitters that stop being resident are freed before their materials may be.
@@ -1193,6 +1353,26 @@ impl Planner {
                 }
             }
         }
+        if !meshes_moved.is_empty() {
+            for (&item, named) in &self.named {
+                if named.meshes.iter().any(|m| meshes_moved.contains(m)) {
+                    rid_items.insert(item);
+                }
+            }
+        }
+        // A multimesh can also leave or reach a missing mesh by naming another one.
+        if !self.omitted_meshes.is_empty() || !self.omitted_multimeshes.is_empty() {
+            let now: BTreeSet<Id> = st
+                .multimeshes
+                .iter()
+                .filter(|(_, mm)| mm.mesh.is_some_and(|m| self.mesh_omitted(m)))
+                .map(|(id, _)| *id)
+                .collect();
+            for mm in now.symmetric_difference(&self.omitted_multimeshes) {
+                rid_items.extend(self.mm_items.get(mm).into_iter().flatten().copied());
+            }
+            self.omitted_multimeshes = now;
+        }
         for mm in &mm_rid_changed {
             rid_items.extend(self.mm_items.get(mm).into_iter().flatten().copied());
         }
@@ -1277,6 +1457,20 @@ impl Planner {
                 c.modulate_sets += 1;
             }
             self.root_modulate = root.modulate;
+        }
+
+        if !self.missing.is_empty() {
+            let images = st
+                .textures
+                .values()
+                .filter_map(|e| Some(self.delivery.select(e)?.hash));
+            let surfaces = st
+                .meshes
+                .values()
+                .flat_map(|e| &e.surfaces)
+                .filter_map(|s| s.hash);
+            let named: BTreeSet<Hash> = images.chain(surfaces).collect();
+            self.missing.retain(|h| named.contains(h));
         }
 
         let calls = (ops.rs_calls - ops_before) as i64;

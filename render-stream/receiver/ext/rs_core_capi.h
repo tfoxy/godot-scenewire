@@ -132,6 +132,11 @@ void rsc_uploadable(RsCore *h);
 int32_t rsc_upload(RsCore *h, const uint8_t *hash, size_t hlen);
 // G7o3: drops a staged payload (evicted by the receiver's memory cache).
 void rsc_unstage(RsCore *h, const uint8_t *hash, size_t hlen);
+// Before the first session, after rsc_enable_parameters_only and without a static background: draw a
+// picture without what needs a missing image or mesh. 1 when on.
+int32_t rsc_enable_omit_missing(RsCore *h);
+// Instead of rsc_provide, for a hash rsc_needed named that the receiver does not have. 1 when taken.
+int32_t rsc_mark_missing(RsCore *h, const uint8_t *hash, size_t hlen);
 void rsc_provide_library(RsCore *h, const uint8_t *hash, size_t hlen, int32_t ok,
                          const uint8_t *body, size_t blen);
 // 1 with ops and the stats vt, 0 with "<code>: <detail>" in text.

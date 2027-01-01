@@ -59,6 +59,9 @@ impl Planner {
                 self.apply_dynamic_mesh(id, e, payloads, ops, c, uploads);
                 continue;
             }
+            if self.mesh_missing(st, id) {
+                continue;
+            }
             let wire_hashes: Vec<Hash> = e.surfaces.iter().filter_map(|s| s.hash).collect();
             let mut decoded: Vec<SurfaceBytes> = Vec::with_capacity(wire_hashes.len());
             for (k, h) in wire_hashes.iter().enumerate() {

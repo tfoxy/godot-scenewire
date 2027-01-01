@@ -1032,6 +1032,17 @@ pub struct Planner {
     /// Images whose upload Godot refused with nothing resident before it: loading, like an awaited
     /// one, until the fallback uploads.
     failed_uploads: BTreeSet<Id>,
+    /// Draw a state whose images or meshes are still missing, without what needs them. Off, a
+    /// payload that was not provided fails the apply.
+    pub(crate) omit_missing: bool,
+    /// The payloads the receiver does not have (`mark_missing`), until one is provided or the
+    /// state names it no longer.
+    pub(crate) missing: BTreeSet<Hash>,
+    /// Meshes left out because a surface is in `missing`, until they are resident or freed: what
+    /// drew them replays then, also when they were `unsupported` in between.
+    omitted_meshes: BTreeSet<Id>,
+    /// The multimeshes of those meshes, as of the last apply.
+    omitted_multimeshes: BTreeSet<Id>,
     /// Textures made ahead of the next apply (`upload`): payload -> the executor's slot.
     pub(crate) uploaded: HashMap<Hash, u32>,
     /// Resident image -> live CanvasTextures currently binding it, on any channel.
@@ -1533,7 +1544,19 @@ impl Planner {
                 }
             }
         }
-        let _ = st;
+        // What was left out is asked for, and drawn once it arrives, with no entry changed.
+        if !self.missing.is_empty() {
+            tex.extend(
+                st.textures
+                    .keys()
+                    .filter(|&&x| tex_now(x) && self.image_missing(st, x)),
+            );
+            mesh.extend(
+                st.meshes
+                    .keys()
+                    .filter(|&&x| mesh_now(x) && self.mesh_missing(st, x)),
+            );
+        }
         (tex.into_iter().collect(), mesh.into_iter().collect())
     }
 
