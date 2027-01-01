@@ -268,24 +268,6 @@ fn global(c: &mut Cur, out: &mut Vec<ParamMeta>) -> O<()> {
     (g.n == n).then_some(())
 }
 
-// Reasons outside this subset make the fast path fall back to the general parser.
-const FAST_SESSION_UNSUPPORTED_REASONS: &[&str] = &[
-    "non-root-viewport",
-    "extra-canvas",
-    "degenerate-host-size",
-    "canvas-light",
-    "canvas-light-directional",
-    "canvas-light-shadow",
-    "canvas-light-texture",
-    "canvas-light-order",
-    "canvas-stacking-tie",
-    "canvas-repeat",
-    "canvas-follow-viewport",
-    "global-canvas-transform",
-    "snap-2d",
-    "canvas-texture-channel",
-];
-
 fn command(c: &mut Cur, out: &mut Vec<CmdMeta>) -> O<()> {
     c.lit(b"{\"op\":")?;
     // PM1: `add_multimesh` is an op from /11 only (the general path's unknown op below).
@@ -995,7 +977,7 @@ pub(super) fn transaction(meta: &[u8], tx: &mut TxMeta) -> O<()> {
             let item = if c.null() { None } else { Some(c.int()?) };
             c.lit(b",\"reason\":")?;
             let allowed = if item.is_none() {
-                FAST_SESSION_UNSUPPORTED_REASONS
+                SESSION_UNSUPPORTED_REASONS
             } else {
                 ITEM_UNSUPPORTED_REASONS
             };
@@ -1421,6 +1403,14 @@ pub(super) fn transaction(meta: &[u8], tx: &mut TxMeta) -> O<()> {
     if canvas2d && !tx.textures.is_empty() {
         return None;
     }
+    // `texture` and `shader` here are laxer than `check_texture` and `check_shader`. A message
+    // that names a `viewport-*` reason gets the general path's checks of such entries.
+    if (!tx.textures.is_empty()
+        || tx.shaders.iter().any(|s| s.reason == Some("shader-adopt-include")))
+        && tx.unsupported.iter().any(|u| VIEWPORT_SESSION_REASONS.contains(&u.reason))
+    {
+        return None;
+    }
     // P3-TM: /10's optional `shader_time` (render-stream.md "Transaction record").
     if c.lit(b",\"shader_time\":{\"f\":").is_some() {
         tx.shader_time_f = Some(c.int_ge(0)? as u64);
@@ -1697,20 +1687,25 @@ mod tests {
     /// /16: a message with `viewports`, or with `removed_viewports`, is the fast path's.
     #[test]
     fn viewport_transactions_take_the_fast_path() {
-        let mut messages = viewport_messages();
+        let messages = viewport_messages();
         assert_eq!(messages.len(), 4);
-        // The last (seq 6) names a session-level `viewport-3d` call in `unsupported`, a reason
-        // the fast path leaves to the general path; without that entry it reads the rest.
-        let (meta, body) = &mut messages[3];
-        assert!(!taken(meta, body));
-        let session =
-            b"{\"op\":\"viewport_attach_camera\",\"item\":null,\"reason\":\"viewport-3d\"},";
-        *meta = replaced(meta, 0, session, b"");
+        // The last (seq 6) includes a session-level `viewport-3d` reason.
         for (meta, body) in &messages {
             assert!(taken(meta, body));
             let mut tx = TxMeta::default();
             super::transaction(meta, &mut tx).unwrap();
             assert!(!tx.viewports.is_empty() && tx.has_viewport_f32);
+        }
+        // With that reason, a texture entry without its `/24` keys and an adopted shader's reason
+        // on a created one are refused.
+        let (meta, body) = &messages[3];
+        for (list, entry) in [
+            ("textures", r#"{"id":10,"origin":"created","kind":"placeholder","status":"ok","reason":null,"version":1,"hash":null,"format":null,"width":0,"height":0,"mipmaps":false,"payload_bytes":0,"canvas":null}"#),
+            ("shaders", r#"{"id":1,"origin":"created","status":"unsupported","reason":"shader-adopt-include","version":1,"mode":null,"source":null,"hash":null,"payload_bytes":0,"builtin":null,"uses":[],"default_textures":[]}"#),
+        ] {
+            let empty = format!(",\"{list}\":[]");
+            let filled = format!(",\"{list}\":[{entry}]");
+            assert!(!taken(&replaced(meta, 0, empty.as_bytes(), filled.as_bytes()), body), "{list}");
         }
         // No golden removes a viewport in a message without texture entries: make two, one that
         // also has entries and one that only removes.
