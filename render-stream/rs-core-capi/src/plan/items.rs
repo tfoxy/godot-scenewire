@@ -294,17 +294,17 @@ impl Planner {
                 }
             }
             self.tex_skips.borrow_mut().clear();
+            let before = ops.rs_calls;
             if !screen_skip {
-                let before = ops.rs_calls;
                 self.replay(st, id, rid, &wire.commands, ops, c, unsupported);
-                // Godot drops the canvas group of an owner without commands and draws its children
-                // unmasked. A command that draws nothing keeps them behind an empty mask. Every
-                // item gets it: a group may come later, with no replay.
-                if self.omit_missing && ops.rs_calls == before && self.omits_a_draw(st, wire) {
-                    ops.op(Op::AddSetTransform, 1);
-                    ops.rid(rid);
-                    ops.fs(&IDENTITY);
-                }
+            }
+            // Godot drops the canvas group of an owner without commands and draws its children
+            // unmasked. When none of the host's commands can be drawn, one that draws nothing keeps
+            // them behind an empty mask. Every item gets it: a group may come later, with no replay.
+            if ops.rs_calls == before && !wire.commands.list.is_empty() {
+                ops.op(Op::AddSetTransform, 1);
+                ops.rid(rid);
+                ops.fs(&IDENTITY);
             }
             let mut skipped: Vec<Id> = std::mem::take(&mut *self.tex_skips.borrow_mut());
             skipped.sort_unstable();

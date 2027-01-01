@@ -93,7 +93,8 @@ impl Lifetime {
                 x if x == Op::Texture2dUpdate as u32 => 9,
                 x if x == Op::SetDefaultClearColor as u32 => 4,
                 x if x == Op::ViewportSetCanvasTransform as u32
-                    || x == Op::ItemSetTransform as u32 =>
+                    || x == Op::ItemSetTransform as u32
+                    || x == Op::AddSetTransform as u32 =>
                 {
                     7
                 }

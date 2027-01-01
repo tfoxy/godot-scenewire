@@ -89,7 +89,10 @@ fn decode(ops: &OpBuf) -> Vec<Call> {
             4
         } else if is(Op::ItemSetModulate) || is(Op::ItemSetSelfModulate) {
             5
-        } else if is(Op::ViewportSetCanvasTransform) || is(Op::ItemSetTransform) {
+        } else if is(Op::ViewportSetCanvasTransform)
+            || is(Op::ItemSetTransform)
+            || is(Op::AddSetTransform)
+        {
             7
         } else {
             panic!("operation {op} has no length here")

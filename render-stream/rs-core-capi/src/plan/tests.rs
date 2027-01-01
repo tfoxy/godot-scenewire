@@ -1306,5 +1306,31 @@ mod awaited_astc {
         assert!(called(&ops, Op::ItemClear, owner(&p)));
         assert!(!called(&ops, Op::AddSetTransform, owner(&p)));
         assert_eq!(draws(&p, &ops), 1);
+        // The same without the option, while the image waits for its ASTC variant.
+        st = scene(false);
+        st.textures.get_mut(&5).unwrap().pending = PendingVariants::ASTC;
+        p = planner(true);
+        for waits in [true, false] {
+            let (_, ops, _) = apply_ops(&mut p, &st);
+            assert_eq!(called(&ops, Op::AddSetTransform, owner(&p)), waits);
+            assert_eq!(draws(&p, &ops), usize::from(!waits));
+            settle(&mut st);
+        }
+        // And for good, when the image can never be drawn.
+        p = planner(true);
+        st.textures.get_mut(&5).unwrap().status = EntryStatus::Unsupported;
+        let (_, ops, _) = apply_ops(&mut p, &st);
+        assert!(called(&ops, Op::AddSetTransform, owner(&p)));
+        // Or when its material reads the screen and has no code here.
+        st = scene(false);
+        let other = fixture::background();
+        (st.shaders, st.materials) = (other.shaders, other.materials);
+        st.shaders.get_mut(&1).unwrap().uses = vec![ShaderUse::ScreenTexture];
+        st.materials.get_mut(&1).unwrap().shader = Some(1);
+        st.items.get_mut(&10).unwrap().material = Some(1);
+        p = planner(false);
+        let (_, ops, _) = apply_ops(&mut p, &st);
+        assert!(p.items[&10].screen_skip);
+        assert!(called(&ops, Op::AddSetTransform, owner(&p)));
     }
 }

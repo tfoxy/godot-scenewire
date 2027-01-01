@@ -135,23 +135,6 @@ impl Planner {
         self.omitted_meshes.contains(&id)
     }
 
-    /// Whether a command of `item` is left out while its image or mesh is on its way.
-    pub(super) fn omits_a_draw(&self, st: &ResolvedState, item: &Item) -> bool {
-        item.commands.list.iter().any(|cmd| {
-            cmd.tex()
-                .is_some_and(|t| self.awaited_image(st, t).is_some())
-                || match cmd {
-                    Command::Mesh { mesh, .. } => self.mesh_omitted(*mesh),
-                    Command::Multimesh { multimesh, .. } => st
-                        .multimeshes
-                        .get(multimesh)
-                        .and_then(|m| m.mesh)
-                        .is_some_and(|m| self.mesh_omitted(m)),
-                    _ => false,
-                }
-        })
-    }
-
     /// Frees the meshes whose new content is missing and updates `omitted_meshes`. Runs after
     /// `apply_meshes` and returns the meshes whose RID went away or arrived: their draws replay.
     fn omit_meshes(
