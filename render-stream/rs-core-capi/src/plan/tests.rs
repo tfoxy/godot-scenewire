@@ -110,6 +110,7 @@ fn particle_trails_skip_invalid_lengths_and_keep_state_baseline() {
 
 mod awaited_astc {
     use super::*;
+    use render_stream_core::validate::MmBufferRef;
     use render_stream_core as fixture_core;
     // The shared fixture file is used in part and owned by rs-core.
     #[allow(dead_code, unused_imports, clippy::unnecessary_cast)]
@@ -1091,6 +1092,15 @@ mod awaited_astc {
         st: &ResolvedState,
         have: &[(Hash, Vec<u8>)],
     ) -> (Vec<Hash>, OpBuf) {
+        apply_with_buffers(p, st, have, &MmStore::default())
+    }
+
+    fn apply_with_buffers(
+        p: &mut Planner,
+        st: &ResolvedState,
+        have: &[(Hash, Vec<u8>)],
+        multimeshes: &MmStore,
+    ) -> (Vec<Hash>, OpBuf) {
         p.omit_missing = true;
         if p.items.is_empty() {
             p.touched.items.extend(st.items.keys());
@@ -1111,7 +1121,7 @@ mod awaited_astc {
             provided: &provided,
             library: &HashMap::new(),
             dynamic: &DynamicMeshes::default(),
-            multimeshes: &MmStore::default(),
+            multimeshes,
             particle_emits: &[],
         };
         let (mut ops, mut stats) = (OpBuf::default(), Vt::default());
@@ -1290,13 +1300,38 @@ mod awaited_astc {
     fn a_missing_mesh_is_drawn_on_arrival_directly_and_through_a_multimesh() {
         let mut st = fixture::meshes();
         let mut p = Planner::new();
+        let mut buffers = MmStore::default();
         for (version, hash) in [(1, Hash([42; 32])), (2, Hash([43; 32]))] {
             let m = st.meshes.get_mut(&1).unwrap();
             (m.version, m.surfaces[0].hash) = (version, Some(hash));
             p.touched.meshes.insert(1);
-            for _ in 0..2 {
-                let (needed, ops) = apply_with(&mut p, &st, &[]);
+            let set_buffer = |p: &Planner, ops: &OpBuf| {
+                let to = [
+                    Op::MultimeshSetBuffer as u32,
+                    RidRef::Multimesh(p.multimeshes[&1].handle).word(),
+                ];
+                let at = ops.words.windows(2).position(|w| w == to)? + 2;
+                let [from, len] = [0, 1].map(|i| ops.words[at + i] as usize);
+                Some(ops.arena[from..from + len].to_vec())
+            };
+            let set_visible = |p: &Planner, ops: &OpBuf| {
+                let mm = RidRef::Multimesh(p.multimeshes[&1].handle);
+                called(ops, Op::MultimeshSetVisibleInstances, mm)
+            };
+            let mut newest = [0; 4];
+            for change in 0..2 {
+                newest = [version as u8, change, 0, 0];
+                let buffer = MmBufferRef {
+                    multimesh: 1,
+                    start: 0,
+                    floats: 1,
+                };
+                buffers.ingest(&st, &[buffer], &newest);
+                st.multimeshes.get_mut(&1).unwrap().visible = version + change as i64;
+                let (needed, ops) = apply_with_buffers(&mut p, &st, &[], &buffers);
                 assert_eq!(needed, [hash]);
+                // Godot's GLES3 renderer logs an error for either without a mesh.
+                assert_eq!((set_buffer(&p, &ops), set_visible(&p, &ops)), (None, false));
                 assert!(
                     !p.meshes.contains_key(&1),
                     "version {version} keeps no old surface"
@@ -1311,7 +1346,12 @@ mod awaited_astc {
             apply_with(&mut p, &st, &[]);
             st.meshes.get_mut(&1).unwrap().status = EntryStatus::Ok;
             p.touched.meshes.insert(1);
-            let (_, ops) = apply_with(&mut p, &st, &[(hash, mesh_body(version as f32))]);
+            let have = [(hash, mesh_body(version as f32))];
+            let (_, ops) = apply_with_buffers(&mut p, &st, &have, &buffers);
+            assert_eq!(
+                (set_buffer(&p, &ops), set_visible(&p, &ops)),
+                (Some(newest.to_vec()), true)
+            );
             let mesh = RidRef::Mesh(p.meshes[&1].handle).word();
             let mm = RidRef::Multimesh(p.multimeshes[&1].handle).word();
             assert!(ops

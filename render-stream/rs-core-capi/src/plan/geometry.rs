@@ -417,8 +417,9 @@ impl Planner {
     /// a new one zeroes the buffer and clamps `visible`), `multimesh_set_mesh` (the mesh's RID, or
     /// `RID()` when it is not resident), `multimesh_set_custom_aabb`,
     /// `multimesh_set_visible_instances` and `multimesh_set_buffer` (the newest ingested buffer,
-    /// when its serial moved). Anything else resident is freed. Returns the multimeshes whose RID
-    /// was made or freed, or whose mesh gained or lost its RID: their items replay.
+    /// when its serial moved), these two only with a mesh. Anything else resident is freed. Returns
+    /// the multimeshes whose RID was made or freed, or whose mesh gained or lost its RID: their
+    /// items replay.
     pub(super) fn apply_multimeshes(
         &mut self,
         st: &ResolvedState,
@@ -506,6 +507,11 @@ impl Planner {
                 ops.fs(&aabb);
                 c.mm_aabb_sets += 1;
                 m.aabb = aabb;
+            }
+            // GLES3 measures the instances with the multimesh's mesh when the buffer or the visible
+            // count changes, and keeps a freed mesh: without a mesh both wait, as not sent.
+            if mesh.is_none() {
+                continue;
             }
             if let Some(b) = payloads.multimeshes.get(id) {
                 if b.serial != m.serial {
