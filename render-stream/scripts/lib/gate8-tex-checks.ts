@@ -18,7 +18,7 @@
 //   decode-cost/capture-workers/         G8kw timing: the cost textures at GRC_TEXTURE_WORKERS=2
 
 import { existsSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { decodePngRgba } from "./gate-minus1-checks";
@@ -343,6 +343,29 @@ export function maskedHookLog(text: string | undefined): {
   }
   stores.sort();
   return { texture, stores };
+}
+
+/** The payload files (`<hash>.<kind>`) in a capture's store, sorted. */
+export async function storedPayloads(dir: string): Promise<string[]> {
+  const names = await readdir(join(dir, "store"), { recursive: true }).catch(
+    () => [],
+  );
+  return names.filter((n) => /[0-9a-f]{64}\.[a-z0-9]+$/.test(n)).sort();
+}
+
+/** What differs between the payload files of the synchronous and the workers capture. */
+export function storedPayloadProblems(
+  sync: readonly string[],
+  workers: readonly string[],
+): string[] {
+  if (sync.length === 0) return ["capture/ stored no payload"];
+  const missing = sync.filter((n) => !workers.includes(n));
+  const extra = workers.filter((n) => !sync.includes(n));
+  return missing.length + extra.length === 0
+    ? []
+    : [
+        `the stored payloads differ: ${missing.length} missing, ${extra.length} extra (${[...missing, ...extra][0]})`,
+      ];
 }
 
 /** The format the hook saw at texture_2d_create: a decode's source_format, else its format. */
@@ -1022,10 +1045,14 @@ export async function runG8t(
         );
         break;
       }
-    if (JSON.stringify(a.stores) !== JSON.stringify(b.stores))
-      problems.push(
-        `the stored hashes differ (${b.stores.length} vs ${a.stores.length})`,
-      );
+    // Who stores a payload, its hint (not logged) or the transaction (a `store` line), depends on
+    // when its worker ends, so the files are compared and not the lines.
+    problems.push(
+      ...storedPayloadProblems(
+        await storedPayloads(capDir),
+        await storedPayloads(workersDir),
+      ),
+    );
     const creates = (await hookTextureCreates(workersDir)).filter(
       (h) => h.status === "ok",
     );

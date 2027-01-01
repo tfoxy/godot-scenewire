@@ -32,6 +32,7 @@ import {
   type OracleReport,
   oracleProblems,
   pairTextures,
+  storedPayloadProblems,
 } from "../lib/gate8-tex-checks";
 import type {
   ResolvedRecording,
@@ -411,6 +412,13 @@ function workerCases(): void {
       maskedHookLog(asyncLog.replace(`"id":1`, `"id":2`)).texture,
     ) !== JSON.stringify(a.texture),
     "workers: a differing fact in a texture line is seen",
+  );
+  assert(
+    storedPayloadProblems(["a.grt", "b.grt"], ["a.grt", "b.grt"]).length ===
+      0 &&
+      storedPayloadProblems(["a.grt", "b.grt"], ["a.grt"]).length === 1 &&
+      storedPayloadProblems([], []).length === 1,
+    "workers: a payload missing from the store is seen, and so is an empty store",
   );
 }
 
