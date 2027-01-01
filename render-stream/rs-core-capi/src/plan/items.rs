@@ -502,9 +502,9 @@ impl Planner {
                         None => "unknown-mesh",
                         Some(m) if m.status == EntryStatus::Freed => "mesh-freed",
                         Some(m) if m.status != EntryStatus::Ok => "unsupported-mesh",
-                        Some(_) if self.mesh_omitted(*mesh) => continue,
-                        Some(_) if !self.meshes.contains_key(mesh) => "mesh-not-resident",
-                        Some(_) => "",
+                        Some(_) if self.meshes.contains_key(mesh) => "",
+                        Some(_) if self.mesh_missing(st, *mesh) => continue,
+                        Some(_) => "mesh-not-resident",
                     };
                     if !reason.is_empty() {
                         c.skipped_mesh += 1;
@@ -594,10 +594,6 @@ impl Planner {
                         });
                         continue;
                     }
-                    let mesh = st.multimeshes.get(multimesh).and_then(|m| m.mesh);
-                    if mesh.is_some_and(|m| self.mesh_omitted(m)) {
-                        continue;
-                    }
                     let reason = match st.multimeshes.get(multimesh) {
                         None => "unknown-multimesh",
                         Some(m) if m.status == EntryStatus::Freed => "multimesh-freed",
@@ -619,6 +615,10 @@ impl Planner {
                     let (ok, t, reason) = self.texture_for(st, *tex);
                     if !ok {
                         skip_textured(id, "canvas_item_add_multimesh".into(), reason, c, unsupported);
+                        continue;
+                    }
+                    // GLES3 ignores a multimesh's change to no mesh and would draw the old one.
+                    if self.multimeshes[multimesh].mesh.is_none() {
                         continue;
                     }
                     ops.op(Op::AddMultimesh, 1);
@@ -774,8 +774,7 @@ impl Planner {
         self.awaited_channels.clear();
         self.failed_uploads.clear();
         self.missing.clear();
-        self.omitted_meshes.clear();
-        self.omitted_multimeshes.clear();
+        self.drawable_meshes.clear();
         self.skipped_items.clear();
         self.tex_skips.borrow_mut().clear();
         self.touched.clear();

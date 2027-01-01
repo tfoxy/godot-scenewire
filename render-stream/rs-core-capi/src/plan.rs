@@ -1038,11 +1038,9 @@ pub struct Planner {
     /// The payloads the receiver does not have (`mark_missing`), until one is provided or the
     /// state names it no longer.
     pub(crate) missing: BTreeSet<Hash>,
-    /// Meshes left out because a surface is in `missing`, until they are resident or freed: what
-    /// drew them replays then, also when they were `unsupported` in between.
-    omitted_meshes: BTreeSet<Id>,
-    /// The multimeshes of those meshes, as of the last apply.
-    omitted_multimeshes: BTreeSet<Id>,
+    /// The `ok` meshes with a RID, as of the last apply. What names a mesh replays when it enters
+    /// or leaves this set, because no item changes with it.
+    drawable_meshes: BTreeSet<Id>,
     /// Textures made ahead of the next apply (`upload`): payload -> the executor's slot.
     pub(crate) uploaded: HashMap<Hash, u32>,
     /// Resident image -> live CanvasTextures currently binding it, on any channel.

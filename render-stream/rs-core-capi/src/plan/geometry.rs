@@ -418,7 +418,7 @@ impl Planner {
     /// `RID()` when it is not resident), `multimesh_set_custom_aabb`,
     /// `multimesh_set_visible_instances` and `multimesh_set_buffer` (the newest ingested buffer,
     /// when its serial moved). Anything else resident is freed. Returns the multimeshes whose RID
-    /// was made or freed, whose items replay.
+    /// was made or freed, or whose mesh gained or lost its RID: their items replay.
     pub(super) fn apply_multimeshes(
         &mut self,
         st: &ResolvedState,
@@ -494,6 +494,9 @@ impl Planner {
                 ops.rid(rid);
                 ops.rid(mesh.map(RidRef::Mesh).unwrap_or(RidRef::None));
                 c.mm_mesh_sets += 1;
+                if m.mesh.is_none() != mesh.is_none() {
+                    changed.insert(id);
+                }
                 m.mesh = mesh;
             }
             let aabb = e.custom_aabb.unwrap_or([0.0; 6]);

@@ -318,6 +318,12 @@ fn image(p: &Planner, id: Id) -> Option<Image> {
     (t.kind == TexKind::Image).then_some(Image(t.hash, t.logical, [t.width, t.height]))
 }
 
+/// An `unsupported` mesh keeps its RID, but its draws are left out until it is `ok` again.
+fn mesh(p: &Planner, id: Id) -> Option<&Vec<Hash>> {
+    let m = p.meshes.get(&id)?;
+    p.drawable_meshes.contains(&id).then_some(&m.hashes)
+}
+
 impl Resources {
     fn capture(p: &Planner, st: &ResolvedState, snapshot: &Snapshot) -> Self {
         let mut textures = BTreeSet::new();
@@ -382,9 +388,7 @@ impl Resources {
             }
         }
         for id in meshes {
-            resources
-                .meshes
-                .insert(id, p.meshes.get(&id).map(|m| m.hashes.clone()));
+            resources.meshes.insert(id, mesh(p, id).cloned());
         }
         resources
     }
@@ -403,11 +407,10 @@ impl Resources {
         self.textures
             .iter()
             .any(|(&id, old)| image(p, id).is_some_and(|t| Some(&t) != old.as_ref()))
-            || self.meshes.iter().any(|(id, old)| {
-                p.meshes
-                    .get(id)
-                    .is_some_and(|m| Some(&m.hashes) != old.as_ref())
-            })
+            || self
+                .meshes
+                .iter()
+                .any(|(&id, old)| mesh(p, id).is_some_and(|m| Some(m) != old.as_ref()))
     }
 }
 

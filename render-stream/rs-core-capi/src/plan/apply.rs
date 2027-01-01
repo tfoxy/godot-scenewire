@@ -112,9 +112,11 @@ impl Planner {
     }
 
     pub(super) fn mesh_missing(&self, st: &ResolvedState, id: Id) -> bool {
-        st.meshes
-            .get(&id)
-            .is_some_and(|e| self.missing_surfaces(id, e).next().is_some())
+        !self.missing.is_empty()
+            && st
+                .meshes
+                .get(&id)
+                .is_some_and(|e| self.missing_surfaces(id, e).next().is_some())
     }
 
     /// Whether resident texture `id` shows content that its entry no longer has, while the new
@@ -130,40 +132,19 @@ impl Planner {
         }
     }
 
-    /// Whether mesh `id` is left out because a payload of it is missing.
-    pub(super) fn mesh_omitted(&self, id: Id) -> bool {
-        self.omitted_meshes.contains(&id)
-    }
-
-    /// Frees the meshes whose new content is missing and updates `omitted_meshes`. Runs after
-    /// `apply_meshes` and returns the meshes whose RID went away or arrived: their draws replay.
-    fn omit_meshes(
+    /// Frees the meshes whose new content is missing.
+    fn free_missing_meshes(
         &mut self,
         st: &ResolvedState,
         cands: &[Id],
         ops: &mut OpBuf,
         c: &mut Counters,
         uploads: &mut MeshUploadRows,
-    ) -> BTreeSet<Id> {
-        let meshes = &self.meshes;
-        let mut moved: BTreeSet<Id> = self
-            .omitted_meshes
-            .iter()
-            .copied()
-            .filter(|id| meshes.contains_key(id))
-            .collect();
-        self.omitted_meshes.retain(|id| {
-            !moved.contains(id)
-                && st
-                    .meshes
-                    .get(id)
-                    .is_some_and(|m| m.status != EntryStatus::Freed)
-        });
+    ) {
         for &id in cands {
             if !self.mesh_missing(st, id) {
                 continue;
             }
-            self.omitted_meshes.insert(id);
             let Some(m) = self.meshes.remove(&id) else {
                 continue;
             };
@@ -178,9 +159,20 @@ impl Planner {
                 buffers: vec![],
                 bytes: 0,
             });
-            moved.insert(id);
         }
-        moved
+    }
+
+    /// Updates `drawable_meshes` for mesh `id` and returns whether that changed it.
+    fn mesh_moved(&mut self, st: &ResolvedState, id: Id) -> bool {
+        let ok = st
+            .meshes
+            .get(&id)
+            .is_some_and(|e| e.status == EntryStatus::Ok);
+        if ok && self.meshes.contains_key(&id) {
+            self.drawable_meshes.insert(id)
+        } else {
+            self.drawable_meshes.remove(&id)
+        }
     }
 
     pub(super) fn texture_rid(&self, st: &ResolvedState, id: Id) -> (RidRef, u64) {
@@ -580,6 +572,14 @@ impl Planner {
         pt_cands.extend(self.particles.keys().copied());
         pt_cands.extend(touched.particles.iter().copied());
         let mut extra_items: BTreeSet<Id> = s.items.iter().map(|(id, _)| *id).collect();
+        // Every mesh this apply can move, and whether an item named it before: a newly named one
+        // comes with an item that replays anyway.
+        let seen_meshes: Vec<(Id, bool)> = touched
+            .meshes
+            .iter()
+            .chain(&mesh_cands)
+            .map(|id| (*id, self.mesh_count.contains_key(id)))
+            .collect();
         self.commit(s, mattex_now, mm_meshes_now);
         let mut tex_rid_changed = false;
         // Textures whose RID goes away, or whose awaited channel changes, while item commands
@@ -990,7 +990,13 @@ impl Planner {
             &touched,
             &mesh_cands,
         );
-        let meshes_moved = self.omit_meshes(st, &mesh_cands, ops, &mut c, &mut mesh_uploads);
+        self.free_missing_meshes(st, &mesh_cands, ops, &mut c, &mut mesh_uploads);
+        let mut meshes_moved: Vec<Id> = Vec::new();
+        for (id, was_named) in seen_meshes {
+            if self.mesh_moved(st, id) && was_named && self.mesh_count.contains_key(&id) {
+                meshes_moved.push(id);
+            }
+        }
         // PM2: multimeshes, once their meshes are resident.
         let mm_rid_changed = self.apply_multimeshes(st, payloads, ops, &mut c, &mm_cands);
         // PM6a: emitters that stop being resident are freed before their materials may be.
@@ -1319,8 +1325,8 @@ impl Planner {
             }
             visit.extend(forced.iter().copied());
         }
-        // PM2: an item naming a multimesh made or freed here replays its content (no item entry
-        // changed with it).
+        // PM2: an item naming a multimesh made or freed here, or whose mesh gained or lost its RID,
+        // replays its content (no item entry changed with it).
         // PM6a: likewise an item naming an emitter made or freed here.
         let mut rid_items: BTreeSet<Id> = BTreeSet::new();
         // A cross-kind recreation changes the RID captured by existing draw commands even
@@ -1342,19 +1348,6 @@ impl Planner {
                     rid_items.insert(item);
                 }
             }
-        }
-        // A multimesh can also leave or reach a missing mesh by naming another one.
-        if !self.omitted_meshes.is_empty() || !self.omitted_multimeshes.is_empty() {
-            let now: BTreeSet<Id> = st
-                .multimeshes
-                .iter()
-                .filter(|(_, mm)| mm.mesh.is_some_and(|m| self.mesh_omitted(m)))
-                .map(|(id, _)| *id)
-                .collect();
-            for mm in now.symmetric_difference(&self.omitted_multimeshes) {
-                rid_items.extend(self.mm_items.get(mm).into_iter().flatten().copied());
-            }
-            self.omitted_multimeshes = now;
         }
         for mm in &mm_rid_changed {
             rid_items.extend(self.mm_items.get(mm).into_iter().flatten().copied());

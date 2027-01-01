@@ -1204,25 +1204,90 @@ mod awaited_astc {
         assert_eq!((needed, draws(&p, &ops)), (vec![DECODED], 1));
     }
 
+    fn mesh_body(x: f32) -> Vec<u8> {
+        let meta = r#"{"type":"mesh-surface","primitive":"triangles","format":1,"vertex_count":3,"index_count":0,"vertex_bytes":24,"attribute_bytes":0,"skin_bytes":0,"index_bytes":0}"#;
+        let mut out = payload::GRM1_MAGIC.to_vec();
+        out.extend((meta.len() as u32).to_le_bytes());
+        out.extend(meta.as_bytes());
+        out.extend(
+            [0.0f32, 0.0, 0.0, 8.0, 8.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+                .map(f32::to_le_bytes)
+                .as_flattened(),
+        );
+        out.extend(
+            [0.0, 0.0, x, 0.0, 0.0, 8.0]
+                .map(f32::to_le_bytes)
+                .as_flattened(),
+        );
+        out
+    }
+
+    /// A game can rebuild a mesh in another format, or free it, without redrawing what names it.
+    #[test]
+    fn unchanged_items_follow_a_mesh_that_gains_or_loses_its_rid() {
+        use EntryStatus::{Freed, Ok, Unsupported};
+        let mut st = fixture::meshes();
+        let have = [(Hash([42; 32]), mesh_body(1.))];
+        let mut p = Planner::new();
+        for (step, status) in [Unsupported, Ok, Unsupported, Ok, Freed, Ok]
+            .into_iter()
+            .enumerate()
+        {
+            st.meshes.get_mut(&1).unwrap().status = status;
+            p.touched.meshes.insert(1);
+            let (_, ops) = apply_with(&mut p, &st, &have);
+            let [mm, mesh] = [1, 2].map(|id| RidRef::Item(p.items[&id].handle));
+            for (item, draw) in [(mm, Op::AddMultimesh), (mesh, Op::AddMesh)] {
+                assert_eq!(called(&ops, draw, item), status == Ok, "step {step}");
+                // A clip owner that lost its only draw keeps an empty mask.
+                let empty = called(&ops, Op::AddSetTransform, item);
+                assert_eq!(empty, status != Ok, "step {step}");
+            }
+            if step > 0 {
+                assert!(called(&ops, Op::ItemClear, mesh) && called(&ops, Op::ItemClear, mm));
+            }
+            assert_eq!(
+                apply_with(&mut p, &st, &have).1.words.len(),
+                0,
+                "step {step}"
+            );
+        }
+    }
+
+    /// A picture taken while the mesh was unsupported lacks it, although its RID and content stay.
+    #[test]
+    fn static_background_is_drawn_again_when_an_unsupported_mesh_is_back() {
+        use EntryStatus::{Ok, Unsupported};
+        let mut st = fixture::background();
+        let other = fixture::meshes();
+        st.meshes = other.meshes;
+        st.items.get_mut(&11).unwrap().commands = other.items[&2].commands.clone();
+        let have = [(Hash([42; 32]), mesh_body(1.))];
+        let mut p = Planner::new();
+        p.enable_test_background();
+        // The third apply changes what the background inherits.
+        for (status, red, drawn) in [
+            (Ok, 1., true),
+            (Unsupported, 1., false),
+            (Unsupported, 0.5, true),
+            (Ok, 0.5, true),
+        ] {
+            st.meshes.get_mut(&1).unwrap().status = status;
+            st.canvases.get_mut(&1).unwrap().modulate[0] = red;
+            p.touched.meshes.insert(1);
+            p.touched.canvases.insert(1);
+            let mut ops = apply_with(&mut p, &st, &have).1;
+            p.plan_background(&st, &mut ops);
+            let ticket = p.pending_ticket();
+            assert_eq!(ticket.is_some(), drawn, "{status:?}, red {red}");
+            if let Some(t) = ticket {
+                assert!(p.report_background(t, true, &mut ops));
+            }
+        }
+    }
+
     #[test]
     fn a_missing_mesh_is_drawn_on_arrival_directly_and_through_a_multimesh() {
-        let body = |x: f32| {
-            let meta = r#"{"type":"mesh-surface","primitive":"triangles","format":1,"vertex_count":3,"index_count":0,"vertex_bytes":24,"attribute_bytes":0,"skin_bytes":0,"index_bytes":0}"#;
-            let mut out = payload::GRM1_MAGIC.to_vec();
-            out.extend((meta.len() as u32).to_le_bytes());
-            out.extend(meta.as_bytes());
-            out.extend(
-                [0.0f32, 0.0, 0.0, 8.0, 8.0, 0.0, 0.0, 0.0, 0.0, 0.0]
-                    .map(f32::to_le_bytes)
-                    .as_flattened(),
-            );
-            out.extend(
-                [0.0, 0.0, x, 0.0, 0.0, 8.0]
-                    .map(f32::to_le_bytes)
-                    .as_flattened(),
-            );
-            out
-        };
         let mut st = fixture::meshes();
         let mut p = Planner::new();
         for (version, hash) in [(1, Hash([42; 32])), (2, Hash([43; 32]))] {
@@ -1246,7 +1311,7 @@ mod awaited_astc {
             apply_with(&mut p, &st, &[]);
             st.meshes.get_mut(&1).unwrap().status = EntryStatus::Ok;
             p.touched.meshes.insert(1);
-            let (_, ops) = apply_with(&mut p, &st, &[(hash, body(version as f32))]);
+            let (_, ops) = apply_with(&mut p, &st, &[(hash, mesh_body(version as f32))]);
             let mesh = RidRef::Mesh(p.meshes[&1].handle).word();
             let mm = RidRef::Multimesh(p.multimeshes[&1].handle).word();
             assert!(ops
