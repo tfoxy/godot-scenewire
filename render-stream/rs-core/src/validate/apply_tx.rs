@@ -330,67 +330,54 @@ impl Validator {
             item.modulate = item_f32.arr(base + 6);
             item.self_modulate = item_f32.arr(base + 10);
             item.custom_rect_rect = item_f32.arr(base + 14);
-            match it.commands {
-                Some(r) => {
-                    lift_commands(r.of(&tx.cmds), cmd_f32, cmd_i32, &mut item.commands);
-                    // G7o3: one B-tree search (compare, then replace in place).
-                    let prev = match st.items.get_mut(&it.id) {
-                        Some(old)
-                            if item_head_identical(old, &item)
-                                && commands_identical(&old.commands, &item.commands) =>
-                        {
+            let commands_sent = it.commands.is_some();
+            if let Some(r) = it.commands {
+                lift_commands(r.of(&tx.cmds), cmd_f32, cmd_i32, &mut item.commands);
+            } else {
+                // The previous commands carry over (an absent item gets none).
+                item.commands.list.clear();
+                item.commands.f32s.clear();
+                item.commands.i32s.clear();
+            }
+            // One B-tree search (compare, then replace in place).
+            let (prev, moved_commands) = match st.items.get_mut(&it.id) {
+                Some(old) => {
+                    let same_validation_head = item_validation_head_identical(old, &item);
+                    // WB `content-version-stable` (/11, decision 7): a patch re-sends a
+                    // list equal to the base's only under the base's content_version.
+                    let check_stable = commands_sent
+                        && !tx.is_full()
+                        && self.cv_stable.is_none()
+                        && old.content_version != item.content_version;
+                    let same_commands = !commands_sent
+                        || ((same_validation_head || check_stable)
+                            && commands_identical(&old.commands, &item.commands));
+                    if same_validation_head && same_commands {
+                        if item_other_fields_identical(old, &item) {
                             self.item_pool.push(item);
                             self.was_new[1].push(false);
                             continue;
                         }
-                        Some(old) => {
-                            // WB `content-version-stable` (/11, decision 7): a patch re-sends a
-                            // list equal to the base's only under the base's content_version.
-                            if !tx.is_full()
-                                && self.cv_stable.is_none()
-                                && old.content_version != item.content_version
-                                && commands_identical(&old.commands, &item.commands)
-                            {
-                                self.cv_stable = Some(it.id);
-                            }
-                            Some(std::mem::replace(old, item))
+                        d.moved_items.push(it.id);
+                    } else {
+                        if check_stable && same_commands {
+                            self.cv_stable = Some(it.id);
                         }
-                        None => {
-                            st.items.insert(it.id, item);
-                            None
-                        }
-                    };
-                    self.was_new[1].push(prev.is_none());
-                    undo.push(Undo::Item(it.id, prev, false));
-                    d.items.push((it.id, true));
+                        d.items.push((it.id, commands_sent));
+                    }
+                    if !commands_sent {
+                        std::mem::swap(&mut item.commands, &mut old.commands);
+                    }
+                    (Some(std::mem::replace(old, item)), !commands_sent)
                 }
                 None => {
-                    // The previous commands carry over (an absent item gets none).
-                    item.commands.list.clear();
-                    item.commands.f32s.clear();
-                    item.commands.i32s.clear();
-                    // G7o3: one B-tree search, and replaced in place (a remove and an insert
-                    // shift the node's large values twice).
-                    let (prev, moved) = match st.items.get_mut(&it.id) {
-                        Some(old) if item_head_identical(old, &item) => {
-                            self.item_pool.push(item);
-                            self.was_new[1].push(false);
-                            continue;
-                        }
-                        Some(slot) => {
-                            std::mem::swap(&mut item.commands, &mut slot.commands);
-                            (Some(std::mem::replace(slot, item)), true)
-                        }
-                        None => {
-                            st.items.insert(it.id, item);
-                            (None, false)
-                        }
-                    };
-                    self.was_new[1].push(prev.is_none());
-                    undo.push(Undo::Item(it.id, prev, moved));
-                    d.items.push((it.id, false));
+                    st.items.insert(it.id, item);
+                    d.items.push((it.id, commands_sent));
+                    (None, false)
                 }
-            }
+            };
+            self.was_new[1].push(prev.is_none());
+            undo.push(Undo::Item(it.id, prev, moved_commands));
         }
         if let Some(view) = tx.root_view {
             let full = tx.is_full();
@@ -774,6 +761,7 @@ impl Validator {
                 }
             }
         }
+        self.idx.recheck_moved_eff |= !self.dirty.items.is_empty();
         self.reindex(false);
         self.bodies.clear();
         self.mm_buffers.clear();
@@ -1299,6 +1287,9 @@ impl Validator {
             }
         }
         // Effective materials and unsupported-material (/5).
+        if ix.recheck_moved_eff {
+            eff_work.extend(&d.moved_items);
+        }
         while let Some(id) = eff_work.pop() {
             let Some(e) = ix.item.get(&id) else { continue };
             let ne = walk_eff(st, id);

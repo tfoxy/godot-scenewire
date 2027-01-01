@@ -323,6 +323,9 @@ struct Index {
     n_mat_unsup: usize,
     /// Containers whose claim set changed in the last reindex.
     touched: Vec<PKey>,
+    /// After a rejected item change, retain the effective-material walk for moved items.
+    /// The rollback path can leave an inherited material to be recomputed on its next update.
+    recheck_moved_eff: bool,
 }
 
 fn users<'a, K: Copy + Ord>(set: &'a BTreeSet<(K, Id)>, k: K) -> impl Iterator<Item = Id> + 'a {
@@ -469,6 +472,9 @@ struct Dirty {
     canvases: Vec<Id>,
     /// (id, whether the item's commands were replaced)
     items: Vec<(Id, bool)>,
+    /// Replaced items whose validation fields and commands are unchanged. Include them
+    /// in the original parent walk on error, to preserve the reported cycle's entry point.
+    moved_items: Vec<Id>,
     textures: Vec<Id>,
     meshes: Vec<Id>,
     shaders: Vec<Id>,
@@ -481,6 +487,7 @@ impl Dirty {
     fn clear(&mut self) {
         self.canvases.clear();
         self.items.clear();
+        self.moved_items.clear();
         self.textures.clear();
         self.meshes.clear();
         self.shaders.clear();

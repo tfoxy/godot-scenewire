@@ -336,3 +336,203 @@ fn parent_cycle_is_reported() {
         .unwrap_err();
     assert_eq!(err.code, "parent-cycle", "{err}");
 }
+
+/// Three items: 1 is a child of 3, and 2 and 3 belong to the canvas.
+/// Item 1 draws a rectangle with material 1. Use the golden's session and meta
+/// shape, but build each transaction's scene and float blocks by hand.
+fn movement_scene() -> (Validator, serde_json::Value) {
+    use serde_json::json;
+    let data = std::fs::read(protocol_dir().join("golden-24/draw-patch.rs24")).unwrap();
+    let records = wire::split_records(&data, 24).unwrap();
+    let mut v = Validator::new(records[0].bytes(&data), 8, Options::new(24)).unwrap();
+    let mut meta: serde_json::Value =
+        serde_json::from_str(meta_of(records[1].bytes(&data))).unwrap();
+    let mut items = vec![meta["items"][0].clone(); 3];
+    for (n, item) in items.iter_mut().enumerate() {
+        item["id"] = json!(n + 1);
+        item["draw_index"] = json!(n + 1);
+        item["commands"] = json!([]);
+    }
+    items[0]["parent"] = json!({"kind":"item","id":3});
+    items[0]["material"] = json!(1);
+    items[0]["commands"] = json!([{"op":"add_rect","aa":false,"f":0}]);
+    items[2]["children"] = json!([1]);
+    meta["items"] = json!(items);
+    meta["canvases"][0]["items"] = json!([2, 3]);
+    meta["textures"] = json!([]);
+    meta["materials"] = json!([
+        {"id":1,"origin":"created","status":"ok","reason":null,"version":1,"shader":null,"params":[]}
+    ]);
+    meta["unsupported"] = json!([]);
+    v.accept(&movement_record(&mut meta, 0.0), 0).unwrap();
+    meta["seq"] = json!(2);
+    meta["frame"] = json!(2);
+    meta["encoding"] = json!("patch");
+    meta["base_seq"] = json!(1);
+    meta["canvases"] = json!([]);
+    meta["materials"] = json!([]);
+    // Exercise both a resent command list (item 1) and carried commands.
+    meta["items"][1]["commands"] = json!(null);
+    meta["items"][2]["commands"] = json!(null);
+    (v, meta)
+}
+
+fn movement_record(meta: &mut serde_json::Value, x: f32) -> Vec<u8> {
+    let n_items = meta["items"].as_array().unwrap().len();
+    let n_canvases = meta["canvases"].as_array().unwrap().len();
+    let rect = meta["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|it| it["commands"].as_array().is_some_and(|c| !c.is_empty()));
+    let mut f = Vec::new();
+    for _ in 0..n_items {
+        f.extend([
+            1.0, 0.0, 0.0, 1.0, x, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0,
+        ]);
+    }
+    for _ in 0..n_canvases {
+        f.extend([1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]);
+    }
+    if rect {
+        f.extend([0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]);
+    }
+    let counts = [
+        18 * n_items,
+        10 * n_canvases,
+        8 * usize::from(rect),
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ];
+    let mut body = (counts.len() as u32).to_le_bytes().to_vec();
+    let mut floats = f.into_iter();
+    for (block, count) in meta["blocks"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .zip(counts)
+    {
+        block["count"] = serde_json::json!(count);
+        body.extend_from_slice(&((4 * count) as u32).to_le_bytes());
+        body.extend(floats.by_ref().take(count).flat_map(f32::to_le_bytes));
+    }
+    let mut rec = Vec::new();
+    crate::predict::make_record(&mut rec, &[meta.to_string().as_bytes()], &body);
+    rec
+}
+
+#[test]
+fn moved_items_keep_index_entries() {
+    let (mut v, mut meta) = movement_scene();
+    v.accept(&movement_record(&mut meta, 2.0), 0).unwrap();
+    assert_eq!(v.dirty.items.len(), 0, "three moved items need no reindex");
+    assert_eq!(v.delta().items_upserted, [1, 2, 3]);
+    assert_eq!(v.delta().items_commands, [1]);
+    for it in v.state().items.values() {
+        assert_eq!(it.xform[4], 2.0);
+    }
+}
+
+#[test]
+fn moved_items_still_check_changed_claims_and_materials() {
+    use serde_json::json;
+    let (mut v, mut meta) = movement_scene();
+    let prev = v.state().clone();
+    let mut bad = meta.clone();
+    bad["items"].as_array_mut().unwrap().remove(0);
+    bad["removed_items"] = json!([1]);
+    let err = v.accept(&movement_record(&mut bad, 2.0), 0).unwrap_err();
+    assert_eq!(err.code, "child-list-mismatch");
+    assert_eq!(
+        err.detail,
+        "transaction seq 2: item 3's children[] disagrees with items' parent fields"
+    );
+    assert_eq!(v.state(), &prev);
+
+    meta["materials"] = json!([
+        {"id":1,"origin":"created","status":"unsupported","reason":"param-type","version":2,"shader":null,"params":[]}
+    ]);
+    let err = v.accept(&movement_record(&mut meta, 3.0), 0).unwrap_err();
+    assert_eq!(err.code, "unsupported-mismatch");
+    assert_eq!(err.detail, "transaction seq 2: an item's effective material is unsupported, with no unsupported-material entry");
+    assert_eq!(v.state(), &prev);
+    meta["unsupported"] = json!([
+        {"op":"canvas_item_set_material","item":1,"reason":"unsupported-material"}
+    ]);
+    let rec = movement_record(&mut meta, 4.0);
+    v.accept(&rec, 0).unwrap();
+    let (mut clean, _) = movement_scene();
+    clean.accept(&rec, 0).unwrap();
+    assert_eq!(v.state(), clean.state());
+    assert_eq!(v.delta(), clean.delta());
+}
+
+#[test]
+fn moved_item_preserves_parent_cycle_error() {
+    use serde_json::json;
+    let (mut v, mut meta) = movement_scene();
+    // The canvas loses both roots; 2 and 3 become each other's parents.
+    // The old walk started at moved item 1, and revisited 3 before 2.
+    meta["canvases"] = json!([
+        {"id":1,"origin":"root-query","role":"root","attached":true,"layer":0,"sublayer":0,"items":[]}
+    ]);
+    meta["items"][1]["parent"] = json!({"kind":"item","id":3});
+    meta["items"][1]["children"] = json!([3]);
+    meta["items"][2]["parent"] = json!({"kind":"item","id":2});
+    meta["items"][2]["children"] = json!([1, 2]);
+    let err = v.accept(&movement_record(&mut meta, 2.0), 0).unwrap_err();
+    assert_eq!(err.code, "parent-cycle");
+    assert_eq!(
+        err.detail,
+        "transaction seq 2: following parent links revisits item 3"
+    );
+}
+
+#[test]
+fn moved_item_recovers_inherited_material_after_rejected_parent_removal() {
+    use serde_json::json;
+    for sent in [false, true] {
+        let (mut v, mut meta) = movement_scene();
+        // A detached item with no material is the source of inheritance. Its child
+        // has an unsupported material of its own, which the parent overrides.
+        meta["canvases"] = json!([
+            {"id":1,"origin":"root-query","role":"root","attached":true,"layer":0,"sublayer":0,"items":[2]}
+        ]);
+        meta["items"][0]["use_parent_material"] = json!(true);
+        meta["items"][2]["parent"] = json!(null);
+        meta["materials"] = json!([
+            {"id":1,"origin":"created","status":"unsupported","reason":"param-type","version":2,"shader":null,"params":[]}
+        ]);
+        v.accept(&movement_record(&mut meta, 1.0), 0).unwrap();
+        let prev = v.state().clone();
+        meta["seq"] = json!(3);
+        meta["frame"] = json!(3);
+        meta["base_seq"] = json!(2);
+        meta["canvases"] = json!([]);
+        meta["materials"] = json!([]);
+        let child = meta["items"][0].clone();
+        let mut bad = meta.clone();
+        bad["items"] = if sent {
+            json!([child.clone()])
+        } else {
+            json!([])
+        };
+        bad["removed_items"] = json!([3]);
+        let err = v.accept(&movement_record(&mut bad, 2.0), 0).unwrap_err();
+        assert_eq!(err.code, "dangling-parent");
+        assert_eq!(v.state(), &prev);
+        if sent {
+            assert!(
+                !v.idx.item[&1].mat_unsup,
+                "rollback restores the moved child's inheritance"
+            );
+        }
+        meta["items"] = json!([child]);
+        v.accept(&movement_record(&mut meta, 3.0), 0).unwrap();
+        assert!(!v.idx.item[&1].mat_unsup);
+    }
+}

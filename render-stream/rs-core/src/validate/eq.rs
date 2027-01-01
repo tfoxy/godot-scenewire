@@ -384,14 +384,22 @@ pub(super) fn material_identical(a: &Material, b: &Material) -> bool {
         && params_identical(&a.params, &b.params)
 }
 
-/// Every item field but `commands`, bit for bit.
-pub(super) fn item_head_identical(a: &Item, b: &Item) -> bool {
+/// The item fields needed by the validator, apart from commands.
+pub(super) fn item_validation_head_identical(a: &Item, b: &Item) -> bool {
     a.id == b.id
         && a.origin == b.origin
         && a.parent == b.parent
         && a.children == b.children
-        && a.visible == b.visible
         && a.draw_index == b.draw_index
+        && a.material == b.material
+        && a.use_parent_material == b.use_parent_material
+        && a.skeleton == b.skeleton
+        && a.content_version == b.content_version
+}
+
+/// The remaining item fields (apart from commands), bit for bit.
+pub(super) fn item_other_fields_identical(a: &Item, b: &Item) -> bool {
+    a.visible == b.visible
         && a.z_index == b.z_index
         && a.z_relative == b.z_relative
         && a.behind == b.behind
@@ -400,9 +408,6 @@ pub(super) fn item_head_identical(a: &Item, b: &Item) -> bool {
         && a.visibility_layer == b.visibility_layer
         && a.texture_filter == b.texture_filter
         && a.texture_repeat == b.texture_repeat
-        && a.material == b.material
-        && a.use_parent_material == b.use_parent_material
-        && a.content_version == b.content_version
         && bits_eq(&a.xform, &b.xform)
         && bits_eq(&a.modulate, &b.modulate)
         && bits_eq(&a.self_modulate, &b.self_modulate)
@@ -410,7 +415,6 @@ pub(super) fn item_head_identical(a: &Item, b: &Item) -> bool {
         && params_identical(&a.instance_params, &b.instance_params)
         && canvas_group_identical(&a.canvas_group, &b.canvas_group)
         && a.use_identity_transform == b.use_identity_transform
-        && a.skeleton == b.skeleton
         && a.light_mask == b.light_mask
         && match (&a.copy_to_backbuffer, &b.copy_to_backbuffer) {
             (None, None) => true,

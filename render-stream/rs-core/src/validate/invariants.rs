@@ -124,9 +124,9 @@ impl Validator {
         }
         // child-list-mismatch: canvases first, then items, lowest id first.
         let mut keys: Vec<PKey> =
-            Vec::with_capacity(tx.canvases.len() + tx.items.len() + ix.touched.len());
+            Vec::with_capacity(tx.canvases.len() + d.items.len() + ix.touched.len());
         keys.extend(tx.canvases.iter().map(|c| canvas_key(c.id)));
-        keys.extend(tx.items.iter().map(|i| item_key(i.id)));
+        keys.extend(d.items.iter().map(|&(id, _)| item_key(id)));
         keys.extend(&ix.touched);
         sorted_dedup(&mut keys);
         let mut scratch: Vec<Id> = Vec::new();
@@ -165,9 +165,6 @@ impl Validator {
             }
         }
         // parent-cycle: a new cycle runs through an item whose parent changed (or a new item).
-        let mut ok_set: std::collections::HashSet<Id, BuildHasherDefault<IdHasher>> =
-            Default::default();
-        let mut path: Vec<Id> = Vec::new();
         let mut starts: Vec<Id> = d
             .items
             .iter()
@@ -175,30 +172,19 @@ impl Validator {
             .filter(|i| st.items.contains_key(i))
             .collect();
         starts.sort_unstable();
-        for &start in &starts {
-            path.clear();
-            let mut cur = start;
-            loop {
-                if ok_set.contains(&cur) {
-                    break;
-                }
-                path.push(cur);
-                let next = match st.items[&cur].parent {
-                    Some(Parent {
-                        kind: ParentKind::Item,
-                        id,
-                    }) if st.items.contains_key(&id) => id,
-                    _ => break,
-                };
-                if path.contains(&next) || path.len() > st.items.len() {
-                    return Err(Error::new(
-                        "parent-cycle",
-                        format!("{w}: following parent links revisits item {next}"),
-                    ));
-                }
-                cur = next;
+        if let Some(mut next) = parent_cycle(st, &starts) {
+            // A moved item can lead into the cycle from a lower id. On failure repeat
+            // the original walk so the error names exactly the same revisited item.
+            if !d.moved_items.is_empty() {
+                starts.extend(&d.moved_items);
+                starts.sort_unstable();
+                next = parent_cycle(st, &starts)
+                    .expect("a larger starting set still finds the cycle");
             }
-            ok_set.extend(path.iter().copied());
+            return Err(Error::new(
+                "parent-cycle",
+                format!("{w}: following parent links revisits item {next}"),
+            ));
         }
         // texture-ref
         let mut bad: Vec<Id> = Vec::new();
@@ -893,4 +879,34 @@ impl Validator {
         }
         Ok(())
     }
+}
+
+/// The first revisited item when following parents from the ascending starting ids.
+fn parent_cycle(st: &ResolvedState, starts: &[Id]) -> Option<Id> {
+    let mut ok_set: std::collections::HashSet<Id, BuildHasherDefault<IdHasher>> =
+        Default::default();
+    let mut path: Vec<Id> = Vec::new();
+    for &start in starts {
+        path.clear();
+        let mut cur = start;
+        loop {
+            if ok_set.contains(&cur) {
+                break;
+            }
+            path.push(cur);
+            let next = match st.items[&cur].parent {
+                Some(Parent {
+                    kind: ParentKind::Item,
+                    id,
+                }) if st.items.contains_key(&id) => id,
+                _ => break,
+            };
+            if path.contains(&next) || path.len() > st.items.len() {
+                return Some(next);
+            }
+            cur = next;
+        }
+        ok_set.extend(path.iter().copied());
+    }
+    None
 }
