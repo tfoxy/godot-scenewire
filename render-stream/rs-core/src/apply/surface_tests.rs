@@ -1745,6 +1745,149 @@ fn a_pass_draw_that_wants_lower_levels_gets_them_from_the_root() {
     assert_eq!(a.list.texture_levels.get(&101), Some(&84));
 }
 
+/// Viewport 5 (cull mask 1) over canvas 2: `20 {21}`, `30 {31}` and `40 {41}`. Items 30 and 41
+/// are on layer 2 only, so 31 is under a masked-out parent although its own layer matches.
+fn masked_scene() -> ResolvedState {
+    let mut s = scene();
+    s.items.remove(&20);
+    s.viewports.get_mut(&5).unwrap().canvas_cull_mask = 1;
+    s.canvases.get_mut(&2).unwrap().items = vec![20, 30, 40];
+    let under = |id| Parent {
+        kind: ParentKind::Item,
+        id,
+    };
+    for (id, parent, layer, children) in [
+        (20, on(2), 1, vec![21]),
+        (21, under(20), 1, vec![]),
+        (30, on(2), 2, vec![31]),
+        (31, under(30), 1, vec![]),
+        (40, on(2), 3, vec![41]),
+        (41, under(40), 2, vec![]),
+    ] {
+        let mut it = item(id, parent, rect([(id % 20) as f32, 2.0, 1.0, 1.0]));
+        it.visibility_layer = layer;
+        it.children = children;
+        s.items.insert(id, it);
+    }
+    s
+}
+
+/// Viewport 5's pass draws exactly `expected`, in order, and holds a record for nothing else. A
+/// fresh applier on the same state filters the same way.
+fn assert_pass_draws(a: &Applier, s: &ResolvedState, expected: &[Id], what: &str) {
+    let drawn = |a: &Applier| {
+        let pass = a.surfaces.as_ref().unwrap().applier(5).unwrap();
+        let order: Vec<Id> = pass.paint_order().into_iter().map(|p| p.0).collect();
+        let mut held: Vec<Id> = pass.items.keys().copied().collect();
+        held.sort_unstable();
+        let quads: usize = pass
+            .list
+            .draws
+            .iter()
+            .map(|d| d.index_count as usize / 6)
+            .sum();
+        (order, held, quads)
+    };
+    let mut held = expected.to_vec();
+    held.sort_unstable();
+    let want = (expected.to_vec(), held, expected.len());
+    assert_eq!(drawn(a), want, "{what}");
+    let mut fresh = applier();
+    frame(&mut fresh, s, &full_delta(s));
+    assert_eq!(drawn(&fresh), want, "{what}: fresh applier");
+}
+
+fn upsert(s: &mut ResolvedState, ids: &[Id]) -> TxDelta {
+    s.seq += 1;
+    TxDelta {
+        seq: s.seq,
+        items_upserted: ids.to_vec(),
+        ..TxDelta::default()
+    }
+}
+
+fn set_layer(s: &mut ResolvedState, id: Id, layer: u32) -> TxDelta {
+    s.items.get_mut(&id).unwrap().visibility_layer = layer;
+    upsert(s, &[id])
+}
+
+#[test]
+fn a_viewport_holds_only_the_items_its_cull_mask_lets_it_draw() {
+    let s = masked_scene();
+    let mut a = applier();
+    let d = full_delta(&s);
+    frame(&mut a, &s, &d);
+    // 30 is masked out and takes 31 with it; 41 is masked out under a drawn parent.
+    assert_pass_draws(&a, &s, &[20, 21, 40], "first apply");
+}
+
+#[test]
+fn a_layer_change_moves_an_item_and_its_subtree_into_and_out_of_a_viewport() {
+    let mut s = masked_scene();
+    let mut a = applier();
+    let d = full_delta(&s);
+    frame(&mut a, &s, &d);
+    // A parent: only itself arrives as upserted, and its child follows it.
+    let d = set_layer(&mut s, 30, 1);
+    frame(&mut a, &s, &d);
+    assert_pass_draws(&a, &s, &[20, 21, 30, 31, 40], "parent in");
+    let d = set_layer(&mut s, 30, 2);
+    frame(&mut a, &s, &d);
+    assert_pass_draws(&a, &s, &[20, 21, 40], "parent out");
+    // A leaf.
+    let d = set_layer(&mut s, 41, 1);
+    frame(&mut a, &s, &d);
+    assert_pass_draws(&a, &s, &[20, 21, 40, 41], "leaf in");
+    let d = set_layer(&mut s, 41, 2);
+    frame(&mut a, &s, &d);
+    assert_pass_draws(&a, &s, &[20, 21, 40], "leaf out");
+}
+
+#[test]
+fn a_cull_mask_change_re_computes_what_a_viewport_holds() {
+    let mut s = masked_scene();
+    let mut a = applier();
+    let d = full_delta(&s);
+    frame(&mut a, &s, &d);
+    for (mask, expected) in [
+        (2, &[30, 40, 41][..]),
+        (3, &[20, 21, 30, 31, 40, 41]),
+        (0, &[]),
+        (1, &[20, 21, 40]),
+    ] {
+        s.seq += 1;
+        s.viewports.get_mut(&5).unwrap().canvas_cull_mask = mask;
+        let d = empty(&s);
+        frame(&mut a, &s, &d);
+        assert_pass_draws(&a, &s, expected, &format!("mask {mask}"));
+    }
+}
+
+#[test]
+fn items_removed_while_masked_out_and_while_held_leave_a_viewport() {
+    let mut s = masked_scene();
+    let mut a = applier();
+    let d = full_delta(&s);
+    frame(&mut a, &s, &d);
+    let remove = |s: &mut ResolvedState, id: Id, parent: Id| {
+        s.items.remove(&id);
+        s.items.get_mut(&parent).unwrap().children.clear();
+        let mut d = upsert(s, &[parent]);
+        d.items_removed = vec![id];
+        d
+    };
+    // 31 was never held: its parent is masked out.
+    let d = remove(&mut s, 31, 30);
+    frame(&mut a, &s, &d);
+    assert_pass_draws(&a, &s, &[20, 21, 40], "removed while masked out");
+    let d = set_layer(&mut s, 30, 1);
+    frame(&mut a, &s, &d);
+    assert_pass_draws(&a, &s, &[20, 21, 30, 40], "its parent in afterwards");
+    let d = remove(&mut s, 21, 20);
+    frame(&mut a, &s, &d);
+    assert_pass_draws(&a, &s, &[20, 30, 40], "removed while held");
+}
+
 #[test]
 fn a_held_pass_takes_each_message_at_the_same_cost() {
     let mut s = scene();
@@ -1781,4 +1924,224 @@ fn a_held_pass_takes_each_message_at_the_same_cost() {
     };
     assert_eq!(frame(&mut a, &s, &d).0, vec![(5, true)]);
     assert_eq!(a.surfaces.as_ref().unwrap().once_state(5), (2, None));
+}
+
+/// `scene()` with a second rect, item 21, on canvas 2, and a client tween that has faded the
+/// root's sampler (item 10) out, so no message reaches viewport 5. `moved` is a second tween,
+/// sliding a canvas 2 item. Both run from 0 to 1 s and the picture is taken at 0.
+fn unreached_viewport(s: &ResolvedState, moved: Option<Id>) -> (Applier, PayloadStore) {
+    use crate::tweens::Event;
+    let store = PayloadStore::default();
+    let mut a = applier();
+    assert_eq!(frame(&mut a, s, &full_delta(s)).0, vec![(5, true)]);
+    let mut fade = tween_record(10);
+    fade.poses[0].values[11] = 0.0;
+    let Event::Begin(begin) = &mut fade.events[0] else {
+        unreachable!()
+    };
+    begin.steps[0].components = vec![11];
+    begin.steps[0].to = vec![1.0];
+    let mut records = vec![fade];
+    if let Some(item) = moved {
+        let mut slide = tween_record(item);
+        let Event::Begin(begin) = &mut slide.events[0] else {
+            unreachable!()
+        };
+        begin.id = 2;
+        records.push(slide);
+    }
+    a.tween_tick(s, &store, 0., Some((0, &records)));
+    a.list.consumed();
+    a.surfaces.as_mut().unwrap().consumed();
+    (a, store)
+}
+
+fn two_rects() -> ResolvedState {
+    let mut s = scene();
+    s.canvases.get_mut(&2).unwrap().items = vec![20, 21];
+    s.items
+        .insert(21, item(21, on(2), rect([12.0, 2.0, 8.0, 8.0])));
+    s
+}
+
+/// Viewport 5's paint order, and the passes the last run renders with their clear flags.
+fn pass_picture(a: &Applier) -> (Vec<Id>, Vec<(u32, bool)>) {
+    let set = a.surfaces.as_ref().unwrap();
+    (
+        set.applier(5)
+            .unwrap()
+            .paint_order()
+            .into_iter()
+            .map(|p| p.0)
+            .collect(),
+        set.passes()
+            .map(|(l, clear)| (l.target.surface, clear))
+            .collect(),
+    )
+}
+
+#[test]
+fn a_tween_tick_that_reaches_a_held_pass_draws_what_a_message_let_in() {
+    for update in [ViewportUpdate::Always, ViewportUpdate::Once] {
+        for by_mask in [false, true] {
+            // The tween on the clipping member re-walks the pass; the one on the item that the
+            // message lets in does not.
+            for moved in [20, 21] {
+                let case = format!("{update:?}, by mask {by_mask}, tween on {moved}");
+                let mut s = two_rects();
+                let v = s.viewports.get_mut(&5).unwrap();
+                v.canvas_cull_mask = 1;
+                v.update = update;
+                v.once_seq = 1;
+                s.items.get_mut(&20).unwrap().clip = true;
+                s.items.get_mut(&21).unwrap().visibility_layer = 2;
+                let (mut a, store) = unreached_viewport(&s, Some(moved));
+
+                s.seq += 1;
+                s.viewports.get_mut(&5).unwrap().once_seq = 2;
+                let d = if by_mask {
+                    s.viewports.get_mut(&5).unwrap().canvas_cull_mask = 3;
+                    empty(&s)
+                } else {
+                    set_layer(&mut s, 21, 1)
+                };
+                assert_eq!(frame(&mut a, &s, &d).0, vec![], "{case}: not reached");
+                assert_eq!(pass_picture(&a).0, vec![20], "{case}: held");
+
+                a.tween_tick(&s, &store, 500_000., None);
+                assert_eq!(
+                    pass_picture(&a),
+                    (vec![20, 21], vec![(5, true)]),
+                    "{case}: tick"
+                );
+
+                a.list.consumed();
+                a.surfaces.as_mut().unwrap().consumed();
+                s.seq += 1;
+                let d = empty(&s);
+                frame(&mut a, &s, &d);
+                assert_eq!(pass_picture(&a).0, vec![20, 21], "{case}: next message");
+            }
+        }
+    }
+}
+
+/// A clear asked for while the pass was not reached is in no delta: the tick must render the
+/// pass as a message would, although applying what it holds changes nothing in its list.
+#[test]
+fn a_tween_tick_keeps_the_clear_a_held_pass_was_asked_for() {
+    let mut s = two_rects();
+    let v = s.viewports.get_mut(&5).unwrap();
+    v.clear = ViewportClear::NextFrame;
+    v.clear_seq = 1;
+    let (mut a, store) = unreached_viewport(&s, None);
+
+    s.seq += 1;
+    s.viewports.get_mut(&5).unwrap().clear_seq = 2;
+    let d = empty(&s);
+    assert_eq!(frame(&mut a, &s, &d).0, vec![]);
+
+    a.tween_tick(&s, &store, 500_000., None);
+    assert_eq!(pass_picture(&a), (vec![20, 21], vec![(5, true)]));
+}
+
+/// A 256x128 root with deferred cover, where item 11 (opaque, hidden at first) covers viewport
+/// 5's sampler, item 10. The tween taken at 0 either holds root item 12 under the alpha cut, so
+/// that the tick at 500 ms walks the root again, or with `slid` moves item 11 200 px away by then.
+fn covered_viewport(s: &mut ResolvedState, slid: bool) -> (Applier, PayloadStore) {
+    use crate::tweens::Event;
+    let sampler = [0.0, 0.0, 64.0, 64.0];
+    s.canvases.get_mut(&1).unwrap().items = vec![10, 11, 12];
+    s.items.insert(10, item(10, on(1), tex_rect(100, sampler)));
+    s.items.insert(11, item(11, on(1), rect(sampler)));
+    s.items.get_mut(&11).unwrap().visible = false;
+    s.items
+        .insert(12, item(12, on(1), rect([100.0, 80.0, 8.0, 8.0])));
+    let store = PayloadStore::default();
+    let mut a = Applier::new(Viewport {
+        width: 256,
+        height: 128,
+        ..*applier().viewport()
+    });
+    a.set_deferred_cover(true);
+    assert_eq!(frame(&mut a, s, &full_delta(s)).0.len(), 1);
+
+    let mut tween = tween_record(if slid { 11 } else { 12 });
+    let Event::Begin(begin) = &mut tween.events[0] else {
+        unreachable!()
+    };
+    if slid {
+        begin.steps[0].to = vec![400.0];
+    } else {
+        tween.poses[0].values[11] = 0.0;
+        begin.steps[0].components = vec![11];
+        begin.steps[0].to = vec![1.0];
+    }
+    a.tween_tick(s, &store, 0., Some((0, &[tween])));
+    a.settle_cover();
+    a.list.consumed();
+    a.surfaces.as_mut().unwrap().consumed();
+    (a, store)
+}
+
+/// Shows the cover and, with `changed`, lets item 21 into viewport 5; no message reaches it.
+fn cover_the_viewport(a: &mut Applier, s: &mut ResolvedState, changed: bool) {
+    s.seq += 1;
+    s.items.get_mut(&11).unwrap().visible = true;
+    let mut ids = vec![11];
+    if changed {
+        s.items.get_mut(&21).unwrap().visibility_layer = 1;
+        ids.push(21);
+    }
+    let d = upsert(s, &ids);
+    assert_eq!(frame(a, s, &d).0, vec![]);
+}
+
+#[test]
+fn a_tween_tick_does_not_reach_a_viewport_the_root_covers() {
+    // The two cases in which the uncovered pass must render: `always` with new content, and
+    // `never`, which renders whenever it is reached.
+    for (clear, changed) in [(ViewportClear::Always, true), (ViewportClear::Never, false)] {
+        let case = format!("{clear:?}, changed {changed}");
+        let mut s = two_rects();
+        let v = s.viewports.get_mut(&5).unwrap();
+        v.canvas_cull_mask = 1;
+        v.clear = clear;
+        s.items.get_mut(&21).unwrap().visibility_layer = 2;
+        let (mut a, store) = covered_viewport(&mut s, false);
+        cover_the_viewport(&mut a, &mut s, changed);
+
+        assert_eq!(
+            a.tween_tick(&s, &store, 500_000., None),
+            super::overrides::Refresh::Walked,
+            "{case}"
+        );
+        assert_eq!(pass_picture(&a), (vec![20], vec![]), "{case}: tick");
+
+        a.settle_cover();
+        a.list.consumed();
+        s.seq += 1;
+        s.items.get_mut(&11).unwrap().visible = false;
+        let d = upsert(&mut s, &[11]);
+        assert_eq!(frame(&mut a, &s, &d).0.len(), 1, "{case}: uncovered");
+        let now = if changed { vec![20, 21] } else { vec![20] };
+        assert_eq!(pass_picture(&a).0, now, "{case}: uncovered");
+    }
+}
+
+/// The other way round: a tick that only moves rows still settles the cover before the surfaces
+/// run, so what it uncovers is reached on that tick and not at the next one.
+#[test]
+fn a_tween_tick_that_moves_the_cover_away_reaches_the_viewport() {
+    let mut s = two_rects();
+    s.viewports.get_mut(&5).unwrap().canvas_cull_mask = 1;
+    s.items.get_mut(&21).unwrap().visibility_layer = 2;
+    let (mut a, store) = covered_viewport(&mut s, true);
+    cover_the_viewport(&mut a, &mut s, true);
+
+    assert_eq!(
+        a.tween_tick(&s, &store, 500_000., None),
+        super::overrides::Refresh::Moved
+    );
+    assert_eq!(pass_picture(&a), (vec![20, 21], vec![(5, true)]));
 }

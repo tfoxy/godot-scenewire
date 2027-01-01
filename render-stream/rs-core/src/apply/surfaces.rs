@@ -5,9 +5,10 @@
 //! sample it through the [`gsw_canvas_draw_list::TextureOp::Surface`] alias its `viewport`
 //! texture became.
 //!
-//! - **Rows per pass.** A surface applier holds only the items its `canvases` rows reach (a
-//!   canvas shared with the root, or with another surface, has its items once per pass), walks
-//!   those rows with the viewport's transforms, cull mask and default filter and repeat, and so
+//! - **Rows per pass.** A surface applier holds only the items its `canvases` rows reach within
+//!   its cull mask (a canvas shared with the root, or with another surface, has those items once
+//!   per pass), walks those rows with the viewport's transforms, cull mask and default filter and
+//!   repeat, and so
 //!   gets its own walk, assembly and cover walk (a transparent target: the cover walk's
 //!   alpha-one rule).
 //! - **Closure.** Per apply, the surfaces reachable from the root's final draws (after the cover
@@ -831,10 +832,16 @@ impl Applier {
             }
         }
         while let Some(id) = stack.pop() {
-            if !member.insert(id) {
+            let item = state.items.get(&id);
+            // Godot's `_cull_canvas_item` returns here: a viewport draws neither an item whose
+            // layer shares no bit with its cull mask nor anything under it. The walk skips them
+            // too, so a record for one would only cost work.
+            if item.is_some_and(|it| it.visibility_layer & self.viewport.cull_mask == 0)
+                || !member.insert(id)
+            {
                 continue;
             }
-            if let Some(it) = state.items.get(&id) {
+            if let Some(it) = item {
                 stack.extend(it.children.iter().copied());
             }
         }
@@ -868,8 +875,8 @@ impl Applier {
         (ups, rems)
     }
 
-    /// Whether item `id` is drawn by this applier: always on the root; on a surface applier, when
-    /// its rows reach it.
+    /// Whether this applier holds item `id`: always on the root; on a surface applier, when its
+    /// rows reach it within the viewport's cull mask.
     pub(super) fn is_member(&self, id: Id) -> bool {
         self.surface.as_ref().is_none_or(|sv| sv.member.contains(&id))
     }
@@ -960,9 +967,29 @@ impl Applier {
 }
 
 impl Applier {
-    /// Refresh existing due surfaces for a display tick, without applying new host state.
+    /// Before the surfaces run: what the root samples decides which of them are reached, so a
+    /// due cover is answered first. The assembled table is a superset of the covered table, so
+    /// only a non-empty sampled set needs that early settle.
+    pub(super) fn settle_cover_for_surfaces(&mut self) {
+        if !self.cover_due() {
+            return;
+        }
+        self.cover_unswap();
+        let mut ids = Vec::new();
+        sampled(&self.list, &self.surface_aliases, &mut ids);
+        if !ids.is_empty() {
+            self.settle_cover();
+        }
+    }
+
+    /// Refresh existing due surfaces for a display tick, which brings no host state of its own.
+    /// A surface that no apply has reached since the state changed applies what it holds here.
     pub(super) fn tick_surfaces(&mut self, state: &ResolvedState, payloads: &PayloadStore) {
-        if self.surface.is_some() { return; }
+        if self.surface.is_some() || self.surfaces.is_none() {
+            return;
+        }
+        // A tween that walked the root again left its table uncovered.
+        self.settle_cover_for_surfaces();
         let Some(mut set) = self.surfaces.take() else { return; };
         set.run(self, state, &TxDelta::default(), payloads, true);
         self.surfaces = Some(set);
@@ -1075,6 +1102,8 @@ impl SurfaceSet {
         let mut deferred: HashSet<Id> = HashSet::new();
         let mut due: Vec<Id> = Vec::new();
         let mut due_set: HashSet<Id> = HashSet::new();
+        // The passes a tick found holding a delta: they run as in a message.
+        let mut caught_up = IdSet::default();
         while let Some(v) = queue.pop_front() {
             if visited.contains(&v) {
                 continue;
@@ -1169,7 +1198,9 @@ impl SurfaceSet {
             });
             pass.applier.inherit_options(root);
             pass.applier.configure_surface(e, root.viewport.clear);
-            if tween_tick {
+            // A tick only redraws a pass that is up to date. One that holds a delta applies it
+            // as a message would: a redraw alone leaves out what a new mask or layer lets in.
+            if tween_tick && pass.pending.is_none() {
                 if !pass.applier.tween_material_dirty.is_empty() {
                     let pending_changed = pass
                         .applier
@@ -1189,6 +1220,9 @@ impl SurfaceSet {
                 }
                 pass.applier.refresh_overrides(state, payloads);
             } else {
+                if tween_tick {
+                    caught_up.insert(v);
+                }
                 pass.applier.inherit_image_residency(root);
                 pass.applier.inherit_flipbook_display(root);
                 // A surface omits deferred shader draws and superseded mesh
@@ -1282,6 +1316,8 @@ impl SurfaceSet {
                     .push((PassKey::Viewport(v), carried_clear.unwrap_or(true)));
                 continue;
             }
+            // What a tick waives below is for a pass it only redraws.
+            let redraw = tween_tick && !caught_up.contains(&v);
             let a = &pass.applier;
             sampled(&a.list, &a.surface_aliases, &mut scratch);
             if scratch.iter().any(|s| *s == v || order[k + 1..].contains(s)) {
@@ -1308,19 +1344,19 @@ impl SurfaceSet {
                     .any(|b| b.samplers.iter().any(|s| changed_textures.contains(&(s.texture as Id))));
             let unchanged = carried_clear.is_none()
                 && !pass.stale
-                && (tween_tick || (!pass.accumulates && e.clear == ViewportClear::Always))
+                && (redraw || (!pass.accumulates && e.clear == ViewportClear::Always))
                 && pass.rendered
                 && pass.allocated == Some(size)
                 && a.list.dirty.is_clean()
                 && !inputs_changed
-                && (tween_tick || pass.time == time || !a.reads_time());
+                && (redraw || pass.time == time || !a.reads_time());
             let requested = e.once_seq > pass.once_seq;
             pass.once_seq = pass.once_seq.max(e.once_seq);
             pass.clear_seq = pass.clear_seq.max(e.clear_seq);
             pass.accumulates = e.clear != ViewportClear::Always;
             if unchanged {
                 // The same list can now stand for other missing inputs.
-                if !pass.accumulates && !tween_tick && (requested || waiting) {
+                if !pass.accumulates && !redraw && (requested || waiting) {
                     self.record_late(v, root, state, &mut scratch, waiting, payloads);
                 }
                 self.stats.unchanged += 1;

@@ -990,16 +990,7 @@ impl Applier {
         }
         // render-stream/16: the surfaces this frame reaches (nothing without a viewport).
         if self.surface.is_none() && (self.surfaces.is_some() || !state.viewports.is_empty()) {
-            // The assembled table is a superset of the covered table. Only a non-empty
-            // sampled set needs an early settle to compute the exact surface closure.
-            if self.cover_due() {
-                self.cover_unswap();
-                let mut sampled = Vec::new();
-                surfaces::sampled(&self.list, &self.surface_aliases, &mut sampled);
-                if !sampled.is_empty() {
-                    self.settle_cover();
-                }
-            }
+            self.settle_cover_for_surfaces();
             // Each surface applier's apply adds to the same phases as the root's.
             self.apply_surfaces(state, delta, payloads);
         }
