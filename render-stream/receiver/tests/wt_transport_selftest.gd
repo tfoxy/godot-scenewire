@@ -149,6 +149,7 @@ func _run() -> void:
 	_check(_silent.bind(0, "127.0.0.1") == OK, "a silent UDP port")
 	_client_checks()
 	_fetcher_checks()
+	_settles_alone_checks()
 	_receiver_checks()
 	_adapter_checks()
 	_outcome_checks()
@@ -230,6 +231,33 @@ func _fetcher(session: RefCounted, timeout_ms: int = 5000) -> RsResourceFetcher:
 	var fetcher := RsResourceFetcher.new("", 0, "/resources/sha256/", timeout_ms, 0, "token")
 	fetcher.use_web_transport(session)
 	return fetcher
+
+
+## want() over a session. Faults: a failed stream cancels the others, a silent
+## one is never asked again, a reply that waited through a long frame is lost, the session's end is reported as missing resources or asks again.
+func _settles_alone_checks() -> void:
+	var session := Session.new()
+	var fetcher: RsResourceFetcher = _fetcher(session, 50)
+	fetcher.want(["aa", "bb", "cc", "dd"])
+	session.reply(1, 404)
+	session.reply(2, 429)
+	session.replies.append({"id": 3, "error": "resource reply: body too large"})
+	fetcher.poll()
+	_check(fetcher.results.map(func(row: Dictionary) -> String: return row["outcome"]) == ["missing", "refused"]
+			and session.cancelled.is_empty() and fetcher.error == "", "each stream settles alone: %s" % str(fetcher.results))
+	OS.delay_msec(60)
+	fetcher.poll()
+	_check(session.cancelled == [4], "a silent stream is given up")
+	OS.delay_msec(300)
+	fetcher.poll()
+	_check(session.requests.size() == 6, "both are asked again")
+	OS.delay_msec(60)
+	session.reply(5, 200, "b".to_utf8_buffer())
+	session.replies.append({"id": 6, "error": "session closed"})
+	_check(fetcher.poll() and fetcher.results.size() == 3 and fetcher.results.back()["outcome"] == "ok", "a reply in hand beats the deadline")
+	_check(fetcher.session_lost() and session.cancelled == [4], "the session's end is no result")
+	fetcher.want(["aa", "cc", "dd", "ee"])
+	_check(fetcher.poll() and session.requests.size() == 6, "and nothing more is asked")
 
 
 func _fetcher_checks() -> void:

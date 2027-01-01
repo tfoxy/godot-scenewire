@@ -6,7 +6,7 @@ extends RefCounted
 ## run concurrently, each with its own deadline and retry state. Each HTTP slot has its own
 ## keep-alive HTTPClient (read chunk 65536) and each WebTransport GET uses its own stream.
 ## The receiver polls from _process so the rendered loop keeps presenting the previous state
-## while fetches run. `delay_ms` greater than zero or `no_second_try` selects one slot.
+## while fetches run. With start(), `delay_ms` greater than zero or `no_second_try` selects one slot.
 ##
 ## start(hashes) queues one transaction's misses; poll() advances them; done() is true once every
 ## needed hash has a result or one failed. Results are delivered in the order requested, even
@@ -61,6 +61,26 @@ extends RefCounted
 ## session refuses a coding this receiver did not ask for before the body, so that result has no
 ## bytes and no Content-Length.
 ##
+## want() in place of start() settles every GET on its own, for a receiver that draws while resources
+## are missing (render-stream.md "Version 3"). A fetcher is used through one of the two, never both.
+## The caller passes what the newest picture misses whenever that changes, polls every frame and pops
+## `results`, which come in the order they complete. Each row also has an `outcome`:
+## - `ok`: `data` is the body, for the caller to verify.
+## - `temporary`: missing for now (408, 429, 5xx, a timeout, a lost connection, a broken reply).
+##   Reported once, after the fast retries; the slow ones go on while the hash is wanted.
+## - `missing`: missing for good (404 and every other status, redirects too). Asked again only once
+##   the hash was left out of a want() and named again.
+## - `refused`: the host sent a body that breaks a rule (size, coding, decoding). Never asked again
+##   while wanted. Alone among the failures it is an error of the stream.
+## `error` stays "", no_second_try has no effect and done() says that nothing is left to ask for.
+## The retries are the browser's (fetcher.ts, loop.ts). Two things differ. A 429 or 503 also holds back
+## every new GET for THROTTLE_MS, while the running ones go on. And `timeout_ms` counts from
+## the last bytes over HTTP only.
+## Not ready for WebTransport: the session hands over whole bodies, so `timeout_ms` is there the time
+## for a whole GET, and a body that needs longer starts again without end. First the client has to
+## time each read.
+## When the WebTransport session ends, session_lost() turns true, nothing is reported for the GETs it
+## took along and nothing more is asked: the receiver's next connection brings a new fetcher.
 
 const MAX_SLOTS: int = 4
 const READ_CHUNK: int = 65536
@@ -73,6 +93,15 @@ const KEPT_HEADERS: Array[String] = ["Content-Type", "Content-Length", "Cache-Co
 const SESSION_CLOSED: String = "session closed"
 ## Starts its answer to a 200 in a coding the GET did not accept; the coding's name follows.
 const CODING_REFUSED: String = "resource reply: coding not accepted: "
+## Its answers to a reply that breaks the size or coding rule whatever the receiver asked for.
+const REFUSED_REPLIES: Array[String] = ["resource reply: unknown coding", "resource reply: body too large"]
+## want(): the waits after a temporary failure, the last one repeated. The fourth failure in a row is
+## the one reported. A slow wait gets up to a tenth more, so that receivers do not ask in step.
+const RETRY_DELAYS_MS: Array[int] = [250, 500, 1000, 2000, 4000]
+const FAST_RETRIES: int = 3
+## want(): short and fixed, because a host also answers 503 for a single resource it cannot make now.
+## Under a busy host each hash backs off by itself.
+const THROTTLE_MS: int = 250
 
 var host: String = ""
 var port: int = 0
@@ -103,6 +132,12 @@ var _completed: Dictionary = {}
 var _next_result: int = 0
 var _wt: RefCounted = null
 var _session_lost: bool = false
+## want(): each wanted hash not yet fetched, as {attempt, running, settled}. In the order they get their
+## turn: a new hash goes to the end, a failed one once its retry is due.
+var _wanted: Dictionary = {}
+## want(): when the retry of each hash that waits for one is due.
+var _retries: Dictionary = {}
+var _settles_alone: bool = false
 
 
 func _init(target_host: String, target_port: int, prefix: String, timeout: int, delay: int, token: String = "") -> void:
@@ -147,8 +182,138 @@ func start(hashes: Array[String]) -> void:
 	_fill_slots()
 
 
+## Settles every GET on its own (see the top). `hashes` is all that the newest picture misses: a new
+## one is queued, one already queued, running or settled is left as it is, and one no longer named is
+## dropped with its GET and its result, a refused body's excepted.
+func want(hashes: Array[String]) -> void:
+	_settles_alone = true
+	while _slots.size() < MAX_SLOTS:
+		_slots.append(FetchSlot.new())
+	var named := {}
+	for hash_name: String in hashes:
+		named[hash_name] = true
+	results = results.filter(func(row: Dictionary) -> bool:
+		return row["outcome"] == "refused" or named.has(row["hash"]))
+	for slot: FetchSlot in _slots:
+		if slot.index >= 0 and not named.has(slot._current["hash"]):
+			slot.reset(true)
+	for hash_name: String in _wanted.keys():
+		if not named.has(hash_name):
+			_wanted.erase(hash_name)
+			_retries.erase(hash_name)
+	# A body not popped yet is not in the caller's cache, so the caller still names it.
+	for row: Dictionary in results:
+		named.erase(row["hash"])
+	for hash_name: String in named:
+		if not _wanted.has(hash_name):
+			_wanted[hash_name] = {"attempt": 0, "running": false, "settled": false}
+	_fill_alone()
+
+
+## Starts the wanted GETs that are due, in the order of `_wanted`, so that neither new hashes nor
+## retries are passed over for ever.
+func _fill_alone() -> void:
+	var now: int = Time.get_ticks_msec()
+	if _session_lost or now < _queue_delay_until_msec:
+		return
+	for hash_name: String in _retries.keys():
+		if _retries[hash_name] <= now:
+			_retries.erase(hash_name)
+			var entry: Dictionary = _wanted[hash_name]
+			_wanted.erase(hash_name)
+			_wanted[hash_name] = entry
+	for slot: FetchSlot in _slots:
+		if slot.index >= 0:
+			continue
+		var next: String = ""
+		for hash_name: String in _wanted:
+			var entry: Dictionary = _wanted[hash_name]
+			if not entry["running"] and not entry["settled"] and not _retries.has(hash_name):
+				next = hash_name
+				break
+		if next == "":
+			return
+		_wanted[next]["running"] = true
+		slot.configure(self)
+		slot.start(next, 0, {})
+		if slot.done():
+			_settle_alone(slot)
+
+
+func _settle_alone(slot: FetchSlot) -> void:
+	if slot._session_lost:
+		_session_lost = true
+		for other: FetchSlot in _slots:
+			other.reset(true)
+		return
+	var row: Dictionary = slot._current
+	var hash_name: String = row["hash"]
+	var entry: Dictionary = _wanted[hash_name]
+	var outcome: String = _outcome(row)
+	row["outcome"] = outcome
+	slot.reset(false)
+	entry["running"] = false
+	if row["status"] in [429, 503]:
+		_queue_delay_until_msec = Time.get_ticks_msec() + THROTTLE_MS
+	if outcome == "ok":
+		_wanted.erase(hash_name)
+	elif outcome == "temporary":
+		var attempt: int = entry["attempt"]
+		var delay: int = RETRY_DELAYS_MS[mini(attempt, RETRY_DELAYS_MS.size() - 1)]
+		if attempt >= FAST_RETRIES:
+			delay += int(delay * randf_range(0.0, 0.1))
+		_retries[hash_name] = Time.get_ticks_msec() + delay
+		entry["attempt"] = attempt + 1
+		if attempt != FAST_RETRIES:
+			return
+	else:
+		entry["settled"] = true
+	results.append(row)
+
+
+static func _outcome(row: Dictionary) -> String:
+	var failure: String = row["error"]
+	if failure == "":
+		return "ok"
+	if failure.begins_with("resource-invalid"):
+		return "refused"
+	var status: Variant = row["status"]
+	# 200: its body did not arrive whole.
+	if status == null or status in [200, 408, 429] or (status >= 500 and status <= 599):
+		return "temporary"
+	return "missing"
+
+
+func _poll_alone() -> bool:
+	for _i: int in MAX_POLLS_PER_CALL:
+		var progress: bool = false
+		_fill_alone()
+		# Before the deadlines: after a long frame a reply may be waiting that came in time.
+		if _wt != null:
+			var answered: FetchSlot = _take_wt_reply()
+			if answered != null:
+				_settle_alone(answered)
+				continue
+		for slot: FetchSlot in _slots:
+			if slot.index < 0:
+				continue
+			var before_phase: String = slot._phase
+			var before_size: int = slot._current_size()
+			slot._poll_once()
+			if slot.done():
+				_settle_alone(slot)
+				progress = true
+			elif slot._phase != before_phase or slot._current_size() != before_size:
+				progress = true
+		if not progress:
+			break
+	return done()
+
+
 ## True when nothing is queued or running (every result is in, or an error stopped the queue).
 func done() -> bool:
+	if _settles_alone:
+		return _session_lost or _wanted.values().all(func(entry: Dictionary) -> bool: return entry["settled"])
 	return _next_result == _hashes.size()
 
 
@@ -209,6 +374,8 @@ func connects() -> int:
 ## Drops whatever is running or queued (a reconnect starts a fresh session).
 func cancel() -> void:
 	_stop_queue()
+	_wanted.clear()
+	_retries.clear()
 	_session_lost = false
 
 
@@ -314,6 +481,11 @@ func _take_wt_reply() -> FetchSlot:
 
 ## Advance each running request without blocking, stopping once no slot makes progress.
 func poll() -> bool:
+	# Nothing was asked for yet.
+	if _slots.is_empty():
+		return done()
+	if _settles_alone:
+		return _poll_alone()
 	for _i: int in MAX_POLLS_PER_CALL:
 		var progress: bool = false
 		_fill_slots()
@@ -411,6 +583,9 @@ class FetchSlot extends RefCounted:
 	## G8kz: the Accept-Encoding value sent by the native HTTPClient path ("" = none).
 	var accept_encoding: String = "zstd, gzip"
 
+	## want(): a 408, 429 or 503 ends the GET like any failure, and the deadline moves with the bytes.
+	var settles_alone: bool = false
+
 	var index: int = -1
 	var error: String = ""
 	var _backoff_code: int = 0
@@ -438,7 +613,8 @@ class FetchSlot extends RefCounted:
 		timeout_ms = fetcher.timeout_ms
 		delay_ms = fetcher.delay_ms
 		reject_redirects = fetcher.reject_redirects
-		no_second_try = fetcher.no_second_try
+		settles_alone = fetcher._settles_alone
+		no_second_try = fetcher.no_second_try and not settles_alone
 		max_body_bytes = fetcher.max_body_bytes
 		auth_token = fetcher.auth_token
 		accept_encoding = fetcher.accept_encoding
@@ -546,6 +722,10 @@ class FetchSlot extends RefCounted:
 
 
 	func _backoff(code: int) -> void:
+		if settles_alone:
+			_current["status"] = code
+			_fail("GET %s%s answered HTTP %d" % [path_prefix, _current["hash"], code])
+			return
 		_backoff_code = code
 		# Discard any error body with its connection. The next attempt gets a fresh deadline.
 		_disconnect()
@@ -587,7 +767,7 @@ class FetchSlot extends RefCounted:
 			elif Time.get_ticks_msec() >= _delay_until_msec:
 				_issue()
 			return done()
-		if Time.get_ticks_msec() > _deadline_msec:
+		if Time.get_ticks_msec() > _deadline_msec and (_wt != null or not settles_alone):
 			var detail := "GET %s%s: no complete response within %d ms (RS_RECEIVER_FETCH_TIMEOUT_MS)" % [path_prefix, _current["hash"], timeout_ms]
 			if _phase == "requesting" and _wt == null:
 				_request_failed(detail)
@@ -617,7 +797,7 @@ class FetchSlot extends RefCounted:
 					var code: int = _client.get_response_code()
 					if code == 503 or (code in [408, 429] and not no_second_try):
 						_backoff(code)
-						return false
+						return done()
 					_headers_ready()
 					if reject_redirects and code >= 300 and code < 400:
 						_fail("resource redirect rejected (HTTP %d)" % code)
@@ -632,6 +812,9 @@ class FetchSlot extends RefCounted:
 					_request_failed("GET %s%s: connection lost while requesting (HTTPClient status %d)" % [path_prefix, _current["hash"], status])
 			"body":
 				_read_body(status)
+		# Only now: after a long frame the bytes may have been waiting, and reading them moves the deadline.
+		if settles_alone and not done() and Time.get_ticks_msec() > _deadline_msec:
+			_fail("GET %s%s: no complete response within %d ms (RS_RECEIVER_FETCH_TIMEOUT_MS)" % [path_prefix, _current["hash"], timeout_ms])
 		return done()
 
 
@@ -647,6 +830,9 @@ class FetchSlot extends RefCounted:
 				_current["headers"] = {"Content-Encoding": refused}
 				_current["content_encoding"] = refused
 				_fail_unasked(refused)
+				return
+			if settles_alone and reason in REFUSED_REPLIES:
+				_fail_invalid("GET %s%s: %s" % [path_prefix, _current["hash"], reason])
 				return
 			_session_lost = reason == SESSION_CLOSED
 			_fail("GET %s%s: %s" % [path_prefix, _current["hash"], reason])
@@ -687,7 +873,13 @@ class FetchSlot extends RefCounted:
 			elif by_lower.has(name.to_lower()):
 				kept[name] = by_lower[name.to_lower()]
 		_current["headers"] = kept
+		_bytes_came()
 		_trace("headers")
+
+
+	func _bytes_came() -> void:
+		if settles_alone:
+			_deadline_msec = Time.get_ticks_msec() + timeout_ms
 
 
 	## Opt-in framing diagnostics; never include request headers or credentials.
@@ -713,6 +905,7 @@ class FetchSlot extends RefCounted:
 					return
 				data.append_array(chunk)
 				_current["data"] = data
+				_bytes_came()
 			if _client.get_status() != HTTPClient.STATUS_BODY:
 				_trace("body-read-ended")
 			# Consume the framing result before poll() can replace CONNECTED with a socket error

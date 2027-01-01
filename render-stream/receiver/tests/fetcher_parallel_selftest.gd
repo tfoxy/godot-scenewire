@@ -7,6 +7,7 @@ class Connection extends RefCounted:
 	var hash_name: String = ""
 	var due: int = 0
 	var code: int = 200
+	var rest: String = ""  # a trickled body's bytes still to send
 
 
 var _server := TCPServer.new()
@@ -14,8 +15,13 @@ var _connections: Array[Connection] = []
 var _gets: Array[String] = []
 var _get_times: Array[int] = []
 var _answered: Array[String] = []
+## Two codes that are no HTTP status: closed without an answer, and a 200 cut off in its body.
+const CLOSED: int = -1
+const CUT_OFF: int = -2
+
 var _codes: Dictionary = {}  # response code or sequence per hash; subsequent requests succeed
 var _delays: Dictionary = {}
+var _trickle_ms: Dictionary = {}  # per hash: the pause before each byte of its body
 var _keep_alive: bool = false
 var _default_delay: int = 100
 var _peak: int = 0
@@ -74,6 +80,25 @@ func _process(_delta: float) -> bool:
 	for connection: Connection in _connections.duplicate():
 		if connection.hash_name == "" or now < connection.due:
 			continue
+		if connection.code == 200 and _trickle_ms.has(connection.hash_name):
+			var start := connection.rest == ""
+			if start:
+				connection.rest = connection.hash_name
+				connection.peer.put_data(("HTTP/1.1 200 X\r\nContent-Length: %d\r\nConnection: close\r\n\r\n" % connection.rest.length()).to_ascii_buffer())
+			else:
+				connection.peer.put_data(connection.rest.left(1).to_ascii_buffer())
+				connection.rest = connection.rest.substr(1)
+			connection.due = now + RsWire.as_int(_trickle_ms[connection.hash_name])
+			if connection.rest == "":
+				_answered.append(connection.hash_name)
+				connection.hash_name = ""
+			continue
+		if connection.code < 0:
+			if connection.code == CUT_OFF:
+				connection.peer.put_data("HTTP/1.1 200 X\r\nContent-Length: 9\r\n\r\ncut".to_ascii_buffer())
+			connection.peer.disconnect_from_host()
+			_connections.erase(connection)
+			continue
 		var body: String = connection.hash_name if connection.code == 200 else ""
 		var keep: bool = _keep_alive and connection.code == 200
 		var header := "HTTP/1.1 %d X\r\nContent-Length: %d\r\nConnection: %s\r\n\r\n" % [connection.code, body.length(), "keep-alive" if keep else "close"]
@@ -106,6 +131,7 @@ func _reset() -> void:
 	_answered.clear()
 	_codes.clear()
 	_delays.clear()
+	_trickle_ms.clear()
 	_peak = 0
 	_peak_connections = 0
 	_throttle_at = 0
@@ -317,7 +343,141 @@ func _backoff_interrupts_running_retry() -> void:
 	fetcher.cancel()
 
 
+func _outcomes(fetcher: RsResourceFetcher) -> Array:
+	return fetcher.results.map(func(row: Dictionary) -> String: return "%s %s" % [row["hash"], row["outcome"]])
+
+
+## Faults: a 404 or a refused body stops or cancels the others, a newer picture restarts a slow body
+## or asks a 404 again, a result waits for the slower ones before it, a poll before the first request
+## is a script error.
+func _alone_among_newer_pictures() -> void:
+	_reset()
+	_default_delay = 5
+	_delays = {"slow": 400}
+	_codes = {"gone": 404}
+	var fetcher := _fetcher()
+	_check("a poll before the first request has nothing to do", fetcher.poll())
+	fetcher.max_body_bytes = 4
+	fetcher.want(["slow", "gone", "too-long"])
+	var got: Array = []
+	for i: int in 6:
+		await _wait_for_gets(fetcher, 3 + i)
+		got += _outcomes(fetcher)
+		fetcher.results.clear()
+		fetcher.want(["slow", "gone", "too-long", "n%d" % i])
+	await _finish(fetcher)
+	got += _outcomes(fetcher)
+	_check("a slow body survives newer pictures, and comes last", _gets.count("slow") == 1 and got.find("slow ok") == got.size() - 1)
+	_check("a 404 and a refused body settle alone, once: %s" % str(got), _gets.count("gone") == 1 and _gets.count("too-long") == 1
+			and got.has("gone missing") and got.has("too-long refused") and got.has("n5 ok") and fetcher.error == "")
+	fetcher.results.clear()
+	fetcher.want([])
+	fetcher.want(["gone", "too-long"])
+	await _finish(fetcher)
+	fetcher.want(["gone"])
+	await _finish(fetcher)
+	got = _outcomes(fetcher)
+	got.sort()
+	_check("a 404 named anew is asked again, an unread body is not, an unread refusal stays: %s" % str(got),
+			_gets.count("gone") == 2 and got == ["gone ok", "too-long refused"])
+	fetcher.cancel()
+
+
+## Faults: another schedule than the browser's, a report at every failure, none or too early, a broken
+## reply taken for missing for good, a failing hash that holds up another one.
+func _alone_retries() -> void:
+	_reset()
+	_default_delay = 5
+	_codes = {"bad": [503, 408, CUT_OFF, CLOSED]}
+	var fetcher := _fetcher()
+	fetcher.want(["bad", "good"])
+	while fetcher.results.size() < 2 and not fetcher.done():
+		await _step(fetcher)
+	_check("reported at the fourth failure", _gets.count("bad") == 4)
+	await _finish(fetcher)
+	_check("one report, then the late body", _outcomes(fetcher) == ["good ok", "bad temporary", "bad ok"])
+	var at: Array[int] = []
+	for i: int in _gets.size():
+		if _gets[i] == "bad":
+			at.append(_get_times[i])
+	var least: Array[int] = [250, 500, 1000, 2000]
+	for i: int in least.size():
+		_check("retry %d after at least %d ms" % [i, least[i]], at.size() == 5 and at[i + 1] - at[i] >= least[i])
+	fetcher.cancel()
+
+
+## Faults: a 503 cancels a running GET, or no longer holds back the queued ones, or a hash that gets
+## several holds the others back for longer each time.
+func _alone_throttled() -> void:
+	_reset()
+	_default_delay = 5
+	_delays = {"slow": 400, "busy": 50, "b": 200, "c": 200}
+	_codes = {"busy": [503, 503]}
+	var fetcher := _fetcher()
+	fetcher.want(["slow", "busy", "b", "c", "queued"])
+	await _wait_for_gets(fetcher, 5)
+	_check("a 503 holds back the queue", _get_times[_gets.find("queued")] >= _throttle_at + 250)
+	while not fetcher.done() and fetcher._wanted["busy"]["attempt"] < 2:
+		await _step(fetcher)
+	fetcher.want(["slow", "busy", "b", "c", "queued", "late"])
+	await _finish(fetcher)
+	_check("a second one holds it back no longer", _get_times[_gets.find("late")] + 100 < _get_times[_gets.rfind("busy")])
+	_check("the running GETs go on", _gets.count("slow") == 1 and _gets.count("b") == 1 and _gets.count("busy") == 3)
+	_check("all arrive", fetcher.results.size() == 6)
+	fetcher.cancel()
+
+
+## Faults: a body that keeps arriving is cut off at the timeout, a silent host is waited for without
+## end, a GET nobody names any more goes on, a retry goes ahead of hashes named before it was due, a
+## body that waited through a long frame is thrown away.
+func _alone_deadline() -> void:
+	_reset()
+	_default_delay = 5
+	_delays = {"silent": 100000}
+	_trickle_ms = {"trickled": 100}
+	var fetcher := _fetcher()
+	fetcher.timeout_ms = 400
+	fetcher.want(["trickled", "silent"])
+	await _wait_for_gets(fetcher, 3)
+	_check("a silent GET is given up and asked again", _gets.count("silent") == 2)
+	var end := Time.get_ticks_msec() + 3000
+	while fetcher.results.is_empty() and Time.get_ticks_msec() < end:
+		await _step(fetcher)
+	_check("a body longer under way than the timeout arrives", _gets.count("trickled") == 1 and _outcomes(fetcher) == ["trickled ok"])
+	fetcher.want([])
+	await _wait_for_cancel()
+	_check("nothing named, nothing running or reported", fetcher.done() and fetcher.results.is_empty())
+	var silent: Array[String] = ["s0", "s1", "s2", "s3"]
+	var newer: Array[String] = []
+	for hash_name: String in silent:
+		_delays[hash_name] = 100000
+	for i: int in 12:
+		newer.append("m%d" % i)
+		_delays["m%d" % i] = 150
+	fetcher.want(silent)
+	while not fetcher.done() and fetcher._wanted.values().any(func(entry: Dictionary) -> bool: return entry["attempt"] == 0):
+		await _step(fetcher)
+	var before: int = _gets.size()
+	fetcher.want(silent + newer)
+	await _wait_for_gets(fetcher, before + 13)
+	_check("a retry waits for the hashes named before it was due", _gets.slice(before, before + 12) == newer)
+	fetcher.want([])
+	await _wait_for_cancel()
+	fetcher.want(["waiting"])
+	await _wait_for_gets(fetcher, _gets.size() + 1)
+	while not _answered.has("waiting"):
+		await process_frame
+	OS.delay_msec(450)
+	await _finish(fetcher)
+	_check("a long frame loses no body", _gets.count("waiting") == 1)
+	fetcher.cancel()
+
+
 func _run() -> void:
+	await _alone_among_newer_pictures()
+	await _alone_retries()
+	await _alone_throttled()
+	await _alone_deadline()
 	await _speed(false)
 	await _speed(true)
 	await _out_of_order()
