@@ -411,7 +411,26 @@ pub extern "C" fn rsc_enable_rigid3d_materials(h: *mut RsCore) -> i32 {
     guard(h, 0, |c| i32::from(c.enable_rigid3d_materials()))
 }
 
-/// rigid3d 2: the decoded arrays of the world resource `hash` (hex) into vt, once; an empty
+/// [`rsc_enable_rigid3d`] for version 3, which also draws while resources are missing.
+#[no_mangle]
+pub extern "C" fn rsc_enable_rigid3d_missing(h: *mut RsCore) -> i32 {
+    guard(h, 0, |c| i32::from(c.enable_rigid3d_missing()))
+}
+
+/// rigid3d 3: the newest accepted world as it is drawn with the resources held now, into vt. 1, or
+/// 0 with "<code>: <detail>" in text.
+#[no_mangle]
+pub extern "C" fn rsc_rigid3d_drawn(h: *mut RsCore) -> i32 {
+    guard(h, 0, |c| match c.rigid3d_drawn() {
+        Ok(()) => 1,
+        Err(e) => {
+            c.text = e.into_bytes();
+            0
+        }
+    })
+}
+
+/// rigid3d 2 and 3: the decoded arrays of the world resource `hash` (hex) into vt, once; an empty
 /// Dictionary when it is not held or was already read.
 ///
 /// # Safety
@@ -584,6 +603,16 @@ pub extern "C" fn rsc_enable_omit_missing(h: *mut RsCore) -> i32 {
 pub unsafe extern "C" fn rsc_mark_missing(h: *mut RsCore, hash: *const u8, hlen: usize) -> i32 {
     let hash = text(hash, hlen).to_string();
     guard(h, 0, |c| i32::from(c.mark_missing(&hash)))
+}
+
+/// 1 when the newest accepted picture names `hash` (hex), also where nothing draws it.
+///
+/// # Safety
+/// `hash` points to `hlen` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn rsc_names(h: *mut RsCore, hash: *const u8, hlen: usize) -> i32 {
+    let hash = text(hash, hlen).to_string();
+    guard(h, 0, |c| i32::from(c.names(&hash)))
 }
 
 /// A `withheld` shader's library answer: `ok` with its code, or not with the detail.

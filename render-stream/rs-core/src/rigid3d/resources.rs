@@ -4,10 +4,33 @@
 
 use std::collections::{HashMap, HashSet};
 
-use super::materials::{MeshRef, TextureRef, World};
+use super::materials::{Material, MeshRef, Object, TextureRef, World};
+use super::MissingResources;
 use crate::payload::Mesh3dPayload;
 use crate::state::Hash;
 use crate::wire::Error;
+
+/// What a version 3 receiver draws `object` of `world` with, when `has` tells which payloads it has:
+/// the object's material, or a flat one for a cutout whose texture is missing in mode `Solid`.
+/// `None` leaves the object out.
+pub fn drawn_material(
+    world: &World,
+    object: &Object,
+    missing: MissingResources,
+    has: impl Fn(&Hash) -> bool,
+) -> Option<Material> {
+    if !has(&Hash(world.meshes[usize::from(object.mesh)].hash)) {
+        return None;
+    }
+    match object.material {
+        Material::Cutout { color, texture }
+            if !has(&Hash(world.textures[usize::from(texture)].hash)) =>
+        {
+            (missing == MissingResources::Solid).then_some(Material::Flat { color })
+        }
+        material => Some(material),
+    }
+}
 
 /// A decoded payload.
 pub enum Body {

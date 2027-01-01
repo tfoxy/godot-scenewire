@@ -50,7 +50,9 @@ static func int_list(values: Variant) -> Array[int]:
 static func sha256_hex(bytes: PackedByteArray) -> String:
 	var ctx := HashingContext.new()
 	ctx.start(HashingContext.HASH_SHA256)
-	ctx.update(bytes)
+	# update() refuses an empty input.
+	if not bytes.is_empty():
+		ctx.update(bytes)
 	return ctx.finish().hex_encode()
 
 

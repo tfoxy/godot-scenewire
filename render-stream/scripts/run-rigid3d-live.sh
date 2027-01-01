@@ -23,7 +23,7 @@ host_profile() {
 			host_extension="$build/render_stream_capture.gdextension"
 			host_import=(--import)
 			host_fps=(--max-fps 60)
-			host_runs=(1 2 3 3g 4 5)
+			host_runs=(1 2 2m 3 3g 4 5)
 			;;
 		4.1.1)
 			host_editor="$cache/editors/4.1.1-stable/godot"
@@ -54,7 +54,7 @@ if [[ ${1:-} == --engine ]]; then
 			GRC_LIVE_AUTH=token GRC_LIVE_TRACKS=input GRC_LIVE_TRACK_INPUT_INJECT=reference
 			GRC_LIVE_MAX_CONNECTIONS=2 GRC_LIVE_CREDIT_WINDOW_MAX=1 "GRC_RIGID3D=$version" "DISPLAY=$host_display")
 		if [[ $version != 1 ]]; then envs+=(GRC_RESOURCE_HINTS=off); fi
-		if [[ $version == 3 ]]; then envs+=("GRC_LIVE_ALLOWED_ORIGINS=$page_origin"); fi
+		if [[ $run == b* ]]; then envs+=("GRC_LIVE_ALLOWED_ORIGINS=$page_origin"); fi
 		if [[ $run == 1 ]]; then args+=(--prelude); envs+=(GRC_RIGID3D_DELAY_FRAMES=6); fi
 		if [[ $run == 6 ]]; then args+=(--undrawn=loop); fi
 		if [[ $run == 6l ]]; then args+=(--undrawn=low-processor); fi
@@ -64,7 +64,7 @@ if [[ ${1:-} == --engine ]]; then
 	else
 		fps=(--max-fps 60)
 		args=(--rigid3d)
-		if [[ $version == 2 ]]; then args=(--rigid3d=2); fi
+		if [[ $version != 1 ]]; then args=("--rigid3d=$version"); fi
 		project="$RECEIVER_DIR"
 		program="$project/receiver-engine.x86_64"
 		envs+=("DISPLAY=$player_display" RS_RECEIVER_MODE=live "RS_RECEIVER_URL=ws://127.0.0.1:$3/render-stream"
@@ -98,7 +98,7 @@ if [[ ${1:-} == --run ]]; then
 	mkdir -p "$dir"/{host,receiver,late} "$stage"/{host,receiver,control,evidence}
 	fixture=rigid3d
 	if [[ $run == [24] ]]; then fixture=rigid3d-materials; version=2; fi
-	if [[ $run == b* ]]; then fixture=rigid3d-materials; version=3; fi
+	if [[ $run == 2m || $run == b* ]]; then fixture=rigid3d-materials; version=3; fi
 	for project in host receiver; do
 		src=render-stream/receiver
 		if [[ $project == host ]]; then src="render-stream/fixtures/$fixture"; fi
@@ -167,9 +167,9 @@ if [[ ${1:-} != --batch ]]; then
 	if (( $# == 0 )); then set -- "${host_runs[@]}"; fi
 	for run in "$@"; do
 		if [[ $host_engine == 4.5.1 && $run =~ ^bx?$ ]]; then continue; fi
-		[[ $run == [123456] || $run == 3g || $run == 6l ]] || { echo "unknown run $run" >&2; exit 2; }
+		[[ $run == [123456] || $run == 2m || $run == 3g || $run == 6l ]] || { echo "unknown run $run" >&2; exit 2; }
 		if [[ " ${host_runs[*]} " != *" $run "* ]]; then
-			echo "run $run: not for Godot $host_engine (2 and 4 need rigid3d version 2, 6 and 6l test 4.1.1)" >&2
+			echo "run $run: not for Godot $host_engine (2, 2m and 4 need rigid3d version 2 or 3, 6 and 6l test 4.1.1)" >&2
 			exit 2
 		fi
 	done

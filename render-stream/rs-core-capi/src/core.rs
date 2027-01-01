@@ -18,7 +18,7 @@ use render_stream_core::apply::retention::Retention;
 use render_stream_core::canon;
 use render_stream_core::meta::{self, DecodeBufs, TxMeta};
 use render_stream_core::payload::{self, PayloadKind};
-use render_stream_core::rigid3d::resources::Resources;
+use render_stream_core::rigid3d::resources::{drawn_material, Resources};
 use render_stream_core::state::RootView;
 use render_stream_core::state::{Hash, ResolvedState, TxStatus};
 use render_stream_core::validate::{Accepted, DigestPolicy, Options, Validator};
@@ -68,6 +68,7 @@ fn peek_transaction(record: &[u8]) -> Option<(i64, bool)> {
 
 const RIGID3D_QUADS: u32 = 1;
 const RIGID3D_MATERIALS: u32 = 2;
+const RIGID3D_MISSING: u32 = 3;
 
 #[derive(Default)]
 pub struct Core {
@@ -76,8 +77,9 @@ pub struct Core {
     rigid3d_offered: Option<u32>,
     canvas2d_enabled: bool,
     rigid3d_pending: bool,
-    /// rigid3d 2: the world's decoded meshes and textures, each held while the newest accepted
-    /// world or the drawn one names it.
+    /// rigid3d 2 and 3: the world's decoded meshes and textures, each held while the newest
+    /// accepted world or the drawn one names it. Version 3 keeps them over a new session, as the
+    /// drawn picture stays: the names are digests, and `check_held` compares the entries.
     rigid3d_resources: Resources,
     /// GUI filters are client-owned; native picking has no drawn-order fallback.
     hit_filters: HashMap<u32, u8>,
@@ -282,6 +284,23 @@ impl Core {
         self.offer_rigid3d(RIGID3D_MATERIALS)
     }
 
+    /// [`Core::enable_rigid3d`] for version 3, which also draws while resources are missing.
+    pub fn enable_rigid3d_missing(&mut self) -> bool {
+        self.offer_rigid3d(RIGID3D_MISSING)
+    }
+
+    /// Whether the offered world names its meshes and textures.
+    fn rigid3d_named(&self) -> bool {
+        matches!(
+            self.rigid3d_offered,
+            Some(RIGID3D_MATERIALS | RIGID3D_MISSING)
+        )
+    }
+
+    fn rigid3d_missing(&self) -> bool {
+        self.rigid3d_offered == Some(RIGID3D_MISSING)
+    }
+
     /// One version for the receiver's life: its hello offers one.
     fn offer_rigid3d(&mut self, version: u32) -> bool {
         if !self.planner.parameters_only
@@ -304,6 +323,25 @@ impl Core {
                 self.vt.dict(0);
             }
         }
+    }
+
+    /// rigid3d 3: the newest accepted world as it is drawn with the resources held now, into `vt`.
+    /// An empty Dictionary without one. Err when a held resource was checked against another entry.
+    pub fn rigid3d_drawn(&mut self) -> Result<(), String> {
+        self.vt.clear();
+        let v = self.validator.as_ref();
+        let world = v.and_then(Validator::rigid3d_materials_world);
+        let missing = v.and_then(|v| v.session().rigid3d_missing);
+        let (Some(world), Some(missing)) = (world, missing) else {
+            self.vt.dict(0);
+            return Ok(());
+        };
+        let held = &self.rigid3d_resources;
+        held.check_held(world).map_err(|e| err_text(&e))?;
+        world::write_picture(&mut self.vt, world, |object| {
+            drawn_material(world, object, missing, |h| held.holds(h))
+        });
+        Ok(())
     }
 
     /// Decodes `bytes` if the newest accepted world names `h`: `Ok(false)` when it does not.
@@ -432,6 +470,15 @@ impl Core {
         }
     }
 
+    /// Whether the newest accepted picture names `hash_hex`, also where nothing draws it.
+    pub fn names(&self, hash_hex: &str) -> bool {
+        let v = self.validator.as_ref();
+        v.zip(Hash::from_hex(hash_hex)).is_some_and(|(v, h)| {
+            let world = v.rigid3d_materials_world();
+            v.names_contains(&h) || world.is_some_and(|w| w.hashes().any(|x| x == h))
+        })
+    }
+
     pub fn state(&self) -> Option<&ResolvedState> {
         self.validator.as_ref().map(|v| v.state())
     }
@@ -445,7 +492,7 @@ impl Core {
             let mut bufs = DecodeBufs::default();
             let mut tx = TxMeta::default();
             // The world block's layout is the grant's.
-            tx.expect_rigid3d_materials(self.rigid3d_offered == Some(RIGID3D_MATERIALS));
+            tx.expect_rigid3d_materials(self.rigid3d_named());
             meta::decode_record(record, offset, wire::LATEST, &mut bufs, &mut tx).is_err()
         };
         let parsed: Option<serde_json::Value> = wire::frame(record, offset)
@@ -510,7 +557,9 @@ impl Core {
     pub fn session(&mut self, data: &[u8], offset: usize, version: u8) -> i32 {
         self.validator = None;
         self.rigid3d_pending = false;
-        self.rigid3d_resources.clear();
+        if !self.rigid3d_missing() {
+            self.rigid3d_resources.clear();
+        }
         self.planner.drawn_world.clear();
         if let Some(movement) = &mut self.movement {
             movement.invalidate();
@@ -576,6 +625,7 @@ impl Core {
         };
         let session = match self.rigid3d_offered {
             Some(RIGID3D_MATERIALS) => Validator::new_rigid3d_materials(record, offset, opts),
+            Some(RIGID3D_MISSING) => Validator::new_rigid3d_browser(record, offset, opts),
             Some(_) => Validator::new_rigid3d(record, offset, opts),
             None => Validator::new(record, offset, opts),
         };
@@ -680,12 +730,17 @@ impl Core {
             self.planner.skip_viewport = [0, 0, s.viewport.logical_size[0] as i32, s.viewport.logical_size[1] as i32];
             self.planner.skip_cull_mask = s.viewport.canvas_cull_mask as u32;
         }
+        // rigid3d 3 begins a session when its first picture is accepted: see `dispose`.
+        let touched = self
+            .rigid3d_missing()
+            .then(|| std::mem::take(&mut self.planner.touched));
         self.planner.begin_session(
             &mut self.ops,
             s.clear_color,
             s.root_canvas_xform,
             s.viewport.canvas_cull_mask,
         );
+        self.planner.touched = touched.unwrap_or_default();
         let root_view = s.canvas2d.is_some().then(|| RootView {
             canvas_cull_mask: s.viewport.canvas_cull_mask as u32,
             snap_2d: s.viewport.snap_2d.unwrap_or_default().into(),
@@ -715,7 +770,7 @@ impl Core {
                 // Decode before replacing a picture or holding a patch. This enforces credit
                 // and validates worlds even for patches that will be skipped during recovery.
                 let mut tx = TxMeta::default();
-                tx.expect_rigid3d_materials(self.rigid3d_offered == Some(RIGID3D_MATERIALS));
+                tx.expect_rigid3d_materials(self.rigid3d_named());
                 let result = meta::decode_record(
                     record, offset, wire::LATEST, &mut DecodeBufs::default(), &mut tx,
                 );
@@ -996,7 +1051,7 @@ impl Core {
                 }
                 if let Some(named) = named {
                     v.key("rigid3d");
-                    world::write_picture(v, named);
+                    world::write_picture(v, named, |object| Some(object.material));
                 }
             }
         }
@@ -1202,7 +1257,7 @@ impl Core {
             None => Vec::new(),
         };
         // rigid3d 2: what the newest world names and this core does not hold.
-        let materials = self.rigid3d_offered == Some(RIGID3D_MATERIALS);
+        let materials = self.rigid3d_named();
         let missing = self
             .validator
             .as_ref()
@@ -1402,8 +1457,16 @@ impl Core {
     /// apply's set without being hashed again, and `bytes` is not read. Anything else is verified
     /// against its name (`resource-hash-mismatch`) and decoded by its magic (`resource-invalid`)
     /// here, inside the frame, before it is kept. Err is "<code>: <detail>".
+    ///
+    /// Under `omit_missing`, bytes of another kind than a 2D table names them for count as missing.
     pub fn provide(&mut self, hash_hex: &str, bytes: &[u8]) -> Result<(), String> {
         if let Some(h) = Hash::from_hex(hash_hex) {
+            // A receiver has freed the last connection's picture when it applies the next one's
+            // first: that apply must not fail for such an entry. The browser omits it too.
+            if self.planner.omit_missing && self.tables_mistake(h, bytes) {
+                self.planner.missing.insert(h);
+                return Ok(());
+            }
             if let Some(staged) = self.staged.remove(&h) {
                 // Staged for the 2D tables, possibly before the world named it.
                 if !self.decode_world(h, &staged)? {
@@ -1420,6 +1483,17 @@ impl Core {
         self.payloads.provided_in_frame += 1;
         self.payloads.provided_in_frame_bytes += bytes.len() as i64;
         Ok(())
+    }
+
+    /// Whether a 2D table names `h` as an image or a mesh and `bytes` are none.
+    fn tables_mistake(&self, h: Hash, bytes: &[u8]) -> bool {
+        self.state().is_some_and(|st| {
+            let surfaces = st.meshes.values().flat_map(|m| &m.surfaces);
+            (st.textures.values().any(|t| t.hash == Some(h))
+                && payload::decode_texture(bytes).is_err())
+                || (surfaces.into_iter().any(|s| s.hash == Some(h))
+                    && payload::decode_mesh(bytes).is_err())
+        })
     }
 
     /// RsResourceCache.library_code()'s answer for a `withheld` shader's hash.
@@ -1444,10 +1518,17 @@ impl Core {
         let Some(v) = self.validator.as_ref() else {
             return Err("missing-session: apply before a session".into());
         };
-        // rigid3d 2: nothing of the picture changes until the whole world is decoded.
+        // rigid3d 2: nothing of the picture changes until the whole world is decoded. Version 3
+        // leaves out what is missing.
         let named = v.rigid3d_materials_world();
         let world_ready = named.map_or(Ok(()), |w| {
-            self.rigid3d_resources.check(w).map_err(|e| err_text(&e))
+            let held = &self.rigid3d_resources;
+            let ready = if self.rigid3d_missing() {
+                held.check_held(w)
+            } else {
+                held.check(w)
+            };
+            ready.map_err(|e| err_text(&e))
         });
         let payloads = Payloads {
             provided: &self.provided,
@@ -1495,9 +1576,17 @@ impl Core {
     /// RsApplier.dispose(): frees every RID the applier made; returns how many.
     pub fn dispose(&mut self) -> i64 {
         self.ops.clear();
+        self.planner.uploaded.clear();
+        if self.rigid3d_missing() {
+            // The next connection's first picture was accepted while the last one was still drawn:
+            // what it changed is still to be applied, and its world may name what is held.
+            let touched = std::mem::take(&mut self.planner.touched);
+            let freed = self.planner.dispose(&mut self.ops);
+            self.planner.touched = touched;
+            return freed;
+        }
         self.rigid3d_resources.clear();
         self.planner.drawn_world.clear();
-        self.planner.uploaded.clear();
         self.planner.dispose(&mut self.ops)
     }
 

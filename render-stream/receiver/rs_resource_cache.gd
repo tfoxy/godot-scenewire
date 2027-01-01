@@ -525,6 +525,15 @@ func release(hash: String) -> void:
 	released += 1
 
 
+## A new session's limit: what is larger leaves memory, and a later need for it is fetched under it.
+func drop_larger(max_bytes: int) -> void:
+	for hash: String in _lengths.keys():
+		if _lengths[hash] > max_bytes:
+			release(hash)
+			if stager != null:
+				stager.unstage(hash)
+
+
 ## Forgets every payload held in memory (a live reconnect: the new session's payloads come from
 ## the stream's inline records, the cache directory or a fetch, never from the old session).
 func clear_memory() -> void:

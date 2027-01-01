@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Replay the rigid 3D version 2 vectors, with payloads served over loopback HTTP, on a private
-# 640x360 display. The startup legs run headless. In the failure legs the receiver exits 3.
+# 640x360 display, drawn by the software renderer. Leg version-3 plays them as version 3. The startup legs run headless. In the failure legs the receiver exits 3.
 # The timer legs end by RS_RECEIVER_QUIT_AFTER_S, end-fetch by an end record.
 # Usage: run-materials-replay.sh /absolute/<new-run> [leg ...]
 # Inside the repo the run must be below artifacts/, which is ignored.
@@ -21,7 +21,7 @@ failures=(missing wrong-bytes wrong-length bad-index texture-size timeout discon
 # small-cache and one-byte-cache are the replay stream with both cache budgets below one picture.
 legs=(replay retire late yaw quit-after small-cache one-byte-cache hold mixed "${failures[@]}" grant-quads-for-materials grant-materials-for-quads
 	window timer-fetch-mesh timer-fetch-texture timer-fetch-never timer-draw-resume timer-draw-never timer-lost timer-lost-timeout end-fetch
-	startup-value-1 startup-value-3 startup-value-empty startup-both-forms startup-wt)
+	version-3 startup-value-1 startup-value-4 startup-value-empty startup-both-forms startup-wt)
 subset=false
 if [[ $# -gt 0 ]]; then
 	subset=true
@@ -44,6 +44,8 @@ source "$root/render-stream/scripts/lib/gamescope.sh"
 receiver_prepare "$root/render-stream/receiver"
 receiver_import
 source "$root/render-stream/scripts/lib/quiet.sh"
+# The GPU is left alone, and the pictures are those of the hosted runs.
+export LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe __GLX_VENDOR_LIBRARY_NAME=mesa
 display_started=false
 godot_pid=""
 peer_pid=""
@@ -191,7 +193,7 @@ run_startup_leg() {
 	local options=() listener_case=loopback-v4 wt_url="" wt_hash=""
 	case "$leg" in
 		startup-value-1) options=(--rigid3d=1) ;;
-		startup-value-3) options=(--rigid3d=3) ;;
+		startup-value-4) options=(--rigid3d=4) ;;
 		startup-value-empty) options=(--rigid3d=) ;;
 		startup-both-forms) options=(--rigid3d --rigid3d=2) ;;
 		startup-wt) options=(--rigid3d=2) listener_case=wt ;;
@@ -238,7 +240,7 @@ status = int((directory / "exit-code.txt").read_text())
 connections = json.loads((directory / "listener.json").read_text())["connections"]
 errors = [line for line in (directory / "godot.log").read_text().splitlines()
           if line.startswith("[receiver] error:")]
-wanted = "[receiver] error: rigid3d takes --rigid3d (version 1) or --rigid3d=2 (version 2), got "
+wanted = "[receiver] error: rigid3d takes --rigid3d (version 1), --rigid3d=2 or --rigid3d=3, got "
 if status != 2 or connections or len(errors) != 1 or not errors[0].startswith(wanted):
     sys.exit(f"{leg}: exit {status}, {len(connections)} TCP connections, error lines {errors}; "
              "expected exit 2, no connection and the one option refusal")
@@ -246,12 +248,36 @@ print(f"{leg}: refused at startup, exit 2, no connection")
 PYCHECK
 }
 
+# Version 3 through rigid3d-native.ts, which starts one receiver per case and judges the pictures.
+run_version_3_leg() {
+	local dir="$out/version-3"
+	ensure_display
+	mkdir -- "$dir"
+	quiet_acquire shared run-materials-replay:version-3
+	receiver_render_args "$RECEIVER_EDITOR" "$RECEIVER_DIR" --audio-driver Dummy --resolution 640x360 --max-fps 60 \
+		--script res://tests/rigid3d/quit_frames.gd -- --rigid3d=3
+	receiver_guard "$RECEIVER_DIR" "${RENDER_ARGV[@]}"
+	(cd "$root" && env -u WAYLAND_DISPLAY XDG_SESSION_TYPE=x11 DISPLAY="$GS_DISPLAY" \
+		node --import tsx --conditions=development render-stream/scripts/rigid3d-native.ts "$dir" "${RENDER_ARGV[@]}") \
+		>"$dir/check.log" 2>&1 || { tail -30 "$dir/check.log" >&2; return 1; }
+	quiet_release
+	if grep -H "SCRIPT ERROR" "$dir"/*/godot.log >&2; then return 1; fi
+	echo "version-3: $(grep -c '^ok' "$dir/check.log") pictures"
+}
+
 for leg in "${legs[@]}"; do
 	case "$leg" in
+		version-3) run_version_3_leg ;;
 		startup-*) run_startup_leg "$leg" ;;
 		*) run_leg "$leg" ;;
 	esac
 done
+
+# The renderer as each engine named it.
+if grep -rh --include=godot.log "^OpenGL API" "$out" | grep -v llvmpipe >&2; then
+	echo "a leg was not drawn by the software renderer" >&2
+	exit 1
+fi
 
 if "$subset"; then
 	echo "${#legs[@]} selected legs passed. Evidence: $out"

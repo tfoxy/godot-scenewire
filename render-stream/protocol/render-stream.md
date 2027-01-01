@@ -214,7 +214,8 @@ The native receiver runs up to four resource GETs concurrently, each on its own 
 connection or WebTransport resource stream. A retryable 429 or 503 response backs off
 the whole fetch queue and reduces it to one concurrent request until the next queue
 starts. The receiver uses a single slot when fetch delays are injected or second tries
-are disabled.
+are disabled. Under rigid3d version 3 a 429 or 503 only holds new requests for
+250 ms.
 
 - File stores are supplied separately. Paths are `sha256/<hash>` plus the suffix
   `.grt` for decoded and block textures, `.grm` for mesh surfaces, `.grp` for shader

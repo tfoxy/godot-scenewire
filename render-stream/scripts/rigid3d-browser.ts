@@ -5,82 +5,31 @@
 //
 //   rigid3d-browser.ts CORE OUT    CORE is what build-web.sh --world3d built
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
-import { EventEmitter, once } from "node:events";
-import { mkdirSync, readFileSync } from "node:fs";
-import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
+import { mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import sharp from "../../packages/browser-harness/src/sharp";
 import * as harness from "./lib/browser-harness";
-import { decodePngRgba } from "./lib/gate-minus1-checks";
 import * as model from "./lib/rigid3d-materials-model";
-import { pageFiles, root } from "./lib/rigid3d-page";
+import { pageFiles } from "./lib/rigid3d-page";
+import {
+  magic,
+  omit,
+  ReplayServer,
+  records,
+  score,
+  solid,
+  texture,
+  vector,
+} from "./lib/rigid3d-replay";
 
 const [core, out] = process.argv.slice(2).map((path) => resolve(path));
 assert.ok(out, "usage: rigid3d-browser.ts CORE OUT");
 mkdirSync(out, { recursive: true });
 
-const files = await pageFiles(core);
-const vector = (file: string) =>
-  readFileSync(join(root, "render-stream/rs-core/test/rigid3d/v2", file));
-const [, texture] = ["plate.grg1", "texture.grt1"].map((file) => {
-  const hash = createHash("sha256").update(vector(file)).digest("hex");
-  files.set(`/resources/sha256/${hash}`, vector(file));
-  return `/resources/sha256/${hash}`;
-});
-
-/** What the server does with the texture. */
-let how: "ready" | "gone" | "held" = "ready";
-let submitted: number[] = [];
-const events = new EventEmitter();
-const wait = (event: string) =>
-  once(events, event, { signal: AbortSignal.timeout(15_000) });
-let gone = 0;
-let bodies = 0;
-const server = createServer((request, response) => {
-  const path = request.url?.split("?")[0] ?? "";
-  const missing = path === texture && how === "gone";
-  if (missing) gone++;
-  if (path.startsWith("/resources/")) bodies++;
-  const type = path === "/" ? "text/html" : "text/javascript";
-  const answer = () =>
-    response
-      .writeHead(missing ? 404 : 200, { "Content-Type": type })
-      .end(missing ? undefined : files.get(path));
-  if (path === texture && how === "held") events.once("release", answer);
-  else answer();
-}).on("upgrade", (request, stream) => {
-  const socket = harness.acceptWebSocket(request, stream);
-  socket?.onMessage((data) => {
-    const { type, stage, seq } = JSON.parse(data.toString());
-    if (stage === "submitted") submitted.push(seq);
-    events.emit(stage === "submitted" ? `drawn ${seq}` : type, socket);
-  });
-});
-await once(server.listen(0, "127.0.0.1"), "listening");
-const { port } = server.address() as AddressInfo;
-
-/** The messages of a recording without its magic. */
-function records(file: string): Buffer[] {
-  const found: Buffer[] = [];
-  for (let rest = vector(file).subarray(8); rest.length; ) {
-    const end = 4 + rest.readUInt32LE();
-    found.push(rest.subarray(0, end));
-    rest = rest.subarray(end);
-  }
-  return found;
-}
-/** The version 3 grants that differ in the mode alone. */
-const [omit, solid] = records("v3-grants.rs24");
-const magic = vector("v3-grants.rs24").subarray(0, 8);
+const server = new ReplayServer(await pageFiles(core));
+await server.listen();
 
 let wrong = 0;
-async function score(path: string, expected: model.MaterialsModel) {
-  const picture = await decodePngRgba(path);
-  assert.ok(picture, path);
-  return model.scoreMaterials({ ...picture, sha256: "" }, expected);
-}
 function report(path: string, got: model.MaterialsScore, verdict = "pass") {
   const right = got.verdict === verdict;
   if (!right) wrong++;
@@ -99,23 +48,23 @@ try {
     ["replay", "01234", "solid", "gone", "main", 0],
     ["late", "2", "omit", "held", "main", 0],
   ] as const) {
-    how = served;
-    submitted = [];
-    gone = 0;
+    server.how = served;
+    server.submitted = [];
+    server.gone = 0;
     const page = await browser.newPage({
       viewport: { width: 640, height: 360 },
     });
     page.on("pageerror", (error) => console.log(error));
     page.on("console", (m) => console.log(m.type(), m.text()));
-    const hello = wait("hello");
+    const hello = server.wait("hello");
     await page.goto(
-      `http://127.0.0.1:${port}/?${thread}${how === "held" ? "&memory" : ""}`,
+      `http://127.0.0.1:${server.port}/?${thread}${served === "held" ? "&memory" : ""}`,
     );
-    const [socket] = await hello;
+    const socket = await hello;
     socket.send(Buffer.concat([magic, mode === "omit" ? omit : solid]));
     /** Scores a drawn picture. Its bodies or the compositor may come a little later. */
     const shot = async (state: model.MaterialsState, missing = false) => {
-      const name = `${file}-${thread}-${mode}-${how}-${state}`;
+      const name = `${file}-${thread}-${mode}-${served}-${state}`;
       const path = join(out, `${name}${missing ? "-missing" : ""}.png`);
       const gap = missing ? mode : undefined;
       const view = model.materialsModel(state, [0, 0, 0, yaw, 0, 0], gap);
@@ -133,15 +82,15 @@ try {
     };
     const [, ...pictures] = records(`${file}.rs24`);
     for (const [i, picture] of pictures.entries()) {
-      const drawn = wait(`drawn ${i + 1}`);
+      const drawn = server.wait(`drawn ${i + 1}`);
       socket.send(picture);
       await drawn;
       const state = states[i] as model.MaterialsState;
       const { objects } = model.materialsScene(state);
       const textured = objects.some((object) => object.textured);
-      const path = await shot(state, how !== "ready" && textured);
+      const path = await shot(state, served !== "ready" && textured);
       // Two pictures that have to fail: another state's, and an upside-down one.
-      if (file === "replay" && how === "ready" && state === "1") {
+      if (file === "replay" && served === "ready" && state === "1") {
         report(path, await score(path, model.materialsModel("2")), "fail");
         const flipped = join(out, `control-${thread}-upside-down.png`);
         await sharp(path).flip().toFile(flipped);
@@ -150,27 +99,30 @@ try {
       }
     }
     assert.equal(await page.evaluate("thread()"), thread);
-    if (how === "gone") assert.ok(gone > 0, "the texture was asked for");
-    if (how === "held") {
-      assert.ok(events.listenerCount("release") > 0, "the texture is held");
-      how = "ready";
-      events.emit("release");
+    if (served === "gone")
+      assert.ok(server.gone > 0, "the texture was asked for");
+    if (served === "held") {
+      await server.release();
       await shot("2");
       /** The next client, with its grant and the picture: the bodies it asks for are counted. */
       const next = async (grant: Buffer, picture: Buffer) => {
-        bodies = 0;
-        const again = wait("hello");
+        server.bodies = 0;
+        const again = server.wait("hello");
         await page.evaluate("replace()");
-        const [socket] = await again;
+        const socket = await again;
         socket.send(Buffer.concat([magic, grant]));
         socket.send(picture);
       };
       // It draws the same picture from the memory, and asks for no body.
-      let drawn = wait("drawn 1");
+      let drawn = server.wait("drawn 1");
       await next(omit, pictures[0]);
       await drawn;
       await shot("2");
-      assert.equal(bodies, 0, "a body in the memory was asked for again");
+      assert.equal(
+        server.bodies,
+        0,
+        "a body in the memory was asked for again",
+      );
       // A limit below the texture's length also holds for the body in the memory. The picture
       // states a smaller length, or the client would refuse it before it looks for the body.
       const length = vector("texture.grt1").length;
@@ -200,19 +152,23 @@ try {
       });
       await next(limit, small);
       await refused;
-      assert.equal(bodies, 0, "the refused body came from the memory");
+      assert.equal(server.bodies, 0, "the refused body came from the memory");
       // The memory forgot it, and only it.
-      drawn = wait("drawn 1");
+      drawn = server.wait("drawn 1");
       await next(omit, pictures[0]);
       await drawn;
       await shot("2");
-      assert.equal(bodies, 1, "the refused body alone is asked for again");
+      assert.equal(
+        server.bodies,
+        1,
+        "the refused body alone is asked for again",
+      );
       // The refused client may have drawn and acknowledged the picture without its bodies first.
-      submitted.splice(1);
+      server.submitted.splice(1);
     }
     // One acknowledgement for each picture, also after a late texture.
     assert.deepEqual(
-      submitted,
+      server.submitted,
       Array.from(pictures, (_, i) => i + 1),
     );
     await page.close();

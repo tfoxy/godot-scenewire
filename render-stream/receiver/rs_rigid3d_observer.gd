@@ -14,7 +14,7 @@ var append_failure: Dictionary = {}
 var replay_short_write_event: String = ""
 var replay_short_write_seq: int = 0
 var replay_short_png_seq: int = 0
-## Version 2 (`keeps_pictures`, off for version 1, which keeps no image past its readback): the
+## Versions 2 and 3 (`keeps_pictures`, off for version 1, which keeps no image past its readback): the
 ## last post-draw readback, the one of the last picture whose `submitted` was sent, and whether a
 ## frame of the current wait already differed from it.
 var keeps_pictures: bool = false
@@ -38,7 +38,14 @@ func open(directory: String) -> Error:
 	return OK if _file != null else FileAccess.get_open_error()
 
 
+## Whether a journal is open. Without one every record succeeds and nothing is read back.
+func records() -> bool:
+	return _file != null
+
+
 func event(kind: String, picture: Dictionary, extra: Dictionary = {}) -> bool:
+	if not records():
+		return true
 	if not append_failure.is_empty():
 		return false
 	_ordinal += 1
@@ -89,10 +96,12 @@ func current() -> Dictionary:
 	return _ready.duplicate(true)
 
 
-func readback(viewport: Viewport, picture: Dictionary) -> String:
+func readback(viewport: Viewport, picture: Dictionary, stem: String = "draw") -> String:
+	if not records():
+		return ""
 	var generation: int = picture["generation"]
 	var seq: int = picture["seq"]
-	var path: String = _directory.path_join("draw-%d-%d.png" % [generation, seq])
+	var path: String = _directory.path_join("%s-%d-%d.png" % [stem, generation, seq])
 	var image: Image = _frame_of(viewport)
 	if image == null or image.is_empty() or image.get_size() != RsRigid3DView.SIZE:
 		return ""

@@ -78,6 +78,8 @@ const plans = {
   },
   "1": { states: "P0123", expected: "P0123", clicks: boxes, late: "3" },
   "2": { states: "01234", expected: "01234", clicks: plates, late: "234" },
+  // Run 2 under version 3, where a picture is first drawn without its resources.
+  "2m": { states: "01234", expected: "01234", clicks: plates, late: "234" },
   "3": refusal,
   // The last change happens while no player is connected.
   "3g": { ...refusal, late: "3" },
@@ -94,7 +96,8 @@ const emptyHost = run === "3g";
 const undrawn = run?.startsWith("6");
 const turned = run === "4" || run === "5";
 const browser = run?.startsWith("b");
-const materials = run === "2" || run === "4" || browser;
+const missing = run === "2m";
+const materials = run === "2" || run === "4" || missing || browser;
 // Another renderer than the host's draws the browser's picture.
 const tolerance = browser ? 8 : 0;
 
@@ -365,8 +368,28 @@ class Player {
         "wrong stream or sequence",
       );
       newer(draw.frame, this.frame);
+      let png_path = draw.png;
+      let live = of(events, "live")[this.count];
+      if (missing) {
+        // The whole picture is the last one drawn of this sequence number. What is still
+        // missing may come with a later one.
+        const same = events.filter((r) => r.seq === draw.seq);
+        live = of(same, "live").at(-1) ?? live;
+        const textured = "123".includes(states[v - 1]);
+        if (
+          !live.live_meshes.length ||
+          (textured && !live.live_textures.length)
+        ) {
+          if (!of(events, "draw")[this.count + 1]) return;
+          this.frame = draw.frame;
+          this.count++;
+          continue;
+        }
+        const redraws = of(same, "redrawn");
+        if (redraws.length !== of(same, "live").length - 1) return;
+        png_path = redraws.at(-1)?.png ?? draw.png;
+      }
       if (materials) {
-        const live = of(events, "live")[this.count];
         assert(
           live?.seq === draw.seq &&
             live.stream_id === this.stream &&
@@ -379,7 +402,7 @@ class Player {
       this.shown = shown;
       await compare(
         `${dir}/host/${png.path}`,
-        `${dir}/${this.name}/${basename(draw.png)}`,
+        `${dir}/${this.name}/${basename(png_path)}`,
         states[v - 1],
       );
       this.count++;
@@ -387,7 +410,11 @@ class Player {
   }
   ready(state: string) {
     const path = journal(this.name);
-    const last = rows(path).at(-1);
+    // A redraw leaves the ready picture ready.
+    const later = ["fetched", "live", "redrawn"];
+    const last = rows(path)
+      .filter((r) => !missing || !later.includes(r.event))
+      .at(-1);
     if (!last || journals.get(path)?.partial || !this.shown.endsWith(state))
       return false;
     return (
@@ -638,7 +665,7 @@ async function play() {
           );
         }
       }
-      if (materials)
+      if (materials && !missing)
         assert.equal(
           of(events, "live").length,
           of(events, "draw").length,

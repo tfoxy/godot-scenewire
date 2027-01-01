@@ -78,8 +78,10 @@ var _core: Object = null
 const Background = preload("rs_static_background.gd")
 var _background: Background
 var _rigid3d_enabled: bool = false
-## rigid3d version 2 was offered: a refused record advances no counter.
+## rigid3d version 2 or 3 was offered: a refused record advances no counter.
 var _rigid3d_materials: bool = false
+## apply_state() leaves out the needed payloads that are not in memory.
+var _omits_missing: bool = false
 ## needed()'s answer for the stream as it stands (receiver.gd asks before fetching and again at
 ## apply); dropped whenever a record is accepted or the applier changes residency.
 var _need: Dictionary = {}
@@ -168,11 +170,42 @@ func enable_rigid3d_materials() -> bool:
 	return _rigid3d_enabled
 
 
-## Version 2: the decoded arrays of one world resource, once. {} when the core does not hold it
+## Offers `version`, which a receiver keeps for its life. Version 3 also draws a picture without the
+## resources that are not in memory.
+func enable_rigid3d_version(version: int) -> bool:
+	match version:
+		1:
+			return enable_rigid3d()
+		2:
+			return enable_rigid3d_materials()
+	if not _rigid3d_enabled:
+		_rigid3d_enabled = _core.has_method("enable_rigid3d_missing") and _core.call("enable_rigid3d_missing") == true
+		_rigid3d_materials = _rigid3d_enabled
+		_omits_missing = _rigid3d_enabled
+	return _rigid3d_enabled
+
+
+## Version 3: the accepted world as it is drawn with the resources the core holds now: what is
+## missing is left out or in its plain color, as the session says. {error} when a held resource was
+## checked against another entry.
+func rigid3d_drawn() -> Dictionary:
+	var drawn: Variant = _core.call("rigid3d_drawn")
+	return drawn if drawn is Dictionary else {"error": str(drawn)}
+
+
+## Whether the newest accepted picture names a payload, also where nothing draws it.
+func names(hash_name: String) -> bool:
+	var named: bool = _core.call("names", hash_name)
+	return named
+
+
+## Versions 2 and 3: the decoded arrays of one world resource, once. {} when the core does not hold it
 ## or it was already read.
 func rigid3d_resource(hash_name: String) -> Dictionary:
 	var out: Dictionary = _core.call("rigid3d_resource", hash_name)
 	return out
+
+
 ## Takes the `canvas2d` grant in the sessions that follow. `found` is the Viewport that owns this
 ## applier's viewport RID: the session sets its cull mask and snap flags through RenderingServer,
 ## which leaves the node's properties as they were, and dispose() puts those back.
@@ -437,6 +470,9 @@ func apply_state(cache: RsResourceCache) -> Dictionary:
 	var hashes: Array = need["hashes"]
 	for value: Variant in hashes:
 		var hash: String = value
+		if not cache.has_in_memory(hash) and _omits_missing:
+			_core.call("mark_missing", hash)
+			continue
 		if not cache.has_in_memory(hash):
 			return {"error": RsWire.err("resource-unavailable", "payload %s is needed and not in memory" % hash)}
 		var provided: String = _core.call("provide", hash, cache.raw(hash))

@@ -5,7 +5,7 @@ use crate::*;
 use render_stream_core::meta::{self, DecodeBufs, TxMeta};
 use render_stream_core::payload::{payload_kind, PayloadKind};
 use render_stream_core::rigid3d::materials::{Material, World as NamedWorld};
-use render_stream_core::rigid3d::resources::{Body, Resources};
+use render_stream_core::rigid3d::resources::{drawn_material, Body, Resources};
 use render_stream_core::rigid3d::{self, MissingResources};
 use render_stream_core::state::TxStatus;
 use render_stream_core::wire::Error;
@@ -144,18 +144,14 @@ impl World3d {
         }
         let pose = |p: &rigid3d::Pose| Pose { basis: p.basis, origin: p.origin };
         let objects = world.objects.iter().filter_map(|object| {
-            let mesh = *self.meshes.get(&Hash(world.meshes[usize::from(object.mesh)].hash))?;
-            let (color, texture) = match object.material {
+            let has = |h: &Hash| self.meshes.contains_key(h) || self.textures.contains_key(h);
+            let (color, texture) = match drawn_material(world, object, *missing, has)? {
                 Material::Flat { color } => (color, None),
                 Material::Cutout { color, texture } => {
-                    let entry = &world.textures[usize::from(texture)];
-                    let texture = self.textures.get(&Hash(entry.hash)).copied();
-                    if texture.is_none() && *missing == MissingResources::Omit {
-                        return None;
-                    }
-                    (color, texture)
+                    (color, Some(*self.textures.get(&Hash(world.textures[usize::from(texture)].hash))?))
                 }
             };
+            let mesh = *self.meshes.get(&Hash(world.meshes[usize::from(object.mesh)].hash))?;
             Some(Object { pose: pose(&object.pose), mesh, color, texture, cutout: texture.is_some() })
         });
         Ok(Some(World {

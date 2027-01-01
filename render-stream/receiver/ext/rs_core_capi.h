@@ -82,7 +82,13 @@ int32_t rsc_enable_rigid3d(RsCore *h);
 void rsc_rigid3d_submitted(RsCore *h);
 // rigid3d 2: selected like rsc_enable_rigid3d, and one of the two for the receiver's life.
 int32_t rsc_enable_rigid3d_materials(RsCore *h);
-// rigid3d 2: a world resource's decoded arrays into vt, once; an empty Dictionary otherwise.
+// rigid3d 3: selected likewise. With rsc_enable_omit_missing, a picture is drawn while resources are
+// missing.
+int32_t rsc_enable_rigid3d_missing(RsCore *h);
+// rigid3d 3: the newest accepted world as it is drawn with what is held now, into vt. 1, or 0 with
+// the error in text.
+int32_t rsc_rigid3d_drawn(RsCore *h);
+// rigid3d 2 and 3: a world resource's decoded arrays into vt, once; an empty Dictionary otherwise.
 void rsc_rigid3d_resource(RsCore *h, const uint8_t *hash, size_t hlen);
 // Next session: 0 inline, 1 deferred, 2 never. Returns 0 for an invalid policy.
 int32_t rsc_set_digest_policy(RsCore *h, int32_t policy);
@@ -137,6 +143,8 @@ void rsc_unstage(RsCore *h, const uint8_t *hash, size_t hlen);
 int32_t rsc_enable_omit_missing(RsCore *h);
 // Instead of rsc_provide, for a hash rsc_needed named that the receiver does not have. 1 when taken.
 int32_t rsc_mark_missing(RsCore *h, const uint8_t *hash, size_t hlen);
+// 1 when the newest accepted picture names `hash`, also where nothing draws it.
+int32_t rsc_names(RsCore *h, const uint8_t *hash, size_t hlen);
 void rsc_provide_library(RsCore *h, const uint8_t *hash, size_t hlen, int32_t ok,
                          const uint8_t *body, size_t blen);
 // 1 with ops and the stats vt, 0 with "<code>: <detail>" in text.

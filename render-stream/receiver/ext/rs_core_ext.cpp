@@ -2253,6 +2253,10 @@ enum Method : int {
   M_RIGID3D_SUBMITTED,
   M_ENABLE_RIGID3D_MATERIALS,
   M_RIGID3D_RESOURCE,
+  M_ENABLE_RIGID3D_MISSING,
+  M_RIGID3D_DRAWN,
+  M_MARK_MISSING,
+  M_NAMES,
   M_ENABLE_CANVAS2D,
   M_UPLOADABLE,
   M_UPLOAD,
@@ -2326,6 +2330,10 @@ constexpr MethodSpec METHODS[M_COUNT] = {
     {"rigid3d_submitted", 0},
     {"enable_rigid3d_materials", 0}, // () -> bool
     {"rigid3d_resource", 1},         // (hash: String) -> Dictionary, once per decoded resource
+    {"enable_rigid3d_missing", 0},   // () -> bool: version 3, with pictures drawn without missing resources
+    {"rigid3d_drawn", 0},            // () -> Dictionary: the world as drawn now, or String: the error
+    {"mark_missing", 1},             // (hash: String) -> bool: needed() named it and it is not there
+    {"names", 1},                    // (hash: String) -> bool: the newest accepted picture names it
     // (found cull mask: int, found snap transforms: bool, found snap vertices: bool,
     //  highest n of the project's own gsw_g<n>_ globals: int) -> void
     {"enable_canvas2d", 4},
@@ -2629,6 +2637,23 @@ void method_call(void *userdata, GDExtensionClassInstancePtr instance, const GDE
       std::string hash = arg_string(args[0]);
       rsc_rigid3d_resource(inst->core, reinterpret_cast<const uint8_t *>(hash.data()), hash.size());
       vt_variant(inst, static_cast<Variant *>(ret));
+      return;
+    }
+    case M_ENABLE_RIGID3D_MISSING:
+      ret_bool(ret, rsc_enable_rigid3d_missing(inst->core) == 1 && rsc_enable_omit_missing(inst->core) == 1);
+      return;
+    case M_RIGID3D_DRAWN:
+      if (rsc_rigid3d_drawn(inst->core) == 1) vt_variant(inst, static_cast<Variant *>(ret));
+      else text_string(inst, static_cast<Variant *>(ret));
+      return;
+    case M_MARK_MISSING: {
+      std::string hash = arg_string(args[0]);
+      ret_bool(ret, rsc_mark_missing(inst->core, reinterpret_cast<const uint8_t *>(hash.data()), hash.size()) == 1);
+      return;
+    }
+    case M_NAMES: {
+      std::string hash = arg_string(args[0]);
+      ret_bool(ret, rsc_names(inst->core, reinterpret_cast<const uint8_t *>(hash.data()), hash.size()) == 1);
       return;
     }
     case M_ENABLE_CANVAS2D:

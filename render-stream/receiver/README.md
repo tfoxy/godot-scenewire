@@ -221,6 +221,10 @@ RS_RECEIVER_SHOT_WINDOWS=0:307-359,1:367-419 \
 | `RS_RECEIVER_RECONNECT_ON_LOSS`                              | `1`: a connection lost without an end record reconnects (at most 3 times) instead of failing `live-disconnected`. A 3D run fails so if no later settled picture replaces one lost with its connection (see `live.loss_reconnects`).     |
 | `RS_RECEIVER_RESYNC`                                         | `<step>`: refuse the first transaction in that window, send `resync`, ignore patches until a full transaction.                                                                                                                          |
 
+With `--rigid3d=3`, the receiver connects again after any loss or error, `unauthorized` included, without a
+limit, and keeps the last picture meanwhile. When `RS_RECEIVER_RIGID3D_OBSERVATIONS` is set, as in a test run, it does so only with
+`RS_RECEIVER_RECONNECT_ON_LOSS=1`.
+
 The file-mode variables are usage errors in live mode, and so is a stall, reconnect or resync step
 without a shot window. On open the receiver sends `hello`. Each binary message is appended to the
 received file, framed (the first carries the magic and session, every later one exactly one record,

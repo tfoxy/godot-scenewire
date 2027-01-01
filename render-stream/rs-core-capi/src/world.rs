@@ -1,7 +1,7 @@
-//! rigid3d version 2 (render-stream.md "Version 2" under "Rigid3D world"): the meshes and textures
+//! rigid3d versions 2 and 3 (render-stream.md "Rigid3D world"): the meshes and textures
 //! the world names, and the world itself, as the receiver reads them.
 
-use render_stream_core::rigid3d::materials::{Material, World};
+use render_stream_core::rigid3d::materials::{Material, Object, World};
 use render_stream_core::rigid3d::resources::{Body, Resources};
 use render_stream_core::state::Hash;
 
@@ -45,9 +45,19 @@ fn widen(values: &[f32]) -> Vec<f64> {
     values.iter().map(|&x| f64::from(x)).collect()
 }
 
-/// The `rigid3d` Dictionary of an accepted version 2 picture: the camera, and per object its pose,
-/// mesh hash, material kind (1 flat, 2 cutout), color and texture hash ("" for flat).
-pub(crate) fn write_picture(v: &mut Vt, world: &World) {
+/// The `rigid3d` Dictionary of an accepted version 2 or 3 picture: the camera, and per object its
+/// pose, mesh hash, material kind (1 flat, 2 cutout), color and texture hash ("" for flat).
+/// `material` tells what each object is drawn with; `None` leaves it out.
+pub(crate) fn write_picture(
+    v: &mut Vt,
+    world: &World,
+    material: impl Fn(&Object) -> Option<Material>,
+) {
+    let objects: Vec<(&Object, Material)> = world
+        .objects
+        .iter()
+        .filter_map(|o| Some((o, material(o)?)))
+        .collect();
     v.dict(5);
     v.key("camera");
     crate::core::write_pose(v, &world.camera);
@@ -58,10 +68,10 @@ pub(crate) fn write_picture(v: &mut Vt, world: &World) {
     v.key("far");
     v.float(f64::from(world.far));
     v.key("objects");
-    v.array(world.objects.len());
+    v.array(objects.len());
     // The decoder has checked every index against its table.
-    for object in &world.objects {
-        let (kind, color, texture) = match object.material {
+    for (object, material) in objects {
+        let (kind, color, texture) = match material {
             Material::Flat { color } => (1, color, None),
             Material::Cutout { color, texture } => {
                 (2, color, Some(&world.textures[usize::from(texture)]))

@@ -23,6 +23,8 @@ const SMALL: &[u8] = vector!("v2/small.grt1");
 const BAD_INDEX: &[u8] = vector!("v2/bad-index.rs24");
 const BAD_INDEX_MESH: &[u8] = vector!("v2/bad-index.grg1");
 const SIZE: &[u8] = vector!("v2/size.rs24");
+const SHARED: &[u8] = vector!("v2/shared.rs24");
+const V3: &[u8] = vector!("v2/v3-grants.rs24");
 const LIMIT: &[u8] = vector!("v2/limit.rs24");
 const VERSION_1: &[u8] = vector!("replay.rs24");
 
@@ -396,6 +398,27 @@ fn patch_entry(picture: &mut [u8], payload: &[u8], at: usize, bytes: &[u8]) {
     picture[found + 32 + at..][..bytes.len()].copy_from_slice(bytes);
 }
 
+/// The receiver frees the last connection's picture before it applies the next one's first. A
+/// failure there would leave it without any.
+#[test]
+fn version_3_omits_an_image_whose_held_body_is_a_mesh() {
+    let mut core = Core::new();
+    assert!(core.enable_parameters_only() && core.enable_omit_missing());
+    assert!(core.enable_rigid3d_missing());
+    assert_eq!(core.session(&messages(V3)[0], 0, 24), KIND_SESSION);
+    core.begin_session();
+    // The HUD's image entry names the plate, which the world names as its mesh.
+    let mut picture = messages(DRAWN)[1].clone();
+    let at = picture
+        .windows(64)
+        .position(|w| w == t().as_bytes())
+        .unwrap();
+    picture[at..at + 64].copy_from_slice(p().as_bytes());
+    accept(&mut core, &picture);
+    apply(&mut core);
+    assert!(!core.ops.words.is_empty());
+}
+
 #[test]
 fn a_held_texture_named_with_another_size_is_refused() {
     let replay = messages(REPLAY);
@@ -492,6 +515,19 @@ fn a_hash_named_by_2d_and_3d_is_fetched_once_and_kept_while_either_draws_it() {
     assert_eq!(released(&mut core), Vec::<String>::new());
     apply(&mut core);
     assert_eq!(released(&mut core), [t()]);
+}
+
+/// After a reconnect the receiver drops the bodies that the first picture does not name.
+#[test]
+fn a_picture_names_an_image_that_nothing_draws() {
+    let shared = messages(SHARED);
+    let mut core = native(&shared[0]);
+    // In state 4 only the 2D table names T, then nothing does.
+    for (picture, named) in shared[1..4].iter().zip([true, true, false]) {
+        accept(&mut core, picture);
+        assert_eq!((core.names(&p()), core.names(&t())), (true, named));
+        apply(&mut core);
+    }
 }
 
 #[test]
