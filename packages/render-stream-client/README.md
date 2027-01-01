@@ -314,6 +314,26 @@ Saver also sets the following fields. Each is `null` outside saver; rate and slo
 | `saverMissedSlotShare` | Eligible slots without a callback / eligible slots over the last two seconds, excluding stalls.       |
 | `saverStaleSlotShare`  | Eligible callback slots without a fresh transaction drawn / eligible slots over the last two seconds. |
 
+## Rigid3D world
+
+`rigid3d: 3` receives the experimental [rigid3d version 3 world](../../render-stream/protocol/render-stream.md#version-3)
+and draws it behind the 2D canvas. It needs a core built with `scripts/build-web.sh --world3d`; the
+default core refuses it. `rigid3dOptions` fills in the fixed profile and throws an error that names
+any option in conflict with it:
+
+```ts
+import { rigid3dOptions } from "@scenewire/render-stream-client/world3d";
+
+const client = createRenderStreamClient({
+  ...options,
+  ...rigid3dOptions(options),
+});
+```
+
+The same options work with `createRenderStreamWorkerClient`. The canvas must be 640 × 360 CSS pixels
+at a device pixel ratio of 1, and extensions cannot request item metadata. `setDamageRedraw(true)`,
+a `setBackingScale` other than 1 and `setPacing` throw.
+
 ## Extension clip outsets
 
 `overrides.set(id, { clipOutset: [left, top, right, bottom] })` widens the clip that

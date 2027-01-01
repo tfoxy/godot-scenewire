@@ -3660,6 +3660,12 @@
     "error": "render-stream client: canvas2d must be 1, 2 or 3"
   },
   {
+    "name": "hello-24-rigid3d",
+    "op": "client_hello",
+    "input": "{\"protocol\":24,\"creditWindow\":1,\"token\":null,\"backing\":[640,360],\"css\":[640,360],\"dprMilli\":1000,\"gpuFormats\":\"none\",\"liveCoding\":\"\",\"rigid3d\":3}",
+    "output": "{\"type\":\"hello\",\"protocol\":\"render-stream/24\",\"receiver\":\"gsw-render-stream-client\",\"receiver_kind\":\"gsw-canvas\",\"credit_stage\":\"submitted\",\"credit_window\":1,\"inbound_buffer_bytes\":16777216,\"token\":null,\"manifest_sha256\":null,\"presentation_backing_w\":640,\"presentation_backing_h\":360,\"presentation_css_w\":640,\"presentation_css_h\":360,\"dpr_milli\":1000,\"texture_encodings\":\"decoded\",\"gpu_formats\":\"none\",\"rigid3d\":3}"
+  },
+  {
     "name": "host-error-canvas2d-required",
     "op": "parse_host_error",
     "input": "{\"type\":\"error\",\"reason\":\"canvas2d-required\",\"detail\":\"offer canvas2d\"}",

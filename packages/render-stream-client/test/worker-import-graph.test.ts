@@ -19,7 +19,7 @@ it("keeps the default client entry's static import graph clear of receiver worke
     for (const path of paths) {
       if (visited.has(path)) continue;
       expect(basename(path)).not.toMatch(
-        /^(worker-|receiver-worker\.|offscreen-client\.)/,
+        /^(worker-|receiver-worker\.|offscreen-client\.|world3d\.)/,
       );
       visited.add(path);
       const lease = api.createSourceFileFromFile(path);

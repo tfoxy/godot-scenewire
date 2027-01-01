@@ -66,6 +66,9 @@ export class StreamFailure extends Error {
   }
 }
 
+/** `draw` found the context lost before its event: nothing was shown, and it is no failure. */
+export class DrawLost extends Error {}
+
 /** A wasm error string `code: detail` as a failure (receiver.gd `_fail_with_error`). */
 export function failWith(seq: number | null, error: string): StreamFailure {
   const at = error.indexOf(": ");
@@ -356,7 +359,10 @@ export interface StreamCore {
   /** The last accepted transaction's motion facts, read right after `receive` answered it; null
    * while not measuring. The returned object may be reused by the next call. */
   motion?(): CoreMotion | null;
+  /** Throws `DrawLost` when the context was lost (`rigid3d` only). */
   draw(seq: number): void;
+  /** `submitted` for the drawn picture went to the transport (`rigid3d` only). */
+  rigid3dSubmitted?(): void;
   takeUploadFallback?(): UploadFallback | undefined;
   /** The context's MAX_TEXTURE_SIZE. When it shrank, `takeUploadFallback` then answers what to
    * fetch instead of the bodies over it. */
@@ -1431,9 +1437,14 @@ export class WasmStreamCore implements StreamCore, ExtensionCore {
   draw(seq: number): void {
     if (this.particles.expire(this.g, this.memory)) this.g.reapply?.();
     const result = this.g.draw();
+    if (result === -2) throw new DrawLost();
     if (result < 0) throw failWith(seq, this.g.error());
     this.particles.consumed();
     this.uploadFallbackPending ||= result > 0;
+  }
+
+  rigid3dSubmitted(): void {
+    this.g.rigid3d_submitted?.();
   }
 
   redraw(seq: number): "ok" | "lost" {

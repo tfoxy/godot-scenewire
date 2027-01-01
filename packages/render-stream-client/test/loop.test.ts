@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { DrawLost } from "../src/core";
 import { FRAME_CAP_QUIET_MS } from "../src/frame-cap";
 import {
   type LoopOptions,
@@ -1378,6 +1379,23 @@ describe("render-stream client loop", () => {
     expect(h.core.calls.at(-1)).toBe("redraw 1");
     h.clock.frame();
     expect(h.core.calls.at(-1)).toBe("draw 2");
+  });
+
+  it("sends a lost draw's submitted once, after the restore, then tells the core", () => {
+    const h = streaming(1, { creditStage: "submitted", rigid3d: 3 });
+    const { calls } = Object.assign(h.core, {
+      draw: () => {
+        throw new DrawLost();
+      },
+      rigid3dSubmitted: () => calls.push(...h.last().acks().slice(2)),
+    });
+    h.last().on.message(tx(1));
+    for (let i = 0; i < 3; i++) h.clock.frame();
+    expect(h.last().acks()).toEqual(["received 1", "applied 1"]);
+    expect(h.loop.stats().draws).toBe(0);
+    h.loop.contextRestored();
+    for (let i = 0; i < 3; i++) h.clock.frame();
+    expect(calls.slice(-2)).toEqual(["redraw 1", "submitted 1"]);
   });
 
   it("drains release work on idle frames until empty and rearms after a draw", () => {

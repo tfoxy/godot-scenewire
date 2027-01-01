@@ -42,6 +42,11 @@
       "types": "./dist/worker-entry.d.ts",
       "import": "./dist/worker-entry.js"
     },
+    "./world3d": {
+      "development": "./src/world3d.ts",
+      "types": "./dist/world3d.d.ts",
+      "import": "./dist/world3d.js"
+    },
     "./audio": {
       "development": "./src/audio.ts",
       "types": "./dist/audio.d.ts",

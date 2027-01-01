@@ -69,8 +69,11 @@ export interface GswRs {
   transcode_failed_current?(hash: string): string;
   payload_verify_json(): string;
   apply(): number;
-  /** 1 when uploads were refused, 0 on a normal draw, -1 on an error. */
+  /** 1 when uploads were refused, 0 on a normal draw, -1 on an error, and with the `rigid3d`
+   * option -2 when the context was lost and nothing was shown. */
   draw(): number;
+  /** `submitted` was handed to the transport, so the next picture may arrive. 3D cores only. */
+  rigid3d_submitted?(): void;
   /** Use no ASTC from here on: its upload failed. Returns like `draw`. */
   stop_astc?(): number;
   /** An ASTC upload was rejected, so later hellos must not offer it. */

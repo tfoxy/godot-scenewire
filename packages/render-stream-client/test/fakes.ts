@@ -401,6 +401,7 @@ export function harness(
     | "inputEchoRun"
     | "onInputPresented"
     | "onInputEchoReady"
+    | "rigid3d"
   > &
     Partial<Pick<LoopOptions, "canvas">> = {},
   core: FakeCore = new FakeCore(),

@@ -74,6 +74,7 @@ import type {
   StreamCore,
 } from "./core";
 import {
+  DrawLost,
   FLIPBOOK_ANIMATING,
   FLIPBOOK_CHANGED,
   FLIPBOOK_VISIBLE,
@@ -475,6 +476,8 @@ export interface LoopOptions {
    * mesh payloads still in flight (their items drawn once they arrive); default
    * `DEFAULT_RESOURCE_HOLD_MS`. 0 never waits; `Infinity` always waits for every payload. */
   resourceHoldMs?: number;
+  /** The rigid3d world's version, with its fixed profile in the other options. */
+  rigid3d?: 3;
   /** The extension list's runtime; null (the pure client) costs one branch per frame. */
   ext?: ExtensionHost | null;
   /** Metadata requested by extensions and built-in features. */
@@ -1416,6 +1419,17 @@ export class StreamLoop {
     const c = this.o.canvas();
     this.updateTextureLimit(c);
     conn.textureLimit = c.maxTextureSide;
+    const size = [...c.backing, ...c.css, c.dprMilli].join();
+    if (this.o.rigid3d && size !== "640,360,640,360,1000") {
+      this.fail(
+        new StreamFailure(
+          null,
+          "receiver-error",
+          `rigid3d needs a canvas of 640 x 360 pixels and CSS pixels at device pixel ratio 1 (got ${size})`,
+        ),
+      );
+      return;
+    }
     const credit = this.resolveCredit();
     conn.credit = credit;
     this.creditStage = credit.creditStage;
@@ -1440,6 +1454,7 @@ export class StreamLoop {
           clientFlipbooks: this.o.clientFlipbooks,
           inputEcho: this.endpoint.inputEcho === true,
           canvas2d: this.endpoint.canvas2d,
+          rigid3d: this.o.rigid3d,
         },
         this.o.loadingPreviews,
       ),
@@ -1493,6 +1508,7 @@ export class StreamLoop {
     }
     for (let i = 0; i < undrawn.length; i++)
       this.ack(undrawn[i] as number, "submitted", now);
+    if (this.o.rigid3d && undrawn.length > 0) this.o.core.rigid3dSubmitted?.();
     undrawn.length = 0;
   }
 
@@ -1904,8 +1920,12 @@ export class StreamLoop {
       )
         this.releaseDrain = (this.o.core.releaseStep?.(262144) ?? 0) > 0;
     } catch (e) {
-      this.fail(e);
-      return;
+      if (!(e instanceof DrawLost)) {
+        this.fail(e);
+        return;
+      }
+      // What was applied stays undrawn: the redraw after the restore draws and acks it.
+      this.contextLost();
     } finally {
       this.cold.endFrame();
     }

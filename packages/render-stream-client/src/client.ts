@@ -16,6 +16,7 @@ import {
 import {
   type RenderStreamEndpoint,
   type RenderStreamProtocol,
+  rigid3dEndpoint,
   sameEndpoint,
   validateEndpoint,
 } from "./endpoint";
@@ -224,6 +225,9 @@ export interface RenderStreamClientOptions {
   rejectResourceRedirects?: boolean;
   /** Ignore all shader source, including library and warm cache entries. */
   shaderMode?: "parametersOnly";
+  /** Experimental: receive the rigid3d version 3 world. Needs a core built with `--world3d` and
+   * the fixed profile that `rigid3dOptions` of `@scenewire/render-stream-client/world3d` fills in. */
+  rigid3d?: 3;
   /** Offer UASTC texture variants once the KTX2 transcoder worker is ready. If startup
    * fails or exceeds coreLoadTimeoutMs, connect with the default texture offer. */
   textureTranscoder?: TextureTranscoderOptions;
@@ -569,7 +573,7 @@ export function validateClientOptions(options: ClientOptions) {
         "render-stream client: pacing owns creditWindow and creditStage",
       );
   }
-  const endpoint = validateEndpoint(options.endpoint);
+  const endpoint = clientEndpoint(options, options.endpoint);
   const creditWindow = options.creditWindow ?? 8;
   if (!Number.isInteger(creditWindow) || creditWindow < 1 || creditWindow > 8)
     throw new TypeError("render-stream client: creditWindow must be in 1..8");
@@ -610,6 +614,24 @@ export function validateClientOptions(options: ClientOptions) {
   )
     throw new TypeError(
       "render-stream client: resourceMemory must be a ResourceMemory",
+    );
+  // The core refuses the other conflicts by name when it starts.
+  if (
+    options.rigid3d !== undefined &&
+    (options.rigid3d !== 3 ||
+      options.creditWindow !== 1 ||
+      options.creditStage !== "submitted" ||
+      (options.resourceHoldMs ?? 0) !== 0 ||
+      options.shaderMode !== "parametersOnly" ||
+      options.rejectResourceRedirects !== true ||
+      options.carrier !== "websocket" ||
+      options.directAstc !== false ||
+      (options.backingScale ?? 1) !== 1 ||
+      options.staticBackground !== undefined ||
+      ext?.request)
+  )
+    throw new TypeError(
+      "render-stream client: rigid3d needs the options of rigid3dOptions() and extensions without wants",
     );
   const resourceHints = options.resourceHints ?? false;
   if (typeof resourceHints !== "boolean")
@@ -704,11 +726,29 @@ export function checkBooleanSetting(key: string, value: unknown): void {
     throw new TypeError(`render-stream client: ${key} must be a boolean`);
 }
 
+/** @internal Settings that the rigid3d profile fixes, refused at run time too. */
+export function checkRigid3dSetting(
+  options: Pick<ClientOptions, "rigid3d">,
+  key: string,
+  changed: boolean,
+): void {
+  if (options.rigid3d && changed)
+    throw new TypeError(`render-stream client: rigid3d excludes ${key}`);
+}
+
+function clientEndpoint(
+  options: ClientOptions,
+  endpoint: RenderStreamEndpoint,
+): RenderStreamEndpoint {
+  const valid = validateEndpoint(endpoint);
+  return options.rigid3d ? rigid3dEndpoint(valid) : valid;
+}
+
 export function validateClientEndpoint(
   options: ClientOptions,
   endpoint: RenderStreamEndpoint,
 ): RenderStreamEndpoint {
-  const next = validateEndpoint(endpoint);
+  const next = clientEndpoint(options, endpoint);
   loadingPreviewRequest(options.loadingPlaceholder, options.loadingPreview);
   if (options.creditWindow !== undefined && options.creditWindow > 8)
     throw new TypeError(
@@ -950,6 +990,7 @@ class Client implements RenderStreamClient {
 
   setBackingScale(scale: number): void {
     checkBackingScale(scale);
+    checkRigid3dSetting(this.o, "backingScale", scale !== 1);
     if (this.disposed || this.backingScale === scale) return;
     if (this.o.extensions?.[0] instanceof MovementReceiver && scale !== 1)
       throw new TypeError(
@@ -1025,6 +1066,7 @@ class Client implements RenderStreamClient {
 
   setDamageRedraw(on: boolean): void {
     checkBooleanSetting("damageRedraw", on);
+    checkRigid3dSetting(this.o, "damageRedraw", on);
     if (this.disposed || this.damageRedraw === on) return;
     this.damageRedraw = on;
     this.core?.setDamageRedraw(on);
@@ -1304,10 +1346,9 @@ class Client implements RenderStreamClient {
       typeof mod.GswRs.prototype?.stop_astc === "function";
     // The core adopts this context, so it must exist with the client's attributes either way.
     const textureGl = canvas.getContext("webgl2", this.contextAttributes);
-    const listedGpuFormats = gpuFormatsOf(
-      textureGl?.getSupportedExtensions() ?? [],
-      null,
-    );
+    const listedGpuFormats = this.o.rigid3d
+      ? "none"
+      : gpuFormatsOf(textureGl?.getSupportedExtensions() ?? [], null);
     const maskAstc =
       directAstc &&
       textureGl !== null &&
@@ -1364,6 +1405,7 @@ class Client implements RenderStreamClient {
               // Every compressed variant needs its proof to cull, also where the GPU has no ASTC.
               opacityMaps: directAstc,
             },
+            this.o.rigid3d,
           ),
         );
       } catch (e) {
@@ -1436,7 +1478,7 @@ class Client implements RenderStreamClient {
       memory,
       build,
       protocol,
-      CLIENT_LIVE_CODING,
+      this.o.rigid3d ? "" : CLIENT_LIVE_CODING,
       CLIENT_INBOUND_BYTES,
     );
     this.core.setStaticParticles(this.staticParticles);
@@ -1493,6 +1535,7 @@ class Client implements RenderStreamClient {
       pacingObserver: this.o.pacingObserver,
       applyOn: this.o.applyOn,
       resourceHoldMs: this.o.resourceHoldMs,
+      rigid3d: this.o.rigid3d,
       ext: this.ext,
       itemMeta:
         this.ext === null && this.staticBackground !== undefined

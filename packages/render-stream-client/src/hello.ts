@@ -154,6 +154,7 @@ export function coreStartOptions(
   clientFlipbooks = false,
   shaderMode?: "parametersOnly",
   textures?: CoreTextureOptions,
+  rigid3d?: 3,
 ): string {
   const previews =
     loadingPlaceholder === "preview"
@@ -183,6 +184,7 @@ export function coreStartOptions(
     ...(damageRedraw ? { damage_redraw: true } : {}),
     ...(clientTweens ? { client_tweens: true } : {}),
     ...(shaderMode ? { shaderMode } : {}),
+    ...(rigid3d ? { rigid3d } : {}),
     ...(clientFlipbooks ? { client_flipbooks: true } : {}),
     ...(coverTiles ? {} : { coverTiles: false }),
     ...(backingScale === 1 ? {} : { backing: String(backingScale) }),
@@ -198,6 +200,8 @@ export interface ClientHelloFacts {
   inputEcho?: boolean;
   /** The `canvas2d` version the stream descriptor offers. */
   canvas2d?: 1 | 2 | 3;
+  /** Ask for the rigid3d world. Its profile has no live coding. */
+  rigid3d?: 3;
   clientTweens?: boolean;
   clientFlipbooks?: boolean;
   protocol: RenderStreamProtocol;
@@ -266,7 +270,7 @@ export function clientHello(
       f.maxTextureSide,
     ),
     gpu_formats: f.gpuFormats,
-    live_coding: CLIENT_LIVE_CODING,
+    ...(f.rigid3d ? {} : { live_coding: CLIENT_LIVE_CODING }),
   };
   if (f.itemMeta) {
     hello.item_meta = {
@@ -282,6 +286,7 @@ export function clientHello(
       throw new TypeError("render-stream client: canvas2d must be 1, 2 or 3");
     hello.canvas2d = f.canvas2d;
   }
+  if (f.rigid3d) hello.rigid3d = f.rigid3d;
   if (loadingPreviews !== undefined)
     hello.loading_previews = previewRequest(loadingPreviews);
   if (f.clientFlipbooks) hello.client_flipbooks = true;

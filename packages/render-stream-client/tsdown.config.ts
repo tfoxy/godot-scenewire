@@ -8,6 +8,7 @@ export default defineConfig({
     "src/worker-client.ts",
     "src/worker-entry.ts",
     "src/extensions-entry.ts",
+    "src/world3d.ts",
   ],
   format: ["esm"],
   dts: true,

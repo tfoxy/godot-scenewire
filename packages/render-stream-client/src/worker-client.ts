@@ -3,6 +3,7 @@ import {
   checkFrameCap,
   checkInputEchoRun,
   checkPacingSetter,
+  checkRigid3dSetting,
   createRenderStreamClient,
   drawBatchingMask,
   EMPTY_STATS,
@@ -499,6 +500,7 @@ class WorkerClient<I> implements WorkerRenderStreamClient {
       return;
     }
     checkBackingScale(scale);
+    checkRigid3dSetting(this.plain, "backingScale", scale !== 1);
     if (this.disposed) return;
     this.plain.backingScale = scale;
     this.set({ k: "set", key: "setBackingScale", value: [scale] });
@@ -529,6 +531,7 @@ class WorkerClient<I> implements WorkerRenderStreamClient {
     this.setBoolean("staticBackground", "setStaticBackground", value);
   }
   setDamageRedraw(value: boolean): void {
+    checkRigid3dSetting(this.plain, "damageRedraw", value);
     this.setBoolean("damageRedraw", "setDamageRedraw", value);
   }
   setCoverTiles(value: boolean): void {

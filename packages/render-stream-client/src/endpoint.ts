@@ -155,6 +155,16 @@ export function validateEndpoint(value: unknown): RenderStreamEndpoint {
   });
 }
 
+/** @internal A validated descriptor for a `rigid3d` client, with the profile's canvas size. */
+export function rigid3dEndpoint(e: RenderStreamEndpoint): RenderStreamEndpoint {
+  const size = e.presentation?.join() ?? "640,360";
+  if (e.canvas2d !== undefined || e.inputEcho || size !== "640,360")
+    throw new RenderStreamEndpointError(
+      "render-stream endpoint: rigid3d excludes canvas2d, inputEcho and a presentation other than 640 x 360",
+    );
+  return { ...e, presentation: [640, 360] };
+}
+
 /** Whether two descriptors name the same connection (a changed one reconnects). */
 export function sameEndpoint(
   a: RenderStreamEndpoint,
