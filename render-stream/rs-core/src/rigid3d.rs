@@ -1,5 +1,6 @@
-//! The bounded native rigid3d transaction block. Version 1 carries its quads inline; version 2
-//! ([`materials`]) names meshes and textures that are fetched by hash.
+//! The bounded rigid3d transaction block. Version 1 carries its quads inline; version 2
+//! ([`materials`]) names meshes and textures that are fetched by hash. Version 3 has version 2's
+//! block and may also go to a browser.
 
 use crate::wire::{Error, F32s};
 
@@ -7,12 +8,33 @@ pub mod materials;
 
 pub(crate) const VERSION: u32 = 1;
 pub(crate) const MATERIALS_VERSION: u32 = 2;
+pub(crate) const BROWSER_VERSION: u32 = 3;
 pub(crate) const SIZE: [i64; 2] = [640, 360];
 const CAMERA_BYTES: usize = 61;
 const MESH_BYTES: usize = 103;
 const MAX_MESHES: usize = 2;
 const TOLERANCE: f64 = 0.0001;
 const INDICES: [u8; 6] = [0, 1, 2, 0, 2, 3];
+
+/// What a version 3 receiver shows for an object whose texture it does not have. An object whose
+/// mesh is missing is left out in both modes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MissingResources {
+    /// The object is left out.
+    Omit,
+    /// The object is drawn in its material's color, holes filled.
+    Solid,
+}
+
+impl MissingResources {
+    pub(crate) fn parse(text: &[u8]) -> Option<Self> {
+        match text {
+            b"omit" => Some(Self::Omit),
+            b"solid" => Some(Self::Solid),
+            _ => None,
+        }
+    }
+}
 
 /// Global rigid transform with the basis in row-major order.
 #[derive(Clone, Debug, PartialEq)]

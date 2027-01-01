@@ -926,8 +926,8 @@ impl Validator {
         Self::new_session(session_record, offset, opts, Some(crate::rigid3d::VERSION))
     }
 
-    /// [`Validator::new_rigid3d`] for a receiver that offered version 2. Neither constructor
-    /// accepts the other version's grant.
+    /// [`Validator::new_rigid3d`] for a receiver that offered version 2. No constructor
+    /// accepts another version's grant.
     pub fn new_rigid3d_materials(
         session_record: &[u8],
         offset: usize,
@@ -940,6 +940,22 @@ impl Validator {
             offset,
             opts,
             Some(crate::rigid3d::MATERIALS_VERSION),
+        )
+    }
+
+    /// [`Validator::new_rigid3d`] for a receiver that offered version 3.
+    pub fn new_rigid3d_browser(
+        session_record: &[u8],
+        offset: usize,
+        mut opts: Options,
+    ) -> Result<Validator, Error> {
+        opts.item_meta = ItemMetaAsk::NotAsked;
+        opts.canvas2d = Some(0);
+        Self::new_session(
+            session_record,
+            offset,
+            opts,
+            Some(crate::rigid3d::BROWSER_VERSION),
         )
     }
 
@@ -984,7 +1000,9 @@ impl Validator {
                 "this consumer does not take the canvas2d grant",
             ));
         }
-        let granted = session.rigid3d.then_some(if session.rigid3d_materials {
+        let granted = session.rigid3d.then_some(if session.rigid3d_missing.is_some() {
+            crate::rigid3d::BROWSER_VERSION
+        } else if session.rigid3d_materials {
             crate::rigid3d::MATERIALS_VERSION
         } else {
             crate::rigid3d::VERSION
@@ -1249,7 +1267,7 @@ impl Validator {
         self.rigid3d_world.as_deref()
     }
 
-    /// rigid3d 2: the session's `max_payload_bytes`, the most any payload of a picture may
+    /// rigid3d 2 and 3: the session's `max_payload_bytes`, the most any payload of a picture may
     /// have. `None` in every other session.
     pub fn rigid3d_payload_limit(&self) -> Option<i64> {
         self.session
@@ -1257,7 +1275,7 @@ impl Validator {
             .then_some(self.session.resources.max_payload_bytes)
     }
 
-    /// rigid3d 2: every payload `tx` declares, in its world and in its 2D tables, is at most
+    /// rigid3d 2 and 3: every payload `tx` declares, in its world and in its 2D tables, is at most
     /// [`Validator::rigid3d_payload_limit`], and a world that names a texture needs a session
     /// that permits RGBA8, the format of a world texture. What depends on the session and so is
     /// not the decoder's to check: `accept` runs it, and so does a receiver that decodes a
@@ -1305,7 +1323,7 @@ impl Validator {
         Ok(())
     }
 
-    /// The accepted version 2 world, whose meshes and textures are names, not bytes.
+    /// The accepted world of version 2 or 3, whose meshes and textures are names, not bytes.
     pub fn rigid3d_materials_world(&self) -> Option<&crate::rigid3d::materials::World> {
         self.rigid3d_named.as_deref()
     }

@@ -50,11 +50,11 @@ inline bool valid_pose(const Pose &pose) {
   return std::abs(det - 1.0) <= tolerance;
 }
 
-// What a snapshot and the codec hold of either version's registration: the complete wire block
-// and the bodies it names. A session takes only a world of its own version.
+// What a snapshot and the codec hold of either layout's registration: the complete wire block
+// and the bodies it names. A session takes only a world of its own layout.
 class WorldBlock {
  public:
-  const int version;
+  const int version;  // of the layout: 1, or 2 for the sessions of versions 2 and 3
   const std::uint64_t generation;
   // The session limit a version 2 world's bodies were checked against. 0 for version 1.
   const std::uint64_t max_payload_bytes;

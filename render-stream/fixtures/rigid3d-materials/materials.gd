@@ -109,8 +109,8 @@ func _start() -> void:
 	if not supports_parameters:
 		_fail("parametersOnly unsupported")
 		return
-	if rigid3d_value != "2" or not (has_sample and has_selected and has_refused and has_view):
-		_fail("rigid3d 2 capabilities missing")
+	if rigid3d_value not in ["2", "3"] or not (has_sample and has_selected and has_refused and has_view):
+		_fail("rigid3d 2 or 3 capabilities missing")
 		return
 	if hints_value != "off":
 		_fail("GRC_RESOURCE_HINTS must be off")

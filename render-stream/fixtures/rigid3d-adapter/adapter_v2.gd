@@ -1,6 +1,6 @@
 extends "adapter.gd"
 
-## Registration for a host started with GRC_RIGID3D=2: up to four objects that
+## Registration for a host started with GRC_RIGID3D=2 or 3: up to four objects that
 ## share meshes and textures. The calling contract is version 1's (adapter.gd):
 ## register after arming, then notify in the same callback as each scene or HUD
 ## change. A refusal drops the whole list, and recovery always requires a fresh

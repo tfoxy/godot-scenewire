@@ -107,7 +107,7 @@ int main() {
   }
   // Version 2 is refused as version 1 is, from the GRC_RIGID3D value the capture reads.
   check(rigid3d_version("1") == 1 && rigid3d_version("2") == 2 && rigid3d_version("") == 0 &&
-            rigid3d_version("3") == 0,
+            rigid3d_version("3") == 3 && rigid3d_version("4") == 0,
         "GRC_RIGID3D values");
   check(rigid3d_refusal(kGodot451, rigid3d_version("2")).empty(), "rigid3d 2 on 4.5.1");
   check(rigid3d_refusal(kGodot472, rigid3d_version("2")) ==
@@ -122,6 +122,22 @@ int main() {
   check(publish != nullptr &&
             std::strcmp(publish, "GRC_RIGID3D=2 requires GRC_TEXTURE_PENDING unset or hold") == 0,
         "rigid3d 2 refuses published unfinished textures");
+  // Version 3 keeps every rule of version 2, and alone takes a mode for missing resources.
+  check(rigid3d_refusal(kGodot451, 3).empty() && !rigid3d_refusal(kGodot411, 3).empty() &&
+            !rigid3d_refusal(kGodot451, 4).empty(),
+        "rigid3d 3 by engine");
+  check(rigid3d_settings_refusal(3, "token", true, false) == nullptr &&
+            rigid3d_settings_refusal(3, "none", true, false) != nullptr &&
+            rigid3d_settings_refusal(3, "token", false, false) != nullptr &&
+            rigid3d_settings_refusal(3, "token", true, true) != nullptr,
+        "rigid3d 3 settings");
+  for (const int version : {0, 1, 2, 3}) {
+    check(grc::rigid3d_missing_refusal(version, "") == nullptr, "no mode is refused by no version");
+    for (const char *mode : {"omit", "solid"}) {
+      check((grc::rigid3d_missing_refusal(version, mode) == nullptr) == (version == 3), mode);
+    }
+  }
+  check(grc::rigid3d_missing_refusal(3, "black") != nullptr, "an unknown mode is refused");
   for (const int version : {0, 1}) {
     check(rigid3d_settings_refusal(version, "none", false, true) == nullptr,
           "no settings refusal below rigid3d 2");

@@ -471,7 +471,8 @@ struct HintState {
 // k >= 2 writes its evidence under GRC_EVIDENCE_DIR/arm-<k>/ and its recordings (and resource
 // store) as <path>.arm-<k>, so a re-arm never overwrites what an earlier arm wrote.
 struct Rearm {
-  int rigid3d = 0;  // GRC_RIGID3D: the version, 1 or 2; 0 is off.
+  int rigid3d = 0;  // GRC_RIGID3D: the version, 1 to 3; 0 is off.
+  bool rigid3d_missing_solid = false;  // GRC_RIGID3D_MISSING=solid, with version 3
   const char *rigid3d_config_error = nullptr;  // Per load, survives detach and standby rebuilds.
   int canvas2d = 0;                           // GRC_CANVAS2D version
   const char *canvas2d_config_error = nullptr;  // Per load, like rigid3d_config_error.

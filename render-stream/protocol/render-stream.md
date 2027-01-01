@@ -114,7 +114,7 @@ host's `GRC_LIVE_MAX_MESSAGE_BYTES` setting, which defaults to 16 MiB.
 | `client_tweens` | `true`. The host grants it by echoing `true` in the session. |
 | `input_echo` | `true`. The host grants it by echoing `true` in the session. Place it before any preview or flip-book request. |
 | `canvas2d` | The integer `1`, `2` or `3`. It goes where `input_echo` may go, before a `rigid3d`, preview or flip-book request. The host grants it by the session key `canvas2d`. |
-| `rigid3d` | Experimental native-only offer. The value is the integer `1` or `2`, a [Rigid3D world](#rigid3d-world) version. Place it immediately before the preview and flip-book suffix, or last when that suffix is absent. The host echoes the same value in the session. |
+| `rigid3d` | Experimental offer. The value is the integer `1`, `2` or `3`, a [Rigid3D world](#rigid3d-world) version. Versions 1 and 2 are native-only. Place it immediately before the preview and flip-book suffix, or last when that suffix is absent. The host echoes the same value in the session. |
 | `loading_previews` | Use the exact spelling `{"page":<n>,"region":<n>}` with no whitespace or leading zeros. Page is 16, 32 or 64. Region is 0, 16 or 32, with 0 disabling region previews. The host echoes the object bytes verbatim as the session grant. Place this last, or immediately before `client_flipbooks`. |
 | `client_flipbooks` | `true`. The host grants it by echoing `true` in the session. This key must be last. |
 
@@ -133,18 +133,18 @@ version. On a missing or different offer the host sends the error reason `canvas
 and a host with the feature off accepts any offer and grants none. An offer of both `canvas2d` and
 `rigid3d` is an incompatible offer.
 
-Both rigid3d versions use one profile, which requires `receiver_kind:"native"`,
-`credit_stage:"submitted"`, `credit_window:1`, backing and CSS sizes of
+All rigid3d versions use one profile. It requires `receiver_kind:"native"`, or with
+version 3 `"gsw-canvas"` or `"native"`. It also requires `credit_stage:"submitted"`, `credit_window:1`, backing and CSS sizes of
 640 × 360, `dpr_milli:1000`, `texture_encodings:"decoded"` and
 `gpu_formats:"none"`. Omit every other optional offer, including `live_coding`
 and `item_meta`. Use the normal connection credentials. Each endpoint must
 explicitly enable rigid3d with one version and accepts only that value, with no
-downgrade to the other. A duplicate field, wrong type or version, incompatible
-offer, missing echo, echo of the other version or unsolicited grant is a
-terminal negotiation error. The host capture runs rigid3d on Godot 4.5.1 alone:
-on another engine it refuses to arm, because rigid3d was not tested there. Mono
-and custom builds of 4.5.1 count as 4.5.1 and were not tested with rigid3d. The
-receiver runs it on the built-in WebSocket carrier alone, and refuses a
+downgrade to another. A duplicate field, wrong type or version, incompatible
+offer, missing echo, echo of another version or unsolicited grant is a
+terminal negotiation error. The host capture runs versions 1 to 3 on Godot 4.5.1
+and version 1 alone on the supported official 4.1.1 build. With another version or
+engine it refuses to arm, because rigid3d was not tested there. Mono and custom builds of 4.5.1 count as 4.5.1 and were not tested with rigid3d.
+Receivers run it on the built-in WebSocket carrier alone, and refuse a
 WebTransport setting with it.
 
 ### Control and credit
@@ -303,8 +303,8 @@ The ordered keys are:
 ```text
 type, protocol, session_id, stream, engine, capture, viewport, resources,
 materials, features, publication, sabotage, [unknown_item_policy], adoption,
-viewports, [client_tweens], [input_echo], [canvas2d], [rigid3d], [loading_previews],
-[client_flipbooks], blocks
+viewports, [client_tweens], [input_echo], [canvas2d], [rigid3d], [missing_resources],
+[loading_previews], [client_flipbooks], blocks
 ```
 
 Square brackets around a key denote an omission permitted by its rule. `type` is
@@ -327,7 +327,8 @@ or live connection.
 | `viewports` | `"on"`, `"off"` or `"unavailable"`. Only `on` permits non-root viewport state and its texture kinds. |
 | `client_tweens`, `input_echo`, `loading_previews`, `client_flipbooks` | Optional live grants as defined in [Hello](#hello). An ordinary file sink omits them. A live tap preserves them. |
 | `canvas2d` | The grant of [Canvas 2D](#canvas-2d), with the ordered keys `version, mipmap_blend, anisotropy, mipmap_bias`. It is legal on a live connection and in an ordinary file sink: a recording has no hello, so its session record states what the stream holds. With `rigid3d` it is refused as `rigid3d-grant`. |
-| `rigid3d` | Exact integer echo of the offer. Requires a live session with `publication.credit_window:1` and a plain 640 × 360 window: `viewport.logical_size`, `viewport.presentation_size` and `viewport.host_window_size` are `[640,360]`, `viewport.stretch.mode` is `"disabled"` (any aspect and scale mode), `content_scale_factor` is 1, `host_visible_rect` is `[0,0,640,360]`, and `root_canvas_xform` and `host_final_xform` are identity. The host does not grant any other window, and a receiver refuses it with `rigid3d-grant`. Omit the other optional grants. Version `2` also requires HTTP resources with `inline_max_bytes` 0, bearer `auth` and its own [`resources.payloads`](#session-record) list. |
+| `rigid3d` | Exact integer echo of the offer. Requires a live session with `publication.credit_window:1` and a plain 640 × 360 window: `viewport.logical_size`, `viewport.presentation_size` and `viewport.host_window_size` are `[640,360]`, `viewport.stretch.mode` is `"disabled"` (any aspect and scale mode), `content_scale_factor` is 1, `host_visible_rect` is `[0,0,640,360]`, and `root_canvas_xform` and `host_final_xform` are identity. The host does not grant any other window, and a receiver refuses it with `rigid3d-grant`. Omit the other optional grants. Versions `2` and `3` also require HTTP resources with `inline_max_bytes` 0, bearer `auth` and their own [`resources.payloads`](#session-record) list. |
+| `missing_resources` | `"omit"` or `"solid"`, the host's choice of what a receiver shows while a resource is missing. See [Version 3](#version-3). Required with `rigid3d` 3, directly after it, and refused without it. |
 
 Diagnostic kinds are `freeze-frame`, `omit-update`, `perturb-transform`,
 `omit-op`, `patch-drop-item`, `drop-message`, `ignore-credit`, `stale-coalesce`,
@@ -368,7 +369,7 @@ fetch, http_path, auth, decode, texture_delivery, mesh_dynamic
 
 - `hash` is `"sha256"`. `payloads` is
   `["render-stream-mesh/1","render-stream-shader/1","render-stream-texture/1"]`.
-  A session that grants rigid3d version 2 lists exactly
+  A session that grants rigid3d version 2 or 3 lists exactly
   `["render-stream-mesh/1","render-stream-mesh3d/1","render-stream-shader/1","render-stream-texture/1"]`.
   A decoder refuses that grant with any other list.
 - `delivery` is `out-of-band` when `inline_max_bytes` is zero, `inline`
@@ -832,22 +833,57 @@ and world, and the receiver gives no readiness. A failed fetch or a refused body
 is an error of this section: the receiver closes the connection and clears its
 state, and the screen is then black until a new full picture is drawn.
 
-#### Both versions
+#### Version 3
+
+Version 3 has the block, payloads, fixed profile, limits and checks of version 2,
+and sends the same bytes for the same picture. Every rule of version 2 holds,
+except its last paragraph and where this section says otherwise. A browser may
+receive it: `receiver_kind` is `"gsw-canvas"` or `"native"`.
+
+A picture is drawn at once, also while resources are missing, and `submitted`
+follows it. The session's `missing_resources` says what the receiver shows for an
+object whose texture it does not have:
+
+| Mode | The object |
+| --- | --- |
+| `omit` | is left out |
+| `solid` | is drawn as if its material were flat, in its material's color and without holes |
+
+An object whose mesh is missing is left out in both modes. Only a resource may be
+missing. World and canvas always belong to one picture.
+
+A resource that cannot be fetched, for a time or for good, is missing and not an
+error. A receiver may ask for it again. When a missing resource arrives, the
+receiver draws the same picture again with it, without a new transaction and
+without a second acknowledgement. A body that fails a check of version 2 is an
+error and is never drawn.
+
+After an error or a lost connection the last picture stays on screen, canvas and
+world, until the first full picture of a new connection is drawn. Input is not
+stopped, neither then nor while a resource is missing. The host picks in its own
+scene, so a click can hit an object that the receiver does not show yet.
+
+A receiver refuses a transaction that arrives before it has sent `submitted` for
+the one before it (`rigid3d-credit-overrun`), and then nothing of the drawn picture
+changes.
+
+#### All versions
 
 Apply the usual sequence, full/patch and resync rules. A capture failure,
 missing, repeated, malformed, stale or ungranted world fails before accepting
 the picture. Present the world and canvas together. On such an error, close
-the experiment connection, clear its state and stop sending input. A
-reconnection requires a fresh grant and initial full picture.
+the experiment connection. A receiver of version 1 or 2 also clears its state and
+stops sending input. A reconnection requires a fresh grant and initial full picture.
 
 Once the host starts closing a rigid3d connection, for any reason, it must
 ignore every acknowledgement it handles afterwards on that connection, including
-any already received and queued. Such an acknowledgement returns no credit,
-completes no picture and permits no input. The receiver may finish an
+any already received and queued. Such an acknowledgement returns no credit and
+completes no picture, and with version 1 or 2 it permits no input. The receiver may finish an
 acknowledgement it had started writing before it observes the CLOSE, so its
 arrival does not show that the picture is still valid. A receiver that leaves
 the open state with a `submitted` acknowledgement pending treats that send as
-unresolved, revokes the picture and never reports it ready.
+unresolved. A receiver of version 1 or 2 also revokes the picture and never
+reports it ready.
 
 ### Canvases and items
 
@@ -1363,7 +1399,7 @@ Do not advance transaction state on error. Live receivers resync with reason
  "blocks":[{"name":"payload","type":"u8","count":<bytes>}]}
 ```
 
-The block is the complete identity body. A [rigid3d version 2](#version-2)
+The block is the complete identity body. A [rigid3d version 2 or 3](#version-2)
 session takes no resource record. Otherwise send needed records before the
 associated transaction. A receiver maintains a carried set of inline
 hashes. A duplicate still in the set is an error. For each transaction,
@@ -1485,7 +1521,7 @@ section and use exactly the same layout.
 ### 3D mesh payload
 
 `render-stream-mesh3d/1` is the triangle list that a
-[rigid3d version 2](#version-2) world names. It has no metadata. Values are
+[rigid3d version 2 or 3](#version-2) world names. It has no metadata. Values are
 little-endian without padding, in this order:
 
 | Part | Bytes | Content |

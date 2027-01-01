@@ -268,7 +268,7 @@ impl Validator {
             return Err(Error::new(
                 "rigid3d-resource",
                 format!(
-                    "record at offset {offset}: a rigid3d 2 session takes no resource inside the stream"
+                    "record at offset {offset}: a rigid3d 2 or 3 session takes no resource inside the stream"
                 ),
             ));
         }

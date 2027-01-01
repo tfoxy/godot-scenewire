@@ -36,20 +36,21 @@ func _run() -> void:
 		_fail("extension load failed")
 		return
 	capture = Engine.get_singleton("RenderStreamCapture")
-	if OS.get_environment("GRC_RIGID3D") == "3":
+	var version := OS.get_environment("GRC_RIGID3D")
+	if version == "4":
 		if _refused_load("GRC_RIGID3D"):
 			print("verified invalid mode stays refused")
 			quit()
 		return
-	if OS.get_environment("GRC_RIGID3D") == "2" and OS.get_environment("GRC_LIVE_AUTH") != "token":
+	if version in ["2", "3"] and OS.get_environment("GRC_LIVE_AUTH") != "token":
 		if _refused_load("GRC_LIVE_AUTH"):
-			print("verified version 2 without token auth stays refused")
+			print("verified version %s without token auth stays refused" % version)
 			quit()
 		return
-	if (OS.get_environment("GRC_RIGID3D") == "2"
+	if (version in ["2", "3"]
 			and OS.get_environment("GRC_RESOURCE_INLINE_MAX_BYTES").to_int() > 0):
 		if _refused_load("GRC_RESOURCE_INLINE_MAX_BYTES"):
-			print("verified version 2 with inline payloads stays refused")
+			print("verified version %s with inline payloads stays refused" % version)
 			quit()
 		return
 	if OS.get_environment("GRC_RIGID3D_DELAY_FRAMES") == "invalid":

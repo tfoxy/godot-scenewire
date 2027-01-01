@@ -654,6 +654,9 @@ void test_materials_negotiation(const std::string &hello_1, const std::string &h
   refused(with(hello_2, "," + key_2, ""), 2, "incompatible rigid3d hello");
   refused(with(hello_2, key_2, R"("input_echo":true,)" + key_2), 2, "incompatible rigid3d hello");
   refused(hello_2, 0, "rigid3d");
+  for (const auto &[offer, host] : {std::pair{hello_1, 1}, std::pair{hello_2, 2}})
+    refused(with(offer, R"("native")", R"("gsw-canvas")"), host, "incompatible rigid3d hello");
+  refused(hello_2, 3, "rigid3d must be integer 3 and last");
 
   for (int version : {1, 2}) {
     ControlMessage message;
@@ -664,7 +667,46 @@ void test_materials_negotiation(const std::string &hello_1, const std::string &h
   }
 }
 
-// A version 2 session cannot be granted by a host whose resources would travel in the stream,
+std::string hello_version_3(std::string hello_2, const std::string &kind = "native") {
+  hello_2.replace(hello_2.find(R"("rigid3d":2)"), 11, R"("rigid3d":3)");
+  hello_2.replace(hello_2.find(R"("native")"), 8, "\"" + kind + "\"");
+  return hello_2;
+}
+
+// Version 3 goes to both kinds of receiver, with version 2's pictures. Its session states what the
+// host set for missing resources.
+void test_materials_version_3(const std::string &hello_2) {
+  const MaterialAssets assets;
+  if (!assets.plate || !assets.blocks) return;
+  const auto grants = vector_records("v2/v3-grants.rs24");
+  const auto pictures = vector_records("v2/replay.rs24");
+  if (grants.size() != 2 || pictures.size() < 3) return check(false, "version 3 vectors");
+  for (const char *kind : {"native", "gsw-canvas", "web-export"}) {
+    for (const bool solid : {false, true}) {
+      const std::string label = std::string(kind) + (solid ? " solid" : " omit");
+      LiveConfig cfg;
+      cfg.rigid3d = 3;
+      Session session = materials_session();
+      session.rigid3d_missing_solid = solid;
+      FakeTransport t;
+      Hub hub(&t, cfg, session);
+      const auto sent = materials_run(hub, t, hello_version_3(hello_2, kind),
+                                      {materials_picture(assets, '0', 10, 1),
+                                       materials_picture(assets, '1', 20, 2)});
+      if (std::string(kind) == "web-export") {
+        check(sent.empty() && t.of(Sent::Close).size() == 1, "version 3 refuses " + label);
+        continue;
+      }
+      check(sent.size() == 3 &&
+                first_message(hub, sent) == as_string(magic(ProtocolVersion::V24)) + grants[solid],
+            "version 3 session of " + label);
+      for (std::size_t i = 1; i < sent.size(); ++i)
+        check(as_string(sent[i].bytes) == pictures[i], "version 3 picture for " + label);
+    }
+  }
+}
+
+// A session of version 2 or 3 cannot be granted by a host whose resources would travel in the stream,
 // or could not be fetched with a token. Other sessions keep their present checks.
 void test_materials_session_resources(const std::string &hello_1, const std::string &hello_2) {
   const std::pair<const char *, std::function<void(Session &)>> changes[] = {
@@ -672,7 +714,7 @@ void test_materials_session_resources(const std::string &hello_1, const std::str
       {"no bearer auth", [](Session &s) { s.resources.auth = Auth::None; }},
       {"no HTTP fetch", [](Session &s) { s.resources.fetch = Fetch::Directory; }}};
   for (const auto &[label, change] : changes) {
-    for (int version : {1, 2}) {
+    for (int version : {1, 2, 3}) {
       Session session = materials_session();
       change(session);
       FakeTransport t;
@@ -680,7 +722,7 @@ void test_materials_session_resources(const std::string &hello_1, const std::str
       cfg.rigid3d = version;
       Hub hub(&t, cfg, session);
       hub.set_rigid3d_generation(1);
-      rigid_open(hub, version == 1 ? hello_1 : hello_2);
+      rigid_open(hub, version == 1 ? hello_1 : version == 2 ? hello_2 : hello_version_3(hello_2));
       const MaterialAssets assets;
       rigid_frame(hub, version == 1 ? rigid_picture(1, 10) : materials_picture(assets, '0', 10, 1),
                   10);
@@ -690,8 +732,9 @@ void test_materials_session_resources(const std::string &hello_1, const std::str
               std::string("version 1 is granted with ") + label);
       } else {
         check(t.of(Sent::Binary).empty() && t.of(Sent::Close).size() == 1 && errors.size() == 1 &&
-              has(errors[0].text, "rigid3d 2 requires HTTP resources, bearer auth and no inline payloads"),
-              std::string("version 2 is refused with ") + label);
+              has(errors[0].text, "rigid3d " + std::to_string(version) +
+                                      " requires HTTP resources, bearer auth and no inline payloads"),
+              "version " + std::to_string(version) + " is refused with " + label);
       }
     }
   }
@@ -1093,6 +1136,7 @@ void test_rigid3d_materials() {
   test_materials_version_1_session(hello_1);
   test_materials_delivery(hello_2);
   test_materials_negotiation(hello_1, hello_2);
+  test_materials_version_3(hello_2);
   test_materials_session_resources(hello_1, hello_2);
   test_materials_world_match(hello_1, hello_2);
   test_materials_serving(hello_2);

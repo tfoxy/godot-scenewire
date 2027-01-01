@@ -533,7 +533,7 @@ void stream_publish(uint64_t frame) {
     if (!snapshot.rigid3d || !snapshot.state.failures.empty()) {
       // This is a completed attempt. Do not sample or publish a partial picture.
       g_live.hub->on_frame(frame, monotonic_ns(), nullptr, epoch, 0);
-      if (g_rearm.rigid3d == 2 && serving) {
+      if (rigid3d_named_world(g_rearm.rigid3d) && serving) {
         // No picture is sent from here, for a missing view or for a capture failure, which
         // lasts for the whole arm. The retire after a publication is therefore not reached:
         // keep exactly what a sent or pending picture names. The current map is left empty

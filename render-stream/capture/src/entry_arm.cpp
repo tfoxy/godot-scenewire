@@ -1650,7 +1650,7 @@ int api_set_rigid3d_view(const cap::ReadRigid3d &read) {
 
   const uint64_t generation = registration.generation + (registration.world ? 0 : 1);
   std::shared_ptr<const rs::rigid3d::WorldBlock> world;
-  if (g_rearm.rigid3d == 2) {
+  if (rigid3d_named_world(g_rearm.rigid3d)) {
     // The limit and the formats every session of this arm announces (the template's resources_info
     // of the same policy): a world checked against another limit would be dropped without a word.
     if (const auto view = read.v2()) {

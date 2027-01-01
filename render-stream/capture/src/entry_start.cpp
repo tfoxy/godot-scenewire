@@ -810,8 +810,9 @@ void stream_start() {
       }
       return;
     }
-    hooks_set_resource_policy(formats, max_payload_bytes, g_rearm.rigid3d == 2);
-    rs::texture_delivery_set_payload_limit(g_rearm.rigid3d == 2 ? max_payload_bytes : 0);
+    const bool named_world = rigid3d_named_world(g_rearm.rigid3d);
+    hooks_set_resource_policy(formats, max_payload_bytes, named_world);
+    rs::texture_delivery_set_payload_limit(named_world ? max_payload_bytes : 0);
     // Transactions carry the host shader clock once a hooked or adopted shader uses TIME.
     // See render-stream.md "Transaction record".
     hooks_set_shader_time_carried(true);
@@ -884,7 +885,7 @@ void stream_start() {
                    g_rearm.rigid3d, auth_mode, g_stream.policy.inline_max_bytes == 0,
                    g_stream.workers.publish_pending)) {
       // The load check again, on the values that configure this arm's listener: a process that
-      // changed them after load must not serve version 2 without its token.
+      // changed them after load must not serve version 2 or 3 without its token.
       live_ok = false;
       why = refusal;
     } else if (g_stream.policy.inline_max_bytes > kLiveInlineMaxBytes) {
@@ -1795,6 +1796,7 @@ void stream_start() {
       tmpl.resources = rs2::resources_info(g_stream.policy, rs2::Fetch::Http);
       tmpl.resources.auth = live_auth;  // G2e: "bearer" exactly when GRC_LIVE_AUTH=token.
       tmpl.resources.mesh_dynamic = g_stream.mesh_dynamic;  // W11b: encoded at /11 only
+      tmpl.rigid3d_missing_solid = g_rearm.rigid3d_missing_solid;
       live_config.rigid3d = g_rearm.rigid3d;
       live_config.canvas2d = g_rearm.canvas2d;
       if (g_api_arm.capture_frames) {

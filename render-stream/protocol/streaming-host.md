@@ -527,7 +527,8 @@ of the later lights on its canvas different from the engine's.
 | -------- | ------ |
 | `GRC_TEXTURE_DECODE` | `engine` (default) decodes block-compressed textures (BC, RGTC, ETC2, ASTC) on the host with the engine's own `Image::decompress`, so every receiver can draw them. |
 | `GRC_TEXTURE_WORKERS` | `sync` (default) or a pool size: copy, decode and hash textures on capture-owned workers instead of the calling thread. Worker recordings are not reproducible run to run. |
-| `GRC_TEXTURE_PENDING` | With workers: `hold` (default) keeps a transaction back until its decodes finish; `publish` sends unfinished entries as `delivery-pending` and supplies them later. A rigid3d version 2 stream (`GRC_RIGID3D=2`) refuses to start with `publish`. |
+| `GRC_TEXTURE_PENDING` | With workers: `hold` (default) keeps a transaction back until its decodes finish; `publish` sends unfinished entries as `delivery-pending` and supplies them later. A rigid3d version 2 or 3 stream (`GRC_RIGID3D=2` or `3`) refuses to start with `publish`. |
+| `GRC_RIGID3D_MISSING` | With `GRC_RIGID3D=3` only: what a receiver shows for a 3D object whose texture it does not have yet. `omit` (default) leaves the object out, `solid` draws it in its material's color. |
 | `GRC_HEADLESS_TEXTURE_RELEASE` | `off` (default) or `on`: on a `headless` display server, a VRAM-compressed texture the capture has copied reaches the dummy renderer as a 1x1 placeholder. Pre-arm textures (which adoption reads back), refused textures and non-VRAM textures keep their data. Ignored on a rendered host (reported `not-headless`). The stream is unchanged. |
 | `GRC_HEADLESS_CANVAS_TEXTURE`, `GRC_HEADLESS_PARTICLES`, `GRC_PREDRAW_PUMP` | Unset (`auto`) enables the headless defaults. Godot's headless dummy renderer allocates no `CanvasTexture` or GPU-particles identity and never emits `frame_pre_draw`, so the capture supplies them. `off` disables the corresponding default. |
 

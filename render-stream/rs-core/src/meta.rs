@@ -534,10 +534,12 @@ pub struct Session {
     pub input_echo: bool,
     /// The `canvas2d` grant (render-stream.md "Canvas 2D").
     pub canvas2d: Option<Canvas2dGrant>,
-    /// Explicit rigid3d grant, of either version.
+    /// Explicit rigid3d grant, of any version.
     pub rigid3d: bool,
-    /// The grant is version 2, whose world block names meshes and textures.
+    /// The grant is version 2 or 3, whose world block names meshes and textures.
     pub rigid3d_materials: bool,
+    /// Version 3's `missing_resources`; `None` in every other session.
+    pub rigid3d_missing: Option<crate::rigid3d::MissingResources>,
     /// /21: opt-in advisory loading previews.
     pub loading_previews: Option<PreviewGrant>,
     pub client_flipbooks: bool,

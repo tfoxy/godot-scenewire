@@ -14,6 +14,8 @@ bad-index, size
         state 0, then a picture naming a payload that is refused on arrival:
         a second mesh, bad-index.grg1, or small.grt1 under another size
 inline  a version 2 session, an ordinary one, then resource records
+v3-grants
+        replay's session as version 3, with missing_resources omit, then solid
 shared  one texture named by the 2D tables, the world or both
 limit   sessions whose max_payload_bytes is the texture's length or one less,
         a HUD-only texture, and the pictures of a recovery under the smaller limit
@@ -695,6 +697,10 @@ def main():
 
     write("inline.rs24", MAGIC + session(7) + session(8, ordinary)
           + resource(TEXTURE) + resource(TEXTURE, Q[0]) + resource(PLATE))
+    # Version 3's grants: replay's session with each mode.
+    write("v3-grants.rs24", MAGIC + b"".join(
+        session(1, lambda meta, mode=mode: meta.update(
+            rigid3d=3, missing_resources=mode)) for mode in ("omit", "solid")))
     write("shared.rs24", MAGIC + session(6) + b"".join(shared()))
     write("drawn.rs24", MAGIC + session(9) + b"".join(drawn()))
     write("limit.rs24", MAGIC + b"".join(limit()))

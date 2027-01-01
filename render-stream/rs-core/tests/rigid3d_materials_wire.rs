@@ -5,7 +5,7 @@ use render_stream_core::{
     client::HelloParams,
     meta::{self, DecodeBufs, Decoded, TxMeta},
     rigid3d::materials::{Material, MeshRef, TextureRef, World},
-    rigid3d::Pose,
+    rigid3d::{MissingResources, Pose},
     state::{Command, Hash},
     validate::{Accepted, Options, Validator},
     wire,
@@ -21,6 +21,7 @@ const BAD: &[u8] = include_bytes!("../test/rigid3d/v2/bad.rs24");
 const BAD_LIST: &str = include_str!("../test/rigid3d/v2/bad.json");
 const EXPECTED: &str = include_str!("../test/rigid3d/v2/expected.json");
 const HELLO: &str = include_str!("../test/rigid3d/v2/hello.txt");
+const V3: &[u8] = include_bytes!("../test/rigid3d/v2/v3-grants.rs24");
 const PLATE: &[u8] = include_bytes!("../test/rigid3d/v2/plate.grg1");
 const TEXTURE: &[u8] = include_bytes!("../test/rigid3d/v2/texture.grt1");
 const VERSION_1: &[u8] = include_bytes!("../test/rigid3d/replay.rs24");
@@ -282,7 +283,7 @@ fn hello_exact_bytes_for_version_2() {
         ("rigid3d", json!(true)),
         ("rigid3d", json!("2")),
         ("rigid3d", json!(0)),
-        ("rigid3d", json!(3)),
+        ("rigid3d", json!(4)),
         ("receiverKind", json!("gsw-canvas")),
         ("creditStage", json!("applied")),
         ("creditWindow", json!(2)),
@@ -301,6 +302,59 @@ fn hello_exact_bytes_for_version_2() {
         let mut facts = facts.clone();
         facts[key] = value;
         assert!(HelloParams { facts }.encode().is_err(), "{key}");
+    }
+}
+
+#[test]
+fn version_3_takes_both_receivers_and_states_the_mode() {
+    for kind in ["native", "gsw-canvas", "web-export"] {
+        let mut facts = hello_facts();
+        facts["receiverKind"] = json!(kind);
+        facts["rigid3d"] = json!(3);
+        let expected = HELLO
+            .trim_end()
+            .replace(r#""rigid3d":2"#, r#""rigid3d":3"#)
+            .replace("native", kind);
+        let got = HelloParams { facts }.encode();
+        assert_eq!(got.ok(), (kind != "web-export").then_some(expected), "{kind}");
+    }
+
+    let browser = |session: &[u8]| Validator::new_rigid3d_browser(session, 0, opts());
+    let grants = records(V3);
+    let r = records(REPLAY);
+    for (grant, mode) in grants.iter().zip([MissingResources::Omit, MissingResources::Solid]) {
+        let mut v = browser(grant).unwrap();
+        assert_eq!(v.session().rigid3d_missing, Some(mode));
+        for record in &r[1..] {
+            accept(&mut v, record);
+        }
+        assert!(v.rigid3d_materials_world().is_some() && v.rigid3d_payload_limit().is_some());
+        for other in [Validator::new, Validator::new_rigid3d, Validator::new_rigid3d_materials] {
+            assert_refused(other(grant, 0, opts()), "rigid3d-grant", "", "another offer");
+        }
+    }
+    assert_refused(browser(r[0]), "rigid3d-grant", "another version", "version 2");
+
+    let moved = |meta: &mut Value| {
+        let mode = meta.as_object_mut().unwrap().shift_remove("missing_resources");
+        meta["missing_resources"] = mode.unwrap(); // after `blocks`
+    };
+    let cases: [(&str, &str, &dyn Fn(&mut Value)); 7] = [
+        ("no mode", "rigid3d-grant", &|m| {
+            m.as_object_mut().unwrap().shift_remove("missing_resources");
+        }),
+        ("unknown mode", "rigid3d-grant", &|m| m["missing_resources"] = json!("black")),
+        ("mode type", "rigid3d-grant", &|m| m["missing_resources"] = json!(1)),
+        ("mode with version 2", "rigid3d-grant", &|m| m["rigid3d"] = json!(2)),
+        ("mode without rigid3d", "meta-schema", &|m| {
+            m.as_object_mut().unwrap().shift_remove("rigid3d");
+        }),
+        ("another place", "meta-schema", &moved),
+        ("no bearer auth", "rigid3d-grant", &|m| m["resources"]["auth"] = json!("none")),
+    ];
+    for (case, code, change) in cases {
+        let bad = edit(grants[0], |meta, _| change(meta));
+        assert_refused(browser(&bad), code, "", case);
     }
 }
 

@@ -636,7 +636,9 @@ bool parse_control(const std::string &text, ControlMessage *out, std::string *er
       }
       // This profile has exactly the required keys plus the final offer.
       if (rigid3d && (!message.rigid3d || fields.size() != keys.size() + 1 ||
-                      message.receiver_kind != "native" || message.credit_stage != AckStage::Submitted ||
+                      !(message.receiver_kind == "native" ||
+                        (rigid3d == 3 && message.receiver_kind == "gsw-canvas")) ||
+                      message.credit_stage != AckStage::Submitted ||
                       message.credit_window != 1 || message.presentation_backing_w != 640 ||
                       message.presentation_backing_h != 360 || message.presentation_css_w != 640 ||
                       message.presentation_css_h != 360 || message.dpr_milli != 1000 ||

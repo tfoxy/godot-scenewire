@@ -59,23 +59,26 @@ run() {
 SCRIPT=rs_detach_in_draw_godot_test.gd run detach-in-draw
 grep -Fxq 'verified detach in draw' "$work/detach-in-draw/godot.log"
 
-run invalid-mode GRC_RIGID3D=3
+run invalid-mode GRC_RIGID3D=4
 grep -Fxq 'verified invalid mode stays refused' "$work/invalid-mode/godot.log"
 run invalid-delay GRC_RIGID3D=1 GRC_RIGID3D_DELAY_FRAMES=invalid
 grep -Fxq 'verified invalid delay stays refused' "$work/invalid-delay/godot.log"
 
-run v2-no-token GRC_RIGID3D=2
-grep -Fxq 'verified version 2 without token auth stays refused' "$work/v2-no-token/godot.log"
-run v2-inline GRC_RIGID3D=2 GRC_LIVE_AUTH=token GRC_RESOURCE_INLINE_MAX_BYTES=1
-grep -Fxq 'verified version 2 with inline payloads stays refused' "$work/v2-inline/godot.log"
-run v2-views GRC_RIGID3D=2 GRC_LIVE_AUTH=token GRC_RESOURCE_INLINE_MAX_BYTES=0 RIGID3D_TEST_CASE=views
-for property in \
-	'valid version 2 views' \
-	'version 1 view refused by version 2' \
-	'registrations views'; do
-	grep -Fxq "verified $property" "$work/v2-views/godot.log"
+for version in 2 3; do
+	run "v$version-no-token" GRC_RIGID3D="$version"
+	grep -Fxq "verified version $version without token auth stays refused" "$work/v$version-no-token/godot.log"
+	run "v$version-inline" GRC_RIGID3D="$version" GRC_LIVE_AUTH=token GRC_RESOURCE_INLINE_MAX_BYTES=1
+	grep -Fxq "verified version $version with inline payloads stays refused" "$work/v$version-inline/godot.log"
+	run "v$version-views" GRC_RIGID3D="$version" GRC_LIVE_AUTH=token GRC_RESOURCE_INLINE_MAX_BYTES=0 \
+		RIGID3D_TEST_CASE=views
+	for property in \
+		'valid version 2 views' \
+		'version 1 view refused by version 2' \
+		'registrations views'; do
+		grep -Fxq "verified $property" "$work/v$version-views/godot.log"
+	done
+	grep -Eq '^verified version 2 view rules: [0-9]+$' "$work/v$version-views/godot.log"
 done
-grep -Eq '^verified version 2 view rules: [0-9]+$' "$work/v2-views/godot.log"
 run v2-limit GRC_RIGID3D=2 GRC_LIVE_AUTH=token GRC_RESOURCE_MAX_PAYLOAD_BYTES=4096 RIGID3D_TEST_CASE=limit
 grep -Fxq 'verified payload limit at registration' "$work/v2-limit/godot.log"
 run v2-formats GRC_RIGID3D=2 GRC_LIVE_AUTH=token GRC_RESOURCE_INLINE_MAX_BYTES=0 \

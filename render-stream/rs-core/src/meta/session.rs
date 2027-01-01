@@ -238,6 +238,12 @@ pub(super) fn check_session(ck: &mut Ck, meta: Value, blocks: &mut Vec<BlockDesc
         let i = keys.iter().position(|&k| k == "blocks").unwrap();
         keys.insert(i, "rigid3d");
     }
+    // Without `rigid3d` it is an unknown key.
+    let missing_resources = rigid3d && ck.has_key(meta, "missing_resources");
+    if missing_resources {
+        let i = keys.iter().position(|&k| k == "blocks").unwrap();
+        keys.insert(i, "missing_resources");
+    }
     let loading_previews = ck.has_key(meta, "loading_previews");
     if loading_previews {
         let i = keys.iter().position(|&k| k == "blocks").unwrap();
@@ -262,9 +268,19 @@ pub(super) fn check_session(ck: &mut Ck, meta: Value, blocks: &mut Vec<BlockDesc
         return Err(ck.schema("input_echo must be true"));
     }
     let rigid3d_version = if rigid3d { ck.int(at("rigid3d")) } else { None };
-    let rigid3d_materials = rigid3d_version == Some(i64::from(crate::rigid3d::MATERIALS_VERSION));
+    let rigid3d_browser = rigid3d_version == Some(i64::from(crate::rigid3d::BROWSER_VERSION));
+    let rigid3d_materials = rigid3d_browser
+        || rigid3d_version == Some(i64::from(crate::rigid3d::MATERIALS_VERSION));
+    let rigid3d_missing = if missing_resources {
+        ck.string(at("missing_resources"))
+            .and_then(crate::rigid3d::MissingResources::parse)
+    } else {
+        None
+    };
     if rigid3d
         && ((rigid3d_version != Some(i64::from(crate::rigid3d::VERSION)) && !rigid3d_materials)
+            || missing_resources != rigid3d_browser
+            || rigid3d_missing.is_some() != rigid3d_browser
             || client_tweens
             || input_echo
             || canvas2d
@@ -586,7 +602,7 @@ pub(super) fn check_session(ck: &mut Ck, meta: Value, blocks: &mut Vec<BlockDesc
     {
         return Err(ck.err("rigid3d-grant", "rigid3d requires a live stream with credit window 1"));
     }
-    // Version 2 names its meshes and textures, so they must be fetched over HTTP.
+    // Versions 2 and 3 name their meshes and textures, so they must be fetched over HTTP.
     if rigid3d_materials {
         if resources.inline_max_bytes != 0
             || resources.fetch != "http"
@@ -594,13 +610,13 @@ pub(super) fn check_session(ck: &mut Ck, meta: Value, blocks: &mut Vec<BlockDesc
         {
             return Err(ck.err(
                 "rigid3d-grant",
-                "rigid3d 2 requires HTTP resources with inline_max_bytes 0 and bearer auth",
+                "rigid3d 2 or 3 requires HTTP resources with inline_max_bytes 0 and bearer auth",
             ));
         }
         if resources.payloads != crate::rigid3d::materials::PAYLOADS {
             return Err(ck.err(
                 "rigid3d-grant",
-                "rigid3d 2 requires exactly its four resources.payloads",
+                "rigid3d 2 or 3 requires exactly its four resources.payloads",
             ));
         }
     }
@@ -713,6 +729,7 @@ pub(super) fn check_session(ck: &mut Ck, meta: Value, blocks: &mut Vec<BlockDesc
         canvas2d,
         rigid3d,
         rigid3d_materials,
+        rigid3d_missing,
         loading_previews,
         client_flipbooks,
         viewports,

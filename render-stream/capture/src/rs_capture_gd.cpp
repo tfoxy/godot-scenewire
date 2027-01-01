@@ -670,7 +670,7 @@ bool gd_capture_register(Invoke invoke, bool singleton, std::string *why,
     f.to[kTransform3D] = g_iface.get_variant_to_type_constructor(kTransform3D);
     if (!f.to[kTransform3D]) { *why = "capture-class-unavailable: Transform3D"; return false; }
   }
-  if (set_rigid3d && rigid3d_version == 2) {  // Only version 2's dictionary holds pixel bytes.
+  if (set_rigid3d && rigid3d_version >= 2) {  // Version 1's dictionary holds no pixel bytes.
     f.to[kPackedByteArray] = g_iface.get_variant_to_type_constructor(kPackedByteArray);
     f.destroy[kPackedByteArray] = g_iface.variant_get_ptr_destructor(kPackedByteArray);
     resolve("packed_byte_array_operator_index_const", &f.bytes_at, &missing);

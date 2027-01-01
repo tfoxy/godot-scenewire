@@ -353,7 +353,7 @@ struct LiveConfig {
   bool formation_wait = default_formation_wait();
   // The required canvas2d version (zero when disabled).
   int canvas2d = 0;
-  // The rigid3d version this host was started with, 1 or 2; 0 is off.
+  // The rigid3d version this host was started with, 1 to 3; 0 is off.
   int rigid3d = 0;
   // HC5 sabotage `reorder` (GRC_HC_SABOTAGE=reorder, a test knob, never on the wire): from this
   // frame on, a job sends its transaction before its resource records (0: off).

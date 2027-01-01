@@ -1277,9 +1277,9 @@ std::vector<std::uint8_t> encode_session(const Session &session) {
   m += ",\"resources\":{\"hash\":\"sha256\",";
   // render-stream.md "Session record": "payloads" gains "render-stream-shader/1", sorted ascending:
   // render-stream-mesh/1, render-stream-shader/1, render-stream-texture/1.
-  // A rigid3d version 2 grant adds render-stream-mesh3d/1, in its sorted place.
+  // A rigid3d grant of version 2 or 3 adds render-stream-mesh3d/1, in its sorted place.
   m += "\"payloads\":";
-  if (session.rigid3d == 2) {
+  if (session.rigid3d >= 2) {
     append_json_string_array(m, {kMeshPayloadSchema, rs::rigid3d::materials::kMesh3dPayloadSchema,
                                  kShaderPayloadSchema, kPayloadSchema});
   } else {
@@ -1419,6 +1419,10 @@ std::vector<std::uint8_t> encode_session(const Session &session) {
   if (session.rigid3d) {
     m += ",\"rigid3d\":";
     append_json_int(m, session.rigid3d);
+    if (session.rigid3d == 3) {
+      m += ",\"missing_resources\":";
+      append_json_string(m, session.rigid3d_missing_solid ? "solid" : "omit");
+    }
   }
   if (session.loading_previews) {
     m += ",\"loading_previews\":" + session.loading_previews->json;

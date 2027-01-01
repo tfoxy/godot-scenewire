@@ -110,7 +110,7 @@ fn hello_exact_bytes_and_incompatible_offers() {
     for (key, value) in [
         ("rigid3d", json!(true)),
         ("rigid3d", json!("1")),
-        ("rigid3d", json!(3)),
+        ("rigid3d", json!(4)),
         ("receiverKind", json!("gsw-canvas")),
         ("creditStage", json!("applied")),
         ("creditWindow", json!(2)),
@@ -182,7 +182,7 @@ fn grant_requires_explicit_native_constructor() {
     for (key, value) in [
         ("rigid3d", json!(true)),
         ("rigid3d", json!("1")),
-        ("rigid3d", json!(3)),
+        ("rigid3d", json!(4)),
         ("client_tweens", json!(true)),
         ("input_echo", json!(true)),
         ("loading_previews", json!({"page":16,"region":0})),
