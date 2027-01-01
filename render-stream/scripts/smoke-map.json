@@ -329,13 +329,16 @@
       "exclusive": true
     },
     {
-      "why": "The live rigid 3D host uses capture and the input addon. The runner sends raw track events and decodes both engines' pictures.",
+      "why": "The live rigid 3D host uses capture and the input addon. The runner sends raw track events and decodes both engines' pictures. Its browser run, which hosted CI skips, draws with the 3D browser core; the client's and packages/input's shared files do not start it, because it takes minutes.",
       "paths": [
         "render-stream/capture/src/**",
         "packages/input/godot/addons/gsw_input/**",
         "render-stream/scripts/lib/raw-track-client.ts",
         "render-stream/scripts/lib/gate-minus1-checks.ts",
         "render-stream/web/rigid3d-check/**",
+        "render-stream/web/gsw-rs/**",
+        "packages/render-stream-client/src/world3d.ts",
+        "packages/canvas-rs/rust-prototype/src/canvas_items/world3d*.rs",
         "packages/browser-harness/src/sharp.ts"
       ],
       "reach": ["rigid3d-live"]

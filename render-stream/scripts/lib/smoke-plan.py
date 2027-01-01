@@ -480,12 +480,17 @@ def self_test(m):
     for path in ("render-stream/capture/src/rs_tracks_gd.cpp", "render-stream/fixtures/rigid3d-materials/materials.gd",
                  "packages/input/godot/addons/gsw_input/gsw_input_injector.gd",
                  "render-stream/scripts/lib/raw-track-client.ts", "render-stream/scripts/lib/gate-minus1-checks.ts",
-                 "render-stream/scripts/rigid3d-live.ts", "render-stream/scripts/run-rigid3d-live.sh"):
+                 "render-stream/scripts/rigid3d-live.ts", "render-stream/scripts/run-rigid3d-live.sh",
+                 "render-stream/web/gsw-rs/src/world3d.rs", "packages/render-stream-client/src/world3d.ts",
+                 "packages/canvas-rs/rust-prototype/src/canvas_items/world3d_gl.rs"):
         live = P(path)
         check(f"{path} reaches the live rigid 3D test",
               not live["unmatched"] and {"id": "rigid3d-live", "kind": "rigid3d-live", "phase": "native"} in live["runs"])
         check(f"{path} builds the capture before the live rigid 3D test",
               {"id": "capture-build", "kind": "capture-build", "phase": "setup"} in live["runs"])
+    for path in ("packages/render-stream-client/src/client.ts", "packages/input/src/pointer-capture.ts"):
+        check(f"{path}, shared with 2D clients, does not start the live rigid 3D test",
+              "rigid3d-live" not in P(path)["targets"])
     check("the rigid 3D vectors reach the capture's headless Godot test",
           "capture-build" in P("render-stream/rs-core/test/rigid3d/hello.txt")["targets"])
     for path in ("packages/input/godot/addons/gsw_input/gsw_input_injector.gd",
