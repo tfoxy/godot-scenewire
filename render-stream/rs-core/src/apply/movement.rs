@@ -2,15 +2,16 @@
 //! accepted transaction, but only a successfully applied picture can be queried or moved.
 //! No commands, textures or protocol acknowledgements are copied into this table.
 use super::geom::{self, affine_inverse, mul, xform_point, Rect, Xform};
-use super::overrides::{contains_rect, Override, HIT_INPUT};
-use super::{lower, Applier, IdMap};
-use crate::item_meta::ItemMetaTable;
+use super::overrides::{contains_rect, Override};
+use super::{lower, Applier, IdMap, IdSet};
+use crate::item_meta::{ItemMetaCol, ItemMetaRow, ItemMetaTable};
 use crate::meta::Session;
 use crate::state::{
-    Command, EntryStatus, Id, Item, Parent, ParentKind, ResolvedState, TextureKind,
+    Command, EntryStatus, Id, Item, Parent, ParentKind, ResolvedState, TextureKind, TxDelta,
 };
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
 
 const LIMIT: usize = 64;
 
@@ -22,15 +23,17 @@ enum Query {
 
 // Empty geometry still allows a child's drawing to contribute. Unknown geometry
 // invalidates the entire subtree so callers never receive a partial union.
+#[derive(Clone, Debug, PartialEq)]
 enum Drawing {
     Unknown,
     Known(Option<Rect>),
 }
 
+#[derive(Clone, Debug, PartialEq)]
 struct Node {
     parent: Option<Parent>,
-    children: Vec<Id>,
-    instance: Option<Box<str>>,
+    children: Arc<[Id]>,
+    instance: Option<Arc<str>>,
     epoch: u32,
     local: Xform,
     visible: bool,
@@ -41,20 +44,98 @@ struct Node {
     clip: Option<Rect>,
     alpha: f32,
     z: i64,
-    inherits_z: bool,
+    order: OrderInputs,
+    fallback_rect: bool,
+    rect_inputs: RectInputs,
     attach_order: usize,
     identity: bool,
 }
 
-#[derive(Default)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct OrderInputs {
+    draw_index: i64,
+    z_index: i64,
+    relative: bool,
+    behind: bool,
+    group: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct RectInputs {
+    custom: bool,
+    rect: Rect,
+    clip: bool,
+}
+
+impl RectInputs {
+    fn from_item(item: &Item) -> Self {
+        Self {
+            custom: item.custom_rect,
+            rect: item.custom_rect_rect,
+            clip: item.clip,
+        }
+    }
+
+    fn resolve(
+        &self,
+        state: &ResolvedState,
+        item: &Item,
+        input: bool,
+    ) -> (Rect, Option<Rect>, bool) {
+        // Control sends its box even when disable_visibility_clip is set.
+        // Only the renderer consults the custom_rect flag for draw clipping.
+        let control = self.custom || self.rect != [0.; 4];
+        let fallback = (self.clip && !self.custom) || (input && !control);
+        let content = if fallback {
+            super::ablation::movement_content_rect(state, item)
+        } else {
+            [0.; 4]
+        };
+        (
+            if control { self.rect } else { content },
+            self.clip
+                .then_some(if self.custom { self.rect } else { content }),
+            fallback,
+        )
+    }
+}
+
+impl OrderInputs {
+    fn from_item(item: &Item) -> Self {
+        Self {
+            draw_index: item.draw_index,
+            z_index: item.z_index,
+            relative: item.z_relative,
+            behind: item.behind,
+            group: item
+                .canvas_group
+                .is_some_and(|g| g.fit_empty || !item.commands.list.is_empty()),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Canvas {
+    xform: Xform,
+    items: Arc<[Id]>,
+}
+
+type InstanceIndex = HashMap<Arc<str>, BTreeSet<Id>>;
+type PriorOwners = HashMap<Arc<str>, Option<Id>>;
+
+#[derive(Clone, Debug, Default, PartialEq)]
 struct Picture {
     frame: i64,
     sequence: i64,
     size: [f32; 2],
-    canvases: IdMap<Xform>,
+    viewport: Xform,
+    mask: u32,
+    canvases: BTreeMap<Id, Canvas>,
     nodes: IdMap<Node>,
-    // None is an ambiguous match. Never pick the first of several visual roots.
-    index: HashMap<Box<str>, Option<Id>>,
+    // Keep every holder so removing a duplicate restores its surviving owner.
+    index: InstanceIndex,
+    fallback_rects: IdSet,
+    order_stale: bool,
     // Nonzero host z values that can compete with a raised subtree.
     positive_z: Vec<(Id, Id, i64)>,
 }
@@ -82,10 +163,30 @@ struct Target {
     layers: Vec<(Id, Xform, i64)>,
 }
 
+#[cfg(test)]
+#[derive(Default, Debug, PartialEq, Eq)]
+pub(super) struct MovementWork {
+    pub observed: usize,
+    pub applied: usize,
+    pub captured: usize,
+    pub child_lists_copied: usize,
+    pub names_copied: usize,
+    pub fallback_rects_computed: usize,
+}
+
 #[derive(Default)]
 pub struct Movement {
     epoch: u32,
-    pending: Option<Picture>,
+    latest: Option<Picture>,
+    pending: bool,
+    rebuild_displayed: bool,
+    changed_items: IdSet,
+    changed_canvases: IdSet,
+    capture_dirty: IdSet,
+    capture_all: bool,
+    captured_animated: IdSet,
+    #[cfg(test)]
+    work: MovementWork,
     displayed: Option<Picture>,
     targets: Vec<Target>,
 }
@@ -146,7 +247,7 @@ impl Picture {
             let p = self.nodes.get(&cursor)?.parent?;
             if p.kind == ParentKind::Canvas {
                 path.reverse();
-                return Some((*self.canvases.get(&p.id)?, path));
+                return Some((self.canvases.get(&p.id)?.xform, path));
             }
             cursor = p.id;
         }
@@ -154,7 +255,7 @@ impl Picture {
     }
 
     fn root(&self, instance: &str) -> Option<(Id, u32)> {
-        let id = (*self.index.get(instance)?)?;
+        let id = self.unique_owner(instance)?;
         let (_, path) = self.chain(id)?;
         let generation = path.iter().map(|id| self.nodes[id].epoch).max()?;
         Some((id, generation))
@@ -183,7 +284,7 @@ impl Picture {
                 }
                 out = Some(out.map_or(bounds, |prev| geom::merge(&prev, &bounds)));
             }
-            for child in &n.children {
+            for child in n.children.iter() {
                 let item = self.nodes.get(child)?;
                 if item.host_visible {
                     stack.push((*child, mul(&xf, &item.local)));
@@ -195,7 +296,7 @@ impl Picture {
 
     // Compute the local transform required by Godot and the left factor required by
     // the packed applier. The nearest granted ancestor has already moved the subtree.
-    fn layout(&self, targets: &mut [Target], initial: bool) -> Option<()> {
+    fn layout(&mut self, targets: &mut [Target], initial: bool) -> Option<()> {
         let deltas: IdMap<Xform> = targets.iter().map(|t| (t.id, t.delta)).collect();
         for target in targets.iter_mut() {
             if self.root(&target.instance)? != (target.id, target.generation) {
@@ -241,6 +342,9 @@ impl Picture {
                 return None;
             }
         }
+        if !targets.is_empty() && self.order_stale {
+            self.refresh_order();
+        }
         self.order(targets)
     }
 
@@ -264,7 +368,7 @@ impl Picture {
         });
         let grants: IdMap<_> = targets.iter().map(|t| (t.id, t.raised)).collect();
         let mut canvas = None;
-        let mut owners = HashSet::new();
+        let mut owners = IdSet::default();
         let mut raised = 4097;
         // Allocate raised bands backwards from CANVAS_ITEM_Z_MAX.
         for t in targets.iter_mut().rev() {
@@ -295,7 +399,7 @@ impl Picture {
                 }
                 // A nonzero relative z can equal its parent's only because of
                 // clamping. Reassign the tie explicitly before moving to a new band.
-                if id == t.id || !n.inherits_z {
+                if id == t.id || !(n.order.relative && n.order.z_index == 0) {
                     levels.push(n.z);
                     if id != t.id {
                         t.layers.push((id, n.local, n.z));
@@ -356,7 +460,7 @@ impl Picture {
             if n.input && contains_rect(&n.rect, xform_point(&affine_inverse(&own), point)) {
                 return true;
             }
-            for child in &n.children {
+            for child in n.children.iter() {
                 if all.iter().any(|t| t.id == *child) {
                     continue;
                 }
@@ -399,133 +503,263 @@ impl Node {
     }
 }
 
-impl Movement {
-    /// Called even for a transaction coalesced away before apply. Replacing the latest
-    /// pending picture does not lose a temporary removal, ambiguity or reparent.
-    pub fn observe(&mut self, state: &ResolvedState, meta: &ItemMetaTable, session: &Session) {
-        let v = &session.viewport;
-        self.observe_scene(
-            state,
-            meta,
-            geom::presentation_xform(session),
-            v.presentation_size
-                .unwrap_or(v.logical_size)
-                .map(|v| v as f32),
-            v.canvas_cull_mask as u32,
-        );
+// Resolve the two requested columns once per observation.
+struct MovementMeta<'a> {
+    table: &'a ItemMetaTable,
+    instance: Option<usize>,
+    mouse: Option<usize>,
+}
+
+impl<'a> MovementMeta<'a> {
+    fn new(table: &'a ItemMetaTable) -> Self {
+        Self {
+            table,
+            instance: table
+                .grant
+                .as_ref()
+                .and_then(|g| g.field_column("instance_id")),
+            mouse: table
+                .grant
+                .as_ref()
+                .and_then(|g| g.field_column("mouse_filter")),
+        }
     }
 
-    pub(super) fn observe_scene(
-        &mut self,
+    fn fields(&self, id: Id) -> (Option<&'a str>, bool) {
+        let Some(ItemMetaRow::Node(cells)) = self.table.row(id) else {
+            return (None, false);
+        };
+        let instance = self
+            .instance
+            .and_then(|col| cells.get(col))
+            .and_then(ItemMetaCol::str);
+        let mouse = self
+            .mouse
+            .and_then(|col| cells.get(col))
+            .and_then(ItemMetaCol::uint);
+        (instance, matches!(mouse.map(|v| v as u8 & 3), Some(0 | 1)))
+    }
+}
+
+impl Node {
+    fn from_item(
         state: &ResolvedState,
-        meta: &ItemMetaTable,
-        viewport: Xform,
-        size: [f32; 2],
+        item: &Item,
+        meta: &MovementMeta<'_>,
         mask: u32,
-    ) {
-        // `canvas2d`: the root view's mask, not the one the session started with.
-        let mask = state.root_view.map_or(mask, |v| v.canvas_cull_mask);
-        let previous = self.pending.as_ref().or(self.displayed.as_ref());
-        let mut next = Picture {
-            frame: state.frame,
-            sequence: state.seq,
-            size,
-            ..Picture::default()
-        };
-        let Some(epoch) = self.epoch.checked_add(1) else {
-            // Never wrap an identity into a live generation in this view.
-            self.pending = Some(next);
-            return;
-        };
-        self.epoch = epoch;
-        for canvas in state.canvases.values().filter(|c| c.attached) {
-            next.canvases
-                .insert(canvas.id, mul(&viewport, &canvas.xform));
+        epoch: u32,
+        prior: Option<&Node>,
+    ) -> Self {
+        let (instance, input) = meta.fields(item.id);
+        let epoch = prior
+            .filter(|n| n.instance.as_deref() == instance && n.parent == item.parent)
+            .map_or(epoch, |n| n.epoch);
+        let rect_inputs = RectInputs::from_item(item);
+        let (rect, clip, fallback_rect) = rect_inputs.resolve(state, item, input);
+        Self {
+            parent: item.parent,
+            children: Arc::from(item.children.as_slice()),
+            instance: instance.map(Into::into),
+            epoch,
+            local: item.xform,
+            visible: item.visible && item.visibility_layer & mask != 0,
+            host_visible: item.visible,
+            drawing: Drawing::Unknown,
+            input,
+            rect,
+            clip,
+            alpha: item.modulate[3],
+            z: item.z_index,
+            order: OrderInputs::from_item(item),
+            fallback_rect,
+            rect_inputs,
+            attach_order: 0,
+            identity: item.use_identity_transform,
         }
-        for item in state.items.values() {
-            let id = item.id;
-            let instance = meta.instance_id(id);
-            if let Some(key) = instance {
-                next.index
-                    .entry(key.into())
-                    .and_modify(|v| *v = None)
-                    .or_insert(Some(id));
+    }
+}
+
+fn same_instance(before: Option<&Arc<str>>, after: Option<&Arc<str>>) -> bool {
+    match (before, after) {
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+fn unique_owner(index: &InstanceIndex, instance: &str) -> Option<Id> {
+    let holders = index.get(instance)?;
+    (holders.len() == 1).then(|| *holders.first().unwrap())
+}
+
+fn update_index(
+    index: &mut InstanceIndex,
+    id: Id,
+    before: Option<&Arc<str>>,
+    after: Option<&Arc<str>>,
+    prior_owners: Option<&mut PriorOwners>,
+) {
+    if same_instance(before, after) {
+        return;
+    }
+    // Record the owner before the first edit of each name in this transaction.
+    if let Some(owners) = prior_owners {
+        for key in before.into_iter().chain(after) {
+            owners
+                .entry(key.clone())
+                .or_insert_with(|| unique_owner(index, key));
+        }
+    }
+    if let Some(key) = before {
+        let holders = index.get_mut(key).unwrap();
+        holders.remove(&id);
+        if holders.is_empty() {
+            index.remove(key);
+        }
+    }
+    if let Some(key) = after {
+        index.entry(key.clone()).or_default().insert(id);
+    }
+}
+
+impl Picture {
+    fn unique_owner(&self, instance: &str) -> Option<Id> {
+        unique_owner(&self.index, instance)
+    }
+
+    fn set_node(&mut self, id: Id, mut node: Option<Node>, prior_owners: Option<&mut PriorOwners>) {
+        let old = self.nodes.get(&id);
+        let before = old.and_then(|n| n.instance.as_ref());
+        let after = node.as_ref().and_then(|n| n.instance.as_ref());
+        update_index(&mut self.index, id, before, after, prior_owners);
+        match (old, node.as_mut()) {
+            (Some(old), Some(new)) => {
+                self.order_stale |= old.parent != new.parent
+                    || !Arc::ptr_eq(&old.children, &new.children)
+                    || old.order != new.order;
+                new.z = old.z;
+                new.attach_order = old.attach_order;
             }
-            let prior = previous
-                .and_then(|p| p.nodes.get(&id))
-                .filter(|n| n.instance.as_deref() == instance && n.parent == item.parent);
-            let input = crate::client::hit_filter(meta, id) == Some(HIT_INPUT);
-            // Control sends its box even when disable_visibility_clip is set.
-            // Only the renderer consults the custom_rect flag for draw clipping.
-            let control = item.custom_rect || item.custom_rect_rect != [0.; 4];
-            let content = if (item.clip && !item.custom_rect) || (input && !control) {
-                super::ablation::movement_content_rect(state, item)
+            _ => self.order_stale = true,
+        }
+        let was_fallback = old.is_some_and(|n| n.fallback_rect);
+        let is_fallback = node.as_ref().is_some_and(|n| n.fallback_rect);
+        if was_fallback != is_fallback {
+            if is_fallback {
+                self.fallback_rects.insert(id);
             } else {
-                [0.; 4]
-            };
-            next.nodes.insert(
-                id,
-                Node {
-                    parent: item.parent,
-                    children: item.children.clone(),
-                    instance: instance.map(Into::into),
-                    epoch: prior.map_or(epoch, |n| n.epoch),
-                    local: item.xform,
-                    visible: item.visible && item.visibility_layer & mask != 0,
-                    host_visible: item.visible,
-                    drawing: Drawing::Unknown,
-                    input,
-                    rect: if control {
-                        item.custom_rect_rect
-                    } else {
-                        content
-                    },
-                    clip: item.clip.then_some(if item.custom_rect {
-                        item.custom_rect_rect
-                    } else {
-                        content
-                    }),
-                    alpha: item.modulate[3],
-                    z: item.z_index,
-                    inherits_z: item.z_relative && item.z_index == 0,
-                    attach_order: 0,
-                    identity: item.use_identity_transform,
-                },
+                self.fallback_rects.remove(&id);
+            }
+        }
+        if let Some(node) = node {
+            self.nodes.insert(id, node);
+        } else {
+            self.nodes.remove(&id);
+        }
+    }
+
+    fn set_canvas(&mut self, id: Id, canvas: Option<Canvas>) {
+        self.order_stale |= match (self.canvases.get(&id), canvas.as_ref()) {
+            (Some(old), Some(new)) => !Arc::ptr_eq(&old.items, &new.items),
+            (None, None) => false,
+            _ => true,
+        };
+        if let Some(canvas) = canvas {
+            self.canvases.insert(id, canvas);
+        } else {
+            self.canvases.remove(&id);
+        }
+    }
+
+    fn canvas(
+        state: &ResolvedState,
+        id: Id,
+        viewport: Xform,
+        prior: Option<&Canvas>,
+    ) -> Option<Canvas> {
+        let canvas = state.canvases.get(&id).filter(|c| c.attached)?;
+        Some(Canvas {
+            xform: mul(&viewport, &canvas.xform),
+            items: prior
+                .filter(|p| p.items.as_ref() == canvas.items.as_slice())
+                .map_or_else(|| Arc::from(canvas.items.as_slice()), |p| p.items.clone()),
+        })
+    }
+
+    fn rebuild(
+        mut self,
+        state: &ResolvedState,
+        meta: &MovementMeta<'_>,
+        epoch: u32,
+        previous: Option<&Picture>,
+    ) -> Self {
+        for canvas in state.canvases.values().filter(|c| c.attached) {
+            self.set_canvas(
+                canvas.id,
+                Self::canvas(state, canvas.id, self.viewport, None),
             );
         }
-        // Use the same order as the canvas walk: stable sibling draw index,
-        // behind-parent children, the parent, then the other children. A group
-        // composites its children before attaching its own command.
+        for item in state.items.values() {
+            let prior = previous.and_then(|p| p.nodes.get(&item.id));
+            self.set_node(
+                item.id,
+                Some(Node::from_item(state, item, meta, self.mask, epoch, prior)),
+                None,
+            );
+        }
+        // Advance only an owner that is unique now and was not unique before.
+        for (instance, holders) in &self.index {
+            if holders.len() == 1 {
+                let id = *holders.first().unwrap();
+                if previous.and_then(|p| p.unique_owner(instance)) != Some(id) {
+                    self.nodes.get_mut(&id).unwrap().epoch = epoch;
+                }
+            }
+        }
+        self
+    }
+
+    fn refresh_order(&mut self) {
+        self.order_stale = false;
+        self.positive_z.clear();
+        for node in self.nodes.values_mut() {
+            node.z = node.order.z_index;
+            node.attach_order = 0;
+        }
+        // Stable sibling draw index, behind-parent children, parent, then the
+        // other children. A group composites children before its own command.
         let mut stack = Vec::new();
         let mut ordinal = 0;
         let mut children = Vec::new();
-        let sort = |ids: &mut Vec<Id>| {
-            ids.sort_by_key(|id| state.items.get(id).map(|it| it.draw_index));
-        };
-        for canvas in state.canvases.values().filter(|c| c.attached) {
-            children.clone_from(&canvas.items);
-            sort(&mut children);
+        for (&canvas, c) in &self.canvases {
+            children.clear();
+            children.extend_from_slice(&c.items);
+            children.sort_by_key(|id| self.nodes.get(id).map(|n| n.order.draw_index));
             stack.extend(children.iter().rev().map(|&id| (id, 0, false)));
             while let Some((id, parent_z, attach)) = stack.pop() {
-                let Some(item) = state.items.get(&id) else {
+                let Some(node) = self.nodes.get_mut(&id) else {
                     continue;
                 };
                 if attach {
-                    next.nodes.get_mut(&id).unwrap().attach_order = ordinal;
+                    node.attach_order = ordinal;
                     ordinal += 1;
                     continue;
                 }
-                let z = super::table_view::absolute_z(parent_z, item);
-                next.nodes.get_mut(&id).unwrap().z = z;
+                let z = if node.order.relative {
+                    (parent_z + node.order.z_index)
+                        .clamp(super::table_view::Z_MIN, super::table_view::Z_MAX)
+                } else {
+                    node.order.z_index
+                };
+                node.z = z;
                 if z > 0 {
-                    next.positive_z.push((canvas.id, id, z));
+                    self.positive_z.push((canvas, id, z));
                 }
-                children.clone_from(&item.children);
-                sort(&mut children);
-                let group = item
-                    .canvas_group
-                    .is_some_and(|g| g.fit_empty || !item.commands.list.is_empty());
-                let behind = |id: &Id| group || state.items.get(id).is_some_and(|it| it.behind);
+                children.clear();
+                children.extend_from_slice(&node.children);
+                let group = node.order.group;
+                children.sort_by_key(|id| self.nodes.get(id).map(|n| n.order.draw_index));
+                let behind = |id: &Id| group || self.nodes.get(id).is_some_and(|n| n.order.behind);
                 stack.extend(
                     children
                         .iter()
@@ -543,29 +777,275 @@ impl Movement {
                 );
             }
         }
-        // Advance the surviving root's generation too if a duplicate came and went.
-        for (instance, id) in &next.index {
-            if let Some(id) = id {
-                if previous.and_then(|p| p.index.get(instance)) != Some(&Some(*id)) {
-                    next.nodes.get_mut(id).unwrap().epoch = epoch;
+    }
+}
+
+impl Movement {
+    /// Called even for a transaction coalesced away before apply. None for
+    /// meta_ids denotes a full item_meta record; an empty slice means no changed rows.
+    pub fn observe(
+        &mut self,
+        state: &ResolvedState,
+        delta: &TxDelta,
+        meta: &ItemMetaTable,
+        meta_ids: Option<&[Id]>,
+        session: &Session,
+    ) {
+        let v = &session.viewport;
+        self.observe_scene(
+            state,
+            delta,
+            meta,
+            meta_ids,
+            geom::presentation_xform(session),
+            v.presentation_size
+                .unwrap_or(v.logical_size)
+                .map(|v| v as f32),
+            v.canvas_cull_mask as u32,
+        );
+    }
+
+    pub(super) fn observe_scene(
+        &mut self,
+        state: &ResolvedState,
+        delta: &TxDelta,
+        meta: &ItemMetaTable,
+        meta_ids: Option<&[Id]>,
+        viewport: Xform,
+        size: [f32; 2],
+        mask: u32,
+    ) {
+        // canvas2d: the root view's mask can change after the session starts.
+        let mask = state.root_view.map_or(mask, |v| v.canvas_cull_mask);
+        self.pending = true;
+        // Texture kind and canvas diffuse can change whether any command is supported.
+        self.capture_all |=
+            !delta.textures_upserted.is_empty() || !delta.textures_removed.is_empty();
+        let header = Picture {
+            frame: state.frame,
+            sequence: state.seq,
+            size,
+            viewport,
+            mask,
+            ..Picture::default()
+        };
+        let Some(epoch) = self.epoch.checked_add(1) else {
+            // Never wrap an identity into a live generation in this view.
+            self.latest = Some(header);
+            self.rebuild_displayed = true;
+            return;
+        };
+        self.epoch = epoch;
+        let meta = MovementMeta::new(meta);
+        let rebuild = delta.full
+            || meta_ids.is_none()
+            || self
+                .latest
+                .as_ref()
+                .is_none_or(|p| p.mask != mask || Some(p.sequence) != state.seq.checked_sub(1));
+        if rebuild {
+            let picture = header.rebuild(state, &meta, epoch, self.latest.as_ref());
+            #[cfg(test)]
+            {
+                self.work.observed += picture.nodes.len();
+                self.work.child_lists_copied += picture.nodes.len();
+                self.work.names_copied += picture
+                    .nodes
+                    .values()
+                    .filter(|node| node.instance.is_some())
+                    .count();
+                self.work.fallback_rects_computed += picture.fallback_rects.len();
+            }
+            self.latest = Some(picture);
+            self.rebuild_displayed = true;
+            self.changed_items.clear();
+            self.changed_canvases.clear();
+            return;
+        }
+        let latest = self.latest.as_mut().unwrap();
+        let mut canvases: IdSet = delta
+            .canvases_upserted
+            .iter()
+            .chain(&delta.canvases_removed)
+            .copied()
+            .collect();
+        if latest.viewport != viewport {
+            canvases.extend(latest.canvases.keys().copied());
+        }
+        for id in canvases {
+            let canvas = Picture::canvas(state, id, viewport, latest.canvases.get(&id));
+            latest.set_canvas(id, canvas);
+            self.changed_canvases.insert(id);
+        }
+        latest.frame = state.frame;
+        latest.sequence = state.seq;
+        latest.viewport = viewport;
+        latest.size = size;
+        let meta_ids: IdSet = meta_ids.unwrap().iter().copied().collect();
+        let mut ids: IdSet = delta
+            .items_upserted
+            .iter()
+            .chain(&delta.items_removed)
+            .chain(&delta.items_commands)
+            .chain(&meta_ids)
+            .copied()
+            .collect();
+        let resources_changed = delta.movement_resources_changed();
+        if resources_changed {
+            ids.extend(&latest.fallback_rects);
+        }
+        let mut prior_owners = PriorOwners::new();
+        for id in ids {
+            #[cfg(test)]
+            {
+                self.work.observed += 1;
+            }
+            let item = state.items.get(&id);
+            if let (Some(node), Some(item)) = (latest.nodes.get_mut(&id), item) {
+                let mut previous_instance = None;
+                let mut input_changed = false;
+                if meta_ids.contains(&id) {
+                    let (instance, input) = meta.fields(id);
+                    if node.instance.as_deref() != instance {
+                        previous_instance = Some(std::mem::replace(
+                            &mut node.instance,
+                            instance.map(Arc::from),
+                        ));
+                        node.epoch = epoch;
+                        #[cfg(test)]
+                        {
+                            self.work.names_copied += usize::from(instance.is_some());
+                        }
+                    }
+                    input_changed = node.input != input;
+                    node.input = input;
                 }
+                if node.parent != item.parent {
+                    node.parent = item.parent;
+                    node.epoch = epoch;
+                    latest.order_stale = true;
+                }
+                if node.children.as_ref() != item.children.as_slice() {
+                    node.children = Arc::from(item.children.as_slice());
+                    latest.order_stale = true;
+                    #[cfg(test)]
+                    {
+                        self.work.child_lists_copied += 1;
+                    }
+                }
+                let order = OrderInputs::from_item(item);
+                if node.order != order {
+                    node.order = order;
+                    latest.order_stale = true;
+                }
+                let rect_inputs = RectInputs::from_item(item);
+                if input_changed
+                    || node.rect_inputs != rect_inputs
+                    || (node.fallback_rect
+                        && (resources_changed || delta.items_commands.binary_search(&id).is_ok()))
+                {
+                    let (rect, clip, fallback) = rect_inputs.resolve(state, item, node.input);
+                    node.rect_inputs = rect_inputs;
+                    node.rect = rect;
+                    node.clip = clip;
+                    #[cfg(test)]
+                    {
+                        self.work.fallback_rects_computed += usize::from(fallback);
+                    }
+                    if node.fallback_rect != fallback {
+                        node.fallback_rect = fallback;
+                        if fallback {
+                            latest.fallback_rects.insert(id);
+                        } else {
+                            latest.fallback_rects.remove(&id);
+                        }
+                    }
+                }
+                node.local = item.xform;
+                node.visible = item.visible && item.visibility_layer & mask != 0;
+                node.host_visible = item.visible;
+                node.alpha = item.modulate[3];
+                node.identity = item.use_identity_transform;
+                if let Some(before) = previous_instance.as_ref() {
+                    update_index(
+                        &mut latest.index,
+                        id,
+                        before.as_ref(),
+                        node.instance.as_ref(),
+                        Some(&mut prior_owners),
+                    );
+                }
+            } else {
+                let node = item.map(|item| Node::from_item(state, item, &meta, mask, epoch, None));
+                #[cfg(test)]
+                if let Some(node) = &node {
+                    self.work.child_lists_copied += 1;
+                    self.work.names_copied += usize::from(node.instance.is_some());
+                    self.work.fallback_rects_computed += usize::from(node.fallback_rect);
+                }
+                latest.set_node(id, node, Some(&mut prior_owners));
+            }
+            self.changed_items.insert(id);
+        }
+        for (key, before) in prior_owners {
+            if let Some(id) = latest.unique_owner(&key).filter(|id| Some(*id) != before) {
+                #[cfg(test)]
+                {
+                    self.work.observed += 1;
+                }
+                latest.nodes.get_mut(&id).unwrap().epoch = epoch;
+                self.changed_items.insert(id);
             }
         }
-        self.pending = Some(next);
     }
 
     pub fn applied(&mut self) {
-        if let Some(next) = self.pending.take() {
-            if next.layout(&mut self.targets, false).is_none() {
-                self.clear();
+        if !std::mem::take(&mut self.pending) {
+            return;
+        }
+        let latest = self.latest.as_ref().unwrap();
+        if std::mem::take(&mut self.rebuild_displayed) {
+            #[cfg(test)]
+            {
+                self.work.applied += latest.nodes.len();
             }
-            self.displayed = Some(next);
+            self.displayed = Some(latest.clone());
+            self.capture_all = true;
+            self.changed_items.clear();
+            self.changed_canvases.clear();
+        } else {
+            let displayed = self.displayed.as_mut().unwrap();
+            displayed.frame = latest.frame;
+            displayed.sequence = latest.sequence;
+            displayed.size = latest.size;
+            displayed.viewport = latest.viewport;
+            displayed.mask = latest.mask;
+            for id in self.changed_items.drain() {
+                #[cfg(test)]
+                {
+                    self.work.applied += 1;
+                }
+                self.capture_dirty.insert(id);
+                displayed.set_node(id, latest.nodes.get(&id).cloned(), None);
+            }
+            for id in self.changed_canvases.drain() {
+                displayed.set_canvas(id, latest.canvases.get(&id).cloned());
+            }
+        }
+        if self
+            .displayed
+            .as_mut()
+            .unwrap()
+            .layout(&mut self.targets, false)
+            .is_none()
+        {
+            self.clear();
         }
     }
 
     /// Freeze the applied command geometry, without retaining any command or
     /// texture buffers. Both adapters exclude payload-dependent geometry.
-    pub fn capture_bounds(
+    fn capture_bounds(
         &mut self,
         state: &ResolvedState,
         animated: impl Iterator<Item = Id>,
@@ -578,9 +1058,25 @@ impl Movement {
         else {
             return;
         };
-        for (id, node) in &mut p.nodes {
+        let animated: IdSet = animated.collect();
+        if std::mem::take(&mut self.capture_all) {
+            self.capture_dirty.extend(p.nodes.keys().copied());
+        }
+        self.capture_dirty.extend(self.captured_animated.drain());
+        self.capture_dirty.extend(&animated);
+        for id in self.capture_dirty.drain() {
+            #[cfg(test)]
+            {
+                self.work.captured += 1;
+            }
+            let Some(node) = p.nodes.get_mut(&id) else {
+                continue;
+            };
             node.drawing = Drawing::Unknown;
-            let Some(item) = state.items.get(id) else {
+            if animated.contains(&id) {
+                continue;
+            }
+            let Some(item) = state.items.get(&id) else {
                 continue;
             };
             let unsupported = item.commands.list.iter().any(|cmd| {
@@ -613,11 +1109,29 @@ impl Movement {
                 Drawing::Known(drawn(item))
             };
         }
-        for id in animated {
-            if let Some(node) = p.nodes.get_mut(&id) {
-                node.drawing = Drawing::Unknown;
-            }
+        self.captured_animated = animated;
+    }
+
+    /// A fresh web applier has no prior lowering history. Enable tracking before it applies.
+    pub fn track_web_bounds(&mut self, applier: &mut Applier) {
+        if applier.movement_bounds_dirty.is_none() {
+            applier.movement_bounds_dirty = Some(IdSet::default());
+            self.capture_all = true;
         }
+    }
+
+    /// Relowerings outside a transaction remain dirty until the next capture.
+    pub fn capture_web_bounds(
+        &mut self,
+        state: &ResolvedState,
+        animated: impl Iterator<Item = Id>,
+        applier: &mut Applier,
+    ) {
+        use super::overrides::PickSource;
+        if let Some(ids) = &mut applier.movement_bounds_dirty {
+            self.capture_dirty.extend(ids.drain());
+        }
+        self.capture_bounds(state, animated, |item| applier.drawn_rect(item.id));
     }
 
     /// Native apply issues RenderingServer calls and retains no packed draw
@@ -626,8 +1140,10 @@ impl Movement {
         &mut self,
         state: &ResolvedState,
         animated: impl Iterator<Item = Id>,
+        textures_changed: bool,
         available: impl Fn(Id) -> bool,
     ) {
+        self.capture_all |= textures_changed;
         let tables = AppliedTextures {
             state,
             available: &available,
@@ -642,6 +1158,46 @@ impl Movement {
             );
             (!scratch.draws.is_empty()).then_some(scratch.rect)
         });
+    }
+
+    #[cfg(test)]
+    pub(super) fn shared_node_data(&self, id: Id) -> (Arc<[Id]>, Arc<str>) {
+        let latest = &self.latest.as_ref().unwrap().nodes[&id];
+        let displayed = &self.displayed.as_ref().unwrap().nodes[&id];
+        assert!(Arc::ptr_eq(&latest.children, &displayed.children));
+        assert!(same_instance(
+            latest.instance.as_ref(),
+            displayed.instance.as_ref()
+        ));
+        (
+            latest.children.clone(),
+            latest.instance.as_ref().unwrap().clone(),
+        )
+    }
+
+    #[cfg(test)]
+    pub(super) fn take_work(&mut self) -> MovementWork {
+        std::mem::take(&mut self.work)
+    }
+
+    #[cfg(test)]
+    pub(super) fn assert_matches(&self, reference: &Self) {
+        let normalize = |picture: &Option<Picture>| {
+            picture.clone().map(|mut p| {
+                p.refresh_order();
+                p
+            })
+        };
+        assert_eq!(
+            normalize(&self.latest),
+            normalize(&reference.latest),
+            "latest picture"
+        );
+        assert_eq!(
+            normalize(&self.displayed),
+            normalize(&reference.displayed),
+            "displayed picture"
+        );
     }
 
     pub fn picture(&self) -> Value {
@@ -674,7 +1230,7 @@ impl Movement {
             return json!([]);
         };
         let mut roots = Vec::new();
-        let mut seen = HashSet::new();
+        let mut seen = IdSet::default();
         for instance in ids {
             let Some(key) = name(instance) else {
                 return json!([]);
@@ -711,11 +1267,11 @@ impl Movement {
         Value::Array(roots)
     }
 
-    fn parse(&self, frame: i64, rows: &Value) -> Option<Vec<Target>> {
-        let p = self.displayed.as_ref().filter(|p| p.frame == frame)?;
+    fn parse(&mut self, frame: i64, rows: &Value) -> Option<Vec<Target>> {
+        let p = self.displayed.as_mut().filter(|p| p.frame == frame)?;
         let rows = rows.as_array().filter(|a| a.len() <= LIMIT)?;
         let mut targets = Vec::with_capacity(rows.len());
-        let mut items = HashSet::new();
+        let mut items = IdSet::default();
         let mut handles = HashSet::new();
         let mut raised_groups = HashSet::new();
         for row in rows {
@@ -790,7 +1346,14 @@ impl Movement {
     }
 
     pub fn invalidate(&mut self) {
-        self.pending = None;
+        self.latest = None;
+        self.pending = false;
+        self.rebuild_displayed = false;
+        self.changed_items.clear();
+        self.changed_canvases.clear();
+        self.capture_dirty.clear();
+        self.capture_all = false;
+        self.captured_animated.clear();
         self.displayed = None;
         self.clear();
     }

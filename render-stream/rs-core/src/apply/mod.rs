@@ -93,6 +93,7 @@ use table_view::*;
 /// per cent of a walk); nothing depends on their iteration order. G7o3: the mesh residency and
 /// the texture names too.
 pub(crate) type IdMap<V> = HashMap<Id, V, BuildHasherDefault<crate::validate::IdHasher>>;
+type IdSet = HashSet<Id, BuildHasherDefault<crate::validate::IdHasher>>;
 type IntegerBuild = BuildHasherDefault<gsw_canvas_draw_list::integer_hash::IntegerHasher>;
 type IntegerIdSet = HashSet<Id, IntegerBuild>;
 
@@ -993,6 +994,8 @@ pub struct Applier {
     /// I1: moves when an item record is created or freed or an item is re-lowered
     /// ([`Applier::items_epoch`]).
     items_epoch: u64,
+    // Only movement-enabled receivers retain relowered IDs until their next capture.
+    movement_bounds_dirty: Option<IdSet>,
     /// G7o2: the previous assembly's buffers, reused (and compared) by the next.
     spare_indices: Vec<u32>,
     spare_draws: Vec<Draw>,
@@ -1262,6 +1265,7 @@ impl Applier {
             meshes: meshes::MeshResidency::default(),
             serial: 0,
             items_epoch: 0,
+            movement_bounds_dirty: None,
             spare_indices: Vec::new(),
             spare_draws: Vec::new(),
             spare: Spare::default(),

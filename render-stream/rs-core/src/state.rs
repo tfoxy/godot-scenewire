@@ -256,6 +256,25 @@ pub struct TxDelta {
 }
 
 impl TxDelta {
+    /// Resource tables read by movement's content-rectangle lowering.
+    pub(crate) fn movement_resources_changed(&self) -> bool {
+        self.defaults_changed
+            || [
+                &self.textures_upserted,
+                &self.textures_removed,
+                &self.meshes_upserted,
+                &self.meshes_removed,
+                &self.multimeshes_upserted,
+                &self.multimeshes_removed,
+                &self.skeletons_upserted,
+                &self.skeletons_removed,
+                &self.particles_upserted,
+                &self.particles_removed,
+            ]
+            .iter()
+            .any(|ids| !ids.is_empty())
+    }
+
     pub fn clear(&mut self) {
         *self = TxDelta::default();
     }

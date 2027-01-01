@@ -22,6 +22,7 @@ impl GswRs {
         };
         if let Some(m) = self.movement.as_mut() {
             m.applied();
+            m.track_web_bounds(a);
             let ratio = self.presentation_viewport.map_or([1., 1.], |p| backing_ratio(a.viewport(), &p));
             if let Err(error) = static_background::install_movement(self.static_background.as_ref(), Some(v), m, a, ratio) {
                 self.error = error;
@@ -48,9 +49,8 @@ impl GswRs {
             a.apply(v.state(), v.delta(), &self.payloads).clone()
         };
         if let Some(m) = self.movement.as_mut() {
-            use render_stream_core::apply::overrides::PickSource;
             // Lowered bounds are item-local; Movement applies its own presentation transform.
-            m.capture_bounds(v.state(), v.flipbook_begins().map(|b| b.item), |item| a.drawn_rect(item.id));
+            m.capture_web_bounds(v.state(), v.flipbook_begins().map(|b| b.item), a);
         }
         if self.opts.policy.shader_time == ShaderTime::Pinned && self.pinned_shader_time.is_none() {
             self.pinned_shader_time = v.state().shader_time.map(|time| time as f32);

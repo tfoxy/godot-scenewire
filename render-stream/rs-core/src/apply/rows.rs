@@ -168,6 +168,9 @@ impl Applier {
         it: &Item,
         tables: &TableView<'_>,
     ) -> (Lowered, TexDraws, Vec<(Id, i64)>) {
+        if let Some(ids) = &mut self.movement_bounds_dirty {
+            ids.insert(it.id);
+        }
         let t = prof::start();
         let mut spare = std::mem::take(&mut self.spare);
         spare.lowered.lighting = self.lighting_enabled;

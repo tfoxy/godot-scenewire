@@ -296,6 +296,7 @@ impl Planner {
         ops: &mut OpBuf,
     ) -> Vec<Hash> {
         self.cancel_failed_bake(failed, ops);
+        self.movement_textures_changed |= !failed.is_empty();
         let ops_before = ops.rs_calls;
         let mut refused = Vec::new();
         let mut lost: BTreeSet<Id> = BTreeSet::new();
@@ -978,6 +979,8 @@ impl Planner {
         {
             texture_rid_lost.extend(self.changed_awaited_channels(st));
         }
+        self.movement_textures_changed |=
+            tex_rid_changed || !uploads.is_empty() || !texture_rid_lost.is_empty();
 
         // Meshes.
         self.apply_meshes(

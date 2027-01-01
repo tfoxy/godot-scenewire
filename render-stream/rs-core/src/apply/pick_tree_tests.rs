@@ -823,9 +823,9 @@ fn movement_uses_the_drawn_presentation_for_every_host_window() {
         session.viewport.host_window_size = window;
         session.host_final_xform = final_xform;
         let mut m = movement::Movement::default();
-        m.observe(&scene, &meta, &session);
+        m.observe(&scene, &TxDelta::default(), &meta, None, &session);
         m.applied();
-        m.capture_native_bounds(&scene, std::iter::empty(), |_| true);
+        m.capture_native_bounds(&scene, std::iter::empty(), false, |_| true);
         let pose = geom::mul(&factor, &at(540., 840.));
         assert_eq!(
             m.poses(&ids)[0]["pose"],
@@ -905,7 +905,15 @@ fn retained_movement_replays_applied_pictures_and_coalesced_identity_breaks() {
     }
     let mut m = movement::Movement::default();
     let observe = |m: &mut movement::Movement, scene: &ResolvedState, meta: &ItemMetaTable| {
-        m.observe_scene(scene, meta, geom::IDENTITY, [640., 360.], u32::MAX);
+        m.observe_scene(
+            scene,
+            &TxDelta::default(),
+            meta,
+            None,
+            geom::IDENTITY,
+            [640., 360.],
+            u32::MAX,
+        );
     };
     observe(&mut m, &scene, &meta);
     assert_eq!(m.picture(), json!({}));
@@ -1059,7 +1067,15 @@ fn movement_requires_visible_input_geometry_and_a_representable_order() {
     }
     let mut m = movement::Movement::default();
     let apply_scene = |m: &mut movement::Movement, scene: &ResolvedState, meta: &ItemMetaTable| {
-        m.observe_scene(scene, meta, geom::IDENTITY, [640., 360.], u32::MAX);
+        m.observe_scene(
+            scene,
+            &TxDelta::default(),
+            meta,
+            None,
+            geom::IDENTITY,
+            [640., 360.],
+            u32::MAX,
+        );
         m.applied();
     };
     apply_scene(&mut m, &s, &meta);
@@ -1081,7 +1097,8 @@ fn movement_requires_visible_input_geometry_and_a_representable_order() {
     let native: Vec<_> = m.native().collect();
     assert_eq!(native[0].2, Some(4096));
     assert_eq!(
-        native[1].2, Some(4095),
+        native[1].2,
+        Some(4095),
         "absolute-z decoration stays below its raised root"
     );
     let mut a = applied(&s, &[(2, STOP)], Some(PickOrder::Tree));
@@ -1195,7 +1212,15 @@ fn movement_ordinary_grants_keep_host_stacking_and_pick_order() {
     s.frame = 1;
     let mut m = movement::Movement::default();
     let observe = |m: &mut movement::Movement, s: &ResolvedState| {
-        m.observe_scene(s, &meta, geom::IDENTITY, [640., 360.], u32::MAX);
+        m.observe_scene(
+            s,
+            &TxDelta::default(),
+            &meta,
+            None,
+            geom::IDENTITY,
+            [640., 360.],
+            u32::MAX,
+        );
         m.applied();
     };
     observe(&mut m, &s);
@@ -1212,7 +1237,21 @@ fn movement_ordinary_grants_keep_host_stacking_and_pick_order() {
         "inherited z 10 is above sibling z 5"
     );
     s.items.get_mut(&10).unwrap().z_index = 0;
-    observe(&mut m, &s);
+    s.seq += 1;
+    m.observe_scene(
+        &s,
+        &TxDelta {
+            seq: s.seq,
+            items_upserted: vec![10],
+            ..Default::default()
+        },
+        &meta,
+        Some(&[]),
+        geom::IDENTITY,
+        [640., 360.],
+        u32::MAX,
+    );
+    m.applied();
     assert_eq!(
         m.pick(1., 1.)["handle"],
         "2",
@@ -1306,13 +1345,21 @@ fn movement_bounds_follow_applied_commands_even_under_a_hidden_root() {
     }
     let mut movement = movement::Movement::default();
     let observe = |m: &mut movement::Movement, scene: &ResolvedState| {
-        m.observe_scene(scene, &meta, geom::IDENTITY, [640., 360.], 1);
+        m.observe_scene(
+            scene,
+            &TxDelta::default(),
+            &meta,
+            None,
+            geom::IDENTITY,
+            [640., 360.],
+            1,
+        );
     };
     let ids = json!(["1", "2", "3"]);
     observe(&mut movement, &scene);
     assert_eq!(movement.bounds(&ids), json!([]));
     movement.applied();
-    movement.capture_native_bounds(&scene, std::iter::empty(), |_| true);
+    movement.capture_native_bounds(&scene, std::iter::empty(), false, |_| true);
     let initial = movement.bounds(&ids);
     assert_eq!(initial[0]["bounds"], json!([0., 0., 80., 50.]));
     assert_eq!(initial[2]["bounds"], json!([0., 0., 5., 5.]));
@@ -1334,7 +1381,7 @@ fn movement_bounds_follow_applied_commands_even_under_a_hidden_root() {
     observe(&mut movement, &scene);
     assert_eq!(movement.bounds(&ids), initial);
     movement.applied();
-    movement.capture_native_bounds(&scene, std::iter::empty(), |_| true);
+    movement.capture_native_bounds(&scene, std::iter::empty(), false, |_| true);
     assert_eq!(
         movement.bounds(&ids)[0]["bounds"],
         json!([0., 0., 100., 50.])
@@ -1344,11 +1391,11 @@ fn movement_bounds_follow_applied_commands_even_under_a_hidden_root() {
     scene.items.get_mut(&4).unwrap().visible = true;
     observe(&mut movement, &scene);
     movement.applied();
-    movement.capture_native_bounds(&scene, std::iter::empty(), |_| true);
+    movement.capture_native_bounds(&scene, std::iter::empty(), false, |_| true);
     let rows = movement.bounds(&ids);
     assert_eq!(rows.as_array().unwrap().len(), 2);
     assert_eq!(rows[0]["instanceId"], "2");
-    movement.capture_native_bounds(&scene, std::iter::once(2), |_| true);
+    movement.capture_native_bounds(&scene, std::iter::once(2), false, |_| true);
     assert_eq!(movement.bounds(&ids), json!([initial[2]]));
     movement.invalidate();
     assert_eq!(movement.bounds(&ids), json!([]));
@@ -1357,7 +1404,14 @@ fn movement_bounds_follow_applied_commands_even_under_a_hidden_root() {
 #[test]
 fn movement_culls_with_the_root_views_mask() {
     use crate::item_meta::{ItemMetaCol, ItemMetaGrant, ItemMetaRow, ItemMetaTable};
-    let mut scene = state(vec![control(1, in_canvas(CANVAS), 0, at(10., 20.), [80., 50.], true)]);
+    let mut scene = state(vec![control(
+        1,
+        in_canvas(CANVAS),
+        0,
+        at(10., 20.),
+        [80., 50.],
+        true,
+    )]);
     scene.items.get_mut(&1).unwrap().visibility_layer = 2;
     let mut meta = ItemMetaTable {
         grant: Some(ItemMetaGrant {
@@ -1380,7 +1434,15 @@ fn movement_culls_with_the_root_views_mask() {
         "drawn":[1,0,0,1,10,20],"raised":false}]);
     let picks = |scene: &ResolvedState, mask: u32| {
         let mut m = movement::Movement::default();
-        m.observe_scene(scene, &meta, geom::IDENTITY, [640., 360.], mask);
+        m.observe_scene(
+            scene,
+            &TxDelta::default(),
+            &meta,
+            None,
+            geom::IDENTITY,
+            [640., 360.],
+            mask,
+        );
         m.applied();
         assert!(m.replace(scene.frame, &rows));
         m.pick(50., 40.)["handle"] == "target"
@@ -1399,4 +1461,338 @@ fn movement_culls_with_the_root_views_mask() {
     assert!(!picks(&scene, u32::MAX));
     scene.root_view = view(2);
     assert!(picks(&scene, 1));
+}
+
+// Catches stale retained records, including generation changes hidden in a
+// coalesced picture, and stale content rectangles and stable attachment order.
+#[test]
+fn movement_delta_matches_full_rebuild_across_skipped_pictures() {
+    use crate::item_meta::{ItemMetaCol, ItemMetaGrant, ItemMetaRow, ItemMetaTable};
+    use serde_json::json;
+
+    for seed in [13u32, 729, 0xabcd] {
+        let mut random = seed;
+        let mut next = || {
+            random = random.wrapping_mul(1664525).wrapping_add(1013904223);
+            random
+        };
+        let mut child = node(2, in_item(1), 0, geom::IDENTITY, None, None);
+        child.commands.list.push(Command::TextureRect {
+            tex: Some(10),
+            tile: false,
+            transpose: false,
+            rect: [0., 0., 20., 30.],
+            modulate: [1.; 4],
+        });
+        child.clip = true;
+        let mut scene = state(vec![
+            control(1, in_canvas(CANVAS), 0, geom::IDENTITY, [20., 30.], true),
+            child,
+            control(3, in_canvas(CANVAS), 0, geom::IDENTITY, [20., 30.], true),
+        ]);
+        let mut meta = ItemMetaTable {
+            grant: Some(ItemMetaGrant {
+                fields: vec!["mouse_filter".into(), "instance_id".into()],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let row = |instance: u32, mouse| {
+            ItemMetaRow::Node(Box::new([
+                ItemMetaCol::Uint(mouse),
+                ItemMetaCol::Str(instance.to_string().into()),
+            ]))
+        };
+        for id in 1..=3 {
+            meta.rows.insert(id, row(id, 0));
+        }
+
+        let mut retained = movement::Movement::default();
+        let mut reference = movement::Movement::default();
+        let mut mask = 1;
+        let mut viewport = geom::IDENTITY;
+        let mut texture_available = true;
+        for step in 0..=120 {
+            let mut delta = TxDelta {
+                seq: scene.seq + 1,
+                ..Default::default()
+            };
+            let mut rows = Vec::new();
+            let mut full_meta = false;
+            match step % 12 {
+                0 => {
+                    delta.full = true;
+                    // Change a cull mask on some full and non-full observations.
+                    if next() & 4 != 0 {
+                        mask ^= 2;
+                    }
+                }
+                1 => {
+                    // Duplicate the ancestor of item 2. Its own generation must
+                    // remain valid when ambiguity first appears.
+                    scene.items.insert(
+                        4,
+                        control(4, in_canvas(CANVAS), 0, geom::IDENTITY, [5., 5.], true),
+                    );
+                    scene.canvases.get_mut(&CANVAS).unwrap().items.push(4);
+                    meta.rows.insert(4, row(1, 0));
+                    rows.push(4);
+                    delta.items_upserted.push(4);
+                    delta.canvases_upserted.push(CANVAS);
+                }
+                2 => {
+                    scene.items.remove(&4);
+                    scene
+                        .canvases
+                        .get_mut(&CANVAS)
+                        .unwrap()
+                        .items
+                        .retain(|&id| id != 4);
+                    meta.rows.remove(&4);
+                    delta.items_removed.push(4);
+                    // A merged superset may list the same id in both lists.
+                    delta.items_upserted.push(4);
+                    delta.canvases_upserted.push(CANVAS);
+                }
+                3 | 4 => {
+                    let old = scene.items[&2].parent.unwrap().id;
+                    let parent = if old == 1 { 3 } else { 1 };
+                    scene.items.get_mut(&old).unwrap().children.clear();
+                    scene.items.get_mut(&parent).unwrap().children.push(2);
+                    scene.items.get_mut(&2).unwrap().parent = Some(in_item(parent));
+                    delta.items_upserted.extend([1, 2, 3]);
+                }
+                5 => {
+                    meta.rows.insert(3, row(3 + next() % 2, next() % 3));
+                    rows.push(3);
+                    // Availability can change while the texture entry stays the same.
+                    texture_available = !texture_available;
+                }
+                6 => {
+                    if scene.textures.contains_key(&10) {
+                        scene.textures.remove(&10);
+                        delta.textures_removed.push(10);
+                    } else {
+                        let kind = if next() & 8 == 0 {
+                            TextureKind::Image
+                        } else {
+                            TextureKind::Proxy
+                        };
+                        let mut texture = super::surface_tests::texture(10, kind, None, None);
+                        texture.width = 16;
+                        texture.height = 16;
+                        scene.textures.insert(10, texture);
+                        delta.textures_upserted.push(10);
+                    }
+                }
+                7 => {
+                    let id = 1 + next() % 3;
+                    let item = scene.items.get_mut(&id).unwrap();
+                    item.draw_index = i64::from(next() % 3);
+                    item.z_index = i64::from(next() % 8);
+                    item.z_relative = next() & 4 != 0;
+                    item.behind = next() & 8 != 0;
+                    item.xform[4] = (next() % 80) as f32;
+                    match &mut item.commands.list[0] {
+                        Command::Rect { rect, .. } | Command::TextureRect { rect, .. } => {
+                            rect[2] = (1 + next() % 40) as f32;
+                        }
+                        _ => unreachable!(),
+                    }
+                    delta.items_upserted.push(id);
+                    delta.items_commands.push(id);
+                }
+                8 => {
+                    mask ^= 1;
+                    viewport[4] = (next() % 17) as f32;
+                }
+                9 => {
+                    full_meta = true;
+                    meta.rows.insert(1, row(1, next() % 3));
+                }
+                10 => {
+                    // Simulate accept succeeding before an adapter error skips observe.
+                    delta.seq += 1;
+                    scene.items.get_mut(&1).unwrap().xform[5] += 5.;
+                }
+                _ => {
+                    scene.canvases.get_mut(&CANVAS).unwrap().items.reverse();
+                    delta.canvases_upserted.push(CANVAS);
+                }
+            }
+            scene.seq = delta.seq;
+            scene.frame += 1;
+            let prior = retained.roots(&json!(["2"]));
+            retained.observe_scene(
+                &scene,
+                &delta,
+                &meta,
+                (!full_meta).then_some(rows.as_slice()),
+                viewport,
+                [640., 360.],
+                mask,
+            );
+            reference.observe_scene(&scene, &delta, &meta, None, viewport, [640., 360.], mask);
+            retained.assert_matches(&reference);
+            // Draw the duplicate transition in one cycle, coalesce it in another.
+            if step % 12 != 1 || step % 24 == 1 {
+                retained.applied();
+                reference.applied();
+                let animated = (step % 7 == 0).then_some(2);
+                retained.capture_native_bounds(
+                    &scene,
+                    animated.into_iter(),
+                    step % 12 == 5,
+                    |_| texture_available,
+                );
+                reference.capture_native_bounds(&scene, animated.into_iter(), true, |_| {
+                    texture_available
+                });
+                if step % 24 == 1 {
+                    assert_eq!(retained.roots(&json!(["2"])), prior);
+                }
+            }
+            retained.assert_matches(&reference);
+        }
+    }
+}
+
+// Catches any return to rebuilding, copying or capturing the whole picture
+// for a one-item delta, without relying on machine timing.
+#[test]
+fn movement_single_item_delta_visits_only_changed_nodes() {
+    use crate::item_meta::{ItemMetaCol, ItemMetaGrant, ItemMetaRow, ItemMetaTable};
+    use movement::{Movement, MovementWork};
+
+    let mut scene = state(
+        (1..=2000)
+            .map(|id| {
+                let parent = if id == 1001 {
+                    in_item(1000)
+                } else {
+                    in_canvas(CANVAS)
+                };
+                control(id, parent, i64::from(id), geom::IDENTITY, [10., 10.], true)
+            })
+            .collect(),
+    );
+    scene.seq = 1;
+    scene.frame = 1;
+    let root = scene.items.get_mut(&1000).unwrap();
+    root.custom_rect = false;
+    root.custom_rect_rect = [0.; 4];
+    root.clip = true;
+    let mut meta = ItemMetaTable {
+        grant: Some(ItemMetaGrant {
+            fields: vec!["instance_id".into(), "mouse_filter".into()],
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    meta.rows.insert(
+        1000,
+        ItemMetaRow::Node(Box::new([
+            ItemMetaCol::Str("root".into()),
+            ItemMetaCol::Uint(0),
+        ])),
+    );
+    let mut movement = Movement::default();
+    movement.observe_scene(
+        &scene,
+        &TxDelta {
+            seq: scene.seq,
+            full: true,
+            ..Default::default()
+        },
+        &meta,
+        None,
+        geom::IDENTITY,
+        [640., 360.],
+        u32::MAX,
+    );
+    movement.applied();
+    movement.capture_native_bounds(&scene, std::iter::empty(), false, |_| true);
+    assert_eq!(
+        movement.take_work(),
+        MovementWork {
+            observed: 2000,
+            applied: 2000,
+            captured: 2000,
+            child_lists_copied: 2000,
+            names_copied: 1,
+            fallback_rects_computed: 1
+        }
+    );
+
+    scene.seq += 1;
+    scene.frame += 1;
+    let item = scene.items.get_mut(&1000).unwrap();
+    item.commands.list = vec![Command::Rect {
+        aa: false,
+        rect: [0., 0., 15., 10.],
+        color: [1.; 4],
+    }];
+    item.content_version += 1;
+    let delta = TxDelta {
+        seq: scene.seq,
+        items_upserted: vec![1000],
+        items_commands: vec![1000],
+        ..Default::default()
+    };
+    movement.observe_scene(
+        &scene,
+        &delta,
+        &meta,
+        Some(&[]),
+        geom::IDENTITY,
+        [640., 360.],
+        u32::MAX,
+    );
+    movement.applied();
+    movement.capture_native_bounds(&scene, std::iter::empty(), false, |_| true);
+    assert_eq!(
+        movement.take_work(),
+        MovementWork {
+            observed: 1,
+            applied: 1,
+            captured: 1,
+            fallback_rects_computed: 1,
+            ..Default::default()
+        }
+    );
+
+    let (children, name) = movement.shared_node_data(1000);
+    // A pose-only transaction must retain the shared name and nonempty child
+    // list, and must not lower the fallback input rectangle again.
+    scene.seq += 1;
+    scene.frame += 1;
+    scene.items.get_mut(&1000).unwrap().xform[4] += 10.;
+    let delta = TxDelta {
+        seq: scene.seq,
+        items_upserted: vec![1000],
+        ..Default::default()
+    };
+    movement.observe_scene(
+        &scene,
+        &delta,
+        &meta,
+        Some(&[]),
+        geom::IDENTITY,
+        [640., 360.],
+        u32::MAX,
+    );
+    movement.applied();
+    movement.capture_native_bounds(&scene, std::iter::empty(), false, |_| true);
+    let (new_children, new_name) = movement.shared_node_data(1000);
+    assert!(std::sync::Arc::ptr_eq(&children, &new_children));
+    assert!(std::sync::Arc::ptr_eq(&name, &new_name));
+    assert_eq!(
+        movement.take_work(),
+        MovementWork {
+            observed: 1,
+            applied: 1,
+            captured: 1,
+            ..Default::default()
+        }
+    );
 }

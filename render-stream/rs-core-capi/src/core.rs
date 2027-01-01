@@ -879,7 +879,18 @@ impl Core {
         }
         if matches!(accepted, Accepted::Transaction) {
             if let Some(movement) = &mut self.movement {
-                movement.observe(validator.state(), validator.item_meta(), validator.session());
+                let ids = match &meta_change {
+                    Some((true, _)) => None,
+                    Some((false, ids)) => Some(ids.as_slice()),
+                    None => Some(&[][..]),
+                };
+                movement.observe(
+                    validator.state(),
+                    validator.delta(),
+                    validator.item_meta(),
+                    ids,
+                    validator.session(),
+                );
             }
             for id in &validator.delta().items_removed {
                 self.hit_filters.remove(id);
@@ -1533,7 +1544,8 @@ impl Core {
             }
             if let Some(movement) = &mut self.movement {
                 movement.applied();
-                movement.capture_native_bounds(v.state(), v.flipbook_begins().map(|b| b.item), |id| {
+                let textures_changed = std::mem::take(&mut self.planner.movement_textures_changed);
+                movement.capture_native_bounds(v.state(), v.flipbook_begins().map(|b| b.item), textures_changed, |id| {
                     self.planner.movement_texture_available(v.state(), id)
                 });
                 self.planner.redraw_movement(movement, &mut self.ops);

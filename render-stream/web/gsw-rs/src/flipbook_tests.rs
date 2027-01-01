@@ -170,3 +170,57 @@ pub fn regression_flipbook_payload_redraw_requires_a_selected_or_captured_textur
         }
     }
 }
+
+
+#[test]
+#[wasm_bindgen]
+pub fn regression_movement_deferred_payload_bounds_survive_revisit() {
+    use render_stream_core::apply::{
+        movement::Movement,
+        payloads::{texture_rgba8, Decoded},
+        LoadingPlaceholder,
+    };
+
+    let data = include_bytes!("../../../protocol/golden-24/item-meta.rs24");
+    let mut g = receiver(data);
+    g.movement = Some(Box::default());
+    g.applier.as_mut().unwrap().loading_placeholder = LoadingPlaceholder::None;
+    assert_eq!(g.accept(1), ACCEPT_ITEM_META);
+    assert_eq!(g.accept(2), ACCEPT_NEEDS_PAYLOADS, "{}", g.error());
+    let hash = g.validator.as_ref().unwrap().state().textures[&1].hash.unwrap();
+    apply(&mut g);
+
+    // Item 2 uses texture 1, but the next transaction upserts only item 1.
+    let query = r#"{"op":"bounds","ids":["30002000006"]}"#;
+    let before = g.movement_request(query);
+    assert_eq!(before, "[]");
+    let pixels = texture_rgba8("RGBA8", 16, 16, &[255; 1024]).unwrap();
+    g.payloads.insert(hash, Decoded::Texture(pixels));
+    assert_eq!(g.revisit(), 1);
+    assert_eq!(g.revisit(), 0);
+    assert_eq!(g.movement_request(query), before, "revisit preserves capture timing");
+
+    assert!(
+        matches!(g.accept(3), ACCEPT_TRANSACTION | ACCEPT_NEEDS_PAYLOADS),
+        "{}",
+        g.error()
+    );
+    let delta = g.validator.as_ref().unwrap().delta();
+    assert_eq!(delta.items_upserted, [1]);
+    assert!(delta.textures_upserted.is_empty());
+    apply(&mut g);
+    let after = g.movement_request(query);
+
+    let v = g.validator.as_ref().unwrap();
+    let mut full = Movement::default();
+    full.observe(v.state(), v.delta(), v.item_meta(), None, v.session());
+    full.applied();
+    full.capture_web_bounds(
+        v.state(),
+        v.flipbook_begins().map(|b| b.item),
+        g.applier.as_mut().unwrap(),
+    );
+    let expected = full.request(query);
+    assert_ne!(expected, before, "arrived payload supplies geometry");
+    assert_eq!(after, expected);
+}

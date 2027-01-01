@@ -472,9 +472,9 @@ impl GswRs {
         };
         if let Some(a) = self.applier.as_mut() {
             a.accept_loading_previews(v, accepted);
-            if let (Some(rows), Accepted::Transaction) = (item_meta_pending, accepted) {
+            if let (Some(rows), Accepted::Transaction) = (&item_meta_pending, accepted) {
                 match rows {
-                    Some(ids) => a.update_opaque_shader_rows(v.item_meta(), &ids),
+                    Some(ids) => a.update_opaque_shader_rows(v.item_meta(), ids),
                     None => a.update_opaque_shader_items(v.item_meta()),
                 }
             }
@@ -527,7 +527,11 @@ impl GswRs {
                 }
                 // Observe intermediate identity breaks even when this picture is folded away.
                 if let Some(m) = self.movement.as_mut() {
-                    m.observe(v.state(), v.item_meta(), v.session());
+                    let ids = match &item_meta_pending {
+                        Some(rows) => rows.as_deref(),
+                        None => Some(&[][..]),
+                    };
+                    m.observe(v.state(), v.delta(), v.item_meta(), ids, v.session());
                 }
                 self.transaction_pending = true;
                 if self.opts.client_tweens {

@@ -987,6 +987,7 @@ pub struct Planner {
     items: BTreeMap<Id, ItemM>,
     // Local transforms are a separate layer. ItemM always describes the latest host apply.
     movement_items: BTreeMap<Id, bool>,
+    pub(crate) movement_textures_changed: bool,
     textures: BTreeMap<Id, TexM>,
     meshes: BTreeMap<Id, MeshM>,
     shaders: BTreeMap<Id, ShaderM>,
