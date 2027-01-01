@@ -176,7 +176,7 @@ fn a_dropped_client_tells_the_host_at_once() {
 fn a_resource_get_on_its_own_stream() {
     let h = harness("");
     let (c, _) = open(&h, options(&h));
-    let id = c.get(&format!("/resources/sha256/{HASH_B}"), "", "gzip, zstd");
+    let id = c.get(&format!("/resources/sha256/{HASH_B}"), "", "gzip, zstd", None);
     let Response { id: got, result } = until("response", || c.take_response());
     assert_eq!(got, id);
     let body_ = result.expect("reply");
@@ -219,7 +219,7 @@ fn no_listener_closes_within_the_connect_timeout() {
         assert_eq!(c.state(), State::Connecting);
         assert_eq!(c.connect_outcome(), ConnectOutcome::Pending);
         assert!(!c.send_text("early"));
-        let id = c.get("/resources/sha256/x", "", "");
+        let id = c.get("/resources/sha256/x", "", "", None);
         let (_, (code, reason)) = drain_to_close(&c);
         assert_eq!((code, reason.as_str()), (1006, "connect timed out"));
         assert!((Duration::from_millis(900)..Duration::from_secs(5)).contains(&t.elapsed()), "{:?}", t.elapsed());
@@ -367,7 +367,7 @@ fn a_host_gone_mid_stream_is_1006() {
     }
     until("ten messages", || (c.available() == 10).then_some(()));
     drop(path); // every packet in both directions is now lost
-    let id = c.get(&format!("/resources/sha256/{HASH_B}"), "", "");
+    let id = c.get(&format!("/resources/sha256/{HASH_B}"), "", "", None);
     let (got, (code, _)) = drain_to_close(&c);
     assert_eq!(code, 1006);
     assert_eq!(got, (0..10).map(|i| binary(body(5000, i))).collect::<Vec<_>>());
@@ -522,7 +522,7 @@ fn get_statuses_and_codings() {
         (resource_path(&unknown), TOKEN, "", 404, 0, vec![]),
         ("/elsewhere".into(), TOKEN, "", 400, 0, vec![]),
     ];
-    let ids: Vec<u64> = cases.iter().map(|(p, t, e, ..)| c.get(p, t, e)).collect();
+    let ids: Vec<u64> = cases.iter().map(|(p, t, e, ..)| c.get(p, t, e, None)).collect();
     let mut got = responses(&c, cases.len());
     for (id, (path, _, accept, status, coding, want)) in ids.iter().zip(cases) {
         let r = got.remove(id).unwrap().result.expect("a reply");
@@ -537,8 +537,8 @@ fn forty_gets_at_once() {
     let (c, local) = open(&h, options(&h));
     let ids: Vec<(u64, Vec<u8>)> = (0..40)
         .map(|i| match i % 2 {
-            0 => (c.get(&resource_path(HASH_A), "", ""), body(300_000, 7)),
-            _ => (c.get(&resource_path(HASH_B), "", ""), body(10, 9)),
+            0 => (c.get(&resource_path(HASH_A), "", "", None), body(300_000, 7)),
+            _ => (c.get(&resource_path(HASH_B), "", "", None), body(10, 9)),
         })
         .collect();
     assert!(h.send(local, vec![1, 2, 3]));
@@ -557,12 +557,12 @@ fn a_cancelled_get_is_never_answered_and_frees_its_slot() {
     let h = harness("");
     let (c, _) = open(&h, options(&h));
     // More slow ones than there are slots: some run, the rest wait.
-    let slow: Vec<u64> = (0..20).map(|_| c.get(&resource_path(HASH_S), "", "")).collect();
+    let slow: Vec<u64> = (0..20).map(|_| c.get(&resource_path(HASH_S), "", "", None)).collect();
     std::thread::sleep(Duration::from_millis(200));
     for id in &slow {
         c.cancel(*id);
     }
-    let id = c.get(&resource_path(HASH_B), "", "");
+    let id = c.get(&resource_path(HASH_B), "", "", None);
     let t = Instant::now();
     let r = until("the next GET", || c.take_response());
     assert_eq!(r.id, id);
@@ -587,7 +587,7 @@ fn messages_and_gets_survive_loss_and_reordering() {
     let mut o = Options::new(url(i32::from(front.port())), vec![h.hash.clone()], 64 * 1024);
     o.connect_timeout = Duration::from_secs(20);
     let (c, local) = open(&h, o);
-    let gets: Vec<u64> = (0..5).map(|_| c.get(&resource_path(HASH_A), "", "gzip")).collect();
+    let gets: Vec<u64> = (0..5).map(|_| c.get(&resource_path(HASH_A), "", "gzip", None)).collect();
     for i in 0..300u32 {
         assert!(h.send(local, body(2400 + i as usize % 7, i as u8)));
         assert!(c.send_text(&format!("t{i}")));
@@ -993,6 +993,40 @@ fn a_view_leaves_the_hosts_media_streams_unread() {
     assert_eq!((c.state(), c.available()), (State::Open, 0));
 }
 
+/// Faults: the timeout covers the whole body, or a silent body holds its request and its stream.
+#[test]
+fn only_a_silent_body_is_given_up() {
+    const STALL: Duration = Duration::from_secs(1);
+    let server = bare_server("127.0.0.1:0");
+    let endpoint = server.endpoint.clone();
+    let task = server.runtime.spawn(async move {
+        let (connection, _send, _recv) = accept_live(&endpoint).await;
+        let (mut send, mut recv) = connection.accept_bi().await.unwrap();
+        read_to_end(&mut recv).await;
+        send.write_all(&[200, 0, 0, 5, 0, 0, 0]).await.unwrap();
+        for piece in b"slow!" {
+            tokio::time::sleep(STALL * 3 / 10).await;
+            send.write_all(&[*piece]).await.unwrap();
+        }
+        send.finish().await.unwrap();
+
+        let (mut send, mut recv) = connection.accept_bi().await.unwrap();
+        read_to_end(&mut recv).await; // the client's side of the stream has ended
+        send.write_all(&[200, 0, 0, 5, 0, 0, 0, b's']).await.unwrap();
+        tokio::time::timeout(STALL * 5, send.quic_stream().stopped()).await.expect("the host's side is stopped").unwrap();
+        connection
+    });
+    let c = &server.client;
+    wait_open(c);
+    c.get("/resources/sha256/ab", "", "", Some(STALL));
+    assert_eq!(until("the slow body", || c.take_response()).result.expect("a reply").body, b"slow!");
+    c.get("/resources/sha256/ab", "", "", Some(STALL));
+    let given_up = until("the silent body", || c.take_response()).result;
+    assert_eq!(given_up.err().as_deref(), Some("resource reply: stalled"));
+    assert_eq!(c.state(), State::Open);
+    server.runtime.block_on(task).unwrap();
+}
+
 #[test]
 fn a_reply_that_breaks_its_header_is_an_error() {
     // (reply header and body, the error)
@@ -1030,7 +1064,7 @@ fn a_reply_that_breaks_its_header_is_an_error() {
     let c = &server.client;
     wait_open(c);
     for (_, error) in cases {
-        let id = c.get("/resources/sha256/ab", "cd", "gzip");
+        let id = c.get("/resources/sha256/ab", "cd", "gzip", None);
         let r = until("the reply", || c.take_response());
         assert_eq!(r.id, id);
         let got = r.result.expect_err(error);
@@ -1041,7 +1075,7 @@ fn a_reply_that_breaks_its_header_is_an_error() {
             assert!(got.contains(error), "{got}");
         }
     }
-    c.get("/resources/sha256/ab", "cd", "gzip");
+    c.get("/resources/sha256/ab", "cd", "gzip", None);
     let busy = until("the reply", || c.take_response()).result.expect("a 503");
     assert_eq!((busy.status, busy.coding, busy.body.len()), (503, 0, 0));
     assert_eq!(c.state(), State::Open);

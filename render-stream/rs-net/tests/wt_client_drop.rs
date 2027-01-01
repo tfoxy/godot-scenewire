@@ -78,8 +78,8 @@ fn drop_joins_the_thread_whatever_the_network_does() {
     // Downloading, every slot busy and more waiting.
     let c = connect(server.port(), 1 << 20);
     for _ in 0..20 {
-        c.get(&format!("/resources/sha256/{HASH_A}"), "", "");
-        c.get(&format!("/resources/sha256/{HASH_S}"), "", "");
+        c.get(&format!("/resources/sha256/{HASH_A}"), "", "", None);
+        c.get(&format!("/resources/sha256/{HASH_S}"), "", "", None);
     }
     std::thread::sleep(Duration::from_millis(100));
     timed_drop("downloading", c);

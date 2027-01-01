@@ -2845,13 +2845,14 @@ constexpr MethodSpec WT_METHODS[W_COUNT] = {
     {"take_message", 0},     // () -> {binary: bool, data: PackedByteArray} or null
     {"send_text", 1},        // (text: String) -> bool
     {"close", 2},            // (code: int, reason: String) -> void
-    {"request_resource", 3}, // (path, token, accept_encoding) -> int: the request's id
+    {"request_resource", 4}, // (path, token, accept_encoding, stall_ms) -> int: the request's id. It fails once nothing
+                             //   has arrived for stall_ms; 0 sets no limit
     {"cancel_resource", 1},  // (id: int) -> void
     {"take_response", 0},    // () -> {id, status, coding, data} or {id, error} or null
     {"connect_outcome", 0},  // () -> int: 0 pending, 1 opened, 2 no answer, 3 failed; kept once known
 };
 // Argument types by method: s String, i int.
-constexpr const char *WT_ARGS[W_COUNT] = {"ssiis", "", "", "", "", "", "s", "is", "sss", "i", "", ""};
+constexpr const char *WT_ARGS[W_COUNT] = {"ssiis", "", "", "", "", "", "s", "is", "sssi", "i", "", ""};
 
 // A Dictionary being built as a return value.
 struct Dictionary {
@@ -2971,8 +2972,10 @@ void wt_method_call(void *userdata, GDExtensionClassInstancePtr instance, const 
     }
     case W_REQUEST_RESOURCE: {
       const std::string path = arg_string(args[0]), token = arg_string(args[1]), accept = arg_string(args[2]);
+      const int64_t stall_ms = arg_int(args[3]);
       ret_int(ret, static_cast<int64_t>(rsc_wt_get(wt, utf8(path), path.size(), utf8(token), token.size(),
-                                                   utf8(accept), accept.size())));
+                                                   utf8(accept), accept.size(),
+                                                   static_cast<uint32_t>(stall_ms > 0 ? std::min<int64_t>(stall_ms, UINT32_MAX) : 0))));
       return;
     }
     case W_CANCEL_RESOURCE:

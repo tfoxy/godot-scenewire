@@ -75,8 +75,8 @@ class Session extends RefCounted:
 		closes.append([code, reason])
 		current = WebSocketPeer.STATE_CLOSING
 
-	func request_resource(path: String, token: String, accept_encoding: String) -> int:
-		requests.append([path, token, accept_encoding])
+	func request_resource(path: String, token: String, accept_encoding: String, stall_ms: int) -> int:
+		requests.append([path, token, accept_encoding, stall_ms])
 		return requests.size()
 
 	func cancel_resource(id: int) -> void:
@@ -233,8 +233,9 @@ func _fetcher(session: RefCounted, timeout_ms: int = 5000) -> RsResourceFetcher:
 	return fetcher
 
 
-## want() over a session. Faults: a failed stream cancels the others, a silent
-## one is never asked again, a reply that waited through a long frame is lost, the session's end is reported as missing resources or asks again.
+## want() over a session. Faults: a failed stream cancels the others, a body that takes longer than the
+## timeout is given up here, a silent one is never asked again, the session's end is reported as missing
+## resources or asks again.
 func _settles_alone_checks() -> void:
 	var session := Session.new()
 	var fetcher: RsResourceFetcher = _fetcher(session, 50)
@@ -247,15 +248,16 @@ func _settles_alone_checks() -> void:
 			and session.cancelled.is_empty() and fetcher.error == "", "each stream settles alone: %s" % str(fetcher.results))
 	OS.delay_msec(60)
 	fetcher.poll()
-	_check(session.cancelled == [4], "a silent stream is given up")
+	_check(session.cancelled.is_empty() and session.requests[3][3] == 50, "the session has the timeout: %s" % str(session.requests[3]))
+	session.replies.append({"id": 4, "error": "resource reply: stalled"})
+	fetcher.poll()
 	OS.delay_msec(300)
 	fetcher.poll()
 	_check(session.requests.size() == 6, "both are asked again")
-	OS.delay_msec(60)
 	session.reply(5, 200, "b".to_utf8_buffer())
 	session.replies.append({"id": 6, "error": "session closed"})
-	_check(fetcher.poll() and fetcher.results.size() == 3 and fetcher.results.back()["outcome"] == "ok", "a reply in hand beats the deadline")
-	_check(fetcher.session_lost() and session.cancelled == [4], "the session's end is no result")
+	_check(fetcher.poll() and fetcher.results.size() == 3 and fetcher.results.back()["outcome"] == "ok", "the retry's body: %s" % str(fetcher.results))
+	_check(fetcher.session_lost() and session.cancelled.is_empty(), "the session's end is no result")
 	fetcher.want(["aa", "cc", "dd", "ee"])
 	_check(fetcher.poll() and session.requests.size() == 6, "and nothing more is asked")
 
@@ -267,8 +269,8 @@ func _fetcher_checks() -> void:
 	var session := Session.new()
 	var fetcher: RsResourceFetcher = _fetcher(session)
 	fetcher.start(["aa", "bb", "cc"])
-	_check(session.requests == [["/resources/sha256/aa", "token", "zstd, gzip"],
-		["/resources/sha256/bb", "token", "zstd, gzip"], ["/resources/sha256/cc", "token", "zstd, gzip"]], "three GETs at once: %s" % str(session.requests))
+	_check(session.requests == [["/resources/sha256/aa", "token", "zstd, gzip", 0],
+		["/resources/sha256/bb", "token", "zstd, gzip", 0], ["/resources/sha256/cc", "token", "zstd, gzip", 0]], "three GETs at once: %s" % str(session.requests))
 	_check(not fetcher.poll(), "waits for the reply")
 	session.reply(1, 200, plain)
 	session.reply(2, 200, zstd, 2)
@@ -725,6 +727,17 @@ func _host_checks() -> void:
 		client.poll()
 		OS.delay_msec(5)
 	_check(client.state() == OPEN and client.connect_outcome == "open", "a session opens: " + client.connect_outcome)
+	# A stopped host is silent. Fault: the timeout does not reach the network thread, and a GET waits for ever.
+	OS.execute("kill", ["-STOP", str(pid)])
+	var fetcher: RsResourceFetcher = _fetcher(client.web_transport(), 100)
+	fetcher.want([HASH])
+	deadline = Time.get_ticks_msec() + 10000
+	while fetcher._retries.is_empty() and Time.get_ticks_msec() < deadline:
+		fetcher.poll()
+		OS.delay_msec(5)
+	OS.execute("kill", ["-CONT", str(pid)])
+	_check(fetcher._retries.has(HASH), "a silent host's GET is given up, to be asked again")
+	fetcher.cancel()
 	_check(_provoke_close(client), "a text the host refuses")
 	_until_closed(client)
 	_check(client.state() == CLOSED and client.connect_outcome == "open",

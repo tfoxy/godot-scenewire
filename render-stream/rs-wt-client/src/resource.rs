@@ -96,6 +96,14 @@ pub(crate) async fn unstalled<T>(stall: Duration, read: impl Future<Output = T>)
     Err("resource reply: stalled".into())
 }
 
+/// `unstalled`, or without a limit for None.
+async fn within<T>(stall: Option<Duration>, read: impl Future<Output = T>) -> Result<T, String> {
+    match stall {
+        Some(stall) => unstalled(stall, read).await,
+        None => Ok(read.await),
+    }
+}
+
 /// Opens a stream and sends `request` on it.
 async fn ask(connection: &Connection, request: &[u8]) -> Result<RecvStream, String> {
     let (mut send, recv) = connection
@@ -156,15 +164,20 @@ async fn read_body(recv: &mut RecvStream, chunk: &mut [u8], left: &mut usize) ->
     }
 }
 
-/// Sends `request` and reads the whole reply. Dropping the future stops the stream. No error text
-/// carries anything of the request.
-pub(crate) async fn fetch(connection: &Connection, request: &[u8]) -> Result<ResponseBody, String> {
-    let mut recv = ask(connection, request).await?;
-    let Head { status, coding, length } = read_head(&mut recv, request[1]).await?;
+/// Sends `request` and reads the whole reply. Err also for a request, a reply or a next piece of one
+/// that takes longer than `stall`, as for [`stream`]. Dropping the future stops the stream. No error
+/// text carries anything of the request.
+pub(crate) async fn fetch(
+    connection: &Connection,
+    request: &[u8],
+    stall: Option<Duration>,
+) -> Result<ResponseBody, String> {
+    let mut recv = within(stall, ask(connection, request)).await??;
+    let Head { status, coding, length } = within(stall, read_head(&mut recv, request[1])).await??;
     let mut body = Vec::new();
     let mut chunk = vec![0u8; CHUNK_BYTES];
     let mut left = length;
-    while let Some(n) = read_body(&mut recv, &mut chunk, &mut left).await? {
+    while let Some(n) = within(stall, read_body(&mut recv, &mut chunk, &mut left)).await?? {
         body.extend_from_slice(&chunk[..n]);
     }
     Ok(ResponseBody { status, coding, body })
@@ -279,6 +292,8 @@ mod tests {
             let reply = timeout(stall * 10, stream(&connection, &sent, stall, &parts)).await;
             assert_eq!(reply.expect("the request waits without end"), Err("resource reply: stalled".into()));
             assert!(got.try_recv().is_err());
+            let reply = timeout(stall * 10, fetch(&connection, &sent, Some(stall))).await;
+            assert_eq!(reply.expect("the request waits without end").err(), Some("resource reply: stalled".into()));
             host.abort();
         });
     }

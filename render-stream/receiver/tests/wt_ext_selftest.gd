@@ -81,13 +81,13 @@ func _answers(url: String) -> void:
 	_check(client.call("available") == 0 and client.call("take_message") == null, "no message")
 	_check(client.call("take_response") == null, "no response")
 	_check(client.call("send_text", "x") == false, "nothing is sent before the session is open")
-	var first: int = client.call("request_resource", "/resource/x", "", "zstd, gzip")
+	var first: int = client.call("request_resource", "/resource/x", "", "zstd, gzip", 0)
 	_check(first > 0, "a request id")
 
 	_check(_open(client, url, 100) == "", "a second open replaces the connection")
 	var answer: Variant = client.call("take_response")
 	_check(answer == {"id": first, "error": "session closed"}, "the replaced request: %s" % str(answer))
-	var second: int = client.call("request_resource", "/resource/y", "", "")
+	var second: int = client.call("request_resource", "/resource/y", "", "", 0)
 	_check(second > first, "ids are not reused")
 	client.call("cancel_resource", second)
 

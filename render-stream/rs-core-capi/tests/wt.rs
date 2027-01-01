@@ -50,6 +50,7 @@ fn get(h: *mut RscWt) -> u64 {
             0,
             b"".as_ptr(),
             0,
+            0,
         )
     }
 }

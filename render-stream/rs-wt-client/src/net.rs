@@ -51,6 +51,7 @@ pub(crate) enum Command {
     Get {
         id: u64,
         request: Vec<u8>,
+        stall: Option<Duration>,
     },
     Cancel(u64),
 }
@@ -218,12 +219,12 @@ struct Gets {
 }
 
 impl Gets {
-    fn start(&mut self, shared: &Arc<Shared>, id: u64, request: Vec<u8>) {
+    fn start(&mut self, shared: &Arc<Shared>, id: u64, request: Vec<u8>, stall: Option<Duration>) {
         let (connection, slots, shared) = (self.connection.clone(), self.slots.clone(), shared.clone());
         let handle = self.tasks.spawn(async move {
             // The semaphore is never closed, and it serves its waiters in order.
             let Ok(_slot) = slots.acquire_owned().await else { return id };
-            let result = resource::fetch(&connection, &request).await;
+            let result = resource::fetch(&connection, &request, stall).await;
             shared.answer(
                 id,
                 result.map_err(|e| {
@@ -369,7 +370,7 @@ pub(crate) async fn close_after_texts(
 }
 
 async fn session(endpoint: &Client, target: &Target, shared: &Arc<Shared>, mut commands: Commands) {
-    let mut waiting: Vec<(u64, Vec<u8>)> = Vec::new();
+    let mut waiting: Vec<(u64, Vec<u8>, Option<Duration>)> = Vec::new();
     let (connection, send, recv) = {
         let connecting = timeout(target.connect_timeout, connect(endpoint, &target.url));
         tokio::pin!(connecting);
@@ -382,8 +383,8 @@ async fn session(endpoint: &Client, target: &Target, shared: &Arc<Shared>, mut c
                     Err(_) => return shared.unanswered("connect timed out".into()),
                 },
                 command = commands.recv() => match command {
-                    Some(Command::Get { id, request }) => waiting.push((id, request)),
-                    Some(Command::Cancel(id)) => waiting.retain(|(i, _)| *i != id),
+                    Some(Command::Get { id, request, stall }) => waiting.push((id, request, stall)),
+                    Some(Command::Cancel(id)) => waiting.retain(|(i, ..)| *i != id),
                     Some(Command::Close { code, reason }) => return shared.closed(code, reason),
                     Some(Command::Text(_)) => {}
                     None => return,
@@ -403,8 +404,8 @@ async fn session(endpoint: &Client, target: &Target, shared: &Arc<Shared>, mut c
         tasks: JoinSet::new(),
         running: HashMap::new(),
     };
-    for (id, request) in waiting {
-        gets.start(shared, id, request);
+    for (id, request, stall) in waiting {
+        gets.start(shared, id, request, stall);
     }
 
     let ending = session_end(connection.clone());
@@ -438,7 +439,7 @@ async fn session(endpoint: &Client, target: &Target, shared: &Arc<Shared>, mut c
             }
             command = commands.recv() => match command {
                 Some(Command::Text(text)) => { let _ = texts.send(text); }
-                Some(Command::Get { id, request }) => gets.start(shared, id, request),
+                Some(Command::Get { id, request, stall }) => gets.start(shared, id, request, stall),
                 Some(Command::Cancel(id)) => gets.cancel(id),
                 Some(Command::Close { code, reason }) => break End::Close(code, reason),
                 None => break End::Dropped,

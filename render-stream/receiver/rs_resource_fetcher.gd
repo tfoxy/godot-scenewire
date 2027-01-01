@@ -73,12 +73,9 @@ extends RefCounted
 ## - `refused`: the host sent a body that breaks a rule (size, coding, decoding). Never asked again
 ##   while wanted. Alone among the failures it is an error of the stream.
 ## `error` stays "", no_second_try has no effect and done() says that nothing is left to ask for.
-## The retries are the browser's (fetcher.ts, loop.ts). Two things differ. A 429 or 503 also holds back
-## every new GET for THROTTLE_MS, while the running ones go on. And `timeout_ms` counts from
-## the last bytes over HTTP only.
-## Not ready for WebTransport: the session hands over whole bodies, so `timeout_ms` is there the time
-## for a whole GET, and a body that needs longer starts again without end. First the client has to
-## time each read.
+## The retries are the browser's (fetcher.ts, loop.ts), except that a 429 or 503 also holds back
+## every new GET for THROTTLE_MS, while the running ones go on. `timeout_ms` counts from the last
+## bytes. Over WebTransport the session counts it, because it hands over whole bodies only.
 ## When the WebTransport session ends, session_lost() turns true, nothing is reported for the GETs it
 ## took along and nothing more is asked: the receiver's next connection brings a new fetcher.
 
@@ -288,7 +285,6 @@ func _poll_alone() -> bool:
 	for _i: int in MAX_POLLS_PER_CALL:
 		var progress: bool = false
 		_fill_alone()
-		# Before the deadlines: after a long frame a reply may be waiting that came in time.
 		if _wt != null:
 			var answered: FetchSlot = _take_wt_reply()
 			if answered != null:
@@ -583,7 +579,8 @@ class FetchSlot extends RefCounted:
 	## G8kz: the Accept-Encoding value sent by the native HTTPClient path ("" = none).
 	var accept_encoding: String = "zstd, gzip"
 
-	## want(): a 408, 429 or 503 ends the GET like any failure, and the deadline moves with the bytes.
+	## want(): a 408, 429 or 503 ends the GET like any failure, and over HTTP the deadline moves with the
+	## bytes. Over WebTransport the session keeps it.
 	var settles_alone: bool = false
 
 	var index: int = -1
@@ -689,8 +686,12 @@ class FetchSlot extends RefCounted:
 		if first or not no_second_try:
 			_deadline_msec = Time.get_ticks_msec() + timeout_ms
 		if _wt != null:
-			_wt_id = _wt.call("request_resource", path_prefix + str(_current["hash"]), auth_token, accept_encoding)
+			_wt_id = _wt.call("request_resource", path_prefix + str(_current["hash"]), auth_token, accept_encoding,
+					timeout_ms if settles_alone else 0)
 			_phase = "requesting"
+			# No request was made, so no answer comes and the session times nothing.
+			if settles_alone and _wt_id == 0:
+				_fail("GET %s%s: no request" % [path_prefix, _current["hash"]])
 			return
 		if _client != null:
 			_client.poll()
@@ -767,7 +768,7 @@ class FetchSlot extends RefCounted:
 			elif Time.get_ticks_msec() >= _delay_until_msec:
 				_issue()
 			return done()
-		if Time.get_ticks_msec() > _deadline_msec and (_wt != null or not settles_alone):
+		if Time.get_ticks_msec() > _deadline_msec and not settles_alone:
 			var detail := "GET %s%s: no complete response within %d ms (RS_RECEIVER_FETCH_TIMEOUT_MS)" % [path_prefix, _current["hash"], timeout_ms]
 			if _phase == "requesting" and _wt == null:
 				_request_failed(detail)

@@ -319,7 +319,8 @@ pub unsafe extern "C" fn rsc_wt_close(h: *mut RscWt, code: u16, reason: *const u
 }
 
 /// Requests a resource and returns its id, never 0 unless an argument is not UTF-8. Without a
-/// connection the answer is "session closed".
+/// connection the answer is "session closed". The request fails once nothing has arrived for
+/// `stall_ms`; 0 sets no limit.
 ///
 /// # Safety
 /// `h` is a live handle; each pointer addresses its length in bytes.
@@ -332,6 +333,7 @@ pub unsafe extern "C" fn rsc_wt_get(
     token_len: usize,
     accept: *const u8,
     accept_len: usize,
+    stall_ms: u32,
 ) -> u64 {
     let h = &*h;
     let (Some(path), Some(token), Some(accept)) = (
@@ -341,9 +343,14 @@ pub unsafe extern "C" fn rsc_wt_get(
     ) else {
         return 0;
     };
+    let stall = (stall_ms > 0).then(|| Duration::from_millis(u64::from(stall_ms)));
     guard(0, || {
         let mut conn = lock(&h.conn);
-        match conn.current.as_ref().map(|c| c.get(path, token, accept)) {
+        match conn
+            .current
+            .as_ref()
+            .map(|c| c.get(path, token, accept, stall))
+        {
             Some(id) => {
                 let id = conn.id_base + id;
                 conn.last_id = id;

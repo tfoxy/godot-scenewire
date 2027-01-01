@@ -689,7 +689,7 @@ fn get_on_stream(gets: &mut Gets, connection: &Arc<Connection>, get: Get) {
             None
         });
     } else {
-        gets.start(id, async move { Some((id, resource::fetch(&connection, &request).await.map_err(lost))) });
+        gets.start(id, async move { Some((id, resource::fetch(&connection, &request, None).await.map_err(lost))) });
     }
 }
 

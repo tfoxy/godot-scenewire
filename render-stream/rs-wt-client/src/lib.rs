@@ -228,12 +228,14 @@ impl Client {
     }
 
     /// Requests a resource and returns the request's id; [`take_response`](Self::take_response)
-    /// answers it. `token` is empty when the host wants none.
-    pub fn get(&self, path: &str, token: &str, accept_encoding: &str) -> u64 {
+    /// answers it. `token` is empty when the host wants none. With a `stall` the request fails once
+    /// nothing has arrived for that long, however long the whole body takes; it counts from the time
+    /// the request has a free slot in an open session. Without one only the session's end limits it.
+    pub fn get(&self, path: &str, token: &str, accept_encoding: &str, stall: Option<Duration>) -> u64 {
         let id = self.next_get.fetch_add(1, Ordering::Relaxed);
         if self.shared.request(id) {
             match resource::request(path, token, accept_bits(accept_encoding)) {
-                Ok(request) => self.command(Command::Get { id, request }),
+                Ok(request) => self.command(Command::Get { id, request, stall }),
                 Err(reason) => self.shared.answer(id, Err(reason.into())),
             }
         }

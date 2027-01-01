@@ -200,8 +200,9 @@ uint64_t rsc_wt_available(RscWt *h);
 int32_t rsc_wt_take_message(RscWt *h); // 1 binary, 2 text, 0 none
 int32_t rsc_wt_send_text(RscWt *h, const uint8_t *data, size_t len);
 void rsc_wt_close(RscWt *h, uint16_t code, const uint8_t *reason, size_t len);
+// Fails once nothing has arrived for stall_ms; 0 sets no limit.
 uint64_t rsc_wt_get(RscWt *h, const uint8_t *path, size_t path_len, const uint8_t *token, size_t token_len,
-                    const uint8_t *accept, size_t accept_len);
+                    const uint8_t *accept, size_t accept_len, uint32_t stall_ms);
 void rsc_wt_cancel(RscWt *h, uint64_t id);
 // 1 a reply (body in data), 2 no reply (reason in data), 0 none.
 int32_t rsc_wt_take_response(RscWt *h, uint64_t *id, uint16_t *status, uint8_t *coding);
