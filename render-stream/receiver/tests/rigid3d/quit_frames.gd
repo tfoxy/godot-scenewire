@@ -4,10 +4,13 @@ extends SceneTree
 ## quit (quit-before.png) and every one drawn after (quit-after-N.png). The peers judge them.
 ## With RS_RECEIVER_FRAMES it saves there instead every picture that differs from the one drawn
 ## before it, as N.png from 1, which rigid3d-native.ts judges.
+## With RS_RECEIVER_SUBVIEWPORT_SCALE the receiver runs at that backing_scale in a SubViewport of
+## another size than the stream's, and at full scale again once its connection is lost.
 
 var _receiver: Node
 var _directory: String
 var _frames: String
+var _host: SubViewport
 var _before: Image
 var _saved: int = 0
 var _after: int = 0
@@ -18,12 +21,23 @@ func _initialize() -> void:
 	_directory = _frames if _frames != "" else OS.get_environment("RS_RECEIVER_RIGID3D_OBSERVATIONS")
 	var scene: PackedScene = load("res://main.tscn")
 	_receiver = scene.instantiate()
-	root.add_child(_receiver)
+	var scale: String = OS.get_environment("RS_RECEIVER_SUBVIEWPORT_SCALE")
+	if scale == "":
+		root.add_child(_receiver)
+	else:
+		_host = SubViewport.new()
+		_host.size = Vector2i(320, 200)
+		_host.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+		_receiver.set("backing_scale", scale.to_float())
+		_host.add_child(_receiver)
+		root.add_child(_host)
 	RenderingServer.frame_post_draw.connect(_after_draw)
 
 
 func _after_draw() -> void:
-	var image: Image = root.get_texture().get_image()
+	if _host != null and _receiver.get("_live_phase") == "reconnect-waiting":
+		_receiver.set("backing_scale", 1.0)
+	var image: Image = (root if _host == null else _host).get_texture().get_image()
 	if _frames != "":
 		if _before == null or image.get_data() != _before.get_data():
 			_saved += 1

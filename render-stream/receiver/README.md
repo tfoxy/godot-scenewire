@@ -222,7 +222,9 @@ RS_RECEIVER_SHOT_WINDOWS=0:307-359,1:367-419 \
 | `RS_RECEIVER_RESYNC`                                         | `<step>`: refuse the first transaction in that window, send `resync`, ignore patches until a full transaction.                                                                                                                          |
 
 With `--rigid3d=3`, the receiver connects again after any loss or error, `unauthorized` included, without a
-limit, and keeps the last picture meanwhile. When `RS_RECEIVER_RIGID3D_OBSERVATIONS` is set, as in a test run, it does so only with
+limit, and keeps the last picture meanwhile. One error ends it instead, with exit code 3: a viewport that
+does not have the stream's size (`viewport-mismatch`), as no later connection would fit either. When
+`RS_RECEIVER_RIGID3D_OBSERVATIONS` is set, as in a test run, it connects again only with
 `RS_RECEIVER_RECONNECT_ON_LOSS=1`.
 
 The file-mode variables are usage errors in live mode, and so is a stall, reconnect or resync step

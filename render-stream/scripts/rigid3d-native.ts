@@ -12,6 +12,7 @@ import {
   existsSync,
   mkdirSync,
   openSync,
+  readFileSync,
   writeFileSync,
 } from "node:fs";
 import { join, resolve } from "node:path";
@@ -324,6 +325,30 @@ async function unsettled(name: string) {
   }
 }
 
+/** A viewport that does not have the stream's size never gets it by connecting again. */
+async function wrongSize(name: string) {
+  const player = new Player(name);
+  const { server } = player;
+  try {
+    const socket = await player.start({
+      RS_RECEIVER_SUBVIEWPORT_SCALE: "0.5",
+    });
+    socket.send(Buffer.concat([magic, omit]));
+    const drawn = server.wait("drawn 1");
+    socket.send(replay[0]);
+    await drawn;
+    const exit = player.exitCode();
+    const again = server.wait("hello");
+    socket.close();
+    (await again).send(Buffer.concat([magic, omit]));
+    assert.equal(await exit, 3, "the exit code");
+    const report = readFileSync(join(out, name, "applied.json"), "utf8");
+    assert.equal(JSON.parse(report).failure.reason, "viewport-mismatch");
+  } finally {
+    await player.stop();
+  }
+}
+
 // Two batches: a small machine starts all receivers at once too slowly.
 const results = await Promise.allSettled([
   states("ready", "omit", "ready").then(() => fromDisk("disk", "ready")),
@@ -336,6 +361,7 @@ results.push(
     lost("lost"),
     unsettled("unsettled"),
     spoiled("spoiled"),
+    wrongSize("wrong-size"),
   ])),
 );
 for (const result of results)

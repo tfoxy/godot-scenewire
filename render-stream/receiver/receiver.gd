@@ -4451,7 +4451,8 @@ func _fail_with_error(seq: Variant, error: String) -> void:
 
 
 func _fail(seq: Variant, reason: String, detail: String) -> void:
-	if _rigid3d_reconnects() and _rigid3d_observer.append_failure.is_empty():
+	# A view of the wrong size stays wrong on every connection.
+	if reason != "viewport-mismatch" and _rigid3d_reconnects() and _rigid3d_observer.append_failure.is_empty():
 		_log("stream error: seq %s %s: %s" % [str(seq), reason, detail])
 		_lose_rigid3d_connection(reason, detail)
 		return
