@@ -589,12 +589,10 @@ export function validateClientOptions(options: ClientOptions) {
   const exts = options.extensions ?? [];
   if (
     exts.some((e) => e instanceof MovementReceiver) &&
-    (exts.length !== 1 ||
-      options.clientTweens ||
-      (options.backingScale ?? 1) !== 1)
+    (exts.length !== 1 || options.clientTweens)
   )
     throw new TypeError(
-      "render-stream client: retained movement requires one writer, host poses and presentation-scale rendering",
+      "render-stream client: retained movement requires one writer and host poses",
     );
   const ids = new Set<string>();
   for (const e of exts) {
@@ -992,10 +990,6 @@ class Client implements RenderStreamClient {
     checkBackingScale(scale);
     checkRigid3dSetting(this.o, "backingScale", scale !== 1);
     if (this.disposed || this.backingScale === scale) return;
-    if (this.o.extensions?.[0] instanceof MovementReceiver && scale !== 1)
-      throw new TypeError(
-        "retained movement requires presentation-scale rendering",
-      );
     this.core?.setBackingScale(scale);
     this.backingScale = scale;
     this.loop?.wake();

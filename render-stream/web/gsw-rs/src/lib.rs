@@ -371,6 +371,9 @@ fn backing_viewport(viewport: Viewport, scale: f64) -> Viewport {
 
 // Use the actual floored dimensions, independently per axis, rather than the requested scale.
 fn backing_ratio(backing: &Viewport, presentation: &Viewport) -> [f64; 2] {
+    if backing.width == presentation.width && backing.height == presentation.height {
+        return [1.0, 1.0];
+    }
     [
         backing.width as f64 / presentation.width as f64,
         backing.height as f64 / presentation.height as f64,
@@ -396,8 +399,13 @@ fn presentation_xform(xform: Xform, ratio: [f64; 2]) -> [f64; 6] {
 // rotations still mean the same thing when the target is reduced (including unequal rounding).
 fn backing_overrides(values: &[f32], ratio: [f64; 2]) -> Vec<f32> {
     let mut out = values.to_vec();
+    scale_backing_overrides(&mut out, ratio);
+    out
+}
+
+fn scale_backing_overrides(values: &mut [f32], ratio: [f64; 2]) {
     if ratio != [1.0, 1.0] {
-        for row in out.chunks_exact_mut(16) {
+        for row in values.chunks_exact_mut(16) {
             row[1] = (f64::from(row[1]) * ratio[1] / ratio[0]) as f32;
             row[2] = (f64::from(row[2]) * ratio[0] / ratio[1]) as f32;
             row[4] = (f64::from(row[4]) * ratio[0]) as f32;
@@ -408,7 +416,6 @@ fn backing_overrides(values: &[f32], ratio: [f64; 2]) -> Vec<f32> {
             row[15] = (f64::from(row[15]) * ratio[1]) as f32;
         }
     }
-    out
 }
 /// Execution is paused, but the executor still owns pre-gap resources. Keep their frees
 /// until the restore draw, which deletes them before uploading current resident resources.
@@ -1207,11 +1214,14 @@ impl GswRs {
         self.presentation.target = [viewport.width, viewport.height];
         if let Some(presentation) = self.presentation_viewport {
             let ratio = backing_ratio(&viewport, &presentation);
-            if self.static_background.is_some() {
-                static_background::install_current(self.static_background.as_ref(), self.validator.as_ref(), self.movement.as_deref(), a, &self.presentation_overrides, ratio)
-            } else {
-                a.set_overrides(&self.presentation_overrides.0, &backing_overrides(&self.presentation_overrides.1, ratio))
-            }.expect("validated presentation overrides");
+            static_background::install_current(
+                self.static_background.as_ref(),
+                self.validator.as_ref(),
+                self.movement.as_deref(),
+                a,
+                &self.presentation_overrides,
+                ratio,
+            ).expect("validated presentation overrides");
         }
         if let Some(v) = &self.validator {
             a.reapply(v.state(), &self.payloads);
@@ -1483,11 +1493,14 @@ impl GswRs {
         let ratio = self.backing_ratio();
         if let Some(a) = self.applier.as_mut() {
             a.set_viewport(viewport);
-            if self.static_background.is_some() {
-                static_background::install_current(self.static_background.as_ref(), self.validator.as_ref(), self.movement.as_deref(), a, &self.presentation_overrides, ratio)
-            } else {
-                a.set_overrides(&self.presentation_overrides.0, &backing_overrides(&self.presentation_overrides.1, ratio))
-            }
+            static_background::install_current(
+                self.static_background.as_ref(),
+                self.validator.as_ref(),
+                self.movement.as_deref(),
+                a,
+                &self.presentation_overrides,
+                ratio,
+            )
             .map_err(|e| JsValue::from_str(&e))?;
         }
         // Prepared transactions absorb the invalidation in their own apply. Otherwise refresh

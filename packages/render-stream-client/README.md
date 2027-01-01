@@ -430,9 +430,11 @@ The setter is optional on `RenderStreamClient` for existing test doubles.
 call `client.setBackingScale(0.5)` at runtime. The backing width and height are the
 presentation dimensions multiplied by the scale, floored and clamped to at least one pixel;
 they are independent of CSS size and device pixel ratio. Pointer picking and query rectangles
-continue to use presentation pixels. The browser fits the actual backing-sized picture into the
-canvas CSS box. With `object-fit: none` or `scale-down`, a lower scale can therefore display a
-smaller picture; pointer mapping and overlay rectangles follow that displayed picture.
+continue to use presentation pixels. Retained movement supports backing scales throughout a
+session, with poses, picks and bounds in presentation pixels. The browser fits the actual
+backing-sized picture into the canvas CSS box. With `object-fit: none` or `scale-down`, a lower
+scale can therefore display a smaller picture; pointer mapping and overlay rectangles follow
+that displayed picture.
 
 Reducing the scale softens text and UI. Fill-proportional GPU time scales with the square of
 the scale (`s²`); other work does not necessarily scale with it. A runtime change causes one

@@ -1188,9 +1188,9 @@ describe("endpoint changes and rendering options", () => {
   });
 
   it("backing scale validates, dedupes, wakes and applies before connection", async () => {
-    const make = (scale?: number) =>
+    const make = (scale?: number, extensions: RenderStreamExtension[] = []) =>
       mount(
-        [],
+        extensions,
         undefined,
         undefined,
         undefined,
@@ -1251,6 +1251,15 @@ describe("endpoint changes and rendering options", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(h.instances[0].options.backing).toBe("0.5");
     h.c.dispose();
+    const moved = make(0.5, [new MovementReceiver(() => {})]);
+    moved.c.connect();
+    await vi.advanceTimersByTimeAsync(0);
+    const g = moved.instances[0];
+    expect(g.enable_movement).toHaveBeenCalledOnce();
+    expect(g.options.backing).toBe("0.5");
+    moved.c.setBackingScale?.(0.25);
+    expect(g.set_backing_scale).toHaveBeenLastCalledWith(0.25);
+    moved.c.dispose();
     for (const invalid of [0, -1, 1.1, NaN, Infinity, "0.5", null]) {
       expect(() => make(invalid as number)).toThrow(/backingScale/);
     }

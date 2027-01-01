@@ -909,7 +909,8 @@ impl GswRs {
         if let Some(m) = self.movement.as_mut() {
             m.invalidate();
             if let Some(a) = self.applier.as_mut() {
-                if let Err(error) = static_background::install_movement(self.static_background.as_ref(), self.validator.as_ref(), m, a) {
+                let ratio = self.presentation_viewport.map_or([1., 1.], |p| backing_ratio(a.viewport(), &p));
+                if let Err(error) = static_background::install_movement(self.static_background.as_ref(), self.validator.as_ref(), m, a, ratio) {
                     self.error = error;
                 }
                 self.refresh_overrides();

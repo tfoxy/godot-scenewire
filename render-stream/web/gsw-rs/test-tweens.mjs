@@ -32,6 +32,7 @@ const names = [
   "regression_ablation_surface_reapply",
   "regression_ablation_surface_revisit",
   "regression_backing_clip_outsets_and_tree_picks_use_presentation_pixels",
+  "regression_backing_movement_rows_and_queries_survive_resize",
   "regression_backing_picks_and_queries_stay_in_presentation_pixels",
   "regression_backing_scale_validation_and_default_identity",
   "regression_ff_preserves_no_execute_sabotage",

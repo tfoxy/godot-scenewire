@@ -109,11 +109,13 @@ pub(super) fn install_movement(
     validator: Option<&Validator>,
     movement: &Movement,
     applier: &mut Applier,
+    ratio: [f64; 2],
 ) -> Result<(), String> {
-    if !background.is_some_and(|b| b.enabled) {
+    if ratio == [1., 1.] && !background.is_some_and(|b| b.enabled) {
         return movement.install(applier);
     }
-    let (ids, values) = movement.packed();
+    let (ids, mut values) = movement.packed();
+    scale_backing_overrides(&mut values, ratio);
     install(background, validator, applier, &ids, &values)?;
     movement.install_order(applier);
     Ok(())
@@ -128,7 +130,7 @@ pub(super) fn install_current(
     ratio: [f64; 2],
 ) -> Result<(), String> {
     if let Some(movement) = movement {
-        return install_movement(background, validator, movement, applier);
+        return install_movement(background, validator, movement, applier, ratio);
     }
     install(
         background,
@@ -325,6 +327,99 @@ mod tests {
         record.extend(json.as_bytes());
         record.extend(0u32.to_le_bytes());
         record
+    }
+
+    #[test]
+    #[wasm_bindgen]
+    pub fn regression_backing_movement_rows_and_queries_survive_resize() {
+        std::panic::set_hook(Box::new(|p| web_sys::console::error_1(&p.to_string().into())));
+        let data = include_bytes!("../../../protocol/golden-24/rate-window2.rs24");
+        let spans = wire::split_records(data, 24).unwrap();
+        let mut expected_queries = None;
+        for background in [false, true] {
+            for initial in [1., 0.5] {
+                let mut g = GswRs::new_without_canvas(&format!(
+                    r#"{{"live_protocol":24,"backing":"{initial}"}}"#
+                )).unwrap();
+                g.enable_movement();
+                if background {
+                    g.set_static_background(true);
+                }
+                g.data = data[..spans[1].offset].to_vec();
+                g.spans = wire::split_records(&g.data, 24).unwrap();
+                g.framed_stream = true;
+                g.live = true;
+                g.validator = Some(g.session_validator().unwrap());
+                let backing = g.session_backing(Viewport {
+                    width: 640, height: 360, ..viewport()
+                }, 4096);
+                g.viewport = Some(backing);
+                g.applier = Some(Applier::new(backing));
+                g.rx = metadata_record(true, background.then_some(STATIC_BACKGROUND_GROUP));
+                assert_eq!(g.live_accept(g.rx.len()), ACCEPT_ITEM_META, "{}", g.error());
+                g.rx = spans[1].bytes(data).to_vec();
+                assert!(g.live_accept(g.rx.len()) >= 0, "{}", g.error());
+                assert_eq!(g.apply(), 0, "{}", g.error());
+
+                let roots = g.movement_request(r#"{"op":"roots","ids":["123"]}"#);
+                let roots = fixture_core::json::Doc::parse(roots.as_bytes()).ok().unwrap();
+                let row = roots.arr(roots.root()).unwrap()[0];
+                let generation = roots.as_num(roots.get(row, "itemGeneration").unwrap()).unwrap();
+                let request = format!(
+                    r#"{{"op":"replace","frame":1,"rows":[{{"instanceId":"123","root":"1","itemGeneration":{generation},"handle":"1","generation":1,"flags":3,"bounds":[0,0,4,4],"pose":[1,0,0,1,0,0],"drawn":[0,1,-1,0,10,2],"raised":false,"order":0}}]}}"#
+                );
+                assert_eq!(g.movement_request(&request), "true");
+
+                let check_row = |g: &GswRs| {
+                    let [x, y] = g.backing_ratio();
+                    let a = g.applier.as_ref().unwrap();
+                    let row = a.overrides().find(|(id, _)| *id == 1)
+                        .unwrap_or_else(|| panic!("movement row missing at ratio [{x}, {y}]")).1;
+                    assert_eq!(row.xform, [0., (y / x) as f32, (-x / y) as f32, 0., (10. * x) as f32, (2. * y) as f32]);
+                    assert!(a.static_cache.is_empty());
+                };
+                let mut queries = |g: &mut GswRs| {
+                    let results = [
+                        g.movement_request(r#"{"op":"poses","ids":["123"]}"#),
+                        g.movement_request(r#"{"op":"bounds","ids":["123"]}"#),
+                        g.movement_request(r#"{"op":"pick","point":[7,3]}"#),
+                    ];
+                    assert!(results[0].contains(r#""pose":[1.0,0.0,0.0,1.0,0.0,0.0]"#), "{}", results[0]);
+                    assert!(results[1].contains(r#""bounds":[0.0,0.0,4.0,4.0]"#), "{}", results[1]);
+                    assert!(results[2].contains(r#""handle":"1""#), "{}", results[2]);
+                    if let Some(expected) = &expected_queries {
+                        assert_eq!(&results, expected);
+                    } else {
+                        expected_queries = Some(results);
+                    }
+                };
+                check_row(&g);
+                queries(&mut g);
+                for scale in [0.5, 0.333, 1.] {
+                    g.set_backing_scale(scale).unwrap();
+                    check_row(&g);
+                    queries(&mut g);
+                    if scale == 0.333 {
+                        let [x, y] = g.backing_ratio();
+                        assert_ne!(x, y);
+                        // An ordinary host transaction must reinstall the scaled movement rows.
+                        g.rx = spans[2].bytes(data).to_vec();
+                        assert!(g.live_accept(g.rx.len()) >= 0, "{}", g.error());
+                        assert_eq!(g.apply(), 0, "{}", g.error());
+                        check_row(&g);
+                        queries(&mut g);
+                    }
+                }
+                // Restoring with a smaller device limit changes the effective ratio mid-drag.
+                g.restore_executor(160);
+                assert_eq!(g.backing_ratio(), [0.25, 0.25]);
+                check_row(&g);
+                queries(&mut g);
+                g.transport_skip();
+                assert!(g.movement.as_ref().unwrap().packed().0.is_empty());
+                assert!(!g.applier.as_ref().unwrap().overrides().any(|(_, row)| !row.cached));
+            }
+        }
     }
 
     /// The wasm session validator, real metadata record and real apply path, with a fake GL

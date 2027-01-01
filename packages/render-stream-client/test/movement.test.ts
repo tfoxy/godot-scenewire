@@ -33,7 +33,7 @@ it("keeps the pure hello unchanged and reserves one override writer", () => {
   ).toThrow(/host poses/);
   expect(() =>
     validateClientOptions({ ...options, backingScale: 0.5 }),
-  ).toThrow(/presentation-scale/);
+  ).not.toThrow();
 });
 
 it("exposes only the applied picture and never reports redraw as a new one", () => {
