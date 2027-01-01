@@ -262,6 +262,7 @@ export class FakeTransport implements RenderStreamTransport {
   carrier: "websocket" | "webtransport" | undefined;
   readonly gets: {
     path: string;
+    fresh?: boolean;
     resolve: (s: number) => void;
     /** The request rejects (a network error). */
     reject: (e: Error) => void;
@@ -281,12 +282,13 @@ export class FakeTransport implements RenderStreamTransport {
   }
   fetchResource(
     path: string,
-    init: { token: string | null; signal: AbortSignal },
+    init: Parameters<RenderStreamTransport["fetchResource"]>[1],
   ) {
     return new Promise<{ status: number; body: ArrayBuffer | null }>(
       (res, rej) => {
         const g = {
           path,
+          fresh: init.fresh,
           aborted: false,
           resolve: (status: number) =>
             res({ status, body: new ArrayBuffer(4) }),
@@ -403,7 +405,7 @@ export function harness(
     | "onInputEchoReady"
     | "rigid3d"
   > &
-    Partial<Pick<LoopOptions, "canvas">> = {},
+    Partial<Pick<LoopOptions, "canvas" | "transport">> = {},
   core: FakeCore = new FakeCore(),
   endpoint: RenderStreamEndpoint = ENDPOINT,
 ) {
@@ -417,11 +419,13 @@ export function harness(
     creditWindow,
     ...pacing,
     onStatus: (s) => statuses.push(s),
-    transport: (_e, sub, on) => {
-      const t = new FakeTransport(sub, on);
-      transports.push(t);
-      return t;
-    },
+    transport:
+      pacing.transport ??
+      ((_e, sub, on) => {
+        const t = new FakeTransport(sub, on);
+        transports.push(t);
+        return t;
+      }),
     canvas:
       pacing.canvas ??
       (() => ({

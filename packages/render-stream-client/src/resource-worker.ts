@@ -18,7 +18,7 @@ self.onmessage = async ({ data: m }) => {
   try {
     const res = await fetch(m.url, {
       ...(m.rejectResourceRedirects && { redirect: "error" }),
-      headers: m.headers, cache: "default", credentials: "omit", signal: controller.signal,
+      headers: m.headers, cache: m.fresh ? "reload" : "default", credentials: "omit", signal: controller.signal,
     });
     const length = Number(res.headers.get("content-length") ?? "");
     const sizeHint = Number.isSafeInteger(length) && length > 0 ? length : 0;
@@ -124,6 +124,7 @@ interface Pending {
     id: number;
     url: string;
     rejectResourceRedirects?: boolean;
+    fresh?: boolean;
     headers: Record<string, string>;
   };
   resolve: (response: ResourceResponse) => void;
@@ -229,6 +230,7 @@ export class ResourceWorker {
     signal: AbortSignal,
     progress: (() => void) | undefined,
     fallback: () => Promise<ResourceResponse>,
+    fresh?: boolean,
   ): Promise<ResourceResponse> {
     if (this.closed || signal.aborted) return Promise.reject(aborted());
     if (this.disabled) return fallback();
@@ -259,6 +261,7 @@ export class ResourceWorker {
           id,
           url,
           headers,
+          ...(fresh && { fresh: true }),
           ...(this.options.rejectResourceRedirects && {
             rejectResourceRedirects: true,
           }),

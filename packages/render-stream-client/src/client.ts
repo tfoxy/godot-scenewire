@@ -285,8 +285,9 @@ export interface RenderStreamClientOptions {
   /** Enable the client hint table exposed by `hints()`, hint statistics, and idle prefetch.
    * The host's `GRC_RESOURCE_HINTS` setting controls whether it sends hints. The subprotocol
    * offer is always `render-stream.24`. Default false. Cores without hint selection use only
-   * the table. */
-  resourceHints?: boolean;
+   * the table. "integrator" prefetches only integrator hints, after the first applied
+   * picture on each connection. */
+  resourceHints?: boolean | "integrator";
   /** Play announced Godot tweens locally, including material parameters. Approximate parity.
    * Default false. */
   clientTweens?: boolean;
@@ -631,10 +632,14 @@ export function validateClientOptions(options: ClientOptions) {
     throw new TypeError(
       "render-stream client: rigid3d needs the options of rigid3dOptions() and extensions without wants",
     );
-  const resourceHints = options.resourceHints ?? false;
-  if (typeof resourceHints !== "boolean")
+  const resourceHints = options.resourceHints;
+  if (
+    resourceHints !== undefined &&
+    typeof resourceHints !== "boolean" &&
+    resourceHints !== "integrator"
+  )
     throw new TypeError(
-      "render-stream client: resourceHints must be a boolean",
+      'render-stream client: resourceHints must be a boolean or "integrator"',
     );
   for (const key of ["prefetchMaxInFlight", "prefetchBudgetBytes"] as const) {
     const value = options[key];
@@ -1537,7 +1542,7 @@ class Client implements RenderStreamClient {
           : undefined,
       recorder: this.recorder,
       resourceMemory: this.o.resourceMemory,
-      resourceHints: this.o.resourceHints === true,
+      resourceHints: this.o.resourceHints,
       onHintsChanged: this.scope.onHintsChanged,
       clientTweens: this.o.clientTweens === true,
       textureTranscoder: this.textureTranscoder ?? undefined,

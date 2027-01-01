@@ -127,6 +127,31 @@ describe("worker resource GETs", () => {
   it.each([
     true,
     false,
+  ])("reloads a stored body on a fresh GET (worker=%s)", async (fetchInWorker) => {
+    const s = setup({ fetchInWorker });
+    const fetch = vi.fn(
+      async (_url: string, init: RequestInit) =>
+        new Response(Uint8Array.of(init.cache === "reload" ? 2 : 1)),
+    );
+    vi.stubGlobal("fetch", fetch);
+    s.runWorkers(fetch);
+    const first = await s.request();
+    const next = await s.t.fetchResource("/a", {
+      token: "secret",
+      signal: new AbortController().signal,
+      fresh: true,
+    });
+    expect(new Uint8Array(first.body as ArrayBuffer)).toEqual(Uint8Array.of(1));
+    expect(new Uint8Array(next.body as ArrayBuffer)).toEqual(Uint8Array.of(2));
+    expect(fetch.mock.calls.map(([, init]) => init.cache)).toEqual([
+      "default",
+      "reload",
+    ]);
+    s.t.close(1000, "done");
+  });
+  it.each([
+    true,
+    false,
   ])("rejects redirects before reaching the target (worker=%s)", async (fetchInWorker) => {
     const networkFetch = globalThis.fetch;
     const paths: string[] = [];

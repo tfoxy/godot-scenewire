@@ -203,12 +203,12 @@ class ResourceCache {
     return v.slice(0);
   }
   set(path: string, body: ArrayBuffer): void {
-    if (body.byteLength > this.cap) return;
     const old = this.map.get(path);
     if (old) {
       this.bytes -= old.byteLength;
       this.map.delete(path);
     }
+    if (body.byteLength > this.cap) return;
     this.map.set(path, body.slice(0));
     this.bytes += body.byteLength;
     for (const [k, v] of this.map) {
@@ -454,7 +454,7 @@ export function createWebTransportTransport(
         }
       },
       async fetchResource(path, req) {
-        const hit = cache.get(path);
+        const hit = req.fresh ? null : cache.get(path);
         if (hit !== null) return { status: 200, body: hit };
         const p = new TextEncoder().encode(path);
         if (p.length > MAX_PATH_BYTES)

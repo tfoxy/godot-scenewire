@@ -1300,8 +1300,12 @@ it.each([
 
 it("keeps hints posted before the first frame and exposes final latency rows after disposal", async () => {
   history.replaceState(null, "", "?latProbe=1");
-  const { client, fake } = launch({ resourceHints: true });
+  const { client, fake } = launch({ resourceHints: "integrator" });
   client.connect();
+  expect(fake.commands[0]).toMatchObject({
+    k: "init",
+    options: { resourceHints: "integrator" },
+  });
   await fake.event(ready(800));
   await fake.event({
     k: "status",

@@ -314,6 +314,22 @@ describe("createRenderStreamClient", () => {
       ).toThrow(/coreLoadTimeoutMs/);
     for (const carrier of ["auto", "websocket", "webtransport"] as const)
       createRenderStreamClient({ canvas, core, endpoint, carrier }).dispose();
+    for (const resourceHints of [false, true, "integrator"] as const)
+      createRenderStreamClient({
+        canvas,
+        core,
+        endpoint,
+        resourceHints,
+      }).dispose();
+    for (const resourceHints of ["warm", 1, {}, null])
+      expect(() =>
+        createRenderStreamClient({
+          canvas,
+          core,
+          endpoint,
+          resourceHints: resourceHints as never,
+        }),
+      ).toThrow(/resourceHints/);
   });
 
   it.each([

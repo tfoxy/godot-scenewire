@@ -18,7 +18,8 @@ export interface RenderStreamTransport {
    * `Content-Length`, 0 when unknown, and only a hint (a content-encoded body decodes longer).
    * A transport that ignores `stream` answers with `body` as always. `progress`, when set, is
    * called as the bytes of a body the transport reads whole arrive (the caller's stall
-   * timeout restarts on each); a transport may ignore it. */
+   * timeout restarts on each); a transport may ignore it. `fresh` requests a new body
+   * from the host, bypassing stored copies. A custom transport may ignore it. */
   fetchResource(
     path: string,
     init: {
@@ -26,6 +27,7 @@ export interface RenderStreamTransport {
       signal: AbortSignal;
       stream?: boolean;
       progress?: () => void;
+      fresh?: boolean;
     },
   ): Promise<{
     status: number;
@@ -105,7 +107,7 @@ export function createWebSocketTransport(
             const res = await fetch(`${endpoint.resourceBase}${path}`, {
               headers,
               signal: init.signal,
-              cache: "default",
+              cache: init.fresh ? "reload" : "default",
               ...(options.rejectResourceRedirects && {
                 redirect: "error" as const,
               }),
@@ -132,6 +134,7 @@ export function createWebSocketTransport(
               };
             return { status: res.status, body: await res.arrayBuffer() };
           },
+          init.fresh,
         );
       },
     };

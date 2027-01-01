@@ -77,7 +77,7 @@ export interface ResourceResponse {
 export type ResourceRequest = (
   path: string,
   signal: AbortSignal,
-  opts?: { stream: boolean; progress?: () => void },
+  opts?: { stream: boolean; progress?: () => void; fresh?: boolean },
 ) => Promise<ResourceResponse>;
 
 export interface FetchResult {
@@ -167,6 +167,10 @@ export interface LiveFetcherOptions {
   memory?: ResourceMemory;
   /** A file of this length is served from the `memory`. */
   onMemoryHit?: (bytes: number) => void;
+  /** Bypass held bytes and request a new body from the host. */
+  fresh?: (hash: string) => boolean;
+  /** Check the decoded length of a complete body before retaining it in memory. */
+  checkBodySize?: (hash: string, bytes: number) => string | null;
 }
 
 const us = (): number => Math.round(performance.now() * 1000);
@@ -255,6 +259,8 @@ export class LiveFetcher {
   private readonly wholeBody: LiveFetcherOptions["wholeBody"];
   private readonly memory: ResourceMemory | undefined;
   private readonly onMemoryHit: LiveFetcherOptions["onMemoryHit"];
+  private readonly fresh: LiveFetcherOptions["fresh"];
+  private readonly checkBodySize: LiveFetcherOptions["checkBodySize"];
   private readonly sliceBytes: number;
   private readonly yieldTask: () => Promise<void>;
 
@@ -285,6 +291,8 @@ export class LiveFetcher {
     this.wholeBody = options.wholeBody;
     this.memory = options.memory;
     this.onMemoryHit = options.onMemoryHit;
+    this.fresh = options.fresh;
+    this.checkBodySize = options.checkBodySize;
     this.sliceBytes = Math.max(1, options.sliceBytes ?? DEFAULT_SLICE_BYTES);
     this.yieldTask = options.yieldTask ?? yieldTask;
   }
@@ -465,6 +473,13 @@ export class LiveFetcher {
     return this.buffered.size === 0 || this.bufferedBytes < MAX_BUFFERED_BYTES;
   }
 
+  private refuseSize(r: FetchResult): boolean {
+    const error = this.checkBodySize?.(r.hash, r.bytes);
+    if (!error) return false;
+    r.stage_error = error;
+    return true;
+  }
+
   /** A harness's wait before a request, started by the first one that could go out. */
   private delayed(): boolean {
     if (this.delayMs > 0 && this.delayUntil < 0)
@@ -499,7 +514,7 @@ export class LiveFetcher {
     let at = 0;
     while (!this.failed && at < queue.length) {
       const hash = queue[at];
-      const held = this.memory?.[holds](hash) === true;
+      const held = this.memory?.[holds](hash) === true && !this.fresh?.(hash);
       const ready = held
         ? this.roomToBuffer()
         : this.canIssue() && !this.delayed();
@@ -536,7 +551,8 @@ export class LiveFetcher {
   ): void {
     const gen = this.generation;
     const wholeBody = this.wholeBody?.(hash) === true;
-    const remembered = this.memory?.[recall](hash);
+    const fresh = this.fresh?.(hash) === true;
+    const remembered = fresh ? undefined : this.memory?.[recall](hash);
     const r: FetchResult = {
       hash,
       status: null,
@@ -646,7 +662,7 @@ export class LiveFetcher {
           this.inFlight.delete(h);
           other.abort.abort();
         }
-      } else if (this.onBody && !r.streamed && !handledBody) {
+      } else if (this.onBody && !r.streamed && !handledBody && !r.stage_error) {
         const active = () => gen === this.generation && !this.failed;
         const pending = this.onBody(r, active, wholeBody);
         if (pending instanceof Promise) {
@@ -730,6 +746,7 @@ export class LiveFetcher {
       started = this.request(path, abort.signal, {
         stream: this.stager !== null,
         progress,
+        ...(fresh && { fresh: true }),
       });
     } catch (e) {
       unmade = true;
@@ -766,6 +783,11 @@ export class LiveFetcher {
         }
         if (fromWorker) {
           const body = res.body ?? new ArrayBuffer(0);
+          r.bytes = body.byteLength;
+          if (this.refuseSize(r)) {
+            settle("", "ok");
+            return;
+          }
           digest = res.workerDigest;
           fetched = () => new Uint8Array(body);
           buffer(body, res.sizeHint ?? 0, digest);
@@ -797,8 +819,10 @@ export class LiveFetcher {
             ? await readStream(stream, progress, abort.signal)
             : new Uint8Array(res.body ?? new ArrayBuffer(0));
         r.bytes = body.length;
-        r.data = body;
-        fetched = () => body;
+        if (!this.refuseSize(r)) {
+          r.data = body;
+          fetched = () => body;
+        }
         settle("", "ok");
       })
       .catch(fail);
@@ -841,7 +865,9 @@ export class LiveFetcher {
           job.started = true;
           // The transcoder owns the async work while the body keeps its reservation.
           // Other ready bodies can still stage during the worker round trip.
-          if (job.wholeBody) {
+          if (job.result.fromMemory && this.refuseSize(job.result)) {
+            job.settle("", "ok");
+          } else if (job.wholeBody) {
             void this.stageWholeBody(job);
           } else if (!this.stager) {
             await this.stageWholeBody(job);
@@ -968,8 +994,9 @@ export class LiveFetcher {
           sample.sliceMs += performance.now() - t;
         }
       }
-      finished = true;
       r.streamed = true;
+      if (this.refuseSize(r)) return true;
+      finished = true;
       r.stage_error = sink.finish();
       return true;
     } finally {

@@ -601,6 +601,29 @@ describe("webTransportTransport: resource streams", () => {
     expect(off.wt.streams).toHaveLength(3);
     y.catch(() => {});
   });
+
+  it("bypasses and replaces the stored body on a fresh GET", async () => {
+    const { t, wt } = await opened(createWebTransportTransport());
+    const first = await get(t, wt, resourceResponse(200, 0, Uint8Array.of(1)));
+    await first.p;
+    const next = t.fetchResource(PATH, {
+      token: TOKEN,
+      signal: ctl(),
+      fresh: true,
+    });
+    await flush();
+    expect(wt.streams).toHaveLength(3);
+    wt.streams[2].serverSend(resourceResponse(200, 0, Uint8Array.of(2)));
+    wt.streams[2].serverFin();
+    expect(new Uint8Array((await next).body as ArrayBuffer)).toEqual(
+      Uint8Array.of(2),
+    );
+    const cached = await t.fetchResource(PATH, { token: TOKEN, signal: ctl() });
+    expect(new Uint8Array(cached.body as ArrayBuffer)).toEqual(
+      Uint8Array.of(2),
+    );
+    expect(wt.streams).toHaveLength(3);
+  });
 });
 
 describe("carrierTransport", () => {

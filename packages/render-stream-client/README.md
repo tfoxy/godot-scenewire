@@ -515,10 +515,10 @@ offers `render-stream.24`. The stream carries the host's non-root viewports, suc
 window or a `SubViewport` shown through a `ViewportTexture` or `SubViewportContainer`. The client
 draws each into its own surface.
 
-| Option          | Default | Effect                                                                                                                                                            |
-| --------------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `viewports`     | `true`  | With `false`, the client still applies the viewport table, draws viewport textures as transparent, and counts the affected surfaces in `stats().surfacesSkipped`. |
-| `resourceHints` | `false` | Enables the hint table, idle prefetch and hint stats. The host's `GRC_RESOURCE_HINTS` controls whether it sends hints.                                            |
+| Option          | Default | Effect                                                                                                                                                                                                  |
+| --------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `viewports`     | `true`  | With `false`, the client still applies the viewport table, draws viewport textures as transparent, and counts the affected surfaces in `stats().surfacesSkipped`.                                       |
+| `resourceHints` | `false` | Enables the hint table, idle prefetch and hint stats. `"integrator"` prefetches only integrator hints after the first applied picture. The host's `GRC_RESOURCE_HINTS` controls whether it sends hints. |
 
 The host's own switch is `GRC_VIEWPORTS=on|off` (default on), documented with the other `GRC_*`
 variables in `render-stream/protocol/streaming-host.md`. `stats()` reports
@@ -550,6 +550,14 @@ With `resourceHints: true`, the client keeps the host's hints in `hints()` and f
 while idle: no demand GET is queued or in flight, and no accepted transaction is waiting on
 payloads. Hints start in ascending `priority`, then arrival order. Demand GETs take priority; demand
 for a hash already being prefetched joins that GET.
+
+With `resourceHints: "integrator"`, the table and stats cover all hints, while idle prefetch
+selects only hints of cause `integrator` and waits for the first applied picture on each connection.
+A hint GET is attempted once per connection, including when demand joins it. If it fails,
+joined demand starts a fresh GET with its normal retries. Later GETs for a hash whose hint
+failed bypass stored bodies for the client's lifetime, including reconnects. An unjoined body
+with a decoded length different from its announced size is discarded and disables further
+prefetch for that connection.
 
 | Option                | Default             | Effect                                                                                                                                             |
 | --------------------- | ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |

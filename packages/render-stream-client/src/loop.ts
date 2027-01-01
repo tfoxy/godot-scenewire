@@ -494,7 +494,7 @@ export interface LoopOptions {
   /** Checked resource files kept for the next receiver (`LiveFetcher`'s `memory`). */
   resourceMemory?: ResourceMemory;
   /** Keep resource hints in a table (`hints`) and prefetch while idle. Default false. */
-  resourceHints?: boolean;
+  resourceHints?: boolean | "integrator";
   clientTweens?: boolean;
   textureTranscoder?: BasisTranscoder;
   /** Offer ASTC when the canvas's `gpuFormats` lists it. */
@@ -835,6 +835,9 @@ export class StreamLoop {
   private readonly prefetch: {
     active: Map<string, { hint: string; reserved: number }>;
     attempted: Set<string>;
+    /** Failed hints bypass stored bodies for the client's lifetime, including reconnects. */
+    fresh: Set<string>;
+    stopped: boolean;
     spent: number;
     hintsPrefetched: number;
     hintPrefetchBytes: number;
@@ -894,6 +897,8 @@ export class StreamLoop {
         : {
             active: new Map(),
             attempted: new Set(),
+            fresh: new Set(),
+            stopped: false,
             spent: 0,
             hintsPrefetched: 0,
             hintPrefetchBytes: 0,
@@ -1794,6 +1799,7 @@ export class StreamLoop {
               signal,
               stream: opts?.stream === true,
               progress: opts?.progress,
+              ...(opts?.fresh && { fresh: true }),
             }),
           httpPath,
           this.o.fetchTimeoutMs ?? 10000,
@@ -1819,6 +1825,14 @@ export class StreamLoop {
             failures: "settle",
             abortOnCancel: true,
             memory: this.o.resourceMemory,
+            fresh:
+              this.o.resourceHints === "integrator"
+                ? (hash) => this.prefetch?.fresh.has(hash) === true
+                : undefined,
+            checkBodySize:
+              !restore && this.o.resourceHints === "integrator"
+                ? (hash, bytes) => this.checkHintSize(hash, bytes)
+                : undefined,
             onMemoryHit: (bytes) => {
               this.memoryHits++;
               this.memoryHitBytes += bytes;
@@ -1839,6 +1853,9 @@ export class StreamLoop {
                     : null;
                 // The frame callback schedules subsequent attempts after fast exhaustion.
                 if (this.unavailable.has(hash)) return null;
+                // A failed integrator hint settles before any joined demand retries afresh.
+                if (background && this.o.resourceHints === "integrator")
+                  return null;
                 // An older naming's failure must settle before a new naming asks afresh.
                 if (this.wanted(hash))
                   return this.stale.has(hash) ? null : "demand";
@@ -2758,6 +2775,8 @@ export class StreamLoop {
       p === null ||
       f === null ||
       hints === null ||
+      p.stopped ||
+      (this.o.resourceHints === "integrator" && this.connApplied === 0) ||
       this.o.core.hintSelect === undefined ||
       this.pending !== null ||
       this.queue.length > 0 ||
@@ -2775,6 +2794,8 @@ export class StreamLoop {
       [...p.active.values()].map((entry) => entry.hint),
     );
     for (const h of hints.entries()) {
+      if (this.o.resourceHints === "integrator" && h.cause !== "integrator")
+        continue;
       if (
         !activeHints.has(h.hash) &&
         (h.state !== "pending" || p.active.size >= max || p.spent >= budget)
@@ -2801,12 +2822,37 @@ export class StreamLoop {
       )
         continue;
       if (selected.bytes > budget - p.spent) continue;
-      this.checkFetches(this.lastAppliedSeq, [selected.hash]);
+      if (this.o.resourceHints === "integrator") {
+        if (this.o.core.checkFetch(selected.hash) !== "") continue;
+      } else this.checkFetches(this.lastAppliedSeq, [selected.hash]);
       if (!f.prefetch(selected.hash)) break;
       p.active.set(selected.hash, { hint: h.hash, reserved: selected.bytes });
       p.attempted.add(selected.hash);
       p.spent += selected.bytes;
     }
+  }
+
+  private hintDemand(hash: string): boolean {
+    return (
+      this.wanted(hash) ||
+      (this.pending?.requester.has(hash) === true && this.isNamed(hash))
+    );
+  }
+
+  /** A bad advisory size disables further prefetch for this connection. A demand
+   * that has joined the GET uses the normal body verification instead. */
+  private checkHintSize(hash: string, bytes: number): string | null {
+    const p = this.prefetch;
+    const entry = p?.active.get(hash);
+    if (
+      p === null ||
+      entry === undefined ||
+      entry.reserved === bytes ||
+      this.hintDemand(hash)
+    )
+      return null;
+    p.stopped = true;
+    return "resource-payload: hint size does not match decoded body";
   }
 
   /** Count a hint result, keeping unused verified bytes staged until demand names them. A
@@ -2817,9 +2863,7 @@ export class StreamLoop {
     if (p === null || entry === undefined) return false;
     p.active.delete(r.hash);
     p.spent += (r.error === "" && !r.discarded ? r.bytes : 0) - entry.reserved;
-    const demand =
-      this.wanted(r.hash) ||
-      (this.pending?.requester.has(r.hash) === true && this.isNamed(r.hash));
+    const demand = this.hintDemand(r.hash);
     if (r.discarded) {
       if (demand) return false;
       this.stale.delete(r.hash);
@@ -2829,7 +2873,15 @@ export class StreamLoop {
       p.hintsPrefetched++;
       p.hintPrefetchBytes += r.bytes;
       this.hints?.markFetched(entry.hint);
-    } else p.hintPrefetchFailed++;
+    } else {
+      p.hintPrefetchFailed++;
+      if (this.o.resourceHints === "integrator") {
+        p.fresh.add(r.hash);
+        if (demand) this.fetcher?.extend([r.hash], this.proofs.has(r.hash));
+        this.stale.delete(r.hash);
+        return true;
+      }
+    }
     if (demand) return false;
     this.stale.delete(r.hash);
     return true;
@@ -2840,6 +2892,7 @@ export class StreamLoop {
     if (p === null) return;
     p.active.clear();
     p.attempted.clear();
+    p.stopped = false;
     p.spent = 0;
   }
 
