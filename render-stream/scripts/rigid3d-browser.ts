@@ -11,35 +11,17 @@ import { mkdirSync, readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join, resolve } from "node:path";
-import { build } from "esbuild";
 import sharp from "../../packages/browser-harness/src/sharp";
 import * as harness from "./lib/browser-harness";
 import { decodePngRgba } from "./lib/gate-minus1-checks";
 import * as model from "./lib/rigid3d-materials-model";
+import { pageFiles, root } from "./lib/rigid3d-page";
 
-const root = resolve(import.meta.dirname, "../..");
 const [core, out] = process.argv.slice(2).map((path) => resolve(path));
 assert.ok(out, "usage: rigid3d-browser.ts CORE OUT");
 mkdirSync(out, { recursive: true });
 
-const html = `<!doctype html><style>body { margin: 0 } canvas { display: block;
-  width: 640px; height: 360px }</style><canvas></canvas><script type="module" src="/page.js"></script>`;
-const files = new Map<string, Uint8Array | string>([["/", html]]);
-const built = ["build.json", "rs_gsw_wasm_client.js", "rs_gsw_wasm_bg.wasm"];
-for (const name of built) files.set(`/${name}`, readFileSync(join(core, name)));
-const bundle = await build({
-  absWorkingDir: root,
-  entryPoints: {
-    page: "render-stream/web/rigid3d-check/page.ts",
-    worker: "packages/render-stream-client/src/receiver-worker.ts",
-  },
-  bundle: true,
-  format: "esm",
-  conditions: ["development"],
-  outdir: "/",
-  write: false,
-});
-for (const { path, contents } of bundle.outputFiles) files.set(path, contents);
+const files = await pageFiles(core);
 const vector = (file: string) =>
   readFileSync(join(root, "render-stream/rs-core/test/rigid3d/v2", file));
 const [, texture] = ["plate.grg1", "texture.grt1"].map((file) => {

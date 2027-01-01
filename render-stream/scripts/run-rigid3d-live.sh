@@ -53,7 +53,8 @@ if [[ ${1:-} == --engine ]]; then
 			GRC_LIVE_LISTEN=127.0.0.1:0 GRC_STREAM_VERSION=24 GRC_ROOT_SIZE=presentation:640x360
 			GRC_LIVE_AUTH=token GRC_LIVE_TRACKS=input GRC_LIVE_TRACK_INPUT_INJECT=reference
 			GRC_LIVE_MAX_CONNECTIONS=2 GRC_LIVE_CREDIT_WINDOW_MAX=1 "GRC_RIGID3D=$version" "DISPLAY=$host_display")
-		if [[ $version == 2 ]]; then envs+=(GRC_RESOURCE_HINTS=off); fi
+		if [[ $version != 1 ]]; then envs+=(GRC_RESOURCE_HINTS=off); fi
+		if [[ $version == 3 ]]; then envs+=("GRC_LIVE_ALLOWED_ORIGINS=$page_origin"); fi
 		if [[ $run == 1 ]]; then args+=(--prelude); envs+=(GRC_RIGID3D_DELAY_FRAMES=6); fi
 		if [[ $run == 6 ]]; then args+=(--undrawn=loop); fi
 		if [[ $run == 6l ]]; then args+=(--undrawn=low-processor); fi
@@ -97,6 +98,7 @@ if [[ ${1:-} == --run ]]; then
 	mkdir -p "$dir"/{host,receiver,late} "$stage"/{host,receiver,control,evidence}
 	fixture=rigid3d
 	if [[ $run == [24] ]]; then fixture=rigid3d-materials; version=2; fi
+	if [[ $run == b* ]]; then fixture=rigid3d-materials; version=3; fi
 	for project in host receiver; do
 		src=render-stream/receiver
 		if [[ $project == host ]]; then src="render-stream/fixtures/$fixture"; fi
@@ -106,7 +108,7 @@ if [[ ${1:-} == --run ]]; then
 	done
 	if (( ${#host_fps[@]} == 0 )); then printf 'run/max_fps=60\n' >>"$stage/host/override.cfg"; fi
 	cp render-stream/fixtures/rigid3d/{rigid3d,loader}.gd render-stream/fixtures/rigid3d-adapter/adapter.gd "$stage/host/"
-	if [[ $version == 2 ]]; then cp render-stream/fixtures/rigid3d-adapter/adapter_v2.gd "$stage/host/"; fi
+	if [[ $version != 1 ]]; then cp render-stream/fixtures/rigid3d-adapter/adapter_v2.gd "$stage/host/"; fi
 	mkdir -p "$stage/receiver/ext/build"
 	cp render-stream/receiver/ext/build/librs_core_ext.so "$stage/receiver/ext/build/"
 	receiver_prepare "$stage/receiver"
@@ -164,6 +166,7 @@ if [[ ${1:-} != --batch ]]; then
 	shift
 	if (( $# == 0 )); then set -- "${host_runs[@]}"; fi
 	for run in "$@"; do
+		if [[ $host_engine == 4.5.1 && $run =~ ^bx?$ ]]; then continue; fi
 		[[ $run == [123456] || $run == 3g || $run == 6l ]] || { echo "unknown run $run" >&2; exit 2; }
 		if [[ " ${host_runs[*]} " != *" $run "* ]]; then
 			echo "run $run: not for Godot $host_engine (2 and 4 need rigid3d version 2, 6 and 6l test 4.1.1)" >&2
@@ -175,6 +178,11 @@ fi
 out=$(realpath -m "$2")
 shift 2
 mkdir -p "$out"
+if [[ " $* " == *" b"* ]]; then
+	export core="$out/core"
+	bash packages/render-stream-client/scripts/build-web.sh --world3d "$core" >"$out/core.log" 2>&1 ||
+		{ echo "the browser core did not build: $out/core.log" >&2; exit 2; }
+fi
 rc=0
 pids=()
 stop() {

@@ -384,7 +384,17 @@ run_one() {
 				[ -s "$file" ] || { echo "rigid3d-live: missing $file (run build-capture.sh)" >&2; exit 2; }
 			done
 			if [ "${GITHUB_ACTIONS:-}" != true ]; then bash "$1/build-rs-core-ext.sh" --no-test; fi
-			exec bash "$1/run-rigid3d-live.sh" "$3"' _ \
+			bash "$1/run-rigid3d-live.sh" "$3"
+			if [ "${GITHUB_ACTIONS:-}" = true ]; then exit; fi
+			bash "$1/run-rigid3d-live.sh" "$3/browser" b
+			# The control clicks on B where A is planned. Only that finding proves the check.
+			rc=0
+			bash "$1/run-rigid3d-live.sh" "$3/control" bx >"$3/control.log" 2>&1 || rc=$?
+			if [ "$rc" != 1 ] || grep "found in:" "$3/control.log" || ! grep "^run bx browser AssertionError .*: B instead of A: wrong pick$" "$3/control.log"; then
+				cat "$3/control.log"
+				echo "rigid3d-live: the control bx ended with $rc, not with a wrong pick" >&2
+				exit 1
+			fi' _ \
 			"$SCRIPT_DIR" "$EXT" "$dir/run" >"$dir/run.log" 2>&1 || rc=$?
 		;;
 	input-godot)

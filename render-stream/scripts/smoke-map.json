@@ -335,6 +335,7 @@
         "packages/input/godot/addons/gsw_input/**",
         "render-stream/scripts/lib/raw-track-client.ts",
         "render-stream/scripts/lib/gate-minus1-checks.ts",
+        "render-stream/web/rigid3d-check/**",
         "packages/browser-harness/src/sharp.ts"
       ],
       "reach": ["rigid3d-live"]

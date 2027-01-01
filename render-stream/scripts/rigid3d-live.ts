@@ -10,16 +10,18 @@ import {
   watch,
   writeFileSync,
 } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { basename } from "node:path";
 import sharp from "../../packages/browser-harness/src/sharp";
 import { decodePngRgba } from "./lib/gate-minus1-checks";
 import { RawTrack, TRACK_SUBPROTOCOL } from "./lib/raw-track-client";
 
-const [dir, run] = process.argv.slice(2);
+export const [dir, run] = process.argv.slice(2);
 const stage = process.env.stage;
 const evidence = `${stage}/evidence`;
 const journal = (name: string) => `${dir}/${name}/observations.jsonl`;
-type Row = {
+export type Row = {
   event: string;
   objects: { mesh: string; texture: string }[];
   live_meshes: string[];
@@ -44,8 +46,9 @@ type Row = {
   drawn: number;
   process_frame: number;
   neutral: boolean;
+  result: string;
 };
-type Click = [string, number, number];
+export type Click = [string, number, number];
 const plates: Click[] = [
   ["A", 290, 200],
   ["B", 350, 145],
@@ -65,7 +68,14 @@ const refusal = {
   clicks: boxes,
   late: "",
 };
+const browserPlan = { states: "01234", expected: "01234", late: "" };
 const plans = {
+  b: { ...browserPlan, clicks: plates },
+  // The control: A is planned, and B is under the point.
+  bx: {
+    ...browserPlan,
+    clicks: [["A", 440, 170], ...plates.slice(1)] as Click[],
+  },
   "1": { states: "P0123", expected: "P0123", clicks: boxes, late: "3" },
   "2": { states: "01234", expected: "01234", clicks: plates, late: "234" },
   "3": refusal,
@@ -83,7 +93,10 @@ const { states, expected, clicks } = plan;
 const emptyHost = run === "3g";
 const undrawn = run?.startsWith("6");
 const turned = run === "4" || run === "5";
-const materials = run === "2" || run === "4";
+const browser = run?.startsWith("b");
+const materials = run === "2" || run === "4" || browser;
+// Another renderer than the host's draws the browser's picture.
+const tolerance = browser ? 8 : 0;
 
 function read(path: string) {
   return existsSync(path) ? readFileSync(path, "utf8") : "";
@@ -115,7 +128,7 @@ function rows(path: string) {
   }
   return log.events;
 }
-function of(rows: Row[], event: string) {
+export function of(rows: Row[], event: string) {
   return rows.filter((r) => r.event === event);
 }
 function checkPoint(actual: number[], x: number, y: number) {
@@ -164,7 +177,7 @@ async function checkPixels(a: Image, b: Image, host?: string, path?: string) {
   let changed = false;
   for (let i = 0; i < diff.length; i++) {
     if (i % 4 === 3) diff[i] = 255;
-    else if (a.data[i] !== b.data[i]) {
+    else if (Math.abs(a.data[i] - b.data[i]) > tolerance) {
       changed = true;
       diff[i] = 255;
     }
@@ -207,7 +220,7 @@ const colors: Record<string, string[]> = turned
       };
 // Once checked, byte-identical PNGs of the same version need no second decode.
 const checked = new Map<string, Buffer>();
-async function compare(host: string, path: string, state: string) {
+export async function compare(host: string, path: string, state: string) {
   const bytes = readFileSync(path);
   if (checked.get(host)?.equals(bytes)) return;
   const [a, b] = await Promise.all([decodePngRgba(host), decodePngRgba(path)]);
@@ -243,7 +256,6 @@ async function compare(host: string, path: string, state: string) {
           [375, 180],
           [320, 153],
         ];
-  checked.set(host, bytes);
   const actual = points.map(([x, y]) => {
     const i = (y * b.width + x) * 4;
     return Buffer.from(b.data.subarray(i, i + 3)).toString("hex");
@@ -253,9 +265,13 @@ async function compare(host: string, path: string, state: string) {
     colors[state === "R" ? "1" : state],
     `state ${state} colors in ${path}: ${actual}`,
   );
+  checked.set(host, bytes);
 }
 
-function version(host: Row[], draw: Row) {
+export function version(
+  host: Row[],
+  draw: Pick<Row, "stream_id" | "seq" | "frame">,
+) {
   const selected = host.find(
     (r) =>
       r.event === "selected" &&
@@ -384,7 +400,8 @@ class Player {
 
 const children = new Map<string, ChildProcess>();
 let step = "startup";
-class StartupError extends Error {}
+/** What the run could not learn. It is no failure of the product, and never a pass. */
+export class Unknown extends Error {}
 async function exited(child: ChildProcess) {
   if (child.exitCode !== null || child.signalCode) return;
   await new Promise<void>((resolve, reject) => {
@@ -398,7 +415,7 @@ async function exited(child: ChildProcess) {
     });
   });
 }
-let wake = () => {};
+export let wake = () => {};
 function launch(name: string, port = 0) {
   const fd = openSync(`${dir}/${name}/godot.log`, "w");
   const proc = spawn(
@@ -429,6 +446,41 @@ function checkLog(name: string) {
   const path = `${dir}/${name}/godot.log`;
   assert(!/SCRIPT ERROR|leaked/i.test(read(path)), `engine error in ${path}`);
 }
+/** Ends the host and checks its log and its states. */
+async function finish(host: ChildProcess) {
+  step = "finish";
+  writeFileSync(`${stage}/control/finish`, "");
+  await exited(host);
+  assert.equal(host.exitCode, 0, "host exit");
+  checkLog("host");
+  const final = rows(`${dir}/host/host.jsonl`);
+  assert(
+    !of(final, "error").length && of(final, "end").length === 1,
+    "host failed",
+  );
+  assert.deepEqual(
+    of(final, "state").map((r) => r.version),
+    Array.from(states, (_, i) => i + 1),
+    "host versions",
+  );
+  return final;
+}
+/** Serves the page. The host answers only pages of the origins it was started with. */
+async function servePage() {
+  const { pageFiles } = await import("./lib/rigid3d-page");
+  const files = await pageFiles(process.env.core ?? "");
+  const server = createServer((request, response) => {
+    const body = files.get(request.url ?? "");
+    response.writeHead(body ? 200 : 404, {
+      "Content-Type": request.url === "/" ? "text/html" : "text/javascript",
+    });
+    response.end(body);
+  }).unref();
+  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  process.env.page_origin = origin;
+  return origin;
+}
 
 async function play() {
   const players: Player[] = [];
@@ -452,7 +504,7 @@ async function play() {
         (r) => r.event === "track_closed" && r.reason === "track-idle",
       );
       assert(!idle, "input track idle");
-      if (error && !port) throw new StartupError(JSON.stringify(error));
+      if (error && !port) throw new Unknown(JSON.stringify(error));
       assert(!error, JSON.stringify(error));
       for (const [i, p] of players.entries()) await p.check(host, snapshots[i]);
       for (const [name, child] of children) {
@@ -460,7 +512,7 @@ async function play() {
           // A receiver writes its policies before it connects.
           const started =
             name === "host" ? port : of(rows(journal(name)), "policies").length;
-          const Failure = started ? Error : StartupError;
+          const Failure = started ? Error : Unknown;
           throw new Failure(
             `${name} exited ${child.signalCode ?? child.exitCode} awaiting ${what}, see ${dir}/${name}/godot.log`,
           );
@@ -468,7 +520,7 @@ async function play() {
       }
       if (done(host)) return;
       if (Date.now() >= deadline) {
-        const ErrorType = !port ? StartupError : Error;
+        const ErrorType = !port || browser ? Unknown : Error;
         throw new ErrorType(`timeout awaiting ${what}`);
       }
       const timer = setTimeout(wake, deadline - Date.now());
@@ -477,6 +529,7 @@ async function play() {
     }
   }
   try {
+    const origin = browser ? await servePage() : "";
     const host = launch("host");
     await until("listening host and tokens", () => {
       const live = read(`${evidence}/live.json`);
@@ -488,6 +541,18 @@ async function play() {
         !!read(`${evidence}/live-track-input-token`)
       );
     });
+    if (browser) {
+      step = "browser";
+      const { browse } = await import("./rigid3d-live-browser");
+      const credentials = {
+        token: read(`${evidence}/live-token`).trim(),
+        input: read(`${evidence}/live-track-input-token`).trim(),
+      };
+      const check = await browse(port, origin, credentials, clicks, until);
+      check(await finish(host));
+      console.log(`run ${run} passed`);
+      return;
+    }
     function join(name: string, expected: string) {
       const p = new Player(name, expected, launch(name, port));
       players.push(p);
@@ -685,21 +750,7 @@ async function play() {
       await probe(port);
     }
     for (const p of players) if (children.has(p.name)) await leave(p);
-    step = "finish";
-    writeFileSync(`${stage}/control/finish`, "");
-    await exited(host);
-    assert.equal(host.exitCode, 0, "host exit");
-    checkLog("host");
-    const final = rows(hostPath);
-    assert(
-      !of(final, "error").length && of(final, "end").length === 1,
-      "host failed",
-    );
-    assert.deepEqual(
-      of(final, "state").map((r) => r.version),
-      Array.from(states, (_, i) => i + 1),
-      "host versions",
-    );
+    const final = await finish(host);
     checkClicks(final, clicks);
     if (undrawn) {
       const drawn = new Set(of(final, "undrawn").map((r) => r.drawn));
@@ -745,5 +796,5 @@ for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"])
   process.on(signal, () => process.exit(2));
 (dir === "--self-test" ? selfTest() : play()).catch((error) => {
   console.error(`run ${run} ${step}`, error);
-  process.exit(error instanceof StartupError ? 2 : 1);
+  process.exit(error instanceof Unknown ? 2 : 1);
 });
