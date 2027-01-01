@@ -1148,7 +1148,8 @@ impl TxMeta {
         offset: usize,
         blocks: &[BlockRange],
     ) -> Result<(), Error> {
-        if self.has_rigid3d {
+        // Without the feature no session grants rigid3d, and the validator refuses the block.
+        if cfg!(feature = "rigid3d") && self.has_rigid3d {
             let b = blocks.last().unwrap();
             let bytes = &record[b.start..b.start + b.len];
             if self.rigid3d_materials {

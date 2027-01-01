@@ -27,6 +27,10 @@ serde_json = { version = "1", features = ["preserve_order"] }
 ruzstd = { version = "=0.9.1", default-features = false, features = ["std"] }
 
 [features]
+default = ["rigid3d"]
+# Decode the rigid3d world and check its payloads. A browser module for 2D games turns it off.
+rigid3d = []
+
 # Portable SHA-256 benchmark builds. sha2 0.11 selects its backend via cfg, not a feature:
 # RUSTFLAGS='--cfg sha2_backend="soft"' cargo test --features soft-sha
 # Keep the feature as a checked marker so old invocations cannot silently use hardware SHA.

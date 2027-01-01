@@ -18,7 +18,7 @@ path = "src/bin/rs-core-capi-check.rs"
 half = { version = "2.7", default-features = false }
 rustc-hash = "2.1.3"
 gsw-canvas-draw-list = { path = "../../packages/canvas-rs/rust-draw-list" }
-render-stream-core = { path = "../rs-core" }
+render-stream-core = { path = "../rs-core", features = ["rigid3d"] }
 # The WebTransport client behind the adapter's RsWebTransport class (src/wt.rs). The adapter's
 # builds are all native; a browser build must not gain it.
 render-stream-wt-client = { path = "../rs-wt-client" }

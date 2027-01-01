@@ -18,6 +18,7 @@ use render_stream_core::apply::retention::Retention;
 use render_stream_core::canon;
 use render_stream_core::meta::{self, DecodeBufs, TxMeta};
 use render_stream_core::payload::{self, PayloadKind};
+use render_stream_core::rigid3d::resources::Resources;
 use render_stream_core::state::RootView;
 use render_stream_core::state::{Hash, ResolvedState, TxStatus};
 use render_stream_core::validate::{Accepted, DigestPolicy, Options, Validator};
@@ -75,8 +76,9 @@ pub struct Core {
     rigid3d_offered: Option<u32>,
     canvas2d_enabled: bool,
     rigid3d_pending: bool,
-    /// rigid3d 2: the world's decoded meshes and textures.
-    rigid3d_resources: world::Resources,
+    /// rigid3d 2: the world's decoded meshes and textures, each held while the newest accepted
+    /// world or the drawn one names it.
+    rigid3d_resources: Resources,
     /// GUI filters are client-owned; native picking has no drawn-order fallback.
     hit_filters: HashMap<u32, u8>,
     pick_snapshot: PickSnapshotCache,
@@ -296,7 +298,7 @@ impl Core {
     /// rigid3d 2: the decoded arrays of one world resource into `vt`, once.
     pub fn rigid3d_resource(&mut self, hash_hex: &str) {
         match Hash::from_hex(hash_hex) {
-            Some(h) => self.rigid3d_resources.read(&h, &mut self.vt),
+            Some(h) => world::read(&mut self.rigid3d_resources, &h, &mut self.vt),
             None => {
                 self.vt.clear();
                 self.vt.dict(0);
@@ -1310,17 +1312,9 @@ impl Core {
     /// rigid3d 2: no payload body is longer than the session's `max_payload_bytes`. A world
     /// payload is held to its entry's length, which is within it.
     fn check_payload_limit(&self, h: Hash, len: usize) -> Result<(), String> {
-        let limit = self
-            .validator
-            .as_ref()
-            .and_then(Validator::rigid3d_payload_limit);
-        match limit {
-            Some(max) if len as u64 > max.unsigned_abs() => Err(format!(
-                "resource-invalid: payload {}: {len} bytes, over the session's max_payload_bytes {max}",
-                h.to_hex()
-            )),
-            _ => Ok(()),
-        }
+        self.validator.as_ref().map_or(Ok(()), |v| {
+            v.check_rigid3d_body(&h, len).map_err(|e| err_text(&e))
+        })
     }
 
     /// G7o3 (D31): a payload as it arrives, ahead of the transaction that uses it: verified and
@@ -1423,7 +1417,9 @@ impl Core {
         };
         // rigid3d 2: nothing of the picture changes until the whole world is decoded.
         let named = v.rigid3d_materials_world();
-        let world_ready = named.map_or(Ok(()), |w| self.rigid3d_resources.check(w));
+        let world_ready = named.map_or(Ok(()), |w| {
+            self.rigid3d_resources.check(w).map_err(|e| err_text(&e))
+        });
         let payloads = Payloads {
             provided: &self.provided,
             library: &self.library,

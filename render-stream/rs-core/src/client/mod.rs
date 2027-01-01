@@ -140,6 +140,9 @@ impl HelloParams {
                 .into();
         }
         if let Some(version) = f.get("rigid3d") {
+            if !cfg!(feature = "rigid3d") {
+                return Err("render-stream client: this core was built without rigid3d".into());
+            }
             use crate::rigid3d::{BROWSER_VERSION, SIZE, VERSION};
             let version = json_integer(version, u64::from(BROWSER_VERSION))
                 .filter(|v| *v >= u64::from(VERSION))

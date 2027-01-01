@@ -916,6 +916,7 @@ impl Validator {
 
     /// Build a native validator after explicitly offering rigid3d version 1 in hello.
     /// A matching grant is required and item metadata was not offered.
+    #[cfg(feature = "rigid3d")]
     pub fn new_rigid3d(
         session_record: &[u8],
         offset: usize,
@@ -928,6 +929,7 @@ impl Validator {
 
     /// [`Validator::new_rigid3d`] for a receiver that offered version 2. No constructor
     /// accepts another version's grant.
+    #[cfg(feature = "rigid3d")]
     pub fn new_rigid3d_materials(
         session_record: &[u8],
         offset: usize,
@@ -944,6 +946,7 @@ impl Validator {
     }
 
     /// [`Validator::new_rigid3d`] for a receiver that offered version 3.
+    #[cfg(feature = "rigid3d")]
     pub fn new_rigid3d_browser(
         session_record: &[u8],
         offset: usize,
@@ -1270,9 +1273,25 @@ impl Validator {
     /// rigid3d 2 and 3: the session's `max_payload_bytes`, the most any payload of a picture may
     /// have. `None` in every other session.
     pub fn rigid3d_payload_limit(&self) -> Option<i64> {
-        self.session
-            .rigid3d_materials
+        // Never granted without the feature.
+        (cfg!(feature = "rigid3d") && self.session.rigid3d_materials)
             .then_some(self.session.resources.max_payload_bytes)
+    }
+
+    /// rigid3d 2 and 3: a body of `len` bytes for `hash`, fetched or already held, is at most
+    /// [`Validator::rigid3d_payload_limit`]. A world payload is held to its entry's length,
+    /// which is within it.
+    pub fn check_rigid3d_body(&self, hash: &Hash, len: usize) -> Result<(), Error> {
+        match self.rigid3d_payload_limit() {
+            Some(max) if len as u64 > max.unsigned_abs() => Err(Error::new(
+                "resource-invalid",
+                format!(
+                    "payload {}: {len} bytes, over the session's max_payload_bytes {max}",
+                    hash.to_hex()
+                ),
+            )),
+            _ => Ok(()),
+        }
     }
 
     /// rigid3d 2 and 3: every payload `tx` declares, in its world and in its 2D tables, is at most

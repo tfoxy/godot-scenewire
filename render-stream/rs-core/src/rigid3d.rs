@@ -5,6 +5,7 @@
 use crate::wire::{Error, F32s};
 
 pub mod materials;
+pub mod resources;
 
 pub(crate) const VERSION: u32 = 1;
 pub(crate) const MATERIALS_VERSION: u32 = 2;
