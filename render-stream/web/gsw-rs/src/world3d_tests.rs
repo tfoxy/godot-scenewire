@@ -5,6 +5,7 @@ use super::*;
 /// The recorded version 3 session with `limit` as its payload limit, and the pictures of a texture
 /// that the world names and the HUD draws.
 fn receiver(limit: &str) -> (GswRs, Vec<Vec<u8>>) {
+    std::panic::set_hook(Box::new(|p| web_sys::console::error_1(&p.to_string().into())));
     let grants = include_bytes!("../../../rs-core/test/rigid3d/v2/v3-grants.rs24").as_slice();
     let drawn = include_bytes!("../../../rs-core/test/rigid3d/v2/drawn.rs24").as_slice();
     let records = |data: &[u8]| -> Vec<Vec<u8>> {
@@ -48,7 +49,6 @@ fn stream(g: &mut GswRs, body: &[u8]) -> (i32, String) {
 #[test]
 #[wasm_bindgen]
 pub fn world3d_credit_limit_and_applied_world() {
-    std::panic::set_hook(Box::new(|p| web_sys::console::error_1(&p.to_string().into())));
     let plate = include_bytes!("../../../rs-core/test/rigid3d/v2/plate.grg1").as_slice();
     let texture = include_bytes!("../../../rs-core/test/rigid3d/v2/texture.grt1").as_slice();
     let (mut g, pictures) = receiver("16777216");
@@ -86,4 +86,42 @@ pub fn world3d_credit_limit_and_applied_world() {
     assert_eq!(stream(&mut g, plate).0, 0, "{}", g.error());
     assert_eq!(stream(&mut g, texture).0, -1);
     assert!(g.error().starts_with("resource-invalid"), "{}", g.error());
+}
+
+/// The drawn picture shares a texture between HUD and world, and its HUD pixels were released after
+/// the upload. A context loss fetches it again while a picture that names it nowhere waits. A body
+/// that went to the world alone would leave the HUD without its pixels after the restore.
+#[test]
+#[wasm_bindgen]
+pub fn world3d_a_texture_lost_with_the_context_returns_to_hud_and_world() {
+    let plate = include_bytes!("../../../rs-core/test/rigid3d/v2/plate.grg1").as_slice();
+    let texture = include_bytes!("../../../rs-core/test/rigid3d/v2/texture.grt1").as_slice();
+    let hash = wire::sha256(texture);
+    let (mut g, pictures) = receiver("16777216");
+    assert_eq!(accept(&mut g, &pictures[0]), ACCEPT_NEEDS_PAYLOADS, "{}", g.error());
+    for body in [texture, plate] {
+        assert_eq!(stream(&mut g, body).0, 0, "{}", g.error());
+        assert_eq!(g.provide_staged(), 0, "{}", g.error());
+    }
+    assert_eq!(g.apply(), 0, "{}", g.error());
+    assert!(g.payloads.release_pixels(&hash));
+    // The world drops the texture with the second picture, and the third is drawn without it.
+    for picture in &pictures[1..3] {
+        g.rigid3d_submitted();
+        assert!(accept(&mut g, picture) >= 0, "{}", g.error());
+        if g.needed_count() > 0 {
+            assert_eq!(g.defer_payload(&hash.to_hex()), 0, "{}", g.error());
+        }
+        assert_eq!(g.apply(), 0, "{}", g.error());
+    }
+    g.rigid3d_submitted();
+    assert!(accept(&mut g, &pictures[3]) >= 0, "{}", g.error());
+    let tables = &g.validator.as_ref().unwrap().state().textures;
+    assert!(tables.values().all(|t| t.hash != Some(hash)), "the newest tables do not name it");
+
+    assert_eq!(g.restore_missing(), hash.to_hex());
+    let (code, name) = stream(&mut g, texture);
+    assert_eq!([code, g.restore_take(&name)], [0, 0], "{}", g.error());
+    assert!(g.payloads.has_pixels(&hash), "the HUD has its pixels again");
+    assert!(g.world3d.take_due(), "the drawn world has the texture");
 }
