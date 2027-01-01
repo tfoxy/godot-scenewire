@@ -660,11 +660,14 @@ export function acceptWebSocket(
     socket.destroy();
     return null;
   }
+  // A browser gives up unless the one it offers comes back.
+  const protocol = req.headers["sec-websocket-protocol"];
   const accept = createHash("sha1")
     .update(key + WS_GUID)
     .digest("base64");
   socket.write(
     "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
+      (protocol ? `Sec-WebSocket-Protocol: ${protocol}\r\n` : "") +
       `Sec-WebSocket-Accept: ${accept}\r\n\r\n`,
   );
   const messageFns: ((data: Buffer, isText: boolean) => void)[] = [];

@@ -241,19 +241,31 @@ const STATES: Record<
   R: { a: [false, RED], b: [false, BLUE], hud: rgb(255, 128, 0) },
 };
 
-export function materialsScene(state: MaterialsState): MaterialsScene {
+/** What a receiver shows of an object whose texture is missing: nothing, or its color. */
+export type MissingMode = "omit" | "solid";
+
+/** With `missing`, no object has its texture. */
+export function materialsScene(
+  state: MaterialsState,
+  missing?: MissingMode,
+): MaterialsScene {
   const { a, b, hud } = STATES[state];
   const object = (
     name: MaterialsObjectName,
     position: Vec3,
     [textured, color]: Surface,
   ): MaterialsObject => ({ name, position, textured, color });
+  const objects = [
+    ...(a ? [object("A", [0, 0, -3], a)] : []),
+    object("B", [2, 0, -5], b),
+  ];
   return {
     hud,
-    objects: [
-      ...(a ? [object("A", [0, 0, -3], a)] : []),
-      object("B", [2, 0, -5], b),
-    ],
+    objects: missing
+      ? objects
+          .filter(({ textured }) => !textured || missing === "solid")
+          .map((flat) => ({ ...flat, textured: false }))
+      : objects,
     panels: PANELS,
     texture: TEXTURE,
   };
@@ -416,8 +428,9 @@ export interface MaterialsModel extends MaterialsDrawing {
 export function materialsModel(
   state: MaterialsState,
   camera?: CameraArgument,
+  missing?: MissingMode,
 ): MaterialsModel {
-  const scene = materialsScene(state);
+  const scene = materialsScene(state, missing);
   const pose = cameraPose(camera ?? [0, 0, 0, 0, 0, 0]);
   const drawing = drawMaterials(scene, camera);
   const content = materialsContent(scene, pose);

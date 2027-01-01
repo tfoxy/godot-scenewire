@@ -1425,6 +1425,7 @@
       "paths": [
         "render-stream/scripts/run-gate55.sh",
         "render-stream/scripts/check-gate55.ts",
+        "render-stream/web/rigid3d-check/**",
         "render-stream/scripts/lib/gate55*-*.ts",
         "render-stream/scripts/lib/render-stream-shader.ts",
         "render-stream/fixtures/gate55-*/**"

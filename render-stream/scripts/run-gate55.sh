@@ -796,6 +796,11 @@ run_g55s() {
 	(cd "$REPO_ROOT" && quiet_run shared run-gate55:browser-harness -- \
 		mise exec -- pnpm exec tsx --conditions=development \
 		"$SCRIPT_DIR/test/self-test-browser-harness.ts" --out "$OUT/browser-harness")
+	echo "run-gate55: g55s: the rigid3d world in the browser client"
+	local W="$OUT/rigid3d-browser"
+	bash "$REPO_ROOT/packages/render-stream-client/scripts/build-web.sh" --world3d "$W/core"
+	(cd "$REPO_ROOT" && quiet_run shared run-gate55:rigid3d-browser -- \
+		mise exec -- pnpm exec tsx --conditions=development "$SCRIPT_DIR/rigid3d-browser.ts" "$W/core" "$W")
 	local D="$OUT/screen"
 	mkdir -p "$D/import"
 	echo "run-gate55: g55s: import"
