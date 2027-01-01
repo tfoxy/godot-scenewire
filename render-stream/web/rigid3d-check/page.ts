@@ -63,12 +63,19 @@ const memory = location.search.endsWith("&memory")
   : {};
 const client = worker ?? createRenderStreamClient({ ...options, ...memory });
 client.connect();
-/** Another client, on a new canvas, with the bodies that the first one left in the memory. */
+/** Another client, on a new canvas, with the bodies that the earlier ones left in the memory. */
+let shown = { client, canvas };
 function replace() {
-  client.dispose();
+  shown.client.dispose();
   const next = canvas.cloneNode() as HTMLCanvasElement;
-  canvas.replaceWith(next);
-  createRenderStreamClient({ ...options, ...memory, canvas: next }).connect();
+  shown.canvas.replaceWith(next);
+  const again = createRenderStreamClient({
+    ...options,
+    ...memory,
+    canvas: next,
+  });
+  shown = { client: again, canvas: next };
+  again.connect();
 }
 
 /** Where the client really runs: a worker client can fall back to the main thread. */

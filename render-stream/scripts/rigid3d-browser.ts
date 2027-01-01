@@ -156,18 +156,59 @@ try {
       how = "ready";
       events.emit("release");
       await shot("2");
-      // The next client draws the same picture from the memory, and asks for no body.
-      bodies = 0;
-      const again = wait("hello");
-      await page.evaluate("replace()");
-      const [next] = await again;
-      next.send(Buffer.concat([magic, omit]));
-      const drawn = wait("drawn 1");
-      next.send(pictures[0]);
+      /** The next client, with its grant and the picture: the bodies it asks for are counted. */
+      const next = async (grant: Buffer, picture: Buffer) => {
+        bodies = 0;
+        const again = wait("hello");
+        await page.evaluate("replace()");
+        const [socket] = await again;
+        socket.send(Buffer.concat([magic, grant]));
+        socket.send(picture);
+      };
+      // It draws the same picture from the memory, and asks for no body.
+      let drawn = wait("drawn 1");
+      await next(omit, pictures[0]);
       await drawn;
       await shot("2");
       assert.equal(bodies, 0, "a body in the memory was asked for again");
-      assert.deepEqual(submitted.splice(1), [1]);
+      // A limit below the texture's length also holds for the body in the memory. The picture
+      // states a smaller length, or the client would refuse it before it looks for the body.
+      const length = vector("texture.grt1").length;
+      const limit = Buffer.from(
+        omit
+          .toString("latin1")
+          .replace(
+            '"max_payload_bytes":16777216',
+            `"max_payload_bytes":${length - 1}`,
+          ),
+        "latin1",
+      );
+      // The record and its JSON each start with their length.
+      for (const at of [0, 4])
+        limit.writeUInt32LE(
+          omit.readUInt32LE(at) + limit.length - omit.length,
+          at,
+        );
+      const small = Buffer.from(pictures[0]);
+      const name = Buffer.from(texture.split("/").at(-1) ?? "", "hex");
+      const at = small.indexOf(name) + name.length;
+      assert.equal(small.readUInt32LE(at), length, "the texture's entry");
+      small.writeUInt32LE(length - 1, at);
+      const refused = page.waitForEvent("console", {
+        predicate: (m) => m.text().includes("over the session's max_payload_"),
+        timeout: 15_000,
+      });
+      await next(limit, small);
+      await refused;
+      assert.equal(bodies, 0, "the refused body came from the memory");
+      // The memory forgot it, and only it.
+      drawn = wait("drawn 1");
+      await next(omit, pictures[0]);
+      await drawn;
+      await shot("2");
+      assert.equal(bodies, 1, "the refused body alone is asked for again");
+      // The refused client may have drawn and acknowledged the picture without its bodies first.
+      submitted.splice(1);
     }
     // One acknowledgement for each picture, also after a late texture.
     assert.deepEqual(
