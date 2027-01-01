@@ -10,7 +10,7 @@
 
 use super::payloads::{MeshGeometry, PayloadStore};
 use crate::state::{EntryStatus, Hash, Id, ResolvedState};
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 
 /// The native mesh sabotages (`receiver.gd`: `drop-mesh-surface`, `stale-mesh`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -63,6 +63,8 @@ pub struct MeshResidency {
     resident: super::IdMap<Resident>,
     /// Mesh ids each item's commands name (`_named_mesh_ids`, kept per item).
     pub(super) named_by: super::IdMap<Vec<Id>>,
+    /// Every mesh `named_by` names, ascending, with the number of items naming it.
+    pub(super) named: BTreeMap<Id, u32>,
     pub sabotage: MeshSabotage,
     /// This transaction's rows.
     pub uploads: Vec<MeshUpload>,
@@ -108,8 +110,27 @@ impl MeshResidency {
             })
     }
 
-    fn named(&self) -> BTreeSet<Id> {
-        self.named_by.values().flatten().copied().collect()
+    /// Set the meshes `item` names (ascending, once each; none forgets the item). Every change
+    /// of `named_by` goes through here, which keeps `named` in step.
+    fn name(&mut self, item: Id, meshes: Vec<Id>) {
+        if self.named_by.get(&item).map_or(&[][..], Vec::as_slice) == meshes.as_slice() {
+            return;
+        }
+        for &mesh in &meshes {
+            *self.named.entry(mesh).or_default() += 1;
+        }
+        let old = if meshes.is_empty() {
+            self.named_by.remove(&item)
+        } else {
+            self.named_by.insert(item, meshes)
+        };
+        for mesh in old.into_iter().flatten() {
+            let count = self.named.get_mut(&mesh).expect("a named mesh is counted");
+            *count -= 1;
+            if *count == 0 {
+                self.named.remove(&mesh);
+            }
+        }
     }
 
     /// Bring residency in line with the mesh table, after the transaction's item changes. `items`
@@ -132,9 +153,10 @@ impl MeshResidency {
         self.dynamic_resident = 0;
         if first {
             self.named_by.clear();
+            self.named.clear();
         }
-        for id in removed {
-            self.named_by.remove(id);
+        for &id in removed {
+            self.name(id, Vec::new());
         }
         for id in items {
             let Some(it) = state.items.get(id) else {
@@ -160,11 +182,7 @@ impl MeshResidency {
                 .collect();
             meshes.sort_unstable();
             meshes.dedup();
-            if meshes.is_empty() {
-                self.named_by.remove(id);
-            } else {
-                self.named_by.insert(*id, meshes);
-            }
+            self.name(*id, meshes);
         }
         // Frees first, ascending: an entry that left the table or became a tombstone.
         let mut gone: Vec<Id> =
@@ -198,7 +216,9 @@ impl MeshResidency {
         }
         // Then every named `ok` mesh, ascending. Only a mesh whose entry or naming changed can
         // produce a row; the others are skipped by comparing hashes, as natively.
-        for id in self.named() {
+        // Taken out of `self` for the loop, which leaves `named_by` alone.
+        let named = std::mem::take(&mut self.named);
+        for &id in named.keys() {
             let Some(entry) = state.meshes.get(&id) else {
                 continue;
             };
@@ -343,6 +363,7 @@ impl MeshResidency {
                 }
             }
         }
+        self.named = named;
     }
 
     /// The geometry a resident mesh draws (its built surfaces, in surface order), with the

@@ -990,7 +990,7 @@ fn once_surface_relights_only_the_held_picture() {
         a.revisit(&s, &store);
         let set = a.surfaces.as_ref().unwrap();
         assert_eq!(set.passes().count(), usize::from(program != 0));
-        assert_eq!(set.once_state(5), (1, Some([20].as_slice())));
+        assert_eq!(set.once_state(5), (1, Some(vec![20])));
         if program != 0 {
             let (list, clear) = set.passes().next().unwrap();
             assert!(clear);

@@ -834,6 +834,44 @@ pub(in crate::apply) struct Cache {
 }
 impl Cache {
     const CAP: usize = 256;
+    /// The digest of the proof's inputs: the code, each uniform's name, type and value bits, and
+    /// each format. Lengths and tags come first, so different inputs are different bytes.
+    fn key(
+        code_hash: crate::state::Hash,
+        binding: &Binding,
+        formats: &[(String, Option<String>)],
+    ) -> crate::state::Hash {
+        use sha2::{Digest, Sha256};
+        fn text(h: &mut Sha256, s: &str) {
+            h.update((s.len() as u64).to_le_bytes());
+            h.update(s.as_bytes());
+        }
+        fn values(h: &mut Sha256, tag: u8, v: impl ExactSizeIterator<Item = [u8; 4]>) {
+            h.update([tag]);
+            h.update((v.len() as u64).to_le_bytes());
+            v.for_each(|x| h.update(x));
+        }
+        let mut h = Sha256::new();
+        h.update(code_hash.0);
+        h.update((binding.uniforms.len() as u64).to_le_bytes());
+        for u in &binding.uniforms {
+            text(&mut h, &u.name);
+            match &u.value {
+                UniformValue::Float(v) => values(&mut h, 0, v.iter().map(|x| x.to_le_bytes())),
+                UniformValue::Int(v) => values(&mut h, 1, v.iter().map(|x| x.to_le_bytes())),
+            }
+        }
+        // The cache does not read texture ids or post-modulate (only uniform values and formats).
+        h.update((formats.len() as u64).to_le_bytes());
+        for (name, format) in formats {
+            text(&mut h, name);
+            h.update([u8::from(format.is_some())]);
+            if let Some(format) = format {
+                text(&mut h, format);
+            }
+        }
+        crate::state::Hash(h.finalize().into())
+    }
     pub(in crate::apply) fn prove(
         &mut self,
         code_hash: crate::state::Hash,
@@ -841,13 +879,11 @@ impl Cache {
         binding: &Binding,
         formats: &[(String, Option<String>)],
     ) -> bool {
-        use sha2::{Digest, Sha256};
-        let mut h = Sha256::new();
-        h.update(code_hash.0);
-        // Debug includes names, kinds, vector lengths and exact round-trippable f32 values.
-        // The cache does not read texture ids or post-modulate (only uniform values and formats).
-        h.update(format!("{:?}\n{:?}", binding.uniforms, formats));
-        let key = crate::state::Hash(h.finalize().into());
+        // A shader that does not parse proves nothing, whatever is bound.
+        if matches!(self.shaders.get(&code_hash), Some(None)) {
+            return false;
+        }
+        let key = Self::key(code_hash, binding, formats);
         if let Some(&v) = self.results.get(&key) {
             return v;
         }
@@ -952,5 +988,101 @@ mod cache_tests {
             c.prove(Hash(bytes), Some(code), &b, &formats);
             assert!(c.shaders.len() <= Cache::CAP && c.results.len() <= Cache::CAP);
         }
+    }
+
+    fn uniform(name: &str, value: UniformValue) -> Uniform {
+        Uniform {
+            name: name.into(),
+            value,
+        }
+    }
+
+    #[test]
+    fn every_result_is_the_uncached_one() {
+        let transition = include_str!("fixtures/transition.gdshader");
+        let codes = [
+            (Hash([1; 32]), transition),
+            (Hash([2; 32]), "void fragment() { COLOR.a = 1.0; }"),
+            (Hash([3; 32]), "void fragment() { not a shader"),
+        ];
+        assert!(Shader::parse(codes[2].1).is_none());
+        let values = [
+            UniformValue::Float(vec![0.0]),
+            UniformValue::Float(vec![-0.0]),
+            UniformValue::Float(vec![0.5]),
+            UniformValue::Float(vec![f32::NAN]),
+            UniformValue::Float(vec![0.0, 0.0]),
+            UniformValue::Int(vec![0]),
+        ];
+        let formats = [Some("RGBA8"), Some("RGBAH"), None];
+        let mut c = Cache::default();
+        let mut proved = 0;
+        // Each combination twice over, so the second pass is answered from the caches.
+        for _ in 0..2 {
+            for (hash, code) in codes {
+                for value in &values {
+                    for format in formats {
+                        let binding = Binding {
+                            uniforms: vec![uniform("threshold", value.clone())],
+                            ..Binding::default()
+                        };
+                        let formats = [("transitionTex".into(), format.map(String::from))];
+                        let uncached = Shader::parse(code)
+                            .is_some_and(|s| s.zero_unorm(&binding, |_| format.is_some_and(unorm)));
+                        assert_eq!(c.prove(hash, Some(code), &binding, &formats), uncached);
+                        proved += usize::from(uncached);
+                    }
+                }
+            }
+        }
+        assert!(proved > 0);
+    }
+
+    #[test]
+    fn a_shader_that_does_not_parse_is_answered_without_a_key() {
+        let mut c = Cache::default();
+        let (hash, code) = (Hash([3; 32]), "void fragment() { not a shader");
+        for i in 0..8 {
+            let binding = Binding {
+                uniforms: vec![uniform("threshold", UniformValue::Int(vec![i]))],
+                ..Binding::default()
+            };
+            assert!(!c.prove(hash, Some(code), &binding, &[]));
+        }
+        assert_eq!((c.evaluations, c.results.len()), (1, 1));
+    }
+
+    #[test]
+    fn keys_differ_where_the_inputs_differ_in_any_bit() {
+        type Formats = Vec<(String, Option<String>)>;
+        let key = |uniforms: Vec<Uniform>, formats: Formats| {
+            let binding = Binding {
+                uniforms,
+                ..Binding::default()
+            };
+            Cache::key(Hash([1; 32]), &binding, &formats).0
+        };
+        let float = |name, v: &[f32]| uniform(name, UniformValue::Float(v.to_vec()));
+        let format = |name: &str, f: Option<&str>| (name.to_string(), f.map(String::from));
+        let keys = [
+            key(vec![], vec![]),
+            key(vec![float("a", &[])], vec![]),
+            key(vec![float("a", &[0.0])], vec![]),
+            key(vec![float("a", &[-0.0])], vec![]),
+            key(vec![float("a", &[f32::from_bits(0x7fc0_0000)])], vec![]),
+            key(vec![float("a", &[f32::from_bits(0x7fc0_0001)])], vec![]),
+            key(vec![uniform("a", UniformValue::Int(vec![0]))], vec![]),
+            key(vec![float("a", &[0.0, 0.0])], vec![]),
+            key(vec![float("a", &[0.0]), float("a", &[0.0])], vec![]),
+            key(vec![float("ab", &[0.0])], vec![]),
+            key(vec![], vec![format("a", None)]),
+            key(vec![], vec![format("a", Some(""))]),
+            key(vec![], vec![format("a", Some("b"))]),
+            key(vec![], vec![format("ab", Some(""))]),
+            key(vec![], vec![format("a", None), format("b", None)]),
+        ];
+        let distinct: std::collections::HashSet<_> = keys.iter().collect();
+        assert_eq!(distinct.len(), keys.len());
+        assert_eq!(keys[2], key(vec![float("a", &[0.0])], vec![]));
     }
 }

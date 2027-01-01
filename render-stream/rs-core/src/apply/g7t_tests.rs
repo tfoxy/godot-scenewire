@@ -929,3 +929,86 @@ mod text_identity {
             .all(|(_, l)| l.draws.iter().all(|d| d.text == TextKind::None)));
     }
 }
+
+/// The named meshes are kept from message to message: after each, they are the meshes `named_by`
+/// names, each counted once per item, and the new ones are created in ascending order.
+#[test]
+fn the_named_meshes_follow_the_items_that_name_them() {
+    let mesh = |id| Command::Mesh {
+        mesh: id,
+        tex: None,
+        transform: geom::IDENTITY,
+        modulate: [1.0; 4],
+    };
+    let mut s = mesh_state(&[(1, 3)]);
+    s.items.clear();
+    for id in 2..=8 {
+        let mut m = s.meshes[&5].clone();
+        m.id = id;
+        s.meshes.insert(id, m);
+    }
+    let mut store = PayloadStore::default();
+    store
+        .meshes
+        .insert(hash(1), surface(&[[0.0, 0.0], [8.0, 0.0], [0.0, 8.0]], 51));
+    // (upserted items with their meshes, removed items, a full message, the named meshes)
+    type Step<'a> = (&'a [(Id, &'a [Id])], &'a [Id], bool, &'a [Id]);
+    let steps: &[Step] = &[
+        (
+            &[(9, &[5]), (10, &[3, 5, 3]), (11, &[])],
+            &[],
+            true,
+            &[3, 5],
+        ),
+        (&[(9, &[5])], &[], false, &[3, 5]),
+        (&[(9, &[7, 2])], &[], false, &[2, 3, 5, 7]),
+        (&[(11, &[5])], &[10], false, &[2, 5, 7]),
+        (&[(9, &[])], &[], false, &[5]),
+        (&[], &[11, 12], false, &[]),
+        (&[(10, &[8, 4])], &[], false, &[4, 8]),
+        (&[(12, &[6])], &[], true, &[6]),
+    ];
+    let mut r = MeshResidency::default();
+    for (k, &(upserts, removed, first, named)) in steps.iter().enumerate() {
+        if first {
+            s.items.clear();
+        }
+        for id in removed {
+            s.items.remove(id);
+        }
+        for &(id, meshes) in upserts {
+            let list = meshes.iter().map(|&m| mesh(m)).collect();
+            s.items.insert(id, item_with(id, commands(list, vec![])));
+        }
+        let items: Vec<Id> = upserts.iter().map(|u| u.0).collect();
+        let created: Vec<Id> = named
+            .iter()
+            .copied()
+            .filter(|&m| !r.is_resident(m))
+            .collect();
+        let keep = std::collections::HashSet::<Id>::new();
+        r.sync(
+            &s,
+            &items,
+            removed,
+            first,
+            &keep,
+            &store,
+            &Default::default(),
+        );
+        let scanned: std::collections::BTreeSet<Id> =
+            r.named_by.values().flatten().copied().collect();
+        assert!(r.named.keys().eq(scanned.iter()), "step {k}");
+        assert!(r.named.keys().eq(named.iter()), "step {k}: {:?}", r.named);
+        for (&m, &count) in &r.named {
+            let items = r.named_by.values().filter(|v| v.contains(&m)).count();
+            assert_eq!(count as usize, items, "step {k}, mesh {m}");
+        }
+        assert_eq!(
+            r.uploads.iter().map(|u| u.id).collect::<Vec<_>>(),
+            created,
+            "step {k}"
+        );
+        assert_eq!(r.changed, created, "step {k}");
+    }
+}

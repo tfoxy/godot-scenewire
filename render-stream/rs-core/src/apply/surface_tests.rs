@@ -1744,3 +1744,41 @@ fn a_pass_draw_that_wants_lower_levels_gets_them_from_the_root() {
     a.settle_levels(&store);
     assert_eq!(a.list.texture_levels.get(&101), Some(&84));
 }
+
+#[test]
+fn a_held_pass_takes_each_message_at_the_same_cost() {
+    let mut s = scene();
+    let v = s.viewports.get_mut(&5).unwrap();
+    v.update = ViewportUpdate::Once;
+    v.once_seq = 1;
+    let mut a = applier();
+    let d = full_delta(&s);
+    assert_eq!(frame(&mut a, &s, &d).0, vec![(5, true)]);
+    // Rendered once, the pass holds what follows. Each message names another id.
+    let mut work = Vec::new();
+    for k in 0..64 {
+        s.seq += 1;
+        let d = TxDelta {
+            seq: s.seq,
+            items_removed: vec![1000 + k],
+            ..TxDelta::default()
+        };
+        crate::state::MERGE_WORK.with(|w| w.set(0));
+        assert!(frame(&mut a, &s, &d).0.is_empty());
+        work.push(crate::state::MERGE_WORK.with(|w| w.get()));
+    }
+    // The first is kept as it came and the second starts the sets with it.
+    assert_eq!(work[..2], [0, 2]);
+    assert!(work[2..].iter().all(|&w| w == 1), "{work:?}");
+    // The next once applies all that was held.
+    s.seq += 1;
+    s.viewports.get_mut(&5).unwrap().once_seq = 2;
+    s.items.get_mut(&20).unwrap().xform = [1.0, 0.0, 0.0, 1.0, 3.0, 0.0];
+    let d = TxDelta {
+        seq: s.seq,
+        items_upserted: vec![20],
+        ..TxDelta::default()
+    };
+    assert_eq!(frame(&mut a, &s, &d).0, vec![(5, true)]);
+    assert_eq!(a.surfaces.as_ref().unwrap().once_state(5), (2, None));
+}

@@ -50,7 +50,8 @@ use super::geom::{self, Xform};
 use super::payloads::PayloadStore;
 use super::{Applier, ApplyShortcut, IdMap, Viewport};
 use crate::state::{
-    Filter, Id, Repeat, ResolvedState, TxDelta, ViewportClear, ViewportSurface, ViewportUpdate,
+    Filter, HeldDelta, Id, Repeat, ResolvedState, TxDelta, ViewportClear, ViewportSurface,
+    ViewportUpdate,
 };
 use gsw_canvas_draw_list::{DrawList, Format, Sampler, Target, DRAW_UNTEXTURED};
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
@@ -111,7 +112,7 @@ pub struct SurfaceStats {
 struct Pass {
     applier: Box<Applier>,
     /// What the transactions since the applier last applied changed (it applies only when due).
-    pending: Option<TxDelta>,
+    pending: Option<HeldDelta>,
     /// The `once_seq` / `clear_seq` last honoured.
     once_seq: i64,
     clear_seq: i64,
@@ -164,11 +165,11 @@ fn too_large([w, h]: [u32; 2], limit: u32) -> bool {
 
 impl SurfaceSet {
     #[cfg(test)]
-    pub(super) fn once_state(&self, id: Id) -> (i64, Option<&[Id]>) {
+    pub(super) fn once_state(&self, id: Id) -> (i64, Option<Vec<Id>>) {
         let pass = &self.passes[&id];
         (
             pass.once_seq,
-            pass.pending.as_ref().map(|d| d.items_upserted.as_slice()),
+            pass.pending.as_ref().map(HeldDelta::items_upserted),
         )
     }
 
@@ -1044,7 +1045,7 @@ impl SurfaceSet {
         for p in self.passes.values_mut().filter(|_| !tween_tick) {
             match &mut p.pending {
                 Some(d) => d.merge(delta),
-                None => p.pending = Some(delta.clone()),
+                None => p.pending = Some(HeldDelta::new(delta.clone())),
             }
         }
 
@@ -1194,7 +1195,10 @@ impl SurfaceSet {
                 // geometry just as the root does, even before linking begins.
                 // Lend the set for the apply so it isn't copied into every pass.
                 pass.applier.deferred = std::mem::take(&mut root.deferred);
-                let d = pass.pending.take().unwrap_or_else(|| delta.clone());
+                let d = pass
+                    .pending
+                    .take()
+                    .map_or_else(|| delta.clone(), HeldDelta::take);
                 pass.applier.apply(state, &d, payloads);
                 root.deferred = std::mem::take(&mut pass.applier.deferred);
             }

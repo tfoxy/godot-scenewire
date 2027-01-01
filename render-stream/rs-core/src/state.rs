@@ -8,6 +8,7 @@
 //! order the resolved form lists entries in.
 
 pub use crate::idtable::IdTable;
+use std::collections::BTreeSet;
 
 pub type Id = u32;
 
@@ -286,31 +287,200 @@ impl TxDelta {
                 };
                 out.push(next);
             }
+            #[cfg(test)]
+            merge_work(out.len());
             *a = out;
         }
+        self.merge_facts(later);
+        for (a, b) in self.lists_mut().into_iter().zip(later.lists()) {
+            union(a, b);
+        }
+    }
+
+    /// The part of a merge that is not a list.
+    fn merge_facts(&mut self, later: &TxDelta) {
         self.seq = later.seq;
         self.full |= later.full;
-        union(&mut self.canvases_upserted, &later.canvases_upserted);
-        union(&mut self.canvases_removed, &later.canvases_removed);
-        union(&mut self.items_upserted, &later.items_upserted);
-        union(&mut self.items_removed, &later.items_removed);
-        union(&mut self.items_commands, &later.items_commands);
-        union(&mut self.textures_upserted, &later.textures_upserted);
-        union(&mut self.textures_removed, &later.textures_removed);
-        union(&mut self.meshes_upserted, &later.meshes_upserted);
-        union(&mut self.meshes_removed, &later.meshes_removed);
-        union(&mut self.shaders_upserted, &later.shaders_upserted);
-        union(&mut self.shaders_removed, &later.shaders_removed);
-        union(&mut self.materials_upserted, &later.materials_upserted);
-        union(&mut self.materials_removed, &later.materials_removed);
-        union(&mut self.multimeshes_upserted, &later.multimeshes_upserted);
-        union(&mut self.multimeshes_removed, &later.multimeshes_removed);
-        union(&mut self.skeletons_upserted, &later.skeletons_upserted);
-        union(&mut self.skeletons_removed, &later.skeletons_removed);
-        union(&mut self.lights_upserted, &later.lights_upserted);
-        union(&mut self.lights_removed, &later.lights_removed);
-        union(&mut self.particles_upserted, &later.particles_upserted);
-        union(&mut self.particles_removed, &later.particles_removed);
         self.defaults_changed |= later.defaults_changed;
+    }
+
+    fn lists(&self) -> [&Vec<Id>; DELTA_LISTS] {
+        // Every field is named, so a new list cannot be left out of a merge.
+        let TxDelta {
+            seq: _,
+            full: _,
+            canvases_upserted,
+            canvases_removed,
+            items_upserted,
+            items_removed,
+            items_commands,
+            textures_upserted,
+            textures_removed,
+            meshes_upserted,
+            meshes_removed,
+            shaders_upserted,
+            shaders_removed,
+            materials_upserted,
+            materials_removed,
+            multimeshes_upserted,
+            multimeshes_removed,
+            skeletons_upserted,
+            skeletons_removed,
+            lights_upserted,
+            lights_removed,
+            particles_upserted,
+            particles_removed,
+            defaults_changed: _,
+        } = self;
+        [
+            canvases_upserted,
+            canvases_removed,
+            items_upserted,
+            items_removed,
+            items_commands,
+            textures_upserted,
+            textures_removed,
+            meshes_upserted,
+            meshes_removed,
+            shaders_upserted,
+            shaders_removed,
+            materials_upserted,
+            materials_removed,
+            multimeshes_upserted,
+            multimeshes_removed,
+            skeletons_upserted,
+            skeletons_removed,
+            lights_upserted,
+            lights_removed,
+            particles_upserted,
+            particles_removed,
+        ]
+    }
+
+    /// [`Self::lists`], in the same order.
+    fn lists_mut(&mut self) -> [&mut Vec<Id>; DELTA_LISTS] {
+        [
+            &mut self.canvases_upserted,
+            &mut self.canvases_removed,
+            &mut self.items_upserted,
+            &mut self.items_removed,
+            &mut self.items_commands,
+            &mut self.textures_upserted,
+            &mut self.textures_removed,
+            &mut self.meshes_upserted,
+            &mut self.meshes_removed,
+            &mut self.shaders_upserted,
+            &mut self.shaders_removed,
+            &mut self.materials_upserted,
+            &mut self.materials_removed,
+            &mut self.multimeshes_upserted,
+            &mut self.multimeshes_removed,
+            &mut self.skeletons_upserted,
+            &mut self.skeletons_removed,
+            &mut self.lights_upserted,
+            &mut self.lights_removed,
+            &mut self.particles_upserted,
+            &mut self.particles_removed,
+        ]
+    }
+}
+
+const DELTA_LISTS: usize = 21;
+
+// Ids that merges have read or written (tests: the work of a merge, not its time).
+#[cfg(test)]
+thread_local!(pub(crate) static MERGE_WORK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
+
+#[cfg(test)]
+fn merge_work(ids: usize) {
+    MERGE_WORK.with(|w| w.set(w.get() + ids));
+}
+
+/// A delta held while later ones fold into it, each at a cost of its own size however many came
+/// before. [`Self::take`] gives what [`TxDelta::merge`] of all of them would.
+pub struct HeldDelta {
+    /// The first delta. Once a second one arrives its lists move into `sets`.
+    delta: TxDelta,
+    sets: Option<Box<[BTreeSet<Id>; DELTA_LISTS]>>,
+}
+
+impl HeldDelta {
+    pub fn new(first: TxDelta) -> HeldDelta {
+        HeldDelta {
+            delta: first,
+            sets: None,
+        }
+    }
+
+    pub fn merge(&mut self, later: &TxDelta) {
+        let delta = &mut self.delta;
+        delta.merge_facts(later);
+        let sets = self.sets.get_or_insert_with(|| {
+            Box::new(delta.lists_mut().map(|list| {
+                #[cfg(test)]
+                merge_work(list.len());
+                std::mem::take(list).into_iter().collect()
+            }))
+        });
+        for (set, list) in sets.iter_mut().zip(later.lists()) {
+            #[cfg(test)]
+            merge_work(list.len());
+            set.extend(list.iter().copied());
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn items_upserted(&self) -> Vec<Id> {
+        match &self.sets {
+            Some(sets) => sets[2].iter().copied().collect(),
+            None => self.delta.items_upserted.clone(),
+        }
+    }
+
+    pub fn take(mut self) -> TxDelta {
+        if let Some(sets) = self.sets {
+            for (list, set) in self.delta.lists_mut().into_iter().zip(*sets) {
+                *list = set.into_iter().collect();
+            }
+        }
+        self.delta
+    }
+}
+
+#[cfg(test)]
+mod held_delta_tests {
+    use super::*;
+
+    /// A delta whose every list is ascending and differs from the others and between calls.
+    fn delta(seq: i64) -> TxDelta {
+        let mut d = TxDelta {
+            seq,
+            full: seq == 3,
+            defaults_changed: seq == 5,
+            ..TxDelta::default()
+        };
+        for (i, list) in d.lists_mut().into_iter().enumerate() {
+            // Some lists are empty in some deltas, and ids repeat across deltas.
+            let count = (seq as usize + i) % 4;
+            let first = (seq as usize * 7 + i * 3) % 11;
+            *list = (0..count).map(|k| (first + k * 2) as Id).collect();
+        }
+        d
+    }
+
+    #[test]
+    fn a_held_delta_is_the_merge_of_all_of_them() {
+        let mut merged = delta(1);
+        assert_eq!(HeldDelta::new(delta(1)).take(), merged);
+        let mut held = HeldDelta::new(delta(1));
+        for seq in 2..40 {
+            merged.merge(&delta(seq));
+            held.merge(&delta(seq));
+            let mut copy = HeldDelta::new(delta(1));
+            (2..=seq).for_each(|s| copy.merge(&delta(s)));
+            assert_eq!(copy.take(), merged, "after {seq}");
+        }
+        assert!(merged.full && merged.defaults_changed);
+        assert_eq!(held.take(), merged);
     }
 }
