@@ -369,7 +369,21 @@ var _summary: Dictionary = {
 	# unconditionally present (memory eviction needs
 	# no RS_RECEIVER_CACHE_DIR), synced from _cache's own counters at _write_report().
 	"evictions_memory": 0, "evictions_disk": 0, "refetch_after_evict": 0,
+	"hints_received": 0, "prefetched_files": 0, "prefetched_bytes": 0,
+	"prefetch_failed": 0, "prefetched_needed": 0,
 }
+# Per connection: hint order, selected payloads already attempted, and bytes completed or reserved.
+var _prefetch_budget: int = 0
+var _prefetch_spent: int = 0
+var _prefetch_reserved: int = -1  # -1 means no GET; a selection can announce zero bytes.
+var _prefetch_hints: Array[Dictionary] = []
+var _prefetch_tried: Dictionary[String, bool] = {}
+var _prefetch_stored: Dictionary[String, bool] = {}
+var _prefetch_writing: bool = false
+var _prefetch_first_applied: bool = false
+var _prefetch_disabled: bool = false
+var _prefetch_log_pending: bool = false
+var _prefetch_used_logged: bool = false
 ## G55d: "<stream>:<shader id>:<hash>" of every shader-withheld skip already reported.
 var _withheld_reported: Dictionary[String, bool] = {}
 var _fetch_delay_ms: int = 0
@@ -857,7 +871,8 @@ func _parse_resource_env(live: bool) -> bool:
 			return false
 		memory_budget = memory_budget_text.to_int()
 	var cache_budget: int = _non_negative_env("RS_RECEIVER_CACHE_BUDGET_BYTES", 0)
-	if cache_budget < 0:
+	_prefetch_budget = _non_negative_env("RS_RECEIVER_PREFETCH_BYTES", 0) if live and _rigid3d == null else 0
+	if cache_budget < 0 or _prefetch_budget < 0:
 		return false
 	_cache.dir = cache_dir
 	_cache.mode = cache_mode
@@ -1265,6 +1280,7 @@ func _fetch_and_apply(stream_index: int, seq: int, prefetched: Dictionary = {}, 
 ## The session record (accept_record()'s result): viewport size check, then clear colour, canvas
 ## 1, its transform and cull mask. Returns false (after failing the replay) on any error.
 func _begin_session(accepted: Dictionary) -> bool:
+	_reset_prefetch()
 	_last_applied_frame = -1
 	var errors: PackedStringArray = accepted["errors"]
 	if errors.size() > 0:
@@ -1662,7 +1678,7 @@ func _process(_delta: float) -> void:
 		"tween", "flipbook":
 			pass  # Native clients never request evaluation.
 		"hint":
-			# A /15 resource_hint or resource_unhint: advisory (render-stream.md "Resource hint and unhint records"); this receiver never prefetches, so nothing to apply.
+			# Resource hints are advisory. File mode has no idle origin GETs.
 			pass
 		"end":
 			_finish()
@@ -2548,6 +2564,7 @@ func _process_live() -> void:
 		_begin_apply({"seq": _last_applied_seq, "fallback": true}, {}, _empty_resources())
 		if _finished or not _pending_apply.is_empty():
 			return
+	_prefetch_idle(state)
 	if _end_seen and _waiting.is_empty() and not _submit_pending and (_rigid3d == null or state == WebSocketPeer.STATE_OPEN):
 		if _shot_final and not _final_shot_done:
 			# RS_RECEIVER_SHOT_FINAL: the last applied state, drawn once more, before the close.
@@ -2571,6 +2588,9 @@ func _process_live() -> void:
 				return
 			_rigid3d.clear()
 			_applier.dispose()
+		if _fetcher != null and _prefetch_reserved >= 0:
+			_fetcher.cancel()
+			_prefetch_reserved = -1
 		_live_phase = "draining"
 		_closing_by_receiver = true
 		_client.close(1000, "end seen")
@@ -2753,6 +2773,7 @@ func _start_next_connection() -> void:
 	if _cache.background:
 		_cache.drop_reads()
 		var unwritten: String = _cache.flush_files()
+		_take_prefetch_writes()
 		if unwritten != "":
 			_fail_with_error(_last_seq_or_null(), unwritten)
 			return
@@ -2764,6 +2785,7 @@ func _start_next_connection() -> void:
 	if _fetcher != null:
 		_drop_rigid3d_bodies()
 		_fetcher.cancel()
+	_reset_prefetch()
 	_session_seen = false
 	_stream_id = ""
 	_waiting.clear()
@@ -3013,9 +3035,8 @@ func _receive_binary(message: PackedByteArray) -> void:
 			# Input echo: the core's matcher took the ready or echo record. Nothing to apply, no ack.
 			pass
 		"hint":
-			# A /15 resource_hint or resource_unhint: validated by the core, advisory, and never
-			# acked (render-stream.md "Resource hint and unhint records"); this receiver does not prefetch.
-			pass
+			# Hints are advisory and never acked. Selection waits until the idle GET.
+			_receive_hint(meta)
 		_:
 			_fail(null, "live-framing", "unexpected %s record" % kind)
 	# G6s (live-buffer trim): every message after the first is exactly one record (enforced
@@ -3273,6 +3294,11 @@ func _take_fetched(result: Dictionary, seq: int, resources: Dictionary) -> bool:
 	if result.get("outcome") in ["temporary", "missing"]:
 		return true  # Version 3 draws without it.
 	if error != "":
+		if result.get("joined", false):
+			# A speculative body failed verification. Leave the hash missing so the next
+			# load round starts its fresh demand GET, whose failure is ordinary.
+			_summary["prefetch_failed"] += 1
+			return true
 		_fail_with_error(seq, error)
 		return false
 	resources["fetched"] = RsWire.as_int(resources["fetched"]) + 1
@@ -3292,6 +3318,139 @@ func _begin_load(entry: Dictionary, meta: Dictionary, resources: Dictionary) -> 
 	_pending_apply = {"entry": entry, "meta": meta, "resources": resources}
 	if _start_misses(RsWire.as_int(entry["seq"])):
 		_poll_load()
+
+
+func _reset_prefetch() -> void:
+	_prefetch_hints.clear()
+	_prefetch_tried.clear()
+	_prefetch_stored.clear()
+	_prefetch_reserved = -1
+	_prefetch_spent = 0
+	_prefetch_writing = false
+	_prefetch_first_applied = false
+	_prefetch_disabled = false
+	_prefetch_log_pending = false
+	_prefetch_used_logged = false
+
+
+func _prefetch_enabled() -> bool:
+	return _prefetch_budget > 0 and not _prefetch_disabled and _live and _rigid3d == null and _rigid3d_version == 0 \
+		and _cache.background and not _cache.ignore_cache and _cache.dir != "" and _fetcher != null \
+		and _applier.supports_hint_select()
+
+
+func _receive_hint(meta: Dictionary) -> void:
+	var kind: String = meta["type"]
+	if kind == "resource_hint":
+		_summary["hints_received"] += 1
+		if not _prefetch_enabled() or meta.get("cause") != "integrator":
+			return
+		var hint: Dictionary = {"hash": meta["hash"], "priority": meta["priority"], "checked_at": -1}
+		# Insert after all equal priorities, keeping record order for ties.
+		var index: int = 0
+		while index < _prefetch_hints.size() and _prefetch_hints[index]["priority"] <= hint["priority"]:
+			index += 1
+		_prefetch_hints.insert(index, hint)
+		_prefetch_log_pending = true
+	elif kind == "resource_unhint":
+		for hint: Dictionary in _prefetch_hints:
+			if hint["hash"] == meta["hash"]:
+				_prefetch_hints.erase(hint)
+				break
+
+
+## Poll the shared fetcher even when no picture needs it. Start at most one idle GET, using the
+## latest accepted state's delivery selection and keeping the remaining budget in decoded bytes.
+func _prefetch_idle(state: WebSocketPeer.State) -> void:
+	if _prefetch_budget <= 0 or _fetcher == null or state != WebSocketPeer.STATE_OPEN:
+		return
+	if _prefetch_reserved >= 0:
+		_fetcher.poll()
+		_take_prefetch_transfer()
+	_prefetch_maybe_log()
+	if not _prefetch_enabled() or not _session_seen or not _prefetch_first_applied or _end_seen \
+			or not _pending_apply.is_empty() or not _waiting.is_empty() or not _fetcher.done() \
+			or _prefetch_reserved >= 0 or _prefetch_writing:
+		return
+	for hint: Dictionary in _prefetch_hints.duplicate():
+		if hint["checked_at"] == _applier.transactions:
+			continue
+		var selected: Dictionary = _applier.hint_select(str(hint["hash"]))
+		if selected.is_empty():
+			hint["checked_at"] = _applier.transactions
+			continue
+		_prefetch_hints.erase(hint)
+		var hash: String = selected["hash"]
+		var size: int = RsWire.as_int(selected["bytes"])
+		if selected["encoding"] == "uastc" or _prefetch_tried.has(hash) or size > _prefetch_budget - _prefetch_spent \
+				or _cache.has_in_memory(hash) or _cache.cache_has(hash) or _cache.cache_has(hash, false, false, true) \
+				or _applier.check_fetch(hash) != "":
+			continue
+		if _fetcher.start_background(hash, size):
+			_prefetch_reserved = size
+			_prefetch_spent += size
+			_prefetch_tried[hash] = true
+			return
+	_prefetch_maybe_log()
+
+
+func _take_prefetch_transfer() -> void:
+	if _prefetch_reserved < 0:
+		return
+	var result: Dictionary = _fetcher.take_background()
+	if result.is_empty():
+		return
+	_prefetch_spent -= _prefetch_reserved
+	_prefetch_reserved = -1
+	if result["error"] != "":
+		_summary["prefetch_failed"] += 1
+		if result.get("size_mismatch", false):
+			_prefetch_disabled = true
+			_prefetch_hints.clear()
+		return
+	_prefetch_spent += RsWire.as_int(result["bytes"])
+	if not result["joined"]:
+		var body: PackedByteArray = result["data"]
+		_prefetch_writing = _cache.add_prefetched(str(result["hash"]), body)
+		if not _prefetch_writing:
+			_summary["prefetch_failed"] += 1
+
+
+func _take_prefetch_writes() -> void:
+	if not _prefetch_writing:
+		return
+	for result: Dictionary in _cache.take_prefetch_results():
+		_prefetch_writing = false
+		if result["error"] != "":
+			_summary["prefetch_failed"] += 1
+			continue
+		_summary["prefetched_files"] += 1
+		_summary["prefetched_bytes"] += result["payload_bytes"]
+		_prefetch_stored[result["hash"]] = true
+
+
+func _prefetch_maybe_log() -> void:
+	if _prefetch_log_pending and _prefetch_hints.is_empty() and _prefetch_reserved < 0 and not _prefetch_writing \
+			and _pending_apply.is_empty():
+		_prefetch_log_pending = false
+		_log_prefetch("list done")
+
+
+func _note_prefetched_needed(hashes: Array) -> void:
+	if _prefetch_stored.is_empty():
+		return
+	for hash: String in hashes:
+		if _prefetch_stored.erase(hash):
+			_summary["prefetched_needed"] += 1
+			if not _prefetch_used_logged:
+				_prefetch_used_logged = true
+				_log_prefetch("first needed")
+
+
+func _log_prefetch(event: String) -> void:
+	_log("prefetch %s: hints=%d files=%d bytes=%d failed=%d needed=%d" % [
+		event, _summary["hints_received"], _summary["prefetched_files"], _summary["prefetched_bytes"],
+		_summary["prefetch_failed"], _summary["prefetched_needed"]])
 
 
 ## Queues the GETs for what neither memory nor the cache directory has. False when it failed.
@@ -3364,6 +3523,7 @@ func _advance_load(deadline_us: int) -> bool:
 		_pending_apply["checked_hash"] = retry
 		_fetcher.retain_needed(_http_misses())
 	var fetched: bool = _fetcher == null or _fetcher.poll()
+	_take_prefetch_transfer()
 	# A WebTransport session that ended took its GETs with it. The close is what to report (and
 	# may reconnect from): _process_live sees it closed and drops this load.
 	if _fetcher != null and fetched and _fetcher.session_lost() and not _end_seen:
@@ -3395,6 +3555,7 @@ func _advance_load(deadline_us: int) -> bool:
 	var ktx2_hashes: Array = need["ktx2_hashes"] if need.has("ktx2_hashes") else []
 	var variant_hashes: Array = need["variant_hashes"] if need.has("variant_hashes") else []
 	_cache.set_incoming(hashes)
+	_note_prefetched_needed(hashes)
 	var reading: bool = false
 	for value: Variant in hashes:
 		var hash: String = value
@@ -3428,6 +3589,8 @@ func _advance_load(deadline_us: int) -> bool:
 ## Takes in what the cache's worker finished. False when that failed the replay.
 func _collect_files(deadline_us: int, force: bool = true) -> bool:
 	var error: String = _cache.collect_files(deadline_us, force)
+	_take_prefetch_writes()
+	_prefetch_maybe_log()
 	if error == "":
 		return true
 	_fail_with_error(_last_seq_or_null(), error)
@@ -4326,6 +4489,7 @@ func _send(message: Dictionary) -> Error:
 ## Start the measured session window only after the first successful apply, excluding join
 ## and resource-fetch time. Reconnects and later applies do not restart the session timer.
 func _note_live_applied(now_us: int) -> void:
+	_prefetch_first_applied = true
 	if _live_first_applied_us < 0:
 		_live_first_applied_us = now_us
 
@@ -4494,6 +4658,8 @@ func _write_report() -> void:
 	if _cache.background:
 		# The report describes the directory: an error here has no transaction left to fail.
 		var unwritten: String = _cache.flush_files()
+		_take_prefetch_writes()
+		_prefetch_maybe_log()
 		if unwritten != "":
 			_log("cache: " + unwritten)
 	if _ablate != "":
@@ -4641,6 +4807,9 @@ func _exit_tree() -> void:
 
 func _dispose_applier() -> void:
 	_drop_rigid3d_bodies()
+	if _fetcher != null and _prefetch_reserved >= 0:
+		_fetcher.cancel()
+	_reset_prefetch()
 	if _client != null:
 		_client.end_input_echo()
 	if _applier != null:

@@ -1188,6 +1188,24 @@ impl Validator {
         self.hints.get(hash).map(|h| &**h)
     }
 
+    /// Select a hint at the time of the fetch. A texture named after its hint may
+    /// still be awaiting the variant this receiver would take.
+    pub fn hint_select(
+        &self,
+        hash: &Hash,
+        delivery: &crate::delivery::DeliveryPrefs,
+    ) -> Option<(Hash, &'static str, i64)> {
+        if self
+            .state()
+            .textures
+            .values()
+            .any(|t| t.hash == Some(*hash) && delivery.awaits(t))
+        {
+            return None;
+        }
+        self.hint(hash).and_then(|h| delivery.select_hint(h))
+    }
+
     /// /15: every hint in effect, keyed by hash (unordered; a prefetcher sorts by
     /// [`ResourceHint::priority`], then by the order it accepted them).
     pub fn hints(&self) -> impl Iterator<Item = &ResourceHint> {

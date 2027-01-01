@@ -547,6 +547,19 @@ func check_fetch(hash: String) -> String:
 	return refused
 
 
+## The selected hinted payload, if this adapter supports prefetch and a selection is ready.
+func supports_hint_select() -> bool:
+	return _core.has_method("hint_select")
+
+
+func hint_select(hash: String) -> Dictionary:
+	if not supports_hint_select():
+		return {}
+	var answer: String = _core.call("hint_select", hash)
+	var selected: Variant = JSON.parse_string(answer) if answer != "" else null
+	return selected if selected is Dictionary else {}
+
+
 ## W11d: the live coding skipped transactions (a `coding` resync): the next transaction is the
 ## full one the resync forces, at a later seq (rs-core Validator::transport_skip).
 func transport_skip() -> void:

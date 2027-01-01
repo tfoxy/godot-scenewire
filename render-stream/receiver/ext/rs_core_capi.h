@@ -178,6 +178,8 @@ const uint8_t *rsc_coding_stats(RscCoding *h, size_t *n);
 void rsc_take_released(RsCore *h);
 // inline-fetch-zero before every origin fetch: 1 allowed, 0 with the error in text.
 int32_t rsc_check_fetch(RsCore *h, const uint8_t *hash, size_t hlen);
+// Selected hinted payload as JSON in text (empty if unavailable).
+void rsc_hint_select(RsCore *h, const uint8_t *hash, size_t hlen);
 // After a coding error the receiver resyncs: the next transaction is the full one, at any seq.
 void rsc_transport_skip(RsCore *h);
 // Evidence; text: GSW's `dynamic_sha256` digest (hex) of the dynamic bodies held.

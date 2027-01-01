@@ -306,6 +306,43 @@ func _fetcher_checks() -> void:
 
 	session = Session.new()
 	fetcher = _fetcher(session)
+	_check(fetcher.start_background("hint", 4), "background GET starts while demand is idle")
+	fetcher.start(["aa", "bb"])
+	session.reply(3, 200, "bb".to_utf8_buffer())
+	session.reply(1, 200, "hint".to_utf8_buffer())
+	session.reply(2, 200, "aa".to_utf8_buffer())
+	_check(fetcher.poll() and fetcher.results.map(func(row: Dictionary) -> String: return row["hash"]) == ["aa", "bb"]
+		and fetcher.take_background().get("data") == "hint".to_utf8_buffer(), "interleaved background and demand replies reach their own requests")
+	fetcher.cancel()
+
+	for already_queued: bool in [true, false]:
+		session = Session.new()
+		fetcher = _fetcher(session, 100)
+		fetcher.start_background("hint", 4)
+		fetcher.start(["a", "hint"])
+		session.reply(2, 503)
+		if already_queued:
+			session.reply(1, 200, "hint".to_utf8_buffer())
+		fetcher.poll()
+		if not already_queued:
+			session.reply(1, 200, "hint".to_utf8_buffer())
+		if fetcher.background_running():
+			# The reply has arrived, and its deadline falls inside the demand backoff.
+			fetcher._background._deadline_msec = Time.get_ticks_msec() - 1
+		fetcher.poll()
+		var background: Dictionary = fetcher.take_background()
+		var read_during_backoff: bool = background.get("error", "missing") == "" and session.requests.size() == 2
+		fetcher._slots[0]._delay_until_msec = Time.get_ticks_msec()
+		fetcher._queue_delay_until_msec = Time.get_ticks_msec()
+		fetcher.poll()
+		session.reply(3, 200, "a".to_utf8_buffer())
+		var finished: bool = fetcher.poll()
+		_check(read_during_backoff and finished and session.requests.size() == 3 and not session.cancelled.has(1),
+			"joined hint reply survives demand backoff (already queued: %s)" % already_queued)
+		fetcher.cancel()
+
+	session = Session.new()
+	fetcher = _fetcher(session)
 	fetcher.max_body_bytes = 2
 	fetcher.start(hashes)
 	_check(session.requests.size() == 4, "four limited GETs outstanding")

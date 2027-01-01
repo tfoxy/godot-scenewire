@@ -133,6 +133,7 @@ var _access_counter: int = 0
 ## Off, every file operation finishes inside the call that asks for it.
 var background: bool = false
 var _writes := RsDiskQueue.new()
+var _prefetch_results: Array[Dictionary] = []
 var _reads := RsDiskQueue.new()
 ## Payloads whose file is not known to be written yet: hash -> bytes.
 var _writing: Dictionary[String, PackedByteArray] = {}
@@ -569,6 +570,21 @@ func add_fetched(hash: String, payload: PackedByteArray, origin: String) -> Stri
 	return ""
 
 
+## Store a speculative body on the same write worker. It must never become available
+## via _writing or memory: only the verified, completely written file is a cache hit.
+func add_prefetched(hash: String, payload: PackedByteArray) -> bool:
+	if dir == "" or ignore_cache or not background:
+		return false
+	_writes.add(_write_file, {"hash": hash, "base": dir.path_join(CACHE_SUBDIR), "payload": payload, "prefetch": true})
+	return true
+
+
+func take_prefetch_results() -> Array[Dictionary]:
+	var answers: Array[Dictionary] = _prefetch_results
+	_prefetch_results = []
+	return answers
+
+
 ## `background` only: starts reading a file that cache_has() found. collect_files() keeps the
 ## payload, and names it in read_hashes when `counted`. False when that file is being read already,
 ## or there is nothing to read.
@@ -609,12 +625,17 @@ func collect_files(deadline_us: int, force: bool = true) -> String:
 	collected = false
 	for answer: Dictionary in _writes.take():
 		var hash: String = answer["hash"]
-		_writing.erase(hash)
 		var error: String = answer["error"]
-		if error != "":
-			# The others are in the directory all the same.
-			write_error = error if write_error == "" else write_error
-			continue
+		if answer.get("prefetch", false):
+			_prefetch_results.append(answer)
+			if error != "":
+				continue
+		else:
+			_writing.erase(hash)
+			if error != "":
+				# The others are in the directory all the same.
+				write_error = error if write_error == "" else write_error
+				continue
 		wrote = true
 		_disk_entries += RsWire.as_int(answer["entries"])
 		_disk_bytes += RsWire.as_int(answer["bytes"])
@@ -658,6 +679,7 @@ func flush_files() -> String:
 func close_files() -> void:
 	_writes.close()
 	_writes.take()
+	_prefetch_results.clear()
 	_writing.clear()
 	drop_reads()
 
@@ -805,6 +827,16 @@ static func _write_file(job: Dictionary) -> Dictionary:
 	var base: String = job["base"]
 	var payload: PackedByteArray = job["payload"]
 	var answer: Dictionary = {"hash": hash, "error": "", "entries": 0, "bytes": 0}
+	var prefetch: bool = job.get("prefetch", false)
+	if prefetch:
+		answer["prefetch"] = true
+		answer["payload_bytes"] = payload.size()
+		if RsWire.sha256_hex(payload) != hash:
+			answer["error"] = RsWire.err("resource-hash-mismatch", "hinted payload does not hash to its name")
+			return answer
+		if payload_kind(payload) != "texture":
+			answer["error"] = RsWire.err("resource-invalid", "unexpected hinted payload kind")
+			return answer
 	var final_path: String = base.path_join(file_name(hash, is_mesh_payload(payload), is_shader_payload(payload),
 			is_ktx2_payload(payload), is_mesh3d_payload(payload)))
 	var existed: bool = FileAccess.file_exists(final_path)
@@ -813,14 +845,22 @@ static func _write_file(job: Dictionary) -> Dictionary:
 	var file: FileAccess = FileAccess.open(temp_path, FileAccess.WRITE)
 	if file == null:
 		answer["error"] = RsWire.err("resource-unavailable", "cannot write %s: %s" % [temp_path, error_string(FileAccess.get_open_error())])
+		if prefetch and FileAccess.file_exists(temp_path):
+			DirAccess.remove_absolute(temp_path)
 		return answer
 	file.store_buffer(payload)
 	file.close()
 	var measure: Callable = job.get("measure", FileAccess.get_size)
 	var stored: int = measure.call(temp_path)
+	if prefetch and stored != payload.size():
+		DirAccess.remove_absolute(temp_path)
+		answer["error"] = RsWire.err("resource-unavailable", "incomplete write to %s" % temp_path)
+		return answer
 	var renamed: Error = DirAccess.rename_absolute(temp_path, final_path)
 	if renamed != OK:
 		answer["error"] = RsWire.err("resource-unavailable", "cannot rename %s: %s" % [temp_path, error_string(renamed)])
+		if prefetch and FileAccess.file_exists(temp_path):
+			DirAccess.remove_absolute(temp_path)
 		return answer
 	answer["entries"] = 0 if existed else 1
 	answer["bytes"] = stored - previous_bytes

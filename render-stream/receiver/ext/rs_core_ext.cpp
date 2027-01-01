@@ -2231,6 +2231,7 @@ enum Method : int {
   // W11d: the /11 receiver calls and W11t's live coding.
   M_TAKE_RELEASED,
   M_CHECK_FETCH,
+  M_HINT_SELECT,
   M_TRANSPORT_SKIP,
   M_DYNAMIC_SHA256,
   M_CODING_OPEN,
@@ -2307,6 +2308,7 @@ constexpr MethodSpec METHODS[M_COUNT] = {
     // W11d
     {"take_released", 0},    // () -> Array[String]: hashes the /11 retention rule dropped since the last call
     {"check_fetch", 1},      // (hash: String) -> String ("" may fetch; else inline-fetch-zero: ...)
+    {"hint_select", 1},      // (hash: String) -> String (selected payload JSON or empty)
     {"transport_skip", 0},   // () -> void: a coding resync skipped transactions; the next is full
     {"dynamic_sha256", 0},   // () -> String: GSW's dynamic_sha256 digest of the bodies held (evidence)
     {"coding_open", 2},      // (offer: String, max_bytes: int) -> void: a new connection's decoder
@@ -2686,6 +2688,12 @@ void method_call(void *userdata, GDExtensionClassInstancePtr instance, const GDE
       } else {
         text_string(inst, static_cast<Variant *>(ret));
       }
+      return;
+    }
+    case M_HINT_SELECT: {
+      std::string hash = arg_string(args[0]);
+      rsc_hint_select(inst->core, reinterpret_cast<const uint8_t *>(hash.data()), hash.size());
+      text_string(inst, static_cast<Variant *>(ret));
       return;
     }
     case M_TRANSPORT_SKIP:

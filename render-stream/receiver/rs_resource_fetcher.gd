@@ -113,7 +113,7 @@ var results: Array[Dictionary] = []
 var error: String = ""
 
 var _slots: Array[FetchSlot] = []
-var _slot_limit: int = 1
+var _slot_limit: int = 0
 var _queue_delay_until_msec: int = 0
 var _hashes: Array[String] = []
 var _queue: Array[int] = []
@@ -130,6 +130,11 @@ var _wanted: Dictionary = {}
 ## want(): when the retry of each hash that waits for one is due.
 var _retries: Dictionary = {}
 var _settles_alone: bool = false
+# A speculative GET shares the session's response queue but never occupies a demand slot.
+var _background: FetchSlot = null
+var _background_bytes: int = 0
+var _background_connects: int = 0
+var _background_result: Dictionary = {}
 
 
 func _init(target_host: String, target_port: int, prefix: String, timeout: int, delay: int, token: String = "") -> void:
@@ -171,6 +176,11 @@ func start(hashes: Array[String]) -> void:
 	_queued_retries.clear()
 	_completed.clear()
 	_next_result = 0
+	if background_running():
+		_background.index = _hashes.find(_background._current["hash"])
+		if _background.index >= 0:
+			_queue.erase(_background.index)
+			_background._deadline_msec = Time.get_ticks_msec() + timeout_ms
 	_fill_slots()
 
 
@@ -301,6 +311,29 @@ func _poll_alone() -> bool:
 	return done()
 
 
+## Starts one speculative GET only when demand is idle. Its answer is taken separately.
+func start_background(hash: String, expected_bytes: int) -> bool:
+	# want() never asks for one: its rows settle by other rules.
+	if _settles_alone or not done() or background_running() or not _background_result.is_empty():
+		return false
+	_background = FetchSlot.new()
+	_background.configure(self)
+	_background.background = true
+	_background_bytes = expected_bytes
+	_background.start(hash, -1, {})
+	return true
+
+
+func background_running() -> bool:
+	return _background != null
+
+
+func take_background() -> Dictionary:
+	var answer: Dictionary = _background_result
+	_background_result = {}
+	return answer
+
+
 ## True when nothing is queued or running (every result is in, or an error stopped the queue).
 func done() -> bool:
 	if _settles_alone:
@@ -334,6 +367,10 @@ func retain_needed(misses: Array[String]) -> void:
 		if slot.index >= 0 and not needed.has(_hashes[slot.index]):
 			_completed[slot.index] = null
 			slot.reset(true)
+	# If a newer state supersedes a joined request, it is speculative again.
+	if background_running() and _background.index >= 0 and not needed.has(_hashes[_background.index]):
+		_completed[_background.index] = null
+		_background.index = -1
 	var wanted: Array[int] = []
 	for request_index: int in _queue:
 		if needed.has(_hashes[request_index]):
@@ -356,7 +393,9 @@ func drop_bodies() -> void:
 
 ## TCP connections made so far (each slot may reuse its own keep-alive connection).
 func connects() -> int:
-	var count: int = 0
+	var count: int = _background_connects
+	if background_running():
+		count += _background._connects
 	for slot: FetchSlot in _slots:
 		count += slot._connects
 	return count
@@ -367,11 +406,18 @@ func cancel() -> void:
 	_stop_queue()
 	_wanted.clear()
 	_retries.clear()
+	if background_running():
+		_background_connects += _background._connects
+		_background.reset(true)
+		_background = null
+	_background_result = {}
 	_session_lost = false
 
 
 ## Preserve completed rows in their requested order even if a failure or cancel leaves gaps.
 func _stop_queue() -> void:
+	if background_running():
+		_background.index = -1
 	_queue.clear()
 	_queued_retries.clear()
 	for slot: FetchSlot in _slots:
@@ -396,6 +442,9 @@ func _publish_ready() -> void:
 
 
 func _collect(slot: FetchSlot) -> void:
+	if slot == _background:
+		_collect_background()
+		return
 	_completed[slot.index] = slot._current
 	if slot.error != "":
 		error = slot.error
@@ -406,6 +455,29 @@ func _collect(slot: FetchSlot) -> void:
 		_queue_delay_until_msec = 0
 	slot.reset(false)
 	_publish_ready()
+
+
+## A joined success has the ordinary demand result shape. If the speculative transfer failed,
+## put that demand back in the queue for its fresh GET, with ordinary error handling.
+func _collect_background() -> void:
+	var row: Dictionary = _background._current
+	var index: int = _background.index
+	row["joined"] = index >= 0
+	if index < 0 and row["error"] == "" and row["bytes"] != _background_bytes:
+		row["size_mismatch"] = true
+		row["error"] = RsWire.err("resource-invalid", "hinted payload length differs from selection")
+	_background_result = row.duplicate()
+	if index >= 0:
+		_background_result["data"] = PackedByteArray()
+		if row["error"] == "":
+			_completed[index] = row
+			_publish_ready()
+		else:
+			_queue.push_front(index)
+			_queue.sort()
+	_background_connects += _background._connects
+	_background.reset(true)
+	_background = null
 
 
 func _fill_slots() -> void:
@@ -452,6 +524,7 @@ func _queue_backoff(slot: FetchSlot) -> bool:
 	_queue_delay_until_msec = slot._delay_until_msec
 	if _slot_limit > 1:
 		_throttle(slot)
+	_take_background_during_backoff()
 	return true
 
 
@@ -461,6 +534,10 @@ func _take_wt_reply() -> FetchSlot:
 	var reply: Variant = _wt.call("take_response")
 	while reply != null:
 		var id: int = RsWire.as_int(reply["id"])
+		if background_running() and _background._wt_id != 0 and _background._wt_id == id:
+			var answer: Dictionary = reply
+			_background._accept_wt_reply(answer)
+			return _background
 		for slot: FetchSlot in _slots:
 			if slot._wt_id != 0 and slot._wt_id == id:
 				var answer: Dictionary = reply
@@ -470,15 +547,33 @@ func _take_wt_reply() -> FetchSlot:
 	return null
 
 
+## Backoff leaves one demand slot with no live request id. Read the background reply before
+## checking its deadline, including while demand waits to retry.
+func _take_background_during_backoff() -> void:
+	if _wt != null and background_running() and _slots[0]._wt_id == 0 and _take_wt_reply() == _background:
+		_collect_background()
+
+
 ## Advance each running request without blocking, stopping once no slot makes progress.
 func poll() -> bool:
 	# Nothing was asked for yet.
-	if _slots.is_empty():
+	if _slots.is_empty() and not background_running():
 		return done()
 	if _settles_alone:
 		return _poll_alone()
 	for _i: int in MAX_POLLS_PER_CALL:
 		var progress: bool = false
+		if _queue_delay_until_msec != 0:
+			_take_background_during_backoff()
+		if background_running():
+			var before_phase: String = _background._phase
+			var before_size: int = _background._current_size()
+			_background._poll_once()
+			if _background.done():
+				_collect_background()
+				progress = true
+			else:
+				progress = _background._phase != before_phase or _background._current_size() != before_size
 		_fill_slots()
 		for i: int in _slot_limit:
 			var slot: FetchSlot = _slots[i]
@@ -498,7 +593,7 @@ func poll() -> bool:
 				if before_phase == "retry" and _slot_limit == 1:
 					_queue_delay_until_msec = 0
 				progress = true
-		if _wt != null and not done():
+		if _wt != null and (not done() or background_running()):
 			var slot: FetchSlot = _take_wt_reply()
 			if slot != null:
 				progress = true
@@ -508,7 +603,7 @@ func poll() -> bool:
 						return true
 				elif _queue_backoff(slot):
 					return false
-		if done() or not progress:
+		if (done() and not background_running()) or not progress:
 			break
 	return done()
 
@@ -578,6 +673,7 @@ class FetchSlot extends RefCounted:
 	var settles_alone: bool = false
 
 	var index: int = -1
+	var background: bool = false
 	var error: String = ""
 	var _backoff_code: int = 0
 	var _client: HTTPClient = null
@@ -706,7 +802,7 @@ class FetchSlot extends RefCounted:
 	## HTTPClient hides partial headers. A GET on a reused socket is safe to repeat
 	## until the header block is complete. The new socket cannot take this path again.
 	func _request_failed(detail: String) -> void:
-		if not _reused:
+		if background or not _reused:
 			_fail(detail)
 			return
 		_client.close()
@@ -786,7 +882,7 @@ class FetchSlot extends RefCounted:
 			"requesting":
 				if status == HTTPClient.STATUS_BODY or status == HTTPClient.STATUS_CONNECTED:
 					var code: int = _client.get_response_code()
-					if code in [408, 429, 503]:
+					if not background and code in [408, 429, 503]:
 						_backoff(code)
 						return done()
 					_headers_ready()
@@ -829,7 +925,7 @@ class FetchSlot extends RefCounted:
 			_fail("GET %s%s: %s" % [path_prefix, _current["hash"], reason])
 			return
 		var code: int = answer["status"]
-		if code == 503:
+		if code == 503 and not background:
 			_backoff(code)
 			return
 		var data: PackedByteArray = answer["data"]

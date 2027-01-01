@@ -855,6 +855,16 @@ pub unsafe extern "C" fn rsc_check_fetch(h: *mut RsCore, hash: *const u8, hlen: 
     })
 }
 
+/// The selected hinted payload as JSON in text (empty if unavailable).
+///
+/// # Safety
+/// `hash` points to `hlen` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn rsc_hint_select(h: *mut RsCore, hash: *const u8, hlen: usize) {
+    let hash = text(hash, hlen).to_string();
+    guard(h, (), |c| c.hint_select(&hash));
+}
+
 /// rs-core `Validator::transport_skip`: the live coding skipped transactions (a `coding` resync).
 #[no_mangle]
 pub extern "C" fn rsc_transport_skip(h: *mut RsCore) {

@@ -471,6 +471,64 @@ func _alone_deadline() -> void:
 	fetcher.cancel()
 
 
+func _finish_background(fetcher: RsResourceFetcher) -> Dictionary:
+	var deadline := Time.get_ticks_msec() + 5000
+	while fetcher.background_running() and Time.get_ticks_msec() < deadline:
+		await _step(fetcher)
+	return fetcher.take_background()
+
+
+func _background_fetches() -> void:
+	_reset()
+	var fetcher := _fetcher()
+	_delays["hint"] = 250
+	_check("start background", fetcher.start_background("hint", 4))
+	fetcher.start(["demand"])
+	fetcher.retain_needed(["demand"])
+	await _finish(fetcher)
+	var answer: Dictionary = await _finish_background(fetcher)
+	var data: PackedByteArray = answer.get("data", PackedByteArray())
+	_check("background survives demand start and retention", data == "hint".to_ascii_buffer() and _gets.count("hint") == 1)
+
+	_reset()
+	fetcher = _fetcher()
+	_codes["hint"] = 503
+	fetcher.start_background("hint", 4)
+	fetcher.start(["other"])
+	await _finish(fetcher)
+	answer = await _finish_background(fetcher)
+	_check("background 503 is silent and unretried", str(answer.get("error", "")) != "" and fetcher.error == "" and _result_hashes(fetcher) == ["other"] and _gets.count("hint") == 1)
+
+	_reset()
+	fetcher = _fetcher()
+	fetcher.start_background("hint", 4)
+	var deadline := Time.get_ticks_msec() + 2000
+	while _gets.is_empty() and Time.get_ticks_msec() < deadline:
+		await _step(fetcher)
+	# A joined GET must survive its old deadline even if demand arrives at the last moment.
+	fetcher._background._deadline_msec = Time.get_ticks_msec() - 1
+	fetcher.start(["hint"])
+	await _finish(fetcher)
+	var joined: bool = not fetcher.results.is_empty() and fetcher.results[0].get("joined", false)
+	_check("joined GET gets a fresh deadline and keeps its transfer", fetcher.error == "" and _gets == ["hint"] and fetcher.results.size() == 1 and joined)
+
+	_reset()
+	fetcher = _fetcher()
+	_codes["hint"] = 404
+	fetcher.start_background("hint", 4)
+	fetcher.start(["hint"])
+	await _finish(fetcher)
+	_check("joined transfer failure gets a fresh GET", fetcher.error == "" and _gets == ["hint", "hint"] and _result_hashes(fetcher) == ["hint"])
+	_check("joined failure is counted separately", str(fetcher.take_background().get("error", "")) != "")
+
+	_reset()
+	fetcher = _fetcher()
+	fetcher.start_background("hint", 3)
+	answer = await _finish_background(fetcher)
+	var mismatch: bool = answer.get("size_mismatch", false)
+	_check("wrong decoded length is a background failure", mismatch and str(answer.get("error", "")) != "" and fetcher.error == "")
+
+
 func _run() -> void:
 	await _alone_among_newer_pictures()
 	await _alone_retries()
@@ -488,6 +546,7 @@ func _run() -> void:
 	await _backoff_interrupts_running_retry()
 	await _cancel_middle()
 	await _single_slot()
+	await _background_fetches()
 	_reset()
 	_server.stop()
 	print("[fetcher-parallel-selftest] %d checks, %d failed" % [_checks, _failed])

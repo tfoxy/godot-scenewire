@@ -120,3 +120,41 @@ fn uastc_hint_opacity_must_agree_with_the_transaction() {
     };
     assert_eq!(error.code, "hint-meta", "{error}");
 }
+
+/// A hint can advertise the compressed body before the transaction's pending variant resolves.
+#[test]
+fn hint_selection_waits_for_pending_variant() {
+    use crate::delivery::DeliveryPrefs;
+    let pending = golden("golden-24/astc-pending-ready.rs24");
+    let hinted = golden("golden-24/astc-hinted.rs24");
+    let spans = wire::split_records(&pending, 24).unwrap();
+    let hint_spans = wire::split_records(&hinted, 24).unwrap();
+    let mut validator = Validator::new(spans[0].bytes(&pending), 8, Options::new(24)).unwrap();
+    let mut hint: serde_json::Value = serde_json::from_slice(
+        wire::frame(hint_spans[1].bytes(&hinted), 0).unwrap().meta,
+    )
+    .unwrap();
+    hint["variants"][0]
+        .as_object_mut()
+        .unwrap()
+        .shift_remove("opacity");
+    let Accepted::ResourceHint { hash } = validator
+        .accept(&record(&hint.to_string()), hint_spans[1].offset)
+        .unwrap()
+    else {
+        panic!("expected hint")
+    };
+    let variant = validator.hint(&hash).unwrap().variants[0].hash;
+    let mut delivery = DeliveryPrefs::parse("astc,decoded", "astc").unwrap();
+    delivery.astc_session = true;
+    let selected = Some((variant, "astc", 369));
+    assert_eq!(validator.hint_select(&hash, &delivery), selected);
+    validator
+        .accept(spans[1].bytes(&pending), spans[1].offset)
+        .unwrap();
+    assert_eq!(validator.hint_select(&hash, &delivery), None);
+    validator
+        .accept(spans[2].bytes(&pending), spans[2].offset)
+        .unwrap();
+    assert_eq!(validator.hint_select(&hash, &delivery), selected);
+}

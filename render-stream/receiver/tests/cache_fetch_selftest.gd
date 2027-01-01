@@ -18,6 +18,8 @@ class Core extends RefCounted:
 	var refused_upload := ""
 	var variants: Array = []
 	var screened: Array = []
+	var hint_selections: Dictionary = {}
+	var fetch_refused: String = ""
 	## Textures made before the apply that draws them.
 	var uploaded: Array = []
 	## Payloads whose staged copy an earlier apply took.
@@ -64,8 +66,11 @@ class Core extends RefCounted:
 		variants.erase(h)
 		picture = [variants.front()] if not variants.is_empty() else []
 
-	func check_fetch(_h: String) -> String:
-		return ""
+	func check_fetch(h: String) -> String:
+		return "inline-fetch-zero: refused" if h == fetch_refused else ""
+
+	func hint_select(h: String) -> String:
+		return JSON.stringify(hint_selections[h]) if hint_selections.has(h) else ""
 
 	func provide(h: String, body: PackedByteArray) -> String:
 		if RsWire.sha256_hex(body) != h:
@@ -148,6 +153,9 @@ class Origin extends RefCounted:
 	var peers: Dictionary = {}
 	var bodies: Dictionary = {}
 	var gets: Dictionary = {}
+	var first_bodies: Dictionary = {}
+	var held_hash: String = ""
+	var requests: Array[String] = []
 
 	func poll() -> void:
 		while server.is_connection_available():
@@ -158,15 +166,17 @@ class Origin extends RefCounted:
 				peers.erase(peer)
 				continue
 			var count := peer.get_available_bytes()
-			if count <= 0:
-				continue
-			peers[peer] += peer.get_string(count)
+			if count > 0:
+				peers[peer] += peer.get_string(count)
 			var request: String = peers[peer]
 			if not request.contains("\r\n\r\n"):
 				continue
 			var h := request.get_slice(" ", 1).trim_prefix("/")
+			if h == held_hash:
+				continue
 			gets[h] = gets.get(h, 0) + 1
-			var body: PackedByteArray = bodies[h]
+			requests.append(h)
+			var body: PackedByteArray = first_bodies.get(h, bodies[h]) if gets[h] == 1 else bodies[h]
 			var response := "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: %d\r\n\r\n" % body.size()
 			peer.put_data(response.to_ascii_buffer() + body)
 			peers[peer] = ""
@@ -350,6 +360,53 @@ func _files() -> void:
 	background = false
 
 
+func _prefetch_files() -> void:
+	var path := _base.path_join("prefetch-files")
+	var cache := RsResourceCache.new()
+	cache.background = true
+	_check("prefetch cache open", cache.open(path, "fresh", "") == "")
+	var h: String = _names("A")[0]
+	var body: PackedByteArray = _bodies[h]
+	_check("queue verified prefetch", cache.add_prefetched(h, body))
+	_check("prefetch is not exposed as demand write", not cache._writing.has(h) and not cache.has_in_memory(h))
+	_check("prefetch flush", cache.flush_files() == "" and cache.cache_has(h) and cache.memory_entries() == 0 and cache.bytes() == body.size())
+	var answers := cache.take_prefetch_results()
+	_check("successful prefetch recorded", answers.size() == 1 and str(answers[0]["error"]) == "")
+
+	h = _names("B")[0]
+	cache.add_prefetched(h, body)
+	_check("unchecked hash is never a cache hit", not cache.cache_has(h))
+	_check("wrong hash is silent", cache.flush_files() == "" and not cache.cache_has(h))
+	answers = cache.take_prefetch_results()
+	_check("wrong hash is counted", answers.size() == 1 and str(answers[0]["error"]).begins_with("resource-hash-mismatch"))
+
+	var base := path.path_join("sha256")
+	var temp := base.path_join(".%s.tmp" % h)
+	body = _bodies[h]
+	var job := {"hash": h, "payload": body, "base": base, "prefetch": true, "measure": func(file_path: String) -> int:
+		var f := FileAccess.open(file_path, FileAccess.WRITE)
+		f.store_buffer(body.slice(0, 2))
+		f.close()
+		return FileAccess.get_size(file_path)}
+	cache._writes.add(RsResourceCache._write_file, job)
+	_check("short prefetch write leaves no file", cache.flush_files() == "" and not FileAccess.file_exists(temp) and not cache.cache_has(h))
+	answers = cache.take_prefetch_results()
+	_check("short write is counted", answers.size() == 1 and str(answers[0]["error"]) != "")
+	cache.parameters_only = true
+	var shader := RsShaderPayload.GRP1_MAGIC_HEX.hex_decode()
+	var shader_hash := RsWire.sha256_hex(shader)
+	cache.add_prefetched(shader_hash, shader)
+	_check("hinted shader is silently refused", cache.flush_files() == "" and not FileAccess.file_exists(base.path_join(shader_hash + ".grp")))
+	answers = cache.take_prefetch_results()
+	_check("hinted shader refusal is counted", answers.size() == 1 and str(answers[0]["error"]) != "")
+	cache.dir = _base.path_join("nowhere")
+	cache.add_prefetched(h, body)
+	_check("failed prefetch write is silent", cache.flush_files() == "" and not cache.cache_has(h))
+	answers = cache.take_prefetch_results()
+	_check("failed write is counted", answers.size() == 1 and str(answers[0]["error"]).begins_with("resource-unavailable"))
+	cache.close_files()
+
+
 ## Loads that a newer state, a budget or a missing fetcher changes while they run.
 func _loads() -> void:
 	background = true
@@ -420,6 +477,134 @@ func _loads() -> void:
 	background = false
 
 
+func _hint(view: ApplyView, hash: String, priority: int, cause: String = "integrator", size: int = SIZE) -> void:
+	view.core.hint_selections[hash] = {"hash": hash, "encoding": "decoded", "bytes": size}
+	view._receive_hint({"type": "resource_hint", "hash": hash, "priority": priority, "cause": cause})
+
+
+func _prefetch_step(view: ApplyView, origin: Origin) -> void:
+	origin.poll()
+	view._collect_files(0)
+	view._prefetch_idle(WebSocketPeer.STATE_OPEN)
+	OS.delay_usec(100)
+
+
+func _prefetch_case(label: String, budget: String) -> void:
+	var previous := OS.get_environment("RS_RECEIVER_PREFETCH_BYTES")
+	if budget == "":
+		OS.unset_environment("RS_RECEIVER_PREFETCH_BYTES")
+	else:
+		OS.set_environment("RS_RECEIVER_PREFETCH_BYTES", budget)
+	var origin := Origin.new()
+	origin.bodies = _bodies
+	_check(label + " listen", origin.server.listen(0, "127.0.0.1") == OK)
+	var view := ApplyView.new()
+	view._live = true
+	view._session_seen = true
+	_check(label + " config", view._parse_resource_env(true))
+	if previous == "":
+		OS.unset_environment("RS_RECEIVER_PREFETCH_BYTES")
+	else:
+		OS.set_environment("RS_RECEIVER_PREFETCH_BYTES", previous)
+	view._cache.background = true
+	view._cache.stager = view._applier
+	_check(label + " cache", view._cache.open(_base.path_join("hint-" + label), "fresh", "") == "")
+	view._fetcher = RsResourceFetcher.new("127.0.0.1", origin.server.get_local_port(), "/", 1000, 0)
+	var a: String = _hashes["A"]
+	var b: String = _hashes["B"]
+	var c: String = _hashes["C"]
+	_hint(view, a, 5)
+	if label == "unhint":
+		view._receive_hint({"type": "resource_unhint", "hash": a})
+	elif label == "create":
+		view._receive_hint({"type": "resource_unhint", "hash": a})
+		_hint(view, a, 0, "create")
+	elif label == "priority":
+		_hint(view, b, 0)
+		_hint(view, c, 0)
+	elif label == "corrupt-joined":
+		origin.first_bodies[a] = _bodies[b]
+	elif label == "mismatch":
+		view._receive_hint({"type": "resource_unhint", "hash": a})
+		_hint(view, a, 0, "integrator", 0)
+		_hint(view, b, 1)
+	elif label == "refused":
+		view.core.fetch_refused = a
+	elif label == "deferred":
+		view.core.hint_selections.erase(a)
+	for i: int in 20:
+		_prefetch_step(view, origin)
+	_check(label + " waits for first picture", origin.gets.is_empty())
+	view.accept_picture(1, [])
+	view._begin_apply({"seq": 1, "frame": 1}, {"unsupported": []}, Receiver._empty_resources())
+	_check(label + " first picture applied", view.core.applied == [[]])
+	var seq: int = 2
+	var applied: Array = [[]]
+	if label == "deferred":
+		_prefetch_step(view, origin)
+		view.core.hint_selections[a] = {"hash": a, "encoding": "decoded", "bytes": SIZE}
+		for i: int in 20:
+			_prefetch_step(view, origin)
+		_check("deferred selection waits for a transaction", origin.gets.is_empty() and not view._fetcher.background_running())
+		view.accept_picture(seq, [])
+		view._begin_apply({"seq": seq, "frame": seq}, {"unsupported": []}, Receiver._empty_resources())
+		applied.append([])
+		seq += 1
+	if label == "corrupt-joined":
+		# The origin has answered the speculative GET, but the fetcher has yet to read the body.
+		for i: int in 2000:
+			view._prefetch_idle(WebSocketPeer.STATE_OPEN)
+			origin.poll()
+			if origin.gets.has(a):
+				break
+			OS.delay_usec(100)
+		_check(label + " speculative request in flight", RsWire.as_int(origin.gets.get(a, 0)) == 1 and view._fetcher.background_running())
+	else:
+		for i: int in 2000:
+			_prefetch_step(view, origin)
+			if view._prefetch_hints.is_empty() and not view._fetcher.background_running() and not view._prefetch_writing:
+				break
+		# Give a misqueued request a chance to reach the server even if no slot is reported.
+		for i: int in 20:
+			_prefetch_step(view, origin)
+	var want: String = b if label == "priority" else a
+	var prefetch_ok: bool = label in ["disk", "priority", "deferred"]
+	if prefetch_ok:
+		_check(label + " hinted file on disk before named", origin.requests == [want] and view._cache.cache_has(want) and not view._cache.has_in_memory(want))
+		_check(label + " successful prefetch counted", RsWire.as_int(view._summary["prefetched_files"]) == 1 and RsWire.as_int(view._summary["prefetched_bytes"]) == SIZE)
+	elif label == "mismatch":
+		_check("size mismatch disables prefetch without storing", origin.requests == [a] and not view._cache.cache_has(a) and RsWire.as_int(view._summary["prefetch_failed"]) == 1)
+	elif label != "corrupt-joined":
+		_check(label + " no hint GET", origin.gets.is_empty())
+	if prefetch_ok or label == "corrupt-joined":
+		var picture: Array = [b, want] if label == "corrupt-joined" else [want]
+		if label == "corrupt-joined":
+			origin.held_hash = b
+		view.accept_picture(seq, picture)
+		view._begin_apply({"seq": seq, "frame": seq}, {"unsupported": []}, Receiver._empty_resources())
+		if label == "corrupt-joined":
+			for i: int in 2000:
+				origin.poll()
+				view._poll_load()
+				if view._prefetch_reserved < 0:
+					break
+				OS.delay_usec(100)
+			_check("joined body awaits verification before list done", view._prefetch_reserved < 0 and view._prefetch_log_pending and RsWire.as_int(view._summary["prefetch_failed"]) == 0)
+			origin.held_hash = ""
+		for i: int in 2000:
+			if view._pending_apply.is_empty() or view._finished:
+				break
+			origin.poll()
+			view._poll_load()
+			OS.delay_usec(100)
+		_check(label + " picture draws", view.core.applied == applied + [picture] and not view._finished)
+		_check(label + " GET count", RsWire.as_int(origin.gets.get(want, 0)) == (1 if prefetch_ok else 2))
+		_check(label + " counters", RsWire.as_int(view._summary["prefetched_needed"]) == 1 if prefetch_ok else RsWire.as_int(view._summary["prefetch_failed"]) == 1)
+	view._cache.flush_files()
+	view.close()
+	origin.server.stop()
+
+
 func _run() -> void:
 	var problem := RsRustApplier.load_core(RsRustApplier.DEFAULT_EXTENSION)
 	if problem != "":
@@ -433,6 +618,10 @@ func _run() -> void:
 		_hashes[letter] = h
 		_bodies[h] = body
 	_files()
+	_prefetch_files()
+	for test: Array in [["disk", str(SIZE)], ["unset", ""], ["budget", str(SIZE - 1)], ["unhint", str(SIZE)],
+		["create", str(SIZE)], ["priority", str(SIZE)], ["refused", str(SIZE)], ["deferred", str(SIZE)], ["mismatch", str(2 * SIZE)], ["corrupt-joined", str(SIZE)]]:
+		_prefetch_case(str(test[0]), str(test[1]))
 	_loads()
 	_cases()
 	background = true

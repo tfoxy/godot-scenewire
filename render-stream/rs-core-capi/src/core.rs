@@ -980,11 +980,16 @@ impl Core {
             }
             Accepted::ResourceHint { hash } => {
                 kind = KIND_HINT;
-                v.dict(2);
+                let hint = validator.hint(&hash).expect("accepted hint");
+                v.dict(4);
                 v.key("type");
                 v.str("resource_hint");
                 v.key("hash");
                 v.str(&hash.to_hex());
+                v.key("priority");
+                v.int(hint.priority);
+                v.key("cause");
+                v.str(hint.cause.as_str());
             }
             Accepted::LoadingPreview { hash } => {
                 kind = KIND_HINT;
@@ -1154,6 +1159,21 @@ impl Core {
         let hex: Vec<String> = self.released_out.drain(..).map(|h| h.to_hex()).collect();
         let refs: Vec<&str> = hex.iter().map(|s| s.as_str()).collect();
         v.strings(&refs);
+    }
+
+    /// The selected hinted payload as JSON in text, or empty when unavailable.
+    pub fn hint_select(&mut self, hash_hex: &str) {
+        self.text.clear();
+        let (Some(v), Some(h)) = (self.validator.as_ref(), Hash::from_hex(hash_hex)) else {
+            return;
+        };
+        if let Some((hash, encoding, bytes)) = v.hint_select(&h, &self.planner.delivery) {
+            self.text = serde_json::json!({
+                "hash": hash.to_hex(), "encoding": encoding, "bytes": bytes
+            })
+            .to_string()
+            .into_bytes();
+        }
     }
 
     /// W11d (`inline-fetch-zero`): may the receiver fetch
