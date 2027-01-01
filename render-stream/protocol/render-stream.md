@@ -838,7 +838,9 @@ object whose texture it does not have:
 | `omit` | is left out |
 | `solid` | is drawn as if its material were flat, in its material's color and without holes |
 
-An object whose mesh is missing is left out in both modes. Only a resource may be
+An object whose mesh is missing is left out in both modes. A 2D image that changes in
+place, with the same ID, size and format, is drawn with its old content until the
+new content is there. Only a resource may be
 missing. World and canvas always belong to one picture.
 
 A resource that cannot be fetched, for a time or for good, is missing and not an

@@ -145,6 +145,25 @@ impl Texture {
             None => [self.width, self.height],
         }
     }
+
+    pub fn shape(&self) -> ImageShape {
+        ImageShape {
+            logical: self.logical_size(),
+            size: [self.width, self.height],
+            mipmaps: self.mipmaps,
+            format: self.format.clone(),
+        }
+    }
+}
+
+/// The size and format a texture entry declares. While the new content of an image is missing, a
+/// receiver keeps drawing its old content only under an equal shape.
+#[derive(Clone, PartialEq, Debug)]
+pub struct ImageShape {
+    logical: [i64; 2],
+    size: [i64; 2],
+    mipmaps: bool,
+    format: Option<Box<str>>,
 }
 
 /// One alternative payload of an ok image texture (render-stream.md "Textures and variants").

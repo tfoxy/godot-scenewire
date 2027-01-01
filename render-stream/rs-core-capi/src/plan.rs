@@ -523,6 +523,8 @@ struct TexM {
     /// a new texture without an override, and `texture_replace` takes the replacement's), kept by
     /// an update, and the last `texture_set_size_override` (render-stream.md "Textures and variants").
     logical: [i64; 2],
+    /// What the entry of an image declared for the content it holds.
+    shape: Option<ImageShape>,
 }
 
 /// Brings a resident image's Godot size to the entry's logical size. Godot cannot clear an

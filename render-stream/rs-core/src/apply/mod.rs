@@ -914,7 +914,8 @@ pub struct Applier {
     /// G8kp: the stream's wire version; `uploads[]` name D3's encoding from /9 only.
     pub stream_version: u8,
     /// The resident hash to draw while keeping the current version's payload under `keep`
-    /// or while an equal-version UASTC upgrade is deferred.
+    /// or while an equal-version UASTC upgrade is deferred. It can also be the old content that
+    /// stands in for deferred new content, which the entry then no longer names.
     kept: HashMap<Id, Hash, payloads::HashBuild>,
     /// Payloads a live client chose not to wait for ([`Applier::defer`]). A texture with no
     /// usable resident payload, or a mesh or shader that needs one, skips its draws until

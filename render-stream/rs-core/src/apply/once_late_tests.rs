@@ -1177,7 +1177,13 @@ fn unchanged_updating_child_can_start_waiting() {
 
 #[test]
 fn once_follows_replacement_content() {
-    for kind in [Missing::Image, Missing::Mesh, Missing::Program] {
+    // The last case: the old image was drawn, and stands in when the picture is asked for again.
+    for (kind, drawn_before) in [
+        (Missing::Image, false),
+        (Missing::Mesh, false),
+        (Missing::Program, false),
+        (Missing::Image, true),
+    ] {
         for depth in [1, 2] {
             let mut s = once(depth);
             let mut a = applier();
@@ -1185,6 +1191,12 @@ fn once_follows_replacement_content() {
             let empty = PayloadStore::default();
             a.apply(&s, &scene_delta(&s), &empty);
             let mut d = TxDelta::default();
+            if drawn_before {
+                kind.deliver(&mut a, &s, &store);
+                for id in 5..5 + depth {
+                    s.viewports.get_mut(&id).unwrap().once_seq += 1;
+                }
+            }
             let hash = Hash([90; 32]);
             match kind {
                 Missing::Image => {
@@ -1213,7 +1225,7 @@ fn once_follows_replacement_content() {
             step(&mut a, &s, &d, &empty);
             kind.deliver(&mut a, &s, &store);
             let expected: Vec<_> = (5..5 + depth).rev().map(|id| (id, 1)).collect();
-            assert_eq!(drawn(&a), expected, "{kind:?} depth {depth}");
+            assert_eq!(drawn(&a), expected, "{kind:?} depth {depth}, drawn before {drawn_before}");
             assert_idle(&mut a, &s, &store);
         }
     }

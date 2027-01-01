@@ -161,7 +161,8 @@ impl LateInputs {
             if let Some(v) = t.viewport {
                 sampled.push(v);
             }
-            if !root.resident.contains_key(&id)
+            // A resident image of another version only stands in for the missing one.
+            if root.resident.get(&id).is_none_or(|r| r.version != t.version)
                 && (root.delivery.awaits(t)
                     || root
                         .delivery

@@ -1072,10 +1072,12 @@ enum ResourceWatch {
 impl ResourceWatch {
     fn texture(a: &Applier, state: &ResolvedState, store: &PayloadStore, id: Id) -> Self {
         let t = state.textures.get(&id);
+        // Old content only stands in: the watch is for what the entry names now.
         let hash = t.and_then(|t| {
             a.kept
                 .get(&id)
                 .copied()
+                .filter(|h| t.hash == Some(*h) || t.variants.iter().any(|v| v.hash == *h))
                 .or_else(|| a.delivery.select(t).map(|s| s.hash))
         });
         Self::Texture {

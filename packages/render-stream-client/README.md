@@ -655,7 +655,8 @@ verified (SHA-256) and decoded before use.
 - **Loading.** By default (`resourceHoldMs: 0`) a transaction never waits for a payload. What draws
   a missing payload is left out and everything else is drawn, the way a web page shows text before
   its images. Each payload pops in on the first frame after it arrives, with no transaction needed.
-  The client never draws an older payload in a newer one's place.
+  An image that changes in place, with the same size and format, is drawn with its old content until
+  the new content arrives. Nothing else is drawn from an older payload.
 - **Shader code** follows the same rule. A material whose code has not arrived draws nothing of its
   own, and neither does anything that inherits that material. Items with their own material, child
   transforms, clipping and input are unaffected. When the code arrives it is compiled before the

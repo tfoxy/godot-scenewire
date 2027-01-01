@@ -1139,55 +1139,64 @@ mod awaited_astc {
 
     #[test]
     fn a_missing_image_is_asked_for_again_and_drawn_on_arrival() {
-        const NEXT: Hash = Hash([3; 32]);
         for through_canvas in [false, true] {
-            let mut st = scene(through_canvas);
+            let st = scene(through_canvas);
             let mut p = Planner::new();
-            for (version, hash) in [(1, DECODED), (2, NEXT)] {
-                let t = st.textures.get_mut(&5).unwrap();
-                (t.version, t.hash) = (version, Some(hash));
-                p.touched.textures.insert(5);
-                // Twice: with the changed entry, then with nothing touched.
-                for _ in 0..2 {
-                    let (needed, ops) = apply_with(&mut p, &st, &[]);
-                    assert_eq!((needed, draws(&p, &ops)), (vec![hash], 0));
-                    assert!(
-                        !p.textures.contains_key(&5),
-                        "version {version} draws no old body"
-                    );
-                    assert_eq!(p.items[&10].skipped_tex, [5]);
-                }
-                let (needed, ops) = apply_with(&mut p, &st, &[(hash, grt1("RGBA8", &[255; 256]))]);
-                assert_eq!(
-                    (needed, draws(&p, &ops)),
-                    (vec![hash], 1),
-                    "canvas {through_canvas}"
-                );
-                assert!(p.missing.is_empty());
+            // Twice: with the changed entry, then with nothing touched.
+            for _ in 0..2 {
                 let (needed, ops) = apply_with(&mut p, &st, &[]);
-                assert_eq!((needed, ops.words.len()), (vec![], 0));
+                assert_eq!((needed, draws(&p, &ops)), (vec![DECODED], 0));
+                assert_eq!(p.items[&10].skipped_tex, [5]);
             }
+            let (needed, ops) = apply_with(&mut p, &st, &[(DECODED, grt1("RGBA8", &[255; 256]))]);
+            assert_eq!((needed, draws(&p, &ops)), (vec![DECODED], 1), "canvas {through_canvas}");
+            assert!(p.missing.is_empty());
+            let (needed, ops) = apply_with(&mut p, &st, &[]);
+            assert_eq!((needed, ops.words.len()), (vec![], 0));
         }
     }
 
+    /// The image also changes while nothing draws it: `hidden` takes the draw away meanwhile.
     #[test]
-    fn an_image_changed_while_undrawn_is_not_drawn_from_its_old_body() {
-        let mut st = scene(false);
-        let mut p = Planner::new();
-        apply_with(&mut p, &st, &[(DECODED, grt1("RGBA8", &[255; 256]))]);
-        let drawn = std::mem::take(&mut st.items.get_mut(&10).unwrap().commands);
-        st.items.get_mut(&10).unwrap().content_version += 1;
-        let t = st.textures.get_mut(&5).unwrap();
-        (t.version, t.hash) = (2, Some(ASTC));
-        p.touched.items.insert(10);
-        p.touched.textures.insert(5);
-        assert!(apply_with(&mut p, &st, &[]).0.is_empty());
-        let item = st.items.get_mut(&10).unwrap();
-        item.commands = drawn;
-        item.content_version += 1;
-        p.touched.items.insert(10);
-        let (needed, ops) = apply_with(&mut p, &st, &[]);
-        assert_eq!((needed, draws(&p, &ops)), (vec![ASTC], 0));
+    fn an_image_changed_in_place_draws_its_old_content_until_the_newest_arrives() {
+        let body = || grt1("RGBA8", &[255; 256]);
+        for (hidden, another_size) in [(false, false), (true, false), (false, true), (true, true)] {
+            let mut st = scene(false);
+            let mut p = Planner::new();
+            apply_with(&mut p, &st, &[(DECODED, body())]);
+            let drawn = st.items[&10].commands.clone();
+            let show = |p: &mut Planner, st: &mut ResolvedState, commands| {
+                let item = st.items.get_mut(&10).unwrap();
+                item.commands = commands;
+                item.content_version += 1;
+                p.touched.items.insert(10);
+            };
+            if hidden {
+                show(&mut p, &mut st, Default::default());
+            }
+            let newest = Hash([4; 32]);
+            for (version, hash) in [(2, Hash([3; 32])), (3, newest)] {
+                let t = st.textures.get_mut(&5).unwrap();
+                (t.version, t.hash) = (version, Some(hash));
+                if another_size {
+                    t.width *= 2;
+                }
+                p.touched.textures.insert(5);
+                apply_with(&mut p, &st, &[]);
+            }
+            show(&mut p, &mut st, drawn);
+            let (needed, ops) = apply_with(&mut p, &st, &[(Hash([3; 32]), body())]);
+            let label = format!("hidden {hidden}, another size {another_size}");
+            assert_eq!((needed, draws(&p, &ops)), (vec![newest], !another_size as usize), "{label}");
+            let held = p.textures.get(&5).map(|t| (t.handle, t.hash));
+            assert_eq!(held.map(|t| t.1), (!another_size).then_some(Some(DECODED)), "{label}");
+            if let Some((handle, _)) = held {
+                // The same RID takes the new content, so nothing that draws it is replayed.
+                let (_, ops) = apply_with(&mut p, &st, &[(newest, body())]);
+                assert!(called(&ops, Op::Texture2dUpdate, RidRef::Texture(handle)), "{label}");
+                assert_eq!(p.textures[&5].hash, Some(newest));
+            }
+        }
     }
 
     #[test]

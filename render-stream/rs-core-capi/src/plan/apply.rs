@@ -119,17 +119,11 @@ impl Planner {
                 .is_some_and(|e| self.missing_surfaces(id, e).next().is_some())
     }
 
-    /// Whether resident texture `id` shows content that its entry no longer has, while the new
-    /// content is missing. A better encoding of the same content does not supersede it.
+    /// Whether resident texture `id` must go because its entry's content is missing. An image of
+    /// the same size and format stays instead: its old content is drawn until the new one is there.
     fn superseded_by_missing(&self, st: &ResolvedState, id: Id) -> bool {
-        self.image_missing(st, id) && {
-            let (e, t) = (&st.textures[&id], &self.textures[&id]);
-            !(t.kind == TexKind::Image
-                && t.version == e.version
-                && t.logical == e.logical_size()
-                && t.hash
-                    .is_some_and(|h| e.hash == Some(h) || e.variants.iter().any(|v| v.hash == h)))
-        }
+        self.image_missing(st, id)
+            && self.textures[&id].shape.as_ref() != Some(&st.textures[&id].shape())
     }
 
     /// Frees the meshes whose new content is missing.
@@ -315,6 +309,7 @@ impl Planner {
                 t.hash = None;
                 t.format = "".into();
                 t.version = -1;
+                t.shape = None;
                 continue;
             }
             self.textures.remove(&id);
@@ -685,6 +680,7 @@ impl Planner {
                         let h = t.handle;
                         t.kind = TexKind::Placeholder;
                         t.hash = None;
+                        t.shape = None;
                         ops.op(Op::TextureReplaceWithPlaceholder, 2);
                         ops.rid(RidRef::Texture(h));
                         c.tex_replaced += 1;
@@ -708,6 +704,7 @@ impl Planner {
                                 bound: CanvasBound::default(),
                                 version: -1,
                                 logical: [0, 0],
+                                shape: None,
                             },
                         );
                         self.created_rids += 1;
@@ -743,6 +740,7 @@ impl Planner {
                                 bound: CanvasBound::default(),
                                 version: -1,
                                 logical: [0, 0],
+                                shape: None,
                             },
                         );
                         self.created_rids += 1;
@@ -825,6 +823,7 @@ impl Planner {
                                     bound: CanvasBound::default(),
                                     version: -1,
                                     logical: [0, 0],
+                                    shape: None,
                                 },
                             );
                             self.created_rids += 1;
@@ -865,6 +864,7 @@ impl Planner {
                     t.height = p.height;
                     t.mipmaps = p.mipmaps;
                     t.version = e.version;
+                    t.shape = Some(e.shape());
                     if op_name != "update" {
                         t.logical = [p.width, p.height];
                     }

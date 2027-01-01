@@ -55,6 +55,9 @@ pub struct Resident {
     /// G8kb (D6): the entry's `version` when this payload was uploaded (or last kept): `keep`
     /// holds a resident payload only while the entry's version is unchanged.
     pub version: i64,
+    /// What the entry of an image declared for this content. None once the session that numbered
+    /// the entry is over: the next one can give the id to another image.
+    pub shape: Option<crate::state::ImageShape>,
     /// The uploaded pixels' opaque texels ([`super::payloads::TexturePixels::opacity`]): what the
     /// GPU holds for this id, for the cover walk. None for anything but an RGBA8 image.
     pub opacity: Option<std::sync::Arc<gsw_canvas_draw_list::opacity::Opacity>>,

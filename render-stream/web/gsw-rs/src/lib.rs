@@ -140,7 +140,7 @@ fn settle_levels(
 ) {
     a.settle_levels(store);
     let mut fetches = a.take_level_fetches();
-    // A body the newest state no longer names leaves with its texture at the next apply.
+    // A body the newest state no longer names leaves with its texture, or only stands in for newer content.
     if let Some(v) = accepted {
         fetches.retain(|h| v.names_contains(h));
     }

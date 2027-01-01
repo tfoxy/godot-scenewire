@@ -97,7 +97,7 @@ pub use particles::{
     ProcessBuiltin, ProcessParam, SubEmitterMode, PARTICLE_EMIT_FLOATS,
 };
 pub use texture::{
-    astc4096_size, CanvasTexture, PendingVariants, Texture, TextureKind, TextureVariant,
+    astc4096_size, CanvasTexture, ImageShape, PendingVariants, Texture, TextureKind, TextureVariant,
     VariantEncoding, ASTC_LIMIT,
 };
 pub use viewport::{ViewportCanvas, ViewportClear, ViewportSurface, ViewportUpdate, ViewportsMode};

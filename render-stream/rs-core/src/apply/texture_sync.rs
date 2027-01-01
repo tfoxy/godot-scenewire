@@ -37,6 +37,9 @@ impl Applier {
         let mut delivery = std::mem::take(&mut self.delivery);
         delivery.refused.append(&mut old.delivery.refused);
         self.inherit_residency(old);
+        for r in self.resident.values_mut() {
+            r.shape = None;
+        }
         self.delivery = delivery;
         self.stream_version = stream_version;
     }
@@ -279,7 +282,8 @@ impl Applier {
 
     /// A live client stops waiting for `hash`, which is still being fetched: the transaction
     /// applies without it. A texture or mesh entry selecting it stays not resident meanwhile,
-    /// except that a UASTC or ASTC upgrade can keep a texture's resident payload of the same version.
+    /// except that a texture keeps the resident image of its old content if the size and format
+    /// are the same.
     /// Deferred shader code (pending, or unavailable) is a distinct state
     /// from a refused program: a material whose shader has no program and deferred code draws
     /// nothing of its own, never shaderless or as its builtin (`material_unswapped`), until the
@@ -793,8 +797,8 @@ impl Applier {
         true
     }
 
-    /// Free the GPU texture of an image whose current payload is still in flight, so it never
-    /// draws superseded contents. True when one was resident.
+    /// Free the GPU texture of an image whose current payload is still in flight, when its old
+    /// contents must not stand in for it. True when one was resident.
     fn release_superseded(&mut self, id: Id) -> bool {
         let gpu = self.resident.get(&id).is_some_and(|r| {
             matches!(r.kind, TextureKind::Image | TextureKind::Placeholder)
@@ -890,6 +894,7 @@ impl Applier {
                         mipmaps: false,
                         uastc: false,
                         version: t.version,
+                        shape: None,
                         opacity: None,
                     };
                     match self.resident.insert(id, placeholder) {
@@ -935,6 +940,7 @@ impl Applier {
                             mipmaps: false,
                             uastc: false,
                             version: t.version,
+                            shape: None,
                             opacity: None,
                         },
                     );
@@ -959,6 +965,7 @@ impl Applier {
                             mipmaps: false,
                             uastc: false,
                             version: t.version,
+                            shape: None,
                             opacity: None,
                         },
                     );
@@ -1000,6 +1007,7 @@ impl Applier {
                     if (same || kept) && !self.sabotage.reupload {
                         if let Some(r) = self.resident.get_mut(&id) {
                             r.version = t.version;
+                            r.shape = Some(t.shape());
                             if kept {
                                 self.kept.insert(id, r.hash.unwrap_or(hash));
                             } else {
@@ -1017,21 +1025,19 @@ impl Applier {
                     }
                     let Some(px) = payloads.textures.get(&hash).filter(|_| payloads.has_pixels(&hash)) else {
                         if self.deferred.contains(&hash) {
-                            // An upgraded encoding can arrive after the current content was drawn.
-                            if matches!(sel.encoding, "uastc" | "astc" | "astc4096") {
-                                let current = old
-                                    .as_ref()
-                                    .filter(|r| {
-                                        r.kind == TextureKind::Image && r.version == t.version
-                                    })
-                                    .and_then(|r| r.hash)
-                                    .filter(|h| {
-                                        t.hash == Some(*h) || t.variants.iter().any(|v| v.hash == *h)
-                                    });
-                                if let Some(h) = current {
-                                    self.kept.insert(id, h);
-                                    continue;
-                                }
+                            // The old content stands in until this arrives, as does another
+                            // encoding of the current content.
+                            let held = old
+                                .as_ref()
+                                .filter(|r| r.kind == TextureKind::Image)
+                                .and_then(|r| r.hash.filter(|h| {
+                                    r.shape.as_ref() == Some(&t.shape())
+                                        || t.hash == Some(*h)
+                                        || t.variants.iter().any(|v| v.hash == *h)
+                                }));
+                            if let Some(h) = held {
+                                self.kept.insert(id, h);
+                                continue;
                             }
                             if self.release_superseded(id) {
                                 resized.push(id);
@@ -1085,6 +1091,7 @@ impl Applier {
                             mipmaps: px.mipmaps,
                             uastc: sel.encoding == "uastc",
                             version: t.version,
+                            shape: Some(t.shape()),
                             opacity: px.opacity.clone(),
                         },
                     );

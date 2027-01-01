@@ -28,20 +28,21 @@
 //
 // Bounded hold: a transaction waits for its payloads at most `resourceHoldMs` (from the first
 // callback that found one missing). Then it applies without the texture and mesh payloads still in
-// flight ("deferred"): what draws them is not drawn (never an older payload in its place), the rest
-// is, and acks flow, so the host keeps publishing. A later transaction needing a deferred payload
-// does not wait for it again. The fetches go on; each deferred payload that arrives goes into the
-// store, and the next apply, or with none waiting a revisit (an apply over the same state, no ack),
-// draws what needs it. Shader code defers too: a material whose code is not in has no program,
-// and what it draws (and whatever inherits it) is omitted, never drawn shaderless, until the code
-// arrives and compiles before the revisit or apply that draws it.
+// flight ("deferred"): what draws them is not drawn, except that an image changed in place, with
+// the same size and format, keeps its old content. The rest is drawn, and acks flow, so the host
+// keeps publishing. A later transaction needing a deferred payload does not wait for it again. The
+// fetches go on; each deferred payload that arrives goes into the store, and the next apply, or
+// with none waiting a revisit (an apply over the same state, no ack), draws what needs it. Shader
+// code defers too: a material whose code is not in has no program, and what it draws (and whatever
+// inherits it) is omitted, never drawn shaderless, until the code arrives and compiles before the
+// revisit or apply that draws it.
 //
 // Unavailable payloads: a GET settles on its own (`missing`: 404, 410; `temporary`: 408, 429,
 // 5xx, a rejected request, a stall), the other GETs and the queue go on, and the payload is
 // retried up to three times on temporary failure while still needed (250/500/1000 ms backoff).
-// Missing payloads and exhausted fast retries settle unavailable: deferred as above (never an
-// older payload in its place). Temporary failures keep retrying at a slower pace while named;
-// missing payloads are fetched afresh after leaving and reentering the names or on reconnect.
+// Missing payloads and exhausted fast retries settle unavailable: deferred as above. Temporary
+// failures keep retrying at a slower pace while named; missing payloads are fetched
+// afresh after leaving and reentering the names or on reconnect.
 // After each accepted transaction the loop asks the core which tracked payloads (queued, waiting
 // to retry, in flight, deferred, unavailable) the state still names (one batched call, none while
 // it tracks nothing): a queued GET or retry of one no longer

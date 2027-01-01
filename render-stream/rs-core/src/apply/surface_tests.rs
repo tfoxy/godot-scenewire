@@ -1604,6 +1604,10 @@ fn released_image_existing_pass_drops_stale_hash_until_refetched() {
         let t = s.textures.get_mut(&5).unwrap();
         t.hash = Some(hash);
         t.version = version;
+        if hash == h1 {
+            // Only old content of the same format may stand in.
+            t.format = Some("RGB8".into());
+        }
         let d = TxDelta {
             seq: s.seq,
             textures_upserted: vec![5],

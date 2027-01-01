@@ -591,9 +591,10 @@ impl GswRs {
     }
 
     /// A live client stops waiting for the needed payload `hash_hex`, still being fetched: it
-    /// leaves the needed set, the apply goes ahead without it, and what draws it is skipped (never
-    /// drawn from the entry's older payload) until it reaches the store (`restore_take`), when
-    /// `revisit` or the next transaction's apply draws it. Shader code may be deferred too: its
+    /// leaves the needed set, the apply goes ahead without it, and what draws it is skipped until it
+    /// reaches the store (`restore_take`), when `revisit` or the next transaction's apply draws it.
+    /// An image changed in place, with the same size and format, is drawn from its old payload
+    /// meanwhile. Shader code may be deferred too: its
     /// shader gets no program meanwhile and what its materials draw is omitted (never drawn
     /// shaderless); once the code is in the store the shader is pending again (`pending_shaders`)
     /// and compiles before the revisit or apply that draws it. 0, or -1 (`error`).

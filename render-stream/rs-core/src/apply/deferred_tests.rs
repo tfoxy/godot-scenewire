@@ -1,6 +1,6 @@
 //! A live client's deferred payloads (`Applier::defer`): the transaction applies without them,
-//! what draws them is skipped unless a UASTC upgrade can keep a resident payload of the same
-//! version. Once they reach the store, a revisit or the next transaction's apply draws them.
+//! what draws them is skipped unless the texture's old image, of the same size and format, can
+//! stand in. Once they reach the store, a revisit or the next transaction's apply draws them.
 
 use super::override_tests::{applier, full_delta, full_delta_tex, mesh_scene, tex_scene, C1, C2};
 use super::*;
@@ -74,47 +74,70 @@ fn a_deferred_texture_is_not_drawn_then_a_revisit_draws_it() {
     );
 }
 
-#[test]
-fn a_deferred_update_does_not_draw_the_older_payload() {
-    let (mut s, mut store, a_hash) = tex_scene();
-    let mut b = applier();
-    b.apply(&s, &full_delta_tex(&s), &store);
-    let shown = b.list.draws.len();
-    // The host updates texture 5 to a payload still in flight.
-    let b_hash = Hash([8; 32]);
-    let t = s.textures.get_mut(&5).unwrap();
-    t.hash = Some(b_hash);
-    t.version = 2;
-    let d = TxDelta {
-        seq: 2,
+/// Gives texture 5 new content that is still in flight.
+fn defer_update(a: &mut Applier, state: &mut ResolvedState, store: &PayloadStore, hash: Hash) {
+    let t = state.textures.get_mut(&5).unwrap();
+    t.version += 1;
+    t.hash = Some(hash);
+    let delta = TxDelta {
+        seq: t.version,
         textures_upserted: vec![5],
         ..TxDelta::default()
     };
-    b.prepare(&s, &d);
+    a.prepare(state, &delta);
     let mut needed = Vec::new();
-    b.needed(&s, &d, &store, &mut needed);
-    assert_eq!(needed, vec![b_hash]);
-    b.defer(b_hash);
-    b.apply(&s, &d, &store);
-    assert_eq!(
-        b.list.draws.len(),
-        shown - 1,
-        "the older payload was drawn in its place"
-    );
-    assert!(
-        !b.referenced_payload_hashes().contains(&a_hash),
-        "the older payload stayed resident"
-    );
-    store.textures.insert(b_hash, pixels(40));
+    a.needed(state, &delta, store, &mut needed);
+    assert_eq!(needed, [hash]);
+    a.defer(hash);
+    a.apply(state, &delta, store);
+}
+
+#[test]
+fn a_deferred_update_draws_the_old_image_until_the_newest_arrives() {
+    let (mut s, mut store, old) = tex_scene();
+    let mut b = applier();
+    b.apply(&s, &full_delta_tex(&s), &store);
+    let shown = b.list.draws.len();
+    let [second, newest] = [Hash([8; 32]), Hash([9; 32])];
+    for hash in [second, newest] {
+        defer_update(&mut b, &mut s, &store, hash);
+        assert_eq!((b.list.draws.len(), b.resident[&5].hash), (shown, Some(old)));
+    }
+    store.textures.insert(second, pixels(30));
+    b.revisit(&s, &store);
+    assert_eq!(b.resident[&5].hash, Some(old), "content that is no longer current was drawn");
+    store.textures.insert(newest, pixels(40));
     assert!(b.revisit(&s, &store));
-    let mut only_b = PayloadStore::default();
-    only_b.textures.insert(b_hash, pixels(40));
-    let (want, _) = oracle(&s, &full_delta_tex(&s), &only_b);
-    assert_eq!(
-        b.paint_digest(),
-        want,
-        "the revisit does not draw the updated texture"
-    );
+    assert_eq!(b.resident[&5].hash, Some(newest));
+    assert_eq!(b.paint_digest(), oracle(&s, &full_delta_tex(&s), &store).0);
+}
+
+#[test]
+fn a_deferred_update_of_another_shape_or_session_frees_the_old_image() {
+    for case in ["size", "format", "session"] {
+        let (mut s, store, _) = tex_scene();
+        let mut b = applier();
+        b.apply(&s, &full_delta_tex(&s), &store);
+        let shown = b.list.draws.len();
+        let t = s.textures.get_mut(&5).unwrap();
+        match case {
+            "size" => t.width *= 2,
+            "format" => t.format = Some("RGB8".into()),
+            // The next session can give the id to another image.
+            _ => {
+                let old = std::mem::replace(&mut b, applier());
+                b.inherit_session_residency(old);
+                t.hash = Some(Hash([8; 32]));
+                b.defer(Hash([8; 32]));
+                b.apply(&s, &full_delta_tex(&s), &store);
+            }
+        }
+        if case != "session" {
+            defer_update(&mut b, &mut s, &store, Hash([8; 32]));
+        }
+        assert!(!b.resident.contains_key(&5), "{case}");
+        assert_eq!(b.list.draws.len(), shown - 1, "{case}");
+    }
 }
 
 #[test]
@@ -273,23 +296,6 @@ fn deferred_uastc_upgrade_keeps_drawing_in_a_surface() {
     let pass = a.surfaces.as_ref().unwrap().applier(5).unwrap();
     assert_eq!(pass.list.draws.len(), draws);
     assert_eq!(pass.resident[&5].hash, Some(uastc));
-}
-
-#[test]
-fn deferred_uastc_update_frees_the_previous_version() {
-    let (mut state, store, _) = tex_scene();
-    let mut a = upgrade_applier();
-    a.apply(&state, &full_delta_tex(&state), &store);
-    let draws = a.list.draws.len();
-    let uastc = add_uastc(&mut state);
-    let texture = state.textures.get_mut(&5).unwrap();
-    texture.version += 1;
-    texture.hash = Some(Hash([43; 32]));
-    defer_upgrade(&mut a, &state, &store, uastc);
-
-    assert_eq!(a.list.draws.len(), draws - 1);
-    assert!(!a.resident.contains_key(&5));
-    assert_eq!(a.stats.texture_frees, 1);
 }
 
 #[test]

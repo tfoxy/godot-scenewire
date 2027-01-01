@@ -278,56 +278,6 @@ fn block_and_half_release_keep_upload_size() {
 }
 
 #[test]
-fn a_released_variant_waits_for_pixels_and_never_draws_the_previous_variant() {
-    let (mut s, mut store, h) = scene();
-    let mut a = applier();
-    a.apply(&s, &full_delta_tex(&s), &store);
-    let want = a.paint_digest();
-    let draws = a.list.draws.len();
-    a.list.consumed();
-    store.release_pixels(&h);
-    let other = Hash([9; 32]);
-    store.insert(
-        other,
-        payloads::Decoded::Texture(
-            payloads::texture_block_level0("DXT5", 8, 8, &[127; 64])
-                .unwrap()
-                .unwrap(),
-        ),
-    );
-    s.textures
-        .get_mut(&5)
-        .unwrap()
-        .variants
-        .push(TextureVariant {
-            encoding: VariantEncoding::Block,
-            hash: other,
-            opacity: None,
-            payload_bytes: 64,
-            format: Some("DXT5".into()),
-            params: None,
-        });
-    a.delivery = crate::delivery::DeliveryPrefs::parse("block,decoded", "s3tc").unwrap();
-    a.delivery.upgrade = true;
-    let d = TxDelta {
-        textures_upserted: vec![5],
-        ..Default::default()
-    };
-    a.apply(&s, &d, &store);
-    a.list.consumed();
-    a.delivery = crate::delivery::DeliveryPrefs::default();
-    a.delivery.upgrade = true;
-    a.defer(h);
-    a.apply(&s, &d, &store);
-    assert_eq!(a.list.draws.len(), draws - 1);
-    assert!(!a.resident.contains_key(&5));
-    let (_, fetched, _) = scene();
-    store.insert(h, payloads::Decoded::Texture(fetched.textures[&h].clone()));
-    assert!(a.revisit(&s, &store));
-    assert_eq!(a.paint_digest(), want);
-}
-
-#[test]
 fn kept_released_payload_needs_no_preferred_variant() {
     let (mut s, mut store, h) = scene();
     let mut a = applier();
@@ -448,7 +398,7 @@ fn deferred_refetch_for_second_id_survives_production_apply_order() {
 }
 
 #[test]
-fn deferred_refetch_for_variant_switch_frees_old_variant_in_production_order() {
+fn deferred_refetch_for_variant_switch_keeps_old_variant_in_production_order() {
     let (mut s, mut store, h) = scene();
     let mut a = applier();
     a.apply(&s, &full_delta_tex(&s), &store);
@@ -491,12 +441,9 @@ fn deferred_refetch_for_variant_switch_frees_old_variant_in_production_order() {
     a.delivery = crate::delivery::DeliveryPrefs::default();
     a.delivery.upgrade = true;
     apply_waiting(&mut a, &s, &d, &store, h);
-    assert!(!a.resident.contains_key(&5));
-    assert!(a
-        .list
-        .texture_ops
-        .contains(&gsw_canvas_draw_list::TextureOp::Free { id: 5 }));
-    assert_eq!(a.list.draws.len(), draws - 1);
+    assert_eq!(a.resident[&5].hash, Some(other));
+    assert!(a.list.texture_ops.is_empty());
+    assert_eq!(a.list.draws.len(), draws);
     refetch(&mut a, &s, &mut store, h, want);
 }
 
