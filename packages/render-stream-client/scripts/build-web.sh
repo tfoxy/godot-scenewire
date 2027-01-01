@@ -11,12 +11,16 @@
 #   basis-worker.js         the module worker that loads the transcoder
 #   build.json              schema render-stream-client-core/1: rs_core_build (`sha=<HEAD 12>[-dirty]`,
 #                           build-rs-core.sh's rule), rs_core_tree (core-tree.sh), wasm_sha256,
-#                           wasm_bytes, wasm_bindgen, glue, wasm and transcoder artifact metadata
+#                           wasm_bytes, wasm_bindgen, core (`2d` or `3d`), glue, wasm and transcoder
+#                           artifact metadata
 #
 # Nothing here is committed. The build holds the machine-wide quiet lock shared when the repo's
 # render-stream lock script is present (it pauses while a timing leg runs).
 #
-# Usage: packages/render-stream-client/scripts/build-web.sh [OUT]
+# --world3d builds the 3D core (the crate's feature `world3d`, start option `rigid3d`). Without it the
+# core is the 2D one and holds no 3D code. Build each into its own OUT.
+#
+# Usage: packages/render-stream-client/scripts/build-web.sh [--world3d] [OUT]
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "${HERE}/../../.." && pwd)"
@@ -24,6 +28,13 @@ QUIET="${ROOT}/render-stream/scripts/lib/quiet.sh"
 if [ -z "${RS_QUIET_BUILD_WRAPPED:-}" ] && [ -f "$QUIET" ]; then
 	RS_QUIET_BUILD_WRAPPED=1 exec bash "$QUIET" shared --label "render-stream-client build-web.sh" -- \
 		bash "${BASH_SOURCE[0]}" "$@"
+fi
+CORE=2d
+FEATURES=()
+if [ "${1:-}" = --world3d ]; then
+	CORE=3d
+	FEATURES=(--features world3d)
+	shift
 fi
 OUT="${1:-${GSW_RENDER_STREAM_CLIENT_OUT:-}}"
 [ -n "$OUT" ] || { echo "build-web.sh: pass OUT or set GSW_RENDER_STREAM_CLIENT_OUT" >&2; exit 2; }
@@ -43,7 +54,7 @@ fi
 tree="$(bash "${HERE}/core-tree.sh" "$ROOT")"
 
 # From the crate's directory, so cargo reads web/gsw-rs/.cargo/config.toml (wasm SIMD, W13p).
-(cd "$WASM" && cargo build --offline --release --target wasm32-unknown-unknown --manifest-path "${WASM}/Cargo.toml")
+(cd "$WASM" && cargo build --offline --release --target wasm32-unknown-unknown --manifest-path "${WASM}/Cargo.toml" "${FEATURES[@]}")
 mkdir -p "$OUT"
 OUT="$(cd "$OUT" && pwd)"
 STAGE="$(mktemp -d "${OUT}/.stage.XXXXXX")"
@@ -69,6 +80,7 @@ cat >"${OUT}/build.json" <<JSON
   "wasm_sha256": "${wasm_sha}",
   "wasm_bytes": ${wasm_bytes},
   "wasm_bindgen": "0.2.129",
+  "core": "${CORE}",
   "glue": "rs_gsw_wasm_client.js",
   "wasm": "rs_gsw_wasm_bg.wasm",
   "basis_wasm": "basis_transcoder.wasm",

@@ -28,6 +28,10 @@ mod program_hold;
 mod prefix_memo;
 mod static_background;
 mod static_stats;
+#[cfg(feature = "world3d")]
+mod world3d;
+#[cfg(feature = "world3d")]
+pub use world3d::DRAW_LOST;
 #[cfg(test)]
 mod static_tests;
 use gsw_canvas_draw_list::policy::{DamagePreset, RenderPolicy, ShaderTime};
@@ -263,7 +267,10 @@ fn execute_lists<const LAT: bool>(
     a: &mut Applier,
     transparent_clear: bool,
     deferred_surface_frees: &[u32],
+    #[cfg(feature = "world3d")] world: &mut world3d::World3d,
 ) -> Result<ExecStats, ExecError> {
+    #[cfg(feature = "world3d")]
+    let world = world.frame(x)?;
     if a.static_cache.totals().registrations != 0 {
         x.set_surface_copies(a.static_copy_textures());
     }
@@ -282,6 +289,14 @@ fn execute_lists<const LAT: bool>(
         CanvasItemsExecutor::lat_execute_frame
     } else {
         CanvasItemsExecutor::execute_frame
+    };
+    #[cfg(feature = "world3d")]
+    let execute = |x: &mut CanvasItemsExecutor,
+                   root: &gsw_canvas_draw_list::DrawList,
+                   passes: &[SurfacePass<'_>],
+                   freed: &[u32]| match &world {
+        Some(world) => x.execute_frame_world(root, passes, freed, world),
+        None => execute(x, root, passes, freed),
     };
     let result = match a.surfaces.as_ref() {
         None => execute(x, &a.list, &[], deferred_surface_frees),
@@ -684,6 +699,9 @@ struct Opts {
     /// Diagnostics: apply without submitting GL work, or scale only the root backing.
     no_execute: bool,
     backing: Option<f64>,
+    /// The session is a rigid3d version 3 one.
+    #[cfg(feature = "world3d")]
+    rigid3d: bool,
 }
 
 /// G8kp: the delivery preference a receiver states (`delivery_json`).
@@ -963,6 +981,8 @@ pub struct GswRs {
     flipbook_picture: bool,
     motion_on: bool,
     motion: MotionFacts,
+    #[cfg(feature = "world3d")]
+    world3d: world3d::World3d,
 }
 
 /// G7g: the session's presentation as this receiver adopted it (receiver.gd
@@ -1307,6 +1327,8 @@ impl GswRs {
             flipbook_picture: false,
             motion_on: false,
             motion: MotionFacts::default(),
+            #[cfg(feature = "world3d")]
+            world3d: world3d::World3d::default(),
         })
     }
 
@@ -1738,3 +1760,6 @@ mod policy_tests;
 
 #[cfg(test)]
 mod mips_tests;
+
+#[cfg(all(test, feature = "world3d"))]
+mod world3d_tests;

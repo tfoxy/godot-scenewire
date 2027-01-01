@@ -28,7 +28,8 @@ impl GswRs {
     }
 
     /// One byte per needed hash: 0 a texture (GRT1, `.grt`), 1 a mesh surface (GRM1, `.grm`),
-    /// 2 shader code (GRP1, `.grp`), 3 KTX2 (`.ktx2`), 4 opacity map (GOM1, `.gom1`).
+    /// 2 shader code (GRP1, `.grp`), 3 KTX2 (`.ktx2`), 4 opacity map (GOM1, `.gom1`), and, named by
+    /// a rigid3d world alone, 5 a 3D mesh (GRG1) and 6 a texture (GRT1).
     pub fn needed_kinds_ptr(&self) -> *const u8 {
         self.needed_kinds.as_ptr()
     }
@@ -94,6 +95,13 @@ impl GswRs {
 
     /// Verify (SHA-256 against the next needed hash) and ingest the payload just written.
     pub fn provide(&mut self, len: usize) -> i32 {
+        #[cfg(feature = "world3d")]
+        if self.opts.rigid3d {
+            if let Some(hash) = self.needed.get(self.provide_cursor).map(Hash::to_hex) {
+                let code = self.world_payload(len, &hash);
+                return if code < 0 { code } else { self.provide_staged() };
+            }
+        }
         let result = (|| {
             let Some(hash) = self.needed.get(self.provide_cursor).copied() else {
                 self.error = "provide: nothing is needed".into();
@@ -130,6 +138,10 @@ impl GswRs {
     /// completion, between frames) rather than inside the frame that applies it. A mismatch is
     /// refused here (`resource-hash`, nothing staged), so the transaction can never use it.
     pub fn stage_payload(&mut self, len: usize, hash_hex: &str) -> i32 {
+        #[cfg(feature = "world3d")]
+        if self.opts.rigid3d {
+            return self.world_payload(len, hash_hex);
+        }
         let result = (|| {
             let Some(hash) = Hash::from_hex(hash_hex) else {
                 self.error = format!("resource-unavailable: {hash_hex:?} is not a sha256 hex name");
@@ -249,6 +261,10 @@ impl GswRs {
             self.error = format!("resource-unavailable: payload stream {id} is not open");
             return -1;
         };
+        #[cfg(feature = "world3d")]
+        if self.opts.rigid3d {
+            return self.world_arrival(s);
+        }
         if self.opts.parameters_only && s.is_shader() {
             return self.discard_shader(s.finish().map(|_| ()));
         }
@@ -287,6 +303,10 @@ impl GswRs {
 
     /// Whether `hash_hex` is staged (verified, not yet provided).
     pub fn is_staged(&self, hash_hex: &str) -> bool {
+        #[cfg(feature = "world3d")]
+        if Hash::from_hex(hash_hex).is_some_and(|h| self.world3d.has_arrived(&h)) {
+            return true;
+        }
         Hash::from_hex(hash_hex).is_some_and(|h| self.stage.has(&h))
     }
 
@@ -586,6 +606,10 @@ impl GswRs {
             self.error = "defer before start".into();
             return -1;
         }
+        #[cfg(feature = "world3d")]
+        if self.world_need(&hash) && self.remove_needed(hash).is_some() {
+            return 0;
+        }
         let Some(flipbook_only) = self.remove_needed(hash) else {
             self.error = format!("resource-defer: payload {hash_hex} is not needed");
             return -1;
@@ -603,7 +627,11 @@ impl GswRs {
     /// are made resident and what draws them re-lowered, an apply of an empty delta over the same
     /// state (no ack, no evidence row). 1 when it applied (the caller draws), else 0.
     pub fn revisit(&mut self) -> i32 {
-        self.revisit_with(false)
+        let applied = self.revisit_with(false);
+        // A body of the applied world changes no 2D item.
+        #[cfg(feature = "world3d")]
+        let applied = applied | i32::from(self.world3d.take_due());
+        applied
     }
 
     /// J1: with no transaction accepted and unapplied, an apply of an empty delta over the same
@@ -673,6 +701,11 @@ impl GswRs {
     /// A staged payload (verified, not yet in the store) nothing uses any more is dropped. Whether
     /// one was.
     pub fn drop_staged(&mut self, hash_hex: &str) -> bool {
+        #[cfg(feature = "world3d")]
+        if Hash::from_hex(hash_hex).is_some_and(|h| self.world3d.drop_arrived(&h)) {
+            self.stage.take(&Hash::from_hex(hash_hex).unwrap());
+            return true;
+        }
         Hash::from_hex(hash_hex).is_some_and(|h| self.stage.take(&h).is_some())
     }
 
@@ -705,6 +738,18 @@ impl GswRs {
             self.error = "provide: nothing is needed".into();
             return -1;
         };
+        #[cfg(feature = "world3d")]
+        match self.deliver_world_body(&hash) {
+            Ok(false) => {}
+            Ok(true) => {
+                self.provide_cursor += 1;
+                return 0;
+            }
+            Err(e) => {
+                self.error = fail(e);
+                return -1;
+            }
+        }
         let Some(s) = self.stage.take(&hash) else {
             self.error = format!(
                 "resource-unverified: payload {} was not verified before use",
@@ -926,6 +971,15 @@ impl GswRs {
             self.error = format!("resource-unavailable: {hash_hex:?} is not a sha256 hex name");
             return -1;
         };
+        #[cfg(feature = "world3d")]
+        match self.deliver_world_body(&hash) {
+            Ok(false) => {}
+            Ok(true) => return 0,
+            Err(e) => {
+                self.error = fail(e);
+                return -1;
+            }
+        }
         let Some(s) = self.stage.take(&hash) else {
             self.error =
                 format!("resource-unverified: payload {hash_hex} was not verified before use");

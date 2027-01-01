@@ -236,6 +236,8 @@ impl GswRs {
         prof::add(prof::ADAPTER, t);
         let refused = a.take_refused_bodies();
         self.note_refused_bodies(refused);
+        #[cfg(feature = "world3d")]
+        self.apply_world();
         0
     }
 
@@ -256,7 +258,9 @@ impl GswRs {
     }
 
     /// Step 4: texture ops, dirty uploads, draws, blit. 1 when upload refusal changed the
-    /// fetches the shell should make (`take_upload_fallback`), 0 otherwise, -1 on an error.
+    /// fetches the shell should make (`take_upload_fallback`), 0 otherwise, -1 on an error. With
+    /// the `rigid3d` option, -2 (`DRAW_LOST`) when the context was lost: nothing was shown, and the
+    /// first draw after its restore sends everything again.
     pub fn draw(&mut self) -> i32 {
         if self.lat_gpu.is_some() {
             self.draw_inner::<true>()
@@ -317,7 +321,7 @@ impl GswRs {
         let first_result = (!restore_before_draw).then(|| {
             self.last_upload_bytes = a.list.queued_texture_bytes();
             let result =
-                execute_lists::<LAT>(x, a, self.opts.transparent_clear, &deferred_surface_frees);
+                execute_lists::<LAT>(x, a, self.opts.transparent_clear, &deferred_surface_frees, #[cfg(feature = "world3d")] &mut self.world3d);
             if LAT {
                 self.lat_exec = x.lat_take();
             }
@@ -339,6 +343,8 @@ impl GswRs {
                 self.restore_executor(limit);
                 let a = self.applier.as_mut().unwrap();
                 let x = self.executor.as_mut().unwrap();
+                #[cfg(feature = "world3d")]
+                self.world3d.restored(x);
                 let cover_t = if LAT { prof::start() } else { None };
                 a.settle_cover();
                 if LAT {
@@ -357,7 +363,7 @@ impl GswRs {
                 self.astc_checked = false;
                 expected = expected_calls(a);
                 let result =
-                    execute_lists::<LAT>(x, a, self.opts.transparent_clear, &deferred_surface_frees);
+                    execute_lists::<LAT>(x, a, self.opts.transparent_clear, &deferred_surface_frees, #[cfg(feature = "world3d")] &mut self.world3d);
                 if LAT {
                     for (total, part) in self.lat_exec.iter_mut().zip(x.lat_take()) {
                         *total += part;
@@ -390,7 +396,7 @@ impl GswRs {
             settle_levels(a, &self.payloads, self.validator.as_ref(), &mut self.upload_fallback);
             self.last_upload_bytes = a.list.queued_texture_bytes();
             expected = expected_calls(a);
-            result = execute_lists::<LAT>(x, a, self.opts.transparent_clear, &deferred_surface_frees);
+            result = execute_lists::<LAT>(x, a, self.opts.transparent_clear, &deferred_surface_frees, #[cfg(feature = "world3d")] &mut self.world3d);
             if LAT {
                 for (total, part) in self.lat_exec.iter_mut().zip(x.lat_take()) {
                     *total += part;
@@ -413,7 +419,7 @@ impl GswRs {
         match result {
             Ok(es) => {
                 if let Some(o) = self.oracle.as_mut() {
-                    if let Err(e) = execute_lists::<false>(&mut o.executor, a, self.opts.transparent_clear, &deferred_surface_frees)
+                    if let Err(e) = execute_lists::<false>(&mut o.executor, a, self.opts.transparent_clear, &deferred_surface_frees, #[cfg(feature = "world3d")] &mut Default::default())
                         .and_then(|_| o.observe(x, &es, self.stats.frame, self.stats.seq, a.viewport().width, a.viewport().height)) {
                         self.opacity_resolve.clear();
                         self.error = format!("damage oracle: {e:?}");
@@ -452,6 +458,8 @@ impl GswRs {
                     self.release_uploaded,
                 );
                 self.deferred_frees.clear();
+                #[cfg(feature = "world3d")]
+                self.world3d.drawn();
                 self.last_exec = es;
                 self.last_exec_items = (self.query.gen, a.items_epoch());
                 self.stats.damage_mode = es.damage_mode;
@@ -514,6 +522,10 @@ impl GswRs {
             Err(e) => {
                 self.opacity_resolve.clear();
                 self.error = format!("execute: {e:?}");
+                #[cfg(feature = "world3d")]
+                if self.opts.rigid3d && e == ExecError::Lost {
+                    return DRAW_LOST;
+                }
                 -1
             }
         }

@@ -72,6 +72,8 @@ impl GswRs {
         self.pending.clear();
         self.held.clear();
         self.param_log.clear();
+        #[cfg(feature = "world3d")]
+        self.world3d.reset(false, self.executor.as_mut());
         0
     }
 
@@ -140,7 +142,16 @@ impl GswRs {
                 Default::default()
             },
         };
-        let mut v = Validator::new(span.bytes(&self.data), span.offset, opts).map_err(fail)?;
+        let record = span.bytes(&self.data);
+        #[cfg(feature = "world3d")]
+        let made = if self.opts.rigid3d {
+            self.world_validator(record, span.offset, opts)
+        } else {
+            Validator::new(record, span.offset, opts).map_err(fail)
+        };
+        #[cfg(not(feature = "world3d"))]
+        let made = Validator::new(record, span.offset, opts).map_err(fail);
+        let mut v = made?;
         if v.session().canvas2d.is_some_and(|grant| grant.version > 3) {
             return Err("canvas2d-grant: this consumer does not take the canvas2d grant".into());
         }
@@ -364,7 +375,11 @@ impl GswRs {
         applier.set_canvas2d(s.canvas2d.as_ref());
         // A fresh applier will upload from the payload store during the first apply.
         if let Some(watch) = &self.draw_loss {
-            watch.take_restored();
+            let _restored = watch.take_restored();
+            #[cfg(feature = "world3d")]
+            if let Some(x) = self.executor.as_mut().filter(|_| _restored) {
+                self.world3d.restored(x);
+            }
         }
         applier.list.texture_ops.splice(
             0..0,
@@ -637,6 +652,13 @@ impl GswRs {
     /// The accepted transaction's needed set (after `Applier::prepare`): `ACCEPT_TRANSACTION`
     /// when nothing is missing, else `ACCEPT_NEEDS_PAYLOADS` with `needed_*` filled.
     pub(crate) fn compute_needed(&mut self) -> i32 {
+        let code = self.compute_table_needs();
+        #[cfg(feature = "world3d")]
+        let code = self.add_world_needs(code);
+        code
+    }
+
+    fn compute_table_needs(&mut self) -> i32 {
         let (Some(v), Some(a)) = (self.validator.as_ref(), self.applier.as_mut()) else {
             self.error = "accept before start".into();
             return -1;
@@ -791,6 +813,13 @@ impl GswRs {
             );
             return -1;
         }
+        #[cfg(feature = "world3d")]
+        if self.opts.rigid3d {
+            if let Err(e) = self.check_world_message(byte_length, offset) {
+                self.error = e;
+                return -1;
+            }
+        }
         // A lost transaction can name a preview hash absent from the last accepted state.
         // Previews are advisory, so discard them until the recovery full restores the names.
         if self.validator.as_ref().is_some_and(|v| {
@@ -835,6 +864,10 @@ impl GswRs {
                 self.predict_failures += 1;
             }
             return code;
+        }
+        #[cfg(feature = "world3d")]
+        if self.opts.rigid3d && matches!(code, ACCEPT_TRANSACTION | ACCEPT_NEEDS_PAYLOADS) {
+            self.world_accepted();
         }
         self.rx_offset += len;
         if byte_length != len {
@@ -1065,6 +1098,8 @@ impl GswRs {
         self.rx_offset = 0;
         self.predict_await_full = false;
         self.stream_index += 1;
+        #[cfg(feature = "world3d")]
+        self.world3d.reset(keep_payloads, self.executor.as_mut());
         self.stats = Stats {
             stream: self.stream_index,
             ..Stats::default()

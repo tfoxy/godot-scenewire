@@ -348,7 +348,7 @@ run_one() {
 		# leg already holds the shared quiet lock), then test the native canvas-items crate it links.
 		case "$crate" in
 		*/web/gsw-rs)
-			cmd="cargo check --offline --release --target wasm32-unknown-unknown --all-targets && RS_TWEEN_TEST_LOCKED=1 bash test-tweens.sh '$dir/run' && cd '$REPO_ROOT/packages/canvas-rs/rust-prototype' && cargo test --offline --release --features canvas-items --lib"
+			cmd="cargo check --offline --release --target wasm32-unknown-unknown --all-targets && RS_TWEEN_TEST_LOCKED=1 bash test-tweens.sh '$dir/run' && RS_TWEEN_TEST_LOCKED=1 bash test-tweens.sh --world3d '$dir/run-world3d' && cd '$REPO_ROOT/packages/canvas-rs/rust-prototype' && cargo test --offline --release --features canvas-items --lib && cargo test --offline --release --features world3d --lib"
 			;;
 		esac
 		launch "$dir" -- bash "$Q" shared --label "validate:cargo:$(basename "$crate")" -- \

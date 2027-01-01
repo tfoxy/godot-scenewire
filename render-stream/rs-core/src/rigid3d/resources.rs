@@ -98,6 +98,15 @@ impl Resources {
 
     /// Whether every entry of `world` is held as the world names it.
     pub fn check(&self, world: &World) -> Result<(), Error> {
+        self.check_entries(world, true)
+    }
+
+    /// Whether what is held of `world` was checked against the entries it has.
+    pub fn check_held(&self, world: &World) -> Result<(), Error> {
+        self.check_entries(world, false)
+    }
+
+    fn check_entries(&self, world: &World, complete: bool) -> Result<(), Error> {
         let meshes = world.meshes.iter().map(|m| Entry::Mesh(*m));
         let textures = world.textures.iter().map(|t| Entry::Texture(*t));
         for (hash, entry) in world.hashes().zip(meshes.chain(textures)) {
@@ -112,6 +121,7 @@ impl Resources {
                     ),
                     ));
                 }
+                None if !complete => {}
                 None => {
                     return Err(Error::new(
                         "resource-unavailable",

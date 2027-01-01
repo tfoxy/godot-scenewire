@@ -9,12 +9,17 @@ description = "The GSW browser receiver's wasm module: render-stream-core and th
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-render-stream-core = { path = "../../rs-core" }
+render-stream-core = { path = "../../rs-core", default-features = false }
 gsw-canvas-draw-list = { path = "../../../packages/canvas-rs/rust-draw-list" }
 scenewire-canvas = { path = "../../../packages/canvas-rs/rust-prototype", default-features = false, features = ["canvas-items"] }
 wasm-bindgen = "=0.2.129"
 js-sys = "0.3"
 web-sys = { version = "0.3", features = ["HtmlCanvasElement", "OffscreenCanvas", "console"] }
+
+[features]
+# The rigid3d world: its decoding, its checks and the world pass. Off by default, so that a page
+# for 2D games downloads none of it.
+world3d = ["render-stream-core/rigid3d", "scenewire-canvas/world3d"]
 
 [profile.release]
 opt-level = 3

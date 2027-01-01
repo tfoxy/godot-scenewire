@@ -1482,20 +1482,33 @@ impl PayloadStream {
         self.finish_levels(false)
     }
 
-    /// [`Self::finish`], keeping a texture's levels below level 0 when `lower`.
-    fn finish_levels(self, lower: bool) -> Result<(Decoded, usize), crate::wire::Error> {
+    /// The whole body as it arrived, checked against its hash (`resource-hash`) and not decoded.
+    pub fn into_body(mut self) -> Result<Vec<u8>, crate::wire::Error> {
+        self.check_digest()?;
+        self.header.append(&mut self.buf);
+        Ok(self.header)
+    }
+
+    fn check_digest(&mut self) -> Result<(), crate::wire::Error> {
         use crate::prof;
         use sha2::Digest;
         let t = prof::start();
         if let Some(digest) = self.external_digest {
             check_hash(digest, &self.expected)?;
         }
-        if let Some(h) = self.hasher {
+        if let Some(h) = self.hasher.take() {
             let mut out = [0u8; 32];
             out.copy_from_slice(&h.finalize());
             check_hash(Hash(out), &self.expected)?;
         }
         prof::add(prof::PAYLOAD_HASH, t);
+        Ok(())
+    }
+
+    /// [`Self::finish`], keeping a texture's levels below level 0 when `lower`.
+    fn finish_levels(mut self, lower: bool) -> Result<(Decoded, usize), crate::wire::Error> {
+        use crate::prof;
+        self.check_digest()?;
         let t = prof::start();
         let total = self.total;
         let d = match self.split {

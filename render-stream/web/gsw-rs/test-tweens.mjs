@@ -93,6 +93,8 @@ const names = [
   "omissions_once_per_light_across_passes",
   "lit_refusals_name_the_variant_and_keep_the_ordinary_program",
 ];
+if (process.env.GSW_WORLD3D)
+  names.push("world3d_credit_limit_and_applied_world");
 assert.deepEqual(
   Object.keys(tests)
     .filter((name) => name.startsWith("regression_"))

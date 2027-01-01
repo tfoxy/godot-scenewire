@@ -234,6 +234,17 @@ pub(super) fn parse_options(json: &str) -> Result<Opts, String> {
             o.parameters_only = true;
             continue;
         }
+        if key == "rigid3d" {
+            #[cfg(not(feature = "world3d"))]
+            return Err("rigid3d: this core was built without 3D".into());
+            #[cfg(feature = "world3d")]
+            {
+                if value != "3" {
+                    return Err("rigid3d must be 3".into());
+                }
+                o.rigid3d = true;
+            }
+        }
         if key == "client_flipbooks" {
             if value != "true" {
                 return Err("meta-schema: client_flipbooks must be true".into());
@@ -278,6 +289,10 @@ pub(super) fn parse_options(json: &str) -> Result<Opts, String> {
     o.policy = parse_policy_options(json)?;
     o.exec.damage = o.policy.damage != DamagePreset::Off;
     o.exec.damage_preset = o.policy.damage;
+    #[cfg(feature = "world3d")]
+    if o.rigid3d {
+        world3d::check_options(&mut o)?;
+    }
     o.transparent_clear = json.contains("\"transparent_clear\":true");
     o.variant_policy = match find_str(json, "variant_policy").as_deref() {
         None | Some("") => None,

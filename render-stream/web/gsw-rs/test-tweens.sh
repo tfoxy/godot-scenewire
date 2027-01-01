@@ -11,12 +11,18 @@ if [ -z "${RS_TWEEN_TEST_LOCKED:-}" ]; then
   RS_TWEEN_TEST_LOCKED=1 exec bash "$ROOT/render-stream/scripts/lib/quiet.sh" shared \
     --label tween-wasm-tests -- bash "${BASH_SOURCE[0]}" "$@"
 fi
-OUT="${1:?usage: test-tweens.sh /absolute/ignored-output [test-name ...]}"
+FEATURES=()
+if [ "${1:-}" = --world3d ]; then
+  export GSW_WORLD3D=1
+  FEATURES=(--features world3d)
+  shift
+fi
+OUT="${1:?usage: test-tweens.sh [--world3d] /absolute/ignored-output [test-name ...]}"
 shift
 mkdir -p "$OUT"
 OUT="$(realpath "$OUT")"
 cd "$HERE"
-cargo test --offline --release --target wasm32-unknown-unknown --lib --no-run \
+cargo test --offline --release --target wasm32-unknown-unknown --lib --no-run "${FEATURES[@]}" \
   --message-format=json > "$OUT/build.jsonl"
 TEST_WASM="$(python3 - "$OUT/build.jsonl" <<'PY'
 import json, sys
