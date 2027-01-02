@@ -51,8 +51,8 @@ use super::geom::{self, Xform};
 use super::payloads::PayloadStore;
 use super::{Applier, ApplyShortcut, IdMap, Viewport};
 use crate::state::{
-    Filter, HeldDelta, Id, Repeat, ResolvedState, TxDelta, ViewportClear, ViewportSurface,
-    ViewportUpdate,
+    Filter, HeldDelta, Id, ParentKind, Repeat, ResolvedState, TxDelta, ViewportClear,
+    ViewportSurface, ViewportUpdate,
 };
 use gsw_canvas_draw_list::{DrawList, Format, Sampler, Target, DRAW_UNTEXTURED};
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
@@ -70,6 +70,134 @@ pub(crate) struct SurfaceRow {
     pub xform: Xform,
 }
 
+/// The items a viewport's canvases reach within its cull mask, with the tree they were reached
+/// through, so that a message that only moves items costs no walk of the whole tree.
+#[derive(Debug, Default)]
+pub(crate) struct Reach {
+    /// Each reached item's children, as of the last update (a masked child is not a key).
+    pub(super) children: IdMap<Box<[Id]>>,
+    /// The items that only the cull mask keeps out: a later layer can let them in, which no
+    /// list of children tells.
+    pub(super) masked: IdSet,
+    /// The items at the top of the rows' canvases.
+    roots: Vec<Id>,
+    mask: u32,
+}
+
+impl Reach {
+    pub fn contains(&self, id: Id) -> bool {
+        self.children.contains_key(&id)
+    }
+
+    /// Reach `id` and what is under it. Godot's `_cull_canvas_item` returns at a masked item: a
+    /// viewport draws neither an item whose layer shares no bit with its cull mask nor anything
+    /// under it. The walk skips them too, so a record for one would only cost work.
+    fn enter(&mut self, state: &ResolvedState, id: Id, added: &mut Vec<Id>) {
+        let mut stack = vec![id];
+        while let Some(id) = stack.pop() {
+            let item = state.items.get(&id);
+            if self.contains(id) {
+                continue;
+            }
+            if item.is_some_and(|it| it.visibility_layer & self.mask == 0) {
+                self.masked.insert(id);
+                continue;
+            }
+            self.masked.remove(&id);
+            let children = item.map_or(&[][..], |it| &it.children);
+            stack.extend_from_slice(children);
+            self.children.insert(id, children.into());
+            added.push(id);
+        }
+    }
+
+    /// Follow `state`, whose items differ from the last update's only in `upserted` and removed
+    /// ones. Returns the items newly reached and those no longer reached.
+    pub(super) fn update(
+        &mut self,
+        state: &ResolvedState,
+        rows: &[SurfaceRow],
+        mask: u32,
+        upserted: &[Id],
+    ) -> (Vec<Id>, Vec<Id>) {
+        // Leaves first, then arrivals: an item that changes its parent does both.
+        let mut leave: Vec<Id> = Vec::new();
+        let mut arrive: Vec<(Option<Id>, Id)> = Vec::new();
+        let roots: Vec<Id> = rows
+            .iter()
+            .filter_map(|r| state.canvases.get(&r.canvas))
+            .flat_map(|c| c.items.iter().copied())
+            .collect();
+        if mask != self.mask {
+            self.mask = mask;
+            leave.append(&mut self.roots);
+            arrive.extend(roots.iter().map(|&id| (None, id)));
+        } else if roots != self.roots {
+            difference(&self.roots, &roots, |id| leave.push(id));
+            difference(&roots, &self.roots, |id| arrive.push((None, id)));
+        }
+        self.roots = roots;
+        // Items to look at again once the lists are followed: masked ones, and those that left.
+        let mut again: Vec<Id> = Vec::new();
+        for &id in upserted {
+            // Most items of a message can be another viewport's: this comes first.
+            let Some(old) = self.children.get_mut(&id) else {
+                if !self.masked.is_empty() && self.masked.contains(&id) {
+                    again.push(id);
+                }
+                continue;
+            };
+            let Some(item) = state.items.get(&id) else {
+                continue;
+            };
+            if item.visibility_layer & mask == 0 {
+                leave.push(id);
+            } else if **old != *item.children {
+                difference(old, &item.children, |c| leave.push(c));
+                difference(&item.children, old, |c| arrive.push((Some(id), c)));
+                *old = item.children.as_slice().into();
+            }
+        }
+        let mut left: Vec<Id> = Vec::new();
+        while let Some(id) = leave.pop() {
+            self.masked.remove(&id);
+            if let Some(children) = self.children.remove(&id) {
+                left.push(id);
+                leave.extend_from_slice(&children);
+            }
+        }
+        let mut added: Vec<Id> = Vec::new();
+        for (parent, id) in arrive {
+            // A parent that is not reached now either stays out or brings its children itself.
+            if parent.is_none_or(|p| self.contains(p)) {
+                self.enter(state, id, &mut added);
+            }
+        }
+        again.extend_from_slice(&left);
+        for id in again {
+            let parent = state.items.get(&id).and_then(|it| it.parent);
+            if parent.is_some_and(|p| match p.kind {
+                ParentKind::Item => self.contains(p.id),
+                ParentKind::Canvas => rows.iter().any(|r| r.canvas == p.id),
+            }) {
+                self.enter(state, id, &mut added);
+            }
+        }
+        if !left.is_empty() && !added.is_empty() {
+            let was: IdSet = left.iter().copied().collect();
+            added.retain(|id| !was.contains(id));
+            left.retain(|&id| !self.contains(id));
+        }
+        (added, left)
+    }
+}
+
+/// Calls `f` with each id of `a` that `b` lacks.
+fn difference(a: &[Id], b: &[Id], f: impl FnMut(Id)) {
+    let b: IdSet = b.iter().copied().collect();
+    a.iter().copied().filter(|id| !b.contains(id)).for_each(f);
+}
+
 /// What makes an [`Applier`] a surface applier: the viewport it draws and the rows it walks.
 #[derive(Debug)]
 pub(crate) struct SurfaceView {
@@ -80,7 +208,7 @@ pub(crate) struct SurfaceView {
     pub filter: Filter,
     pub repeat: Repeat,
     /// The items `rows`' canvases reach, as of the last apply.
-    pub member: IdSet,
+    pub member: Reach,
     /// The rows (or anything else the walk reads of the entry) changed since the last apply:
     /// re-compute the membership and walk.
     pub dirty: bool,
@@ -620,7 +748,7 @@ impl Applier {
             rows: rows_of(e),
             filter: e.default_texture_filter,
             repeat: e.default_texture_repeat,
-            member: IdSet::default(),
+            member: Reach::default(),
             dirty: true,
         }));
         a.inherit_options(root);
@@ -803,9 +931,9 @@ impl Applier {
     }
 
     /// render-stream/16: a surface applier's items for this apply (ascending): the upserted ones
-    /// it holds or newly reaches, and the removed ones it held or no longer reaches. The
-    /// membership is re-computed only when something it depends on changed (items, canvases,
-    /// rows); `first`: every member is upserted.
+    /// it holds or newly reaches, and the ones it held and no longer reaches. The membership is
+    /// updated only when something it depends on changed (items, canvases, rows); `first`: every
+    /// member is upserted.
     pub(super) fn surface_membership(
         &mut self,
         state: &ResolvedState,
@@ -824,49 +952,30 @@ impl Applier {
         if !recompute {
             return (Vec::new(), Vec::new());
         }
-        let mut member = IdSet::default();
-        let mut stack: Vec<Id> = Vec::new();
-        for r in &sv.rows {
-            if let Some(c) = state.canvases.get(&r.canvas) {
-                stack.extend(c.items.iter().copied());
-            }
+        if first {
+            sv.member = Reach::default();
         }
-        while let Some(id) = stack.pop() {
-            let item = state.items.get(&id);
-            // Godot's `_cull_canvas_item` returns here: a viewport draws neither an item whose
-            // layer shares no bit with its cull mask nor anything under it. The walk skips them
-            // too, so a record for one would only cost work.
-            if item.is_some_and(|it| it.visibility_layer & self.viewport.cull_mask == 0)
-                || !member.insert(id)
-            {
-                continue;
-            }
-            if let Some(it) = item {
-                stack.extend(it.children.iter().copied());
-            }
-        }
-        let old = std::mem::replace(&mut sv.member, member);
-        let new = &sv.member;
+        // An item removed and made again since the last apply is in both lists.
+        let removed = delta.items_removed.iter().copied();
+        let mut rems: Vec<Id> = removed.filter(|&id| sv.member.contains(id)).collect();
+        let (added, left) = sv.member.update(
+            state,
+            &sv.rows,
+            self.viewport.cull_mask,
+            &delta.items_upserted,
+        );
+        let upserted = delta.items_upserted.iter().copied();
         let mut ups: Vec<Id> = if first {
-            new.iter().copied().collect()
+            sv.member.children.keys().copied().collect()
         } else {
-            delta
-                .items_upserted
-                .iter()
-                .copied()
-                .filter(|id| new.contains(id))
-                .chain(new.iter().copied().filter(|id| !old.contains(id)))
+            upserted
+                .filter(|&id| sv.member.contains(id))
+                .chain(added)
                 .collect()
         };
         ups.sort_unstable();
         ups.dedup();
-        let mut rems: Vec<Id> = delta
-            .items_removed
-            .iter()
-            .copied()
-            .filter(|id| old.contains(id))
-            .chain(old.iter().copied().filter(|id| !new.contains(id)))
-            .collect();
+        rems.extend(left);
         rems.sort_unstable();
         rems.dedup();
         if std::mem::take(&mut sv.dirty) && !first {
@@ -878,7 +987,7 @@ impl Applier {
     /// Whether this applier holds item `id`: always on the root; on a surface applier, when its
     /// rows reach it within the viewport's cull mask.
     pub(super) fn is_member(&self, id: Id) -> bool {
-        self.surface.as_ref().is_none_or(|sv| sv.member.contains(&id))
+        self.surface.as_ref().is_none_or(|sv| sv.member.contains(id))
     }
 
     /// The transform canvas `canvas` draws with on this applier's viewport (the viewport's global

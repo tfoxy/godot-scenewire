@@ -2149,3 +2149,101 @@ fn a_tween_tick_that_moves_the_cover_away_reaches_the_viewport() {
     );
     assert_eq!(pass_picture(&a), (vec![20, 21], vec![(5, true)]));
 }
+
+/// Any change of the tree, the layers, the canvases or the mask leaves the followed set equal to
+/// one walked anew, and reports exactly the difference.
+#[test]
+fn a_viewports_followed_items_equal_a_new_walk() {
+    use super::surfaces::{IdSet, Reach, SurfaceRow};
+    let mut seed = 7u64;
+    let mut random = |n: usize| {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (seed >> 33) as usize % n
+    };
+    let row = |canvas| SurfaceRow {
+        canvas,
+        layer: 0,
+        sublayer: 0,
+        xform: geom::IDENTITY,
+    };
+    let under = |id| Parent {
+        kind: ParentKind::Item,
+        id,
+    };
+    let mut s = ResolvedState::empty(16);
+    for c in [1, 2] {
+        s.canvases.insert(c, canvas(c, false, vec![]));
+    }
+    let (mut rows, mut mask) = (vec![row(1)], 1);
+    let mut followed = Reach::default();
+    let (mut arrivals, mut departures) = (0, 0);
+    for step in 0..4000 {
+        let mut upserted: Vec<Id> = Vec::new();
+        for _ in 0..=random(3) {
+            let id = 10 + random(30) as Id;
+            match random(12) {
+                // Put the item, with what is under it, somewhere else; or take it out.
+                n @ 0..=7 => {
+                    if let Some(p) = s.items.get(&id).and_then(|i| i.parent) {
+                        let list = if p.kind == ParentKind::Item {
+                            upserted.push(p.id);
+                            &mut s.items.get_mut(&p.id).unwrap().children
+                        } else {
+                            &mut s.canvases.get_mut(&p.id).unwrap().items
+                        };
+                        list.retain(|&c| c != id);
+                    }
+                    let leaf = s.items.get(&id).is_none_or(|i| i.children.is_empty());
+                    if n == 0 && leaf {
+                        s.items.remove(&id);
+                        continue;
+                    }
+                    // Not under itself.
+                    let mut to = Some(10 + random(30) as Id).filter(|t| s.items.contains_key(t));
+                    let mut up = to;
+                    while let Some(at) = up {
+                        if at == id {
+                            to = None;
+                        }
+                        let parent = s.items[&at].parent.filter(|_| at != id);
+                        up = parent.filter(|p| p.kind == ParentKind::Item).map(|p| p.id);
+                    }
+                    let parent = to.map_or(on(1 + random(2) as Id), under);
+                    if !s.items.contains_key(&id) {
+                        s.items.insert(id, item(id, parent, Commands::default()));
+                    }
+                    s.items.get_mut(&id).unwrap().parent = Some(parent);
+                    if let Some(to) = to {
+                        s.items.get_mut(&to).unwrap().children.push(id);
+                        upserted.push(to);
+                    } else {
+                        s.canvases.get_mut(&parent.id).unwrap().items.push(id);
+                    }
+                    upserted.push(id);
+                }
+                8..=10 => {
+                    if let Some(i) = s.items.get_mut(&id) {
+                        i.visibility_layer = 1 + random(3) as u32;
+                        upserted.push(id);
+                    }
+                }
+                _ if random(4) == 0 => mask = 1 + random(3) as u32,
+                _ => rows = [vec![row(1)], vec![row(2), row(1)], vec![]][random(3)].clone(),
+            }
+        }
+        upserted.sort_unstable();
+        upserted.dedup();
+        let before: IdSet = followed.children.keys().copied().collect();
+        let (added, left) = followed.update(&s, &rows, mask, &upserted);
+        let mut anew = Reach::default();
+        anew.update(&s, &rows, mask, &[]);
+        assert_eq!(followed.children, anew.children, "step {step}");
+        assert_eq!(followed.masked, anew.masked, "step {step}");
+        let now: IdSet = anew.children.keys().copied().collect();
+        assert_eq!(added.iter().copied().collect::<IdSet>(), &now - &before, "step {step}");
+        assert_eq!(left.iter().copied().collect::<IdSet>(), &before - &now, "step {step}");
+        arrivals += added.len();
+        departures += left.len();
+    }
+    assert!(arrivals > 1000 && departures > 1000, "{arrivals} {departures}");
+}
