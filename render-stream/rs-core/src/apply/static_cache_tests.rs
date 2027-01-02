@@ -1579,6 +1579,39 @@ fn static_cache_explicit_invalidation_reconciles_and_marks_alias_damage() {
     assert!(a.list.texture_ops.iter().any(|op| matches!(op, TextureOp::Surface { id, surface } if *id == bake.texture && *surface == bake.surface)));
 }
 
+/// A mesh that gets new vertices while a picture holds its item is in the next picture, also when
+/// a later message asks for that one. Its counts stay, so the held picture is kept until then.
+#[test]
+fn static_cache_mesh_changed_while_held_is_in_the_next_picture() {
+    let (mut s, mut store, _) = payload_fixture(true);
+    let m = s.meshes.get_mut(&5).unwrap();
+    m.surfaces[0].hash = None;
+    m.surfaces[0].format |= 1 << 25; // two floats a vertex
+    let body = |x: f32| -> Vec<u8> {
+        let head = [0.0; 10]; // bounds and UV scale
+        let points = [0.0, 0.0, x, 0.0, 0.0, 8.0];
+        let floats = head.iter().chain(&points).flat_map(|v: &f32| v.to_le_bytes());
+        floats.chain([255; 12]).collect()
+    };
+    let ingest = |s: &ResolvedState, store: &mut PayloadStore, x: f32| {
+        let (start, body) = (0, body(x));
+        let at = crate::validate::BodyRef { mesh: 5, surface: 0, start, len: body.len() };
+        store.dynamic.ingest(s, &[at], &body).unwrap();
+    };
+    ingest(&s, &mut store, 8.0);
+    let mut a = fresh(&s, &store, *applier().viewport());
+    consume(&mut a);
+    s.meshes.get_mut(&5).unwrap().version += 1;
+    ingest(&s, &mut store, 20.0);
+    let changed = TxDelta { meshes_upserted: vec![5], ..TxDelta::default() };
+    a.apply(&s, &changed, &store);
+    assert_eq!(a.static_cache.stats(P).unwrap().bakes, 1, "the picture is held");
+    consume(&mut a);
+    assert!(a.invalidate_static(P));
+    a.apply(&s, &TxDelta::default(), &store);
+    rebaked(&a, InvalidationReason::Explicit, &s, &store);
+}
+
 #[test]
 fn static_cache_pending_payload_arrives_before_cap() {
     for mesh in [false, true] {

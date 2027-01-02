@@ -573,9 +573,7 @@ impl Applier {
             && (!delta.skeletons_upserted.is_empty()
                 || !delta.skeletons_removed.is_empty()
                 || !delta.items_upserted.is_empty());
-        // A released multimesh or emitter was not checked while a picture held it.
-        let membership_changed =
-            reconcile || payloads.particles.membership != self.pt_membership;
+        let membership_changed = payloads.particles.membership != self.pt_membership;
         let dep_mesh_changed = check_skin
             || !delta.meshes_upserted.is_empty()
             || !delta.meshes_removed.is_empty()
@@ -584,7 +582,8 @@ impl Applier {
             || !delta.multimeshes_removed.is_empty()
             || !delta.particles_upserted.is_empty()
             || !delta.particles_removed.is_empty()
-            || membership_changed;
+            || membership_changed
+            || reconcile;
         self.pt_membership = payloads.particles.membership;
         // A texture-table change can turn a skipped draw white without changing residency.
         let dep_texture_changed =
@@ -602,8 +601,10 @@ impl Applier {
             let serial = self.serial;
             self.deps.maybe_rebuild(&self.items);
             // PH2: the dependents of what changed (`DepIndex`), else (the oracle) every item; each
-            // checked with the same test.
-            let candidates: Option<Vec<Id>> = (!self.always_scan_dependencies).then(|| {
+            // checked with the same test. A released item was not checked while a picture held it,
+            // and what changed since is not known any more.
+            let scan_all = self.always_scan_dependencies || reconcile;
+            let candidates: Option<Vec<Id>> = (!scan_all).then(|| {
                 let d = &mut self.deps;
                 let mut c: Vec<Id> = Vec::new();
                 if !self.skip_dep_textures {
