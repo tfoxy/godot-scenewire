@@ -297,7 +297,7 @@ bool read_fields(GDExtensionConstVariantPtr value, std::size_t count, Visit visi
   if (!value || f.type(value) != kDictionary) return false;
   return read_bounded(value, count, count, [&](std::size_t, Variant &key) {
     if (f.type(&key) != kString) return false;
-    const auto name = read_string(&key, 9);  // longest key is "transform"
+    const auto name = read_string(&key, 12);  // longest key is "transparency"
     if (name.empty()) return false;
     Var arg;
     GDExtensionBool valid = false;
@@ -424,8 +424,8 @@ bool read_materials_mesh(Variant &value, rigid3d::materials::MeshData &mesh) {
   });
 }
 
-bool read_materials_texture(Variant &value, rigid3d::materials::TextureData &texture) {
-  constexpr std::uint32_t side = rigid3d::materials::kMaxSide;
+bool read_materials_texture(Variant &value, rigid3d::materials::TextureData &texture,
+                            std::uint32_t side = rigid3d::materials::kMaxSide) {
   return read_fields(&value, 3, [&](const std::string &name, Variant &arg, GDExtensionVariantType type) {
     if (name == "data" && type == kPackedByteArray) {
       return read_bytes(arg, std::size_t{4} * side * side, texture.data);
@@ -483,6 +483,119 @@ std::optional<rigid3d::materials::ViewData> read_rigid3d_materials(GDExtensionCo
   return view;
 }
 
+// Version 4. A packed array is read as its bytes, which costs one call for any length.
+bool read_packed(Variant &value, GDExtensionVariantType type, std::vector<std::uint8_t> &out) {
+  if (f.type(&value) != type) return false;
+  StringName convert("to_byte_array");
+  Var bytes;
+  GDExtensionCallError error{};
+  f.call(&value, convert.ptr(), nullptr, 0, &bytes.v, &error);
+  return error.error == GDEXTENSION_CALL_OK && f.type(&bytes.v) == kPackedByteArray &&
+         read_bytes(bytes.v, UINT32_MAX, out);
+}
+
+std::optional<std::vector<rigid3d::scene::Surface>> read_scene_mesh(GDExtensionConstVariantPtr value) {
+  std::vector<rigid3d::scene::Surface> surfaces;
+  const bool ok = read_fields(value, 1, [&](const std::string &key, Variant &list, GDExtensionVariantType type) {
+    if (key != "surfaces" || type != kArray) return false;
+    return read_bounded(&list, 1, rigid3d::scene::kMaxSurfaces, [&](std::size_t, Variant &item) {
+      auto &surface = surfaces.emplace_back();
+      return read_fields(&item, 3, [&](const std::string &name, Variant &arg, GDExtensionVariantType) {
+        if (name == "vertices") return read_packed(arg, GDEXTENSION_VARIANT_TYPE_PACKED_VECTOR3_ARRAY, surface.positions);
+        if (name == "uvs") return read_packed(arg, GDEXTENSION_VARIANT_TYPE_PACKED_VECTOR2_ARRAY, surface.uvs);
+        if (name == "indices") return read_packed(arg, GDEXTENSION_VARIANT_TYPE_PACKED_INT32_ARRAY, surface.indices);
+        return false;
+      });
+    });
+  });
+  if (!ok) return {};
+  return surfaces;
+}
+
+std::optional<rigid3d::materials::TextureData> read_scene_texture(GDExtensionConstVariantPtr value) {
+  rigid3d::materials::TextureData texture;
+  if (!value || !read_materials_texture(*static_cast<Variant *>(const_cast<void *>(value)), texture,
+                              rigid3d::scene::kMaxSide)) return {};
+  return texture;
+}
+
+bool read_scene_material(Variant &value, rigid3d::scene::Material &material) {
+  const auto vector2 = [](Variant &arg, GDExtensionVariantType type, std::array<float, 2> &out) {
+    if (type != GDEXTENSION_VARIANT_TYPE_VECTOR2) return false;
+    f.to[type](out.data(), &arg);
+    return true;
+  };
+  return read_fields(&value, 9, [&](const std::string &name, Variant &arg, GDExtensionVariantType type) {
+    if (name == "color" && type == GDEXTENSION_VARIANT_TYPE_COLOR) {
+      f.to[type](material.color.data(), &arg);
+    } else if (name == "cutoff" && type == kFloat) {
+      double limit = 0;
+      f.to[type](&limit, &arg);
+      material.cutoff = static_cast<float>(limit);
+    } else if ((name == "two_sided" || name == "repeat") && type == kBool) {
+      GDExtensionBool on = false;
+      f.to[type](&on, &arg);
+      (name == "repeat" ? material.repeat : material.two_sided) = on;
+    } else if (name == "uv_offset") return vector2(arg, type, material.uv_offset);
+    else if (name == "uv_scale") return vector2(arg, type, material.uv_scale);
+    else if (name == "texture") return read_int(arg, type, material.texture);
+    else if (name == "sampling") return read_int(arg, type, material.sampling);
+    else if (name == "transparency") return read_int(arg, type, material.transparency);
+    else return false;
+    return true;
+  });
+}
+
+bool read_scene_object(Variant &value, rigid3d::scene::Object &object) {
+  return read_fields(&value, 4, [&](const std::string &name, Variant &arg, GDExtensionVariantType type) {
+    if (name == "number") return read_int(arg, type, object.number);
+    if (name == "mesh") return read_int(arg, type, object.mesh);
+    if (name == "transform" && type == kTransform3D) {
+      f.to[type](object.pose.data(), &arg);
+      return true;
+    }
+    if (name != "materials" || type != kArray) return false;
+    return read_bounded(&arg, 1, rigid3d::scene::kMaxSurfaces, [&](std::size_t, Variant &index) {
+      return read_int(index, f.type(&index), object.materials.emplace_back());
+    });
+  });
+}
+
+std::optional<rigid3d::scene::View> read_scene_view(GDExtensionConstVariantPtr value) {
+  namespace s = rigid3d::scene;
+  s::View view;
+  const bool ok = read_fields(value, 6, [&](const std::string &name, Variant &arg, GDExtensionVariantType type) {
+    if (name == "camera" && type == kTransform3D) {
+      f.to[type](view.camera.data(), &arg);
+    } else if (name == "materials" && type == kArray) {
+      // The block holds the materials in use, so more than its limit may be listed.
+      return read_bounded(&arg, 0, 65535, [&](std::size_t, Variant &material) {
+        return read_scene_material(material, view.materials.emplace_back());
+      });
+    } else if (name == "objects" && type == kArray) {
+      return read_bounded(&arg, 0, s::kMaxObjects, [&](std::size_t, Variant &object) {
+        return read_scene_object(object, view.objects.emplace_back());
+      });
+    } else if (type == kFloat && (name == "fov" || name == "near" || name == "far")) {
+      f.to[type](name == "fov" ? &view.fov : name == "near" ? &view.near_clip : &view.far_clip, &arg);
+    } else return false;
+    return true;
+  });
+  if (!ok) return {};
+  return view;
+}
+
+// Every reader of one method's argument. The host calls the one its version and method need.
+ReadRigid3d rigid3d_readers(GDExtensionConstVariantPtr value) {
+  return {[=] { return read_rigid3d(value); },       [=] { return read_rigid3d_materials(value); },
+          [=] { return read_scene_view(value); },    [=] { return read_scene_mesh(value); },
+          [=] { return read_scene_texture(value); }, [=] {
+            std::int64_t handle = 0;
+            if (value && f.type(value) == kInt) f.to[kInt](&handle, const_cast<void *>(value));
+            return handle;
+          }};
+}
+
 struct Method {
   const char *name;
   bool state;
@@ -490,22 +603,23 @@ struct Method {
   bool cancel = false;
   bool flipbook = false;
   bool report = false;  // a required Dictionary argument and no return value
-  bool rigid3d = false;
+  Rigid3dCall rigid3d = Rigid3dCall::None;
 };
 Method methods[] = {{"arm", false}, {"disarm", false}, {"detach", false}, {"attach", false}, {"state", true},
                     {"set_presentation", false}, {"prepare_texture", false}, {"set_static_texture", false}, {"tween_begin",false,true}, {"tween_cancel",false,true,true},
                     {"flipbook_begin",false,false,false,true}, {"flipbook_cancel",false,false,true,true},
                     {"mark_input_applied",false,false,false,false,true},
-                    {"set_rigid3d_view",false,false,false,false,false,true}};
+                    {"set_rigid3d_view",false,false,false,false,false,Rigid3dCall::View},
+                    {"add_rigid3d_mesh",false,false,false,false,false,Rigid3dCall::AddMesh},
+                    {"add_rigid3d_texture",false,false,false,false,false,Rigid3dCall::AddTexture},
+                    {"release_rigid3d_resource",false,false,true,false,false,Rigid3dCall::Release}};
 void call(void *data, GDExtensionClassInstancePtr,
           const GDExtensionConstVariantPtr *args, GDExtensionInt argc,
           GDExtensionVariantPtr ret, GDExtensionCallError *error) {
   auto &m = *static_cast<Method *>(data);
-  if (m.rigid3d) {
+  if (m.rigid3d != Rigid3dCall::None) {
     error->error = GDEXTENSION_CALL_OK;
-    const GDExtensionConstVariantPtr view = argc == 1 ? args[0] : nullptr;
-    write(g_set_rigid3d({[&] { return read_rigid3d(view); },
-                         [&] { return read_rigid3d_materials(view); }}), ret);
+    write(g_set_rigid3d(m.rigid3d, rigid3d_readers(argc == 1 ? args[0] : nullptr)), ret);
     return;
   }
   if (m.report) {
@@ -553,14 +667,22 @@ void call(void *data, GDExtensionClassInstancePtr,
 void ptrcall(void *data, GDExtensionClassInstancePtr,
              const GDExtensionConstTypePtr *args, GDExtensionTypePtr ret) {
   auto &m = *static_cast<Method *>(data);
-  if (m.rigid3d) {
-    const auto from_dictionary = [&](auto read) {
-      Var value;
-      f.from[kDictionary](&value.v, const_cast<void *>(args[0]));
-      return read(&value.v);
+  if (m.rigid3d != Rigid3dCall::None) {
+    // Converted only when a reader runs: off the main thread none does.
+    const auto converted = [&](auto reader) {
+      return [&args, &m, reader] {
+        Var value;
+        f.from[m.cancel ? kInt : kDictionary](&value.v, const_cast<void *>(args[0]));
+        return reader(rigid3d_readers(&value.v));
+      };
     };
-    *static_cast<std::int64_t *>(ret) = g_set_rigid3d({[&] { return from_dictionary(read_rigid3d); },
-                                                       [&] { return from_dictionary(read_rigid3d_materials); }});
+    *static_cast<std::int64_t *>(ret) = g_set_rigid3d(
+        m.rigid3d, {converted([](const ReadRigid3d &r) { return r.v1(); }),
+                    converted([](const ReadRigid3d &r) { return r.v3(); }),
+                    converted([](const ReadRigid3d &r) { return r.v4(); }),
+                    converted([](const ReadRigid3d &r) { return r.mesh(); }),
+                    converted([](const ReadRigid3d &r) { return r.texture(); }),
+                    converted([](const ReadRigid3d &r) { return r.handle(); })});
     return;
   }
   if (m.report) {
@@ -670,7 +792,7 @@ bool gd_capture_register(Invoke invoke, bool singleton, std::string *why,
     f.to[kTransform3D] = g_iface.get_variant_to_type_constructor(kTransform3D);
     if (!f.to[kTransform3D]) { *why = "capture-class-unavailable: Transform3D"; return false; }
   }
-  if (set_rigid3d && rigid3d_version == 3) {  // Version 1's dictionary holds no pixel bytes.
+  if (set_rigid3d && rigid3d_version >= 3) {  // Version 1's dictionary holds no pixel bytes.
     f.to[kPackedByteArray] = g_iface.get_variant_to_type_constructor(kPackedByteArray);
     f.destroy[kPackedByteArray] = g_iface.variant_get_ptr_destructor(kPackedByteArray);
     resolve("packed_byte_array_operator_index_const", &f.bytes_at, &missing);
@@ -723,8 +845,9 @@ bool gd_capture_register(Invoke invoke, bool singleton, std::string *why,
     f.register_method(g_iface.library, cls.ptr(), &mi);
   }
   for (auto &m : methods) {
-    if (m.rigid3d && !g_set_rigid3d) continue;
-    StringName name(m.name); Prop result(m.state ? kDictionary : kInt, ""), arg(m.cancel ? kInt : kDictionary, m.cancel ? (m.flipbook ? "flipbook_id" : "tween_id") : m.report ? "info" : "options");
+    if (m.rigid3d != Rigid3dCall::None && !g_set_rigid3d) continue;
+    if (m.rigid3d > Rigid3dCall::View && rigid3d_version != 4) continue;
+    StringName name(m.name); Prop result(m.state ? kDictionary : kInt, ""), arg(m.cancel ? kInt : kDictionary, m.cancel ? (m.rigid3d != Rigid3dCall::None ? "handle" : m.flipbook ? "flipbook_id" : "tween_id") : m.report ? "info" : "options");
     GDExtensionClassMethodInfo mi{};
     mi.name = const_cast<void *>(name.ptr()); mi.method_userdata = &m;
     mi.call_func = call; mi.ptrcall_func = ptrcall; mi.method_flags = GDEXTENSION_METHOD_FLAGS_DEFAULT;
@@ -735,7 +858,7 @@ bool gd_capture_register(Invoke invoke, bool singleton, std::string *why,
     GDExtensionVariantPtr defaults[] = {&default_arg.v};
     if (!m.state) {
       mi.argument_count = 1; mi.arguments_info = &arg.info; mi.arguments_metadata = &meta;
-      mi.default_argument_count = m.tween || m.flipbook || m.report || m.rigid3d ? 0 : 1;
+      mi.default_argument_count = m.tween || m.flipbook || m.report || m.rigid3d != Rigid3dCall::None ? 0 : 1;
       mi.default_arguments = defaults;
     }
     f.register_method(g_iface.library, cls.ptr(), &mi);

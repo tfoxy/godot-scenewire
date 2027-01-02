@@ -108,6 +108,55 @@ It refuses a viewer that does not offer exactly that version, and the browser cl
 with the failed status reason `canvas2d-required`. The specification says which versions each
 receiver takes. The option is off by default.
 
+## Offering a 3D scene
+
+Experimental. `GRC_RIGID3D=4` streams the meshes that the host registers, as a
+[rigid3d version 4](render-stream.md#version-4) world, together with the 2D canvas. It is off by
+default. It needs `GRC_LIVE_AUTH=token`, and `GRC_RESOURCE_INLINE_MAX_BYTES` and
+`GRC_TEXTURE_PENDING` unset (or `0` and `hold`), and cannot be combined with `GRC_CANVAS2D`. Every
+viewer must offer version 4. Arm explicitly with the option `"GRC_CAPTURE_FRAMES": "1"`, and without
+a file sink, because a recording cannot hold this grant. Every `GRC_SHADER_POLICY` is allowed. The
+window may have any size and stretch that an ordinary stream takes, and the stream's live coding
+applies. The capture does not look at the 3D scene itself: the host says what is in it.
+[`adapter_v4.gd`](../fixtures/rigid3d-adapter/adapter_v4.gd) does so for a list of mesh instances.
+
+Four methods of `RenderStreamCapture` carry the scene. All are for the main thread, while the capture
+is armed, and not for a `capture_sample` handler. Every key is required.
+
+- `add_rigid3d_mesh({"surfaces": [...]}) -> int`. One to 16 surfaces. Each is `{"vertices", "uvs", "indices"}`
+  with a `PackedVector3Array`, a `PackedVector2Array` of the same length and a `PackedInt32Array` of
+  triangles.
+- `add_rigid3d_texture({"width", "height", "data"}) -> int`. `data` is a `PackedByteArray` of RGBA8
+  without mipmaps. A side may have up to 4096 texels.
+- `release_rigid3d_resource(handle) -> int`. A view in place keeps what it names.
+- `set_rigid3d_view({"camera", "fov", "near", "far", "materials", "objects"}) -> int`. It replaces
+  the whole view, and the next capture sends it. `camera` is a `Transform3D` without scale, and
+  `fov` the vertical angle in degrees. `fov`, `near` and `far` are floats.
+  - A material is `{"color", "texture", "uv_offset", "uv_scale", "two_sided", "repeat", "sampling",
+    "transparency", "cutoff"}`. `texture` is a handle, or 0. `sampling` and `transparency` are the
+    numbers of the wire's material.
+  - An object is `{"number", "transform", "mesh", "materials"}`: its lasting number (1 to
+    4294967295, never given to another object of the session), its global `Transform3D`, the handle
+    of its mesh and, for each surface, an index into the view's `materials`.
+
+An addition answers with a handle above 0. A handle is never given out twice and ends with the arm. A
+mesh or texture is read and hashed only when it is added. A view costs the tables alone. Keep the
+order of `materials` from view to view, and add resources before the view that uses them: both keep
+unchanged pictures small.
+
+A refusal answers with a code, negated for an addition: 2 off the main thread, 3 when not armed, 44
+in a `capture_sample` handler and 31 for an invalid argument. `state().last_refusal` gives the reason.
+A view refused with 31 also removes the view in place, and nothing is sent until a valid one is
+set. An empty dictionary does that on purpose. The 2D canvas stops with it, so a host that follows a live
+scene leaves out what it cannot carry and always sends a valid view, with an empty `objects` list if
+nothing is left.
+
+A texture that only the 3D scene uses is still announced to viewers by the resource hints
+(`GRC_RESOURCE_HINTS`), at its full size. Turn them off if no 2D item needs them.
+
+Not supported: smooth transparency, lights, bones, blend shapes, custom shaders, orthographic
+cameras, a transparent root viewport, and 3D in any viewport but the root.
+
 ## Reporting input delivery
 
 A host supporting [input echo](render-stream.md#input-echo) advertises `inputEcho: true`
@@ -527,8 +576,8 @@ of the later lights on its canvas different from the engine's.
 | -------- | ------ |
 | `GRC_TEXTURE_DECODE` | `engine` (default) decodes block-compressed textures (BC, RGTC, ETC2, ASTC) on the host with the engine's own `Image::decompress`, so every receiver can draw them. |
 | `GRC_TEXTURE_WORKERS` | `sync` (default) or a pool size: copy, decode and hash textures on capture-owned workers instead of the calling thread. Worker recordings are not reproducible run to run. |
-| `GRC_TEXTURE_PENDING` | With workers: `hold` (default) keeps a transaction back until its decodes finish; `publish` sends unfinished entries as `delivery-pending` and supplies them later. A rigid3d version 3 stream (`GRC_RIGID3D=3`) refuses to start with `publish`. |
-| `GRC_RIGID3D_MISSING` | With `GRC_RIGID3D=3` only: what a receiver shows for a 3D object whose texture it does not have yet. `omit` (default) leaves the object out, `solid` draws it in its material's color. |
+| `GRC_TEXTURE_PENDING` | With workers: `hold` (default) keeps a transaction back until its decodes finish; `publish` sends unfinished entries as `delivery-pending` and supplies them later. A rigid3d stream of version 3 or 4 (`GRC_RIGID3D`) refuses to start with `publish`. |
+| `GRC_RIGID3D_MISSING` | With `GRC_RIGID3D=3` or `4` only: what a receiver shows for a 3D object whose texture it does not have yet. `omit` (default) leaves the object out, `solid` draws it in its material's color. |
 | `GRC_HEADLESS_TEXTURE_RELEASE` | `off` (default) or `on`: on a `headless` display server, a VRAM-compressed texture the capture has copied reaches the dummy renderer as a 1x1 placeholder. Pre-arm textures (which adoption reads back), refused textures and non-VRAM textures keep their data. Ignored on a rendered host (reported `not-headless`). The stream is unchanged. |
 | `GRC_HEADLESS_CANVAS_TEXTURE`, `GRC_HEADLESS_PARTICLES`, `GRC_PREDRAW_PUMP` | Unset (`auto`) enables the headless defaults. Godot's headless dummy renderer allocates no `CanvasTexture` or GPU-particles identity and never emits `frame_pre_draw`, so the capture supplies them. `off` disables the corresponding default. |
 

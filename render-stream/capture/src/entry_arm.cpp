@@ -1316,10 +1316,13 @@ namespace {
 // Validate only the per-arm values here. The existing stream parsers still own policy.
 bool api_validate(const rs::Settings &settings, std::string *detail) {
   // Api::arm has already validated the only permitted values for these options.
-  if (g_rearm.rigid3d && (!settings.contains("GRC_SHADER_POLICY") ||
-                         !settings.contains("GRC_CAPTURE_FRAMES") ||
+  // Version 4 takes every shader policy.
+  const bool shader_option = g_rearm.rigid3d == 4 || settings.contains("GRC_SHADER_POLICY");
+  if (g_rearm.rigid3d && (!shader_option || !settings.contains("GRC_CAPTURE_FRAMES") ||
                          !g_rearm.stream_out.empty() || !g_rearm.patch_out.empty())) {
-    *detail = "rigid3d requires GRC_SHADER_POLICY=parametersOnly, GRC_CAPTURE_FRAMES=1 and no file sink";
+    *detail = g_rearm.rigid3d == 4
+        ? "rigid3d requires GRC_CAPTURE_FRAMES=1 and no file sink"
+        : "rigid3d requires GRC_SHADER_POLICY=parametersOnly, GRC_CAPTURE_FRAMES=1 and no file sink";
     return false;
   }
   for (const auto &[key, value] : settings) {
@@ -1641,16 +1644,60 @@ bool api_request_presentation(const cap::PresentationOptions &options, std::stri
 
 namespace entry_impl {
 
-int api_set_rigid3d_view(const cap::ReadRigid3d &read) {
-  if (std::this_thread::get_id() != g_api_main) return g_api->refuse(2, "not-main-thread");
+namespace {
+// Version 4's registration of a body, and its release. An addition answers with the handle that
+// pictures name, above 0, and every refusal with its code, negated for an addition.
+int64_t rigid3d_resource(cap::Rigid3dCall call, const cap::ReadRigid3d &read) {
+  namespace scene = rs::rigid3d::scene;
+  auto &resources = g_stream.rigid3d.resources;
+  const uint64_t limit = g_stream.policy.max_payload_bytes;
+  const char *why = "";
+  if (call == cap::Rigid3dCall::Release) {
+    return resources.release(read.handle()) ? 0 : g_api->refuse(31, "rigid3d-unknown-resource");
+  }
+  if (call == cap::Rigid3dCall::AddMesh) {
+    const auto surfaces = read.mesh();
+    if (!surfaces) return -g_api->refuse(31, "rigid3d-invalid-mesh");
+    if (auto mesh = scene::make_mesh(*surfaces, limit, &why)) return resources.add(std::move(mesh));
+    return -g_api->refuse(31, (std::string("rigid3d-invalid-mesh: ") + why).c_str());
+  }
+  const auto &formats = g_stream.policy.permitted_formats;
+  if (std::find(formats.begin(), formats.end(), "RGBA8") == formats.end()) {
+    return -g_api->refuse(31, "rigid3d-invalid-texture: the session does not permit RGBA8");
+  }
+  const auto data = read.texture();
+  auto texture = data ? rs::rigid3d::materials::make_texture(data->width, data->height, data->data,
+                                                             nullptr, scene::kMaxSide)
+                      : nullptr;
+  if (!texture) return -g_api->refuse(31, "rigid3d-invalid-texture");
+  if (texture->body->identity_size() > limit) {
+    return -g_api->refuse(31, "rigid3d-invalid-texture: larger than the session's payload limit");
+  }
+  return resources.add(std::move(texture));
+}
+}  // namespace
+
+// The methods of cap::Rigid3dCall. `read` touches the argument only once the call is allowed.
+int64_t api_rigid3d(cap::Rigid3dCall call, const cap::ReadRigid3d &read) {
+  const int sign = call == cap::Rigid3dCall::AddMesh || call == cap::Rigid3dCall::AddTexture ? -1 : 1;
+  if (std::this_thread::get_id() != g_api_main) return sign * g_api->refuse(2, "not-main-thread");
   if (!g_state.armed || g_api->phase() != cap::State::Armed || g_api->disarm_pending() ||
-      !g_live.hub || g_stream.status != "open") return g_api->refuse(3, "rigid3d-not-armed");
+      !g_live.hub || g_stream.status != "open") return sign * g_api->refuse(3, "rigid3d-not-armed");
   auto &registration = g_stream.rigid3d;
-  if (registration.sampling) return g_api->refuse(44, "capture-sample-read-only");
+  if (registration.sampling) return sign * g_api->refuse(44, "capture-sample-read-only");
+  if (call != cap::Rigid3dCall::View) return rigid3d_resource(call, read);
 
   const uint64_t generation = registration.generation + (registration.world ? 0 : 1);
   std::shared_ptr<const rs::rigid3d::WorldBlock> world;
-  if (rigid3d_named_world(g_rearm.rigid3d)) {
+  std::string refusal = "rigid3d-invalid-view";
+  if (g_rearm.rigid3d == 4) {
+    const char *why = "";
+    if (const auto view = read.v4()) {
+      world = rs::rigid3d::scene::World::make(*view, registration.resources, generation,
+                                              g_stream.policy.max_payload_bytes, &why);
+      if (!world) refusal += std::string(": ") + why;
+    }
+  } else if (g_rearm.rigid3d == 3) {
     // The limit and the formats every session of this arm announces (the template's resources_info
     // of the same policy): a world checked against another limit would be dropped without a word.
     if (const auto view = read.v3()) {
@@ -1672,7 +1719,7 @@ int api_set_rigid3d_view(const cap::ReadRigid3d &read) {
 #if SCENEWIRE_DEV_PATHS
     registration.delayed.reset();
 #endif
-    return g_api->refuse(31, "rigid3d-invalid-view");
+    return g_api->refuse(31, refusal.c_str());
   }
   if (!registration.world) {
     registration.generation = generation;

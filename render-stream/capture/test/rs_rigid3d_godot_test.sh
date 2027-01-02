@@ -34,12 +34,13 @@ window/size/viewport_height=360
 environment/defaults/default_clear_color=Color(0, 0, 0, 1)
 EOF
 cp "$here/../../fixtures/rigid3d-adapter/adapter.gd" "$work/"
-cp "$here/../../fixtures/rigid3d-adapter/adapter_v2.gd" "$work/"
+cp "$here/../../fixtures/rigid3d-adapter/"adapter_v{2,4}.gd "$here/../../fixtures/rigid3d-table/table.gd" "$work/"
 cp "$here/../../rs-core/test/rigid3d/hello.txt" "$work/"
 cp "$here/../../rs-core/test/rigid3d/v3/hello.txt" "$work/hello_v3.txt"
 cp "$here/../../rs-core/test/rigid3d/v3/plate.grg1" "$work/"
 cp "$here/../../rs-core/test/rigid3d/v3/texture.grt1" "$work/"
-cp "$here/rs_rigid3d_godot_test.gd" "$work/"
+cp "$here/../../rs-core/test/rigid3d/v4/hello.txt" "$work/hello_v4.txt"
+cp "$here/rs_rigid3d_godot_test.gd" "$here/rs_rigid3d_table_test.gd" "$work/"
 cp "$here/rs_rigid3d_adapter_v2_test.gd" "$work/"
 cp "$here/rs_rigid3d_fixture_order_test.gd" "$work/"
 cp "$here/rs_rigid3d_adapter_lifetime_test.gd" "$work/"
@@ -208,7 +209,7 @@ done
 lifetime() {
 	local version="$1" which="$2" name="lifetime-v$1-$2"
 	local options=(GRC_RIGID3D="$version" RIGID3D_LIFETIME_CASE="$which")
-	if [[ "$version" == 3 ]]; then
+	if [[ "$version" != 1 ]]; then
 		options+=(GRC_LIVE_AUTH=token GRC_RESOURCE_INLINE_MAX_BYTES=0)
 	fi
 	SCRIPT=rs_rigid3d_adapter_lifetime_test.gd run "$name" "${options[@]}"
@@ -223,6 +224,11 @@ for version in 1 3; do
 		lifetime "$version" "$which"
 	done
 done
+# Version 4's adapter takes the clearing of a view from version 1's, and adds its handles.
+for which in capture-first capture-gone freed thread-freed sample-freed sample-notify loader-freed \
+	two-handles; do
+	lifetime 4 "$which"
+done
 # Version 1 watches no resource.
 for which in old-changed thread-changed sample-mesh sample-texture register-after-mesh \
 	register-after-texture loader-changed capture-gone-changed; do
@@ -232,6 +238,11 @@ if [[ "$engine" != 4.1.1 ]]; then
 	lifetime 3 loader-reload-mesh
 	lifetime 3 loader-reload-texture
 fi
+
+# Version 4: the made-up table, in a window that stretches a 960x540 picture.
+SCRIPT=rs_rigid3d_table_test.gd run v4-table GRC_RIGID3D=4 GRC_LIVE_AUTH=token \
+	GRC_ROOT_SIZE=presentation:1280x720 GRC_RESOURCE_HINTS=off RIGID3D_TABLE=check
+grep -Fxq 'verified table check' "$work/v4-table/godot.log"
 
 run disabled
 grep -Fxq 'verified valid reattachment' "$work/disabled/godot.log"

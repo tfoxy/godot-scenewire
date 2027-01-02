@@ -214,6 +214,7 @@ struct State {
 // Main-thread registration. Only the immutable world is shared with formation.
 struct Rigid3dRegistration {
   std::shared_ptr<const rs::rigid3d::WorldBlock> world;
+  rs::rigid3d::scene::Resources resources;  // version 4's registered meshes and textures
   uint64_t generation = 0;
   uint64_t version = 0;
   bool sampling = false;
@@ -471,8 +472,8 @@ struct HintState {
 // k >= 2 writes its evidence under GRC_EVIDENCE_DIR/arm-<k>/ and its recordings (and resource
 // store) as <path>.arm-<k>, so a re-arm never overwrites what an earlier arm wrote.
 struct Rearm {
-  int rigid3d = 0;  // GRC_RIGID3D: the version, 1 or 3; 0 is off.
-  bool rigid3d_missing_solid = false;  // GRC_RIGID3D_MISSING=solid, with version 3
+  int rigid3d = 0;  // GRC_RIGID3D: the version, 1, 3 or 4; 0 is off.
+  bool rigid3d_missing_solid = false;  // GRC_RIGID3D_MISSING=solid, with versions 3 and 4
   const char *rigid3d_config_error = nullptr;  // Per load, survives detach and standby rebuilds.
   int canvas2d = 0;                           // GRC_CANVAS2D version
   const char *canvas2d_config_error = nullptr;  // Per load, like rigid3d_config_error.
@@ -733,7 +734,7 @@ bool inflight_ready(bool blocking);
 bool attachment_detach();
 
 cap::Value api_invoke(const std::string &method, const cap::Value::Object &options);
-int api_set_rigid3d_view(const cap::ReadRigid3d &read);
+int64_t api_rigid3d(cap::Rigid3dCall call, const cap::ReadRigid3d &read);
 
 void on_startup();
 

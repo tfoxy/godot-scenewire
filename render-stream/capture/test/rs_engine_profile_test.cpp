@@ -90,7 +90,7 @@ int main() {
             !grc::kGodot472.canvas_entry_mirroring && !grc::kGodot472Fork.canvas_entry_mirroring,
         "only 4.1.1 keeps the mirroring on the canvas's child entry");
   check(rigid3d_refusal(kGodot411, 1).empty(), "rigid3d v1 on 4.1.1");
-  check(rigid3d_refusal(kGodot411, 3).empty(), "rigid3d v3 on 4.1.1");
+  check(rigid3d_refusal(kGodot411, 3).empty() && rigid3d_refusal(kGodot411, 4).empty(), "rigid3d v3 and v4 on 4.1.1");
   check(canvas2d_refusal(kGodot411, 1) == "canvas2d is not supported on engine 4.1.1" &&
             canvas2d_refusal(kGodot411, 0).empty() && canvas2d_refusal(kGodot451, 3).empty() &&
             canvas2d_refusal(kGodot472, 3).empty(), "canvas2d by engine");
@@ -106,9 +106,9 @@ int main() {
   }
   // Version 3 is refused as version 1 is, from the GRC_RIGID3D value the capture reads.
   check(rigid3d_version("1") == 1 && rigid3d_version("2") == 0 && rigid3d_version("") == 0 &&
-            rigid3d_version("3") == 3 && rigid3d_version("4") == 0,
+            rigid3d_version("3") == 3 && rigid3d_version("4") == 4 && rigid3d_version("5") == 0,
         "GRC_RIGID3D values");
-  check(rigid3d_refusal(kGodot451, rigid3d_version("3")).empty(), "rigid3d 3 on 4.5.1");
+  check(rigid3d_refusal(kGodot451, 3).empty() && rigid3d_refusal(kGodot451, 4).empty(), "rigid3d 3 and 4 on 4.5.1");
   check(rigid3d_refusal(kGodot472, rigid3d_version("3")) ==
             "rigid3d is not supported on engine 4.7.2",
         "rigid3d 3 on 4.7.2");

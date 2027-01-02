@@ -65,12 +65,22 @@ extends SceneTree
 
 const AdapterV1 = preload("res://adapter.gd")
 const AdapterV2 = preload("res://adapter_v2.gd")
+const AdapterV4 = preload("res://adapter_v4.gd")
 const LIMIT := 240
 const PROBE_PATH := "res://load.lifetimeprobe"
 
 
 class Stand extends Object:
 	func set_rigid3d_view(_view: Dictionary) -> int:
+		return OK
+
+	func add_rigid3d_mesh(_mesh: Dictionary) -> int:
+		return 1
+
+	func add_rigid3d_texture(_texture: Dictionary) -> int:
+		return 2
+
+	func release_rigid3d_resource(_handle: int) -> int:
 		return OK
 
 
@@ -209,8 +219,8 @@ func _refused(info: Dictionary) -> void:
 
 
 func _connect_peer() -> bool:
-	var hello := FileAccess.get_file_as_string("res://hello_v3.txt" if version == 3 else "res://hello.txt")
-	if version == 3:
+	var hello := FileAccess.get_file_as_string("res://hello_v%d.txt" % version if version > 1 else "res://hello.txt")
+	if version > 1:
 		hello = hello.replace('"token":null', '"token":"%s"' % armed.token)
 	peer = WebSocketPeer.new()
 	peer.supported_protocols = PackedStringArray(["render-stream.24"])
@@ -281,6 +291,8 @@ func _instance(mesh: ArrayMesh, material: StandardMaterial3D, at: Vector3) -> Me
 
 
 func _new_adapter() -> RefCounted:
+	if version == 4:
+		return AdapterV4.new(capture)
 	if version == 3:
 		return AdapterV2.new(capture)
 	return AdapterV1.new(capture)

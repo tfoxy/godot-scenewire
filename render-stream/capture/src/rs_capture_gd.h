@@ -6,6 +6,7 @@
 #include "rs_flipbooks.h"
 #include "rs_rigid3d.h"
 #include "rs_rigid3d_materials.h"
+#include "rs_rigid3d_scene.h"
 
 namespace grc::rs::capture {
 using Invoke = std::function<Value(const std::string &, const Value::Object &)>;
@@ -21,8 +22,14 @@ using FlipbookCancel = std::function<void(std::optional<std::int64_t>)>;
 struct ReadRigid3d {
   std::function<std::optional<rigid3d::View>()> v1;
   std::function<std::optional<rigid3d::materials::ViewData>()> v3;
+  std::function<std::optional<rigid3d::scene::View>()> v4;
+  std::function<std::optional<std::vector<rigid3d::scene::Surface>>()> mesh;
+  std::function<std::optional<rigid3d::materials::TextureData>()> texture;
+  std::function<std::int64_t()> handle;
 };
-using SetRigid3d = int (*)(const ReadRigid3d &);
+// The methods set_rigid3d_view, add_rigid3d_mesh, add_rigid3d_texture and release_rigid3d_resource.
+enum class Rigid3dCall { None, View, AddMesh, AddTexture, Release };
+using SetRigid3d = std::int64_t (*)(Rigid3dCall, const ReadRigid3d &);
 bool gd_capture_register(Invoke invoke, bool singleton, std::string *why,
                          TweenInvoke tween_invoke = {}, TweenEnabled tween_enabled = {},
                          FlipbookBegin flipbook_begin = {}, FlipbookCancel flipbook_cancel = {},

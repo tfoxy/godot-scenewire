@@ -142,9 +142,9 @@ struct EngineProfile {
   }
 };
 
-// GRC_RIGID3D as a rigid3d version, 1 or 3. 0 is off: unset, or a value that names none.
+// GRC_RIGID3D as a rigid3d version, 1, 3 or 4. 0 is off: unset, or a value that names none.
 inline int rigid3d_version(std::string_view setting) {
-  return setting == "1" ? 1 : setting == "3" ? 3 : 0;
+  return setting == "1" ? 1 : setting == "3" ? 3 : setting == "4" ? 4 : 0;
 }
 
 // Why a capture that asks for rigid3d `version` (0: none) is refused on `profile`. Empty: it is
@@ -163,36 +163,39 @@ inline std::string canvas2d_refusal(const EngineProfile &profile, int version) {
   return "canvas2d is not supported on engine " + std::string(profile.id);
 }
 
-// Whether rigid3d `version` has version 3's world: the block names its meshes and textures, which
-// are served over HTTP.
-constexpr bool rigid3d_named_world(int version) { return version == 3; }
+// Whether the world of rigid3d `version` names its meshes and textures, which are then served
+// over HTTP.
+constexpr bool rigid3d_named_world(int version) { return version >= 3; }
 
 // Why GRC_RIGID3D_MISSING is refused beside rigid3d `version`; nullptr when it is not. It is what a
-// version 3 receiver shows while a resource is missing. Unset is `omit`.
+// receiver of version 3 or 4 shows while a resource is missing. Unset is `omit`.
 inline const char *rigid3d_missing_refusal(int version, std::string_view setting) {
   if (setting.empty()) return nullptr;
-  if (version != 3) return "GRC_RIGID3D_MISSING requires GRC_RIGID3D=3";
+  if (!rigid3d_named_world(version)) return "GRC_RIGID3D_MISSING requires GRC_RIGID3D=3 or 4";
   if (setting != "omit" && setting != "solid") {
     return "invalid GRC_RIGID3D_MISSING (expected omit or solid)";
   }
   return nullptr;
 }
 
-// Why the stream settings refuse rigid3d `version`; nullptr when they do not. Version 3 names
-// its bodies and serves them over HTTP to the token's holder, so token auth and out-of-line
+// Why the stream settings refuse rigid3d `version`; nullptr when they do not. Versions 3 and 4
+// name their bodies and serve them over HTTP to the token's holder, so token auth and out-of-line
 // payloads are part of it. Its receivers read whole textures alone, so no texture may be
 // published unfinished (GRC_TEXTURE_PENDING=publish).
 inline const char *rigid3d_settings_refusal(int version, std::string_view live_auth,
                                             bool inline_off, bool publish_pending) {
   if (!rigid3d_named_world(version)) return nullptr;
   if (live_auth != "token") {
-    return "GRC_RIGID3D=3 requires GRC_LIVE_AUTH=token";
+    return version == 3 ? "GRC_RIGID3D=3 requires GRC_LIVE_AUTH=token"
+                        : "GRC_RIGID3D=4 requires GRC_LIVE_AUTH=token";
   }
   if (!inline_off) {
-    return "GRC_RIGID3D=3 requires GRC_RESOURCE_INLINE_MAX_BYTES unset or 0";
+    return version == 3 ? "GRC_RIGID3D=3 requires GRC_RESOURCE_INLINE_MAX_BYTES unset or 0"
+                        : "GRC_RIGID3D=4 requires GRC_RESOURCE_INLINE_MAX_BYTES unset or 0";
   }
   if (publish_pending) {
-    return "GRC_RIGID3D=3 requires GRC_TEXTURE_PENDING unset or hold";
+    return version == 3 ? "GRC_RIGID3D=3 requires GRC_TEXTURE_PENDING unset or hold"
+                        : "GRC_RIGID3D=4 requires GRC_TEXTURE_PENDING unset or hold";
   }
   return nullptr;
 }
@@ -290,7 +293,7 @@ inline constexpr EngineProfile kGodot451{
     .compressed_format_count = std::size(kGodot451CompressedFormats),
     .decode_params_id = "engine-decompress/4.5.1",
     .canvas_texture = &kGodot451CanvasTextureCode,
-    .max_rigid3d_version = 3,
+    .max_rigid3d_version = 4,
 };
 
 // --- Godot 4.1.1, official Linux template only -------------------------------------------
@@ -322,7 +325,7 @@ inline constexpr EngineProfile kGodot411{
     .allow_pre_canvas2d_record = false,
     .absent_slots = kGodot411AbsentSlots,
     .canvas_storage_refusal = "engine-not-examined",
-    .max_rigid3d_version = 3,
+    .max_rigid3d_version = 4,
     .canvas2d = false,
     .legacy_scene_api = true,
     .gdscript_warning_ignore_start = false,

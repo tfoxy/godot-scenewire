@@ -489,7 +489,7 @@ void initialize(void * /*userdata*/, GDExtensionInitializationLevel level) {
           g_live.hub->flipbooks().cancel(id, rs::flipbooks::resolve_target, rs::flipbooks::source_alive);
         }, []() {
           return std::this_thread::get_id() == g_api_main && g_state.armed && g_live.hub;
-        }, g_rearm.rigid3d ? api_set_rigid3d_view : nullptr, g_rearm.rigid3d)) {
+        }, g_rearm.rigid3d ? api_rigid3d : nullptr, g_rearm.rigid3d)) {
       log_line("capture class: " + why);
     }
     if (g_iface.object_callbacks) {
@@ -536,7 +536,7 @@ void initialize(void * /*userdata*/, GDExtensionInitializationLevel level) {
            " stream=" + (g_stream.path.empty() ? std::string("<off>") : g_stream.path) +
            " live=" + (g_live.listen.empty() ? std::string("<off>") : g_live.listen));
   if (!rigid3d.empty() && !g_rearm.rigid3d) {
-    g_rearm.rigid3d_config_error = "invalid GRC_RIGID3D (expected 1 or 3)";
+    g_rearm.rigid3d_config_error = "invalid GRC_RIGID3D (expected 1, 3 or 4)";
   }
   const std::string rigid3d_missing = env_string("GRC_RIGID3D_MISSING");
   g_rearm.rigid3d_missing_solid = rigid3d_missing == "solid";
@@ -544,7 +544,7 @@ void initialize(void * /*userdata*/, GDExtensionInitializationLevel level) {
       why && !g_rearm.rigid3d_config_error) {
     g_rearm.rigid3d_config_error = why;
   }
-  // The stream settings of version 3 are checked here, per load, before any stream or picture exists.
+  // The stream settings of versions 3 and 4 are checked here, per load, before any stream or picture exists.
   // stream_start reads them again at every arm and applies the same rule.
   if (rigid3d_named_world(g_rearm.rigid3d)) {
     uint64_t inline_max = 0;
@@ -584,7 +584,8 @@ void initialize(void * /*userdata*/, GDExtensionInitializationLevel level) {
     return;
   }
   if (g_rearm.rigid3d && g_state.mode == "arm") {
-    refuse("rigid3d requires an explicit parametersOnly arm with capture frames");
+    refuse(g_rearm.rigid3d == 4 ? "rigid3d requires an explicit arm with capture frames"
+                                : "rigid3d requires an explicit parametersOnly arm with capture frames");
     return;
   }
   audio::initialize(g_state.evidence_dir);
