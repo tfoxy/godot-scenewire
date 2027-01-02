@@ -5,6 +5,8 @@ extends RefCounted
 ## on the WebSocket's own host and port, or a GET on the WebTransport session. Up to four slots
 ## run concurrently, each with its own deadline and retry state. Each HTTP slot has its own
 ## keep-alive HTTPClient (read chunk 65536) and each WebTransport GET uses its own stream.
+## In every mode, `timeout_ms` counts from the last bytes (initially from issuing the GET).
+## Over WebTransport the session counts it, because it hands over whole bodies only.
 ## The receiver polls from _process so the rendered loop keeps presenting the previous state
 ## while fetches run. With start(), `delay_ms` greater than zero selects one slot.
 ##
@@ -17,7 +19,7 @@ extends RefCounted
 ## response headers complete. HTTP 408 backs off the affected slot. HTTP 429 and 503 (also 503
 ## over WebTransport) back off the whole queue, requeue the other unfinished requests and limit
 ## concurrency to one until the next start(). Other HTTP failures, connection errors and attempts
-## exceeding `timeout_ms` stop the queue and cancel the remaining requests. `retain_needed()`
+## stalling for `timeout_ms` stop the queue and cancel the remaining requests. `retain_needed()`
 ## discards superseded requests and bodies. Verification, payload decoding and the cache are
 ## RsResourceCache's (add_fetched), never this class's.
 ##
@@ -70,8 +72,7 @@ extends RefCounted
 ##   while wanted. Alone among the failures it is an error of the stream.
 ## `error` stays "" and done() says that nothing is left to ask for.
 ## The retries are the browser's (fetcher.ts, loop.ts), except that a 429 or 503 also holds back
-## every new GET for THROTTLE_MS, while the running ones go on. `timeout_ms` counts from the last
-## bytes. Over WebTransport the session counts it, because it hands over whole bodies only.
+## every new GET for THROTTLE_MS, while the running ones go on.
 ## When the WebTransport session ends, session_lost() turns true, nothing is reported for the GETs it
 ## took along and nothing more is asked: the receiver's next connection brings a new fetcher.
 
@@ -180,7 +181,8 @@ func start(hashes: Array[String]) -> void:
 		_background.index = _hashes.find(_background._current["hash"])
 		if _background.index >= 0:
 			_queue.erase(_background.index)
-			_background._deadline_msec = Time.get_ticks_msec() + timeout_ms
+			if _background._wt_id == 0:
+				_background._deadline_msec = Time.get_ticks_msec() + timeout_ms
 	_fill_slots()
 
 
@@ -668,8 +670,7 @@ class FetchSlot extends RefCounted:
 	## G8kz: the Accept-Encoding value sent by the native HTTPClient path ("" = none).
 	var accept_encoding: String = "zstd, gzip"
 
-	## want(): a 408, 429 or 503 ends the GET like any failure, and over HTTP the deadline moves with the
-	## bytes. Over WebTransport the session keeps it.
+	## want(): a 408, 429 or 503 ends the GET like any failure.
 	var settles_alone: bool = false
 
 	var index: int = -1
@@ -775,7 +776,7 @@ class FetchSlot extends RefCounted:
 		_deadline_msec = Time.get_ticks_msec() + timeout_ms
 		if _wt != null:
 			_wt_id = _wt.call("request_resource", path_prefix + str(_current["hash"]), auth_token, accept_encoding,
-					timeout_ms if settles_alone else 0)
+					timeout_ms)
 			_phase = "requesting"
 			# No request was made, so no answer comes and the session times nothing.
 			if settles_alone and _wt_id == 0:
@@ -847,6 +848,16 @@ class FetchSlot extends RefCounted:
 		return data.size()
 
 
+	func _check_deadline() -> void:
+		if done() or Time.get_ticks_msec() <= _deadline_msec:
+			return
+		var detail := "GET %s%s: no complete response within %d ms (RS_RECEIVER_FETCH_TIMEOUT_MS)" % [path_prefix, _current["hash"], timeout_ms]
+		if not settles_alone and _phase == "requesting" and _wt == null:
+			_request_failed(detail)
+		else:
+			_fail(detail)
+
+
 	func _poll_once() -> bool:
 		if _phase == "idle":
 			return true
@@ -854,15 +865,11 @@ class FetchSlot extends RefCounted:
 			if Time.get_ticks_msec() >= _delay_until_msec:
 				_issue()
 			return done()
-		if Time.get_ticks_msec() > _deadline_msec and not settles_alone:
-			var detail := "GET %s%s: no complete response within %d ms (RS_RECEIVER_FETCH_TIMEOUT_MS)" % [path_prefix, _current["hash"], timeout_ms]
-			if _phase == "requesting" and _wt == null:
-				_request_failed(detail)
-			else:
-				_fail(detail)
-			return done()
 		if _wt != null:
-			return false  # The fetcher dispatches the session's replies to their slots.
+			# The session times accepted GETs and the fetcher dispatches their replies.
+			if _wt_id == 0:
+				_check_deadline()
+			return done()
 		# Read buffered data before checking the connection again. A TLS peer
 		# can close after sending the final record while HTTPClient still has
 		# more than one read chunk to drain. poll() may discard that tail.
@@ -900,8 +907,7 @@ class FetchSlot extends RefCounted:
 			"body":
 				_read_body(status)
 		# Only now: after a long frame the bytes may have been waiting, and reading them moves the deadline.
-		if settles_alone and not done() and Time.get_ticks_msec() > _deadline_msec:
-			_fail("GET %s%s: no complete response within %d ms (RS_RECEIVER_FETCH_TIMEOUT_MS)" % [path_prefix, _current["hash"], timeout_ms])
+		_check_deadline()
 		return done()
 
 
@@ -965,8 +971,7 @@ class FetchSlot extends RefCounted:
 
 
 	func _bytes_came() -> void:
-		if settles_alone:
-			_deadline_msec = Time.get_ticks_msec() + timeout_ms
+		_deadline_msec = Time.get_ticks_msec() + timeout_ms
 
 
 	## Opt-in framing diagnostics; never include request headers or credentials.

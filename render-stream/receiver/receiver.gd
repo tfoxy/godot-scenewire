@@ -22,8 +22,8 @@ extends Node
 ##                                replay-failure cache-not-fresh) or warm (it must exist)
 ##   RS_RECEIVER_STORE_DIR        file mode: the capture's store, the origin for fetch "directory"
 ##                                (reading from it counts as a fetch)
-##   RS_RECEIVER_FETCH_TIMEOUT_MS live: a GET not complete this many
-##                                ms after it was issued is resource-unavailable (default 10000)
+##   RS_RECEIVER_FETCH_TIMEOUT_MS live: a GET with no new bytes for this many ms since its request
+##                                or last bytes is resource-unavailable (default 10000)
 ##   RS_RECEIVER_ACCEPT_ENCODING  G8kz (render-stream.md "Out-of-band resources"): the Accept-Encoding a native
 ##                                receiver sends on payload GETs: auto (default, "zstd, gzip"),
 ##                                zstd, gzip, or off (no header: identity bodies). A coded body is

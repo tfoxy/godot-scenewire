@@ -471,6 +471,36 @@ func _alone_deadline() -> void:
 	fetcher.cancel()
 
 
+## Faults: a deadline stops a progressing picture GET or never stops a silent one.
+func _start_deadline() -> void:
+	_reset()
+	_default_delay = 5
+	_trickle_ms = {"trickled": 100}
+	var fetcher := _fetcher()
+	fetcher.timeout_ms = 400
+	fetcher.start(["trickled"])
+	await _finish(fetcher)
+	var data: PackedByteArray = fetcher.results[0]["data"] if fetcher.results.size() == 1 else PackedByteArray()
+	_check("start: a body longer under way than the timeout arrives", _gets == ["trickled"] and fetcher.error == "" and data == "trickled".to_ascii_buffer())
+
+	_reset()
+	_delays["silent"] = 100000
+	fetcher.start(["silent"])
+	await _finish(fetcher)
+	_check("start: a silent GET times out", _gets == ["silent"] and fetcher.error.begins_with("resource-unavailable") and fetcher.error.contains("no complete response within 400 ms"))
+
+	_reset()
+	fetcher.start(["waiting"])
+	await _wait_for_gets(fetcher, 1)
+	var end: int = Time.get_ticks_msec() + 2000
+	while not _answered.has("waiting") and Time.get_ticks_msec() < end:
+		await process_frame
+	OS.delay_msec(450)
+	await _finish(fetcher)
+	_check("start: a long frame loses no body", _gets == ["waiting"] and fetcher.error == "")
+	fetcher.cancel()
+
+
 func _finish_background(fetcher: RsResourceFetcher) -> Dictionary:
 	var deadline := Time.get_ticks_msec() + 5000
 	while fetcher.background_running() and Time.get_ticks_msec() < deadline:
@@ -480,14 +510,24 @@ func _finish_background(fetcher: RsResourceFetcher) -> Dictionary:
 
 func _background_fetches() -> void:
 	_reset()
+	_default_delay = 5
+	_trickle_ms = {"trickled": 100}
 	var fetcher := _fetcher()
+	fetcher.timeout_ms = 400
+	fetcher.start_background("trickled", 8)
+	var answer: Dictionary = await _finish_background(fetcher)
+	var data: PackedByteArray = answer.get("data", PackedByteArray())
+	_check("background: a body longer under way than the timeout arrives", _gets == ["trickled"] and str(answer.get("error", "missing")) == "" and data == "trickled".to_ascii_buffer())
+
+	_reset()
+	fetcher = _fetcher()
 	_delays["hint"] = 250
 	_check("start background", fetcher.start_background("hint", 4))
 	fetcher.start(["demand"])
 	fetcher.retain_needed(["demand"])
 	await _finish(fetcher)
-	var answer: Dictionary = await _finish_background(fetcher)
-	var data: PackedByteArray = answer.get("data", PackedByteArray())
+	answer = await _finish_background(fetcher)
+	data = answer.get("data", PackedByteArray())
 	_check("background survives demand start and retention", data == "hint".to_ascii_buffer() and _gets.count("hint") == 1)
 
 	_reset()
@@ -534,6 +574,7 @@ func _run() -> void:
 	await _alone_retries()
 	await _alone_throttled()
 	await _alone_deadline()
+	await _start_deadline()
 	await _speed(false)
 	await _speed(true)
 	await _out_of_order()

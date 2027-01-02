@@ -34,6 +34,7 @@ class Session extends RefCounted:
 	var sent: Array[String] = []
 	var closes: Array = []
 	var requests: Array = []
+	var refuse_request: bool = false
 	var cancelled: Array[int] = []
 	var replies: Array[Dictionary] = []
 
@@ -77,7 +78,7 @@ class Session extends RefCounted:
 
 	func request_resource(path: String, token: String, accept_encoding: String, stall_ms: int) -> int:
 		requests.append([path, token, accept_encoding, stall_ms])
-		return requests.size()
+		return 0 if refuse_request else requests.size()
 
 	func cancel_resource(id: int) -> void:
 		cancelled.append(id)
@@ -269,8 +270,8 @@ func _fetcher_checks() -> void:
 	var session := Session.new()
 	var fetcher: RsResourceFetcher = _fetcher(session)
 	fetcher.start(["aa", "bb", "cc"])
-	_check(session.requests == [["/resources/sha256/aa", "token", "zstd, gzip", 0],
-		["/resources/sha256/bb", "token", "zstd, gzip", 0], ["/resources/sha256/cc", "token", "zstd, gzip", 0]], "three GETs at once: %s" % str(session.requests))
+	_check(session.requests == [["/resources/sha256/aa", "token", "zstd, gzip", 5000],
+		["/resources/sha256/bb", "token", "zstd, gzip", 5000], ["/resources/sha256/cc", "token", "zstd, gzip", 5000]], "three GETs at once with the stall limit: %s" % str(session.requests))
 	_check(not fetcher.poll(), "waits for the reply")
 	session.reply(1, 200, plain)
 	session.reply(2, 200, zstd, 2)
@@ -307,7 +308,10 @@ func _fetcher_checks() -> void:
 	session = Session.new()
 	fetcher = _fetcher(session)
 	_check(fetcher.start_background("hint", 4), "background GET starts while demand is idle")
+	_check(session.requests[0][3] == 5000, "background GET passes the stall limit")
 	fetcher.start(["aa", "bb"])
+	fetcher._background._deadline_msec = Time.get_ticks_msec() - 1
+	_check(not fetcher.poll() and fetcher.background_running() and session.cancelled.is_empty(), "background GET waits for the session beyond the old deadline")
 	session.reply(3, 200, "bb".to_utf8_buffer())
 	session.reply(1, 200, "hint".to_utf8_buffer())
 	session.reply(2, 200, "aa".to_utf8_buffer())
@@ -418,7 +422,18 @@ func _fetcher_checks() -> void:
 	fetcher = _fetcher(session, 20)
 	fetcher.start(["aa"])
 	OS.delay_msec(40)
-	_check(fetcher.poll() and fetcher.error.contains("no complete response within 20 ms") and session.cancelled == [1], "the timeout cancels: " + fetcher.error)
+	_check(not fetcher.poll() and session.cancelled.is_empty(), "the fetcher waits for the session beyond the old deadline")
+	session.replies.append({"id": 1, "error": "resource reply: stalled"})
+	_check(fetcher.poll() and fetcher.error.begins_with("resource-unavailable") and fetcher.error.contains("resource reply: stalled")
+		and session.cancelled.is_empty(), "the session reports the timeout: " + fetcher.error)
+
+	session = Session.new()
+	session.refuse_request = true
+	fetcher = _fetcher(session, 20)
+	fetcher.start(["aa"])
+	_check(not fetcher.poll(), "a GET the session could not start still waits")
+	OS.delay_msec(40)
+	_check(fetcher.poll() and fetcher.error.contains("no complete response within 20 ms") and session.cancelled.is_empty(), "a GET the session could not start times out: " + fetcher.error)
 
 	# A late reply to a cancelled or replaced request is not the new one's.
 	session = Session.new()
