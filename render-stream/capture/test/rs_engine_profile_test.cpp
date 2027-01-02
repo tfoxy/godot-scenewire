@@ -90,8 +90,7 @@ int main() {
             !grc::kGodot472.canvas_entry_mirroring && !grc::kGodot472Fork.canvas_entry_mirroring,
         "only 4.1.1 keeps the mirroring on the canvas's child entry");
   check(rigid3d_refusal(kGodot411, 1).empty(), "rigid3d v1 on 4.1.1");
-  check(rigid3d_refusal(kGodot411, 3) == "rigid3d version 3 is not supported on engine 4.1.1",
-        "rigid3d v3 on 4.1.1");
+  check(rigid3d_refusal(kGodot411, 3).empty(), "rigid3d v3 on 4.1.1");
   check(canvas2d_refusal(kGodot411, 1) == "canvas2d is not supported on engine 4.1.1" &&
             canvas2d_refusal(kGodot411, 0).empty() && canvas2d_refusal(kGodot451, 3).empty() &&
             canvas2d_refusal(kGodot472, 3).empty(), "canvas2d by engine");

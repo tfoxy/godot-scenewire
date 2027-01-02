@@ -367,13 +367,13 @@ func _move(node: Node3D, notifications: bool) -> void:
 func _interpolate(subject: Node3D, enabled: bool) -> void:
 	# Isolate the selected node. In the mount case the child itself is
 	# explicitly off, but it still receives its parent's interpolated pose.
-	physics_interpolation = false
+	# Set by name and number: Godot 4.1 has neither the properties nor the constants.
+	set("physics_interpolation", false)
 	for node in [camera, mount, meshes[0], meshes[1]]:
-		node.physics_interpolation_mode = (Node.PHYSICS_INTERPOLATION_MODE_OFF
-				if enabled else Node.PHYSICS_INTERPOLATION_MODE_INHERIT)
+		node.set("physics_interpolation_mode", 2 if enabled else 0)  # Off or inherit.
 	if enabled:
-		subject.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_ON
-		physics_interpolation = true
+		subject.set("physics_interpolation_mode", 1)  # On.
+		set("physics_interpolation", true)
 
 
 # Keep the window and logical sizes at 640x360 while the drawn picture grows.
@@ -381,8 +381,8 @@ func _scale(mode: Window.ContentScaleMode) -> void:
 	var scaled := mode != Window.CONTENT_SCALE_MODE_DISABLED
 	root.content_scale_size = Vector2i(1280, 720) if scaled else Vector2i(640, 360)
 	root.content_scale_factor = 2.0 if scaled else 1.0
-	root.content_scale_stretch = (Window.CONTENT_SCALE_STRETCH_INTEGER if scaled
-			else Window.CONTENT_SCALE_STRETCH_FRACTIONAL)
+	# Integer or fractional. Godot 4.1 has no such property and ignores this.
+	root.set("content_scale_stretch", 1 if scaled else 0)
 	root.content_scale_mode = mode
 
 
@@ -466,7 +466,24 @@ func _cases(other: SubViewport, replacement: Camera3D) -> Array:
 	var environment := Environment.new()
 	environment.background_mode = Environment.BG_COLOR
 	environment.background_color = Color.GREEN
-	return [
+	# Godot 4.1 has no compositor and no physics interpolation in 3D, and headless it drops the
+	# LODs of a mesh.
+	var later := []
+	if Engine.get_version_info().hex >= 0x040200:
+		later = [
+			_property(camera, "compositor", ClassDB.instantiate("Compositor"),
+					"unsupported view environment"),
+			_case("surface LOD", target.set_mesh.bind(lod), target.set_mesh.bind(mesh),
+					"expected one surface without LODs"),
+			_property(self, "physics_interpolation", true, "interpolated pose"),
+			_case("camera interpolation", _interpolate.bind(camera, true),
+					_interpolate.bind(camera, false), "interpolated pose"),
+			_case("mesh interpolation", _interpolate.bind(target, true),
+					_interpolate.bind(target, false), "interpolated pose"),
+			_case("parent interpolation", _interpolate.bind(mount, true),
+					_interpolate.bind(mount, false), "interpolated pose"),
+		]
+	return later + [
 		_case("missing camera", root.remove_child.bind(camera), _restore_camera, "missing camera", true),
 		_case("invalid geometry", target.set_mesh.bind(_quad(1, true)), target.set_mesh.bind(mesh),
 				"capture refused view (31)", true),
@@ -488,7 +505,6 @@ func _cases(other: SubViewport, replacement: Camera3D) -> Array:
 		_property(target, "visibility_range_end", 0.5, "unsupported geometry property: visibility_range_end"),
 		_property(camera, "environment", environment, "unsupported view environment"),
 		_property(camera, "attributes", CameraAttributesPractical.new(), "unsupported view environment"),
-		_property(camera, "compositor", Compositor.new(), "unsupported view environment"),
 		_case("other camera", replacement.make_current, camera.make_current,
 				"camera is not current in the root viewport"),
 
@@ -499,8 +515,6 @@ func _cases(other: SubViewport, replacement: Camera3D) -> Array:
 		_case("surface override after base reset", _surface_override.bind(target, material, true),
 				_clear_surface_override.bind(target, material), "surface material override"),
 		_property(mesh, "custom_aabb", AABB(Vector3(1000, 0, 0), Vector3.ONE), "custom mesh bounds"),
-		_case("surface LOD", target.set_mesh.bind(lod), target.set_mesh.bind(mesh),
-				"expected one surface without LODs"),
 		_property(mesh, "shadow_mesh", _quad(0.5), "alternate shadow mesh"),
 		_case("stale bounds", target.set_mesh.bind(_stale_bounds()), target.set_mesh.bind(mesh),
 				"mesh bounds exclude vertices"),
@@ -528,13 +542,6 @@ func _cases(other: SubViewport, replacement: Camera3D) -> Array:
 				"transform notifications disabled", true),
 		_case("mesh notifications", _move.bind(target, false), _move.bind(target, true),
 				"transform notifications disabled"),
-		_property(self, "physics_interpolation", true, "interpolated pose"),
-		_case("camera interpolation", _interpolate.bind(camera, true), _interpolate.bind(camera, false),
-				"interpolated pose"),
-		_case("mesh interpolation", _interpolate.bind(target, true), _interpolate.bind(target, false),
-				"interpolated pose"),
-		_case("parent interpolation", _interpolate.bind(mount, true), _interpolate.bind(mount, false),
-				"interpolated pose"),
 		# These offer a subclass in place of the registered object.
 		_case("SoftBody3D", _use_soft_body.bind(target), _use_mesh.bind(target),
 				"expected exact MeshInstance3D", true, true),

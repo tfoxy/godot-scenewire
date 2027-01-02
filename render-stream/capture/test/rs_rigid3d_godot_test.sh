@@ -1,11 +1,23 @@
 #!/usr/bin/env bash
 # Real root scene, public capture API and a loopback /24 peer in one release template.
+# Usage: rs_rigid3d_godot_test.sh <extension descriptor> [4.5.1|4.1.1]
+# Headless Godot 4.1.1 drops the LODs of a mesh and makes no materials, so the refusals of a mesh
+# with LODs and the case order-unrealized are left out there. The refusals of a compositor and of
+# physics interpolation are left out because that engine has neither in 3D. The cases
+# loader-reload-* are left out because it answers a replacing load of a cached file from the cache
+# and loads nothing. The `settings` cases, except `settings-v3-arm-option`, run on 4.5.1 alone: the
+# capture judges those, not the engine.
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-binary="$HOME/.cache/godot-render-stream/templates/4.5.1-stable/linux_release.x86_64"
 extension="$1"
+engine="${2:-4.5.1}"
+if [[ "$engine" != 4.5.1 && "$engine" != 4.1.1 ]]; then
+	echo "unknown engine $engine" >&2
+	exit 2
+fi
+binary="$HOME/.cache/godot-render-stream/templates/$engine-stable/linux_release.x86_64"
 if [[ ! -x "$binary" ]]; then
-	echo 'SKIP: rigid3d requires the cached 4.5.1 release template'
+	echo "SKIP: rigid3d requires the cached $engine release template"
 	exit 77
 fi
 
@@ -44,7 +56,7 @@ run() {
 	shift
 	mkdir -p "$dir/evidence"
 	"${clean_env[@]}" GRC_MODE=standby GRC_EXTENSION="$extension" GRC_HOOK_LOG=off \
-		GRC_CALIBRATION="$here/../../calibration/godot-4.5.1-stable-linux-release.json" \
+		GRC_CALIBRATION="$here/../../calibration/godot-$engine-stable-linux-release.json" \
 		GRC_EVIDENCE_DIR="$dir/evidence" GRC_LIVE_LISTEN=127.0.0.1:0 GRC_STREAM_VERSION=24 \
 		GRC_ADOPT=arm GRC_ROOT_SIZE=presentation:640x360 "$@" \
 		timeout 30 "$binary" --headless --path "$work" --script "$work/${SCRIPT:-rs_rigid3d_godot_test.gd}" \
@@ -126,13 +138,14 @@ order failure 'a failed capture releases a body that no sent picture names' \
 	GRC_MIRROR_MAX_COMMANDS=8
 order kept 'control: a texture kept in use fails the 404 check'
 order given 'control: a texture given to a material while armed fails the 2D check'
-order unrealized 'materials without a server object before arming put the texture in a 2D table'
+[[ "$engine" == 4.1.1 ]] || order unrealized 'materials without a server object before arming put the texture in a 2D table'
 run v1-registrations GRC_RIGID3D=1 RIGID3D_TEST_CASE=version-1
 grep -Fxq 'verified registrations version-1' "$work/v1-registrations/godot.log"
 
 # Version 3's stream settings, changed by the game after load. Each leg serves a fixed port, so a
 # refused arm can be checked for a listener. Version 1 arms with the same changes.
 settings() {
+	[[ "$engine" != 4.1.1 ]] || return 0
 	local version="$1" setting="$2" text="$3" name="settings-v$1-$2" port turn outcome
 	port="$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
 	run "$name" GRC_RIGID3D="$version" GRC_LIVE_LISTEN="127.0.0.1:$port" GRC_LIVE_AUTH=token \
@@ -154,6 +167,7 @@ done
 # Publishing unfinished textures is refused for version 3 alone, and an arm that sets `hold`
 # starts in the same process. A stream without rigid3d (no GRC_RIGID3D) starts with `publish`.
 settings_pending() {
+	[[ "$engine" != 4.1.1 ]] || return 0
 	local version="$1" name="settings-v$1-GRC_TEXTURE_PENDING" turn outcome mode=()
 	local port
 	port="$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
@@ -211,26 +225,34 @@ for version in 1 3; do
 done
 # Version 1 watches no resource.
 for which in old-changed thread-changed sample-mesh sample-texture register-after-mesh \
-	register-after-texture loader-changed loader-reload-mesh loader-reload-texture capture-gone-changed; do
+	register-after-texture loader-changed capture-gone-changed; do
 	lifetime 3 "$which"
 done
+if [[ "$engine" != 4.1.1 ]]; then
+	lifetime 3 loader-reload-mesh
+	lifetime 3 loader-reload-texture
+fi
 
 run disabled
 grep -Fxq 'verified valid reattachment' "$work/disabled/godot.log"
 grep -Fxq 'verified disabled API' "$work/disabled/godot.log"
 
 run ordinary GRC_RIGID3D=1
-for state in \
+later=()
+if [[ "$engine" != 4.1.1 ]]; then
+	later=(compositor 'surface LOD' physics_interpolation 'camera interpolation' 'mesh interpolation'
+		'parent interpolation')
+fi
+for state in "${later[@]}" \
 	'missing camera' 'invalid geometry' 'front culling' h_offset visible 'other world' \
 	cull_mask shading_mode transparency albedo_texture no_depth_test grow emission_enabled \
-	visibility_range_end environment attributes compositor 'other camera' \
-	'mesh base' custom_aabb 'surface LOD' shadow_mesh 'stale bounds' \
+	visibility_range_end environment attributes 'other camera' \
+	'mesh base' custom_aabb shadow_mesh 'stale bounds' \
 	'surface override' 'surface override after base reset' \
 	disable_3d debug_draw transparent_bg use_xr size content_scale_factor \
 	'canvas_items scaling' 'viewport scaling' \
 	'world environment' fallback_environment camera_attributes visibility_parent 'inherited visibility' \
-	'camera notifications' 'mesh notifications' physics_interpolation 'camera interpolation' 'mesh interpolation' \
-	'parent interpolation' SoftBody3D XRCamera3D 'queued camera' 'queued mesh' 'queued parent'; do
+	'camera notifications' 'mesh notifications' SoftBody3D XRCamera3D 'queued camera' 'queued mesh' 'queued parent'; do
 	grep -Fxq "verified refusal $state" "$work/ordinary/godot.log"
 done
 for property in \

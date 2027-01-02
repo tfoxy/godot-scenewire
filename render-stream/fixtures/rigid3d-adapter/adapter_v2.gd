@@ -20,9 +20,10 @@ extends "adapter.gd"
 ## The caller is responsible for edits that emit no signal, such as a mesh or
 ## texture update made directly through RenderingServer, or an emit_changed()
 ## inside a resource load on another thread, which the engine does not pass on:
-## what was read before the edit is what is sent. teardown() forgets it. As in version 1,
-## overlapping surfaces of different colors in the same plane are also the
-## caller's responsibility.
+## what was read before the edit is what is sent. A mesh embedded in a file can also
+## be read anew in place by a load of that file with CACHE_MODE_REPLACE, without a
+## signal. teardown() forgets what was read. As in version 1, overlapping surfaces
+## of different colors in the same plane are also the caller's responsibility.
 const MAX_OBJECTS := 4
 const MAX_MESHES := 2
 const MAX_TEXTURES := 2
@@ -73,8 +74,8 @@ func notify_changed() -> bool:
 	var meshes: Array[ArrayMesh] = []
 	var textures: Array[ImageTexture] = []
 	var objects := []
-	# Untyped until checked: a freed instance cannot be assigned to a typed variable.
-	for entry: Variant in _meshes:
+	# A freed instance passes this loop, but could not be assigned to a typed variable.
+	for entry in _meshes:
 		reason = _unsupported_object(entry, world)
 		if not reason.is_empty():
 			return _refuse(reason)
@@ -153,7 +154,8 @@ func _unsupported_view() -> String:
 	if root.size != Vector2i(640, 360) or root.get_visible_rect().size != Vector2(640, 360):
 		return "expected 640x360 root"
 	var world := root.find_world_3d()
-	if (_camera.environment != null or _camera.attributes != null or _camera.compositor != null
+	if (_camera.environment != null or _camera.attributes != null
+			or ("compositor" in _camera and _camera.get("compositor") != null)
 			or world.environment != null or world.fallback_environment != null
 			or world.camera_attributes != null):
 		return "unsupported view environment"
@@ -196,7 +198,9 @@ func _unsupported_object(instance: Variant, world: World3D) -> String:
 		return "custom mesh bounds"
 	if mesh.shadow_mesh != null:
 		return "alternate shadow mesh"
-	if (node.skin != null or node.get_skin_reference() != null
+	# Godot 4.1 does not expose a skin that only the engine still holds, so that is not refused.
+	if (node.skin != null
+			or (node.has_method("get_skin_reference") and node.call("get_skin_reference") != null)
 			or (not node.skeleton.is_empty()
 				and node.get_node_or_null(node.skeleton) is Skeleton3D)):
 		return "skinned mesh"
@@ -220,7 +224,7 @@ func _unsupported_material(material: StandardMaterial3D) -> String:
 	var color := material.albedo_color
 	if color.a != 1.0:
 		return "translucent albedo color"
-	for component: float in [color.r, color.g, color.b]:
+	for component in [color.r, color.g, color.b]:
 		if not (component >= 0.0 and component <= 1.0):
 			return "albedo color outside 0 to 1"
 	var cutout := material.transparency == BaseMaterial3D.TRANSPARENCY_ALPHA_SCISSOR
@@ -283,19 +287,19 @@ func _read_mesh(mesh: ArrayMesh) -> String:
 			or indices.size() < 3 or indices.size() % 3 != 0):
 		return "mesh vertex or index count"
 	# The comparisons are false for NaN, so it is refused with the infinities.
-	for vertex: Vector3 in vertices:
+	for vertex in vertices:
 		var reach := vertex.abs()
 		if not (reach.x <= 4.0 and reach.y <= 4.0 and reach.z <= 4.0):
 			return "mesh value out of range"
-	for uv: Vector2 in uvs:
+	for uv in uvs:
 		if not (uv.x >= 0.0 and uv.x <= 1.0 and uv.y >= 0.0 and uv.y <= 1.0):
 			return "mesh value out of range"
-	for index: int in indices:
+	for index in indices:
 		if index < 0 or index >= vertices.size():
 			return "mesh value out of range"
 	# A vertex-region update can leave the original culling bounds behind.
 	var bounds := mesh.get_aabb()
-	for vertex: Vector3 in vertices:
+	for vertex in vertices:
 		if not bounds.is_finite() or not bounds.has_point(vertex):
 			return "mesh bounds exclude vertices"
 	_mesh_reads[mesh] = {"vertices": vertices, "uvs": uvs, "indices": indices}
@@ -334,7 +338,7 @@ func _watch(resource: Resource, reason: String) -> void:
 
 # Forgets and stops watching every resource that is not in `used`.
 func _release(reads: Dictionary, used: Array) -> void:
-	for resource: Resource in reads.keys():
+	for resource in reads.keys():
 		if resource not in used:
 			resource.changed.disconnect(_watches[resource].handler)
 			_watches.erase(resource)

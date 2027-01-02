@@ -233,7 +233,7 @@ func _make_scene() -> void:
 	camera.position = Vector3(0, 0, 4)
 	root.add_child(camera)
 	camera.make_current()
-	image = Image.create_empty(4, 4, false, Image.FORMAT_RGBA8)
+	image = Image.create(4, 4, false, Image.FORMAT_RGBA8)
 	image.fill(Color.WHITE)
 	texture = ImageTexture.create_from_image(image)
 	plate = _quad(1.0)
@@ -412,7 +412,7 @@ func _new_plate() -> Resource:
 
 
 func _new_texture() -> Resource:
-	var other := Image.create_empty(4, 4, false, Image.FORMAT_RGBA8)
+	var other := Image.create(4, 4, false, Image.FORMAT_RGBA8)
 	other.fill(Color.RED)
 	return ImageTexture.create_from_image(other)
 

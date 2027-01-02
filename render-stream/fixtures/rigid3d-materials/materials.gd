@@ -153,7 +153,7 @@ func _start() -> void:
 func _parse_arguments() -> bool:
 	var pose_seen: bool = false
 	var state_seen: bool = false
-	for arg: String in OS.get_cmdline_user_args():
+	for arg in OS.get_cmdline_user_args():
 		if arg == "--local-input" and not _local_input:
 			_local_input = true
 		elif arg.begins_with("--start-state=") and not state_seen:
@@ -167,7 +167,7 @@ func _parse_arguments() -> bool:
 			if parts.size() != 6:
 				return false
 			var limits: Array[float] = [8.0, 8.0, 8.0, 180.0, 89.0, 180.0]
-			for i: int in range(parts.size()):
+			for i in range(parts.size()):
 				if not parts[i].is_valid_float():
 					return false
 				var value: float = parts[i].to_float()
@@ -215,8 +215,8 @@ func _build_scene() -> void:
 func _make_texture() -> ImageTexture:
 	var side: int = 4 * BLOCK_PIXELS
 	var pixels: PackedByteArray = PackedByteArray()
-	for y: int in range(side):
-		for x: int in range(side):
+	for y in range(side):
+		for x in range(side):
 			pixels.append_array(PackedByteArray(BLOCKS[y / BLOCK_PIXELS][x / BLOCK_PIXELS]))
 	return ImageTexture.create_from_image(
 			Image.create_from_data(side, side, false, Image.FORMAT_RGBA8, pixels))
@@ -266,8 +266,8 @@ func _make_object(recipient: String, origin: Vector3) -> MeshInstance3D:
 	instance.mesh = _plate
 	instance.position = origin
 	var holes: Array[CollisionShape3D] = []
-	for block_row: int in range(4):
-		for column: int in range(4):
+	for block_row in range(4):
+		for column in range(4):
 			var area: Area3D = Area3D.new()
 			area.input_ray_pickable = true
 			area.input_capture_on_drag = false
@@ -291,10 +291,10 @@ func _make_object(recipient: String, origin: Vector3) -> MeshInstance3D:
 func _write_content() -> void:
 	var arrays: Array = _plate.surface_get_arrays(0)
 	var vertices: Array = []
-	for vertex: Vector3 in arrays[Mesh.ARRAY_VERTEX]:
+	for vertex in arrays[Mesh.ARRAY_VERTEX]:
 		vertices.append(_vec3(vertex))
 	var uvs: Array = []
-	for uv: Vector2 in arrays[Mesh.ARRAY_TEX_UV]:
+	for uv in arrays[Mesh.ARRAY_TEX_UV]:
 		uvs.append(_point2(uv))
 	var image: Image = _texture.get_image()
 	if image == null or image.get_format() != Image.FORMAT_RGBA8:
@@ -350,7 +350,7 @@ func _apply_state(target: String) -> void:
 func _set_material(instance: MeshInstance3D, recipient: String, override: Material) -> void:
 	instance.material_override = override
 	var textured: bool = override != null and (override == _textured_a or override == _textured_b)
-	for collider: CollisionShape3D in _hole_boxes[recipient]:
+	for collider in _hole_boxes[recipient]:
 		collider.disabled = textured
 
 
@@ -431,7 +431,7 @@ func _object_row(instance: MeshInstance3D, recipient: String) -> Variant:
 			kind = "cutout"
 	var tint: Color = material.albedo_color
 	var holes_pickable: bool = true
-	for collider: CollisionShape3D in _hole_boxes[recipient]:
+	for collider in _hole_boxes[recipient]:
 		holes_pickable = holes_pickable and not collider.disabled
 	return {
 		"pose": _node_pose(instance),
@@ -458,7 +458,7 @@ func _process(_delta: float) -> void:
 		return
 	if _version == 0:
 		return
-	for command: String in CONTROLS:
+	for command in CONTROLS:
 		if _take_control(command):
 			_run_control(command)
 			if _failed:

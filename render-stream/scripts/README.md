@@ -300,14 +300,13 @@ bash render-stream/scripts/validate-increment.sh [--base main] [--out DIR] \
   The default host is Godot 4.5.1. With capture and the receiver extension built, run
   `bash render-stream/scripts/run-rigid3d-live.sh --host 4.1.1 <out> [run ...]` to use the cached
   Godot 4.1.1 editor and release template with the same 4.8 receiver. It defaults to cases
-  `1`, `3`, `3g`, `5`, `6` and `6l`. In `6` and `6l`, for 4.1.1 only, the host stops drawing before the
+  `1`, `2m`, `3`, `3g`, `4`, `5`, `6` and `6l`. In `6` and `6l`, for 4.1.1 only, the host stops drawing before the
   player joins, by the render loop switch and in low-processor mode. Case `5` checks the initial boxes and HUD with a turned camera and no
-  clicks. Cases `2m` and `4` use rigid3d version 3 and require the
-  4.5.1 host.
+  clicks. Cases `2m` and `4` use rigid3d version 3.
   Outside hosted CI the check then runs `b`: the browser client in the pinned Chromium, with real mouse
   clicks while a texture is late, the picture's connection is cut or the graphics context is lost, and after
   a reload. Its control `bx` clicks on another object than planned and has to end with "wrong pick". Run
-  one alone with `bash render-stream/scripts/run-rigid3d-live.sh <out> b`; both need the 4.5.1 host.
+  one alone with `bash render-stream/scripts/run-rigid3d-live.sh [--host 4.1.1] <out> b`.
 - `input-godot` runs the input addon's Godot self-tests (`pnpm test:input-godot`).
 - `canvas-pixel` builds the canvas-items test wasm and runs
   `render-stream/web/canvas-pixel/test/canvasItemsProgramPixel.test.ts` with

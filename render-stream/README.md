@@ -230,7 +230,7 @@ Not supported on 4.1.1:
 | What                                                 | What happens                                                                                          |
 | ---------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
 | A renderer on its own thread                         | refused as `render-thread-separate`                                                                   |
-| `GRC_RIGID3D` version 3, `GRC_CANVAS2D`              | refused by name                                                                                       |
+| `GRC_CANVAS2D`                                       | refused by name                                                                                       |
 | MultiMeshes and particles in the 2D canvas           | the item is reported as `unsupported-op`, and the rest of the stream continues                        |
 | Meshes with 3D positions or normals in the 2D canvas | refused as `mesh-format`                                                                              |
 | Shaders and materials under `--headless`             | the engine creates none there: items are sent without them, and no error is given                     |

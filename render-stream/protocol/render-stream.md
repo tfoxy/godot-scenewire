@@ -142,7 +142,7 @@ explicitly enable rigid3d with one version and accepts only that value, with no
 downgrade to another. A duplicate field, wrong type or version, incompatible
 offer, missing echo, echo of another version or unsolicited grant is a
 terminal negotiation error. The host capture runs versions 1 and 3 on Godot 4.5.1
-and version 1 alone on the supported official 4.1.1 build. With another version or
+and on the supported official 4.1.1 build. With another version or
 engine it refuses to arm, because rigid3d was not tested there. Mono and custom builds of 4.5.1 count as 4.5.1 and were not tested with rigid3d.
 Receivers run it on the built-in WebSocket carrier alone, and refuse a
 WebTransport setting with it.

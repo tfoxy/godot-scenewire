@@ -322,7 +322,7 @@ inline constexpr EngineProfile kGodot411{
     .allow_pre_canvas2d_record = false,
     .absent_slots = kGodot411AbsentSlots,
     .canvas_storage_refusal = "engine-not-examined",
-    .max_rigid3d_version = 1,
+    .max_rigid3d_version = 3,
     .canvas2d = false,
     .legacy_scene_api = true,
     .gdscript_warning_ignore_start = false,

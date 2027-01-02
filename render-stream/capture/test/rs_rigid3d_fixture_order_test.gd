@@ -119,7 +119,7 @@ func _run() -> void:
 		return
 
 	var picture := {}
-	for state: String in ORDERS[kind]:
+	for state in ORDERS[kind]:
 		if not _apply(state):
 			return
 		if not picture.is_empty():
@@ -253,7 +253,7 @@ func _texture_body(width: int, height: int, data: PackedByteArray) -> PackedByte
 	var meta := ('{"type":"texture-2d","format":"RGBA8","width":%d,"height":%d,' % [width, height]
 			+ '"mipmaps":false,"data_bytes":%d}' % data.size()).to_ascii_buffer()
 	var body := PackedByteArray([0x47, 0x52, 0x54, 0x31, 0x0d, 0x0a, 0x1a, 0x0a])
-	for part: PackedByteArray in [meta, data]:
+	for part in [meta, data]:
 		body.append_array(PackedInt32Array([part.size()]).to_byte_array())
 		body.append_array(part)
 	return body
@@ -261,7 +261,7 @@ func _texture_body(width: int, height: int, data: PackedByteArray) -> PackedByte
 
 # Draws a one-color 2D texture and returns the name its body has.
 func _draw_2d(width: int, height: int, color: Color) -> String:
-	var image := Image.create_empty(width, height, false, Image.FORMAT_RGBA8)
+	var image := Image.create(width, height, false, Image.FORMAT_RGBA8)
 	image.fill(color)
 	var sprite := Sprite2D.new()
 	sprite.texture = ImageTexture.create_from_image(image)
@@ -467,7 +467,7 @@ func _drain() -> bool:
 func _named_in_2d(picture: Dictionary) -> String:
 	if picture.text.contains(texture_name):
 		return "a 2D table names the texture's hash"
-	for entry: Dictionary in picture.meta.get("textures", []):
+	for entry in picture.meta.get("textures", []):
 		if entry.width == 64 and entry.height == 64:
 			return "the 2D texture table holds a 64x64 texture: %s" % [entry]
 	return ""

@@ -30,7 +30,7 @@ host_profile() {
 			host_extension="$build/render_stream_capture_4_1.gdextension"
 			host_import=(--editor --quit)
 			host_fps=()
-			host_runs=(1 3 3g 5 6 6l)
+			host_runs=(1 2m 3 3g 4 5 6 6l)
 			;;
 		*) usage ;;
 	esac
@@ -165,10 +165,10 @@ if [[ ${1:-} != --batch ]]; then
 	shift
 	if (( $# == 0 )); then set -- "${host_runs[@]}"; fi
 	for run in "$@"; do
-		if [[ $host_engine == 4.5.1 && $run =~ ^bx?$ ]]; then continue; fi
+		if [[ $run =~ ^bx?$ ]]; then continue; fi
 		[[ $run == [13456] || $run == 2m || $run == 3g || $run == 6l ]] || { echo "unknown run $run" >&2; exit 2; }
 		if [[ " ${host_runs[*]} " != *" $run "* ]]; then
-			echo "run $run: not for Godot $host_engine (2m and 4 need rigid3d version 3, 6 and 6l test 4.1.1)" >&2
+			echo "run $run: not for Godot $host_engine (6 and 6l test 4.1.1)" >&2
 			exit 2
 		fi
 	done

@@ -207,7 +207,7 @@ func _cutout(albedo: Texture2D, color := Color.WHITE) -> StandardMaterial3D:
 
 func _image(width: int, height: int, format: Image.Format = Image.FORMAT_RGBA8,
 		mipmaps := false) -> ImageTexture:
-	var image := Image.create_empty(width, height, mipmaps, format)
+	var image := Image.create(width, height, mipmaps, format)
 	image.fill(Color(1, 0.5, 0))
 	image.set_pixel(0, 0, Color(0, 1, 0))
 	return ImageTexture.create_from_image(image)
@@ -246,7 +246,7 @@ func _last() -> Dictionary:
 # One row per object of the last view: mesh, color, texture.
 func _rows() -> Array:
 	var rows := []
-	for object: Dictionary in _last().get("objects", []):
+	for object in _last().get("objects", []):
 		rows.append([object.mesh, object.color, object.texture])
 	return rows
 
@@ -415,7 +415,7 @@ func _changed_signals() -> bool:
 # The connections of the adapter alone: the mesh's instances watch it too.
 func _watchers(resource: Resource) -> int:
 	var count := 0
-	for connection: Dictionary in resource.changed.get_connections():
+	for connection in resource.changed.get_connections():
 		var handler: Callable = connection.callable
 		if handler.get_object() == adapter:
 			count += 1
@@ -443,7 +443,7 @@ func _thread_signals() -> bool:
 	b.material_override = null
 	if not _expect(adapter.register_view(camera, listed), "textured: " + adapter.last_refusal):
 		return false
-	for row: Array in [["texture changed", texture], ["mesh changed", plate]]:
+	for row in [["texture changed", texture], ["mesh changed", plate]]:
 		var reason: String = row[0]
 		var resource: Resource = row[1]
 		if not _expect(adapter.notify_changed() and _watchers(texture) == 1
@@ -647,8 +647,6 @@ func _refusals() -> bool:
 		_shape(_mesh(_altered(Mesh.ARRAY_VERTEX, 0, Vector3(4.5, 0, 0))), values),
 		_shape(_mesh(_altered(Mesh.ARRAY_TEX_UV, 0, Vector2(1.5, 0))), values),
 		_shape(_mesh(_altered(Mesh.ARRAY_INDEX, 0, 8)), values),
-		_shape(_mesh(_plate_arrays(), Mesh.PRIMITIVE_TRIANGLES,
-				{1.0: PackedInt32Array([0, 1, 2])}), "expected one surface without LODs"),
 		_shape(_stale_bounds(), "mesh bounds exclude vertices"),
 		_property(plate, "shadow_mesh", _mesh(_plate_arrays()), "alternate shadow mesh"),
 		_property(plate, "custom_aabb", AABB(Vector3.ZERO, Vector3.ONE), "custom mesh bounds"),
@@ -674,6 +672,10 @@ func _refusals() -> bool:
 		_property(camera, "fov", 60.0, "capture refused view (31)"),
 		_property(b, "scale", Vector3(2, 1, 1), "capture refused view (31)"),
 	]
+	# Headless Godot 4.1 drops the LODs of a mesh, so there is nothing to refuse.
+	if Engine.get_version_info().hex >= 0x040200:
+		cases.append(_shape(_mesh(_plate_arrays(), Mesh.PRIMITIVE_TRIANGLES,
+				{1.0: PackedInt32Array([0, 1, 2])}), "expected one surface without LODs"))
 	for row in cases:
 		if not _refusal(row[0], row[1], row[2]):
 			return false
