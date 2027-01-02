@@ -60,8 +60,9 @@ pub struct ParticleBuffers {
     pub freed_total: u64,
     pub emits_total: u64,
     pub emits_dropped: u64,
-    /// Moves whenever an emitter gains or loses its buffer (an applier re-lowers the items that
-    /// draw it: the draw is skipped until the first buffer arrives).
+    /// Moves whenever an emitter gains or loses its buffer, or gets one of another length (an
+    /// applier re-lowers the items that draw it: the draw is skipped until a buffer of the present
+    /// amount arrives).
     pub membership: u64,
     /// Emitters [`describe`] suspended: their process material keys from shader code a live
     /// client has not got (still loading, or unavailable). They hold no buffer (not drawn) and
@@ -121,7 +122,8 @@ impl ParticleBuffers {
             self.membership += 1;
         }
         let e = self.map.entry(id).or_default();
-        if e.gpu {
+        // Another length can make the emitter drawable, or not (`particles_drawable`).
+        if e.gpu || e.floats.len() != floats.len() {
             self.membership += 1;
         }
         e.gpu = false;

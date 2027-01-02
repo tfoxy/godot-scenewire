@@ -315,14 +315,7 @@ impl lower::Tables for TableView<'_> {
         let p = self.state.particles.get(&id)?;
         let mesh = particles_mesh(self.state, id);
         let amount = p.amount.max(0) as usize;
-        let drawable = p.status == EntryStatus::Ok
-            && p.mode == crate::state::ParticlesMode::D2
-            && mesh.is_some()
-            && self
-                .payloads
-                .particles
-                .get(id)
-                .is_some_and(|b| b.gpu || b.floats.len() == amount * particles::PT_INSTANCE_FLOATS);
+        let drawable = particles_drawable(self.state, self.payloads, p);
         let aabb = p.floats.as_ref().map(|f| f.custom_aabb).unwrap_or([0.0; 6]);
         let rect = [aabb[0], aabb[1], aabb[3], aabb[4]];
         let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -340,6 +333,19 @@ impl lower::Tables for TableView<'_> {
             key: h.finish(),
         })
     }
+}
+
+/// Whether emitter `p` draws: it has a mesh, and a simulated buffer of its present `amount`.
+pub(super) fn particles_drawable(
+    state: &ResolvedState,
+    store: &PayloadStore,
+    p: &crate::state::Particles,
+) -> bool {
+    let floats = p.amount.max(0) as usize * particles::PT_INSTANCE_FLOATS;
+    p.status == EntryStatus::Ok
+        && p.mode == crate::state::ParticlesMode::D2
+        && particles_mesh(state, p.id).is_some()
+        && store.particles.get(p.id).is_some_and(|b| b.gpu || b.floats.len() == floats)
 }
 
 /// PM6b: an emitter's first draw pass mesh (GLES3 draws `particles_get_draw_pass_mesh(p, 0)`).

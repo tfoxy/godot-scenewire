@@ -1066,8 +1066,8 @@ enum ResourceWatch {
         id: Id,
         surfaces: Vec<(Option<Hash>, Option<[usize; 2]>)>,
     },
-    /// An emitter is left out until its first buffer: its program can still link, or its
-    /// preprocess can still run. `None` when no buffer is to be expected.
+    /// An emitter is left out until a buffer of its present amount: its program can still link,
+    /// or its preprocess can still run. `None` when none is to be expected, or it cannot draw.
     Particles { id: Id, ready: Option<bool> },
 }
 
@@ -1099,18 +1099,19 @@ impl ResourceWatch {
     }
 
     fn particles(state: &ResolvedState, store: &PayloadStore, id: Id) -> Self {
-        let ready = if store.particles.get(id).is_some() {
-            Some(true)
-        } else {
-            state
-                .particles
-                .get(&id)
-                .filter(|p| {
-                    p.emitting
-                        && p.status == crate::state::EntryStatus::Ok
-                        && p.mode == crate::state::ParticlesMode::D2
-                })
-                .map(|_| false)
+        // Waited for only when a buffer is all that is missing, and one of the present `amount`.
+        let ready = match state.particles.get(&id) {
+            Some(p) if super::table_view::particles_drawable(state, store, p) => Some(true),
+            Some(p)
+                if p.emitting
+                    && p.amount > 0
+                    && p.status == crate::state::EntryStatus::Ok
+                    && p.mode == crate::state::ParticlesMode::D2
+                    && super::table_view::particles_mesh(state, id).is_some() =>
+            {
+                Some(false)
+            }
+            _ => None,
         };
         Self::Particles { id, ready }
     }

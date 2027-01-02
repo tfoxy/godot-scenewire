@@ -3456,3 +3456,58 @@ fn static_background_refresh_does_not_wait_for_refused_particles() {
     }
     assert_eq!(a.static_cache.stats(P).unwrap().bakes, 2);
 }
+
+/// A simulation's buffer counts only at the emitter's present `amount`: a picture made between a
+/// change of it and the next buffer would keep no emitter. One that cannot draw is not waited for.
+#[test]
+fn static_picture_waits_for_particles_of_the_present_amount() {
+    use super::particles::PT_INSTANCE_FLOATS as N;
+    let none = TxDelta::default();
+    // The amount changes as the picture is made again, or while the old one is still held.
+    for held in [false, true] {
+        let (mut s, mut store) = emitter_scene();
+        store.particles.set(9, &[1.0; 4 * N]);
+        let mut a = applier();
+        cache(&mut a, &[P]);
+        let mut drawn = Vec::new();
+        let mut apply = |a: &mut Applier, s: &ResolvedState, d: &TxDelta, store: &PayloadStore| {
+            a.apply(s, d, store);
+            if let Some((list, _)) = a.surfaces.as_ref().and_then(|set| set.passes().next()) {
+                // Less the four instances of the scene's multimesh.
+                drawn.push(list.instances.len() - 4);
+            }
+            consume(a);
+        };
+        apply(&mut a, &s, &full_delta(&s), &store);
+        s.particles.get_mut(&9).unwrap().amount = 6;
+        let changed = TxDelta {
+            particles_upserted: vec![9],
+            ..TxDelta::default()
+        };
+        if held {
+            store.particles.set(9, &[1.0; 6 * N]);
+            apply(&mut a, &s, &changed, &store);
+        }
+        assert!(a.invalidate_static(P));
+        apply(&mut a, &s, if held { &none } else { &changed }, &store);
+        store.particles.set(9, &[1.0; 6 * N]);
+        for _ in 0..3 {
+            apply(&mut a, &s, &none, &store);
+        }
+        assert_eq!(drawn, [4, 6], "held: {held}");
+    }
+
+    for no_mesh in [false, true] {
+        let (mut s, store) = emitter_scene();
+        let e = s.particles.get_mut(&9).unwrap();
+        if no_mesh {
+            e.draw_passes.clear();
+        } else {
+            e.amount = 0;
+        }
+        let mut a = applier();
+        cache(&mut a, &[P]);
+        a.apply(&s, &full_delta(&s), &store);
+        assert_eq!(a.static_cache.stats(P).unwrap().bakes, 1, "no mesh: {no_mesh}");
+    }
+}

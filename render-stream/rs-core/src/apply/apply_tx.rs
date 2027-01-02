@@ -573,6 +573,9 @@ impl Applier {
             && (!delta.skeletons_upserted.is_empty()
                 || !delta.skeletons_removed.is_empty()
                 || !delta.items_upserted.is_empty());
+        // A released multimesh or emitter was not checked while a picture held it.
+        let membership_changed =
+            reconcile || payloads.particles.membership != self.pt_membership;
         let dep_mesh_changed = check_skin
             || !delta.meshes_upserted.is_empty()
             || !delta.meshes_removed.is_empty()
@@ -581,8 +584,7 @@ impl Applier {
             || !delta.multimeshes_removed.is_empty()
             || !delta.particles_upserted.is_empty()
             || !delta.particles_removed.is_empty()
-            || payloads.particles.membership != self.pt_membership;
-        let membership_changed = payloads.particles.membership != self.pt_membership;
+            || membership_changed;
         self.pt_membership = payloads.particles.membership;
         // A texture-table change can turn a skipped draw white without changing residency.
         let dep_texture_changed =
