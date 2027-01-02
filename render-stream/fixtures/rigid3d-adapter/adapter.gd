@@ -56,7 +56,8 @@ var _material_defaults := StandardMaterial3D.new()
 var _geometry_defaults := {}
 # The number of this adapter's registration, 0 when it has none.
 var _view_number := 0
-# Keeps the script of the static _clear_view alive for a deferred call.
+# This file's script, also for a subclass, whose script does not count the static functions
+# it inherits as its own. Keeps the static _clear_view alive for a deferred call.
 var _script: Script
 
 
@@ -68,13 +69,16 @@ func _init(capture: Object) -> void:
 		capture = Engine.get_singleton("RenderStreamCapture")
 	_capture = capture
 	_script = get_script()
+	while _script.get_base_script() != null:
+		_script = _script.get_base_script()
 
 
 # Freed without teardown(). `self` is null here, as nothing can reference a dying
-# object, so only members and static functions work.
+# object, so only members and static functions work. Godot 4.1 makes a plain call of a
+# static function through `self`, so the call goes through the script.
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_PREDELETE and _view_number > 0:
-		_clear_view(_capture, _view_number, _script)
+		_script.call("_clear_view", _capture, _view_number, _script)
 
 
 func register_view(camera: Variant, meshes: Array) -> bool:
@@ -203,8 +207,10 @@ func _accept_view(result: int) -> bool:
 		# Accepted on the main thread only. The connection stays for the life of
 		# the process: it holds no object, and the tree is freed before scripts.
 		var tree := Engine.get_main_loop() as SceneTree
-		if not tree.process_frame.is_connected(_run_queued):
-			tree.process_frame.connect(_run_queued)
+		# Made from the script: Godot 4.1 binds a static function named alone to `self`.
+		var run_queued := Callable(_script, "_run_queued")
+		if not tree.process_frame.is_connected(run_queued):
+			tree.process_frame.connect(run_queued)
 		_view_number = _capture.get_meta(VIEW_NUMBER, 0) + 1
 		_capture.set_meta(VIEW_NUMBER, _view_number)
 		last_refusal = ""
@@ -233,12 +239,12 @@ func _give_up() -> int:
 # a freed object at the call, before is_instance_valid can judge it.
 static func _clear_view(capture: Variant, number: int, keep: Script) -> void:
 	if OS.get_thread_caller_id() != OS.get_main_thread_id():
-		_queue(_clear_view.bind(capture, number, keep))
+		_queue(Callable(keep, "_clear_view").bind(capture, number, keep))
 		return
 	if (not is_instance_valid(capture) or capture.get_meta(VIEW_NUMBER, 0) != number
 			or capture.call("set_rigid3d_view", {}) != 44):
 		return
-	_clear_view.bind(capture, number, keep).call_deferred()
+	Callable(keep, "_clear_view").bind(capture, number, keep).call_deferred()
 
 
 # Leaves a call for the main thread. call_deferred cannot do that: a thread that
