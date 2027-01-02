@@ -167,6 +167,39 @@ fn static_cache_z_interleaving_reconciles_to_live() {
     assert_eq!(a.surfaces.as_ref().unwrap().freed().len(), 1);
 }
 
+/// The message that breaks a cached range also changes an item of a viewport: the apply that
+/// starts again without the range still brings that change to the viewport's pass.
+#[test]
+fn a_message_that_releases_a_cached_range_reaches_the_viewports() {
+    use super::surface_tests::{canvas, item, on, rect, surface, tex_rect, texture};
+    let mut s = prefix();
+    s.canvases.insert(2, canvas(2, false, vec![200]));
+    s.items.insert(200, item(200, on(2), rect([2.0, 2.0, 8.0, 8.0])));
+    s.textures
+        .insert(100, texture(100, TextureKind::Viewport, Some(5), None));
+    s.viewports.insert(5, surface(5, 0, &[2], [32, 16]));
+    s.items.get_mut(&C2).unwrap().z_index = 2;
+    let q = s.items.get_mut(&Q).unwrap();
+    q.z_index = 3;
+    q.commands = tex_rect(100, [300.0, 10.0, 20.0, 20.0]);
+    let mut a = run(&s, true, false, Format::Rgba8);
+    assert!(a.static_render.bakes.contains_key(&P));
+    consume(&mut a);
+    s.items.get_mut(&Q).unwrap().z_index = 1;
+    s.items.get_mut(&200).unwrap().xform[4] = 7.0;
+    a.apply(
+        &s,
+        &TxDelta {
+            items_upserted: vec![Q, 200],
+            ..TxDelta::default()
+        },
+        &payloads::PayloadStore::default(),
+    );
+    assert!(a.static_render.bakes.is_empty());
+    let pass = |a: &Applier| a.surfaces.as_ref().unwrap().applier(5).unwrap().list.items.clone();
+    assert_eq!(pass(&a), pass(&run(&s, false, false, Format::Rgba8)));
+}
+
 #[test]
 fn static_cache_override_removal_releases_surface() {
     let s = prefix();

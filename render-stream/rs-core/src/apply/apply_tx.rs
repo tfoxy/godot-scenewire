@@ -965,6 +965,10 @@ impl Applier {
                 || self.static_range_invalidated(state)
             {
                 self.static_render.reentry = true;
+                // The root has taken the changes; the viewports, which follow it, have not.
+                if !state.viewports.is_empty() && self.static_render.reentry_delta.is_none() {
+                    self.static_render.reentry_delta = Some(delta.clone());
+                }
                 self.apply(state, &TxDelta::default(), payloads);
                 self.static_render.reentry = false;
                 return &self.stats;
@@ -992,7 +996,8 @@ impl Applier {
         if self.surface.is_none() && (self.surfaces.is_some() || !state.viewports.is_empty()) {
             self.settle_cover_for_surfaces();
             // Each surface applier's apply adds to the same phases as the root's.
-            self.apply_surfaces(state, delta, payloads);
+            let held = self.static_render.reentry_delta.take();
+            self.apply_surfaces(state, held.as_ref().unwrap_or(delta), payloads);
         }
         &self.stats
     }

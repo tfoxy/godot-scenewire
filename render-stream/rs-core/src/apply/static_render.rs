@@ -22,6 +22,8 @@ pub(super) struct StaticRender {
     pub op_owners: Vec<Id>,
     pub order_offset: u32,
     pub reentry: bool,
+    /// The changes of an apply that started again without a cached range, for the viewports.
+    pub reentry_delta: Option<TxDelta>,
     pub environments: IdMap<InheritedEnvironment>,
     pub environment_invalidated: bool,
     pub released: bool,
