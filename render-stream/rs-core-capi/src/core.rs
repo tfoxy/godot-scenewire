@@ -479,7 +479,7 @@ impl Core {
             let mut bufs = DecodeBufs::default();
             let mut tx = TxMeta::default();
             // The world block's layout is the grant's.
-            tx.expect_rigid3d_materials(self.rigid3d_missing());
+            tx.expect_rigid3d(self.rigid3d_offered.unwrap_or(0));
             meta::decode_record(record, offset, wire::LATEST, &mut bufs, &mut tx).is_err()
         };
         let parsed: Option<serde_json::Value> = wire::frame(record, offset)
@@ -753,7 +753,7 @@ impl Core {
                 // Decode before replacing a picture or holding a patch. This enforces credit
                 // and validates worlds even for patches that will be skipped during recovery.
                 let mut tx = TxMeta::default();
-                tx.expect_rigid3d_materials(self.rigid3d_missing());
+                tx.expect_rigid3d(self.rigid3d_offered.unwrap_or(0));
                 let result = meta::decode_record(
                     record, offset, wire::LATEST, &mut DecodeBufs::default(), &mut tx,
                 );

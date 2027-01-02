@@ -634,14 +634,19 @@ bool parse_control(const std::string &text, ControlMessage *out, std::string *er
       if (rigid3d && find("receiver")->utf8_bytes > 64) {
         return fail("rigid3d receiver exceeds 64 bytes");
       }
-      // This profile has exactly the required keys plus the final offer.
-      if (rigid3d && (!message.rigid3d || fields.size() != keys.size() + 1 ||
+      // This profile has exactly the required keys plus the final offer, and with version 4 may
+      // have live_coding. Version 4 also takes any window of an ordinary hello.
+      const bool coded = rigid3d == 4 && message.has_live_coding;
+      if (rigid3d && (!message.rigid3d || fields.size() != keys.size() + 1 + coded ||
                       !(message.receiver_kind == "native" ||
-                        (rigid3d == 3 && message.receiver_kind == "gsw-canvas")) ||
+                        (rigid3d >= 3 && message.receiver_kind == "gsw-canvas")) ||
                       message.credit_stage != AckStage::Submitted ||
-                      message.credit_window != 1 || message.presentation_backing_w != 640 ||
-                      message.presentation_backing_h != 360 || message.presentation_css_w != 640 ||
-                      message.presentation_css_h != 360 || message.dpr_milli != 1000 ||
+                      message.credit_window != 1 ||
+                      (rigid3d != 4 &&
+                       (message.presentation_backing_w != 640 ||
+                        message.presentation_backing_h != 360 ||
+                        message.presentation_css_w != 640 || message.presentation_css_h != 360 ||
+                        message.dpr_milli != 1000)) ||
                       message.texture_encodings != "decoded" || message.gpu_formats != "none")) {
         return fail("incompatible rigid3d hello");
       }

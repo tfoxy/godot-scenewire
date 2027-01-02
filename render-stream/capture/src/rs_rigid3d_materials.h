@@ -129,12 +129,13 @@ inline std::shared_ptr<const Mesh> make_mesh(std::span<const std::array<float, 3
   return detail::name_body(Mesh{}, std::move(body), current);
 }
 
-// Level zero of an RGBA8 image, rows from the top. Null when a side is outside 1..256 or the
-// data length is not the image's. `current`: see detail::name_body.
+// Level zero of an RGBA8 image, rows from the top. Null when a side is outside 1..`max_side` or
+// the data length is not the image's. `current`: see detail::name_body.
 inline std::shared_ptr<const Texture> make_texture(std::uint32_t width, std::uint32_t height,
                                                    std::span<const std::uint8_t> rgba,
-                                                   const WorldBlock *current = nullptr) {
-  if (width < 1 || width > kMaxSide || height < 1 || height > kMaxSide ||
+                                                   const WorldBlock *current = nullptr,
+                                                   std::uint32_t max_side = kMaxSide) {
+  if (width < 1 || width > max_side || height < 1 || height > max_side ||
       rgba.size() != std::size_t{4} * width * height) return {};
   Texture texture;
   texture.width = static_cast<std::uint16_t>(width);

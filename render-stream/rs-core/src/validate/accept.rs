@@ -268,7 +268,8 @@ impl Validator {
             return Err(Error::new(
                 "rigid3d-resource",
                 format!(
-                    "record at offset {offset}: a rigid3d 3 session takes no resource inside the stream"
+                    "record at offset {offset}: a rigid3d {} session takes no resource inside the stream",
+                    self.session.rigid3d_version
                 ),
             ));
         }
@@ -788,6 +789,7 @@ impl Validator {
         if self.session.rigid3d {
             self.rigid3d_world = self.tx.rigid3d.take();
             self.rigid3d_named = self.tx.rigid3d_named.take();
+            self.rigid3d_scene = self.tx.rigid3d_scene.take();
         }
         if let Some(registry) = registry {
             self.tween_registry = registry;

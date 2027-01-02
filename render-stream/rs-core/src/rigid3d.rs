@@ -1,13 +1,16 @@
 //! The bounded rigid3d transaction block. Version 1 carries its quads inline; version 3
 //! ([`materials`]) names meshes and textures that are fetched by hash, and may also go to a browser.
+//! Version 4 ([`scene`]) does so for a whole scene, in any window.
 
 use crate::wire::{Error, F32s};
 
 pub mod materials;
 pub mod resources;
+pub mod scene;
 
 pub(crate) const VERSION: u32 = 1;
 pub(crate) const BROWSER_VERSION: u32 = 3;
+pub(crate) const SCENE_VERSION: u32 = 4;
 pub(crate) const SIZE: [i64; 2] = [640, 360];
 const CAMERA_BYTES: usize = 61;
 const MESH_BYTES: usize = 103;
@@ -15,7 +18,7 @@ const MAX_MESHES: usize = 2;
 const TOLERANCE: f64 = 0.0001;
 const INDICES: [u8; 6] = [0, 1, 2, 0, 2, 3];
 
-/// What a version 3 receiver shows for an object whose texture it does not have. An object whose
+/// What a receiver of version 3 or 4 shows for an object whose texture it does not have. An object whose
 /// mesh is missing is left out in both modes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MissingResources {
@@ -35,7 +38,7 @@ impl MissingResources {
     }
 }
 
-/// Global rigid transform with the basis in row-major order.
+/// Global transform with the basis in row-major order. Rigid, except for an object of version 4.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Pose {
     pub basis: [[f32; 3]; 3],
@@ -71,11 +74,14 @@ pub(crate) fn valid_count(count: u64) -> bool {
 }
 
 fn pose(f: F32s<'_>) -> Option<Pose> {
+    rotation(f).filter(|p| p.origin.iter().all(|v| (-32.0..=32.0).contains(v)))
+}
+
+/// A finite origin and a basis that is a rotation.
+fn rotation(f: F32s<'_>) -> Option<Pose> {
     let basis = [f.arr::<3>(0), f.arr::<3>(3), f.arr::<3>(6)];
     let origin = f.arr::<3>(9);
-    if !origin.iter().all(|v| (-32.0..=32.0).contains(v))
-        || !basis.iter().flatten().all(|v| v.is_finite())
-    {
+    if !basis.iter().flatten().chain(&origin).all(|v| v.is_finite()) {
         return None;
     }
     // Do the tolerance checks on the decoded binary32 entries in binary64.

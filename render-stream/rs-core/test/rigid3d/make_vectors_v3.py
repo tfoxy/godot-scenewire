@@ -100,7 +100,8 @@ Q = (name(b"second mesh"), 88)
 U = (name(b"second texture"), 16500, 64, 64)
 
 
-def session(connection, edit=None, host_rect=(0, 0, 640, 360), clear=(0, 0, 0, 1)):
+def session(connection, edit=None, host_rect=(0, 0, 640, 360), clear=(0, 0, 0, 1),
+            final=IDENTITY_2D):
     meta = dict(
         type="session", protocol="render-stream/24", session_id="2" * 32,
         stream=dict(stream_id=f"{connection:032x}", connection=connection,
@@ -142,7 +143,7 @@ def session(connection, edit=None, host_rect=(0, 0, 640, 360), clear=(0, 0, 0, 1
         ("clear_color", "f32", 4, floats(*clear)),
         ("root_canvas_xform", "f32", 4, floats(*IDENTITY_2D)),
         ("host_visible_rect", "f32", 4, floats(*host_rect)),
-        ("host_final_xform", "f32", 4, floats(*IDENTITY_2D)),
+        ("host_final_xform", "f32", 4, floats(*final)),
         ("content_scale_factor", "f32", 4, floats(1)),
     ])
 

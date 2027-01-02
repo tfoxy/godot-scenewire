@@ -79,7 +79,7 @@ class PayloadBytes : public PageBytes {
 };
 using PayloadPtr = std::shared_ptr<const PayloadBytes>;
 // Content hash (64 lowercase hex) -> the complete payload: render-stream-texture/1,
-// render-stream-mesh/1, render-stream-shader/1 or a rigid3d world's render-stream-mesh3d/1.
+// render-stream-mesh/1, render-stream-shader/1 or a rigid3d world's render-stream-mesh3d/1 or /2.
 // a persistent, copy-on-write map
 // (rs_shared_map.h), so a snapshot whose payloads did not move shares the previous one's map, and
 // the serving and budget code walks two maps over their differing chunks only. Its weight() is

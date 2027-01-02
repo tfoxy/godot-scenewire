@@ -132,7 +132,8 @@ void Hub::log_frame(Conn &c, std::uint64_t frame, std::uint64_t now_ns, bool cre
 #endif
 
 namespace {
-// render-stream.md "Session record": what a rigid3d session requires of the host's window.
+// render-stream.md "Session record": what a session of rigid3d version 1 or 3 requires of the
+// host's window.
 bool rigid3d_window(const Session &s) {
   const std::array<std::int32_t, 2> size{640, 360};
   const ViewportInfo &v = s.viewport;
@@ -197,14 +198,14 @@ void Hub::on_frame_shared(std::uint64_t frame, std::uint64_t now_ns,
     }
     if (c.rigid3d) {
       if (transport_->host_closing(c.id)) continue;
-      if (c.state == State::AwaitHello && !rigid3d_window(template_)) {
+      if (c.state == State::AwaitHello && c.rigid3d != 4 && !rigid3d_window(template_)) {
         protocol_error(c, "rigid3d requires a plain 640x360 window and opaque black clear", frame,
                        now_ns);
         continue;
       }
-      // Version 3 sends every body out of band. With an inline threshold above 0 the session
+      // Versions 3 and 4 send every body out of band. With an inline threshold above 0 the session
       // would carry resource records, which its receiver refuses.
-      if (c.state == State::AwaitHello && c.rigid3d == 3 &&
+      if (c.state == State::AwaitHello && c.rigid3d >= 3 &&
           (template_.resources.fetch != Fetch::Http || template_.resources.auth != Auth::Bearer ||
            template_.resources.inline_max_bytes != 0)) {
         protocol_error(c, "rigid3d " + std::to_string(c.rigid3d) +

@@ -366,7 +366,7 @@ struct Session {
   // Set by the host's switch, for live connections and file sinks alike.
   std::optional<Canvas2dInfo> canvas2d;
   int rigid3d = 0;  // The granted version, 0 when off. Live hello grant only.
-  bool rigid3d_missing_solid = false;  // Version 3's missing_resources: solid, else omit.
+  bool rigid3d_missing_solid = false;  // missing_resources of versions 3 and 4: solid, else omit.
   std::optional<PreviewGrant> loading_previews;  // /21 live hello grant only.
   bool client_flipbooks = false;  // Live hello grant only.
   std::string session_id;

@@ -114,7 +114,7 @@ host's `GRC_LIVE_MAX_MESSAGE_BYTES` setting, which defaults to 16 MiB.
 | `client_tweens` | `true`. The host grants it by echoing `true` in the session. |
 | `input_echo` | `true`. The host grants it by echoing `true` in the session. Place it before any preview or flip-book request. |
 | `canvas2d` | The integer `1`, `2` or `3`. It goes where `input_echo` may go, before a `rigid3d`, preview or flip-book request. The host grants it by the session key `canvas2d`. |
-| `rigid3d` | Experimental offer. The value is the integer `1` or `3`, a [Rigid3D world](#rigid3d-world) version. Version 1 is native-only. Place it immediately before the preview and flip-book suffix, or last when that suffix is absent. The host echoes the same value in the session. |
+| `rigid3d` | Experimental offer. The value is the integer `1`, `3` or `4`, a [Rigid3D world](#rigid3d-world) version. Version 1 is native-only. Place it immediately before the preview and flip-book suffix, or last when that suffix is absent. The host echoes the same value in the session. |
 | `loading_previews` | Use the exact spelling `{"page":<n>,"region":<n>}` with no whitespace or leading zeros. Page is 16, 32 or 64. Region is 0, 16 or 32, with 0 disabling region previews. The host echoes the object bytes verbatim as the session grant. Place this last, or immediately before `client_flipbooks`. |
 | `client_flipbooks` | `true`. The host grants it by echoing `true` in the session. This key must be last. |
 
@@ -133,15 +133,17 @@ version. On a missing or different offer the host sends the error reason `canvas
 and a host with the feature off accepts any offer and grants none. An offer of both `canvas2d` and
 `rigid3d` is an incompatible offer.
 
-All rigid3d versions use one profile. It requires `receiver_kind:"native"`, or with
-version 3 `"gsw-canvas"` or `"native"`. It also requires `credit_stage:"submitted"`, `credit_window:1`, backing and CSS sizes of
-640 × 360, `dpr_milli:1000`, `texture_encodings:"decoded"` and
-`gpu_formats:"none"`. Omit every other optional offer, including `live_coding`
-and `item_meta`. Use the normal connection credentials. Each endpoint must
+All rigid3d versions require `credit_stage:"submitted"`, `credit_window:1`,
+`texture_encodings:"decoded"` and `gpu_formats:"none"`. `receiver_kind` is `"native"`,
+or with versions 3 and 4 `"gsw-canvas"` or `"native"`. Versions 1 and 3 also require
+backing and CSS sizes of 640 × 360 and `dpr_milli:1000`. Version 4 takes the sizes and
+pixel ratio that an ordinary hello may have. Version 4 may be offered with `live_coding`,
+in its ordinary place. Omit every other optional offer, including `item_meta`, and with
+versions 1 and 3 also `live_coding`. Use the normal connection credentials. Each endpoint must
 explicitly enable rigid3d with one version and accepts only that value, with no
 downgrade to another. A duplicate field, wrong type or version, incompatible
 offer, missing echo, echo of another version or unsolicited grant is a
-terminal negotiation error. The host capture runs versions 1 and 3 on Godot 4.5.1
+terminal negotiation error. The host capture runs versions 1, 3 and 4 on Godot 4.5.1
 and on the supported official 4.1.1 build. With another version or
 engine it refuses to arm, because rigid3d was not tested there. Mono and custom builds of 4.5.1 count as 4.5.1 and were not tested with rigid3d.
 Receivers run it on the built-in WebSocket carrier alone, and refuse a
@@ -213,7 +215,7 @@ The native receiver runs up to four resource GETs concurrently, each on its own 
 connection or WebTransport resource stream. A retryable 429 or 503 response backs off
 the whole fetch queue and reduces it to one concurrent request until the next queue
 starts. The receiver uses a single slot when fetch delays are injected.
-Under rigid3d version 3 a 429 or 503 only holds new requests for 250 ms.
+Under rigid3d versions 3 and 4 a 429 or 503 only holds new requests for 250 ms.
 
 - File stores are supplied separately. Paths are `sha256/<hash>` plus the suffix
   `.grt` for decoded and block textures, `.grm` for mesh surfaces, `.grp` for shader
@@ -326,8 +328,8 @@ or live connection.
 | `viewports` | `"on"`, `"off"` or `"unavailable"`. Only `on` permits non-root viewport state and its texture kinds. |
 | `client_tweens`, `input_echo`, `loading_previews`, `client_flipbooks` | Optional live grants as defined in [Hello](#hello). An ordinary file sink omits them. A live tap preserves them. |
 | `canvas2d` | The grant of [Canvas 2D](#canvas-2d), with the ordered keys `version, mipmap_blend, anisotropy, mipmap_bias`. It is legal on a live connection and in an ordinary file sink: a recording has no hello, so its session record states what the stream holds. With `rigid3d` it is refused as `rigid3d-grant`. |
-| `rigid3d` | Exact integer echo of the offer. Requires a live session with `publication.credit_window:1` and a plain 640 × 360 window: `viewport.logical_size`, `viewport.presentation_size` and `viewport.host_window_size` are `[640,360]`, `viewport.stretch.mode` is `"disabled"` (any aspect and scale mode), `content_scale_factor` is 1, `host_visible_rect` is `[0,0,640,360]`, and `root_canvas_xform` and `host_final_xform` are identity. The host does not grant any other window, and a receiver refuses it with `rigid3d-grant`. Omit the other optional grants. Version `3` also requires HTTP resources with `inline_max_bytes` 0, bearer `auth` and their own [`resources.payloads`](#session-record) list. |
-| `missing_resources` | `"omit"` or `"solid"`, the host's choice of what a receiver shows while a resource is missing. See [Version 3](#version-3). Required with `rigid3d` 3, directly after it, and refused without it. |
+| `rigid3d` | Exact integer echo of the offer. Requires a live session with `publication.credit_window:1`. Versions 1 and 3 also require a plain 640 × 360 window: `viewport.logical_size`, `viewport.presentation_size` and `viewport.host_window_size` are `[640,360]`, `viewport.stretch.mode` is `"disabled"` (any aspect and scale mode), `content_scale_factor` is 1, `host_visible_rect` is `[0,0,640,360]`, and `root_canvas_xform` and `host_final_xform` are identity. With these versions the host does not grant any other window, and a receiver refuses it with `rigid3d-grant`. Version 4 takes any window, stretch and canvas transform that an ordinary session may have. Omit the other optional grants. Versions `3` and `4` also require HTTP resources with `inline_max_bytes` 0, bearer `auth` and their own [`resources.payloads`](#session-record) list. |
+| `missing_resources` | `"omit"` or `"solid"`, the host's choice of what a receiver shows while a resource is missing. See [Named resources](#named-resources). Required with `rigid3d` 3 and 4, directly after it, and refused otherwise. |
 
 Diagnostic kinds are `freeze-frame`, `omit-update`, `perturb-transform`,
 `omit-op`, `patch-drop-item`, `drop-message`, `ignore-credit`, `stale-coalesce`,
@@ -369,8 +371,9 @@ fetch, http_path, auth, decode, texture_delivery, mesh_dynamic
 - `hash` is `"sha256"`. `payloads` is
   `["render-stream-mesh/1","render-stream-shader/1","render-stream-texture/1"]`.
   A session that grants rigid3d version 3 lists exactly
-  `["render-stream-mesh/1","render-stream-mesh3d/1","render-stream-shader/1","render-stream-texture/1"]`.
-  A decoder refuses that grant with any other list.
+  `["render-stream-mesh/1","render-stream-mesh3d/1","render-stream-shader/1","render-stream-texture/1"]`,
+  and one that grants version 4 has `render-stream-mesh3d/2` in the same place.
+  A decoder refuses these grants with any other list.
 - `delivery` is `out-of-band` when `inline_max_bytes` is zero, `inline`
   when it reaches `max_payload_bytes`, otherwise `mixed`. The inline
   threshold is inclusive. `max_payload_bytes` is positive.
@@ -408,7 +411,7 @@ used by the `_anisotropic` filters. `mipmap_bias` is the level bias, a finite
 binary32 value in the ECMAScript number spelling. The session's `viewport`
 values and `clear_color` are the values at the start of the stream.
 
-With a rigid3d grant, `clear_color` must be opaque black with RGBA values
+With a grant of rigid3d version 1 or 3, `clear_color` must be opaque black with RGBA values
 `[0, 0, 0, 1]`.
 
 2D transforms use six floats in order `x.x, x.y, y.x, y.y,
@@ -795,7 +798,122 @@ alpha is below 0.5, with nearest sampling, clamped, U to the right and V down
 from the top left. The result of multiplying two values other than 0 and 1
 depends on the color space and is not specified.
 
-A version 3 session takes no [resource record](#resource-record): a decoder
+#### Version 4
+
+Experimental, and off unless both endpoints enable it. Version 4 carries a scene
+of many objects with their own materials, seen by a moving camera. Values are
+little-endian without padding, and every `f32` is finite. The block is, in this
+order:
+
+| Part | Bytes | Content |
+| --- | --- | --- |
+| Camera | 60 | Global pose, vertical FOV in degrees, near, far |
+| Counts | 8 | Four `u16`: meshes, textures, materials, objects |
+| Meshes | 37 each | 32-byte SHA-256, `u32` payload length, `u8` surface count |
+| Textures | 40 each | 32-byte SHA-256, `u32` payload length, `u16` width, `u16` height |
+| Materials | 42 each | See below |
+| Objects | 54 + 2`S` each | `u32` object number, global pose, `u16` mesh index, then one `u16` material index for each of the mesh's `S` surfaces, in surface order |
+
+| Limit | Value | Reason |
+| --- | --- | --- |
+| Meshes, materials, objects | 1024 each | About four times the largest scene this was designed for. It bounds the work that one picture can ask of a receiver |
+| Textures | 512 | As above. Textures take the most memory |
+| Surfaces of a mesh | 1–16 | Each surface is one draw, so a picture has at most 16384 |
+| Width, height | 1–4096 | The texture size that WebGL 2 devices commonly support |
+| Payload length | `resources.max_payload_bytes` | The session's own limit. It also bounds a mesh's vertices and indices, which have no limit of their own, and a texture's texels: a 2048 × 2048 body is just above 16 MiB |
+
+The descriptor count is therefore 68 to 189508. Check it before allocating.
+The counts and the surface counts must account for exactly that length.
+
+**Tables.** An index is below its table's count. Every mesh, texture and
+material is used by at least one object or material of the block, so the block
+names exactly what the picture needs and a receiver can release the rest. No two
+meshes have one hash, nor two textures. Two equal materials are allowed. The
+order of the three tables has no meaning. A host should keep it steady from
+picture to picture, because a changed order changes many indices and codes badly.
+
+**Objects.** Objects are in strictly ascending order of their numbers. A number
+is not 0. It stands for one object of the host for the whole session, and a host
+does not give it to another object later. A receiver can therefore keep what it
+built for a number and change only what differs. The block alone decides what is
+drawn: an object that it does not list is gone, and a number that returns is
+drawn as the block then says, whatever it was before.
+
+**Poses.** A pose is nine basis entries in row-major order, then the XYZ origin:
+a point `p` of the mesh is at `basis * p + origin`. An object's basis can hold any
+rotation, scale, mirroring or shear, and it may be singular, as for an object
+scaled to zero. The camera's basis is a rotation: each pair of rows has a dot
+product within 0.0001 of the identity matrix's entry, and the determinant is
+within 0.0001 of +1. The camera looks down its local −Z axis with +Y up.
+
+**Projection.** The camera is a centered perspective camera. The FOV is the full
+vertical angle, above 0 and below 180. Near is above 0 and far is above near.
+Nothing nearer than near or farther than far is drawn. The picture is the root
+viewport's visible rectangle, `host_visible_rect`, and the horizontal angle
+follows from its width and height. A receiver places that rectangle on its
+surface exactly as it places the 2D root viewport under the session's `stretch`,
+and may draw it at any resolution. Both the rectangle and `clear_color` hold for the
+whole session, as in an ordinary stream: a host that changes its window geometry starts a new session,
+and a clear color changed in between is not sent. `root_canvas_xform` and a global canvas
+transform move the 2D canvas and not the 3D picture. The 3D picture starts as the
+session's `clear_color`, taken as opaque, and the 2D canvas is drawn over it.
+
+**Materials.** A material is 42 bytes:
+
+| Bytes | Content |
+| --- | --- |
+| 16 | Four `f32`: color red, green, blue and opacity, each in [0, 1]. Red, green and blue are encoded sRGB values |
+| 16 | Four `f32`: texture offset U and V, then texture scale U and V |
+| 4 | `f32` cutout limit in [0, 1] |
+| 2 | `u16` texture index, or 65535 for none |
+| 1 | Sides: 0 draws front faces only, 1 draws both |
+| 1 | Repeat: 0 clamps the texture at its edges, 1 repeats it |
+| 1 | Sampling: 0 nearest, 1 linear, 2 nearest with mipmaps, 3 linear with mipmaps |
+| 1 | Transparency: 0 none, 1 cutout, 2 smooth |
+
+Any other value of the last four bytes is refused. Without a texture, the
+texture offset, scale, repeat and sampling have no effect, and the texture counts
+as opaque white. The cutout limit has an effect with cutout only.
+
+- **Front faces** are clockwise as seen from the front, as in Godot. An object
+  whose basis has a negative determinant is mirrored, and its front faces stay
+  the same triangles: a receiver reverses its winding test for that object.
+- **Texture position.** The mesh's UV times the scale, plus the offset. U goes to
+  the right and V down from the top left.
+- **Sampling.** Only level zero is sent. For sampling 2 and 3 a receiver builds
+  the smaller levels itself. Level `n` is `max(1, size >> n)` on each side, down
+  to 1 × 1. With both, the two nearest levels are blended. Anisotropic filtering is
+  not part of this version.
+- **Color.** Materials are unlit. The texture's red, green and blue are encoded
+  sRGB values. Decode them and the material's color to linear light, multiply
+  there, encode the product as sRGB and show it, with no tone mapping. Multiplying
+  the encoded values gives another color and is wrong: encoded 0.5 times encoded
+  0.5 is shown as 0.237 and not as 0.25. Whether texels are blended
+  by the sampler before or after decoding is not specified.
+- **Opacity** is the texture's alpha times the color's. It is never converted.
+  With transparency 0 it is ignored. With 1 a fragment whose opacity is below the
+  cutout limit is dropped, and every other one is opaque. Both write and test depth.
+- **Smooth transparency** (2) has its place in the layout and is not drawn yet.
+  A host does not send it and a decoder refuses it, until this section defines how it is drawn.
+
+Surfaces that lie in one plane and overlap have no defined order.
+
+A block that breaks a rule is refused with `rigid3d-world`, or with
+`rigid3d-count` when already the descriptor count is outside its range.
+
+Payloads are [named resources](#named-resources). A mesh body is a
+[3D mesh payload, version 2](#3d-mesh-payload-version-2), with exactly as many
+surfaces as its entry says.
+
+Under a `zstd-base` [live coding](#live-coding) the previous picture is the
+base of a patch, so what repeats in the world costs almost nothing. The block
+itself is always complete.
+
+#### Named resources
+
+This applies to versions 3 and 4.
+
+The session takes no [resource record](#resource-record): a decoder
 refuses every one (`rigid3d-resource`), whatever its payload, hash or size.
 A receiver fetches each name by its hash.
 
@@ -807,7 +925,8 @@ picture leaves the named set unchanged.
 
 Before it uses a fetched body, a receiver checks it against its world entry, in
 this order. The body has the entry's length (`payload-length`) and SHA-256
-(`resource-hash`). A mesh body is a [3D mesh payload](#3d-mesh-payload). A
+(`resource-hash`). A mesh body is the version's 3D mesh payload, and with version 4
+it has the entry's surface count (`payload-shape`). A
 texture body is a [texture payload](#texture-payload) with format `RGBA8`,
 `mipmaps` false and the entry's width and height (`payload-shape`). The world
 names no variants. A world that names a texture needs `RGBA8` in the session's
@@ -818,7 +937,7 @@ as any resource must. A receiver may check that first, and then it reports a
 body of the wrong length as a hash mismatch (`resource-hash-mismatch` on the
 native receiver).
 
-In a version 3 session `resources.max_payload_bytes` limits every payload of a
+`resources.max_payload_bytes` limits every payload of a
 picture, those of the 2D tables too. The limit is inclusive. A decoder refuses a
 transaction whose tables declare a larger `payload_bytes` for a texture, a
 texture variant, an opacity map, a mesh surface or a shader (`rigid3d-world`),
@@ -831,12 +950,12 @@ refusal.
 
 A picture is drawn at once, also while resources are missing, and `submitted`
 follows it. The session's `missing_resources` says what the receiver shows for an
-object whose texture it does not have:
+object when it does not have a texture that the object uses:
 
 | Mode | The object |
 | --- | --- |
-| `omit` | is left out |
-| `solid` | is drawn as if its material were flat, in its material's color and without holes |
+| `omit` | is left out, with all its surfaces |
+| `solid` | is drawn, each surface whose texture is missing in its material's color, opaque and without holes |
 
 An object whose mesh is missing is left out in both modes. A 2D image that changes in
 place, with the same ID, size and format, is drawn with its old content until the
@@ -846,7 +965,8 @@ missing. World and canvas always belong to one picture.
 A resource that cannot be fetched, for a time or for good, is missing and not an
 error. A receiver may ask for it again. When a missing resource arrives, the
 receiver draws the same picture again with it, without a new transaction and
-without a second acknowledgement. A body that fails a check of this section is an
+without a second acknowledgement. A receiver of version 4 may also treat a body that it has no
+memory for as missing. A body that fails a check of this section is an
 error and is never drawn.
 
 After an error or a lost connection the last picture stays on screen, canvas and
@@ -1390,7 +1510,7 @@ Do not advance transaction state on error. Live receivers resync with reason
  "blocks":[{"name":"payload","type":"u8","count":<bytes>}]}
 ```
 
-The block is the complete identity body. A [rigid3d version 3](#version-3)
+The block is the complete identity body. A [rigid3d version 3 or 4](#named-resources)
 session takes no resource record. Otherwise send needed records before the
 associated transaction. A receiver maintains a carried set of inline
 hashes. A duplicate still in the set is an error. For each transaction,
@@ -1530,6 +1650,26 @@ count outside its range (`payload-size`), a wrong length (`payload-length`), a
 position or UV outside its range (`payload-value`) or an index that is not
 below `V` (`payload-index`). The [mesh payload](#mesh-payload) of the 2D tables
 is another format with its own rules.
+
+### 3D mesh payload, version 2
+
+`render-stream-mesh3d/2` is the mesh that a [rigid3d version 4](#version-4)
+world names: one triangle list for each surface. Values are little-endian without
+padding, in this order:
+
+| Part | Bytes | Content |
+| --- | --- | --- |
+| Magic | 8 | `47 52 47 32 0D 0A 1A 0A` (`GRG2`) |
+| Surface count `S` | 4 | `u32`, 1–16 |
+| Sizes | 8 `S` | For each surface, `u32` vertex count `V` and `u32` index count `I` |
+| Surfaces | 20 `V` + 4 `I` each | For each surface: positions (three `f32` each), then UVs (two `f32` each), then `u32` indices |
+
+`V` is at least 3. `I` is at least 3 and a multiple of 3. An index counts from the
+start of its own surface and is below that surface's `V`. Positions and UVs are finite and otherwise free: UVs
+outside 0 to 1 repeat or clamp as the material says. The triangles are clockwise
+from the front as in Godot. The refusals are those of version 1. The sizes are
+untrusted: compare their sum with the length of the body, without overflow,
+before allocating.
 
 ### Shader payload
 

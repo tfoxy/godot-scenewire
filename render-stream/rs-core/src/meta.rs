@@ -536,8 +536,10 @@ pub struct Session {
     pub canvas2d: Option<Canvas2dGrant>,
     /// Explicit rigid3d grant, of any version.
     pub rigid3d: bool,
-    /// Version 3's `missing_resources`; `None` in every other session. That version's world block
-    /// names meshes and textures.
+    /// The granted version, 0 without a grant.
+    pub(crate) rigid3d_version: u32,
+    /// The `missing_resources` of versions 3 and 4, whose world blocks name meshes and textures;
+    /// `None` in every other session.
     pub rigid3d_missing: Option<crate::rigid3d::MissingResources>,
     /// /21: opt-in advisory loading previews.
     pub loading_previews: Option<PreviewGrant>,
@@ -1019,8 +1021,9 @@ pub struct TxMeta {
     pub(crate) has_rigid3d: bool,
     pub(crate) rigid3d: Option<Box<crate::rigid3d::World>>,
     /// The session's grant, not a property of one record: [`TxMeta::clear`] keeps it.
-    pub(crate) rigid3d_materials: bool,
+    pub(crate) rigid3d_version: u32,
     pub(crate) rigid3d_named: Option<Box<crate::rigid3d::materials::World>>,
+    pub(crate) rigid3d_scene: Option<Box<crate::rigid3d::scene::World>>,
 }
 
 impl TxMeta {
@@ -1071,12 +1074,13 @@ impl TxMeta {
         self.has_rigid3d = false;
         self.rigid3d = None;
         self.rigid3d_named = None;
+        self.rigid3d_scene = None;
     }
 
-    /// Read the `rigid3d` block of later transactions as version 3. The block carries no version
-    /// of its own, so whoever read the session states it. Off reads version 1.
-    pub fn expect_rigid3d_materials(&mut self, on: bool) {
-        self.rigid3d_materials = on;
+    /// Read the `rigid3d` block of later transactions as `version` 3 or 4, else as version 1. The
+    /// block carries no version of its own, so whoever read the session states it.
+    pub fn expect_rigid3d(&mut self, version: u32) {
+        self.rigid3d_version = version;
     }
 
     /// /12: `pt_f32`'s descriptor, when the transaction lists it.
@@ -1134,10 +1138,11 @@ impl TxMeta {
         }
     }
     fn valid_rigid3d_count(&self, count: u64) -> bool {
-        if self.rigid3d_materials {
-            crate::rigid3d::materials::valid_count(count)
-        } else {
-            crate::rigid3d::valid_count(count)
+        use crate::rigid3d::{self, BROWSER_VERSION, SCENE_VERSION};
+        match self.rigid3d_version {
+            SCENE_VERSION => rigid3d::scene::valid_count(count),
+            BROWSER_VERSION => rigid3d::materials::valid_count(count),
+            _ => rigid3d::valid_count(count),
         }
     }
 
@@ -1151,11 +1156,15 @@ impl TxMeta {
         if cfg!(feature = "rigid3d") && self.has_rigid3d {
             let b = blocks.last().unwrap();
             let bytes = &record[b.start..b.start + b.len];
-            if self.rigid3d_materials {
-                self.rigid3d_named =
-                    Some(Box::new(crate::rigid3d::materials::decode(bytes, offset)?));
-            } else {
-                self.rigid3d = Some(Box::new(crate::rigid3d::decode(bytes, offset)?));
+            use crate::rigid3d::{self, BROWSER_VERSION, SCENE_VERSION};
+            match self.rigid3d_version {
+                SCENE_VERSION => {
+                    self.rigid3d_scene = Some(Box::new(rigid3d::scene::decode(bytes, offset)?));
+                }
+                BROWSER_VERSION => {
+                    self.rigid3d_named = Some(Box::new(rigid3d::materials::decode(bytes, offset)?));
+                }
+                _ => self.rigid3d = Some(Box::new(rigid3d::decode(bytes, offset)?)),
             }
         }
         Ok(())

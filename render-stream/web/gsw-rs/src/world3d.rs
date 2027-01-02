@@ -224,7 +224,7 @@ impl GswRs {
             return Ok(());
         }
         let mut tx = TxMeta::default();
-        tx.expect_rigid3d_materials(true);
+        tx.expect_rigid3d(3);
         let decoded =
             meta::decode_record(&self.rx[..len], offset, wire::LATEST, &mut DecodeBufs::default(), &mut tx)
                 .map_err(fail)?;

@@ -1,5 +1,6 @@
 #include "rs2_codec.h"
 #include "rs_rigid3d_materials.h"
+#include "rs_rigid3d_scene.h"
 
 #include "rs2_diff.h"
 
@@ -1277,10 +1278,12 @@ std::vector<std::uint8_t> encode_session(const Session &session) {
   m += ",\"resources\":{\"hash\":\"sha256\",";
   // render-stream.md "Session record": "payloads" gains "render-stream-shader/1", sorted ascending:
   // render-stream-mesh/1, render-stream-shader/1, render-stream-texture/1.
-  // A rigid3d grant of version 3 adds render-stream-mesh3d/1, in its sorted place.
+  // A rigid3d grant of version 3 or 4 adds its 3D mesh payload, in its sorted place.
   m += "\"payloads\":";
-  if (session.rigid3d == 3) {
-    append_json_string_array(m, {kMeshPayloadSchema, rs::rigid3d::materials::kMesh3dPayloadSchema,
+  if (session.rigid3d >= 3) {
+    append_json_string_array(m, {kMeshPayloadSchema,
+                                 session.rigid3d == 3 ? rs::rigid3d::materials::kMesh3dPayloadSchema
+                                                      : rs::rigid3d::scene::kMesh3dPayloadSchema,
                                  kShaderPayloadSchema, kPayloadSchema});
   } else {
     append_json_string_array(m, {kMeshPayloadSchema, kShaderPayloadSchema, kPayloadSchema});
@@ -1419,7 +1422,7 @@ std::vector<std::uint8_t> encode_session(const Session &session) {
   if (session.rigid3d) {
     m += ",\"rigid3d\":";
     append_json_int(m, session.rigid3d);
-    if (session.rigid3d == 3) {
+    if (session.rigid3d >= 3) {
       m += ",\"missing_resources\":";
       append_json_string(m, session.rigid3d_missing_solid ? "solid" : "omit");
     }

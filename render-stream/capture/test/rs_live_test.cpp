@@ -7313,6 +7313,7 @@ void test_preview_duplicate_hashes() {
 
 #include "rs_live_rigid3d_tests.h"
 #include "rs_live_rigid3d_materials_tests.h"
+#include "rs_live_rigid3d_scene_tests.h"
 
 // canvas2d (render-stream.md "Hello"): the offer parses, a host without the switch tolerates it, and
 // a host with the switch refuses a viewer that does not make it, before the session.
@@ -7416,6 +7417,7 @@ int main(int argc, char **argv) {
   test_astc_live();
   test_rigid3d();
   test_rigid3d_materials();
+  test_rigid3d_scene();
   test_preview_demand();
   test_preview_animated_demand();
   test_preview_duplicate_glyph_demand();

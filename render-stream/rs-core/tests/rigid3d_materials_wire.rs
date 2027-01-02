@@ -627,7 +627,7 @@ fn assert_decode_refused(record: &[u8], code: &str, detail: &str, case: &str) {
     for fast in [false, true] {
         let mut bufs = DecodeBufs::default();
         let mut tx = TxMeta::default();
-        tx.expect_rigid3d_materials(true);
+        tx.expect_rigid3d(3);
         let decoded = meta::decode_record_with(record, 0, wire::LATEST, &mut bufs, &mut tx, fast);
         assert!(!matches!(decoded, Ok(Decoded::Session(..))), "{case}");
         assert_refused(decoded, code, detail, case);

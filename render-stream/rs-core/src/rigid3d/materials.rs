@@ -74,7 +74,7 @@ pub struct World {
 }
 
 /// A fetched body is the named payload only with the entry's length and SHA-256.
-fn check_body(body: &[u8], hash: &[u8; 32], len: u32) -> Result<(), Error> {
+pub(super) fn check_body(body: &[u8], hash: &[u8; 32], len: u32) -> Result<(), Error> {
     if body.len() as u64 != u64::from(len) {
         return Err(Error::new(
             "payload-length",
@@ -185,11 +185,11 @@ fn table<'a>(rest: &mut &'a [u8], max: usize, size: usize) -> Option<Vec<&'a [u8
     Some(entries.chunks_exact(size).collect())
 }
 
-fn u32_at(data: &[u8], at: usize) -> u32 {
+pub(super) fn u32_at(data: &[u8], at: usize) -> u32 {
     u32::from_le_bytes(data[at..at + 4].try_into().unwrap())
 }
 
-fn u16_at(data: &[u8], at: usize) -> u16 {
+pub(super) fn u16_at(data: &[u8], at: usize) -> u16 {
     u16::from_le_bytes(data[at..at + 2].try_into().unwrap())
 }
 

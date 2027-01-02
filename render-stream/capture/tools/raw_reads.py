@@ -80,6 +80,7 @@ INVENTORY: dict[str, tuple[int, bool, tuple[str, ...]]] = {
     "rs_canvas_texture_resolver_gd.cpp": (3, False, ("canvas-storage",)),
     "rs_carrier_ext.cpp": (1, False, ("own",)),
     "rs_mirror_meshes.cpp": (2, False, ("own",)),
+    "rs_rigid3d_scene.h": (2, False, ("own",)),
     "rs_variant.cpp": (0, True, ("vector",)),
     "vtable.cpp": (8, False, ("vtable",)),
 }

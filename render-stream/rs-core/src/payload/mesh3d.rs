@@ -23,7 +23,7 @@ pub struct Mesh3dPayload {
 }
 
 /// Consecutive vectors of `N` f32, unchecked.
-fn vectors<const N: usize>(data: &[u8]) -> Vec<[f32; N]> {
+pub(super) fn vectors<const N: usize>(data: &[u8]) -> Vec<[f32; N]> {
     data.chunks_exact(4 * N)
         .map(|v| std::array::from_fn(|i| le_f32(v, 4 * i)))
         .collect()

@@ -1,8 +1,8 @@
 //! Resource payload decoders, pure over `&[u8]`: render-stream-texture/1 (GRT1,
 //! render-stream.md "Texture payload"), render-stream-mesh/1 (GRM1, render-stream.md "Mesh payload") and render-stream-shader/1 (GRP1, render-stream.md "Shader payload"). Errors carry
 //! the TypeScript decoders' codes: `payload-magic`, `payload-meta`, `payload-length`,
-//! `payload-size`, `payload-utf8`. render-stream-mesh3d/1 (GRG1, render-stream.md "3D mesh
-//! payload") has no TypeScript decoder and adds `payload-value` and `payload-index`.
+//! `payload-size`, `payload-utf8`. render-stream-mesh3d/1 and /2 (GRG1 and GRG2,
+//! render-stream.md "3D mesh payload") have no TypeScript decoder and add `payload-value` and `payload-index`.
 
 use crate::json::Doc;
 use crate::meta::{printable_ascii, Ck};
@@ -12,6 +12,7 @@ mod opacity;
 mod texture;
 mod mesh;
 mod mesh3d;
+mod mesh3d_surfaces;
 mod shader;
 
 pub use opacity::{GOM1_MAGIC, OpacityError, OpacityMap, decode_opacity};
@@ -26,10 +27,12 @@ pub use mesh::{
     decode_mesh, mesh_body_bytes, decode_mesh_body,
 };
 pub use mesh3d::{decode_mesh3d, Mesh3dPayload};
+pub use mesh3d_surfaces::{decode_mesh3d_surfaces, Mesh3dSurface};
 pub use shader::{ShaderPayload, decode_shader};
 
 pub const GRT1_MAGIC: [u8; 8] = [0x47, 0x52, 0x54, 0x31, 0x0d, 0x0a, 0x1a, 0x0a];
 pub const GRG1_MAGIC: [u8; 8] = [0x47, 0x52, 0x47, 0x31, 0x0d, 0x0a, 0x1a, 0x0a];
+pub const GRG2_MAGIC: [u8; 8] = [0x47, 0x52, 0x47, 0x32, 0x0d, 0x0a, 0x1a, 0x0a];
 pub const GRM1_MAGIC: [u8; 8] = [0x47, 0x52, 0x4d, 0x31, 0x0d, 0x0a, 0x1a, 0x0a];
 pub const GRP1_MAGIC: [u8; 8] = [0x47, 0x52, 0x50, 0x31, 0x0d, 0x0a, 0x1a, 0x0a];
 
