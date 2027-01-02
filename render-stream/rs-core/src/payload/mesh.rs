@@ -104,7 +104,7 @@ pub fn decode_mesh(bytes: &[u8]) -> Result<MeshPayload<'_>, Error> {
         ));
     }
     let meta_len = le_u32(bytes, 8) as usize;
-    if 12 + meta_len + 40 > bytes.len() {
+    if bytes.len() < 52 || meta_len > bytes.len() - 52 {
         return Err(err(
             "payload-length",
             "meta_len and the geometry block run past the end of the payload",

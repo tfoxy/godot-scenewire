@@ -589,7 +589,7 @@ pub fn split_messages(data: &[u8]) -> Result<Vec<&[u8]>, Error> {
             return Err(Error::new("truncated", format!("message length at {p}")));
         }
         let n = le_u32(data, p) as usize;
-        if p + 4 + n > data.len() {
+        if n > data.len() - p - 4 {
             return Err(Error::new(
                 "truncated",
                 format!("message at {p} declares {n} bytes"),

@@ -27,7 +27,7 @@ pub fn decode_shader(bytes: &[u8]) -> Result<ShaderPayload<'_>, Error> {
         ));
     }
     let meta_len = le_u32(bytes, 8) as usize;
-    if 12 + meta_len > bytes.len() {
+    if meta_len > bytes.len() - 12 {
         return Err(err(
             "payload-length",
             "meta_len runs past the end of the payload",

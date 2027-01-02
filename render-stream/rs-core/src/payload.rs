@@ -114,6 +114,8 @@ mod tests {
         assert_eq!(block_data_bytes("RGBA8", 4, 4, false), None);
         // Block formats are sized from /9 only.
         assert_eq!(expected_data_bytes("DXT5", 4, 4, false), Some(16));
+        // A product past u128 must not wrap to 0, which an empty body would match.
+        assert_eq!(expected_data_bytes("RGBAF", 1 << 62, 1 << 62, false), Some(u128::MAX));
     }
 
     #[test]

@@ -51,7 +51,7 @@ pub fn expected_data_bytes(format: &str, width: u64, height: u64, mipmaps: bool)
         // /9: the block formats are sized too (render-stream.md "Texture payload").
         return block_data_bytes(format, width, height, mipmaps);
     };
-    Some(size as u128 * mip_chain_texels(width, height, mipmaps))
+    Some((size as u128).saturating_mul(mip_chain_texels(width, height, mipmaps)))
 }
 
 /// The block formats legal as a `block` variant (render-stream.md "Texture payload"): Godot's
@@ -138,7 +138,7 @@ pub fn texture_header(head: &[u8], total_len: usize) -> Result<TextureHeader, Er
         ));
     }
     let meta_len = le_u32(head, 8) as usize;
-    if 12 + meta_len + 4 > total_len {
+    if meta_len > total_len - 16 {
         return Err(err(
             "payload-length",
             "meta_len runs past the end of the payload",
@@ -179,7 +179,7 @@ pub fn texture_header(head: &[u8], total_len: usize) -> Result<TextureHeader, Er
         ));
     }
     let data_at = data_len_at + 4;
-    if data_at + data_len as usize != total_len {
+    if data_len as usize != total_len - data_at {
         return Err(err(
             "payload-length",
             "the trailing bytes do not equal data_len",

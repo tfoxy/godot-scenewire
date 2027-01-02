@@ -109,16 +109,19 @@ pub fn split_records(data: &[u8], version: u8) -> Result<Vec<RecordSpan>, Error>
                 format!("record_len prefix at offset {pos} runs past the end of the input"),
             ));
         }
-        let byte_length = 4 + le_u32(data, pos) as usize;
-        if pos + byte_length > data.len() {
+        let record_len = le_u32(data, pos) as usize;
+        // A declared length is compared with what remains: a sum could wrap a 32-bit usize.
+        if record_len > data.len() - pos - 4 {
             return Err(Error::new(
                 "truncated",
                 format!(
-                    "record at offset {pos} declares {byte_length} bytes but only {} remain",
+                    "record at offset {pos} declares {} bytes but only {} remain",
+                    4 + record_len as u64,
                     data.len() - pos
                 ),
             ));
         }
+        let byte_length = 4 + record_len;
         records.push(RecordSpan {
             offset: pos,
             byte_length,
@@ -160,7 +163,7 @@ pub fn frame(record: &[u8], offset: usize) -> Result<Frame<'_>, Error> {
     }
     let record_len = le_u32(record, 0);
     let meta_len = le_u32(record, 4) as usize;
-    if 8 + meta_len > record.len() {
+    if meta_len > record.len() - 8 {
         return Err(Error::new(
             "truncated",
             format!(
@@ -290,7 +293,7 @@ pub fn read_blocks(
             ));
         }
         let len = block_len as usize;
-        if pos + len > record.len() {
+        if len > record.len() - pos {
             return Err(Error::new(
                 "truncated",
                 format!(
@@ -302,7 +305,7 @@ pub fn read_blocks(
         out.push(BlockRange { start: pos, len });
         pos += len;
     }
-    if pos != record.len() || 4 + frame.record_len as usize != record.len() {
+    if pos != record.len() || frame.record_len as usize != record.len() - 4 {
         return Err(Error::new(
             "record-length",
             format!(
