@@ -245,7 +245,7 @@ The live session and its resource GETs can go over
 [WebTransport](../protocol/render-stream.md#webtransport) instead of WebSocket and HTTP. It is off
 by default:
 
-- **Client pack:** set `client.use_web_transport = true` before `connect_descriptor`. The
+- **App:** set `client.use_web_transport = true` before `connect_descriptor`. The
   descriptor must have `webTransport` with `certificateHashes`; without them the call returns an
   error and sets `last_error`.
 - **Environment:** `RS_RECEIVER_WT_URL` (`https://127.0.0.1:<port>/render-stream` or
@@ -438,7 +438,7 @@ resolved state in `scripts/lib/render-stream-2.ts`'s form, so they compare with 
 
 ## Descriptor-driven native view
 
-A client pack can use the same receiver scene with a descriptor instead of `RS_RECEIVER_URL`.
+An app can use the same receiver scene with a descriptor instead of `RS_RECEIVER_URL`.
 Keep the existing evidence and cache configuration (`RS_RECEIVER_OUT` and, for HTTP resources,
 `RS_RECEIVER_CACHE_DIR`). Configure the client before adding the receiver to the scene tree:
 
@@ -547,9 +547,9 @@ works with disabled host stretch; returning to the default 1.0 restores the orig
 behavior. Static backgrounds are baked again at the new resolution. `backing_scale` has no
 effect when the receiver draws directly into a window, including with `fit_presentation`.
 
-A pack that previously fitted a `SubViewport`
+An app that previously fitted a `SubViewport`
 should remove that viewport and its texture presenter, mount the receiver directly in the
-window, and enable `fit_presentation`. Keep any pack UI in the same content coordinate
+window, and enable `fit_presentation`. Keep any UI of your own in the same content coordinate
 system, or put it in a separate window. The existing presentation-size and oversampling
 mismatch diagnostics still compare the physical window with the host and may be reported
 when fitting to a different size; they do not prevent drawing. Stream stretch mode `viewport`
@@ -557,8 +557,8 @@ remains unsupported as before.
 
 ## Native shell app
 
-The script-pack shell that loads client packs on Android and Windows lives in its own
-repository, [godot-couch-client](https://github.com/tfoxy/godot-couch-client). It stages this
+The app that joins hosts on Android, Windows and Linux lives in its own repository,
+[godot-couch-client](https://github.com/tfoxy/godot-couch-client). It stages this
 directory's receiver scripts and the native adapter at build time. The adapter builds stay here:
 
 ```bash
