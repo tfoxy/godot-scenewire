@@ -13,9 +13,13 @@ extends "adapter.gd"
 ## A mesh and a texture are read and registered when an object first shows them. They stay
 ## registered while a listed object uses them, shown or hidden, so an exchange of two
 ## objects costs nothing. After the resource's `changed` signal, from any thread, the next
-## notify_changed() reads it again. Until then the last picture stands. An edit that emits
+## notify_changed() reads it again. Until then the last picture stands. Call it after the
+## signal and not in a handler of it, which can run before the adapter's. An edit that emits
 ## no signal, such as one made through RenderingServer, is not seen, and neither is a new
 ## picture in a viewport's texture.
+##
+## MAX_TEXTURES counts texture resources here. The stream sends equal images once, but each
+## of them takes a place of its own in this adapter's limit.
 ##
 ## Handles end with the arm. Call teardown() before a disarm, and register again after the
 ## next arm.
@@ -43,6 +47,9 @@ var _mesh_handles := {}
 var _texture_handles := {}
 # The callable connected to each watched resource's `changed`.
 var _watches := {}
+# The ids of the watched resources that changed since the last notify, noted on any thread.
+var _changed := {}
+var _changed_mutex := Mutex.new()
 # Object numbers by instance id.
 var _numbers := {}
 # Holds this file's static functions, as _script does version 1's.
@@ -87,6 +94,7 @@ func register_view(camera: Variant, instances: Array) -> bool:
 func notify_changed() -> bool:
 	if not is_instance_valid(_capture):
 		return _refuse("missing capture")
+	_forget_changed()
 	var reason := _unsupported_view()
 	if not reason.is_empty():
 		return _refuse(reason)
@@ -120,26 +128,33 @@ func notify_changed() -> bool:
 			reason = "more than %d objects" % MAX_OBJECTS
 		if reason.is_empty():
 			reason = _register_mesh(mesh)
+		# What only this object adds. It counts once the whole object is accepted.
+		var new_materials := []
+		var new_indices := {}
+		var new_textures := {}
 		var indices := []
 		for material in active:
 			if not reason.is_empty():
 				break
-			if not material_indices.has(material):
+			if not material_indices.has(material) and not new_indices.has(material):
 				var sent := _read_material(material, instance)
 				if sent.has("refused"):
 					reason = sent.refused
 					break
-				if sent.texture != 0:
-					shown_textures[sent.texture] = true
-				if materials.size() == MAX_MATERIALS or shown_textures.size() > MAX_TEXTURES:
+				if sent.texture != 0 and not shown_textures.has(sent.texture):
+					new_textures[sent.texture] = true
+				new_indices[material] = materials.size() + new_materials.size()
+				new_materials.append(sent)
+				if (materials.size() + new_materials.size() > MAX_MATERIALS
+						or shown_textures.size() + new_textures.size() > MAX_TEXTURES):
 					reason = "too many materials or textures"
-					break
-				material_indices[material] = materials.size()
-				materials.append(sent)
-			indices.append(material_indices[material])
+			indices.append(material_indices.get(material, new_indices.get(material)))
 		if not reason.is_empty():
 			notes.append("%s left out: %s" % [instance.get_path(), reason])
 			continue
+		materials.append_array(new_materials)
+		material_indices.merge(new_indices)
+		shown_textures.merge(new_textures)
 		objects.append({
 			"number": _number(instance),
 			"transform": _pose(instance),
@@ -223,6 +238,14 @@ func _read_material(material: Material, instance: MeshInstance3D) -> Dictionary:
 		return {"refused": "front face culling"}
 	if not base.uv1_offset.is_finite() or not base.uv1_scale.is_finite():
 		return {"refused": "texture offset or scale is not finite"}
+	var color := base.albedo_color
+	if not Vector4(color.r, color.g, color.b, color.a).is_finite():
+		return {"refused": "color is not finite"}
+	var scissor := base.transparency == BaseMaterial3D.TRANSPARENCY_ALPHA_SCISSOR
+	if scissor and not is_finite(base.alpha_scissor_threshold):
+		return {"refused": "cutout limit is not finite"}
+	if base.texture_filter < 0 or base.texture_filter >= BaseMaterial3D.TEXTURE_FILTER_MAX:
+		return {"refused": "unknown texture filter"}
 	for property in UNSENT:
 		if base.get(property):
 			notes.append("%s: drawn without %s" % [instance.get_path(), property])
@@ -240,12 +263,12 @@ func _read_material(material: Material, instance: MeshInstance3D) -> Dictionary:
 			sampling -= 2
 	# Smooth transparency is not drawn yet: a cutout at the middle stands in for it.
 	var cutoff := 0.5
-	if base.transparency == BaseMaterial3D.TRANSPARENCY_ALPHA_SCISSOR:
+	if scissor:
 		cutoff = clampf(base.alpha_scissor_threshold, 0.0, 1.0)
 	elif base.transparency != BaseMaterial3D.TRANSPARENCY_DISABLED:
 		notes.append("%s: smooth transparency drawn as a cutout" % instance.get_path())
 	return {
-		"color": base.albedo_color.clamp(),
+		"color": color.clamp(),
 		"texture": handle,
 		"uv_offset": Vector2(base.uv1_offset.x, base.uv1_offset.y),
 		"uv_scale": Vector2(base.uv1_scale.x, base.uv1_scale.y),
@@ -337,15 +360,24 @@ func _watch(resource: Resource) -> void:
 	_watches[resource] = handler
 
 
-# `changed` can be emitted on any thread. Another thread changes nothing here: the call is
-# queued for the main thread. One that comes late only causes one more reading.
+# `changed` can be emitted on any thread, so it is only noted here. One that comes late only
+# causes one more reading.
 func _on_changed(id: int) -> void:
-	if OS.get_thread_caller_id() != OS.get_main_thread_id():
-		_queue(_on_changed.bind(id))
-		return
-	var resource := instance_from_id(id)
-	_forget(_mesh_handles, resource)
-	_forget(_texture_handles, resource)
+	_changed_mutex.lock()
+	_changed[id] = true
+	_changed_mutex.unlock()
+
+
+# On the main thread, at the start of a notify.
+func _forget_changed() -> void:
+	_changed_mutex.lock()
+	var ids := _changed.keys()
+	_changed.clear()
+	_changed_mutex.unlock()
+	for id in ids:
+		var resource := instance_from_id(id)
+		_forget(_mesh_handles, resource)
+		_forget(_texture_handles, resource)
 
 
 func _forget_unused(handles: Dictionary, used: Dictionary) -> void:

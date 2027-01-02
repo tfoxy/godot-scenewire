@@ -199,7 +199,7 @@ func _check() -> bool:
 			"objects that return keep their numbers"):
 		return false
 
-	# One changed mesh, from another thread. One object that cannot be sent is left out.
+	# One changed mesh, from another thread. Two objects that cannot be sent are left out.
 	var dome: ArrayMesh = table.swap[0].mesh
 	var old: String = next.objects[numbers.min() + 1]
 	var handle: int = adapter._mesh_handles[dome]
@@ -213,14 +213,29 @@ func _check() -> bool:
 	var thread := Thread.new()
 	thread.start(dome.emit_changed)
 	thread.wait_to_finish()
+	# With no frame in between, in which a queued call could run.
+	if not _expect(adapter.notify_changed() and adapter._mesh_handles[dome] != handle,
+			"the next notify reads the changed mesh"):
+		return false
 	table.objects[7].set_surface_override_material(0, ShaderMaterial.new())
-	await process_frame
-	await process_frame
+	var unclear := StandardMaterial3D.new()
+	unclear.albedo_color.g = NAN
+	table.objects[8].set_surface_override_material(0, unclear)
 	next = await _after_change()
-	return (_expect(next.objects.size() == 46 and old not in next.objects.values(), "changed mesh")
+	if not (_expect(next.objects.size() == 45 and old not in next.objects.values(), "changed mesh")
 			and _expect(capture.call("release_rigid3d_resource", handle) == 31, "the old mesh is released")
-			and _expect(adapter.notes.size() == 1 and "custom shader" in adapter.notes[0],
-					"notes: %s" % [adapter.notes]))
+			and _expect(adapter.notes.size() == 2 and "custom shader" in adapter.notes[0]
+					and "color" in adapter.notes[1], "notes: %s" % [adapter.notes])):
+		return false
+
+	# The view that stands serves a later viewer a mesh whose handle is released.
+	# The other dome's, which no other registered mesh equals.
+	var kept: String = next.objects[fresh[0]]
+	handle = adapter._mesh_handles[table.swap[1].mesh]
+	return (_expect(capture.call("release_rigid3d_resource", handle) == OK, "release")
+			and await _connect_peer()
+			and _expect(kept in _world(await _picture()).hashes, "a later viewer's first picture")
+			and await _served([kept]))
 
 
 # Notifies, and reads on until a picture holds the result.

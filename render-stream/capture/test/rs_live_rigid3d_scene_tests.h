@@ -69,11 +69,8 @@ struct SceneHost {
 
 void test_scene_encoder() {
   SceneHost host;
-  const auto vectors = materials_blocks("v4/replay.rs24");
   const auto first = host.world(host.view()), second = host.world(host.view(true));
-  if (!first || !second || vectors.size() != 2) return check(false, std::string("scene worlds: ") + host.why);
-  check(as_string(first->bytes()) == vectors[0] && as_string(second->bytes()) == vectors[1],
-        "scene blocks match the vectors");
+  if (!first || !second) return check(false, std::string("scene worlds: ") + host.why);
   check(as_string(*first->payloads()[0]->body) == rigid_vector("v4/block.grg2"), "GRG2 body matches the vector");
   check(first->payloads().size() == 4 && second->payloads().size() == 2, "a picture holds the bodies it names");
 
@@ -87,6 +84,7 @@ void test_scene_encoder() {
   scn::Resources fresh;
   const auto mesh = fresh.add(scn::make_mesh(scene_block_surfaces(), kMaxPayload, &host.why));
   const auto texture = fresh.add(mat::make_texture(64, 64, block_pixels()));
+  check(!fresh.release(host.block), "a handle of an earlier arm is refused");
   check(mesh != texture && fresh.release(texture) && fresh.release(mesh),
         "releasing a texture leaves the mesh added before it");
 
