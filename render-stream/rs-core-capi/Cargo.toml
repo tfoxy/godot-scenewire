@@ -50,4 +50,5 @@ wtransport = { path = "../rs-net/vendor/wtransport" }
 opt-level = 3
 lto = true
 codegen-units = 1
-debug = 1
+# No debug information: it is most of what a build writes. To profile, set
+# CARGO_PROFILE_RELEASE_DEBUG=line-tables-only for that build (functions and lines).
