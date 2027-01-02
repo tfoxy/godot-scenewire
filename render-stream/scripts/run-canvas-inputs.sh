@@ -147,7 +147,8 @@ make_project() {
 		echo "run-canvas-inputs: import failed, see $OUT/import-$1/stdout.log" >&2
 		exit 1
 	fi
-	[ -z "$EDITOR_BIN" ] || cp --reflink=auto "$BINARY" "$project/${BINARY##*/}"
+	[ -z "$EDITOR_BIN" ] || ln "$OUT/projects/canvas-inputs/${BINARY##*/}" "$project/" 2>/dev/null ||
+		cp --reflink=auto "$BINARY" "$project/${BINARY##*/}"
 }
 
 make_project canvas-inputs canvas_inputs.tscn

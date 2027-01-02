@@ -32,9 +32,12 @@ RENDERED_TIMEOUT_S=40
 source "$SCRIPT_DIR/lib/gamescope.sh"
 source "$SCRIPT_DIR/lib/legs.sh"
 source "$SCRIPT_DIR/lib/gate4-record.sh"
+source "$SCRIPT_DIR/lib/scratch.sh"
 
 viewer_pid=""
+project=""
 cleanup() {
+	if [[ -n "$project" ]]; then rm -rf "$project" || true; fi
 	if [[ -n "${viewer_pid:-}" ]]; then
 		kill "$viewer_pid" 2>/dev/null || true
 	fi
@@ -46,7 +49,7 @@ cleanup() {
 trap cleanup EXIT
 
 # A release template starts from its executable's folder even with --path.
-project="$OUT/project"
+project="$(scratch_dir "$OUT" 100)"
 mkdir -p "$project/.godot"
 printf "list=[]\n" >"$project/.godot/global_script_class_cache.cfg"
 cp "$EXPERIMENT_DIR/fixtures/repeated-layers/"{project.godot,layers.gd,layers.tscn} "$project/"
@@ -84,4 +87,3 @@ for viewer in early late; do
 		>"$dir/browser-$viewer.log" 2>&1 || { tail -30 "$dir/browser-$viewer.log"; exit 1; }
 done
 python3 "$SCRIPT_DIR/repeated-layers/check.py" "$CHECKER" "$dir"
-rm "$BINARY"

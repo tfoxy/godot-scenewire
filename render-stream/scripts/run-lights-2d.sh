@@ -26,8 +26,11 @@ RENDERED_TIMEOUT_S=90
 source "$SCRIPT_DIR/lib/gamescope.sh"
 source "$SCRIPT_DIR/lib/legs.sh"
 source "$SCRIPT_DIR/lib/gate4-record.sh"
+source "$SCRIPT_DIR/lib/scratch.sh"
 
+project=""
 cleanup() {
+	if [[ -n "$project" ]]; then rm -rf "$project" || true; fi
 	if [[ -n "${CURRENT_CHILD_PID:-}" ]] && kill -0 "$CURRENT_CHILD_PID" 2>/dev/null; then
 		kill "$CURRENT_CHILD_PID" 2>/dev/null || true
 	fi
@@ -35,8 +38,7 @@ cleanup() {
 trap cleanup EXIT
 
 # A release template starts from its executable's folder even with --path.
-project="$OUT/project"
-mkdir "$project"
+project="$(scratch_dir "$OUT" 100)"
 mkdir "$project/.godot"
 printf "list=[]\n" >"$project/.godot/global_script_class_cache.cfg"
 cp "$EXPERIMENT_DIR/fixtures/lights-2d/"{project.godot,lights.gd,lights.tscn} "$project/"
@@ -76,5 +78,4 @@ for leg in headless rendered; do
 	fi
 	[[ $(cat "$dir/exit-code.txt") == 0 ]] || { tail -30 "$dir/stdout.log"; exit 1; }
 done
-rm "$BINARY"
 legs_run_checker mise exec -- pnpm exec tsx --conditions=development "$SCRIPT_DIR/lights-2d/check.ts" "$OUT"

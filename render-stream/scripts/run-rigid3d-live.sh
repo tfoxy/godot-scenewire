@@ -6,6 +6,7 @@ cd "$here/../.."
 self="$here/run-rigid3d-live.sh"
 play=(node --import tsx --conditions=development "$here/rigid3d-live.ts")
 source "$here/lib/gamescope.sh"
+source "$here/lib/scratch.sh"
 
 usage() {
 	echo "usage: $0 [--host 4.5.1|4.1.1] <out> [run ...] | --self-test" >&2
@@ -81,15 +82,16 @@ if [[ ${1:-} == --run ]]; then
 	host_profile
 	export run=$2 dir=$3 stage version=1 host_display player_display RECEIVER_TEMPLATE_HASH
 	mkdir "$dir" || { echo "run $run needs a fresh directory: $dir" >&2; exit 2; }
-	stage=$(mktemp -d "$dir/.stage.XXXXXXXX") || exit 2
+	stage=$(scratch_dir "$dir" 250) || exit 2
 	starting=1
 	cleanup() {
 		local rc=$?
 		trap - EXIT
 		if (( starting )); then rc=2; fi
+		# First: a cancelled job may be killed while a compositor is still ending.
+		rm -rf "$stage" || true
 		(gs_teardown "$dir/player-display") || rc=2
 		(gs_teardown "$dir/host-display") || rc=2
-		rm -rf "$stage"
 		exit "$rc"
 	}
 	trap cleanup EXIT
@@ -172,7 +174,8 @@ if [[ ${1:-} != --batch ]]; then
 			exit 2
 		fi
 	done
-	exec scripts/heavy.sh rigid3d-live --cpu 2 --mem 2500 -- mise exec -- bash "$self" --batch "$out" "$@"
+	# Two runs at a time, each with its stage in memory.
+	exec scripts/heavy.sh rigid3d-live --cpu 2 --mem 3000 -- mise exec -- bash "$self" --batch "$out" "$@"
 fi
 out=$(realpath -m "$2")
 shift 2

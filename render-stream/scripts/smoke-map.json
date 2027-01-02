@@ -434,6 +434,11 @@
       "reach": ["rigid3d-replay", "rigid3d-live"]
     },
     {
+      "why": "where staged projects go: the live 3D test, and small runners that no validation target runs",
+      "paths": ["render-stream/scripts/lib/scratch.sh"],
+      "reach": ["rigid3d-live"]
+    },
+    {
       "why": "The rigid 3D vectors are also what the capture's headless Godot test serves and expects",
       "paths": ["render-stream/rs-core/test/rigid3d/**"],
       "reach": ["capture-build"]

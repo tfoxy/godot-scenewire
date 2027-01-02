@@ -42,9 +42,12 @@ RENDERED_TIMEOUT_S=40
 source "$SCRIPT_DIR/lib/gamescope.sh"
 source "$SCRIPT_DIR/lib/legs.sh"
 source "$SCRIPT_DIR/lib/gate4-record.sh"
+source "$SCRIPT_DIR/lib/scratch.sh"
 
 viewer_pid=""
+project=""
 cleanup() {
+	if [[ -n "$project" ]]; then rm -rf "$project" || true; fi
 	if [[ -n "${viewer_pid:-}" ]]; then
 		kill "$viewer_pid" 2>/dev/null || true
 	fi
@@ -58,7 +61,7 @@ receiver_prepare "$RECEIVER_DIR" "$OUT"
 receiver_import "$OUT/receiver-import.log"
 
 # A release template starts from its executable's folder even with --path.
-project="$OUT/project"
+project="$(scratch_dir "$OUT" 100)"
 mkdir -p "$project/.godot"
 printf "list=[]\n" >"$project/.godot/global_script_class_cache.cfg"
 cp "$EXPERIMENT_DIR/fixtures/particle-programs/"{project.godot,programs.gd,programs.tscn,*.gdshader} \
@@ -128,4 +131,3 @@ for i in "${!viewers[@]}"; do
 done
 ((failed == 0)) || exit 1
 python3 "$SCRIPT_DIR/particle-programs/check.py" "$dir"
-rm "$BINARY"
