@@ -499,81 +499,6 @@ fn viewport(c: &mut Cur) -> O<ViewportMeta> {
     })
 }
 
-// A /24 entry, a `canvas2d` canvas texture's maps included, is the general parser's.
-fn texture(c: &mut Cur) -> O<Texture> {
-    c.lit(b"{\"id\":")?;
-    let id = c.id1()?;
-    c.lit(b",\"origin\":\"created\",\"kind\":")?;
-    // `viewport` and `proxy` entries carry a kind key; the general path
-    // reads them.
-    let kind = c
-        .enum_of(TextureKind::ALL, TextureKind::as_str)
-        .filter(|k| !matches!(k, TextureKind::Viewport | TextureKind::Proxy))?;
-    c.lit(b",\"status\":")?;
-    let status = c.enum_of(EntryStatus::ALL, EntryStatus::as_str)?;
-    c.lit(b",\"reason\":")?;
-    let reason = if c.null() {
-        None
-    } else {
-        Some(c.one_of(TEXTURE_REASONS)?)
-    };
-    c.lit(b",\"version\":")?;
-    let version = c.int_ge(1)?;
-    c.lit(b",\"hash\":")?;
-    let hash = if c.null() { None } else { Some(c.hash()?) };
-    c.lit(b",\"format\":")?;
-    let format = if c.null() { None } else { Some(c.owned()?) };
-    c.lit(b",\"width\":")?;
-    let width = c.int_ge(0)?;
-    c.lit(b",\"height\":")?;
-    let height = c.int_ge(0)?;
-    c.lit(b",\"mipmaps\":")?;
-    let mipmaps = c.boolean()?;
-    c.lit(b",\"payload_bytes\":")?;
-    let payload_bytes = c.int_ge(0)?;
-    c.lit(b",\"canvas\":")?;
-    let canvas = if c.null() {
-        None
-    } else {
-        c.lit(b"{\"diffuse\":")?;
-        let diffuse = c.opt_id1()?;
-        c.lit(b",\"filter\":")?;
-        let filter = filter(c)?;
-        c.lit(b",\"repeat\":")?;
-        let repeat = repeat(c)?;
-        c.lit(b"}")?;
-        Some(CanvasTexture {
-            diffuse,
-            filter,
-            repeat,
-            maps: None,
-        })
-    };
-    c.lit(b"}")?;
-    Some(Texture {
-        id,
-        origin: Origin::Created,
-        adopted_content: None,
-        kind,
-        status,
-        reason,
-        version,
-        hash,
-        format,
-        source_format: None,
-        width,
-        height,
-        mipmaps,
-        payload_bytes,
-        variants: Vec::new(),
-        pending: Default::default(),
-        size_override: None,
-        viewport: None,
-        target: None,
-        canvas,
-    })
-}
-
 /// W11c: from /8 a created mesh carries `"adopted_content":null` (an adopted one is the general
 /// path's), and from /11 `"u8"` after `"f"` and a dynamic surface's null `"hash"`; the
 /// `mesh-dynamic` rules over them are the validator's, as on the general path.
@@ -653,7 +578,8 @@ fn shader(c: &mut Cur) -> O<Shader> {
     let reason = if c.null() {
         None
     } else {
-        Some(c.one_of(SHADER_REASONS)?)
+        // An adopted entry, and so its reason, is the general path's.
+        Some(c.one_of(SHADER_REASONS).filter(|&r| r != "shader-adopt-include")?)
     };
     if (status == EntryStatus::Ok) != reason.is_none() {
         return None;
@@ -1191,12 +1117,8 @@ pub(super) fn transaction(meta: &[u8], tx: &mut TxMeta) -> O<()> {
         Some(())
     })?;
 
-    c.lit(b",\"textures\":")?;
-    let textures = &mut tx.textures;
-    c.list(|c| {
-        textures.push(texture(c)?);
-        Some(())
-    })?;
+    // A texture entry is the general path's.
+    c.lit(b",\"textures\":[]")?;
     {
         c.lit(b",\"meshes\":")?;
         let meshes = &mut tx.meshes;
@@ -1396,20 +1318,6 @@ pub(super) fn transaction(meta: &[u8], tx: &mut TxMeta) -> O<()> {
         if tx.removed_lights.is_empty() {
             return None;
         }
-    }
-    // A /24 texture entry is the general parser's, and this stream's entries must be complete.
-    let canvas2d =
-        tx.root_view.is_some() || !tx.globals.is_empty() || !tx.removed_globals.is_empty();
-    if canvas2d && !tx.textures.is_empty() {
-        return None;
-    }
-    // `texture` and `shader` here are laxer than `check_texture` and `check_shader`. A message
-    // that names a `viewport-*` reason gets the general path's checks of such entries.
-    if (!tx.textures.is_empty()
-        || tx.shaders.iter().any(|s| s.reason == Some("shader-adopt-include")))
-        && tx.unsupported.iter().any(|u| VIEWPORT_SESSION_REASONS.contains(&u.reason))
-    {
-        return None;
     }
     // P3-TM: /10's optional `shader_time` (render-stream.md "Transaction record").
     if c.lit(b",\"shader_time\":{\"f\":").is_some() {
@@ -1696,16 +1604,18 @@ mod tests {
             super::transaction(meta, &mut tx).unwrap();
             assert!(!tx.viewports.is_empty() && tx.has_viewport_f32);
         }
-        // With that reason, a texture entry without its `/24` keys and an adopted shader's reason
-        // on a created one are refused.
-        let (meta, body) = &messages[3];
+        // With that reason or without one, a texture entry without its `/24` keys and an adopted
+        // shader's reason on a created one are refused.
         for (list, entry) in [
             ("textures", r#"{"id":10,"origin":"created","kind":"placeholder","status":"ok","reason":null,"version":1,"hash":null,"format":null,"width":0,"height":0,"mipmaps":false,"payload_bytes":0,"canvas":null}"#),
             ("shaders", r#"{"id":1,"origin":"created","status":"unsupported","reason":"shader-adopt-include","version":1,"mode":null,"source":null,"hash":null,"payload_bytes":0,"builtin":null,"uses":[],"default_textures":[]}"#),
         ] {
             let empty = format!(",\"{list}\":[]");
             let filled = format!(",\"{list}\":[{entry}]");
-            assert!(!taken(&replaced(meta, 0, empty.as_bytes(), filled.as_bytes()), body), "{list}");
+            for (meta, body) in &messages {
+                let bad = replaced(meta, 0, empty.as_bytes(), filled.as_bytes());
+                assert!(!taken(&bad, body), "{list}");
+            }
         }
         // No golden removes a viewport in a message without texture entries: make two, one that
         // also has entries and one that only removes.
