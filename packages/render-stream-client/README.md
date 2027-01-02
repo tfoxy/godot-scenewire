@@ -446,6 +446,14 @@ or `null` before the core exists. Dimensions are zero until a session is adopted
 are optional on `RenderStreamClient` for existing test doubles. The hello's backing dimensions
 are the canvas size at connect time; later scale changes do not update that hello.
 
+When the page turns the canvas with CSS, call `client.setPictureTurn?.(quarterTurns)`
+with `0`, `1`, `2` or `3` clockwise quarter turns (`1` means `rotate(90deg)`, the
+default is `0`). The method can be called before `connect()` and whenever the turn
+changes. It maps page points and overlay rectangles through the declared turn and
+reports the scaled CSS size in the picture's orientation in the next hello. The
+page applies the CSS transform itself. The backing size and rendering are independent
+of the turn. Invalid values throw `TypeError`.
+
 ## Static shaders
 
 `staticShaders: true` pins every material shader's `TIME` to the first carried shader time applied

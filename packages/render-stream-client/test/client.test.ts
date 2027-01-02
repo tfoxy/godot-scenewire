@@ -871,6 +871,41 @@ describe("endpoint changes and rendering options", () => {
     h.c.dispose();
   });
 
+  it("uses the page's declared picture turn for hello, mapping and picking", async () => {
+    const h = mount();
+    h.canvas.getBoundingClientRect = () => new DOMRect(0, 0, 150, 300);
+    for (const invalid of [-1, 4, 1.5, NaN, "1", null]) {
+      expect(() => h.c.setPictureTurn!(invalid as never)).toThrow(TypeError);
+    }
+    h.c.setPictureTurn!(1);
+    h.c.connect();
+    await vi.advanceTimersByTimeAsync(0);
+    const conn = h.open();
+    expect(JSON.parse(conn.send.mock.calls[0][0])).toMatchObject({
+      presentation_css_w: 300,
+      presentation_css_h: 150,
+    });
+    h.draw(conn);
+    expect(h.c.cssToPresentation(100, 75)).toEqual({ x: 75, y: 50 });
+    expect(h.c.clientToGame(100, 75)?.drawn).toEqual({ x: 75, y: 50 });
+    expect(h.c.presentationToCss({ x: 75, y: 50, w: 30, h: 20 })).toEqual({
+      x: 80,
+      y: 75,
+      w: 20,
+      h: 30,
+    });
+    const g = h.instances[0];
+    g.hit_test.mockReturnValue(7);
+    expect(pointerTargetResolver(h.c)(100, 75)?.key).toBe(7);
+    expect(g.hit_test).toHaveBeenLastCalledWith(75, 50);
+    h.c.setPictureTurn!(3);
+    expect(h.c.cssToPresentation(100, 75)).toEqual({ x: 225, y: 100 });
+    h.c.setPictureTurn!(0);
+    h.canvas.getBoundingClientRect = () => new DOMRect(0, 0, 300, 150);
+    expect(h.c.cssToPresentation(100, 75)).toEqual({ x: 100, y: 75 });
+    h.c.dispose();
+  });
+
   it.each([
     undefined,
     false,

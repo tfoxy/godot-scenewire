@@ -70,9 +70,12 @@ import {
 import { BIND_MOVEMENT, MovementReceiver } from "./movement";
 import { checkPacing, type RenderStreamPacing, resolvePacing } from "./pacing";
 import {
+  checkPictureTurn,
   clientToPresentation,
+  type PictureTurn,
   presentationToClient,
   readLayout,
+  readPictureCssSize,
 } from "./pointer";
 import {
   coreItemQuery,
@@ -452,6 +455,10 @@ export interface RenderStreamClient {
   setCoverTiles?(on: boolean): void;
   /** Change the canvas backing scale in (0, 1]; a rare settings change costing one full redraw. */
   setBackingScale?(scale: number): void;
+  /** Declare the page's clockwise CSS quarter turns (default 0) for pointer mapping, overlay
+   * rectangles and the next hello's CSS size. Can be set before connect or at runtime.
+   * Throws TypeError for any value other than 0, 1, 2 or 3. */
+  setPictureTurn?(quarterTurns: PictureTurn): void;
   /** Input echo: a fresh positive run when a statistics surface opens, 0 when it closes. On a
    * granted session the run control is sent (again for each new session while the run is
    * active); at 0 no echo work runs. Always present on created clients. */
@@ -864,6 +871,7 @@ class Client implements RenderStreamClient {
   private damageLimits: CoreDamageLimits | null;
   private coverTiles: boolean;
   private backingScale: number;
+  private pictureTurn: PictureTurn = 0;
   private inputEchoRun = 0;
   /** Its bounds (the loop's, once there is one). */
   private frameCapBounds: RenderStreamFrameCapBounds | undefined;
@@ -998,6 +1006,11 @@ class Client implements RenderStreamClient {
     this.core?.setBackingScale(scale);
     this.backingScale = scale;
     this.loop?.wake();
+  }
+
+  setPictureTurn(quarterTurns: PictureTurn): void {
+    checkPictureTurn(quarterTurns);
+    if (!this.disposed) this.pictureTurn = quarterTurns;
   }
 
   getBackingScale(): RenderStreamBackingInfo | null {
@@ -1186,7 +1199,7 @@ class Client implements RenderStreamClient {
     const canvas = this.pageCanvas;
     if (canvas === null) return null;
     return clientToPresentation(
-      readLayout(canvas, presentation),
+      readLayout(canvas, presentation, undefined, this.pictureTurn),
       clientX,
       clientY,
     );
@@ -1198,7 +1211,12 @@ class Client implements RenderStreamClient {
       throw new TypeError(
         "render-stream client: CSS coordinates require a page canvas",
       );
-    const l = readLayout(canvas, this.presentation ?? this.sessionPresentation);
+    const l = readLayout(
+      canvas,
+      this.presentation ?? this.sessionPresentation,
+      undefined,
+      this.pictureTurn,
+    );
     return presentationToClient(l, r);
   }
 
@@ -1589,10 +1607,9 @@ class Client implements RenderStreamClient {
             maxTextureSide,
           };
         }
-        const rect = canvas.getBoundingClientRect();
         return {
           backing: [canvas.width, canvas.height],
-          css: [Math.round(rect.width), Math.round(rect.height)],
+          css: readPictureCssSize(canvas, this.pictureTurn),
           dprMilli: Math.round(window.devicePixelRatio * 1000),
           gpuFormats,
           maxTextureSide,

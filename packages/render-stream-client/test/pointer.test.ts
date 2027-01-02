@@ -186,6 +186,79 @@ describe("picture layout", () => {
     canvas.remove();
   });
 
+  it.each([
+    [
+      1,
+      [192, 256],
+      [
+        [170, 20],
+        [170, 274],
+        [44, 20],
+        [44, 274],
+        [138, 84],
+      ],
+      [30, 100],
+      [170, 276],
+      { x: 122, y: 84, w: 16, h: 32 },
+    ],
+    [
+      2,
+      [256, 192],
+      [
+        [266, 180],
+        [12, 180],
+        [266, 54],
+        [12, 54],
+        [202, 148],
+      ],
+      [100, 40],
+      [10, 180],
+      { x: 170, y: 132, w: 32, h: 16 },
+    ],
+    [
+      3,
+      [192, 256],
+      [
+        [42, 276],
+        [42, 22],
+        [168, 276],
+        [168, 22],
+        [74, 212],
+      ],
+      [30, 100],
+      [42, 20],
+      { x: 74, y: 180, w: 16, h: 32 },
+    ],
+  ] as const)("maps the letterboxed 2x picture at turn %i", (turn, size, points, bar, end, rect) => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 128;
+    canvas.height = 64;
+    canvas.style.objectFit = "contain";
+    Object.defineProperties(canvas, {
+      clientWidth: { value: 128 },
+      clientHeight: { value: 96 },
+      offsetWidth: { value: 128 },
+      offsetHeight: { value: 96 },
+    });
+    canvas.getBoundingClientRect = () => new DOMRect(10, 20, ...size);
+    const l = readLayout(canvas, [128, 64], undefined, turn);
+    expect(points.map(([x, y]) => clientToPresentation(l, x, y))).toEqual([
+      { x: 0, y: 0 },
+      { x: 127, y: 0 },
+      { x: 0, y: 63 },
+      { x: 127, y: 63 },
+      { x: 32, y: 16 },
+    ]);
+    expect(clientToPresentation(l, ...bar)).toBeNull();
+    expect(clientToPresentation(l, ...end)).toBeNull();
+    expect(presentationToClient(l, { x: 32, y: 16, w: 16, h: 8 })).toEqual(
+      rect,
+    );
+    expect(
+      clientToPresentation(l, rect.x + rect.w / 2, rect.y + rect.h / 2),
+    ).toEqual({ x: 40, y: 20 });
+  });
+
   it("keeps pointer mapping on the drawn frame until a new aspect presents", () => {
     const canvas = document.createElement("canvas");
     canvas.width = 300;

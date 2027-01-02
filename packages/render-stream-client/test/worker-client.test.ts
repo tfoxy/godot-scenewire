@@ -140,6 +140,7 @@ function mainStub(options: RenderStreamClientOptions) {
     hints: () => [],
     noteLocalInput: vi.fn(),
     setDamageLimits: vi.fn(),
+    setPictureTurn: vi.fn(),
   } satisfies ReturnType<typeof createRenderStreamClient>;
 }
 
@@ -363,6 +364,7 @@ describe("worker fallback on an untouched canvas", () => {
       reason === "no-offscreen" ? "main" : "pending",
     );
     expect(worker).not.toHaveBeenCalled();
+    client.setPictureTurn!(1);
     client.connect();
     if (reason !== "no-offscreen") {
       expect(timers.start).toHaveBeenCalledWith(expect.any(Function), 2032);
@@ -376,6 +378,9 @@ describe("worker fallback on an untouched canvas", () => {
     expect(createRenderStreamClient).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ canvas, extensions }),
     );
+    expect(
+      vi.mocked(createRenderStreamClient).mock.results[0].value.setPictureTurn,
+    ).toHaveBeenCalledWith(1);
     expect(onStatus.mock.calls).toEqual([[{ kind: "connecting" }]]);
     expect(getContext).not.toHaveBeenCalled();
     expect(transfer).toHaveBeenCalledTimes(
@@ -1126,10 +1131,18 @@ it("resolves worker targets against the same held frame as the live main query",
   expect(resolveWorker(20, 26.25)).toBeNull();
 });
 
-it("labels a worker pointer target with the frame snapshot's drawn sequence", async () => {
+it("maps turned worker pointer targets to the frame snapshot's drawn sequence and updates hello layout", async () => {
   const { client, fake, canvas } = launch();
+  readPageSize = { width: 160, height: 120 };
+  canvas.getBoundingClientRect = () => new DOMRect(0, 0, 120, 160);
   canvas.style.objectFit = "contain";
+  expect(() => client.setPictureTurn!(4 as never)).toThrow(TypeError);
+  client.setPictureTurn!(1);
   client.connect();
+  expect(fake.commands[0]).toMatchObject({
+    k: "init",
+    layout: { css: [160, 120] },
+  });
   await fake.event(ready());
   await fake.event({ k: "pointer-targets" });
   await fake.event({
@@ -1151,7 +1164,24 @@ it("labels a worker pointer target with the frame snapshot's drawn sequence", as
     },
   });
 
-  expect(pointerTargetResolver(client)(20, 26.25)?.frame).toBe(1);
+  expect(client.cssToPresentation(98, 32)).toEqual({ x: 32, y: 22 });
+  expect(client.presentationToCss({ x: 32, y: 22, w: 16, h: 8 })).toEqual({
+    x: 90,
+    y: 32,
+    w: 8,
+    h: 16,
+  });
+  expect(pointerTargetResolver(client)(98, 32)?.frame).toBe(1);
+  readPageSize = { width: 320, height: 240 };
+  canvas.getBoundingClientRect = () => new DOMRect(0, 0, 320, 240);
+  client.setPictureTurn!(2);
+  expect(fake.commands.at(-1)).toEqual({
+    k: "layout",
+    css: [320, 240],
+    dprMilli: 1000,
+  });
+  expect(client.cssToPresentation(256, 196)).toEqual({ x: 32, y: 22 });
+  expect(pointerTargetResolver(client)(256, 196)?.frame).toBe(1);
 });
 
 it("forwards test context commands only to the adopted worker", async () => {

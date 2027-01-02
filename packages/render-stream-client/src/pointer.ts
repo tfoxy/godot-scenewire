@@ -12,6 +12,25 @@
 import type { Point, Rect } from "./extensions";
 
 export type ObjectFit = "fill" | "contain" | "cover" | "none" | "scale-down";
+export type PictureTurn = 0 | 1 | 2 | 3;
+
+export function checkPictureTurn(turn: PictureTurn): void {
+  if (turn !== 0 && turn !== 1 && turn !== 2 && turn !== 3)
+    throw new TypeError(
+      "render-stream client: picture turn must be 0, 1, 2 or 3",
+    );
+}
+
+/** The scaled CSS border box in the picture's own orientation, for the hello. */
+export function readPictureCssSize(
+  canvas: HTMLCanvasElement,
+  turn: PictureTurn,
+): [number, number] {
+  const { width, height } = canvas.getBoundingClientRect();
+  const w = Math.round(width);
+  const h = Math.round(height);
+  return turn % 2 === 0 ? [w, h] : [h, w];
+}
 
 /** One axis of `object-position`: a fraction of the free space, or px from the box's start. */
 export type PositionAxis = { fraction: number } | { px: number };
@@ -20,6 +39,8 @@ export type PositionAxis = { fraction: number } | { px: number };
 export interface PictureLayout {
   /** The canvas's content box in client CSS px (clipping: the picture shows only inside it). */
   readonly box: Rect;
+  /** Clockwise CSS quarter turns about the box's centre (default 0). */
+  readonly quarterTurns?: PictureTurn;
   readonly fit: ObjectFit;
   readonly position: readonly [PositionAxis, PositionAxis];
   /** The backing store, in canvas px: the browser picture's natural size. */
@@ -30,9 +51,44 @@ export interface PictureLayout {
 
 const CENTRE: PositionAxis = { fraction: 0.5 };
 
+/** Rotate a rectangle about another rectangle's centre, returning its axis-aligned bounds.
+ * A zero-sized rectangle represents a point. */
+function turnRect(r: Rect, about: Rect, turns: number): Rect {
+  const cx = about.x + about.w / 2;
+  const cy = about.y + about.h / 2;
+  switch (turns) {
+    case 1:
+      return { x: cx - (r.y + r.h - cy), y: cy + (r.x - cx), w: r.h, h: r.w };
+    case 2:
+      return {
+        x: cx - (r.x + r.w - cx),
+        y: cy - (r.y + r.h - cy),
+        w: r.w,
+        h: r.h,
+      };
+    case 3:
+      return { x: cx + (r.y - cy), y: cy - (r.x + r.w - cx), w: r.h, h: r.w };
+    default:
+      return r;
+  }
+}
+
+function unturnedBox(box: Rect, turns: PictureTurn = 0): Rect {
+  if (turns % 2 === 0) return box;
+  const offset = (box.w - box.h) / 2;
+  return { x: box.x + offset, y: box.y - offset, w: box.h, h: box.w };
+}
+
 /** The rect the picture occupies in client CSS px (it may exceed `box` under `cover`). */
 export function pictureRect(l: PictureLayout): Rect {
-  const { box } = l;
+  return turnRect(
+    unturnedPictureRect(l, unturnedBox(l.box, l.quarterTurns)),
+    l.box,
+    l.quarterTurns ?? 0,
+  );
+}
+
+function unturnedPictureRect(l: PictureLayout, box: Rect): Rect {
   const [bw, bh] = l.backing;
   let w = box.w;
   let h = box.h;
@@ -77,8 +133,17 @@ export function clientToPresentation(
   clientX: number,
   clientY: number,
 ): Point | null {
-  const p = pictureRect(l);
-  const b = l.box;
+  const b = unturnedBox(l.box, l.quarterTurns);
+  const p = unturnedPictureRect(l, b);
+  if (l.quarterTurns) {
+    const point = turnRect(
+      { x: clientX, y: clientY, w: 0, h: 0 },
+      l.box,
+      4 - l.quarterTurns,
+    );
+    clientX = point.x;
+    clientY = point.y;
+  }
   if (!(p.w > 0 && p.h > 0)) return null;
   if (
     clientX < b.x ||
@@ -96,10 +161,14 @@ export function clientToPresentation(
 /** A presentation-space rect on the page, in client CSS px (a DOM overlay anchored to an item;
  * subtract the canvas's `getBoundingClientRect()` for canvas-local px). */
 export function presentationToClient(l: PictureLayout, r: Rect): Rect {
-  const p = pictureRect(l);
+  const p = unturnedPictureRect(l, unturnedBox(l.box, l.quarterTurns));
   const sx = p.w / l.presentation[0];
   const sy = p.h / l.presentation[1];
-  return { x: p.x + r.x * sx, y: p.y + r.y * sy, w: r.w * sx, h: r.h * sy };
+  return turnRect(
+    { x: p.x + r.x * sx, y: p.y + r.y * sy, w: r.w * sx, h: r.h * sy },
+    l.box,
+    l.quarterTurns ?? 0,
+  );
 }
 
 const KEYWORD: Record<string, number> = {
@@ -152,25 +221,29 @@ export function readLayout(
   canvas: HTMLCanvasElement,
   presentation: readonly [number, number] | null,
   backing?: [number, number],
+  quarterTurns: PictureTurn = 0,
 ): PictureLayout {
   const r = canvas.getBoundingClientRect();
+  const border = { x: r.left, y: r.top, w: r.width, h: r.height };
+  const unturned = unturnedBox(border, quarterTurns);
   const cs = getComputedStyle(canvas);
   // CSS transforms scale the rect against the element's own layout size.
-  const sx = canvas.offsetWidth > 0 ? r.width / canvas.offsetWidth : 1;
-  const sy = canvas.offsetHeight > 0 ? r.height / canvas.offsetHeight : 1;
+  const sx = canvas.offsetWidth > 0 ? unturned.w / canvas.offsetWidth : 1;
+  const sy = canvas.offsetHeight > 0 ? unturned.h / canvas.offsetHeight : 1;
   const pl = Number.parseFloat(cs.paddingLeft) || 0;
   const pt = Number.parseFloat(cs.paddingTop) || 0;
   const pr = Number.parseFloat(cs.paddingRight) || 0;
   const pb = Number.parseFloat(cs.paddingBottom) || 0;
   const box: Rect = {
-    x: r.left + (canvas.clientLeft + pl) * sx,
-    y: r.top + (canvas.clientTop + pt) * sy,
+    x: unturned.x + (canvas.clientLeft + pl) * sx,
+    y: unturned.y + (canvas.clientTop + pt) * sy,
     w: Math.max(0, canvas.clientWidth - pl - pr) * sx,
     h: Math.max(0, canvas.clientHeight - pt - pb) * sy,
   };
   backing ??= [canvas.width, canvas.height];
   return {
-    box,
+    box: turnRect(box, border, quarterTurns),
+    ...(quarterTurns && { quarterTurns }),
     fit: parseObjectFit(cs.objectFit),
     position: parseObjectPosition(cs.objectPosition),
     backing,

@@ -55,9 +55,12 @@ import type {
 import type { RenderStreamPacing } from "./pacing";
 import { pickAt, pickItemAt } from "./pick-walk";
 import {
+  checkPictureTurn,
   clientToPresentation,
+  type PictureTurn,
   presentationToClient,
   readLayout,
+  readPictureCssSize,
 } from "./pointer";
 import {
   POINTER_TARGET_ANNOTATION,
@@ -229,6 +232,7 @@ class WorkerClient<I> implements WorkerRenderStreamClient {
     sessionId: string;
   } | null = null;
   private backing: [number, number] = [0, 0];
+  private pictureTurn: PictureTurn = 0;
   private pick: PickSnapshot | null = null;
   private backingInfo: RenderStreamBackingInfo | null = null;
   private latestStats: RenderStreamStats | null = null;
@@ -506,6 +510,17 @@ class WorkerClient<I> implements WorkerRenderStreamClient {
     this.set({ k: "set", key: "setBackingScale", value: [scale] });
   }
 
+  setPictureTurn(quarterTurns: PictureTurn): void {
+    checkPictureTurn(quarterTurns);
+    if (this.disposed) return;
+    if (this.main) {
+      this.main.setPictureTurn?.(quarterTurns);
+      return;
+    }
+    this.pictureTurn = quarterTurns;
+    this.onResize();
+  }
+
   setDamageLimits(limits: RenderStreamDamageLimits | null): void {
     if (this.main) {
       this.main.setDamageLimits?.(limits);
@@ -656,7 +671,7 @@ class WorkerClient<I> implements WorkerRenderStreamClient {
     const presentation = this.frame?.presentation;
     if (this.disposed || !presentation) return null;
     return clientToPresentation(
-      readLayout(this.canvas, presentation, this.backing),
+      readLayout(this.canvas, presentation, this.backing, this.pictureTurn),
       x,
       y,
     );
@@ -665,7 +680,12 @@ class WorkerClient<I> implements WorkerRenderStreamClient {
   presentationToCss(rect: Rect): Rect {
     if (this.main) return this.main.presentationToCss(rect);
     return presentationToClient(
-      readLayout(this.canvas, this.frame?.presentation ?? null, this.backing),
+      readLayout(
+        this.canvas,
+        this.frame?.presentation ?? null,
+        this.backing,
+        this.pictureTurn,
+      ),
       rect,
     );
   }
@@ -754,6 +774,7 @@ class WorkerClient<I> implements WorkerRenderStreamClient {
       onInputPresented: this.options.onInputPresented,
     });
     if (this.echo.run > 0) this.main.setInputEcho?.(this.echo.run);
+    if (this.pictureTurn !== 0) this.main.setPictureTurn?.(this.pictureTurn);
     this.mainSplit = adapter;
     this.thread = "main";
     for (const { ext, msg } of this.pendingControls) adapter.control(ext, msg);
@@ -980,9 +1001,8 @@ class WorkerClient<I> implements WorkerRenderStreamClient {
   }
 
   private layout(): Layout {
-    const { width, height } = this.canvas.getBoundingClientRect();
     return {
-      css: [Math.round(width), Math.round(height)],
+      css: readPictureCssSize(this.canvas, this.pictureTurn),
       dprMilli: Math.round(this.page.devicePixelRatio * 1000),
     };
   }
